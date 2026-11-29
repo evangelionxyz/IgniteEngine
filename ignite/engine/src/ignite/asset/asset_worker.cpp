@@ -159,22 +159,22 @@ namespace ignite
             return;
         }
 
-        WorkerManager::Get().GetAssetPool().EnqueueTask(
-            [assetJob = std::move(assetJob)]() mutable
+        (void)WorkerManager::Get().GetAssetPool().EnqueueTask(
+        [assetJob = std::move(assetJob)]() mutable
+        {
+            try
             {
-                try
-                {
-                    IGN_PROFILE_SCOPE_COLOR("AssetWorker::Background", 0x00AABCFF);
-                    assetJob();
-                }
-                catch (const std::exception &e)
-                {
-                    LOG_ERROR("[Asset Worker] Background job failed: {}", e.what());
-                }
-                catch (...)
-                {
-                    LOG_ERROR("[Asset Worker] Background job failed with an unknown error");
-                }
-            });
+                IGN_PROFILE_SCOPE_COLOR("AssetWorker::Background", 0x00AABCFF);
+                assetJob();
+            }
+            catch (const std::exception &e)
+            {
+                LOG_ERROR("[Asset Worker] Background job failed: {}", e.what());
+            }
+            catch (...)
+            {
+                LOG_ERROR("[Asset Worker] Background job failed with an unknown error");
+            }
+        });
     }
 }

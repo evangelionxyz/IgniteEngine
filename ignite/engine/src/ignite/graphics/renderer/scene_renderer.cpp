@@ -4542,7 +4542,7 @@ namespace ignite
             }
             else
             {
-                const glm::ivec2 mousePos = glm::max(InputSystem::GetMousePosition(), glm::ivec2(0.0));
+                const glm::ivec2 mousePos = glm::max(InputSystem::GetMousePosition(), glm::ivec2(0));
                 m_WidgetRenderer->SetMousePosition(mousePos.x, mousePos.y);
             }
 
