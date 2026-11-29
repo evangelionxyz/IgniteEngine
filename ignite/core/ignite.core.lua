@@ -68,12 +68,15 @@ project "Ignite.Core"
         "_WIN32_WINNT=0x0A00",
     }
 
-    -- build rust and SDL
+    -- =========================================
+    -- WINDOWS CONFIGURATION
+    -- =========================================
+    -- DEBUG: WINDOWS build rust and SDL3
     filter { "configurations:Debug or Debug-Profiling", "system:windows" }
         libdirs { "%{wks.location}/crates/target/debug" }
         prebuildcommands {
             -- Configure and Build SDL
-            'cmake -S "%{wks.location}/thirdparty/SDL3" -B "%{wks.location}/thirdparty/SDL3/build" -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF -DCMAKE_BUILD_TYPE=Debug',
+            'cmake -G "Visual Studio 18" -S "%{wks.location}/thirdparty/SDL3" -B "%{wks.location}/thirdparty/SDL3/build" -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF -DCMAKE_BUILD_TYPE=Debug',
             'cmake --build "%{wks.location}/thirdparty/SDL3/build" --config "Debug"',
 
             -- Build Rust
@@ -82,6 +85,27 @@ project "Ignite.Core"
             copy_file("%{wks.location}/crates/target/debug/ignite_core.pdb", "%{cfg.targetdir}")
         }
 
+    -- =========================================
+    -- WINDOWS CONFIGURATION
+    -- =========================================
+    -- RELEASE: WINDOWS build rust and SDL3
+    filter { "configurations:Release or Release-Profiling or Shipping or Shipping-Profiling", "system:windows" }
+        libdirs { "%{wks.location}/crates/target/release" }
+        prebuildcommands {
+            -- Configure and Build SDL
+            'cmake -G "Visual Studio 18" -S "%{wks.location}/thirdparty/SDL3" -B "%{wks.location}/thirdparty/SDL3/build" -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF -DCMAKE_BUILD_TYPE=Release',
+            'cmake --build "%{wks.location}/thirdparty/SDL3/build" --config "Release"',
+
+            -- Build Rust
+            'cargo build --release --manifest-path "%{wks.location}/crates/Cargo.toml"',
+            copy_file("%{wks.location}/crates/target/release/ignite_core.dll", "%{cfg.targetdir}"),
+            copy_file("%{wks.location}/crates/target/release/ignite_core.pdb", "%{cfg.targetdir}")
+        }
+
+    -- =========================================
+    -- LINUX CONFIGURATION
+    -- =========================================
+    -- DEBUG: LINUX build rust and SDL3
     filter { "configurations:Debug or Debug-Profiling", "system:linux" }
         libdirs { "%{wks.location}/crates/target/debug" }
         prebuildcommands {
@@ -94,19 +118,10 @@ project "Ignite.Core"
             copy_file("%{wks.location}/crates/target/debug/libignite_core.so", "%{cfg.targetdir}")
         }
 
-    filter { "configurations:Release or Release-Profiling or Shipping or Shipping-Profiling", "system:windows" }
-        libdirs { "%{wks.location}/crates/target/release" }
-        prebuildcommands {
-            -- Configure and Build SDL
-            'cmake -S "%{wks.location}/thirdparty/SDL3" -B "%{wks.location}/thirdparty/SDL3/build" -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF -DCMAKE_BUILD_TYPE=Release',
-            'cmake --build "%{wks.location}/thirdparty/SDL3/build" --config "Release"',
-
-            -- Build Rust
-            'cargo build --release --manifest-path "%{wks.location}/crates/Cargo.toml"',
-            copy_file("%{wks.location}/crates/target/release/ignite_core.dll", "%{cfg.targetdir}"),
-            copy_file("%{wks.location}/crates/target/release/ignite_core.pdb", "%{cfg.targetdir}")
-        }
-
+    -- =========================================
+    -- LINUX CONFIGURATION
+    -- =========================================
+    -- RELEASE: LINUX build rust and SDL3
     filter { "configurations:Release or Release-Profiling or Shipping or Shipping-Profiling", "system:linux" }
         libdirs { "%{wks.location}/crates/target/release" }
         prebuildcommands {
@@ -121,7 +136,7 @@ project "Ignite.Core"
 
     filter {}
 
-    --linux
+    -- GLOBAL CONFIG: LINUX
     filter "system:linux"
         pic "on"
         defines {
@@ -169,7 +184,7 @@ project "Ignite.Core"
             copy_file("%{THIRDPARTY_DIR}/FMOD/lib/linux/x64/libfmod.so.14.13", "%{cfg.targetdir}")
         }
 
-    --windows
+    --GLOBAL CONFIG: Windows
     filter { "system:windows", "toolset:msc*"}
         disablewarnings { "4099" }
         buildoptions {
@@ -220,9 +235,8 @@ project "Ignite.Core"
             copy_file("%{THIRDPARTY_DIR}/OpenEXR/lib/win32/Iex-3_4.dll", "%{cfg.targetdir}"),
             copy_file("%{THIRDPARTY_DIR}/OpenEXR/lib/win32/IlmThread-3_4.dll", "%{cfg.targetdir}"),
             copy_file("%{THIRDPARTY_DIR}/OpenJPH/lib/win32/openjph.0.26.dll", "%{cfg.targetdir}"),
-
+            
             copy_file("%{THIRDPARTY_DIR}/FMOD/lib/windows/x64/fmod.dll", "%{cfg.targetdir}"),
-            copy_file("%{THIRDPARTY_DIR}/SDL3/build/Release/SDL3.dll", "%{cfg.targetdir}"),
 
             -- Copying dotnet libraries
             copy_file("%{THIRDPARTY_DIR}/MochiSharp/ThirdParty/dotnet/host/fxr/9.0.11/x64/nethost.dll", "%{cfg.targetdir}")
@@ -282,6 +296,8 @@ project "Ignite.Core"
                 copy_file("%{THIRDPARTY_DIR}/OpenEXR/lib/win32/OpenEXRUtil-3_4.dll", "%{cfg.targetdir}"),
                 copy_file("%{THIRDPARTY_DIR}/OpenEXR/lib/win32/Iex-3_4.dll", "%{cfg.targetdir}"),
                 copy_file("%{THIRDPARTY_DIR}/OpenEXR/lib/win32/IlmThread-3_4.dll", "%{cfg.targetdir}")
+
+                copy_file("%{THIRDPARTY_DIR}/SDL3/build/Debug/SDL3.dll", "%{cfg.targetdir}"),
             }
 
 
@@ -399,6 +415,8 @@ project "Ignite.Core"
                 copy_file("%{THIRDPARTY_DIR}/OpenEXR/lib/win32/OpenEXRUtil-3_4.dll", "%{cfg.targetdir}"),
                 copy_file("%{THIRDPARTY_DIR}/OpenEXR/lib/win32/Iex-3_4.dll", "%{cfg.targetdir}"),
                 copy_file("%{THIRDPARTY_DIR}/OpenEXR/lib/win32/IlmThread-3_4.dll", "%{cfg.targetdir}")
+
+                copy_file("%{THIRDPARTY_DIR}/SDL3/build/Release/SDL3.dll", "%{cfg.targetdir}"),
             }
 
         filter { "system:linux", "configurations:Shipping or Shipping-Profiling" }
