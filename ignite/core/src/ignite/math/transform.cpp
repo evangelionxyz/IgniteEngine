@@ -11,8 +11,8 @@ namespace ignite
 
     void Transform::Decompose(const glm::mat4 &matrix, Transform &out)
     {
-        static glm::vec3 skew;
-        static glm::vec4 perspective;
+        glm::vec3 skew;
+        glm::vec4 perspective;
 
         if (!glm::decompose(matrix, out.scale, out.rotation, out.translation, skew, perspective))
         {

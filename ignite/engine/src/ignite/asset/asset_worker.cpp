@@ -95,39 +95,39 @@ namespace ignite
         }
 
         const bool queued = WorkerManager::Get().GetAssetPool().EnqueueTask(
-            [assetJob = std::move(assetJob)]() mutable
+        [assetJob = std::move(assetJob)]() mutable
+        {
+            try
             {
-                try
-                {
-                    IGN_PROFILE_SCOPE_COLOR("AssetWorker::Execute", 0x00AABCFF);
-                    assetJob();
-                }
-                catch (const std::exception &e)
-                {
-                    LOG_ERROR("[Asset Worker] Job failed: {}", e.what());
-                }
-                catch (...)
-                {
-                    LOG_ERROR("[Asset Worker] Job failed with an unknown error");
-                }
+                IGN_PROFILE_SCOPE_COLOR("AssetWorker::Execute", 0x00AABCFF);
+                assetJob();
+            }
+            catch (const std::exception &e)
+            {
+                LOG_ERROR("[Asset Worker] Job failed: {}", e.what());
+            }
+            catch (...)
+            {
+                LOG_ERROR("[Asset Worker] Job failed with an unknown error");
+            }
 
-                s_CompletedBatchJobs.fetch_add(1, std::memory_order_acq_rel);
-                if (s_ActiveJobs.fetch_sub(1, std::memory_order_acq_rel) - 1 == 0)
+            s_CompletedBatchJobs.fetch_add(1, std::memory_order_acq_rel);
+            if (s_ActiveJobs.fetch_sub(1, std::memory_order_acq_rel) - 1 == 0)
+            {
+                s_TotalBatchJobs.store(0, std::memory_order_release);
+                s_CompletedBatchJobs.store(0, std::memory_order_release);
+                AssetWorker::ReportStatus("Ready", 0.0f);
+            }
+            else
+            {
+                std::string currentStatus;
                 {
-                    s_TotalBatchJobs.store(0, std::memory_order_release);
-                    s_CompletedBatchJobs.store(0, std::memory_order_release);
-                    AssetWorker::ReportStatus("Ready", 0.0f);
+                    std::lock_guard<std::mutex> lock(s_StatusMutex);
+                    currentStatus = s_LastStatus;
                 }
-                else
-                {
-                    std::string currentStatus;
-                    {
-                        std::lock_guard<std::mutex> lock(s_StatusMutex);
-                        currentStatus = s_LastStatus;
-                    }
-                    AssetWorker::ReportStatus(currentStatus, AssetWorker::GetProgress());
-                }
-            });
+                AssetWorker::ReportStatus(currentStatus, AssetWorker::GetProgress());
+            }
+        });
 
         if (!queued)
         {
@@ -159,22 +159,22 @@ namespace ignite
             return;
         }
 
-        WorkerManager::Get().GetAssetPool().EnqueueTask(
-            [assetJob = std::move(assetJob)]() mutable
+        (void)WorkerManager::Get().GetAssetPool().EnqueueTask(
+        [assetJob = std::move(assetJob)]() mutable
+        {
+            try
             {
-                try
-                {
-                    IGN_PROFILE_SCOPE_COLOR("AssetWorker::Background", 0x00AABCFF);
-                    assetJob();
-                }
-                catch (const std::exception &e)
-                {
-                    LOG_ERROR("[Asset Worker] Background job failed: {}", e.what());
-                }
-                catch (...)
-                {
-                    LOG_ERROR("[Asset Worker] Background job failed with an unknown error");
-                }
-            });
+                IGN_PROFILE_SCOPE_COLOR("AssetWorker::Background", 0x00AABCFF);
+                assetJob();
+            }
+            catch (const std::exception &e)
+            {
+                LOG_ERROR("[Asset Worker] Background job failed: {}", e.what());
+            }
+            catch (...)
+            {
+                LOG_ERROR("[Asset Worker] Background job failed with an unknown error");
+            }
+        });
     }
 }
