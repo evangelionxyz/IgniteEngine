@@ -70,6 +70,23 @@ namespace ignite
         Ref<Texture> texture;
     };
 
+    struct IGN_API MeshImportOptions
+    {
+        float importScale = 1.0f;
+        glm::vec3 importTranslation = glm::vec3(0.0f);
+        glm::vec3 importRotationDegrees = glm::vec3(0.0f);
+        bool convertSceneUnits = true;
+        bool flipUVs = false;
+        bool importVertexColors = true;
+        bool computeNormalsIfMissing = true;
+        bool computeTangents = true;
+        bool combineMeshes = false;
+        bool bakeNodeTransforms = true;
+        float animationSampleRate = 30.0f;
+        bool importAllAnimations = true;
+        std::vector<int> selectedAnimationIndices;
+    };
+
     template<MeshVertex VertexType_T>
     struct IGN_API MeshNode
     {
@@ -167,12 +184,13 @@ namespace ignite
         glm::mat4 local = glm::mat4(1.0f);
         glm::mat4 global = glm::mat4(1.0f);
         int32_t linkedJointIndex = -1;
+        bool isSkinned = false;
         AABB localAABB;
 
         void SetName(const std::string &name) { m_Name = name; }
         void SetMaterial(const AssetHandle &assetHandle);
 
-        const std::string &GetName() { return m_Name; }
+        const std::string &GetName() const { return m_Name; }
         const AssetHandle &GetMaterialAssetHandle() const { return m_MaterialHandle; }
 
     protected:
@@ -227,7 +245,17 @@ namespace ignite
         static AssetType GetStaticType() { return AssetType::Mesh; }
         virtual AssetType GetAssetType() override { return GetStaticType(); }
 
+        // void SetHierarchyNodes(const std::vector<MeshHierarchyNode> &nodes) { m_HierarchyNodes = nodes; }
+        // const std::vector<MehsHierarchyNode> &GetHierarchyNodes() { return m_HierarchyNodes; }
+
+        void SetPrefabHandle(AssetHandle prefabHandle) { m_PrefabHandle = prefabHandle; }
+        AssetHandle GetPrefabHandle() const { return m_PrefabHandle; }
+
         AABB localAABB;
+
+    protected:
+        // std::vector<MeshHierarchyNode> m_HierarchyNodes;
+        AssetHandle m_PrefabHandle = AssetHandle(0);
     };
 
     class IGN_API StaticMesh : public Mesh
