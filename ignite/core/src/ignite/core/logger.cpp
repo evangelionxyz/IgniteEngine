@@ -4,6 +4,9 @@
 
 #include <memory>
 #include <spdlog/sinks/base_sink.h>
+#if defined(IGN_PLATFORM_ANDROID) || defined(__ANDROID__)
+    #include <spdlog/sinks/android_sink.h>
+#endif
 #include <mutex>
 #include <vector>
 
@@ -38,6 +41,9 @@ struct LoggerImpl
     std::shared_ptr<spdlog::logger> logger;
     std::shared_ptr<spdlog::sinks::stdout_color_sink_mt> stdoutSink;
     std::shared_ptr<ignite::ImGuiConsoleSink> imguiSink;
+#if defined(IGN_PLATFORM_ANDROID) || defined(__ANDROID__)
+    std::shared_ptr<spdlog::sinks::android_sink_mt> androidSink;
+#endif
 };
 
 static LoggerImpl *impl = nullptr;
@@ -57,6 +63,12 @@ namespace ignite
 
         std::vector<spdlog::sink_ptr> sinks { impl->stdoutSink, impl->imguiSink };
 
+#if defined(IGN_PLATFORM_ANDROID) || defined(__ANDROID__)
+        impl->androidSink = std::make_shared<spdlog::sinks::android_sink_mt>("Ignite");
+        impl->androidSink->set_pattern("%v");
+        sinks.push_back(impl->androidSink);
+#endif
+
         impl->logger = std::make_shared<spdlog::logger>(
             "[IGNITE]",
             sinks.begin(), sinks.end()
@@ -71,6 +83,10 @@ namespace ignite
         {
             impl->stdoutSink->flush();
             impl->imguiSink->flush();
+#if defined(IGN_PLATFORM_ANDROID) || defined(__ANDROID__)
+            if (impl->androidSink)
+                impl->androidSink->flush();
+#endif
             impl->logger->flush();
             delete impl;
         }
