@@ -59,6 +59,7 @@ namespace ignite
         const char *GetRendererString() const override;
         bool IsDepthClampSupported() const override { return m_DepthClampSupported; }
         bool IsMultiViewportSupported() const override { return m_MultiViewportSupported; }
+        bool IsUpdateAfterBindSupported() const override { return m_UpdateAfterBindSupported; }
 
         bool IsVulkanInstanceExtensionEnabled(const char *extensionName) const override;
         bool IsVulkanDeviceExtensionEnabled(const char *extensionName) const override;
@@ -160,6 +161,7 @@ namespace ignite
 
         std::string m_RendererString;
         vk::Instance m_VulkanInstance;
+        uint32_t m_InstanceApiVersion = VK_API_VERSION_1_0;
         vk::DebugReportCallbackEXT m_DebugReportCallback;
 
         vk::PhysicalDevice m_VulkanPhysicalDevice;
@@ -213,6 +215,7 @@ namespace ignite
         uint32_t m_CurrentFrame = 0;
 
         bool m_BufferDeviceAddressSupported = false;
+        bool m_UpdateAfterBindSupported = false;
 
 #if defined(VK_HEADER_VERSION) && (VK_HEADER_VERSION >= 301)
         typedef vk::detail::DynamicLoader VulkanDynamicLoader;

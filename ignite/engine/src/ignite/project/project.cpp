@@ -839,6 +839,9 @@ R"(<Project>
 
     bool Project::IsCoreDependenciesUpToDate()
     {
+#ifdef IGN_PLATFORM_ANDROID
+        return true;
+#endif
         static std::array<std::string, 5> coreDeps =
         {
             "Ignite.ScriptEngine.dll",
@@ -1113,6 +1116,9 @@ R"(<Project>
 
     void Project::CopyCoreDependencies()
     {
+#ifdef IGN_PLATFORM_ANDROID
+        return;
+#endif
         const std::filesystem::path projectBinDir = GetScriptBinDirectory();
 
         // copy Ignite.ScriptEngine.dll to project dir
@@ -1414,6 +1420,9 @@ R"(<Project>
     void Project::GenerateProject()
     {
         CreateDirectories();
+#ifdef IGN_PLATFORM_ANDROID
+        return;
+#endif
 
         // Packaged runtime builds already ship the compiled script module without a .slnx
         std::filesystem::path solutionFilepath = GetSolutionFilepath();

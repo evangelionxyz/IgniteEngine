@@ -162,7 +162,10 @@ namespace ignite
         }
         else
         {
-            SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
+            SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE;
+#ifndef IGN_PLATFORM_ANDROID
+            windowFlags |= SDL_WINDOW_HIDDEN;
+#endif
             if (graphicsApi == nri::GraphicsAPI::VK)
             {
                 windowFlags |= SDL_WINDOW_VULKAN;
@@ -171,6 +174,7 @@ namespace ignite
             m_Window = SDL_CreateWindow(windowTitle, params.windowWidth, params.windowHeight, windowFlags);
             LOG_ASSERT(m_Window, "Failed to create SDL3 window\n");
 
+#ifndef IGN_PLATFORM_ANDROID
             if (params.startMaximized)
             {
                 SDL_MaximizeWindow(m_Window);
@@ -181,14 +185,24 @@ namespace ignite
                 SDL_SetWindowFullscreen(m_Window, SDL_WINDOW_FULLSCREEN);
             }
             else
+#endif
             {
-                int width, height;
-                SDL_GetWindowSize(m_Window, &width, &height);
-                deviceParams.backBufferWidth = width;
-                deviceParams.backBufferHeight = height;
+                int width = 0, height = 0;
+                SDL_GetWindowSizeInPixels(m_Window, &width, &height);
+                if (width <= 0 || height <= 0)
+                {
+                    SDL_GetWindowSize(m_Window, &width, &height);
+                }
+                if (width > 0 && height > 0)
+                {
+                    deviceParams.backBufferWidth = static_cast<uint32_t>(width);
+                    deviceParams.backBufferHeight = static_cast<uint32_t>(height);
+                }
             }
 
+#ifndef IGN_PLATFORM_ANDROID
             SDL_SetWindowPosition(m_Window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+#endif
 
 #if PLATFORM_WINDOWS
             HWND hwnd = GetNativeWindow();
@@ -568,15 +582,20 @@ namespace ignite
     {
         if (!m_Window)
             return;
+#ifndef IGN_PLATFORM_ANDROID
         if (!m_IsExternalWindow && !m_DeviceManager->GetDeviceParameters().startMaximized)
         {
-            int width, height;
+            int width = 0, height = 0;
             SDL_GetWindowSize(m_Window, &width, &height);
 
-            SDL_Rect rect;
-            SDL_GetDisplayBounds(0, &rect);
-            SDL_SetWindowPosition(m_Window, rect.w / 2 - width / 2, rect.h / 2 - height / 2);
+            SDL_Rect rect{};
+            const SDL_DisplayID primaryDisplay = SDL_GetPrimaryDisplay();
+            if (primaryDisplay != 0 && SDL_GetDisplayBounds(primaryDisplay, &rect))
+            {
+                SDL_SetWindowPosition(m_Window, rect.x + rect.w / 2 - width / 2, rect.y + rect.h / 2 - height / 2);
+            }
         }
+#endif
 
         m_IsVisible = true;
         if (!m_IsExternalWindow)

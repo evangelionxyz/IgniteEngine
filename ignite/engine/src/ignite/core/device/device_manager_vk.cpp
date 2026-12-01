@@ -187,11 +187,13 @@ namespace ignite
 
         if (!m_DeviceParameters.headlessDevice && !m_DeviceParameters.offscreen)
         {
+#ifndef IGN_PLATFORM_ANDROID
             // Need to adjust the swap chain format before creating the device because it affects physical device selection
             if (m_DeviceParameters.swapChainFormat == nri::Format::RGBA8_SRGB)
                 m_DeviceParameters.swapChainFormat = nri::Format::BGRA8_SRGB;
             else if (m_DeviceParameters.swapChainFormat == nri::Format::RGBA8_UNORM)
                 m_DeviceParameters.swapChainFormat = nri::Format::BGRA8_UNORM;
+#endif
 
             CHECK(CreateWindowSurface())
         }
@@ -223,6 +225,10 @@ namespace ignite
         vkExt.deviceExtensions = vecDeviceExt.data();
         vkExt.deviceExtensionNum = static_cast<uint32_t>(vecDeviceExt.size());
 
+        const vk::PhysicalDeviceProperties physProps = m_VulkanPhysicalDevice.getProperties();
+        const uint32_t effectiveVersion = std::min(m_InstanceApiVersion, physProps.apiVersion);
+        const uint8_t effectiveMinor = static_cast<uint8_t>(VK_API_VERSION_MINOR(effectiveVersion));
+
         nri::DeviceCreationVKDesc deviceCreationVKDesc{};
         deviceCreationVKDesc.callbackInterface = DefaultMessageCallback::GetInterface();
         deviceCreationVKDesc.vkInstance = (VKHandle)(VkInstance)m_VulkanInstance;
@@ -230,7 +236,11 @@ namespace ignite
         deviceCreationVKDesc.vkPhysicalDevice = (VKHandle)(VkPhysicalDevice)m_VulkanPhysicalDevice;
         deviceCreationVKDesc.queueFamilies = queueFamilies.data();
         deviceCreationVKDesc.queueFamilyNum = static_cast<uint32_t>(queueFamilies.size());
+#ifdef IGN_PLATFORM_ANDROID
+        deviceCreationVKDesc.minorVersion = std::min<uint8_t>(effectiveMinor, 3);
+#else
         deviceCreationVKDesc.minorVersion = 2;
+#endif
         deviceCreationVKDesc.vkExtensions = vkExt;
         deviceCreationVKDesc.vkBindingOffsets = { 128, 0, 256, 384 };
         deviceCreationVKDesc.enableNRIValidation = m_DeviceParameters.enableNRIValidation || m_DeviceParameters.enableNvrhiValidationLayer;
@@ -869,7 +879,11 @@ namespace ignite
             return false;
         }
 
+#ifdef IGN_PLATFORM_ANDROID
+        const uint32_t minimumVulkanVersion = VK_MAKE_API_VERSION(0, 1, 1, 0);
+#else
         const uint32_t minimumVulkanVersion = VK_MAKE_API_VERSION(0, 1, 4, 0);
+#endif
         if (applicationInfo.apiVersion < minimumVulkanVersion)
         {
             LOG_ASSERT(false, "The Vulkan API version supported on the system ({}.{}.{}) is too low, at least {}.{}.{} is required",
@@ -882,6 +896,8 @@ namespace ignite
             );
             return false;
         }
+
+        m_InstanceApiVersion = applicationInfo.apiVersion;
 
         LOG_INFO("Vulkan API version supported on the system ({}.{}.{})",
             VK_API_VERSION_MAJOR(applicationInfo.apiVersion),
@@ -994,9 +1010,14 @@ namespace ignite
     bool DeviceManager_VK::PickPhysicalDevice()
     {
         const auto requestedFormat = static_cast<vk::Format>(nriConvertNRIFormatToVK(m_DeviceParameters.swapChainFormat));
-        vk::Extent2D requestedExtent(m_DeviceParameters.backBufferWidth, m_DeviceParameters.backBufferHeight);
 
         auto devices = m_VulkanInstance.enumeratePhysicalDevices();
+        if (devices.empty())
+        {
+            LOG_ERROR("[Vulkan] No Vulkan physical devices found");
+            return false;
+        }
+
         int32_t adapterIndex = m_DeviceParameters.adapterIndex;
 
         int32_t firstDevice = 0;
@@ -1013,9 +1034,15 @@ namespace ignite
         std::stringstream errorStream;
         errorStream << "Cannot find a Vulkan device that supports all the required extensions and properties";
 
+        struct CandidateGPU
+        {
+            vk::PhysicalDevice device;
+            nri::Format swapChainFormat;
+        };
+
         // build a list of GPUs
-        std::vector<vk::PhysicalDevice> discreteGPUs;
-        std::vector<vk::PhysicalDevice> otherGPUs;
+        std::vector<CandidateGPU> discreteGPUs;
+        std::vector<CandidateGPU> otherGPUs;
         for (int32_t deviceIndex = firstDevice; deviceIndex <= lastDevice; ++deviceIndex)
         {
             const vk::PhysicalDevice &dev = devices[deviceIndex];
@@ -1025,6 +1052,10 @@ namespace ignite
 
             // check all required extensions are present
             std::unordered_set<std::string> requiredExtensions = enabledExtensions.device;
+            if (prop.apiVersion >= VK_API_VERSION_1_1)
+            {
+                requiredExtensions.erase(VK_KHR_MAINTENANCE1_EXTENSION_NAME);
+            }
             auto deviceExtensions = dev.enumerateDeviceExtensionProperties();
             for (const auto &ext : deviceExtensions)
             {
@@ -1044,6 +1075,17 @@ namespace ignite
             }
 
             auto deviceFeatures = dev.getFeatures();
+#ifdef IGN_PLATFORM_ANDROID
+            if (!deviceFeatures.samplerAnisotropy)
+            {
+                LOG_WARN("[Vulkan] Physical device '{}' does not support samplerAnisotropy", prop.deviceName.data());
+            }
+
+            if (!deviceFeatures.textureCompressionBC)
+            {
+                LOG_TRACE("[Vulkan] Physical device '{}' does not support textureCompressionBC", prop.deviceName.data());
+            }
+#else
             if (!deviceFeatures.samplerAnisotropy)
             {
                 // device is toaster oven
@@ -1056,6 +1098,7 @@ namespace ignite
                 errorStream << '\n' << "  - does not support textureCompressionBC";
                 deviceIsGood = false;
             }
+#endif
 
             if (!FindQueueFamilies(dev))
             {
@@ -1063,6 +1106,8 @@ namespace ignite
                 errorStream << '\n' << "  - does note support the necessary queue types";
                 deviceIsGood = false;
             }
+
+            nri::Format selectedSwapChainFormat = m_DeviceParameters.swapChainFormat;
 
             if (deviceIsGood && m_WindowSurface)
             {
@@ -1074,41 +1119,79 @@ namespace ignite
                 }
                 else
                 {
-                    // check that this device supports out intended swap chain creation parameters
+                    // check that this device supports our intended swap chain creation parameters
                     auto surfaceCaps = dev.getSurfaceCapabilitiesKHR(m_WindowSurface);
                     auto surfaceFmts = dev.getSurfaceFormatsKHR(m_WindowSurface);
 
-                    if (surfaceCaps.minImageCount > m_DeviceParameters.swapChainBufferCount || (surfaceCaps.maxImageCount < m_DeviceParameters.swapChainBufferCount && surfaceCaps.maxImageCount > 0))
+                    if (surfaceCaps.maxImageExtent.width == 0 || surfaceCaps.maxImageExtent.height == 0 ||
+                        (surfaceCaps.currentExtent.width != 0xFFFFFFFF &&
+                         (surfaceCaps.currentExtent.width == 0 || surfaceCaps.currentExtent.height == 0)))
                     {
-                        errorStream << '\n' << "  - cannot support the requested swap chain image count:";
-                        errorStream << " requested " << m_DeviceParameters.swapChainBufferCount << ", available " << surfaceCaps.minImageCount << " - " << surfaceCaps.maxImageCount;
-
+                        errorStream << '\n' << "  - invalid window surface extent";
                         deviceIsGood = false;
                     }
 
-                    if (surfaceCaps.minImageExtent.width > requestedExtent.width || surfaceCaps.minImageExtent.height > requestedExtent.height || surfaceCaps.maxImageExtent.width < requestedExtent.width || surfaceCaps.maxImageExtent.height < requestedExtent.height)
+                    auto hasSurfaceFormat = [&surfaceFmts](vk::Format fmt) -> bool
                     {
-                        errorStream << '\n' << "  - cannot support requested swap chain image size:";
-                        errorStream << " requested " << requestedExtent.width << "x" << requestedExtent.height << ", ";
-                        errorStream << " available " << surfaceCaps.minImageExtent.width << "x" << surfaceCaps.minImageExtent.height;
-                        errorStream << " - " << surfaceCaps.maxImageExtent.width << "x" << surfaceCaps.maxImageExtent.height;
-                        deviceIsGood = false;
-                    }
-
-                    bool surfaceFormatPresent = false;
-                    for (const vk::SurfaceFormatKHR &surfaceFmt : surfaceFmts)
-                    {
-                        if (surfaceFmt.format == requestedFormat)
+                        return std::any_of(surfaceFmts.begin(), surfaceFmts.end(), [fmt](const vk::SurfaceFormatKHR &surfaceFmt)
                         {
+                            return surfaceFmt.format == fmt;
+                        });
+                    };
+
+                    bool surfaceFormatPresent = hasSurfaceFormat(requestedFormat);
+                    if (!surfaceFormatPresent)
+                    {
+                        std::optional<nri::Format> swappedFormat;
+                        if (m_DeviceParameters.swapChainFormat == nri::Format::RGBA8_UNORM)
+                            swappedFormat = nri::Format::BGRA8_UNORM;
+                        else if (m_DeviceParameters.swapChainFormat == nri::Format::BGRA8_UNORM)
+                            swappedFormat = nri::Format::RGBA8_UNORM;
+                        else if (m_DeviceParameters.swapChainFormat == nri::Format::RGBA8_SRGB)
+                            swappedFormat = nri::Format::BGRA8_SRGB;
+                        else if (m_DeviceParameters.swapChainFormat == nri::Format::BGRA8_SRGB)
+                            swappedFormat = nri::Format::RGBA8_SRGB;
+
+                        if (swappedFormat.has_value() && hasSurfaceFormat(static_cast<vk::Format>(nriConvertNRIFormatToVK(*swappedFormat))))
+                        {
+                            selectedSwapChainFormat = *swappedFormat;
                             surfaceFormatPresent = true;
-                            break;
+                        }
+                        else
+                        {
+                            for (const vk::SurfaceFormatKHR &surfaceFmt : surfaceFmts)
+                            {
+                                switch (surfaceFmt.format)
+                                {
+                                case vk::Format::eR8G8B8A8Unorm:
+                                    selectedSwapChainFormat = nri::Format::RGBA8_UNORM;
+                                    surfaceFormatPresent = true;
+                                    break;
+                                case vk::Format::eB8G8R8A8Unorm:
+                                    selectedSwapChainFormat = nri::Format::BGRA8_UNORM;
+                                    surfaceFormatPresent = true;
+                                    break;
+                                case vk::Format::eR8G8B8A8Srgb:
+                                    selectedSwapChainFormat = nri::Format::RGBA8_SRGB;
+                                    surfaceFormatPresent = true;
+                                    break;
+                                case vk::Format::eB8G8R8A8Srgb:
+                                    selectedSwapChainFormat = nri::Format::BGRA8_SRGB;
+                                    surfaceFormatPresent = true;
+                                    break;
+                                default:
+                                    break;
+                                }
+                                if (surfaceFormatPresent)
+                                    break;
+                            }
                         }
                     }
 
                     if (!surfaceFormatPresent)
                     {
-                        // can't create a swapchain using the format requested
-                        errorStream << '\n' << "  - does not support the requested swap chain format";
+                        // can't create a swapchain using a compatible 8-bit format
+                        errorStream << '\n' << "  - does not support a compatible swap chain format";
                         deviceIsGood = false;
                     }
 
@@ -1124,30 +1207,39 @@ namespace ignite
             if (!deviceIsGood)
                 continue;
 
+            CandidateGPU candidate{ dev, selectedSwapChainFormat };
             if (prop.deviceType == vk::PhysicalDeviceType::eDiscreteGpu)
             {
-                discreteGPUs.push_back(dev);
+                discreteGPUs.push_back(candidate);
             }
             else
             {
-                otherGPUs.push_back(dev);
+                otherGPUs.push_back(candidate);
             }
         }
 
         // pick up first discrete GPU if it exists, otherwise the first integrated GPU
+        auto selectCandidate = [this](const CandidateGPU &candidate)
+        {
+            if (candidate.swapChainFormat != m_DeviceParameters.swapChainFormat)
+            {
+                LOG_WARN("[Vulkan] Adjusted swapchain format from {} to {} for surface compatibility",
+                    static_cast<uint32_t>(m_DeviceParameters.swapChainFormat),
+                    static_cast<uint32_t>(candidate.swapChainFormat));
+                m_DeviceParameters.swapChainFormat = candidate.swapChainFormat;
+            }
+            m_VulkanPhysicalDevice = candidate.device;
+        };
+
         if (!discreteGPUs.empty())
         {
-            uint32_t selectedIndex = 0;
-            m_VulkanPhysicalDevice = discreteGPUs[selectedIndex];
-
+            selectCandidate(discreteGPUs[0]);
             return true;
         }
 
         if (!otherGPUs.empty())
         {
-            uint32_t selectedIndex = 0;
-            m_VulkanPhysicalDevice = otherGPUs[selectedIndex];
-
+            selectCandidate(otherGPUs[0]);
             return true;
         }
 
@@ -1157,6 +1249,11 @@ namespace ignite
 
     bool DeviceManager_VK::FindQueueFamilies(vk::PhysicalDevice physicalDevice)
     {
+        m_GraphicsQueueFamily = -1;
+        m_ComputeQueueFamily = -1;
+        m_TransferQueueFamily = -1;
+        m_PresentQueueFamily = -1;
+
         auto props = physicalDevice.getQueueFamilyProperties();
 
         for (int i = 0; i < int(props.size()); i++)
@@ -1195,7 +1292,10 @@ namespace ignite
 
             if (m_PresentQueueFamily == -1 && !m_DeviceParameters.headlessDevice && !m_DeviceParameters.offscreen)
             {
-                if (queueFamily.queueCount > 0 && SDL_Vulkan_GetPresentationSupport(m_VulkanInstance, physicalDevice, i))
+                const bool presentSupported = m_WindowSurface
+                    ? static_cast<bool>(physicalDevice.getSurfaceSupportKHR(i, m_WindowSurface))
+                    : SDL_Vulkan_GetPresentationSupport(m_VulkanInstance, physicalDevice, i);
+                if (queueFamily.queueCount > 0 && presentSupported)
                 {
                     m_PresentQueueFamily = i;
                 }
@@ -1219,9 +1319,13 @@ namespace ignite
 
         // figure out which optional extensions are supported
         auto deviceExtensions = m_VulkanPhysicalDevice.enumerateDeviceExtensionProperties();
+        bool maintenance1Advertised = false;
         for (const auto &ext : deviceExtensions)
         {
             const std::string name = ext.extensionName;
+            if (name == VK_KHR_MAINTENANCE1_EXTENSION_NAME)
+                maintenance1Advertised = true;
+
             if (optionalExtensions.device.contains(name))
             {
                 if (name == VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME && m_DeviceParameters.headlessDevice)
@@ -1236,12 +1340,17 @@ namespace ignite
             }
         }
 
+        const vk::PhysicalDeviceProperties physicalDeviceProperties = m_VulkanPhysicalDevice.getProperties();
+        if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1 && !maintenance1Advertised)
+        {
+            enabledExtensions.device.erase(VK_KHR_MAINTENANCE1_EXTENSION_NAME);
+        }
+
         if (!m_DeviceParameters.headlessDevice)
         {
             enabledExtensions.device.insert(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         }
 
-        const vk::PhysicalDeviceProperties physicalDeviceProperties = m_VulkanPhysicalDevice.getProperties();
         m_RendererString = std::string(physicalDeviceProperties.deviceName.data());
 
         bool accelStructSupported = false;
@@ -1303,6 +1412,10 @@ namespace ignite
         auto dynamicRenderingFeatures = vk::PhysicalDeviceDynamicRenderingFeatures();
         // determine support for aftermath
         auto aftermathPhysicalFeatures  = vk::PhysicalDeviceDiagnosticsConfigFeaturesNV();
+        // determine support for mutable descriptor type
+        auto mutableDescriptorPhysicalFeatures = vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT();
+        // determine support for Vulkan 1.3 features
+        auto vulkan13PhysicalFeatures = vk::PhysicalDeviceVulkan13Features();
         // determine support for Vulkan 1.2 features (update after bind, descriptor indexing, BDA, etc.)
         auto vulkan12PhysicalFeatures = vk::PhysicalDeviceVulkan12Features();
         // determine support for Vulkan 1.1 features (16-bit storage)
@@ -1310,10 +1423,12 @@ namespace ignite
 
         // put the user provided extension structure at the end of the chain
         pNext = m_DeviceParameters.physicalDeviceFeatures2Extensions;
-        APPEND_EXTENSION(maintenance4Supported, maintenance4Features);
+        APPEND_EXTENSION(physicalDeviceProperties.apiVersion < VK_API_VERSION_1_3 && maintenance4Supported, maintenance4Features);
         APPEND_EXTENSION(physicalDeviceProperties.apiVersion < VK_API_VERSION_1_3 && synchronization2Supported, synchronization2Features);
         APPEND_EXTENSION(physicalDeviceProperties.apiVersion < VK_API_VERSION_1_3 && dynamicRenderingSupported, dynamicRenderingFeatures);
         APPEND_EXTENSION(aftermathSupported, aftermathPhysicalFeatures);
+        APPEND_EXTENSION(mutableDescriptorSupported, mutableDescriptorPhysicalFeatures);
+        APPEND_EXTENSION(physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_3, vulkan13PhysicalFeatures);
         APPEND_EXTENSION(physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2, vulkan12PhysicalFeatures);
         APPEND_EXTENSION(physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1, vulkan11PhysicalFeatures);
 
@@ -1366,16 +1481,16 @@ namespace ignite
             .setPrimitiveFragmentShadingRate(true)
             .setAttachmentFragmentShadingRate(true);
         auto vulkan13features = vk::PhysicalDeviceVulkan13Features()
-            .setSynchronization2(synchronization2Supported)
-            .setDynamicRendering(true)
-            .setShaderDemoteToHelperInvocation(true)
-            .setMaintenance4(maintenance4Features.maintenance4);
+            .setSynchronization2(vulkan13PhysicalFeatures.synchronization2)
+            .setDynamicRendering(vulkan13PhysicalFeatures.dynamicRendering)
+            .setShaderDemoteToHelperInvocation(vulkan13PhysicalFeatures.shaderDemoteToHelperInvocation)
+            .setMaintenance4(vulkan13PhysicalFeatures.maintenance4);
         auto aftermathFeatures = vk::DeviceDiagnosticsConfigCreateInfoNV()
             .setFlags(vk::DeviceDiagnosticsConfigFlagBitsNV::eEnableResourceTracking
             | vk::DeviceDiagnosticsConfigFlagBitsNV::eEnableShaderDebugInfo
             | vk::DeviceDiagnosticsConfigFlagBitsNV::eEnableShaderErrorReporting);
         auto mutableDescriptorFeatures = vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT()
-            .setMutableDescriptorType(true);
+            .setMutableDescriptorType(mutableDescriptorPhysicalFeatures.mutableDescriptorType);
 
 
         pNext = nullptr;
@@ -1392,27 +1507,28 @@ namespace ignite
         APPEND_EXTENSION(physicalDeviceProperties.apiVersion < VK_API_VERSION_1_3 && dynamicRenderingSupported && dynamicRenderingFeatures.dynamicRendering, dynamicRenderingFeatures);
         APPEND_EXTENSION(physicalDeviceProperties.apiVersion < VK_API_VERSION_1_3 && maintenance4Supported && maintenance4Features.maintenance4, maintenance4Features);
         APPEND_EXTENSION(aftermathSupported, aftermathFeatures);
-        APPEND_EXTENSION(mutableDescriptorSupported, mutableDescriptorFeatures);
+        APPEND_EXTENSION(mutableDescriptorSupported && mutableDescriptorPhysicalFeatures.mutableDescriptorType, mutableDescriptorFeatures);
 
 #undef APPEND_EXTENSION
 
-        m_DepthClampSupported = physicalDeviceFeatures2.features.depthClamp;
-        m_MultiViewportSupported = physicalDeviceFeatures2.features.multiViewport;
+        const auto &supportedFeatures = physicalDeviceFeatures2.features;
+        m_DepthClampSupported = supportedFeatures.depthClamp;
+        m_MultiViewportSupported = supportedFeatures.multiViewport;
 
         auto deviceFeatures = vk::PhysicalDeviceFeatures()
-            .setIndependentBlend(true)
-            .setShaderImageGatherExtended(true)
-            .setSamplerAnisotropy(true)
-            .setTessellationShader(true)
-            .setTextureCompressionBC(true)
-            .setGeometryShader(true)
-            .setImageCubeArray(true)
-            .setShaderInt16(true)
-            .setShaderInt64(physicalDeviceFeatures2.features.shaderInt64)
-            .setFillModeNonSolid(true)
-            .setFragmentStoresAndAtomics(true)
-            .setDualSrcBlend(true)
-            .setVertexPipelineStoresAndAtomics(true)
+            .setIndependentBlend(supportedFeatures.independentBlend)
+            .setShaderImageGatherExtended(supportedFeatures.shaderImageGatherExtended)
+            .setSamplerAnisotropy(supportedFeatures.samplerAnisotropy)
+            .setTessellationShader(supportedFeatures.tessellationShader)
+            .setTextureCompressionBC(supportedFeatures.textureCompressionBC)
+            .setGeometryShader(supportedFeatures.geometryShader)
+            .setImageCubeArray(supportedFeatures.imageCubeArray)
+            .setShaderInt16(supportedFeatures.shaderInt16)
+            .setShaderInt64(supportedFeatures.shaderInt64)
+            .setFillModeNonSolid(supportedFeatures.fillModeNonSolid)
+            .setFragmentStoresAndAtomics(supportedFeatures.fragmentStoresAndAtomics)
+            .setDualSrcBlend(supportedFeatures.dualSrcBlend)
+            .setVertexPipelineStoresAndAtomics(supportedFeatures.vertexPipelineStoresAndAtomics)
             .setDepthClamp(m_DepthClampSupported)
             .setMultiViewport(m_MultiViewportSupported);
 
@@ -1424,8 +1540,7 @@ namespace ignite
         const bool storageBuffer16BitAccessSupported = vulkan11PhysicalFeatures.storageBuffer16BitAccess
             || (storage16BitSupported && physicalDeviceProperties.apiVersion < VK_API_VERSION_1_1);
         auto vulkan11features = vk::PhysicalDeviceVulkan11Features()
-            .setStorageBuffer16BitAccess(storageBuffer16BitAccessSupported)
-            .setPNext(pNext);
+            .setStorageBuffer16BitAccess(storageBuffer16BitAccessSupported);
 
         // Vulkan memory model / scalar block layout / 8-bit storage are needed by the shader toolchain
         // (and by GPU-Assisted Validation). They are requested only when the device reports support, which
@@ -1447,8 +1562,18 @@ namespace ignite
             .setVulkanMemoryModel(vulkan12PhysicalFeatures.vulkanMemoryModel)
             .setVulkanMemoryModelDeviceScope(vulkan12PhysicalFeatures.vulkanMemoryModelDeviceScope)
             .setStorageBuffer8BitAccess(vulkan12PhysicalFeatures.storageBuffer8BitAccess)
-            .setBufferDeviceAddress(accelStructSupported ? vulkan12PhysicalFeatures.bufferDeviceAddress : VK_FALSE)
-            .setPNext(&vulkan11features);
+            .setBufferDeviceAddress(accelStructSupported ? vulkan12PhysicalFeatures.bufferDeviceAddress : VK_FALSE);
+
+        if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1)
+        {
+            vulkan11features.setPNext(pNext);
+            pNext = &vulkan11features;
+        }
+        if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2)
+        {
+            vulkan12features.setPNext(pNext);
+            pNext = &vulkan12features;
+        }
 
         auto layerVec = StringSetToVector(enabledExtensions.layers);
         auto extVec = StringSetToVector(enabledExtensions.device);
@@ -1459,7 +1584,7 @@ namespace ignite
             .setPEnabledFeatures(&deviceFeatures)
             .setEnabledExtensionCount(static_cast<uint32_t>(extVec.size()))
             .setPpEnabledExtensionNames(extVec.data())
-            .setPNext(&vulkan12features);
+            .setPNext(pNext);
 
         if (m_DeviceParameters.deviceCreateInfoCallback)
             m_DeviceParameters.deviceCreateInfoCallback(deviceDesc);
@@ -1481,8 +1606,9 @@ namespace ignite
 
         VULKAN_HPP_DEFAULT_DISPATCHER.init(m_VulkanDevice);
 
-        // remember the bufferDeviceAddress feature enable
-        m_BufferDeviceAddressSupported = vulkan12features.bufferDeviceAddress;
+        // remember the bufferDeviceAddress and update-after-bind feature enablement
+        m_BufferDeviceAddressSupported = (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) && vulkan12features.bufferDeviceAddress;
+        m_UpdateAfterBindSupported = (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) && vulkan12features.descriptorBindingSampledImageUpdateAfterBind;
 
         LOG_INFO("Created Vulkan device: {}", m_RendererString.c_str());
 
@@ -1522,10 +1648,24 @@ namespace ignite
         {
             return mode == VK_PRESENT_MODE_FIFO_KHR;
         });
+        const bool supportImmediate = std::ranges::any_of(presentModes, [](const VkPresentModeKHR mode)
+        {
+            return mode == VK_PRESENT_MODE_IMMEDIATE_KHR;
+        });
+        const bool supportMailbox = std::ranges::any_of(presentModes, [](const VkPresentModeKHR mode)
+        {
+            return mode == VK_PRESENT_MODE_MAILBOX_KHR;
+        });
 
-        const vk::PresentModeKHR optimalPresentMode = (m_DeviceParameters.vsyncEnable && supportVSync)
-            ? vk::PresentModeKHR::eFifo
-            : vk::PresentModeKHR::eImmediate;
+        vk::PresentModeKHR optimalPresentMode = vk::PresentModeKHR::eFifo;
+        if (m_DeviceParameters.vsyncEnable && supportVSync)
+            optimalPresentMode = vk::PresentModeKHR::eFifo;
+        else if (supportImmediate)
+            optimalPresentMode = vk::PresentModeKHR::eImmediate;
+        else if (supportMailbox)
+            optimalPresentMode = vk::PresentModeKHR::eMailbox;
+        else
+            optimalPresentMode = vk::PresentModeKHR::eFifo;
 
         vk::Extent2D extent;
         if (capabilities.currentExtent.width != 0xFFFFFFFF)
@@ -1546,20 +1686,41 @@ namespace ignite
         m_DeviceParameters.backBufferWidth = extent.width;
         m_DeviceParameters.backBufferHeight = extent.height;
 
+        uint32_t desiredImageCount = std::max(m_DeviceParameters.swapChainBufferCount, capabilities.minImageCount);
+        if (capabilities.maxImageCount > 0)
+        {
+            desiredImageCount = std::min(desiredImageCount, capabilities.maxImageCount);
+        }
+        m_DeviceParameters.swapChainBufferCount = desiredImageCount;
+
+        vk::CompositeAlphaFlagBitsKHR compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque;
+        if (capabilities.supportedCompositeAlpha & vk::CompositeAlphaFlagBitsKHR::eOpaque)
+            compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque;
+        else if (capabilities.supportedCompositeAlpha & vk::CompositeAlphaFlagBitsKHR::eInherit)
+            compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eInherit;
+        else if (capabilities.supportedCompositeAlpha & vk::CompositeAlphaFlagBitsKHR::ePreMultiplied)
+            compositeAlpha = vk::CompositeAlphaFlagBitsKHR::ePreMultiplied;
+        else if (capabilities.supportedCompositeAlpha & vk::CompositeAlphaFlagBitsKHR::ePostMultiplied)
+            compositeAlpha = vk::CompositeAlphaFlagBitsKHR::ePostMultiplied;
+
+        vk::ImageUsageFlags imageUsage = vk::ImageUsageFlagBits::eColorAttachment;
+        if (capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eTransferDst)
+            imageUsage |= vk::ImageUsageFlagBits::eTransferDst;
+
         auto desc = vk::SwapchainCreateInfoKHR()
             .setSurface(m_WindowSurface)
-            .setMinImageCount(m_DeviceParameters.swapChainBufferCount)
+            .setMinImageCount(desiredImageCount)
             .setImageFormat(m_SwapChainFormat.format)
             .setImageColorSpace(m_SwapChainFormat.colorSpace)
             .setImageExtent(extent)
             .setImageArrayLayers(1)
-            .setImageUsage(vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferDst)
+            .setImageUsage(imageUsage)
             .setImageSharingMode(enableSwapChainSharing ? vk::SharingMode::eConcurrent : vk::SharingMode::eExclusive)
             .setFlags(vk::SwapchainCreateFlagBitsKHR(0))
             .setQueueFamilyIndexCount(enableSwapChainSharing ? uint32_t(queues.size()) : 0)
             .setPQueueFamilyIndices(enableSwapChainSharing ? queues.data() : nullptr)
             .setPreTransform(capabilities.currentTransform)
-            .setCompositeAlpha(vk::CompositeAlphaFlagBitsKHR::eOpaque)
+            .setCompositeAlpha(compositeAlpha)
             .setPresentMode(optimalPresentMode)
             .setClipped(VK_TRUE)
             .setOldSwapchain(VK_NULL_HANDLE);
@@ -1590,7 +1751,7 @@ namespace ignite
             texVKDesc.vkImage = (uint64_t)(VkImage)image;
             texVKDesc.vkFormat = (int32_t)m_SwapChainFormat.format;
             texVKDesc.vkImageType = (int32_t)VK_IMAGE_TYPE_2D;
-            texVKDesc.vkImageUsageFlags = (uint32_t)(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            texVKDesc.vkImageUsageFlags = static_cast<uint32_t>(imageUsage);
             texVKDesc.width = static_cast<nri::Dim_t>(m_DeviceParameters.backBufferWidth);
             texVKDesc.height = static_cast<nri::Dim_t>(m_DeviceParameters.backBufferHeight);
             texVKDesc.depth = 1;

@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -64,13 +65,16 @@ namespace ignite::vfs
     // the extracted root directory (or empty if no pack was found).
     IGN_API std::filesystem::path BootstrapGamePack(const std::filesystem::path &searchDir = {});
 
-    // Read-only file system backed by a .ignpak archive (file on disk or in-memory blob,
-    // e.g. an AAsset buffer on Android).
+    // Read-only file system backed by a .ignpak archive (file on disk, in-memory blob,
+    // or a stream callback such as an SDL_IOStream asset on Android).
     class IGN_API PackFileSystem : public IFileSystem
     {
     public:
+        using RawReadFn = std::function<bool(uint64_t offset, void *dst, uint64_t size)>;
+
         static Ref<PackFileSystem> OpenFromFile(const std::filesystem::path &packPath);
         static Ref<PackFileSystem> OpenFromMemory(std::vector<uint8_t> blob);
+        static Ref<PackFileSystem> OpenFromStream(uint64_t packSize, RawReadFn reader);
 
         virtual bool DirectoryExists(const std::filesystem::path &path) override;
         virtual bool FileExists(const std::filesystem::path &path) override;
@@ -98,6 +102,7 @@ namespace ignite::vfs
 
         std::filesystem::path m_PackPath;
         std::vector<uint8_t> m_Blob; // used when opened from memory
+        RawReadFn m_StreamReader;    // used when opened from a stream
         bool m_InMemory = false;
         std::mutex m_IoMutex;
         uint64_t m_PackSize = 0;

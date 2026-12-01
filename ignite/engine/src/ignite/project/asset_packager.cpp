@@ -69,19 +69,24 @@ namespace ignite
             if (!std::filesystem::is_directory(srcDir, ec))
                 return;
 
+            const bool excludeExists = !excludeFile.empty() && std::filesystem::exists(excludeFile, ec);
+            ec.clear();
+
             for (const auto &entry : std::filesystem::recursive_directory_iterator(srcDir, std::filesystem::directory_options::skip_permission_denied, ec))
             {
                 if (ec)
                     break;
-                if (!entry.is_regular_file(ec))
+
+                std::error_code itemEc;
+                if (!entry.is_regular_file(itemEc) || itemEc)
                     continue;
-                if (!excludeFile.empty() && std::filesystem::equivalent(entry.path(), excludeFile, ec))
+                if (excludeExists && std::filesystem::equivalent(entry.path(), excludeFile, itemEc) && !itemEc)
                     continue;
                 if (filter && !filter(entry.path()))
                     continue;
 
-                const std::filesystem::path rel = std::filesystem::relative(entry.path(), srcDir, ec);
-                if (ec)
+                const std::filesystem::path rel = std::filesystem::relative(entry.path(), srcDir, itemEc);
+                if (itemEc)
                     continue;
 
                 AssetPackager::SourceFile f;
@@ -303,16 +308,20 @@ namespace ignite
 
                 for (const auto &entry : std::filesystem::directory_iterator(shaderDir, ec))
                 {
-                    if (ec || !entry.is_regular_file(ec))
+                    if (ec)
+                        break;
+
+                    std::error_code itemEc;
+                    if (!entry.is_regular_file(itemEc) || itemEc)
                         continue;
                     const std::string fname = Lower(entry.path().filename().string());
                     if (!fname.ends_with(".hlsl"))
                         continue;
-                    if (std::filesystem::file_size(entry.path(), ec) == 0 || ec)
+                    if (std::filesystem::file_size(entry.path(), itemEc) == 0 || itemEc)
                         continue; // skip empty placeholder shader files (e.g. ssao.vertex.hlsl)
 
                     const std::filesystem::path spv = binDir / entry.path().filename().replace_extension(".spirv");
-                    if (std::filesystem::is_regular_file(spv, ec))
+                    if (std::filesystem::is_regular_file(spv, itemEc) && !itemEc)
                         continue;
 
                     UMBRA_ShaderType stage = UMBRA_SHADER_TYPE_VERTEX;
@@ -325,7 +334,7 @@ namespace ignite
                     if (knownStage)
                     {
                         const std::vector<uint8_t> bytecode = Shader::CompileOrGetShader(entry.path(), stage, false, "main");
-                        if (!bytecode.empty() && !std::filesystem::is_regular_file(spv, ec))
+                        if (!bytecode.empty() && !std::filesystem::is_regular_file(spv, itemEc))
                         {
                             std::ofstream spvOut(spv, std::ios::binary | std::ios::trunc);
                             if (spvOut.is_open())
@@ -333,7 +342,7 @@ namespace ignite
                         }
                     }
 
-                    if (!std::filesystem::is_regular_file(spv, ec))
+                    if (!std::filesystem::is_regular_file(spv, itemEc))
                         shaderReport.warnings.push_back("Shader '" + entry.path().filename().string() + "' could not be pre-compiled to .spirv");
                 }
             }

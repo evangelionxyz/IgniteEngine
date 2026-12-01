@@ -1090,7 +1090,8 @@ namespace ignite
 
             const std::string dotnetCfg = config.android.releaseBuild ? "Release" : "Debug";
             std::filesystem::create_directories(csharpBinDir, ec);
-            bool managedCopied = false;
+            bool sharedScriptEngineCopied = false;
+            const bool multiAbi = abis.size() > 1;
 
             const size_t abiCount = std::max<size_t>(1, abis.size());
             for (size_t abiIdx = 0; abiIdx < abis.size(); ++abiIdx)
@@ -1126,7 +1127,11 @@ namespace ignite
                     return false;
                 }
 
+                const std::filesystem::path abiManagedDir = multiAbi ? (csharpBinDir / abi) : csharpBinDir;
+                std::filesystem::create_directories(abiManagedDir, ec);
+
                 // Copy CoreCLR native shared libraries (.so) into jniLibs/<abi>/
+                // and ABI-specific managed BCL + host configs into Bin/<abi>/ (or Bin/ for single-ABI).
                 for (const auto &entry : std::filesystem::directory_iterator(pubDir, ec))
                 {
                     if (ec || !entry.is_regular_file(ec))
@@ -1137,19 +1142,24 @@ namespace ignite
                     {
                         CopySingleFile(entry.path(), jniLibsRoot / abi / filename, result, ec);
                     }
-                    else if (!managedCopied && (ext == ".dll" || filename.ends_with(".json")))
+                    else if (ext == ".dll" || filename.ends_with(".json"))
                     {
                         // Rename IgniteMobileHost.runtimeconfig.json -> MochiSharp.Managed.runtimeconfig.json
-                        // so hostfxr loads self-contained BCL directly from Bin/ without shared/ lookup.
+                        // so hostfxr loads self-contained BCL directly from the managed directory without shared/ lookup.
                         if (filename == "IgniteMobileHost.runtimeconfig.json")
-                            CopySingleFile(entry.path(), csharpBinDir / "MochiSharp.Managed.runtimeconfig.json", result, ec);
+                            CopySingleFile(entry.path(), abiManagedDir / "MochiSharp.Managed.runtimeconfig.json", result, ec);
                         else if (filename == "IgniteMobileHost.deps.json")
-                            CopySingleFile(entry.path(), csharpBinDir / "MochiSharp.Managed.deps.json", result, ec);
+                            CopySingleFile(entry.path(), abiManagedDir / "MochiSharp.Managed.deps.json", result, ec);
                         else if (!filename.starts_with("IgniteMobileHost"))
+                            CopySingleFile(entry.path(), abiManagedDir / filename, result, ec);
+
+                        if (multiAbi && !sharedScriptEngineCopied && filename == "Ignite.ScriptEngine.dll")
+                        {
                             CopySingleFile(entry.path(), csharpBinDir / filename, result, ec);
+                            sharedScriptEngineCopied = true;
+                        }
                     }
                 }
-                managedCopied = true;
             }
 
             // Include the project's compiled C# script assembly under Bin/<Config>/

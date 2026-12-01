@@ -345,6 +345,46 @@ TEST(AssetPackager, WritePackRoundTripThroughPackFileSystem)
     EXPECT_EQ(memPack->ExtractAll(extractDir), 0);
     EXPECT_EQ(memPack->ExtractAll(extractDir, true), 2);
 
+    // Streaming open (Android SDL_IOStream path) + cached stamp skip avoids reading payloads
+    const uint64_t packFileSize = std::filesystem::file_size(cfg.outputPackPath, ec);
+    ASSERT_FALSE(ec);
+    ASSERT_GT(packFileSize, sizeof(vfs::PackHeader));
+
+    auto makeStreamReader = [&](size_t &bytesRead) -> vfs::PackFileSystem::RawReadFn
+    {
+        auto stream = std::make_shared<std::ifstream>(cfg.outputPackPath, std::ios::binary);
+        return [stream, &bytesRead](uint64_t offset, void *dst, uint64_t size) -> bool
+        {
+            if (!stream || !stream->is_open())
+                return false;
+            stream->clear();
+            stream->seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+            stream->read(static_cast<char *>(dst), static_cast<std::streamsize>(size));
+            if (!(stream->good() || stream->gcount() == static_cast<std::streamsize>(size)))
+                return false;
+            bytesRead += static_cast<size_t>(size);
+            return true;
+        };
+    };
+
+    size_t streamBytesRead1 = 0;
+    auto streamPack1 = vfs::PackFileSystem::OpenFromStream(packFileSize, makeStreamReader(streamBytesRead1));
+    ASSERT_NE(streamPack1, nullptr);
+    EXPECT_LT(streamBytesRead1, packFileSize);
+
+    const Buffer streamedScene = streamPack1->ReadFile("Assets/Scenes/Main.ixscene");
+    ASSERT_EQ(streamedScene.Size(), sceneText.size());
+    EXPECT_EQ(std::memcmp(streamedScene.Data(), sceneText.data(), sceneText.size()), 0);
+
+    const std::filesystem::path streamExtractDir = tempDir / "stream_extracted";
+    EXPECT_EQ(streamPack1->ExtractAll(streamExtractDir), 2);
+
+    size_t streamBytesRead2 = 0;
+    auto streamPack2 = vfs::PackFileSystem::OpenFromStream(packFileSize, makeStreamReader(streamBytesRead2));
+    ASSERT_NE(streamPack2, nullptr);
+    EXPECT_EQ(streamPack2->ExtractAll(streamExtractDir), 0);
+    EXPECT_LT(streamBytesRead2, packFileSize);
+
     std::filesystem::remove_all(tempDir, ec);
 }
 
@@ -469,6 +509,14 @@ TEST(AssetPackager, AndroidToolchainDiscoveryAndProjectExport)
         EXPECT_TRUE(pack->FileExists("AndroidTestGame.ixproj"));
         EXPECT_TRUE(pack->FileExists("Assets/Scenes/Start.ixscene"));
         EXPECT_TRUE(pack->FileExists("Scripts/main.lua"));
+
+        int spirvCount = 0;
+        pack->EnumerateFiles("resources/shaders/bin", { ".spirv" }, [&](std::string_view) { ++spirvCount; });
+        EXPECT_GT(spirvCount, 0);
+        if (std::filesystem::is_regular_file("resources/shaders/bin/jfa_seed.compute.spirv", ec))
+        {
+            EXPECT_TRUE(pack->FileExists("resources/shaders/bin/jfa_seed.compute.spirv"));
+        }
     }
 
     Project::CloseActive();

@@ -56,6 +56,10 @@ namespace ignite
         static std::vector<DeferredFree> s_DeferredFrees;
         static uint32_t s_CurrentFrame;
         static uint32_t s_NextIndex;
+        static uint32_t s_Capacity;
+        static bool s_UseMutable;
+        static bool s_AllowUpdateAfterSet;
+        static bool s_PartiallyBound;
         static std::mutex s_Mutex;
         static bool s_Initialized;
         static bool s_FallbackBound;

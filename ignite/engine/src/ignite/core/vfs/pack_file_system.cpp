@@ -14,7 +14,9 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <set>
+#include <unordered_set>
 
 namespace ignite::vfs
 {
@@ -84,6 +86,20 @@ namespace ignite::vfs
         return fs;
     }
 
+    Ref<PackFileSystem> PackFileSystem::OpenFromStream(uint64_t packSize, RawReadFn reader)
+    {
+        if (!reader || packSize < sizeof(PackHeader))
+            return nullptr;
+
+        Ref<PackFileSystem> fs(new PackFileSystem());
+        fs->m_StreamReader = std::move(reader);
+        fs->m_InMemory = false;
+        fs->m_PackSize = packSize;
+        if (!fs->Parse())
+            return nullptr;
+        return fs;
+    }
+
     bool PackFileSystem::ReadRaw(uint64_t offset, void *dst, uint64_t size)
     {
         if (offset > m_PackSize || size > m_PackSize - offset)
@@ -95,6 +111,12 @@ namespace ignite::vfs
         {
             std::memcpy(dst, m_Blob.data() + offset, static_cast<size_t>(size));
             return true;
+        }
+
+        if (m_StreamReader)
+        {
+            std::lock_guard<std::mutex> lock(m_IoMutex);
+            return m_StreamReader(offset, dst, size);
         }
 
         std::lock_guard<std::mutex> lock(m_IoMutex);
@@ -188,6 +210,7 @@ namespace ignite::vfs
             return -1;
 
         int count = 0;
+        std::unordered_set<std::string> createdDirs;
         for (const auto &[path, entry] : m_Entries)
         {
             Buffer data = ReadFile(path);
@@ -197,7 +220,12 @@ namespace ignite::vfs
                 return -1;
             }
             const std::filesystem::path target = dstDir / std::filesystem::path(path);
-            std::filesystem::create_directories(target.parent_path(), ec);
+            const std::filesystem::path parentDir = target.parent_path();
+            const std::string parentKey = parentDir.generic_string();
+            if (createdDirs.insert(parentKey).second)
+            {
+                std::filesystem::create_directories(parentDir, ec);
+            }
             std::ofstream out(target, std::ios::binary | std::ios::trunc);
             if (!out.is_open())
                 return -1;
@@ -318,24 +346,42 @@ namespace ignite::vfs
         if (!internalPath || internalPath[0] == '\0')
             return {};
 
-        SDL_IOStream *io = SDL_IOFromFile("game.ignpak", "rb");
-        if (!io)
+        SDL_IOStream *rawIo = SDL_IOFromFile("game.ignpak", "rb");
+        if (!rawIo)
             return {};
 
-        const Sint64 size = SDL_GetIOSize(io);
+        std::shared_ptr<SDL_IOStream> io(rawIo, [](SDL_IOStream *s)
+        {
+            if (s)
+                SDL_CloseIO(s);
+        });
+
+        const Sint64 size = SDL_GetIOSize(io.get());
         if (size <= 0)
         {
-            SDL_CloseIO(io);
+            LOG_ERROR("[PackFileSystem] Invalid Android game.ignpak size: {}", size);
             return {};
         }
 
-        std::vector<uint8_t> blob(static_cast<size_t>(size));
-        const size_t read = SDL_ReadIO(io, blob.data(), blob.size());
-        SDL_CloseIO(io);
-        if (read != blob.size())
-            return {};
+        LOG_INFO("[PackFileSystem] Opening Android game.ignpak ({:.2f} MB)...", static_cast<double>(size) / (1024.0 * 1024.0));
 
-        auto pack = PackFileSystem::OpenFromMemory(std::move(blob));
+        auto pack = PackFileSystem::OpenFromStream(static_cast<uint64_t>(size),
+            [io](uint64_t offset, void *dst, uint64_t byteCount) -> bool
+            {
+                if (SDL_SeekIO(io.get(), static_cast<Sint64>(offset), SDL_IO_SEEK_SET) < 0)
+                    return false;
+
+                uint8_t *outPtr = static_cast<uint8_t *>(dst);
+                uint64_t totalRead = 0;
+                while (totalRead < byteCount)
+                {
+                    const size_t chunk = SDL_ReadIO(io.get(), outPtr + totalRead, static_cast<size_t>(byteCount - totalRead));
+                    if (chunk == 0)
+                        return false;
+                    totalRead += chunk;
+                }
+                return true;
+            });
         if (!pack)
             return {};
 
@@ -345,7 +391,14 @@ namespace ignite::vfs
             return {};
 
         std::filesystem::current_path(extractDir, ec);
-        LOG_INFO("[PackFileSystem] Bootstrapped Android game.ignpak -> '{}' ({} files extracted)", extractDir.string(), extracted);
+        if (extracted == 0)
+        {
+            LOG_INFO("[PackFileSystem] Android game.ignpak cache up to date at '{}'", extractDir.string());
+        }
+        else
+        {
+            LOG_INFO("[PackFileSystem] Bootstrapped Android game.ignpak -> '{}' ({} files extracted)", extractDir.string(), extracted);
+        }
         return extractDir;
 #else
         std::filesystem::path packPath;
