@@ -17,6 +17,7 @@
 #include "entity_destroy_command.hpp"
 #include "ignite/serializer/serializer.hpp"
 #include "ignite/serializer/entity_serializer.hpp"
+#include "ignite/serializer/scene_serializer.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1208,6 +1209,11 @@ namespace ignite
 
     Entity SceneManager::CloneEntityTree(Scene *destScene, Scene *srcScene, Entity srcRoot)
     {
+        return CloneEntityTreeWithMap(destScene, srcScene, srcRoot, nullptr);
+    }
+
+    Entity SceneManager::CloneEntityTreeWithMap(Scene *destScene, Scene *srcScene, Entity srcRoot, std::unordered_map<UUID, UUID> *outSrcToDestUUID)
+    {
         if (!destScene || !srcScene || !srcRoot.IsValid())
             return { entt::null, nullptr };
 
@@ -1219,6 +1225,11 @@ namespace ignite
         SceneManager::CopyComponentIfExists(AllComponents{}, destEntity, srcRoot);
 
         const UUID destUUID = destEntity.GetUUID();
+        if (outSrcToDestUUID)
+        {
+            (*outSrcToDestUUID)[srcID.uuid] = destUUID;
+        }
+
         {
             IDComponent &destID = destEntity.GetComponent<IDComponent>();
             destID.parent = UUID(0);
@@ -1230,7 +1241,7 @@ namespace ignite
             Entity srcChild = SceneManager::GetEntity(srcScene, childUUID);
             if (srcChild.IsValid())
             {
-                Entity destChild = CloneEntityTree(destScene, srcScene, srcChild);
+                Entity destChild = CloneEntityTreeWithMap(destScene, srcScene, srcChild, outSrcToDestUUID);
                 if (destChild.IsValid())
                 {
                     MoveEntity(destScene, destChild.GetUUID(), destUUID);
@@ -1259,18 +1270,34 @@ namespace ignite
         if (!prefabRoot.IsValid())
             return { entt::null, nullptr };
 
-        Entity instanceRoot = CloneEntityTree(scene, prefab->GetPrefabScene().get(), prefabRoot);
+        std::unordered_map<UUID, UUID> srcToDestUUID;
+        Entity instanceRoot = CloneEntityTreeWithMap(scene, prefab->GetPrefabScene().get(), prefabRoot, &srcToDestUUID);
         if (instanceRoot.IsValid())
         {
-            if (!instanceRoot.HasComponent<PrefabComponent>())
+            for (const auto &[srcUUID, destUUID] : srcToDestUUID)
             {
-                instanceRoot.AddComponent<PrefabComponent>(prefab->handle, prefabRoot.GetUUID());
-            }
-            else
-            {
-                auto &comp = instanceRoot.GetComponent<PrefabComponent>();
-                comp.prefabHandle = prefab->handle;
-                comp.prefabEntityUUID = prefabRoot.GetUUID();
+                Entity destEntity = GetEntity(scene, destUUID);
+                if (!destEntity.IsValid())
+                    continue;
+
+                const bool isRoot = (destUUID == instanceRoot.GetUUID());
+                if (!destEntity.HasComponent<PrefabComponent>())
+                {
+                    destEntity.AddComponent<PrefabComponent>(prefab->handle, srcUUID, isRoot);
+                }
+                else
+                {
+                    auto &comp = destEntity.GetComponent<PrefabComponent>();
+                    comp.prefabHandle = prefab->handle;
+                    comp.prefabEntityUUID = srcUUID;
+                    comp.isRoot = isRoot;
+                }
+
+                if (isRoot)
+                {
+                    auto &idComp = destEntity.GetComponent<IDComponent>();
+                    idComp.type = static_cast<EntityType>(static_cast<uint8_t>(idComp.type) | static_cast<uint8_t>(EntityType_Prefab));
+                }
             }
 
             if (parent.IsValid())
@@ -1279,8 +1306,493 @@ namespace ignite
             }
         }
 
+        scene->UpdateTransforms(0.0f);
         scene->SetDirtyFlag(true);
         return instanceRoot;
+    }
+
+    Entity SceneManager::FindPrefabInstanceRoot(Scene *scene, Entity entity)
+    {
+        if (!scene || !entity.IsValid() || !entity.HasComponent<PrefabComponent>())
+            return { entt::null, nullptr };
+
+        const AssetHandle targetHandle = entity.GetComponent<PrefabComponent>().prefabHandle;
+        Entity current = entity;
+        while (current.IsValid() && current.HasComponent<PrefabComponent>())
+        {
+            const auto &prefabComp = current.GetComponent<PrefabComponent>();
+            if (prefabComp.prefabHandle != targetHandle)
+                break;
+
+            if (prefabComp.isRoot)
+                return current;
+
+            const UUID parentUUID = current.GetParentUUID();
+            if (parentUUID == UUID(0))
+                return current;
+
+            Entity parent = GetEntity(scene, parentUUID);
+            if (!parent.IsValid() || !parent.HasComponent<PrefabComponent>() || parent.GetComponent<PrefabComponent>().prefabHandle != targetHandle)
+                return current;
+
+            current = parent;
+        }
+
+        return { entt::null, nullptr };
+    }
+
+    bool SceneManager::IsPrefabChild(Scene *scene, Entity entity)
+    {
+        if (!scene || !entity.IsValid() || !entity.HasComponent<PrefabComponent>())
+            return false;
+
+        if (entity.GetComponent<PrefabComponent>().isRoot)
+            return false;
+
+        Entity root = FindPrefabInstanceRoot(scene, entity);
+        return root.IsValid() && root.GetUUID() != entity.GetUUID();
+    }
+
+    bool SceneManager::UnpackPrefab(Scene *scene, Entity prefabRoot)
+    {
+        if (!scene || !prefabRoot.IsValid() || !prefabRoot.HasComponent<PrefabComponent>())
+            return false;
+
+        Entity resolvedRoot = FindPrefabInstanceRoot(scene, prefabRoot);
+        if (!resolvedRoot.IsValid())
+            resolvedRoot = prefabRoot;
+
+        const AssetHandle rootPrefabHandle = resolvedRoot.GetComponent<PrefabComponent>().prefabHandle;
+        bool unpackedAny = false;
+
+        std::function<void(Entity)> unpackRecursive = [&](Entity current)
+        {
+            if (!current.IsValid())
+                return;
+
+            if (current.HasComponent<PrefabComponent>())
+            {
+                const auto &comp = current.GetComponent<PrefabComponent>();
+                if (comp.prefabHandle != rootPrefabHandle && current != resolvedRoot)
+                    return;
+
+                current.RemoveComponent<PrefabComponent>();
+                auto &idComp = current.GetComponent<IDComponent>();
+                idComp.type = static_cast<EntityType>(static_cast<uint8_t>(idComp.type) & ~static_cast<uint8_t>(EntityType_Prefab));
+                unpackedAny = true;
+            }
+
+            const std::vector<UUID> children = current.GetComponent<IDComponent>().children;
+            for (UUID childUUID : children)
+            {
+                unpackRecursive(GetEntity(scene, childUUID));
+            }
+        };
+
+        unpackRecursive(resolvedRoot);
+
+        if (unpackedAny)
+        {
+            scene->SetDirtyFlag(true);
+        }
+        return unpackedAny;
+    }
+
+    bool SceneManager::DecomposeMeshEntity(Scene *scene, Entity meshEntity, Project *project, std::vector<Entity> *outCreatedChildren)
+    {
+        if (!scene || !meshEntity.IsValid())
+            return false;
+
+        AssetManager *assetManager = AssetManager::GetInstance();
+        auto getMeshAsset = [assetManager](AssetHandle handle) -> Ref<Asset>
+        {
+            if (!assetManager || handle == AssetHandle(0))
+                return nullptr;
+            if (Ref<Asset> cached = assetManager->TryGetAsset(handle))
+                return cached;
+            return assetManager->GetAssetImmediate<Asset>(handle);
+        };
+
+        // Path A: Mesh references a generated Prefab asset
+        AssetHandle linkedPrefabHandle = AssetHandle(0);
+        if (meshEntity.HasComponent<StaticMeshComponent>())
+        {
+            const auto &smc = meshEntity.GetComponent<StaticMeshComponent>();
+            if (auto staticMesh = std::dynamic_pointer_cast<StaticMesh>(getMeshAsset(smc.handle)))
+                linkedPrefabHandle = staticMesh->GetPrefabHandle();
+        }
+        else if (meshEntity.HasComponent<SkeletalMeshComponent>())
+        {
+            const auto &smc = meshEntity.GetComponent<SkeletalMeshComponent>();
+            if (auto skelMesh = std::dynamic_pointer_cast<SkeletalMesh>(getMeshAsset(smc.handle)))
+                linkedPrefabHandle = skelMesh->GetPrefabHandle();
+        }
+
+        if (linkedPrefabHandle != AssetHandle(0) && assetManager)
+        {
+            Ref<Prefab> prefab = std::dynamic_pointer_cast<Prefab>(getMeshAsset(linkedPrefabHandle));
+            if (prefab && prefab->GetPrefabScene())
+            {
+                Entity prefabRoot = GetEntity(prefab->GetPrefabScene().get(), prefab->GetRootEntityUUID());
+                if (prefabRoot.IsValid() && !prefabRoot.GetComponent<IDComponent>().children.empty())
+                {
+                    const std::vector<UUID> rootChildren = prefabRoot.GetComponent<IDComponent>().children;
+                    for (UUID childUUID : rootChildren)
+                    {
+                        Entity srcChild = GetEntity(prefab->GetPrefabScene().get(), childUUID);
+                        if (!srcChild.IsValid())
+                            continue;
+
+                        Entity destChild = CloneEntityTree(scene, prefab->GetPrefabScene().get(), srcChild);
+                        if (destChild.IsValid())
+                        {
+                            Prefab::StripPrefabComponentsRecursive(destChild, scene);
+                            AddChild(scene, meshEntity, destChild);
+                            if (outCreatedChildren)
+                                outCreatedChildren->push_back(destChild);
+                        }
+                    }
+
+                    if (meshEntity.HasComponent<StaticMeshComponent>())
+                        meshEntity.RemoveComponent<StaticMeshComponent>();
+                    if (meshEntity.HasComponent<SkeletalMeshComponent>())
+                        meshEntity.RemoveComponent<SkeletalMeshComponent>();
+
+                    scene->UpdateTransforms(0.0f);
+                    scene->SetDirtyFlag(true);
+                    return true;
+                }
+            }
+        }
+
+        // Helper for recursive memoized global transforms in MeshHierarchyNode arrays
+        auto computeHierarchyGlobals = [](const std::vector<MeshHierarchyNode> &nodes) -> std::vector<glm::mat4>
+        {
+            std::vector<glm::mat4> globals(nodes.size(), glm::mat4(1.0f));
+            std::vector<uint8_t> state(nodes.size(), 0); // 0 = unvisited, 1 = visiting, 2 = done
+            std::function<glm::mat4(size_t)> resolve = [&](size_t idx) -> glm::mat4
+            {
+                if (idx >= nodes.size())
+                    return glm::mat4(1.0f);
+                if (state[idx] == 2)
+                    return globals[idx];
+                if (state[idx] == 1)
+                    return nodes[idx].localTransform;
+
+                state[idx] = 1;
+                glm::mat4 parentGlobal(1.0f);
+                const int p = nodes[idx].parentIndex;
+                if (p >= 0 && static_cast<size_t>(p) < nodes.size())
+                {
+                    parentGlobal = resolve(static_cast<size_t>(p));
+                }
+                globals[idx] = parentGlobal * nodes[idx].localTransform;
+                state[idx] = 2;
+                return globals[idx];
+            };
+
+            for (size_t i = 0; i < nodes.size(); ++i)
+            {
+                resolve(i);
+            }
+            return globals;
+        };
+
+        auto isMat4NearIdentity = [](const glm::mat4 &m, float eps = 1e-4f) -> bool
+        {
+            const glm::mat4 id(1.0f);
+            for (int c = 0; c < 4; ++c)
+                for (int r = 0; r < 4; ++r)
+                    if (std::abs(m[c][r] - id[c][r]) > eps)
+                        return false;
+            return true;
+        };
+
+        // Path B: Decompose StaticMesh directly via HierarchyNodes or MeshInstances
+        if (meshEntity.HasComponent<StaticMeshComponent>())
+        {
+            const auto &smc = meshEntity.GetComponent<StaticMeshComponent>();
+            Ref<StaticMesh> staticMesh = std::dynamic_pointer_cast<StaticMesh>(getMeshAsset(smc.handle));
+            if (!staticMesh)
+                return false;
+
+            const auto &instances = staticMesh->GetMeshInstances();
+            const auto &hierarchyNodes = staticMesh->GetHierarchyNodes();
+            if (instances.size() <= 1 && hierarchyNodes.size() <= 1)
+                return false;
+
+            std::filesystem::path decomposedDir;
+            if (project && assetManager)
+            {
+                const auto &srcMeta = assetManager->GetMetaData(smc.handle);
+                if (!srcMeta.filepath.empty())
+                {
+                    const std::filesystem::path absMeshPath = project->GetProjectFilepath(srcMeta.filepath);
+                    decomposedDir = absMeshPath.parent_path() / (absMeshPath.stem().string() + "_Parts");
+                    std::error_code ec;
+                    std::filesystem::create_directories(decomposedDir, ec);
+                }
+            }
+
+            auto registerPartMesh = [&](const Ref<StaticMeshInstance> &srcInst, const glm::mat4 &unbakeTransform, const std::string &partName) -> AssetHandle
+            {
+                Ref<MeshPrimitive<VertexMeshStatic>> srcPrim = srcInst ? srcInst->GetPrimitive() : nullptr;
+                if (!srcPrim)
+                    return AssetHandle(0);
+
+                std::vector<VertexMeshStatic> partVerts = srcPrim->vertices;
+                if (!isMat4NearIdentity(unbakeTransform))
+                {
+                    const glm::mat3 normalMat = glm::transpose(glm::inverse(glm::mat3(unbakeTransform)));
+                    for (auto &v : partVerts)
+                    {
+                        v.position = glm::vec3(unbakeTransform * glm::vec4(v.position, 1.0f));
+                        v.normal = glm::normalize(normalMat * v.normal);
+                        v.tangent = glm::normalize(normalMat * v.tangent);
+                        v.bitangent = glm::normalize(normalMat * v.bitangent);
+                    }
+                }
+
+                auto partPrim = MeshPrimitive<VertexMeshStatic>::Create(partVerts, srcPrim->indices);
+                auto partInst = StaticMeshInstance::Create(partName, partPrim);
+                partInst->SetMaterial(srcInst->GetMaterialAssetHandle());
+
+                Ref<StaticMesh> partMesh = StaticMesh::Create();
+                partMesh->AddMeshInstance(partInst);
+                partMesh->CalculateLocalAABB();
+
+                AssetHandle partHandle = AssetHandle(UUID());
+                if (assetManager)
+                {
+                    AssetMetaData partMeta;
+                    partMeta.type = AssetType::StaticMesh;
+                    if (!decomposedDir.empty() && project)
+                    {
+                        const std::string ext = GetAssetExtensionFromType(AssetType::StaticMesh);
+                        std::filesystem::path partPath = decomposedDir / (partName + ext);
+                        int suffix = 1;
+                        while (std::filesystem::exists(partPath))
+                        {
+                            partPath = decomposedDir / std::format("{}_{}{}", partName, suffix++, ext);
+                        }
+                        partMesh->Serialize(partPath);
+                        partMeta.filepath = project->GetProjectRelativeFilepath(partPath);
+                    }
+                    partMesh->handle = partHandle;
+                    assetManager->AssignMetaData(partHandle, partMeta);
+                    assetManager->AssignAsset<StaticMesh>(partHandle, partMesh);
+                }
+                return partHandle;
+            };
+
+            std::vector<Entity> createdEntities;
+            if (!hierarchyNodes.empty())
+            {
+                const std::vector<glm::mat4> nodeGlobals = computeHierarchyGlobals(hierarchyNodes);
+                createdEntities.reserve(hierarchyNodes.size());
+
+                for (size_t i = 0; i < hierarchyNodes.size(); ++i)
+                {
+                    const MeshHierarchyNode &hNode = hierarchyNodes[i];
+                    const std::string nodeName = hNode.name.empty() ? std::format("Part_{}", i) : hNode.name;
+                    Entity child = (hNode.meshInstanceIndex >= 0)
+                        ? CreateMesh(scene, nodeName)
+                        : CreateEmptyEntity(scene, nodeName);
+
+                    auto &tr = child.GetComponent<TransformComponent>();
+                    Transform::Decompose(hNode.localTransform, tr.local);
+                    tr.world = tr.local;
+
+                    if (hNode.meshInstanceIndex >= 0 && static_cast<size_t>(hNode.meshInstanceIndex) < instances.size())
+                    {
+                        const auto &srcInst = instances[static_cast<size_t>(hNode.meshInstanceIndex)];
+                        const bool verticesWereBaked = isMat4NearIdentity(srcInst->global) && !isMat4NearIdentity(nodeGlobals[i]);
+                        const glm::mat4 unbake = verticesWereBaked ? glm::inverse(nodeGlobals[i]) : glm::mat4(1.0f);
+                        const AssetHandle partHandle = registerPartMesh(srcInst, unbake, nodeName);
+                        if (partHandle != AssetHandle(0))
+                        {
+                            auto &partSmc = child.AddOrReplaceComponent<StaticMeshComponent>();
+                            partSmc.handle = partHandle;
+                            if (!child.HasComponent<RenderingComponent>())
+                                child.AddComponent<RenderingComponent>();
+                        }
+                    }
+                    createdEntities.push_back(child);
+                }
+
+                for (size_t i = 0; i < hierarchyNodes.size(); ++i)
+                {
+                    Entity parent = meshEntity;
+                    const int pIdx = hierarchyNodes[i].parentIndex;
+                    if (pIdx >= 0 && static_cast<size_t>(pIdx) < createdEntities.size() && createdEntities[pIdx].IsValid())
+                    {
+                        parent = createdEntities[pIdx];
+                    }
+                    AddChild(scene, parent, createdEntities[i]);
+                }
+            }
+            else
+            {
+                createdEntities.reserve(instances.size());
+                for (size_t i = 0; i < instances.size(); ++i)
+                {
+                    const auto &srcInst = instances[i];
+                    if (!srcInst)
+                        continue;
+
+                    const std::string partName = srcInst->GetName().empty() ? std::format("Submesh_{}", i) : srcInst->GetName();
+                    Entity child = CreateMesh(scene, partName);
+                    auto &tr = child.GetComponent<TransformComponent>();
+                    Transform::Decompose(srcInst->local, tr.local);
+                    tr.world = tr.local;
+
+                    const AssetHandle partHandle = registerPartMesh(srcInst, glm::mat4(1.0f), partName);
+                    if (partHandle != AssetHandle(0))
+                    {
+                        auto &partSmc = child.AddOrReplaceComponent<StaticMeshComponent>();
+                        partSmc.handle = partHandle;
+                        if (!child.HasComponent<RenderingComponent>())
+                            child.AddComponent<RenderingComponent>();
+                    }
+
+                    AddChild(scene, meshEntity, child);
+                    createdEntities.push_back(child);
+                }
+            }
+
+            if (outCreatedChildren)
+            {
+                *outCreatedChildren = std::move(createdEntities);
+            }
+
+            meshEntity.RemoveComponent<StaticMeshComponent>();
+            scene->UpdateTransforms(0.0f);
+            scene->SetDirtyFlag(true);
+            return true;
+        }
+
+        // Fallback Path B for SkeletalMeshComponent without a linked Prefab
+        if (meshEntity.HasComponent<SkeletalMeshComponent>())
+        {
+            const auto &smc = meshEntity.GetComponent<SkeletalMeshComponent>();
+            Ref<SkeletalMesh> skelMesh = std::dynamic_pointer_cast<SkeletalMesh>(getMeshAsset(smc.handle));
+            if (!skelMesh)
+                return false;
+
+            const auto &instances = skelMesh->GetMeshInstances();
+            if (instances.size() <= 1)
+                return false;
+
+            std::vector<Entity> createdEntities;
+            createdEntities.reserve(instances.size());
+            for (size_t i = 0; i < instances.size(); ++i)
+            {
+                const auto &srcInst = instances[i];
+                if (!srcInst || !srcInst->GetPrimitive())
+                    continue;
+
+                const std::string partName = srcInst->GetName().empty() ? std::format("Submesh_{}", i) : srcInst->GetName();
+                Ref<SkeletalMesh> partMesh = SkeletalMesh::Create();
+                auto partInst = SkeletalMeshInstance::Create(partName, MeshPrimitive<VertexMeshAnim>::Create(srcInst->GetPrimitive()->vertices, srcInst->GetPrimitive()->indices));
+                partInst->SetMaterial(srcInst->GetMaterialAssetHandle());
+                partInst->linkedJointIndex = srcInst->linkedJointIndex;
+                partInst->isSkinned = srcInst->isSkinned;
+                partMesh->AddMeshInstance(partInst);
+                partMesh->SetSkeleton(skelMesh->GetSkeletonHandle());
+                partMesh->SetAnimator(skelMesh->GetAnimatorHandle());
+                partMesh->CalculateLocalAABB();
+
+                AssetHandle partHandle = AssetHandle(UUID());
+                if (assetManager)
+                {
+                    AssetMetaData partMeta;
+                    partMeta.type = AssetType::SkeletalMesh;
+                    partMesh->handle = partHandle;
+                    assetManager->AssignMetaData(partHandle, partMeta);
+                    assetManager->AssignAsset<SkeletalMesh>(partHandle, partMesh);
+                }
+
+                Entity child = CreateMesh(scene, partName);
+                auto &partSmc = child.AddOrReplaceComponent<SkeletalMeshComponent>();
+                partSmc.handle = partHandle;
+                if (!child.HasComponent<RenderingComponent>())
+                    child.AddComponent<RenderingComponent>();
+
+                AddChild(scene, meshEntity, child);
+                createdEntities.push_back(child);
+            }
+
+            if (outCreatedChildren)
+            {
+                *outCreatedChildren = std::move(createdEntities);
+            }
+
+            meshEntity.RemoveComponent<SkeletalMeshComponent>();
+            scene->UpdateTransforms(0.0f);
+            scene->SetDirtyFlag(true);
+            return true;
+        }
+
+        return false;
+    }
+
+    bool SceneManager::SyncPrefabInstancesInScene(Scene *scene, AssetHandle prefabHandle, const Ref<Prefab> &prefab)
+    {
+        if (!scene || prefabHandle == AssetHandle(0) || !prefab || !prefab->GetPrefabScene())
+            return false;
+
+        std::vector<Entity> instancesToSync;
+        if (scene->registry)
+        {
+            auto view = scene->registry->view<PrefabComponent>();
+            for (entt::entity e : view)
+            {
+                const auto &comp = view.get<PrefabComponent>(e);
+                if (comp.prefabHandle == prefabHandle)
+                {
+                    Entity entity{ e, scene };
+                    if (comp.isRoot || !IsPrefabChild(scene, entity))
+                    {
+                        instancesToSync.push_back(entity);
+                    }
+                }
+            }
+        }
+
+        if (instancesToSync.empty())
+            return false;
+
+        bool syncedAny = false;
+        for (Entity instanceRoot : instancesToSync)
+        {
+            if (!instanceRoot.IsValid())
+                continue;
+
+            const auto &idComp = instanceRoot.GetComponent<IDComponent>();
+            const UUID parentUUID = idComp.parent;
+            const size_t siblingIdx = GetSiblingIndex(scene, idComp.uuid);
+            const std::string entityName = idComp.name;
+            const TransformComponent oldTransform = instanceRoot.GetComponent<TransformComponent>();
+
+            Entity newRoot = InstantiatePrefab(scene, prefab);
+            if (newRoot.IsValid())
+            {
+                newRoot.GetComponent<TransformComponent>() = oldTransform;
+                newRoot.GetComponent<IDComponent>().name = entityName;
+
+                MoveEntity(scene, newRoot.GetUUID(), parentUUID, siblingIdx);
+                DestroyEntity(scene, instanceRoot);
+                syncedAny = true;
+            }
+        }
+
+        if (syncedAny)
+        {
+            SyncHierarchyOrder(scene);
+            scene->UpdateTransforms(0.0f);
+            scene->SetDirtyFlag(true);
+        }
+        return syncedAny;
     }
 
     void SceneManager::SyncAllPrefabInstances(Scene *scene, AssetHandle prefabHandle)
@@ -1288,74 +1800,147 @@ namespace ignite
         if (!scene || prefabHandle == AssetHandle(0))
             return;
 
-        AssetWorker::SubmitJob([scene, prefabHandle]()
+        auto assetManager = AssetManager::GetInstance();
+        if (!assetManager)
+            return;
+
+        if (Ref<Prefab> cached = assetManager->TryGetAsset(prefabHandle) ? std::dynamic_pointer_cast<Prefab>(assetManager->TryGetAsset(prefabHandle)) : nullptr)
         {
-            auto assetManager = AssetManager::GetInstance();
-            if (!assetManager)
-                return;
+            SyncPrefabInstancesInScene(scene, prefabHandle, cached);
+            return;
+        }
 
-            Ref<Prefab> prefab = assetManager->GetAssetImmediate<Prefab>(prefabHandle);
-            if (!prefab || !prefab->GetPrefabScene())
-                return;
+        if (Ref<Prefab> immediate = assetManager->GetAssetImmediate<Prefab>(prefabHandle))
+        {
+            SyncPrefabInstancesInScene(scene, prefabHandle, immediate);
+            return;
+        }
+    }
 
-            Application::SubmitToMainThread([scene, prefabHandle, prefab]()
+    size_t SceneManager::SyncAllPrefabInstancesAcrossProject(Project *project, AssetHandle prefabHandle, const std::vector<Scene *> &openScenes, const Ref<Prefab> &overridePrefab)
+    {
+        if (prefabHandle == AssetHandle(0))
+            return 0;
+
+        AssetManager *assetManager = AssetManager::GetInstance();
+        Ref<Prefab> prefab = overridePrefab;
+        if (!prefab && assetManager)
+        {
+            if (Ref<Asset> cached = assetManager->TryGetAsset(prefabHandle))
+                prefab = std::dynamic_pointer_cast<Prefab>(cached);
+            if (!prefab)
+                prefab = assetManager->GetAssetImmediate<Prefab>(prefabHandle);
+        }
+
+        if (!prefab || !prefab->GetPrefabScene())
+            return 0;
+
+        size_t updatedSceneCount = 0;
+        std::unordered_set<Scene *> syncedOpenScenes;
+        std::unordered_set<AssetHandle> dirtyOpenSceneHandles;
+
+        auto collectOpenScene = [&](Scene *s)
+        {
+            if (!s || s == prefab->GetPrefabScene().get())
+                return;
+            if (s->handle != AssetHandle(0) && s->IsDirty())
             {
-                std::vector<Entity> instancesToSync;
-                if (scene->registry)
-                {
-                    auto view = scene->registry->view<PrefabComponent>();
-                    for (entt::entity e : view)
-                    {
-                        const auto &comp = view.get<PrefabComponent>(e);
-                        if (comp.prefabHandle == prefabHandle)
-                        {
-                            Entity entity{ e, scene };
-                            if (entity.GetParentUUID() == UUID(0))
-                            {
-                                instancesToSync.push_back(entity);
-                            }
-                            else
-                            {
-                                Entity parent = GetEntity(scene, entity.GetParentUUID());
-                                if (!parent.IsValid() || !parent.HasComponent<PrefabComponent>() || parent.GetComponent<PrefabComponent>().prefabHandle != prefabHandle)
-                                {
-                                    instancesToSync.push_back(entity);
-                                }
-                            }
-                        }
-                    }
-                }
+                dirtyOpenSceneHandles.insert(s->handle);
+            }
+        };
 
-                for (Entity instanceRoot : instancesToSync)
+        for (Scene *s : openScenes)
+            collectOpenScene(s);
+        if (project)
+            collectOpenScene(project->LockActiveScene().get());
+
+        auto syncInMemoryScene = [&](Scene *s)
+        {
+            if (!s || s == prefab->GetPrefabScene().get() || syncedOpenScenes.contains(s))
+                return;
+            syncedOpenScenes.insert(s);
+            if (SyncPrefabInstancesInScene(s, prefabHandle, prefab))
+            {
+                ++updatedSceneCount;
+            }
+        };
+
+        for (Scene *s : openScenes)
+            syncInMemoryScene(s);
+        if (project)
+            syncInMemoryScene(project->LockActiveScene().get());
+
+        // Also sync all .ixscene files on disk in the project
+        if (project)
+        {
+            std::vector<std::pair<AssetHandle, std::filesystem::path>> diskSceneEntries;
+            std::unordered_set<std::string> seenPaths;
+
+            if (assetManager)
+            {
+                for (const auto &[handle, meta] : assetManager->GetAssetAssetRegistry())
                 {
-                    if (!instanceRoot.IsValid())
+                    if (meta.type != AssetType::Scene || meta.filepath.empty())
                         continue;
 
-                    const auto &idComp = instanceRoot.GetComponent<IDComponent>();
-                    UUID parentUUID = idComp.parent;
-                    std::string entityName = idComp.name;
-                    TransformComponent oldTransform = instanceRoot.GetComponent<TransformComponent>();
-
-                    Entity newRoot = InstantiatePrefab(scene, prefab);
-                    if (newRoot.IsValid())
+                    std::filesystem::path absPath = project->GetProjectFilepath(meta.filepath).lexically_normal();
+                    const std::string key = absPath.generic_string();
+                    if (seenPaths.insert(key).second)
                     {
-                        newRoot.GetComponent<TransformComponent>() = oldTransform;
-                        newRoot.GetComponent<IDComponent>().name = entityName;
-
-                        if (parentUUID != UUID(0))
-                        {
-                            Entity parent = GetEntity(scene, parentUUID);
-                            if (parent.IsValid())
-                            {
-                                AddChild(scene, parent, newRoot);
-                            }
-                        }
-
-                        DestroyEntity(scene, instanceRoot);
+                        diskSceneEntries.emplace_back(handle, absPath);
                     }
                 }
-            });
-        });
+            }
+
+            std::error_code ec;
+            const std::filesystem::path assetDir = project->GetAssetDirectory();
+            if (!assetDir.empty() && std::filesystem::exists(assetDir, ec))
+            {
+                for (const auto &entry : std::filesystem::recursive_directory_iterator(assetDir, ec))
+                {
+                    if (ec || !entry.is_regular_file())
+                        continue;
+
+                    if (entry.path().extension() == ".ixscene")
+                    {
+                        std::filesystem::path absPath = entry.path().lexically_normal();
+                        const std::string key = absPath.generic_string();
+                        if (seenPaths.insert(key).second)
+                        {
+                            AssetHandle h = assetManager ? assetManager->GetAssetHandle(absPath) : AssetHandle(0);
+                            diskSceneEntries.emplace_back(h, absPath);
+                        }
+                    }
+                }
+            }
+
+            for (const auto &[sceneHandle, absPath] : diskSceneEntries)
+            {
+                if (sceneHandle != AssetHandle(0) && dirtyOpenSceneHandles.contains(sceneHandle))
+                    continue;
+                if (!std::filesystem::exists(absPath, ec))
+                    continue;
+
+                Ref<Scene> diskScene = SceneSerializer::Deserialize(absPath, project);
+                if (!diskScene)
+                    continue;
+
+                if (SyncPrefabInstancesInScene(diskScene.get(), prefabHandle, prefab))
+                {
+                    if (assetManager)
+                    {
+                        assetManager->SuppressWatchPath(absPath);
+                    }
+                    SceneSerializer serializer(diskScene, project);
+                    if (serializer.Serialize(absPath))
+                    {
+                        ++updatedSceneCount;
+                    }
+                }
+            }
+        }
+
+        return updatedSceneCount;
     }
 
     void SceneManager::ApplyPrefabChanges(Entity entity, Scene *scene, Project *project)
@@ -1363,34 +1948,35 @@ namespace ignite
         if (!entity.IsValid() || !scene || !entity.HasComponent<PrefabComponent>())
             return;
 
-        AssetHandle prefabHandle = entity.GetComponent<PrefabComponent>().prefabHandle;
+        Entity rootEntity = FindPrefabInstanceRoot(scene, entity);
+        if (!rootEntity.IsValid())
+            rootEntity = entity;
+
+        AssetHandle prefabHandle = rootEntity.GetComponent<PrefabComponent>().prefabHandle;
         if (prefabHandle == AssetHandle(0))
             return;
 
-        AssetWorker::SubmitJob([e = entity, prefabHandle, scene, project]()
+        auto assetManager = AssetManager::GetInstance();
+        if (!assetManager)
+            return;
+
+        Ref<Prefab> prefab = assetManager->GetAssetImmediate<Prefab>(prefabHandle);
+        if (!prefab)
+            return;
+
+        if (prefab->UpdateFromEntity(rootEntity, scene, project))
         {
-            auto assetManager = AssetManager::GetInstance();
-            if (!assetManager)
-                return;
-
-            Ref<Prefab> prefab = assetManager->GetAssetImmediate<Prefab>(prefabHandle);
-            if (!prefab)
-                return;
-
-            Application::SubmitToMainThread([e, prefabHandle, scene, project, prefab]()
+            prefab->handle = prefabHandle;
+            const auto &meta = assetManager->GetMetaData(prefabHandle);
+            if (!meta.filepath.empty())
             {
-                if (prefab->UpdateFromEntity(e, scene, project))
-                {
-                    const auto &meta = AssetManager::GetInstance()->GetMetaData(prefabHandle);
-                    if (!meta.filepath.empty())
-                    {
-                        std::filesystem::path fullPath = project ? project->GetProjectFilepath(meta.filepath) : meta.filepath;
-                        prefab->Serialize(fullPath);
-                    }
+                std::filesystem::path fullPath = project ? project->GetProjectFilepath(meta.filepath) : meta.filepath;
+                assetManager->SuppressWatchPath(fullPath);
+                prefab->Serialize(fullPath);
+            }
 
-                    SyncAllPrefabInstances(scene, prefabHandle);
-                }
-            });
-        });
+            SyncAllPrefabInstancesAcrossProject(project, prefabHandle, { scene }, prefab);
+            SignalBus::Emit(AssetChangeSignal{ prefabHandle, AssetType::Prefab });
+        }
     }
 } // namespace ignite

@@ -61,11 +61,8 @@ namespace ignite
             if (serializedUUIDs.contains(idComp.uuid))
                 return;
 
-            if (!idComp.IsInType(EntityType_Prefab))
-            {
-                serializedUUIDs.insert(idComp.uuid);
-                EntitySerializer::SerializeEntity(sr, entity);
-            }
+            serializedUUIDs.insert(idComp.uuid);
+            EntitySerializer::SerializeEntity(sr, entity);
 
             for (UUID childUUID : idComp.children)
             {

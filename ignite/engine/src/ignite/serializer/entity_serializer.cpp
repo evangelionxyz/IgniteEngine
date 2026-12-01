@@ -1072,6 +1072,7 @@ namespace ignite
                 {
                     sr.AddKeyValue("PrefabHandle", static_cast<uint64_t>(comp.prefabHandle));
                     sr.AddKeyValue("PrefabEntityUUID", static_cast<uint64_t>(comp.prefabEntityUUID));
+                    sr.AddKeyValue("IsRoot", comp.isRoot);
                 }
                 sr.EndMap();
             }
@@ -1814,6 +1815,7 @@ namespace ignite
             auto &comp = desEntity.AddComponent<PrefabComponent>();
             if (auto n = node["PrefabHandle"]) comp.prefabHandle = AssetHandle(n.as<uint64_t>());
             if (auto n = node["PrefabEntityUUID"]) comp.prefabEntityUUID = UUID(n.as<uint64_t>());
+            if (auto n = node["IsRoot"]) comp.isRoot = n.as<bool>();
         }
 
         JsonNode netNode = entityNode["NetworkIdentityComponent"];

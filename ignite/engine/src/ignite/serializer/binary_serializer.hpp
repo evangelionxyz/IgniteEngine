@@ -590,6 +590,34 @@ namespace ignite
                 AppendRaw(buffer, animatorHandle);
             }
 
+            // Optional hierarchy + prefab tail ("HMSH")
+            constexpr uint32_t kHierarchyMagic = 0x48534D48u;
+            const auto &hierarchyNodes = mesh->GetHierarchyNodes();
+            const uint64_t prefabHandle = static_cast<uint64_t>(mesh->GetPrefabHandle());
+            if (!hierarchyNodes.empty() || prefabHandle != 0)
+            {
+                AppendRaw(buffer, kHierarchyMagic);
+                const uint32_t nodeCount = static_cast<uint32_t>(hierarchyNodes.size());
+                AppendRaw(buffer, nodeCount);
+                for (const MeshHierarchyNode &hNode : hierarchyNodes)
+                {
+                    uint32_t hNameSize = 0;
+                    AppendString(buffer, hNode.name, hNameSize);
+                    const int32_t parentIdx = static_cast<int32_t>(hNode.parentIndex);
+                    AppendRaw(buffer, parentIdx);
+                    for (int col = 0; col < 4; ++col)
+                    {
+                        AppendRaw(buffer, hNode.localTransform[col].x);
+                        AppendRaw(buffer, hNode.localTransform[col].y);
+                        AppendRaw(buffer, hNode.localTransform[col].z);
+                        AppendRaw(buffer, hNode.localTransform[col].w);
+                    }
+                    const int32_t instIdx = static_cast<int32_t>(hNode.meshInstanceIndex);
+                    AppendRaw(buffer, instIdx);
+                }
+                AppendRaw(buffer, prefabHandle);
+            }
+
             std::ofstream of(filepath, std::ios::binary);
             of.write(reinterpret_cast<const char *>(buffer.data()), buffer.size());
             of.close();
@@ -688,6 +716,48 @@ namespace ignite
                 if (ReadRaw(inFile, &animatorHandle) && animatorHandle != 0)
                 {
                     mesh->SetAnimator(AssetHandle(animatorHandle));
+                }
+            }
+
+            // Optional hierarchy + prefab tail ("HMSH")
+            constexpr uint32_t kHierarchyMagic = 0x48534D48u;
+            uint32_t tailMagic = 0;
+            if (ReadRaw(inFile, &tailMagic) && tailMagic == kHierarchyMagic)
+            {
+                uint32_t nodeCount = 0;
+                if (ReadRaw(inFile, &nodeCount))
+                {
+                    std::vector<MeshHierarchyNode> hierarchyNodes;
+                    hierarchyNodes.reserve(nodeCount);
+                    for (uint32_t h = 0; h < nodeCount; ++h)
+                    {
+                        MeshHierarchyNode hNode{};
+                        uint32_t hNameSize = 0;
+                        if (!ReadRaw(inFile, &hNameSize))
+                            break;
+                        hNode.name = ReadString(inFile, hNameSize);
+                        int32_t parentIdx = -1;
+                        ReadRaw(inFile, &parentIdx);
+                        hNode.parentIndex = parentIdx;
+                        for (int col = 0; col < 4; ++col)
+                        {
+                            ReadRaw(inFile, &hNode.localTransform[col].x);
+                            ReadRaw(inFile, &hNode.localTransform[col].y);
+                            ReadRaw(inFile, &hNode.localTransform[col].z);
+                            ReadRaw(inFile, &hNode.localTransform[col].w);
+                        }
+                        int32_t instIdx = -1;
+                        ReadRaw(inFile, &instIdx);
+                        hNode.meshInstanceIndex = instIdx;
+                        hierarchyNodes.push_back(std::move(hNode));
+                    }
+                    mesh->SetHierarchyNodes(hierarchyNodes);
+                }
+
+                uint64_t prefabHandle = 0;
+                if (ReadRaw(inFile, &prefabHandle) && prefabHandle != 0)
+                {
+                    mesh->SetPrefabHandle(AssetHandle(prefabHandle));
                 }
             }
 

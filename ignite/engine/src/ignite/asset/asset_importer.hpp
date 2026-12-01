@@ -68,9 +68,14 @@ namespace ignite
     struct StaticMeshImportPayload : public FileImportPayload
     {
 		bool importMaterials = true;
+		bool importTextures = true;
+		bool combineMeshes = false;
+		bool generatePrefab = true;
 		bool forceRebuild = false;
         bool overwriteExisting = false;
         std::filesystem::path outputMeshPath;
+        MeshImportOptions meshOptions;
+        AssetHandle *outGeneratedPrefabHandle = nullptr;
         std::vector<AssetHandle> *outUpdatedMaterials = nullptr;
         std::vector<AssetHandle> *outUpdatedTextures = nullptr;
     };

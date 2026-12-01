@@ -200,6 +200,8 @@ namespace ignite
         uint32_t m_ActiveEditorDockspaceId = 0;
 
         SignalToken m_FileImportSignalToken = kInvalidSignalToken;
+        SignalToken m_AssetChangeSignalToken = kInvalidSignalToken;
+        bool m_SyncingPrefabFromSignal = false;
 
         std::string m_StatusText;
         float m_LoadingProgress = 0.0f;

@@ -251,7 +251,7 @@ namespace ignite
                 case CompType_ParticleSystem:       return { ICON_LC_SPARKLES, UI::Accent::Audio };
                 case CompType_Script:               return { ICON_LC_FILE_CODE_2, UI::Accent::ScriptCS };
                 case CompType_LuaScript:            return { ICON_LC_FILE_CODE, UI::Accent::ScriptLua };
-                case CompType_Prefab:               return { ICON_LC_PACKAGE, UI::Accent::Mesh };
+                case CompType_Prefab:               return { ICON_LC_PACKAGE, UI::Accent::Prefab };
                 case CompType_NetworkIdentity:      return { ICON_LC_NETWORK, UI::Accent::Network };
                 default:                            return { ICON_LC_SLIDERS_HORIZONTAL, t.mutedForeground };
             }
@@ -302,6 +302,8 @@ namespace ignite
         {
             const auto &idComp = entity.GetComponent<IDComponent>();
             if (idComp.IsInType(EntityType_Folder))             return { isOpen ? ICON_LC_FOLDER_OPEN : ICON_LC_FOLDER, UI::Accent::Folder };
+            if (idComp.IsInType(EntityType_Prefab) || (entity.HasComponent<PrefabComponent>() && entity.GetComponent<PrefabComponent>().isRoot))
+                return { ICON_LC_PACKAGE, UI::Accent::Prefab };
             if (entity.HasComponent<CameraComponent>())         return GetComponentVisual(CompType_Camera);
             if (entity.HasComponent<DirectionalLightComponent>()) return GetComponentVisual(CompType_DirectionalLight);
             if (entity.HasComponent<PointLightComponent>())     return GetComponentVisual(CompType_PointLight);
@@ -319,9 +321,18 @@ namespace ignite
             if (entity.HasComponent<Sprite2DComponent>())       return GetComponentVisual(CompType_Sprite2D);
             if (entity.HasComponent<Circle2DComponent>())       return GetComponentVisual(CompType_Circle2D);
             if (entity.HasComponent<TextComponent>())           return GetComponentVisual(CompType_Text);
-            if (idComp.IsInType(EntityType_Prefab) || entity.HasComponent<PrefabComponent>())
-                return { ICON_LC_PACKAGE, UI::Accent::Mesh };
+            if (entity.HasComponent<PrefabComponent>())
+                return { ICON_LC_PACKAGE, UI::Accent::Prefab };
             return { ICON_LC_CIRCLE_DOT, UI::GetTheme().mutedForeground };
+        }
+
+        bool IsEntityLockedPrefabChild(Scene *scene, EditorLayer *editorLayer, Entity entity)
+        {
+            if (!scene || !entity.IsValid())
+                return false;
+            if (editorLayer && editorLayer->IsInPrefabIsolation())
+                return false;
+            return SceneManager::IsPrefabChild(scene, entity);
         }
 
         bool EntityHasCompType(Entity entity, CompType type)
@@ -602,7 +613,7 @@ namespace ignite
         {
             if (ImGui::IsKeyPressed(ImGuiKey_F2, false))
             {
-                if (Entity selected = GetSelectedEntity(); selected.IsValid())
+                if (Entity selected = GetSelectedEntity(); selected.IsValid() && !IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, selected))
                 {
                     m_RenamingEntityUUID = selected.GetUUID();
                     std::memset(m_RenameBuffer, 0, sizeof(m_RenameBuffer));
@@ -612,7 +623,15 @@ namespace ignite
             }
             else if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !m_SelectedEntities.empty())
             {
-                m_PendingDeleteUUIDs = GetOrderedSelectedUUIDs();
+                m_PendingDeleteUUIDs.clear();
+                for (UUID uuid : GetOrderedSelectedUUIDs())
+                {
+                    Entity candidate = SceneManager::GetEntity(m_Scene, uuid);
+                    if (candidate.IsValid() && !IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, candidate))
+                    {
+                        m_PendingDeleteUUIDs.push_back(uuid);
+                    }
+                }
             }
         }
 
@@ -698,6 +717,41 @@ namespace ignite
                                         }
                                     }
                                 }
+                                else if (metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh)
+                                {
+                                    Ref<Mesh> meshAsset = assetManager->GetAssetImmediate<Mesh>(handle);
+                                    Entity spawned;
+                                    if (meshAsset && meshAsset->GetPrefabHandle() != AssetHandle(0))
+                                    {
+                                        if (Ref<Prefab> prefab = assetManager->GetAssetImmediate<Prefab>(meshAsset->GetPrefabHandle()))
+                                        {
+                                            spawned = SceneManager::InstantiatePrefab(m_Scene, prefab);
+                                        }
+                                    }
+
+                                    if (!spawned.IsValid())
+                                    {
+                                        const std::string meshName = assetManager->GetAssetDisplayName(handle);
+                                        spawned = SceneManager::CreateMesh(m_Scene, meshName.empty() ? "Mesh" : meshName);
+                                        if (metadata.type == AssetType::StaticMesh)
+                                        {
+                                            spawned.AddOrReplaceComponent<StaticMeshComponent>().handle = handle;
+                                        }
+                                        else
+                                        {
+                                            spawned.AddOrReplaceComponent<SkeletalMeshComponent>().handle = handle;
+                                        }
+                                    }
+
+                                    if (spawned.IsValid())
+                                    {
+                                        if (!m_Scene->IsRunning())
+                                        {
+                                            CommandManager::AddCommand(CreateScope<EntityCreateCommand>(m_Scene, spawned, "Drop Mesh"));
+                                        }
+                                        SetSelectedEntity(spawned);
+                                    }
+                                }
                             }
                         }
 
@@ -776,7 +830,7 @@ namespace ignite
                 for (UUID srcUUID : draggedTopLevel)
                 {
                     Entity srcEntity = SceneManager::GetEntity(m_Scene, srcUUID);
-                    if (!srcEntity.IsValid())
+                    if (!srcEntity.IsValid() || IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, srcEntity))
                         continue;
 
                     const UUID oldParent = srcEntity.GetComponent<IDComponent>().parent;
@@ -794,7 +848,7 @@ namespace ignite
             else if (drop.targetUUID != UUID(0))
             {
                 Entity targetEntity = SceneManager::GetEntity(m_Scene, drop.targetUUID);
-                if (targetEntity.IsValid())
+                if (targetEntity.IsValid() && !IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, targetEntity))
                 {
                     UUID prevAnchor = drop.targetUUID;
                     HierarchyDropPosition curPos = drop.position;
@@ -805,7 +859,7 @@ namespace ignite
                             continue;
 
                         Entity srcEntity = SceneManager::GetEntity(m_Scene, srcUUID);
-                        if (!srcEntity.IsValid())
+                        if (!srcEntity.IsValid() || IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, srcEntity))
                             continue;
 
                         const UUID oldParent = srcEntity.GetComponent<IDComponent>().parent;
@@ -1146,10 +1200,12 @@ namespace ignite
         const auto &theme = UI::GetTheme();
         auto &idComp = entity.GetComponent<IDComponent>();
         bool isDeleting = false;
-        const bool isPrefab = idComp.IsInType(EntityType_Prefab);
+        const bool isPrefab = idComp.IsInType(EntityType_Prefab) || entity.HasComponent<PrefabComponent>();
+        const bool isPrefabChild = SceneManager::IsPrefabChild(m_Scene, entity);
+        const bool isLockedPrefabChild = IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, entity);
         const bool isFolder = idComp.IsInType(EntityType_Folder);
         const bool isSelected = m_SelectedEntities.contains(entity.GetUUID());
-        const bool isRenaming = (m_RenamingEntityUUID == idComp.uuid);
+        const bool isRenaming = !isLockedPrefabChild && (m_RenamingEntityUUID == idComp.uuid);
         const bool isEntityVisible = !entity.HasComponent<RenderingComponent>() || entity.GetComponent<RenderingComponent>().visible;
 
         if (m_TrackingSelectedEntity != UUID(0) && m_LastAutoExpandedSelection != m_TrackingSelectedEntity && HasSelectedDescendant(entity))
@@ -1166,9 +1222,9 @@ namespace ignite
             | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_LabelSpanAllColumns;
 
         const auto imguiPushId = static_cast<intptr_t>(static_cast<uint64_t>(static_cast<uint32_t>(entity)));
-        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, UI::ToImVec4(theme.secondary));
-        ImGui::PushStyleColor(ImGuiCol_Header, UI::ToImVec4(theme.secondaryHover));
-        ImGui::PushStyleColor(ImGuiCol_HeaderActive, UI::ToImVec4(theme.secondaryActive));
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, UI::ToImVec4(isPrefab ? UI::WithAlpha(UI::Accent::Prefab, 0.22f) : theme.secondary));
+        ImGui::PushStyleColor(ImGuiCol_Header, UI::ToImVec4(isPrefab ? UI::WithAlpha(UI::Accent::Prefab, 0.30f) : theme.secondaryHover));
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive, UI::ToImVec4(isPrefab ? UI::WithAlpha(UI::Accent::Prefab, 0.38f) : theme.secondaryActive));
 
         std::string nodeLabel;
         if (isRenaming)
@@ -1183,7 +1239,9 @@ namespace ignite
         else
         {
             nodeLabel = fmt::format("     {}", idComp.name);
-            glm::vec4 textCol = isSelected ? theme.primary : (isPrefab ? UI::Accent::Mesh : theme.foreground);
+            glm::vec4 textCol = isSelected
+                ? (isPrefab ? UI::Accent::Prefab : theme.primary)
+                : (isPrefab ? (isPrefabChild ? UI::WithAlpha(UI::Accent::Prefab, 0.85f) : UI::Accent::Prefab) : theme.foreground);
             if (!isEntityVisible)
             {
                 textCol = UI::WithAlpha(textCol, 0.45f);
@@ -1221,7 +1279,7 @@ namespace ignite
                 dl->AddRectFilled(
                     ImVec2(itemRectMin.x, itemRectMin.y + 1.0f),
                     ImVec2(itemRectMin.x + 2.0f, itemRectMax.y - 1.0f),
-                    UI::ToU32(theme.primary));
+                    UI::ToU32(isPrefab ? UI::Accent::Prefab : theme.primary));
             }
 
             const NodeVisual vis = GetEntityVisual(entity, opened);
@@ -1241,7 +1299,7 @@ namespace ignite
             ImGui::PushID((int)imguiPushId);
             if (UI::BeginContextMenu(idComp.name.c_str()))
             {
-                if (UI::ContextMenuBeginSubMenu("Create Child", ICON_LC_CIRCLE_PLUS, true, UI::Accent::Mesh))
+                if (!isLockedPrefabChild && UI::ContextMenuBeginSubMenu("Create Child", ICON_LC_CIRCLE_PLUS, true, UI::Accent::Mesh))
                 {
                     if (UI::ContextMenuItem("Folder", nullptr, ICON_LC_FOLDER_PLUS, false, true, UI::Accent::Folder))
                     {
@@ -1260,51 +1318,114 @@ namespace ignite
                     UI::ContextMenuEndSubMenu();
                 }
 
-                UI::ContextMenuSeparator();
-
-                if (UI::ContextMenuItem("Rename", "F2", ICON_LC_PENCIL))
+                if (isPrefab)
                 {
-                    m_RenamingEntityUUID = idComp.uuid;
-                    std::memset(m_RenameBuffer, 0, sizeof(m_RenameBuffer));
-                    std::strncpy(m_RenameBuffer, idComp.name.c_str(), sizeof(m_RenameBuffer) - 1);
-                    m_FocusRenameInput = true;
-                }
+                    Entity prefabRoot = SceneManager::FindPrefabInstanceRoot(m_Scene, entity);
+                    if (!prefabRoot.IsValid())
+                        prefabRoot = entity;
 
-                if (UI::ContextMenuItem("Duplicate", "Ctrl+D", ICON_LC_COPY, false, true, UI::Accent::Camera))
-                {
-                    if (!m_SelectedEntities.contains(idComp.uuid))
+                    const AssetHandle prefabHandle = entity.HasComponent<PrefabComponent>()
+                        ? entity.GetComponent<PrefabComponent>().prefabHandle
+                        : (prefabRoot.HasComponent<PrefabComponent>() ? prefabRoot.GetComponent<PrefabComponent>().prefabHandle : AssetHandle(0));
+
+                    if (prefabHandle != AssetHandle(0) && UI::ContextMenuItem("Open Prefab", nullptr, ICON_LC_EXTERNAL_LINK, false, true, UI::Accent::Prefab))
                     {
-                        SetSelectedEntity(entity);
+                        if (m_EditorLayer)
+                            m_EditorLayer->EnterPrefabIsolation(prefabHandle);
                     }
-                    DuplicateSelectedEntity();
-                }
-
-                if (UI::ContextMenuItem("Group Selected in New Folder", nullptr, ICON_LC_FOLDER_INPUT, false, true, UI::Accent::Folder))
-                {
-                    if (!m_SelectedEntities.contains(idComp.uuid))
+                    if (!isLockedPrefabChild && UI::ContextMenuItem("Apply Changes to Prefab", nullptr, ICON_LC_CHECK, false, true, UI::Accent::Prefab))
                     {
-                        SetSelectedEntity(entity);
+                        SceneManager::ApplyPrefabChanges(prefabRoot, m_Scene, m_EditorLayer ? m_EditorLayer->GetActiveProject().get() : nullptr);
                     }
-                    m_PendingGroupSelectionInFolder = true;
+                    if (!isLockedPrefabChild && UI::ContextMenuItem("Unpack Prefab", nullptr, ICON_LC_UNLINK, false, true, UI::Accent::Prefab))
+                    {
+                        if (SceneManager::UnpackPrefab(m_Scene, prefabRoot))
+                            SetSelectedEntity(prefabRoot);
+                    }
+                    UI::ContextMenuSeparator();
                 }
 
-                if (isFolder && UI::ContextMenuItem("Ungroup Children", nullptr, ICON_LC_FOLDER_OUTPUT, false, true, UI::Accent::Folder))
+                if (!isLockedPrefabChild && (entity.HasComponent<StaticMeshComponent>() || entity.HasComponent<SkeletalMeshComponent>()))
                 {
-                    m_PendingUngroupFolderUUID = idComp.uuid;
+                    bool canDecompose = false;
+                    AssetManager *am = AssetManager::GetInstance();
+                    if (entity.HasComponent<StaticMeshComponent>())
+                    {
+                        const auto &smc = entity.GetComponent<StaticMeshComponent>();
+                        if (Ref<StaticMesh> sm = am ? am->GetAssetImmediate<StaticMesh>(smc.handle) : nullptr)
+                        {
+                            canDecompose = (sm->GetPrefabHandle() != AssetHandle(0)) || (sm->GetHierarchyNodes().size() > 1) || (sm->GetMeshInstances().size() > 1);
+                        }
+                    }
+                    else if (entity.HasComponent<SkeletalMeshComponent>())
+                    {
+                        const auto &smc = entity.GetComponent<SkeletalMeshComponent>();
+                        if (Ref<SkeletalMesh> sm = am ? am->GetAssetImmediate<SkeletalMesh>(smc.handle) : nullptr)
+                        {
+                            canDecompose = (sm->GetPrefabHandle() != AssetHandle(0)) || (sm->GetHierarchyNodes().size() > 1) || (sm->GetMeshInstances().size() > 1);
+                        }
+                    }
+
+                    if (canDecompose && UI::ContextMenuItem("Extract / Decompose Mesh", nullptr, ICON_LC_LAYERS, false, true, UI::Accent::Mesh))
+                    {
+                        SceneManager::DecomposeMeshEntity(m_Scene, entity, m_EditorLayer ? m_EditorLayer->GetActiveProject().get() : nullptr);
+                    }
                 }
 
-                UI::ContextMenuSeparator();
+                if (!isLockedPrefabChild)
+                {
+                    UI::ContextMenuSeparator();
 
-                std::vector<UUID> deleteCandidates = GetOrderedSelectedUUIDs();
-                if (std::find(deleteCandidates.begin(), deleteCandidates.end(), idComp.uuid) == deleteCandidates.end())
-                {
-                    deleteCandidates.push_back(idComp.uuid);
-                }
-                const auto deletString = std::format("Delete ({})", deleteCandidates.size());
-                if (UI::ContextMenuItem(deletString.c_str(), "Del", ICON_LC_TRASH_2, true))
-                {
-                    m_PendingDeleteUUIDs = std::move(deleteCandidates);
-                    isDeleting = true;
+                    if (UI::ContextMenuItem("Rename", "F2", ICON_LC_PENCIL))
+                    {
+                        m_RenamingEntityUUID = idComp.uuid;
+                        std::memset(m_RenameBuffer, 0, sizeof(m_RenameBuffer));
+                        std::strncpy(m_RenameBuffer, idComp.name.c_str(), sizeof(m_RenameBuffer) - 1);
+                        m_FocusRenameInput = true;
+                    }
+
+                    if (UI::ContextMenuItem("Duplicate", "Ctrl+D", ICON_LC_COPY, false, true, UI::Accent::Camera))
+                    {
+                        if (!m_SelectedEntities.contains(idComp.uuid))
+                        {
+                            SetSelectedEntity(entity);
+                        }
+                        DuplicateSelectedEntity();
+                    }
+
+                    if (UI::ContextMenuItem("Group Selected in New Folder", nullptr, ICON_LC_FOLDER_INPUT, false, true, UI::Accent::Folder))
+                    {
+                        if (!m_SelectedEntities.contains(idComp.uuid))
+                        {
+                            SetSelectedEntity(entity);
+                        }
+                        m_PendingGroupSelectionInFolder = true;
+                    }
+
+                    if (isFolder && UI::ContextMenuItem("Ungroup Children", nullptr, ICON_LC_FOLDER_OUTPUT, false, true, UI::Accent::Folder))
+                    {
+                        m_PendingUngroupFolderUUID = idComp.uuid;
+                    }
+
+                    UI::ContextMenuSeparator();
+
+                    std::vector<UUID> deleteCandidates;
+                    for (UUID cand : GetOrderedSelectedUUIDs())
+                    {
+                        Entity ce = SceneManager::GetEntity(m_Scene, cand);
+                        if (ce.IsValid() && !IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, ce))
+                            deleteCandidates.push_back(cand);
+                    }
+                    if (std::find(deleteCandidates.begin(), deleteCandidates.end(), idComp.uuid) == deleteCandidates.end())
+                    {
+                        deleteCandidates.push_back(idComp.uuid);
+                    }
+                    const auto deletString = std::format("Delete ({})", deleteCandidates.size());
+                    if (UI::ContextMenuItem(deletString.c_str(), "Del", ICON_LC_TRASH_2, true))
+                    {
+                        m_PendingDeleteUUIDs = std::move(deleteCandidates);
+                        isDeleting = true;
+                    }
                 }
 
                 UI::EndContextMenu();
@@ -1315,7 +1436,7 @@ namespace ignite
         if (!isDeleting && !isRenaming)
         {
             // drag and drop source
-            if (isPrefab == false && ImGui::BeginDragDropSource())
+            if (!isLockedPrefabChild && ImGui::BeginDragDropSource())
             {
                 std::vector<UUID> selectedUUIDs;
                 selectedUUIDs.reserve(m_SelectedEntities.size() + 1);
@@ -1349,7 +1470,7 @@ namespace ignite
             }
 
             // 3-zone target drop (Above / Inside / Below)
-            if (isPrefab == false && ImGui::BeginDragDropTarget())
+            if (!isLockedPrefabChild && ImGui::BeginDragDropTarget())
             {
                 if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_ENTITY_SOURCE_ITEM,
                     ImGuiDragDropFlags_AcceptPeekOnly | ImGuiDragDropFlags_AcceptNoDrawDefaultRect))
@@ -1413,6 +1534,35 @@ namespace ignite
                                     SetSelectedEntity(instantiated);
                                     SetHierarchyDirty();
                                 }
+                            }
+                        }
+                        else if (metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh)
+                        {
+                            Ref<Mesh> meshAsset = am ? am->GetAssetImmediate<Mesh>(handle) : nullptr;
+                            Entity spawned;
+                            if (meshAsset && meshAsset->GetPrefabHandle() != AssetHandle(0))
+                            {
+                                if (Ref<Prefab> prefab = am->GetAssetImmediate<Prefab>(meshAsset->GetPrefabHandle()))
+                                {
+                                    spawned = SceneManager::InstantiatePrefab(m_Scene, prefab, entity);
+                                }
+                            }
+                            if (!spawned.IsValid())
+                            {
+                                const std::string meshName = am ? am->GetAssetDisplayName(handle) : "Mesh";
+                                spawned = SceneManager::CreateMesh(m_Scene, meshName.empty() ? "Mesh" : meshName);
+                                if (metadata.type == AssetType::StaticMesh)
+                                    spawned.AddOrReplaceComponent<StaticMeshComponent>().handle = handle;
+                                else
+                                    spawned.AddOrReplaceComponent<SkeletalMeshComponent>().handle = handle;
+                                SceneManager::AddChild(m_Scene, entity, spawned);
+                            }
+                            if (spawned.IsValid())
+                            {
+                                if (!m_Scene->IsRunning())
+                                    CommandManager::AddCommand(CreateScope<EntityCreateCommand>(m_Scene, spawned, "Drop Mesh"));
+                                SetSelectedEntity(spawned);
+                                SetHierarchyDirty();
                             }
                         }
                         else if (metadata.type == AssetType::Material)
@@ -1571,6 +1721,38 @@ namespace ignite
             const float nameFieldW = isFolderEntity
                 ? -1.0f
                 : std::max(60.0f, ImGui::GetContentRegionAvail().x - addBtnW - 6.0f * scale);
+
+            const bool isLockedPrefabChild = IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, selectedEntity);
+
+            if (isLockedPrefabChild)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text, UI::ToImVec4(UI::Accent::Prefab));
+                ImGui::TextWrapped(ICON_LC_LOCK " Prefab child is locked. Open the Prefab asset or Unpack Prefab to modify.");
+                ImGui::PopStyleColor();
+
+                Entity prefabRoot = SceneManager::FindPrefabInstanceRoot(m_Scene, selectedEntity);
+                const AssetHandle prefabHandle = selectedEntity.HasComponent<PrefabComponent>()
+                    ? selectedEntity.GetComponent<PrefabComponent>().prefabHandle
+                    : (prefabRoot.IsValid() && prefabRoot.HasComponent<PrefabComponent>() ? prefabRoot.GetComponent<PrefabComponent>().prefabHandle : AssetHandle(0));
+
+                if (prefabHandle != AssetHandle(0) && UI::Button("Open Prefab", UI::ButtonVariant::Secondary, UI::ButtonSize::Small, ImVec2(0.0f, 22.0f), ICON_LC_EXTERNAL_LINK))
+                {
+                    if (m_EditorLayer)
+                        m_EditorLayer->EnterPrefabIsolation(prefabHandle);
+                }
+                if (prefabRoot.IsValid())
+                {
+                    if (prefabHandle != AssetHandle(0))
+                        ImGui::SameLine(0.0f, 6.0f);
+                    if (UI::Button("Unpack Prefab", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(0.0f, 22.0f), ICON_LC_UNLINK))
+                    {
+                        if (SceneManager::UnpackPrefab(m_Scene, prefabRoot))
+                            SetSelectedEntity(selectedEntity);
+                    }
+                }
+                ImGui::Separator();
+                ImGui::BeginDisabled();
+            }
 
             if (UI::TextField("##label", buffer, sizeof(buffer), "Entity name...", ImVec2(nameFieldW, headerH), nullptr, false, ImGuiInputTextFlags_EnterReturnsTrue))
             {
@@ -1800,8 +1982,11 @@ namespace ignite
                 ImGui::SameLine(0.0f, 4.0f);
                 if (UI::Button("Unpack", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(0.0f, 22.0f), ICON_LC_UNLINK))
                 {
-                    selectedEntity.RemoveComponent<PrefabComponent>();
-                    SetSelectedEntity(selectedEntity);
+                    Entity root = SceneManager::FindPrefabInstanceRoot(m_Scene, selectedEntity);
+                    if (!root.IsValid())
+                        root = selectedEntity;
+                    if (SceneManager::UnpackPrefab(m_Scene, root))
+                        SetSelectedEntity(selectedEntity);
                 }
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
                 {
@@ -2510,8 +2695,6 @@ namespace ignite
                                 std::string submeshName = instance->GetName();
                                 if (submeshName.empty())
                                     submeshName = "Submesh " + std::to_string(i);
-                                else
-                                    submeshName = std::format("{} ({})", submeshName, i);
 
                                 const AssetHandle matHandle = c.ResolveMaterialHandle(i, instance->GetMaterialAssetHandle());
                                 const std::string slotId = std::format("StaticMat_{}", i);
@@ -2689,8 +2872,6 @@ namespace ignite
                                 std::string submeshName = instance->GetName();
                                 if (submeshName.empty())
                                     submeshName = "Submesh " + std::to_string(i);
-                                else
-                                    submeshName = std::format("{} ({})", submeshName, i);
 
                                 const AssetHandle matHandle = c.ResolveMaterialHandle(i, instance->GetMaterialAssetHandle());
                                 const std::string slotId = std::format("SkelMat_{}", i);
@@ -5320,6 +5501,11 @@ namespace ignite
             ImGui::PopStyleVar();
             ImGui::PopStyleColor(2);
             } // end else (!Folder)
+
+            if (isLockedPrefabChild)
+            {
+                ImGui::EndDisabled();
+            }
         }
 
         ImGui::End();
@@ -5425,7 +5611,13 @@ namespace ignite
                 {
                     ImGui::SetCursorScreenPos(ImVec2(canvasPos.x + 12.0f, canvasPos.y + 12.0f));
                     if (UI::Button("Back to Scene", UI::ButtonVariant::Secondary, UI::ButtonSize::Small, ImVec2(0.0f, 26.0f), ICON_LC_ARROW_LEFT))
-                        m_EditorLayer->ExitPrefabIsolation(true);
+                    {
+                        Application::SubmitToMainThread([editor = m_EditorLayer]()
+                        {
+                            if (editor && editor->IsInPrefabIsolation())
+                                editor->ExitPrefabIsolation(true);
+                        });
+                    }
                     if (ImGui::IsItemHovered())
                         imageHovered = false;
                 }
@@ -5742,6 +5934,34 @@ namespace ignite
                                                 }
                                                 SetSelectedEntity(instantiated);
                                             }
+                                        }
+                                    }
+                                    else if (metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh)
+                                    {
+                                        AssetManager *am = AssetManager::GetInstance();
+                                        Ref<Mesh> meshAsset = am ? am->GetAssetImmediate<Mesh>(*handle) : nullptr;
+                                        Entity spawned;
+                                        if (meshAsset && meshAsset->GetPrefabHandle() != AssetHandle(0))
+                                        {
+                                            if (Ref<Prefab> prefab = am->GetAssetImmediate<Prefab>(meshAsset->GetPrefabHandle()))
+                                            {
+                                                spawned = Prefab::Instantiate(prefab, m_Scene);
+                                            }
+                                        }
+                                        if (!spawned.IsValid())
+                                        {
+                                            const std::string meshName = am ? am->GetAssetDisplayName(*handle) : "Mesh";
+                                            spawned = SceneManager::CreateMesh(m_Scene, meshName.empty() ? "Mesh" : meshName);
+                                            if (metadata.type == AssetType::StaticMesh)
+                                                spawned.AddOrReplaceComponent<StaticMeshComponent>().handle = *handle;
+                                            else
+                                                spawned.AddOrReplaceComponent<SkeletalMeshComponent>().handle = *handle;
+                                        }
+                                        if (spawned.IsValid())
+                                        {
+                                            if (!m_Scene->IsRunning())
+                                                CommandManager::AddCommand(CreateScope<EntityCreateCommand>(m_Scene, spawned, "Drop Mesh"));
+                                            SetSelectedEntity(spawned);
                                         }
                                     }
                                     else if (metadata.type == AssetType::Material && target && target->sceneRT)
@@ -6898,6 +7118,14 @@ namespace ignite
 
         if (m_SelectedEntities.size() > 1)
         {
+            for (const auto &[uuid, e] : m_SelectedEntities)
+            {
+                if (IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, e))
+                {
+                    renderer->ClearGizmoDrawList();
+                    return;
+                }
+            }
             glm::vec3 pivot(0.0f);
             AABB sharedBounds(glm::vec3(0.0f), glm::vec3(1.0f));
             ComputeSharedGizmoPivotAndBounds(this, m_SelectedEntities, pivot, sharedBounds);
@@ -6905,6 +7133,11 @@ namespace ignite
         }
         else if (Entity entity = GetSelectedEntity(); entity.IsValid())
         {
+            if (IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, entity))
+            {
+                renderer->ClearGizmoDrawList();
+                return;
+            }
             m_Gizmo.BuildDrawList(entity.GetTransform().world.GetMatrix(), ComputeEntityLocalBounds(entity));
         }
         else
@@ -7231,6 +7464,20 @@ namespace ignite
             activeSceneRenderer->ClearSelectedEntities();
         }
 
+        bool anyPrefabSelected = false;
+        std::function<void(Entity)> selectSubtreeForOutline = [&](Entity cur)
+        {
+            if (!cur.IsValid() || !activeSceneRenderer)
+                return;
+
+            activeSceneRenderer->SetSelectedEntity(cur);
+            const auto &idComp = cur.GetComponent<IDComponent>();
+            for (UUID childUUID : idComp.children)
+            {
+                selectSubtreeForOutline(SceneManager::GetEntity(m_Scene, childUUID));
+            }
+        };
+
         if (m_Scene)
         {
             for (UUID uuid : entityUUIDs)
@@ -7239,12 +7486,25 @@ namespace ignite
                 if (e.IsValid())
                 {
                     m_SelectedEntities[uuid] = e;
+                    const bool entityIsPrefab = e.HasComponent<PrefabComponent>() || e.GetComponent<IDComponent>().IsInType(EntityType_Prefab);
+                    if (entityIsPrefab)
+                        anyPrefabSelected = true;
+
                     if (activeSceneRenderer)
                     {
-                        activeSceneRenderer->SetSelectedEntity(e);
+                        if (entityIsPrefab)
+                            selectSubtreeForOutline(e);
+                        else
+                            activeSceneRenderer->SetSelectedEntity(e);
                     }
                 }
             }
+        }
+
+        if (activeSceneRenderer)
+        {
+            const glm::vec4 defaultOutlineColor(1.0f, 0.5f, 0.1f, 1.0f);
+            activeSceneRenderer->SetSelectionOutlineColor(anyPrefabSelected ? UI::Accent::Prefab : defaultOutlineColor);
         }
 
         if (m_SelectedEntities.empty())

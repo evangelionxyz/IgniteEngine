@@ -1115,10 +1115,11 @@ namespace ignite
     public:
         AssetHandle prefabHandle = AssetHandle(0);
         UUID prefabEntityUUID = UUID(0);
+        bool isRoot = false;
 
         PrefabComponent() = default;
-        PrefabComponent(AssetHandle handle, UUID entityUUID = UUID(0))
-            : prefabHandle(handle), prefabEntityUUID(entityUUID) {}
+        PrefabComponent(AssetHandle handle, UUID entityUUID = UUID(0), bool isRootEntity = false)
+            : prefabHandle(handle), prefabEntityUUID(entityUUID), isRoot(isRootEntity) {}
 
         COMPONENT_CLASS_TYPE(CompType_Prefab)
     };

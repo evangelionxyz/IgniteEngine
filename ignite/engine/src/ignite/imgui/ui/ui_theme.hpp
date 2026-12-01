@@ -67,6 +67,7 @@ namespace ignite::UI
         inline constexpr glm::vec4 Physics{ 0.52f, 0.88f, 0.38f, 1.0f };     // #84E161 Lime
         inline constexpr glm::vec4 Audio{ 0.98f, 0.57f, 0.24f, 1.0f };       // #FB923C Orange
         inline constexpr glm::vec4 Environment{ 0.13f, 0.83f, 0.93f, 1.0f }; // #22D3EE Cyan
+        inline constexpr glm::vec4 Prefab{ 0.22f, 0.80f, 0.98f, 1.0f };      // #38CCFA Light Blue / Cyan
         inline constexpr glm::vec4 Widget{ 0.91f, 0.47f, 0.98f, 1.0f };      // #E879F9 Fuchsia
         inline constexpr glm::vec4 Network{ 0.18f, 0.83f, 0.75f, 1.0f };     // #2DD4BF Teal
     }

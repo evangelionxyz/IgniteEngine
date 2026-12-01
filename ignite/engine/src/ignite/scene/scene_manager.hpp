@@ -47,8 +47,15 @@ namespace ignite
         static Entity GetEntity(Scene *scene, const std::string &name);
         static Entity DuplicateEntity(Scene *scene, Entity entity, bool addToParent = true, bool recordUndo = true);
         static Entity CloneEntityTree(Scene *destScene, Scene *srcScene, Entity srcRoot);
+        static Entity CloneEntityTreeWithMap(Scene *destScene, Scene *srcScene, Entity srcRoot, std::unordered_map<UUID, UUID> *outSrcToDestUUID = nullptr);
         static Entity InstantiatePrefab(Scene *scene, const Ref<Prefab> &prefab, Entity parent = {});
+        static Entity FindPrefabInstanceRoot(Scene *scene, Entity entity);
+        static bool IsPrefabChild(Scene *scene, Entity entity);
+        static bool UnpackPrefab(Scene *scene, Entity prefabRoot);
+        static bool DecomposeMeshEntity(Scene *scene, Entity meshEntity, Project *project = nullptr, std::vector<Entity> *outCreatedChildren = nullptr);
+        static bool SyncPrefabInstancesInScene(Scene *scene, AssetHandle prefabHandle, const Ref<Prefab> &prefab);
         static void SyncAllPrefabInstances(Scene *scene, AssetHandle prefabHandle);
+        static size_t SyncAllPrefabInstancesAcrossProject(Project *project, AssetHandle prefabHandle, const std::vector<Scene *> &openScenes = {}, const Ref<Prefab> &overridePrefab = nullptr);
         static void ApplyPrefabChanges(Entity entity, Scene *scene, Project *project);
 
         static void SyncHierarchyOrder(Scene *scene);

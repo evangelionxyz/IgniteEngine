@@ -165,6 +165,28 @@ namespace ignite
         return prefab;
     }
 
+    void Prefab::StripPrefabComponentsRecursive(Entity entity, Scene *scene)
+    {
+        if (!entity.IsValid() || !scene)
+            return;
+
+        if (entity.HasComponent<PrefabComponent>())
+            entity.RemoveComponent<PrefabComponent>();
+
+        auto &idComp = entity.GetComponent<IDComponent>();
+        idComp.type = static_cast<EntityType>(static_cast<uint8_t>(idComp.type) & ~static_cast<uint8_t>(EntityType_Prefab));
+
+        const std::vector<UUID> children = idComp.children;
+        for (UUID childUUID : children)
+        {
+            Entity child = SceneManager::GetEntity(scene, childUUID);
+            if (child.IsValid())
+            {
+                StripPrefabComponentsRecursive(child, scene);
+            }
+        }
+    }
+
     Ref<Prefab> Prefab::CreateFromEntity(Entity entity, Scene *scene, Project *project)
     {
         if (!entity.IsValid() || !scene)
@@ -174,8 +196,7 @@ namespace ignite
         Entity clonedRoot = SceneManager::CloneEntityTree(prefab->m_PrefabScene.get(), scene, entity);
         if (clonedRoot.IsValid())
         {
-            if (clonedRoot.HasComponent<PrefabComponent>())
-                clonedRoot.RemoveComponent<PrefabComponent>();
+            StripPrefabComponentsRecursive(clonedRoot, prefab->m_PrefabScene.get());
 
             prefab->m_RootEntityUUID = clonedRoot.GetUUID();
             // Reset world position of cloned root relative to origin for clean prefab editing
@@ -184,8 +205,93 @@ namespace ignite
             tr.local.rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
             tr.local.scale = glm::vec3(1.0f);
             tr.world = tr.local;
+            prefab->m_PrefabScene->UpdateTransforms(0.0f);
         }
 
+        return prefab;
+    }
+
+    Ref<Prefab> Prefab::CreateFromMeshHierarchy(const std::string &rootName, const std::vector<PrefabMeshNodeBuildEntry> &entries, Project *project)
+    {
+        if (entries.empty())
+            return nullptr;
+
+        Ref<Prefab> prefab = CreateRef<Prefab>(project);
+        Scene *prefabScene = prefab->m_PrefabScene.get();
+        if (!prefabScene)
+            return nullptr;
+
+        const std::string resolvedRootName = rootName.empty() ? "PrefabRoot" : rootName;
+        Entity rootEntity = SceneManager::CreateEmptyEntity(prefabScene, resolvedRootName);
+        if (!rootEntity.IsValid())
+            return nullptr;
+
+        prefab->m_RootEntityUUID = rootEntity.GetUUID();
+
+        std::vector<Entity> createdEntities;
+        createdEntities.reserve(entries.size());
+
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            const PrefabMeshNodeBuildEntry &entry = entries[i];
+            const std::string nodeName = entry.name.empty() ? std::format("Part_{}", i) : entry.name;
+            Entity childEntity = (entry.meshHandle != AssetHandle(0))
+                ? SceneManager::CreateMesh(prefabScene, nodeName)
+                : SceneManager::CreateEmptyEntity(prefabScene, nodeName);
+
+            if (!childEntity.IsValid())
+            {
+                createdEntities.emplace_back(entt::null, nullptr);
+                continue;
+            }
+
+            auto &tr = childEntity.GetComponent<TransformComponent>();
+            Transform::Decompose(entry.localTransform, tr.local);
+            tr.world = tr.local;
+
+            if (entry.meshHandle != AssetHandle(0))
+            {
+                if (!childEntity.HasComponent<RenderingComponent>())
+                    childEntity.AddComponent<RenderingComponent>();
+
+                if (entry.isSkeletal)
+                {
+                    if (childEntity.HasComponent<StaticMeshComponent>())
+                        childEntity.RemoveComponent<StaticMeshComponent>();
+                    auto &smc = childEntity.AddOrReplaceComponent<SkeletalMeshComponent>();
+                    smc.handle = entry.meshHandle;
+                }
+                else
+                {
+                    if (childEntity.HasComponent<SkeletalMeshComponent>())
+                        childEntity.RemoveComponent<SkeletalMeshComponent>();
+                    auto &smc = childEntity.AddOrReplaceComponent<StaticMeshComponent>();
+                    smc.handle = entry.meshHandle;
+                }
+            }
+
+            createdEntities.push_back(childEntity);
+        }
+
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            Entity childEntity = createdEntities[i];
+            if (!childEntity.IsValid())
+                continue;
+
+            Entity parentEntity = rootEntity;
+            const int parentIdx = entries[i].parentIndex;
+            if (parentIdx >= 0 && parentIdx < static_cast<int>(createdEntities.size()) && createdEntities[parentIdx].IsValid())
+            {
+                parentEntity = createdEntities[parentIdx];
+            }
+            SceneManager::AddChild(prefabScene, parentEntity, childEntity);
+        }
+
+        SceneManager::SyncHierarchyOrder(prefabScene);
+        prefabScene->UpdateTransforms(0.0f);
+        prefab->SetDirtyFlag(false);
+        prefabScene->SetDirtyFlag(false);
         return prefab;
     }
 
@@ -198,8 +304,7 @@ namespace ignite
         Entity clonedRoot = SceneManager::CloneEntityTree(m_PrefabScene.get(), scene, entity);
         if (clonedRoot.IsValid())
         {
-            if (clonedRoot.HasComponent<PrefabComponent>())
-                clonedRoot.RemoveComponent<PrefabComponent>();
+            StripPrefabComponentsRecursive(clonedRoot, m_PrefabScene.get());
 
             m_RootEntityUUID = clonedRoot.GetUUID();
             auto &tr = clonedRoot.GetComponent<TransformComponent>();
@@ -207,6 +312,7 @@ namespace ignite
             tr.local.rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
             tr.local.scale = glm::vec3(1.0f);
             tr.world = tr.local;
+            m_PrefabScene->UpdateTransforms(0.0f);
             return true;
         }
 

@@ -114,6 +114,9 @@ namespace ignite
         void UnselectEntity(const Entity& entity);
         void ClearSelectedEntities();
 
+        void SetSelectionOutlineColor(const glm::vec4 &color) { m_SelectionOutlineColor = color; }
+        const glm::vec4 &GetSelectionOutlineColor() const { return m_SelectionOutlineColor; }
+
         int GetRenderMode() const { return m_SceneGPUData.renderMode; }
         void SetRenderMode(int renderMode) { m_SceneGPUData.renderMode = renderMode; }
 
@@ -273,6 +276,7 @@ namespace ignite
         Ref<ConstantBuffer> m_ScreenCameraBuffer;
 
         std::unordered_map<ICamera *, Ref<CameraRenderTarget>> m_RenderTargets;
+        std::vector<std::pair<uint32_t, Ref<CameraRenderTarget>>> m_DeferredRenderTargets;
         std::unordered_map<ICamera *, std::vector<Ref<Bloom>>> m_Blooms;
         std::unordered_map<ICamera *, std::vector<Ref<SSAO>>> m_SSAOs;
         std::unordered_map<ICamera *, std::vector<Ref<GTAO>>> m_GTAOs;
@@ -324,6 +328,7 @@ namespace ignite
         bool m_UseGameplayWidgetMouseOverride = false;
 
         Ref<Material> m_RuntimeMaterial;
+        glm::vec4 m_SelectionOutlineColor = glm::vec4(1.0f, 0.5f, 0.1f, 1.0f);
 
         uint64_t m_TAAFrameIndex = 0;
         bool m_ResizeWaitedThisFrame = false;

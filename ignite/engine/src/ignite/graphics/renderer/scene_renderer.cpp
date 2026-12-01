@@ -118,6 +118,7 @@ namespace ignite
         }
 
         ClearResources();
+        m_DeferredRenderTargets.clear();
         m_RuntimeMaterial.reset();
         m_ScreenCameraBuffer.reset();
         m_ScreenTextRenderer2D.reset();
@@ -155,6 +156,15 @@ namespace ignite
 
         m_Scene = scene;
 
+        if (scene != nullptr && !m_RenderTargets.empty())
+        {
+            for (auto &[cam, rt] : m_RenderTargets)
+            {
+                if (rt)
+                    m_DeferredRenderTargets.emplace_back(2u, std::move(rt));
+            }
+        }
+
         ClearResources();
 
         if (m_RuntimeMaterial)
@@ -183,6 +193,17 @@ namespace ignite
 
     void SceneRenderer::BeginFrame()
     {
+        for (auto it = m_DeferredRenderTargets.begin(); it != m_DeferredRenderTargets.end();)
+        {
+            if (it->first <= 1)
+                it = m_DeferredRenderTargets.erase(it);
+            else
+            {
+                --(it->first);
+                ++it;
+            }
+        }
+
         m_ResizeWaitedThisFrame = false;
         m_ViewsRenderedThisFrame = 0;
         m_Has2DPreRenderCache = false;
@@ -1188,7 +1209,7 @@ namespace ignite
 
                     OutlineJFAParameter jfaParams;
                     jfaParams.outlineWidth = 2.5f;
-                    jfaParams.outlineColor = glm::vec4(1.0f, 0.5f, 0.1f, 1.0f);
+                    jfaParams.outlineColor = m_SelectionOutlineColor;
                     jfaParams.selectedCount = selectedCount;
 
                     m_OutlineJFA->ExecuteCompute(cmd, jfaParams, renderWidth, renderHeight);
@@ -2389,7 +2410,11 @@ namespace ignite
                 {
                     glm::mat4 meshTransform = meshInstance->global;
                     gpuData.transformation = tr.world.GetMatrix() * meshTransform;
-                    gpuData.normal = smc.normalMatrix;
+                    const glm::mat3 upper3(gpuData.transformation);
+                    const float det = glm::determinant(upper3);
+                    gpuData.normal = (std::abs(det) > 1e-8f)
+                        ? glm::mat4(glm::transpose(glm::inverse(upper3)))
+                        : smc.normalMatrix;
                 }
                 gpuData.objectID = objectID;
                 gpuData.boneOffset = 0;
@@ -7254,7 +7279,11 @@ namespace ignite
                 }
 
                 gpuData.transformation = parentTransform * meshTransform;
-                gpuData.normal = normalMatrix;
+                const glm::mat3 upper3(gpuData.transformation);
+                const float det = glm::determinant(upper3);
+                gpuData.normal = (std::abs(det) > 1e-8f)
+                    ? glm::mat4(glm::transpose(glm::inverse(upper3)))
+                    : normalMatrix;
             }
 
             gpuData.objectID = objectID;

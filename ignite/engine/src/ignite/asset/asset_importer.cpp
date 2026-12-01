@@ -55,6 +55,102 @@ namespace ignite
             return value;
         }
 
+        bool Mat4NearEqualAsset(const glm::mat4 &a, const glm::mat4 &b, float eps = 1e-4f)
+        {
+            for (int c = 0; c < 4; ++c)
+                for (int r = 0; r < 4; ++r)
+                    if (std::abs(a[c][r] - b[c][r]) > eps)
+                        return false;
+            return true;
+        }
+
+        template<MeshVertex VertexType_T>
+        void TransformVerticesByInverse(std::vector<VertexType_T> &vertices, const glm::mat4 &globalMat)
+        {
+            if (vertices.empty() || Mat4NearEqualAsset(globalMat, glm::mat4(1.0f)))
+                return;
+
+            const glm::mat4 invMat = glm::inverse(globalMat);
+            const glm::mat3 normalMat = glm::transpose(glm::inverse(glm::mat3(invMat)));
+            for (auto &v : vertices)
+            {
+                v.position = glm::vec3(invMat * glm::vec4(v.position, 1.0f));
+                v.normal = glm::normalize(normalMat * v.normal);
+                v.tangent = glm::normalize(normalMat * v.tangent);
+                v.bitangent = glm::normalize(normalMat * v.bitangent);
+            }
+        }
+
+        struct OrderedMeshSceneNode
+        {
+            int originalNodeIdx = -1;
+            int parentOrderedIdx = -1;
+        };
+
+        template<MeshVertex VertexType_T>
+        std::vector<OrderedMeshSceneNode> CollectMeshBearingNodesPreOrder(const MeshScene<VertexType_T> &meshScene)
+        {
+            const size_t nodeCount = meshScene.nodes.size();
+            if (nodeCount == 0)
+                return {};
+
+            std::vector<uint8_t> subtreeHasMesh(nodeCount, 0);
+            std::vector<uint8_t> visited(nodeCount, 0);
+
+            std::function<bool(int)> checkSubtree = [&](int idx) -> bool
+            {
+                if (idx < 0 || idx >= static_cast<int>(nodeCount))
+                    return false;
+                if (visited[idx])
+                    return subtreeHasMesh[idx] != 0;
+
+                visited[idx] = 1;
+                bool has = !meshScene.nodes[idx].meshes.empty();
+                for (int childIdx : meshScene.nodes[idx].children)
+                {
+                    if (checkSubtree(childIdx))
+                        has = true;
+                }
+                subtreeHasMesh[idx] = has ? 1 : 0;
+                return has;
+            };
+
+            for (int r : meshScene.roots)
+                checkSubtree(r);
+            for (size_t i = 0; i < nodeCount; ++i)
+                if (!visited[i])
+                    checkSubtree(static_cast<int>(i));
+
+            std::vector<OrderedMeshSceneNode> ordered;
+            ordered.reserve(nodeCount);
+            std::vector<uint8_t> emitted(nodeCount, 0);
+
+            std::function<void(int, int)> emitPreOrder = [&](int nodeIdx, int parentOrdIdx)
+            {
+                if (nodeIdx < 0 || nodeIdx >= static_cast<int>(nodeCount))
+                    return;
+                if (emitted[nodeIdx] || !subtreeHasMesh[nodeIdx])
+                    return;
+
+                emitted[nodeIdx] = 1;
+                const int myOrderedIdx = static_cast<int>(ordered.size());
+                ordered.push_back({ nodeIdx, parentOrdIdx });
+
+                for (int childIdx : meshScene.nodes[nodeIdx].children)
+                {
+                    emitPreOrder(childIdx, myOrderedIdx);
+                }
+            };
+
+            for (int r : meshScene.roots)
+                emitPreOrder(r, -1);
+            for (size_t i = 0; i < nodeCount; ++i)
+                if (!emitted[i] && meshScene.nodes[i].parent < 0)
+                    emitPreOrder(static_cast<int>(i), -1);
+
+            return ordered;
+        }
+
         template<MeshVertex VertexType_T>
         void ImportMeshMaterialsAndTextures(
             MeshScene<VertexType_T> &meshScene,
@@ -73,6 +169,10 @@ namespace ignite
             {
                 auto &textureHandles = materialTextureHandles[i];
                 std::fill(textureHandles.begin(), textureHandles.end(), AssetHandle(0));
+                if (!payload.importTextures)
+                {
+                    continue;
+                }
 
                 for (size_t j = 0; j < meshScene.materialTextureMap[i].size(); ++j)
                 {
@@ -683,8 +783,14 @@ namespace ignite
         }
 
         // Load from .FBX/.GLTF/.GLB
+        MeshImportOptions importOpts = payload.meshOptions;
+        importOpts.importMaterials = payload.importMaterials;
+        importOpts.importTextures = payload.importTextures;
+        importOpts.combineMeshes = payload.combineMeshes;
+        importOpts.generatePrefab = payload.generatePrefab;
+
         MeshScene<VertexMeshAnim> meshScene;
-        MeshLoader::LoadSceneGraph(metadata.filepath.generic_string(), meshScene, assetManager);
+        MeshLoader::LoadSceneGraph(metadata.filepath.generic_string(), meshScene, assetManager, importOpts);
 
         std::error_code dirEc;
         if (!std::filesystem::exists(outputRootDirectory, dirEc))
@@ -699,12 +805,12 @@ namespace ignite
         }
 
         asset = SkeletalMesh::Create();
+        std::unordered_map<const SkeletalMeshInstance *, int> instanceToFlatIndex;
         if (payload.importMesh)
         {
             for (size_t meshIdx = 0; meshIdx < meshScene.flatMeshes.size(); ++meshIdx)
             {
                 Ref<SkeletalMeshInstance> m = meshScene.flatMeshes[meshIdx];
-                m->global = glm::mat4(1.0f);
 
                 if (payload.importMaterials && meshScene.materialMap.contains(static_cast<int>(meshIdx)))
                 {
@@ -715,11 +821,13 @@ namespace ignite
                         m->SetMaterial(mat->handle);
                     }
                 }
+                instanceToFlatIndex[m.get()] = static_cast<int>(asset->GetMeshInstances().size());
                 asset->AddMeshInstance(m);
             }
         }
 
         // Skeleton
+        AssetHandle registeredSkeletonHandle = AssetHandle(0);
         if (payload.importSkeleton && meshScene.skeleton)
         {
             // Serialize skeleton
@@ -742,6 +850,7 @@ namespace ignite
             assetManager->AssignMetaData(skeletonHandle, skeletonMD);
 
             asset->SetSkeleton(skeletonHandle);
+            registeredSkeletonHandle = skeletonHandle;
         }
 
         // Animations
@@ -795,6 +904,128 @@ namespace ignite
 
         if (payload.importMesh)
         {
+            const std::vector<OrderedMeshSceneNode> orderedNodes = CollectMeshBearingNodesPreOrder(meshScene);
+            std::vector<MeshHierarchyNode> hierarchyNodes;
+            hierarchyNodes.reserve(orderedNodes.size());
+            for (const OrderedMeshSceneNode &ord : orderedNodes)
+            {
+                const MeshNode<VertexMeshAnim> &srcNode = meshScene.nodes[ord.originalNodeIdx];
+                MeshHierarchyNode hNode;
+                hNode.name = srcNode.name;
+                hNode.parentIndex = ord.parentOrderedIdx;
+                hNode.localTransform = srcNode.local;
+                if (!srcNode.meshes.empty())
+                {
+                    auto it = instanceToFlatIndex.find(srcNode.meshes[0].get());
+                    if (it != instanceToFlatIndex.end())
+                        hNode.meshInstanceIndex = it->second;
+                }
+                hierarchyNodes.push_back(std::move(hNode));
+            }
+            asset->SetHierarchyNodes(hierarchyNodes);
+
+            AssetHandle generatedPrefabHandle = AssetHandle(0);
+            if (importOpts.generatePrefab && !importOpts.combineMeshes && !orderedNodes.empty())
+            {
+                const std::filesystem::path partsDir = outputRootDirectory / (cleanMeshStem + "_Parts");
+                std::filesystem::create_directories(partsDir, dirEc);
+
+                const bool hasSkeleton = (meshScene.skeleton != nullptr);
+                std::vector<PrefabMeshNodeBuildEntry> prefabEntries;
+                prefabEntries.reserve(orderedNodes.size());
+
+                for (size_t i = 0; i < orderedNodes.size(); ++i)
+                {
+                    const OrderedMeshSceneNode &ord = orderedNodes[i];
+                    const MeshNode<VertexMeshAnim> &srcNode = meshScene.nodes[ord.originalNodeIdx];
+
+                    PrefabMeshNodeBuildEntry entry;
+                    entry.name = srcNode.name.empty() ? std::format("{}_Part_{}", cleanMeshStem, i) : srcNode.name;
+                    entry.parentIndex = hasSkeleton ? -1 : ord.parentOrderedIdx;
+                    entry.localTransform = hasSkeleton ? glm::mat4(1.0f) : srcNode.local;
+                    entry.isSkeletal = true;
+
+                    if (!srcNode.meshes.empty())
+                    {
+                        Ref<SkeletalMesh> partMesh = SkeletalMesh::Create();
+                        partMesh->SetSourcePath(asset->GetSourcePath());
+                        if (registeredSkeletonHandle != AssetHandle(0))
+                            partMesh->SetSkeleton(registeredSkeletonHandle);
+
+                        for (const auto &srcInst : srcNode.meshes)
+                        {
+                            if (!srcInst || !srcInst->GetPrimitive())
+                                continue;
+
+                            std::vector<VertexMeshAnim> partVerts = srcInst->GetPrimitive()->vertices;
+                            if (!hasSkeleton && importOpts.bakeNodeTransforms)
+                            {
+                                TransformVerticesByInverse(partVerts, srcNode.global);
+                            }
+
+                            auto partPrim = MeshPrimitive<VertexMeshAnim>::Create(partVerts, srcInst->GetPrimitive()->indices);
+                            auto partInst = SkeletalMeshInstance::Create(srcInst->GetName(), partPrim);
+                            partInst->SetMaterial(srcInst->GetMaterialAssetHandle());
+                            partInst->linkedJointIndex = srcInst->linkedJointIndex;
+                            partInst->isSkinned = srcInst->isSkinned;
+                            partMesh->AddMeshInstance(partInst);
+                        }
+
+                        partMesh->CalculateLocalAABB();
+
+                        const std::string partBaseName = SanitizeAssetName(entry.name, "Part");
+                        const std::filesystem::path partPath = BuildUniqueAssetPath(
+                            partsDir,
+                            partBaseName,
+                            skeletalMeshBinExt,
+                            allowOverwrite ? nullptr : assetManager,
+                            &reservedPaths,
+                            !allowOverwrite);
+                        const std::filesystem::path partRelPath = project->GetProjectFilepath(partPath);
+                        AssetHandle partHandle = allowOverwrite ? assetManager->GetAssetHandle(partRelPath) : AssetHandle(0);
+                        if (partHandle == AssetHandle(0))
+                            partHandle = AssetHandle();
+
+                        partMesh->handle = partHandle;
+                        assetManager->SuppressWatchPath(partPath);
+                        partMesh->Serialize(partPath);
+                        assetManager->AssignMetaData(partHandle, { partRelPath, AssetType::SkeletalMesh });
+                        assetManager->AssignAsset(partHandle, partMesh);
+
+                        entry.meshHandle = partHandle;
+                    }
+
+                    prefabEntries.push_back(std::move(entry));
+                }
+
+                if (Ref<Prefab> generatedPrefab = Prefab::CreateFromMeshHierarchy(cleanMeshStem, prefabEntries, project.get()))
+                {
+                    const auto prefabExt = GetAssetExtensionFromType(AssetType::Prefab);
+                    const std::filesystem::path prefabPath = BuildUniqueAssetPath(
+                        outputRootDirectory,
+                        cleanMeshStem,
+                        prefabExt,
+                        allowOverwrite ? nullptr : assetManager,
+                        &reservedPaths,
+                        !allowOverwrite);
+                    const std::filesystem::path prefabRelPath = project->GetProjectFilepath(prefabPath);
+
+                    generatedPrefabHandle = allowOverwrite ? assetManager->GetAssetHandle(prefabRelPath) : AssetHandle(0);
+                    if (generatedPrefabHandle == AssetHandle(0))
+                        generatedPrefabHandle = AssetHandle();
+
+                    generatedPrefab->handle = generatedPrefabHandle;
+                    assetManager->SuppressWatchPath(prefabPath);
+                    generatedPrefab->Serialize(prefabPath);
+                    assetManager->AssignMetaData(generatedPrefabHandle, { prefabRelPath, AssetType::Prefab });
+                    assetManager->AssignAsset(generatedPrefabHandle, generatedPrefab);
+
+                    asset->SetPrefabHandle(generatedPrefabHandle);
+                    if (payload.outGeneratedPrefabHandle)
+                        *payload.outGeneratedPrefabHandle = generatedPrefabHandle;
+                }
+            }
+
             prepareMeshGpuAndMaterials(asset);
             assetManager->SuppressWatchPath(meshBinaryPath);
             asset->Serialize(meshBinaryPath);
@@ -816,11 +1047,16 @@ namespace ignite
                     auto newInstances = asset->GetMeshInstances();
                     const AssetHandle newSkelHandle = asset->GetSkeletonHandle();
                     const AssetHandle newAnimHandle = asset->GetAnimatorHandle();
+                    const AssetHandle newPrefabHandle = asset->GetPrefabHandle();
+                    const auto newHierarchyNodes = asset->GetHierarchyNodes();
                     const std::filesystem::path newSourcePath = asset->GetSourcePath();
-                    Application::SubmitToRenderThread([assetManager, existingMesh, newInstances = std::move(newInstances), newSkelHandle, newAnimHandle, newSourcePath]() mutable
+                    Application::SubmitToRenderThread([assetManager, existingMesh, newInstances = std::move(newInstances), newSkelHandle, newAnimHandle, newPrefabHandle, newHierarchyNodes, newSourcePath]() mutable
                     {
                         auto oldInstances = std::make_shared<std::vector<Ref<SkeletalMeshInstance>>>(existingMesh->GetMeshInstances());
                         existingMesh->SetMeshInstances(newInstances);
+                        existingMesh->SetHierarchyNodes(newHierarchyNodes);
+                        if (newPrefabHandle != AssetHandle(0))
+                            existingMesh->SetPrefabHandle(newPrefabHandle);
                         if (newSkelHandle != AssetHandle(0))
                             existingMesh->SetSkeleton(newSkelHandle);
                         if (newAnimHandle != AssetHandle(0))
@@ -956,8 +1192,14 @@ namespace ignite
         }
 
         // Load from .fbx/.gltf/.glb
+        MeshImportOptions importOpts = payload.meshOptions;
+        importOpts.importMaterials = payload.importMaterials;
+        importOpts.importTextures = payload.importTextures;
+        importOpts.combineMeshes = payload.combineMeshes;
+        importOpts.generatePrefab = payload.generatePrefab;
+
         MeshScene<VertexMeshStatic> meshScene;
-        MeshLoader::LoadSceneGraph(metadata.filepath.generic_string(), meshScene, assetManager);
+        MeshLoader::LoadSceneGraph(metadata.filepath.generic_string(), meshScene, assetManager, importOpts);
 
         std::error_code dirEc;
         if (!std::filesystem::exists(outputRootDirectory, dirEc))
@@ -972,10 +1214,10 @@ namespace ignite
         }
 
         asset = StaticMesh::Create();
+        std::unordered_map<const StaticMeshInstance *, int> instanceToFlatIndex;
         for (size_t meshIdx = 0; meshIdx < meshScene.flatMeshes.size(); ++meshIdx)
         {
             Ref<StaticMeshInstance> m = meshScene.flatMeshes[meshIdx];
-            m->global = glm::mat4(1.0f);
 
             if (payload.importMaterials && meshScene.materialMap.contains(static_cast<int>(meshIdx)))
             {
@@ -986,11 +1228,128 @@ namespace ignite
                     m->SetMaterial(mat->handle);
                 }
             }
+            instanceToFlatIndex[m.get()] = static_cast<int>(asset->GetMeshInstances().size());
             asset->AddMeshInstance(m);
         }
 
         asset->handle = handle;
         asset->SetSourcePath(resolveTrackedSourcePath(metadata.filepath));
+
+        const std::vector<OrderedMeshSceneNode> orderedNodes = CollectMeshBearingNodesPreOrder(meshScene);
+        std::vector<MeshHierarchyNode> hierarchyNodes;
+        hierarchyNodes.reserve(orderedNodes.size());
+        for (const OrderedMeshSceneNode &ord : orderedNodes)
+        {
+            const MeshNode<VertexMeshStatic> &srcNode = meshScene.nodes[ord.originalNodeIdx];
+            MeshHierarchyNode hNode;
+            hNode.name = srcNode.name;
+            hNode.parentIndex = ord.parentOrderedIdx;
+            hNode.localTransform = srcNode.local;
+            if (!srcNode.meshes.empty())
+            {
+                auto it = instanceToFlatIndex.find(srcNode.meshes[0].get());
+                if (it != instanceToFlatIndex.end())
+                    hNode.meshInstanceIndex = it->second;
+            }
+            hierarchyNodes.push_back(std::move(hNode));
+        }
+        asset->SetHierarchyNodes(hierarchyNodes);
+
+        if (importOpts.generatePrefab && !importOpts.combineMeshes && !orderedNodes.empty())
+        {
+            const std::filesystem::path partsDir = outputRootDirectory / (cleanMeshStem + "_Parts");
+            std::filesystem::create_directories(partsDir, dirEc);
+
+            std::vector<PrefabMeshNodeBuildEntry> prefabEntries;
+            prefabEntries.reserve(orderedNodes.size());
+
+            for (size_t i = 0; i < orderedNodes.size(); ++i)
+            {
+                const OrderedMeshSceneNode &ord = orderedNodes[i];
+                const MeshNode<VertexMeshStatic> &srcNode = meshScene.nodes[ord.originalNodeIdx];
+
+                PrefabMeshNodeBuildEntry entry;
+                entry.name = srcNode.name.empty() ? std::format("{}_Part_{}", cleanMeshStem, i) : srcNode.name;
+                entry.parentIndex = ord.parentOrderedIdx;
+                entry.localTransform = srcNode.local;
+                entry.isSkeletal = false;
+
+                if (!srcNode.meshes.empty())
+                {
+                    Ref<StaticMesh> partMesh = StaticMesh::Create();
+                    partMesh->SetSourcePath(asset->GetSourcePath());
+
+                    for (const auto &srcInst : srcNode.meshes)
+                    {
+                        if (!srcInst || !srcInst->GetPrimitive())
+                            continue;
+
+                        std::vector<VertexMeshStatic> partVerts = srcInst->GetPrimitive()->vertices;
+                        if (importOpts.bakeNodeTransforms)
+                        {
+                            TransformVerticesByInverse(partVerts, srcNode.global);
+                        }
+
+                        auto partPrim = MeshPrimitive<VertexMeshStatic>::Create(partVerts, srcInst->GetPrimitive()->indices);
+                        auto partInst = StaticMeshInstance::Create(srcInst->GetName(), partPrim);
+                        partInst->SetMaterial(srcInst->GetMaterialAssetHandle());
+                        partMesh->AddMeshInstance(partInst);
+                    }
+
+                    partMesh->CalculateLocalAABB();
+
+                    const std::string partBaseName = SanitizeAssetName(entry.name, "Part");
+                    const std::filesystem::path partPath = BuildUniqueAssetPath(
+                        partsDir,
+                        partBaseName,
+                        staticMeshBinExt,
+                        allowOverwrite ? nullptr : assetManager,
+                        &reservedPaths,
+                        !allowOverwrite);
+                    const std::filesystem::path partRelPath = project->GetProjectFilepath(partPath);
+                    AssetHandle partHandle = allowOverwrite ? assetManager->GetAssetHandle(partRelPath) : AssetHandle(0);
+                    if (partHandle == AssetHandle(0))
+                        partHandle = AssetHandle();
+
+                    partMesh->handle = partHandle;
+                    assetManager->SuppressWatchPath(partPath);
+                    partMesh->Serialize(partPath);
+                    assetManager->AssignMetaData(partHandle, { partRelPath, AssetType::StaticMesh });
+                    assetManager->AssignAsset(partHandle, partMesh);
+
+                    entry.meshHandle = partHandle;
+                }
+
+                prefabEntries.push_back(std::move(entry));
+            }
+
+            if (Ref<Prefab> generatedPrefab = Prefab::CreateFromMeshHierarchy(cleanMeshStem, prefabEntries, project.get()))
+            {
+                const auto prefabExt = GetAssetExtensionFromType(AssetType::Prefab);
+                const std::filesystem::path prefabPath = BuildUniqueAssetPath(
+                    outputRootDirectory,
+                    cleanMeshStem,
+                    prefabExt,
+                    allowOverwrite ? nullptr : assetManager,
+                    &reservedPaths,
+                    !allowOverwrite);
+                const std::filesystem::path prefabRelPath = project->GetProjectFilepath(prefabPath);
+
+                AssetHandle generatedPrefabHandle = allowOverwrite ? assetManager->GetAssetHandle(prefabRelPath) : AssetHandle(0);
+                if (generatedPrefabHandle == AssetHandle(0))
+                    generatedPrefabHandle = AssetHandle();
+
+                generatedPrefab->handle = generatedPrefabHandle;
+                assetManager->SuppressWatchPath(prefabPath);
+                generatedPrefab->Serialize(prefabPath);
+                assetManager->AssignMetaData(generatedPrefabHandle, { prefabRelPath, AssetType::Prefab });
+                assetManager->AssignAsset(generatedPrefabHandle, generatedPrefab);
+
+                asset->SetPrefabHandle(generatedPrefabHandle);
+                if (payload.outGeneratedPrefabHandle)
+                    *payload.outGeneratedPrefabHandle = generatedPrefabHandle;
+            }
+        }
 
         prepareMeshGpuAndMaterials(asset);
         assetManager->SuppressWatchPath(meshBinaryPath);
@@ -1009,11 +1368,16 @@ namespace ignite
             if (Ref<StaticMesh> existingMesh = existingAsset->As<StaticMesh>())
             {
                 auto newInstances = asset->GetMeshInstances();
+                const AssetHandle newPrefabHandle = asset->GetPrefabHandle();
+                const auto newHierarchyNodes = asset->GetHierarchyNodes();
                 const std::filesystem::path newSourcePath = asset->GetSourcePath();
-                Application::SubmitToRenderThread([assetManager, existingMesh, newInstances = std::move(newInstances), newSourcePath]() mutable
+                Application::SubmitToRenderThread([assetManager, existingMesh, newInstances = std::move(newInstances), newPrefabHandle, newHierarchyNodes, newSourcePath]() mutable
                 {
                     auto oldInstances = std::make_shared<std::vector<Ref<StaticMeshInstance>>>(existingMesh->GetMeshInstances());
                     existingMesh->SetMeshInstances(newInstances);
+                    existingMesh->SetHierarchyNodes(newHierarchyNodes);
+                    if (newPrefabHandle != AssetHandle(0))
+                        existingMesh->SetPrefabHandle(newPrefabHandle);
                     existingMesh->SetSourcePath(newSourcePath);
                     existingMesh->CalculateLocalAABB();
                     existingMesh->SetReadyFlag(true);

@@ -1638,6 +1638,8 @@ namespace ignite
                 payload.targetDirectory = targetDir;
                 payload.outputMeshPath = existingMeshFullPath;
                 payload.importMaterials = true;
+                payload.generatePrefab = false;
+                payload.meshOptions.generatePrefab = false;
                 payload.forceRebuild = true;
                 payload.overwriteExisting = true;
                 payload.outUpdatedMaterials = &updatedMaterials;
@@ -1653,6 +1655,8 @@ namespace ignite
                 payload.outputMeshPath = existingMeshFullPath;
                 payload.importMesh = true;
                 payload.importMaterials = true;
+                payload.generatePrefab = false;
+                payload.meshOptions.generatePrefab = false;
                 payload.importSkeleton = true;
                 payload.importAnimations = false;
                 payload.forceRebuild = true;

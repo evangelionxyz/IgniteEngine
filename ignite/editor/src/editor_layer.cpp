@@ -116,6 +116,21 @@ namespace ignite
             }
         );
 
+        m_AssetChangeSignalToken = SignalBus::Subscribe<AssetChangeSignal>(
+            [this](const AssetChangeSignal &signal)
+            {
+                if (m_SyncingPrefabFromSignal || signal.type != AssetType::Prefab || signal.handle == AssetHandle(0))
+                    return;
+
+                m_SyncingPrefabFromSignal = true;
+                SceneManager::SyncAllPrefabInstancesAcrossProject(
+                    m_ActiveProject.get(),
+                    signal.handle,
+                    { m_ActiveScene.get(), m_EditorScene.get(), m_MainSceneBeforeIsolation.get() });
+                m_SyncingPrefabFromSignal = false;
+            }
+        );
+
         m_ScenePanel = new ScenePanel("Scene Panel", this);
         m_AssetImporterPanel = new AssetImporterPanel("AssetImporter Panel", this);
         m_AssetEditorPanel = new AssetEditorPanel("Animation Panel", this);
@@ -189,8 +204,10 @@ namespace ignite
         m_GIBaker.reset();
 
         // Unsubscribe signals
-        SignalBus::Unsubscribe<SuccessResultSignal>(m_FileImportSignalToken);
+        SignalBus::Unsubscribe<FileImportPayload>(m_FileImportSignalToken);
         m_FileImportSignalToken = kInvalidSignalToken;
+        SignalBus::Unsubscribe<AssetChangeSignal>(m_AssetChangeSignalToken);
+        m_AssetChangeSignalToken = kInvalidSignalToken;
     }
 
     void EditorLayer::AddContentBrowserPanel()
@@ -1676,11 +1693,6 @@ namespace ignite
 
     void EditorLayer::EnterPrefabIsolation(AssetHandle prefabHandle)
     {
-        if (m_InPrefabIsolationMode)
-        {
-            ExitPrefabIsolation(true);
-        }
-
         AssetWorker::SubmitJob([this, handle = prefabHandle]()
         {
             auto assetManager = AssetManager::GetInstance();
@@ -1694,13 +1706,18 @@ namespace ignite
                 return;
             }
 
-            m_MainSceneBeforeIsolation = m_ActiveScene;
-            m_EditingPrefab = prefab;
-            m_EditingPrefabHandle = handle;
-            m_InPrefabIsolationMode = true;
-
             Application::SubmitToMainThread([this, pr = prefab, assetManager, handle]()
             {
+                if (m_InPrefabIsolationMode)
+                {
+                    ExitPrefabIsolation(true);
+                }
+
+                m_MainSceneBeforeIsolation = m_ActiveScene;
+                m_EditingPrefab = pr;
+                m_EditingPrefabHandle = handle;
+                m_InPrefabIsolationMode = true;
+
                 if (auto *cmdMgr = Application::GetCommandManager())
                 {
                     cmdMgr->ClearSceneHistory();
@@ -1717,16 +1734,21 @@ namespace ignite
             return;
 
         auto assetManager = AssetManager::GetInstance();
-        bool isDirty = m_EditingPrefab && m_EditingPrefab->GetPrefabScene() && m_EditingPrefab->GetPrefabScene()->IsDirty();
+        Ref<Prefab> savedPrefab = m_EditingPrefab;
+        bool isDirty = savedPrefab && savedPrefab->GetPrefabScene() && savedPrefab->GetPrefabScene()->IsDirty();
+        bool savedAny = false;
 
-        if (save && isDirty && m_EditingPrefab && m_EditingPrefabHandle != AssetHandle(0))
+        if (save && isDirty && savedPrefab && m_EditingPrefabHandle != AssetHandle(0))
         {
             const auto &meta = assetManager->GetMetaData(m_EditingPrefabHandle);
             if (!meta.filepath.empty())
             {
                 auto project = m_ActiveProject;
                 std::filesystem::path fullPath = project ? project->GetProjectFilepath(meta.filepath) : meta.filepath;
-                m_EditingPrefab->Serialize(fullPath);
+                if (assetManager)
+                    assetManager->SuppressWatchPath(fullPath);
+                savedPrefab->Serialize(fullPath);
+                savedAny = true;
                 SetStatusText(fmt::format("Saved Prefab: {}", meta.filepath.filename().string()));
             }
         }
@@ -1744,12 +1766,21 @@ namespace ignite
             cmdMgr->ClearSceneHistory();
         }
 
+        if (savedAny && editingHandle != AssetHandle(0))
+        {
+            const size_t syncedCount = SceneManager::SyncAllPrefabInstancesAcrossProject(
+                m_ActiveProject.get(),
+                editingHandle,
+                { previousMainScene.get(), m_EditorScene.get() },
+                savedPrefab);
+            m_SyncingPrefabFromSignal = true;
+            SignalBus::Emit(AssetChangeSignal{ editingHandle, AssetType::Prefab });
+            m_SyncingPrefabFromSignal = false;
+            SetStatusText(fmt::format("Saved Prefab & synced {} scene(s)", syncedCount));
+        }
+
         if (previousMainScene)
         {
-            if (save && isDirty && editingHandle != AssetHandle(0))
-            {
-                SceneManager::SyncAllPrefabInstances(previousMainScene.get(), editingHandle);
-            }
             SetActiveScene(previousMainScene);
         }
     }
@@ -1817,13 +1848,28 @@ namespace ignite
         // Prefab Scene
         if (m_InPrefabIsolationMode)
         {
-            if (m_EditingPrefabHandle != AssetHandle(0))
+            if (m_EditingPrefab && m_EditingPrefabHandle != AssetHandle(0) && m_ActiveProject)
             {
-                // Get filepath to serialize
-                const auto &filepath = AssetManager::GetInstance()->GetFilepath(m_EditingPrefabHandle);
-                const auto &absPath = m_ActiveProject->GetProjectFilepath(filepath);
-                if (std::filesystem::exists(absPath))
-                    m_EditingPrefab->Serialize(absPath);
+                auto assetManager = AssetManager::GetInstance();
+                const auto &filepath = assetManager ? assetManager->GetFilepath(m_EditingPrefabHandle) : std::filesystem::path();
+                const auto absPath = filepath.empty() ? std::filesystem::path() : m_ActiveProject->GetProjectFilepath(filepath);
+                if (!absPath.empty())
+                {
+                    if (assetManager)
+                        assetManager->SuppressWatchPath(absPath);
+                    if (m_EditingPrefab->Serialize(absPath))
+                    {
+                        const size_t syncedCount = SceneManager::SyncAllPrefabInstancesAcrossProject(
+                            m_ActiveProject.get(),
+                            m_EditingPrefabHandle,
+                            { m_MainSceneBeforeIsolation.get(), m_EditorScene.get() },
+                            m_EditingPrefab);
+                        m_SyncingPrefabFromSignal = true;
+                        SignalBus::Emit(AssetChangeSignal{ m_EditingPrefabHandle, AssetType::Prefab });
+                        m_SyncingPrefabFromSignal = false;
+                        SetStatusText(fmt::format("Saved Prefab: {} (synced {} scene(s))", absPath.filename().string(), syncedCount));
+                    }
+                }
             }
         }
 
