@@ -352,6 +352,8 @@ TEST(AssetPackager, AndroidToolchainDiscoveryAndProjectExport)
 {
     EXPECT_EQ(GamePackager::SanitizeApplicationId("My Awesome Game!"), "com.ignite.myawesomegame");
     EXPECT_EQ(GamePackager::SanitizeApplicationId("123Test"), "com.ignite.game123test");
+    EXPECT_EQ(GamePackager::PlatformToString(PackageTargetPlatform::Windows), "windows");
+    EXPECT_EQ(GamePackager::PlatformToString(PackageTargetPlatform::Android), "android");
 
     const AndroidToolchainPaths tc = GamePackager::DiscoverAndroidToolchain();
     if (std::filesystem::is_directory("D:/Devkit/Android/SDK"))
@@ -403,18 +405,41 @@ TEST(AssetPackager, AndroidToolchainDiscoveryAndProjectExport)
     Ref<Project> project = Project::Create(info);
     ASSERT_NE(project, nullptr);
 
+    EXPECT_EQ(GamePackager::GetDefaultOutputDirectory(project.get(), PackageTargetPlatform::Windows), project->GetDirectory() / "build" / "windows");
+    const std::filesystem::path defaultAndroidOut = GamePackager::GetDefaultOutputDirectory(project.get(), PackageTargetPlatform::Android);
+    EXPECT_EQ(defaultAndroidOut, project->GetDirectory() / "build" / "android");
+
+    int progressEvents = 0;
+    float lastProgress = 0.0f;
+    int logEvents = 0;
+
     PackageBuildConfig cfg;
     cfg.targetPlatform = PackageTargetPlatform::Android;
-    cfg.outputDirectory = tempDir / "Out";
+    // Leave outputDirectory empty to verify automatic project/build/{platform} resolution
     cfg.android.includeCSharpRuntime = false;
     cfg.android.buildNativeLibraries = false;
     cfg.android.buildApk = false;
     cfg.android.abis = { "arm64-v8a", "x86_64" };
+    cfg.progressCallback = [&](std::string_view status, float progress)
+    {
+        if (!status.empty())
+            ++progressEvents;
+        lastProgress = progress;
+    };
+    cfg.logCallback = [&](PackageLogLevel, std::string_view message)
+    {
+        if (!message.empty())
+            ++logEvents;
+    };
 
     const PackageBuildResult res = GamePackager::PackageProject(project.get(), cfg);
     if (!tc.sdkRoot.empty())
     {
         ASSERT_TRUE(res.success) << res.errorMessage;
+        EXPECT_TRUE(std::filesystem::equivalent(res.outputDirectory, defaultAndroidOut));
+        EXPECT_GT(progressEvents, 0);
+        EXPECT_FLOAT_EQ(lastProgress, 1.0f);
+        EXPECT_GT(logEvents, 0);
         EXPECT_TRUE(std::filesystem::is_regular_file(res.assetPackPath));
         EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "settings.gradle.kts"));
         EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "local.properties"));
@@ -425,7 +450,16 @@ TEST(AssetPackager, AndroidToolchainDiscoveryAndProjectExport)
             const std::string gradleContent((std::istreambuf_iterator<char>(gradleIn)), std::istreambuf_iterator<char>());
             EXPECT_NE(gradleContent.find("ndkVersion = \""), std::string::npos);
         }
-        EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "app" / "src" / "main" / "AndroidManifest.xml"));
+        const std::filesystem::path manifestPath = res.androidProjectDir / "app" / "src" / "main" / "AndroidManifest.xml";
+        EXPECT_TRUE(std::filesystem::is_regular_file(manifestPath));
+        {
+            std::ifstream manifestIn(manifestPath);
+            const std::string manifestContent((std::istreambuf_iterator<char>(manifestIn)), std::istreambuf_iterator<char>());
+            EXPECT_NE(manifestContent.find("android.intent.action.MAIN"), std::string::npos);
+            EXPECT_NE(manifestContent.find("android.intent.category.LAUNCHER"), std::string::npos);
+            EXPECT_NE(manifestContent.find("@drawable/ic_launcher"), std::string::npos);
+        }
+        EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "app" / "src" / "main" / "res" / "drawable" / "ic_launcher.xml"));
         EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "app" / "src" / "main" / "java" / "com" / "ignite" / "runtime" / "MainActivity.java"));
         EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "app" / "src" / "main" / "jniLibs" / "arm64-v8a" / "libfmod.so"));
         EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "app" / "src" / "main" / "jniLibs" / "x86_64" / "libfmod.so"));

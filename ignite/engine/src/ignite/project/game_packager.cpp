@@ -10,10 +10,13 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 
 #ifdef _WIN32
@@ -450,15 +453,211 @@ namespace ignite
             return ReplaceAll(std::move(s), ":", "\\:");
         }
 
-        int RunShellCommand(const std::string &cmd)
+        void EmitLog(const PackageBuildConfig &config, PackageLogLevel level, const std::string &msg)
         {
+            if (config.logCallback)
+            {
+                config.logCallback(level, msg);
+                return;
+            }
+            switch (level)
+            {
+                case PackageLogLevel::Warning: LOG_WARN("{}", msg); break;
+                case PackageLogLevel::Error:   LOG_ERROR("{}", msg); break;
+                case PackageLogLevel::Info:
+                default:                       LOG_INFO("{}", msg); break;
+            }
+        }
+
+        void EmitProgress(const PackageBuildConfig &config, std::string_view status, float progress)
+        {
+            if (config.progressCallback)
+            {
+                config.progressCallback(status, std::clamp(progress, 0.0f, 1.0f));
+            }
+        }
+
+        PackageLogLevel ClassifyToolLogLevel(const std::string &line)
+        {
+            const std::string lower = ToLowerCopy(line);
+            if (lower.find("error:") != std::string::npos ||
+                lower.find("fatal error:") != std::string::npos ||
+                lower.find("failure:") != std::string::npos ||
+                lower.find("build failed") != std::string::npos ||
+                lower.find("failed:") != std::string::npos ||
+                lower.find("ninja: build stopped") != std::string::npos ||
+                lower.find("cmake error") != std::string::npos ||
+                lower.find("unresolved external symbol") != std::string::npos ||
+                lower.find("exception:") != std::string::npos)
+            {
+                return PackageLogLevel::Error;
+            }
+            if (lower.find("warning:") != std::string::npos ||
+                lower.find("cmake warning") != std::string::npos ||
+                lower.find("[cxx1101]") != std::string::npos)
+            {
+                return PackageLogLevel::Warning;
+            }
+            return PackageLogLevel::Info;
+        }
+
+        bool ParseNinjaProgress(const std::string &line, int &outCur, int &outTotal, std::string &outShortDesc)
+        {
+            if (line.size() < 5 || line[0] != '[')
+                return false;
+
+            const size_t slashPos = line.find('/', 1);
+            const size_t closePos = (slashPos != std::string::npos) ? line.find(']', slashPos + 1) : std::string::npos;
+            if (slashPos == std::string::npos || closePos == std::string::npos || closePos - 1 > 20)
+                return false;
+
+            auto parseIntRange = [&](size_t begin, size_t end, int &val) -> bool
+            {
+                if (begin >= end) return false;
+                int v = 0;
+                for (size_t i = begin; i < end; ++i)
+                {
+                    if (!std::isdigit(static_cast<unsigned char>(line[i])))
+                        return false;
+                    v = v * 10 + (line[i] - '0');
+                }
+                val = v;
+                return true;
+            };
+
+            if (!parseIntRange(1, slashPos, outCur) || !parseIntRange(slashPos + 1, closePos, outTotal) || outTotal <= 0)
+                return false;
+
+            std::string rest = (closePos + 1 < line.size()) ? line.substr(closePos + 1) : std::string{};
+            size_t first = rest.find_first_not_of(" \t");
+            rest = (first != std::string::npos) ? rest.substr(first) : std::string{};
+
+            if (rest.starts_with("Building ") || rest.starts_with("Linking "))
+            {
+                const size_t lastSlash = rest.find_last_of("/\\");
+                std::string target = (lastSlash != std::string::npos) ? rest.substr(lastSlash + 1) : rest;
+                if (target.size() > 2 && target.ends_with(".o"))
+                    target.resize(target.size() - 2);
+                const char *verb = rest.starts_with("Linking ") ? "Linking " : "Compiling ";
+                outShortDesc = std::string(verb) + target;
+            }
+            else
+            {
+                outShortDesc = rest.size() > 48 ? rest.substr(0, 48) + "..." : rest;
+            }
+            return true;
+        }
+
+        int RunShellCommand(const std::string &cmd, const std::function<void(const std::string &)> &onLine = nullptr)
+        {
+            if (!onLine)
+            {
 #ifdef _WIN32
-            // On Windows, std::system() invokes `cmd.exe /c <cmd>`, which strips the first and
-            // last quote when multiple quoted paths appear unless wrapped in an outer pair of quotes.
-            const std::string wrapped = "\"" + cmd + "\"";
-            return std::system(wrapped.c_str());
+                const std::string wrapped = "\"" + cmd + "\"";
+                return std::system(wrapped.c_str());
 #else
-            return std::system(cmd.c_str());
+                return std::system(cmd.c_str());
+#endif
+            }
+
+            auto dispatchLine = [&](std::string &buf)
+            {
+                while (!buf.empty() && (buf.back() == '\r' || buf.back() == '\n'))
+                    buf.pop_back();
+                if (!buf.empty())
+                    onLine(buf);
+                buf.clear();
+            };
+
+#ifdef _WIN32
+            SECURITY_ATTRIBUTES sa{};
+            sa.nLength = sizeof(sa);
+            sa.bInheritHandle = TRUE;
+            sa.lpSecurityDescriptor = nullptr;
+
+            HANDLE hRead = nullptr;
+            HANDLE hWrite = nullptr;
+            if (!CreatePipe(&hRead, &hWrite, &sa, 0))
+            {
+                const std::string wrapped = "\"" + cmd + "\"";
+                return std::system(wrapped.c_str());
+            }
+
+            SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+            HANDLE hNullIn = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+            STARTUPINFOA si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESTDHANDLES;
+            si.hStdInput = (hNullIn != INVALID_HANDLE_VALUE) ? hNullIn : nullptr;
+            si.hStdOutput = hWrite;
+            si.hStdError = hWrite;
+
+            PROCESS_INFORMATION pi{};
+            std::string cmdLine = "cmd.exe /c \"" + cmd + "\"";
+            const BOOL created = CreateProcessA(
+                nullptr,
+                cmdLine.data(),
+                nullptr,
+                nullptr,
+                TRUE,
+                CREATE_NO_WINDOW,
+                nullptr,
+                nullptr,
+                &si,
+                &pi);
+
+            // Close parent copies of write/stdin handles immediately so ReadFile terminates when child exits.
+            CloseHandle(hWrite);
+            if (hNullIn != INVALID_HANDLE_VALUE)
+                CloseHandle(hNullIn);
+
+            if (!created)
+            {
+                CloseHandle(hRead);
+                return -1;
+            }
+
+            std::string lineBuf;
+            std::array<char, 4096> chunk{};
+            DWORD bytesRead = 0;
+            while (ReadFile(hRead, chunk.data(), static_cast<DWORD>(chunk.size()), &bytesRead, nullptr) && bytesRead > 0)
+            {
+                for (DWORD i = 0; i < bytesRead; ++i)
+                {
+                    const char c = chunk[i];
+                    if (c == '\n' || c == '\r')
+                        dispatchLine(lineBuf);
+                    else
+                        lineBuf.push_back(c);
+                }
+            }
+            dispatchLine(lineBuf);
+
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            DWORD exitCode = 1;
+            GetExitCodeProcess(pi.hProcess, &exitCode);
+
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            CloseHandle(hRead);
+            return static_cast<int>(exitCode);
+#else
+            const std::string redirCmd = cmd + " 2>&1";
+            FILE *pipe = popen(redirCmd.c_str(), "r");
+            if (!pipe)
+                return std::system(cmd.c_str());
+
+            std::string lineBuf;
+            std::array<char, 4096> chunk{};
+            while (fgets(chunk.data(), static_cast<int>(chunk.size()), pipe) != nullptr)
+            {
+                lineBuf += chunk.data();
+                if (!lineBuf.empty() && (lineBuf.back() == '\n' || lineBuf.back() == '\r'))
+                    dispatchLine(lineBuf);
+            }
+            dispatchLine(lineBuf);
+            return pclose(pipe);
 #endif
         }
 
@@ -497,6 +696,26 @@ namespace ignite
         if (seg.empty() || !std::isalpha(static_cast<unsigned char>(seg.front())))
             seg = "game" + seg;
         return "com.ignite." + seg;
+    }
+
+    std::string GamePackager::PlatformToString(PackageTargetPlatform platform)
+    {
+        switch (platform)
+        {
+            case PackageTargetPlatform::Android: return "android";
+            case PackageTargetPlatform::Windows:
+            default:                             return "windows";
+        }
+    }
+
+    std::filesystem::path GamePackager::GetDefaultOutputDirectory(const Project *project, PackageTargetPlatform platform)
+    {
+        if (!project)
+            return {};
+        const std::filesystem::path &projDir = project->GetDirectory();
+        if (projDir.empty())
+            return {};
+        return projDir / "build" / PlatformToString(platform);
     }
 
     AndroidToolchainPaths GamePackager::DiscoverAndroidToolchain(const AndroidPackageConfig &config)
@@ -827,6 +1046,8 @@ namespace ignite
             const std::vector<std::string> &abis,
             const std::filesystem::path &jniLibsRoot,
             const std::filesystem::path &csharpBinDir,
+            float progressStart,
+            float progressEnd,
             PackageBuildResult &result)
         {
             std::error_code ec;
@@ -871,14 +1092,20 @@ namespace ignite
             std::filesystem::create_directories(csharpBinDir, ec);
             bool managedCopied = false;
 
-            for (const std::string &abi : abis)
+            const size_t abiCount = std::max<size_t>(1, abis.size());
+            for (size_t abiIdx = 0; abiIdx < abis.size(); ++abiIdx)
             {
+                const std::string &abi = abis[abiIdx];
                 const std::string rid = MapAndroidAbiToDotNetRid(abi);
                 if (rid.empty())
                 {
                     result.errorMessage = "Unsupported Android ABI for .NET CoreCLR runtime: " + abi;
                     return false;
                 }
+
+                const float abiProgress = progressStart + (progressEnd - progressStart) * (static_cast<float>(abiIdx) / static_cast<float>(abiCount));
+                EmitProgress(config, std::format("Publishing .NET CoreCLR runtime ({})...", abi), abiProgress);
+                EmitLog(config, PackageLogLevel::Info, std::format("[GamePackager] Publishing self-contained .NET runtime for {} ({})...", abi, rid));
 
                 const std::filesystem::path pubDir = hostWorkDir / "publish" / abi;
                 const std::string pubCmd = std::format(
@@ -889,8 +1116,11 @@ namespace ignite
                     rid,
                     pubDir.string());
 
-                LOG_INFO("[GamePackager] Publishing self-contained .NET runtime for {} ({})...", abi, rid);
-                if (RunShellCommand(pubCmd) != 0)
+                const int pubRc = RunShellCommand(pubCmd, [&](const std::string &line)
+                {
+                    EmitLog(config, ClassifyToolLogLevel(line), "[dotnet/" + abi + "] " + line);
+                });
+                if (pubRc != 0)
                 {
                     result.errorMessage = "dotnet publish failed for RID: " + rid;
                     return false;
@@ -962,6 +1192,7 @@ namespace ignite
                 return result;
             }
 
+            EmitProgress(config, "Discovering Android toolchain...", 0.02f);
             const AndroidToolchainPaths toolchain = GamePackager::DiscoverAndroidToolchain(config.android);
             if (toolchain.sdkRoot.empty())
             {
@@ -996,6 +1227,8 @@ namespace ignite
 
             if (config.buildScriptAssembly && std::filesystem::exists(project->GetSolutionFilepath(), ec))
             {
+                EmitProgress(config, "Building C# script assembly...", 0.05f);
+                EmitLog(config, PackageLogLevel::Info, "[GamePackager] Building project C# script assembly...");
                 project->IsCoreDependenciesUpToDate();
                 if (!project->BuildSolution(false))
                 {
@@ -1048,6 +1281,7 @@ namespace ignite
             };
 
             // 1. Stage Gradle template project
+            EmitProgress(config, "Staging Android Gradle template...", 0.10f);
             for (const auto &entry : std::filesystem::recursive_directory_iterator(templateDir, ec))
             {
                 if (ec) break;
@@ -1070,11 +1304,13 @@ namespace ignite
             const std::filesystem::path csharpBinDir = outDir / "android_csharp_bin";
             if (config.android.includeCSharpRuntime)
             {
-                if (!StageMobileCSharpRuntime(project, config, toolchain, repoRoot, outDir, abis, jniLibsRoot, csharpBinDir, result))
+                if (!StageMobileCSharpRuntime(project, config, toolchain, repoRoot, outDir, abis, jniLibsRoot, csharpBinDir, 0.12f, 0.25f, result))
                     return result;
             }
 
             // 3. Pack project + engine resources (+ pre-compiled SPIR-V shaders + staged Bin/) into assets/game.ignpak
+            EmitProgress(config, "Packing assets into game.ignpak...", 0.26f);
+            EmitLog(config, PackageLogLevel::Info, "[GamePackager] Building assets/game.ignpak...");
             const std::filesystem::path projFilepath = project->GetFilepath();
             if (!projFilepath.empty())
                 project->Serialize(projFilepath);
@@ -1100,11 +1336,13 @@ namespace ignite
                 result.errorMessage = "Asset pack build failed: " + packRes.errorMessage;
                 return result;
             }
+            EmitProgress(config, "Packed assets into game.ignpak.", 0.35f);
             result.assetPackPath = packRes.outputPackPath;
             ++result.filesCopied;
             result.totalBytesCopied += packRes.packedBytes;
 
             // 4. Stage FMOD Android shared libraries per ABI
+            EmitProgress(config, "Staging FMOD Android libraries...", 0.36f);
             for (const std::string &abi : abis)
             {
                 const std::filesystem::path fmodSo = repoRoot / "thirdparty" / "FMOD" / "lib" / "android" / abi / "libfmod.so";
@@ -1127,8 +1365,17 @@ namespace ignite
 
                 const std::filesystem::path toolchainFile = toolchain.ndkRoot / "build" / "cmake" / "android.toolchain.cmake";
                 const std::string cmakeBuildType = config.android.releaseBuild ? "Release" : "Debug";
-                for (const std::string &abi : abis)
+                const float nativeStart = 0.38f;
+                const float nativeEnd = config.android.buildApk ? 0.80f : 0.98f;
+                const float abiSpan = (nativeEnd - nativeStart) / static_cast<float>(std::max<size_t>(1, abis.size()));
+
+                for (size_t abiIdx = 0; abiIdx < abis.size(); ++abiIdx)
                 {
+                    const std::string &abi = abis[abiIdx];
+                    const float abiBase = nativeStart + abiSpan * static_cast<float>(abiIdx);
+                    const float cfgEnd = abiBase + abiSpan * 0.10f;
+                    const float buildEnd = abiBase + abiSpan;
+
                     const std::filesystem::path buildDir = outDir / "android_native_build" / abi;
                     std::filesystem::create_directories(buildDir, ec);
 
@@ -1148,8 +1395,20 @@ namespace ignite
                         config.android.minSdk,
                         cmakeBuildType);
 
-                    LOG_INFO("[GamePackager] Configuring Android native build ({})...", abi);
-                    if (RunShellCommand(cfgCmd) != 0)
+                    EmitProgress(config, std::format("Configuring CMake ({})...", abi), abiBase);
+                    EmitLog(config, PackageLogLevel::Info, std::format("[GamePackager] Configuring Android native build ({})...", abi));
+                    const int cfgRc = RunShellCommand(cfgCmd, [&](const std::string &line)
+                    {
+                        EmitLog(config, ClassifyToolLogLevel(line), "[CMake/" + abi + "] " + line);
+                        if (line.starts_with("-- "))
+                        {
+                            std::string trimmed = line.substr(3);
+                            if (trimmed.size() > 56)
+                                trimmed = trimmed.substr(0, 56) + "...";
+                            EmitProgress(config, std::format("CMake ({}): {}", abi, trimmed), abiBase + (cfgEnd - abiBase) * 0.5f);
+                        }
+                    });
+                    if (cfgRc != 0)
                     {
                         result.errorMessage = "CMake configure failed for Android ABI: " + abi;
                         return result;
@@ -1157,8 +1416,22 @@ namespace ignite
 
                     const std::string buildCmd = std::format("\"{}\" --build \"{}\" --target ignite_runtime --parallel 6",
                         toolchain.cmakeExe.string(), buildDir.string());
-                    LOG_INFO("[GamePackager] Building libignite_runtime.so ({})...", abi);
-                    if (RunShellCommand(buildCmd) != 0)
+                    EmitProgress(config, std::format("Building libignite_runtime.so ({})...", abi), cfgEnd);
+                    EmitLog(config, PackageLogLevel::Info, std::format("[GamePackager] Building libignite_runtime.so ({})...", abi));
+                    const int buildRc = RunShellCommand(buildCmd, [&](const std::string &line)
+                    {
+                        EmitLog(config, ClassifyToolLogLevel(line), "[Ninja/" + abi + "] " + line);
+                        int cur = 0;
+                        int total = 0;
+                        std::string shortDesc;
+                        if (ParseNinjaProgress(line, cur, total, shortDesc))
+                        {
+                            const float frac = std::clamp(static_cast<float>(cur) / static_cast<float>(total), 0.0f, 1.0f);
+                            const float prog = cfgEnd + (buildEnd - cfgEnd) * frac;
+                            EmitProgress(config, std::format("Building ({}) [{}/{}] {}", abi, cur, total, shortDesc), prog);
+                        }
+                    });
+                    if (buildRc != 0)
                     {
                         result.errorMessage = "NDK build failed for Android ABI: " + abi;
                         return result;
@@ -1187,23 +1460,45 @@ namespace ignite
                 if (!toolchain.jdkRoot.empty())
                     envPrefix += std::format("set \"JAVA_HOME={}\" && ", toolchain.jdkRoot.string());
                 envPrefix += std::format("set \"ANDROID_HOME={}\" && ", toolchain.sdkRoot.string());
-                const std::string gradleCmd = std::format("{}cd /d \"{}\" && \"{}\" {} --no-daemon",
+                const std::string gradleCmd = std::format("{}cd /d \"{}\" && \"{}\" {} --no-daemon --console=plain",
                     envPrefix, androidProjDir.string(), toolchain.gradleExe.string(), task);
 #else
                 if (!toolchain.jdkRoot.empty())
                     envPrefix += std::format("JAVA_HOME=\"{}\" ", toolchain.jdkRoot.string());
                 envPrefix += std::format("ANDROID_HOME=\"{}\" ", toolchain.sdkRoot.string());
-                const std::string gradleCmd = std::format("cd \"{}\" && {}\"{}\" {} --no-daemon",
+                const std::string gradleCmd = std::format("cd \"{}\" && {}\"{}\" {} --no-daemon --console=plain",
                     androidProjDir.string(), envPrefix, toolchain.gradleExe.string(), task);
 #endif
 
-                LOG_INFO("[GamePackager] Running Gradle {} (JDK: {}, Gradle: {})...", task, toolchain.jdkRoot.string(), toolchain.gradleExe.string());
-                if (RunShellCommand(gradleCmd) != 0)
+                EmitProgress(config, std::format("Running Gradle {}...", task), 0.80f);
+                EmitLog(config, PackageLogLevel::Info, std::format("[GamePackager] Running Gradle {} (JDK: {}, Gradle: {})...",
+                    task, toolchain.jdkRoot.string(), toolchain.gradleExe.string()));
+
+                int gradleTaskIdx = 0;
+                constexpr int kEstimatedGradleTasks = 34;
+                const int gradleRc = RunShellCommand(gradleCmd, [&](const std::string &line)
+                {
+                    EmitLog(config, ClassifyToolLogLevel(line), "[Gradle] " + line);
+                    constexpr std::string_view kTaskPrefix = "> Task ";
+                    if (line.starts_with(kTaskPrefix))
+                    {
+                        ++gradleTaskIdx;
+                        std::string taskName = line.substr(kTaskPrefix.size());
+                        const size_t spacePos = taskName.find(' ');
+                        if (spacePos != std::string::npos)
+                            taskName = taskName.substr(0, spacePos);
+                        const float frac = std::clamp(static_cast<float>(gradleTaskIdx) / static_cast<float>(kEstimatedGradleTasks), 0.0f, 1.0f);
+                        const float prog = std::min(0.97f, 0.80f + 0.17f * frac);
+                        EmitProgress(config, std::format("Gradle: {}", taskName), prog);
+                    }
+                });
+                if (gradleRc != 0)
                 {
                     result.errorMessage = "Gradle " + task + " failed. Check build output in " + androidProjDir.string();
                     return result;
                 }
 
+                EmitProgress(config, "Finalizing APK output...", 0.99f);
                 const std::filesystem::path apkDir = androidProjDir / "app" / "build" / "outputs" / "apk" / (config.android.releaseBuild ? "release" : "debug");
                 for (const auto &entry : std::filesystem::directory_iterator(apkDir, ec))
                 {
@@ -1227,9 +1522,10 @@ namespace ignite
             }
 
             result.success = true;
-            LOG_INFO("[GamePackager] Android export complete for '{}' -> '{}' (pack: {}, apk: {})",
+            EmitProgress(config, "Android package complete.", 1.0f);
+            EmitLog(config, PackageLogLevel::Info, std::format("[GamePackager] Android export complete for '{}' -> '{}' (pack: {}, apk: {})",
                 info.name, outDir.string(), result.assetPackPath.string(),
-                result.apkPath.empty() ? "<project-only>" : result.apkPath.string());
+                result.apkPath.empty() ? "<project-only>" : result.apkPath.string()));
             return result;
         }
     }
@@ -1244,22 +1540,29 @@ namespace ignite
             return result;
         }
 
-        if (config.outputDirectory.empty())
+        PackageBuildConfig effectiveConfig = config;
+        if (effectiveConfig.outputDirectory.empty())
+        {
+            effectiveConfig.outputDirectory = GetDefaultOutputDirectory(project, effectiveConfig.targetPlatform);
+        }
+
+        if (effectiveConfig.outputDirectory.empty())
         {
             result.errorMessage = "Output directory must not be empty.";
             return result;
         }
 
-        if (config.targetPlatform == PackageTargetPlatform::Android)
+        if (effectiveConfig.targetPlatform == PackageTargetPlatform::Android)
         {
-            return PackageForAndroid(project, config);
+            return PackageForAndroid(project, effectiveConfig);
         }
 
         const ProjectConfiguration targetConfig = project->GetConfiguration();
         const std::string configStr = Project::ConfigurationToString(targetConfig);
 
-        std::filesystem::path binDir = FindRuntimeBinaryDirectory(config.runtimeBinaryDirectory, targetConfig);
-        if (binDir.empty() && config.autoBuildMissingRuntime && config.runtimeBinaryDirectory.empty())
+        EmitProgress(effectiveConfig, "Locating Windows runtime binaries...", 0.05f);
+        std::filesystem::path binDir = FindRuntimeBinaryDirectory(effectiveConfig.runtimeBinaryDirectory, targetConfig);
+        if (binDir.empty() && effectiveConfig.autoBuildMissingRuntime && effectiveConfig.runtimeBinaryDirectory.empty())
         {
             std::filesystem::path slnxPath = FindRepoSolutionUpwards(GetCurrentExecutableDirectory());
             if (slnxPath.empty())
@@ -1270,9 +1573,13 @@ namespace ignite
             {
                 const std::string buildCmd = std::format("\"{}\" \"{}\" /p:Configuration={} /p:Platform=x64 /m /v:minimal",
                     msbuildExe.string(), slnxPath.string(), configStr);
-                LOG_INFO("[GamePackager] Building '{}' native runtime binaries via MSBuild...", configStr);
-                std::system(buildCmd.c_str());
-                binDir = FindRuntimeBinaryDirectory(config.runtimeBinaryDirectory, targetConfig);
+                EmitProgress(effectiveConfig, std::format("Building '{}' native runtime via MSBuild...", configStr), 0.08f);
+                EmitLog(effectiveConfig, PackageLogLevel::Info, std::format("[GamePackager] Building '{}' native runtime binaries via MSBuild...", configStr));
+                RunShellCommand(buildCmd, [&](const std::string &line)
+                {
+                    EmitLog(effectiveConfig, ClassifyToolLogLevel(line), "[MSBuild] " + line);
+                });
+                binDir = FindRuntimeBinaryDirectory(effectiveConfig.runtimeBinaryDirectory, targetConfig);
             }
         }
 
@@ -1283,7 +1590,7 @@ namespace ignite
         }
 
         std::error_code ec;
-        const std::filesystem::path outDir = NormalizePathForComparison(config.outputDirectory);
+        const std::filesystem::path outDir = NormalizePathForComparison(effectiveConfig.outputDirectory);
         if (outDir.empty())
         {
             result.errorMessage = "Failed to resolve package output directory.";
@@ -1307,8 +1614,10 @@ namespace ignite
             return result;
         }
 
-        if (config.buildScriptAssembly && std::filesystem::exists(project->GetSolutionFilepath(), ec))
+        if (effectiveConfig.buildScriptAssembly && std::filesystem::exists(project->GetSolutionFilepath(), ec))
         {
+            EmitProgress(effectiveConfig, "Building C# script assembly...", 0.15f);
+            EmitLog(effectiveConfig, PackageLogLevel::Info, "[GamePackager] Building C# script assembly...");
             project->IsCoreDependenciesUpToDate();
             if (!project->BuildSolution(false) || !std::filesystem::exists(project->GetScriptModulePath(), ec))
             {
@@ -1318,7 +1627,7 @@ namespace ignite
         }
 
         result.outputDirectory = outDir;
-        if (config.overwriteExisting && std::filesystem::exists(outDir, ec))
+        if (effectiveConfig.overwriteExisting && std::filesystem::exists(outDir, ec))
         {
             // Keep top folder, overwrite files cleanly
         }
@@ -1330,8 +1639,9 @@ namespace ignite
         }
 
         // 1. Copy runtime executable under project game name
+        EmitProgress(effectiveConfig, "Copying Windows runtime executables...", 0.30f);
         const ProjectInfo &info = project->GetInfo();
-        const std::string exeStem = SanitizeExecutableName(config.executableName.empty() ? info.name : config.executableName);
+        const std::string exeStem = SanitizeExecutableName(effectiveConfig.executableName.empty() ? info.name : effectiveConfig.executableName);
         const std::filesystem::path dstExe = outDir / (exeStem + ".exe");
         if (!CopySingleFile(binDir / "Ignite.Runtime.exe", dstExe, result, ec))
         {
@@ -1341,7 +1651,7 @@ namespace ignite
         result.executablePath = dstExe;
 
         // Optional dedicated server binary
-        if (config.includeDedicatedServer && std::filesystem::exists(binDir / "Ignite.Network.exe", ec))
+        if (effectiveConfig.includeDedicatedServer && std::filesystem::exists(binDir / "Ignite.Network.exe", ec))
         {
             const std::filesystem::path dstServerExe = outDir / (exeStem + "_Server.exe");
             if (CopySingleFile(binDir / "Ignite.Network.exe", dstServerExe, result, ec))
@@ -1351,6 +1661,7 @@ namespace ignite
         }
 
         // 2. Copy native & managed runtime DLL dependencies
+        EmitProgress(effectiveConfig, "Copying runtime dependencies...", 0.45f);
         for (const auto &entry : std::filesystem::directory_iterator(binDir, ec))
         {
             if (ec) break;
@@ -1358,7 +1669,7 @@ namespace ignite
                 continue;
 
             const auto &p = entry.path();
-            if (!IsRuntimeDependencyExtension(p, config.includePdbs) || IsExcludedEditorFile(p, config.includePdbs))
+            if (!IsRuntimeDependencyExtension(p, effectiveConfig.includePdbs) || IsExcludedEditorFile(p, effectiveConfig.includePdbs))
                 continue;
 
             CopySingleFile(p, outDir / p.filename(), result, ec);
@@ -1382,8 +1693,10 @@ namespace ignite
                 resourcesSrc = editorRes;
         }
 
-        if (config.packAssets)
+        if (effectiveConfig.packAssets)
         {
+            EmitProgress(effectiveConfig, "Packing assets into game.ignpak...", 0.60f);
+            EmitLog(effectiveConfig, PackageLogLevel::Info, "[GamePackager] Packing project & engine assets into game.ignpak...");
             AssetPackBuildConfig packCfg;
             packCfg.outputPackPath = outDir / "game.ignpak";
             packCfg.engineResourcesDir = resourcesSrc;
@@ -1403,6 +1716,7 @@ namespace ignite
         }
         else
         {
+            EmitProgress(effectiveConfig, "Copying project assets and resources...", 0.60f);
             if (std::filesystem::exists(resourcesSrc, ec))
             {
                 CopyDirectoryFiltered(resourcesSrc, outDir / "resources", outDir, result, ec);
@@ -1447,6 +1761,7 @@ namespace ignite
             }
         }
 
+        EmitProgress(effectiveConfig, "Copying script assemblies...", 0.90f);
         const std::filesystem::path scriptBinDir = project->GetScriptBinDirectory();
         if (std::filesystem::exists(scriptBinDir, ec))
         {
@@ -1456,7 +1771,7 @@ namespace ignite
                 if (ec) break;
                 if (!entry.is_regular_file())
                     continue;
-                if (!config.includePdbs && CaseInsensitiveEqual(entry.path().extension().string(), ".pdb"))
+                if (!effectiveConfig.includePdbs && CaseInsensitiveEqual(entry.path().extension().string(), ".pdb"))
                     continue;
                 CopySingleFile(entry.path(), outDir / "Bin" / entry.path().filename(), result, ec);
             }
@@ -1472,9 +1787,10 @@ namespace ignite
         result.success = std::filesystem::exists(dstExe, ec);
         if (result.success)
         {
-            LOG_INFO("[GamePackager] Packaged '{}' -> '{}' ({} files, {:.2f} MB)",
+            EmitProgress(effectiveConfig, "Windows package complete.", 1.0f);
+            EmitLog(effectiveConfig, PackageLogLevel::Info, std::format("[GamePackager] Packaged '{}' -> '{}' ({} files, {:.2f} MB)",
                 info.name, outDir.string(), result.filesCopied,
-                static_cast<double>(result.totalBytesCopied) / (1024.0 * 1024.0));
+                static_cast<double>(result.totalBytesCopied) / (1024.0 * 1024.0)));
         }
         else if (result.errorMessage.empty())
         {

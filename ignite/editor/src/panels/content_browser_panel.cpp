@@ -2232,7 +2232,7 @@ namespace ignite
 
         for (const auto &entry : std::filesystem::directory_iterator(directory.string()))
         {
-            if (entry.path().filename() == "Bin" || entry.path().filename() == "obj" || entry.path().filename() == ".vs" ||
+            if (entry.path().filename() == "Bin" || entry.path().filename() == "obj" || entry.path().filename() == "build" || entry.path().filename() == ".vs" ||
                 entry.path().filename() == "AssetRegistry.ixreg" || entry.path().extension() == ".slnx" ||
                 entry.path().extension() == ".ixproj" || entry.path().filename() == "premake5.lua")
             {
@@ -2249,7 +2249,7 @@ namespace ignite
 
             for (const auto &path : relativePath)
             {
-                // Skip dot file/directory
+                // Skip dot files/directories
                 if (relativePath.string()[0] == '.')
                     continue;
 

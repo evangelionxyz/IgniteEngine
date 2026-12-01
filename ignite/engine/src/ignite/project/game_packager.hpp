@@ -9,7 +9,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ignite
@@ -22,6 +24,16 @@ namespace ignite
         Windows = 0,
         Android = 1
     };
+
+    enum class PackageLogLevel
+    {
+        Info = 0,
+        Warning = 1,
+        Error = 2
+    };
+
+    using PackageProgressCallback = std::function<void(std::string_view status, float progress)>;
+    using PackageLogCallback = std::function<void(PackageLogLevel level, std::string_view message)>;
 
     struct IGN_API AndroidToolchainPaths
     {
@@ -70,6 +82,8 @@ namespace ignite
         bool packAssets = false; // Bundle Assets/, Scripts/, Baked/, resources/ into game.ignpak (always true for Android)
         std::string executableName; // Defaults to sanitized project name
         AndroidPackageConfig android;
+        PackageProgressCallback progressCallback;
+        PackageLogCallback logCallback;
     };
 
     struct IGN_API PackageBuildResult
@@ -95,6 +109,8 @@ namespace ignite
         static bool IsPathEqualOrSubdir(const std::filesystem::path &candidate, const std::filesystem::path &base);
         static std::string SanitizeExecutableName(const std::string &name);
         static std::string SanitizeApplicationId(const std::string &name);
+        static std::string PlatformToString(PackageTargetPlatform platform);
+        static std::filesystem::path GetDefaultOutputDirectory(const Project *project, PackageTargetPlatform platform);
         static PackageBuildResult PackageProject(Project *project, const PackageBuildConfig &config);
     };
 }

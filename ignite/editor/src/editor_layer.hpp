@@ -24,7 +24,10 @@
 #include "ignite/graphics/renderer/asset_scene_renderer.hpp"
 
 
+#include <atomic>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_set>
 
@@ -147,11 +150,20 @@ namespace ignite
 
         static void OnScreenshotSaveFileSelected(void *userData, const char *const *filelist, int filter);
         static void OnProjectFolderSelected(void *userData, const char *const *filelist, int filter);
-        static void OnPackageFolderSelected(void *userData, const char *const *filelist, int filter);
-        PackageTargetPlatform m_PendingPackagePlatform = PackageTargetPlatform::Windows;
-        bool m_PendingPackagePackAssets = false;
-        bool m_PendingAndroidBuildApk = true;
-        bool m_PendingAndroidBuildNative = true;
+        void StartPackageGame(PackageTargetPlatform targetPlatform, bool packAssets, bool androidBuildNative, bool androidBuildApk);
+
+        struct PackageProgressState
+        {
+            std::mutex mutex;
+            std::atomic<bool> active{ false };
+            std::atomic<bool> finished{ false };
+            std::atomic<bool> editorAlive{ true };
+            std::string statusText;
+            float progress = 0.0f;
+            std::vector<std::pair<PackageLogLevel, std::string>> pendingLogs;
+            PackageBuildResult result;
+        };
+        std::shared_ptr<PackageProgressState> m_PackageState;
 
         void SerializeEditorState();
         void DeserializeEditorState();
