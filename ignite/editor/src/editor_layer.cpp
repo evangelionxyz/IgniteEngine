@@ -1038,11 +1038,45 @@ namespace ignite
 
                 ImGui::Separator();
 
-                if (ImGui::MenuItem("Package Game...", nullptr, false, m_ActiveProject != nullptr))
+                if (ImGui::BeginMenu("Package Game", m_ActiveProject != nullptr))
                 {
-                    SDL_ShowOpenFolderDialog(OnPackageFolderSelected, this,
-                        Application::GetInstance()->GetWindow()->GetWindowHandle(),
-                        m_ActiveProject->GetDirectory().string().c_str(), false);
+                    auto openFolderDialog = [&]()
+                    {
+                        SDL_ShowOpenFolderDialog(OnPackageFolderSelected, this,
+                            Application::GetInstance()->GetWindow()->GetWindowHandle(),
+                            m_ActiveProject->GetDirectory().string().c_str(), false);
+                    };
+
+                    if (ImGui::MenuItem("Windows (x64)..."))
+                    {
+                        m_PendingPackagePlatform = PackageTargetPlatform::Windows;
+                        m_PendingPackagePackAssets = false;
+                        openFolderDialog();
+                    }
+                    if (ImGui::MenuItem("Windows (x64, Packed .ignpak)..."))
+                    {
+                        m_PendingPackagePlatform = PackageTargetPlatform::Windows;
+                        m_PendingPackagePackAssets = true;
+                        openFolderDialog();
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Android (APK)..."))
+                    {
+                        m_PendingPackagePlatform = PackageTargetPlatform::Android;
+                        m_PendingPackagePackAssets = true;
+                        m_PendingAndroidBuildNative = true;
+                        m_PendingAndroidBuildApk = true;
+                        openFolderDialog();
+                    }
+                    if (ImGui::MenuItem("Android (Gradle Project Only)..."))
+                    {
+                        m_PendingPackagePlatform = PackageTargetPlatform::Android;
+                        m_PendingPackagePackAssets = true;
+                        m_PendingAndroidBuildNative = false;
+                        m_PendingAndroidBuildApk = false;
+                        openFolderDialog();
+                    }
+                    ImGui::EndMenu();
                 }
 
                 ImGui::EndMenu();
@@ -2445,17 +2479,29 @@ namespace ignite
         auto *editor = static_cast<EditorLayer *>(userData);
         if (!editor || !editor->m_ActiveProject) return;
 
-        AssetWorker::SubmitJob([editor, f = filepath]()
+        const PackageTargetPlatform targetPlatform = editor->m_PendingPackagePlatform;
+        const bool packAssets = editor->m_PendingPackagePackAssets;
+        const bool androidBuildNative = editor->m_PendingAndroidBuildNative;
+        const bool androidBuildApk = editor->m_PendingAndroidBuildApk;
+
+        AssetWorker::SubmitJob([editor, f = filepath, targetPlatform, packAssets, androidBuildNative, androidBuildApk]()
         {
             PackageBuildConfig config;
+            config.targetPlatform = targetPlatform;
             config.outputDirectory = std::filesystem::path(f);
-            config.includeDedicatedServer = true;
+            config.includeDedicatedServer = (targetPlatform == PackageTargetPlatform::Windows);
+            config.packAssets = packAssets;
+            config.android.buildNativeLibraries = androidBuildNative;
+            config.android.buildApk = androidBuildApk;
 
             const PackageBuildResult result = GamePackager::PackageProject(editor->m_ActiveProject.get(), config);
             if (result.success)
             {
                 editor->SetStatusText("Packaged game to " + result.outputDirectory.string());
-                LOG_INFO("[Editor] Game packaged successfully: {}", result.executablePath.string());
+                const std::filesystem::path primaryOut = !result.apkPath.empty()
+                    ? result.apkPath
+                    : (!result.executablePath.empty() ? result.executablePath : result.androidProjectDir);
+                LOG_INFO("[Editor] Game packaged successfully: {}", primaryOut.string());
             }
             else
             {

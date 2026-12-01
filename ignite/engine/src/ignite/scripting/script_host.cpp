@@ -91,6 +91,13 @@ namespace ignite
 
         mochi::HostSettings hostSettings;
         hostSettings.MochiSharpDirectory = m_BaseDir.string();
+#ifdef IGN_PLATFORM_ANDROID
+        hostSettings.DotNetRoot = m_BaseDir.string();
+        if (const char *nativeLibDir = std::getenv("IGNITE_NATIVE_LIB_DIR"); nativeLibDir && nativeLibDir[0] != '\0')
+        {
+            hostSettings.HostFXRPath = (std::filesystem::path(nativeLibDir) / "libhostfxr.so").string();
+        }
+#endif
         hostSettings.MessageCallback = ManagedLogCallback;
         hostSettings.ExceptionCallback = ManagedExceptionCallback;
 

@@ -157,6 +157,13 @@ namespace ignite
 
         // Script Core Assembly (Ignite.ScriptEngine.dll)
         scriptEngineData->coreAssemblyFilepath = scriptEngineData->project->GetScriptBinDirectory() / "Ignite.ScriptEngine.dll";
+
+        if (!scriptEngineData->scriptHost || !scriptEngineData->scriptHost->IsInitialized())
+        {
+            LOG_WARN("[Script Engine] HostFXR not initialized; skipping C# assembly loading.");
+            return;
+        }
+
         LOG_ASSERT(std::filesystem::exists(scriptEngineData->coreAssemblyFilepath), "[Script Engine] Script core assembly not found!");
 
         // Register method signatures AFTER Core Assembly is loaded
@@ -221,6 +228,7 @@ namespace ignite
 
         LOG_ASSERT(!filepath.empty(), "[Script Engine] App Assembly should not empty!");
 
+#ifndef IGN_PLATFORM_ANDROID
         if (scriptEngineData->hasAppAssemblyLastWriteTime && scriptEngineData->currentProjectConfig == scriptEngineData->project->GetConfiguration())
         {
             if (!vfs::WaitForFileNewerThan(filepath, scriptEngineData->appAssemblyLastWriteTime))
@@ -237,6 +245,7 @@ namespace ignite
             LOG_WARN("[Script Engine] App assembly may still be updating: {}", filepath.generic_string());
             return false;
         }
+#endif
 
         if (!scriptEngineData->scriptHost->LoadAssembly(filepath))
         {
@@ -270,6 +279,7 @@ namespace ignite
             return false;
         }
 
+#ifndef IGN_PLATFORM_ANDROID
         // Create App Assembly File-watcher
         LOG_WARN("[Script Engine] Watching App Assembly '{}'", filepath.string());
         scriptEngineData->appAssemblyFileWatcher = vfs::WatchFile(filepath.string(), ScriptEngine::OnAppAssemblyFileSystemEvent);
@@ -281,6 +291,7 @@ namespace ignite
             scriptEngineData->appAssemblyLastWriteTime = currentWriteTime;
             scriptEngineData->hasAppAssemblyLastWriteTime = true;
         }
+#endif
 
         LOG_INFO("[Script Engine] App assembly loaded: {}", filepath.generic_string());
 
@@ -759,6 +770,24 @@ namespace ignite
 
     FileStatus ScriptEngine::EnsureAppAssembly(bool waitForBuild)
     {
+#ifdef IGN_PLATFORM_ANDROID
+        (void)waitForBuild;
+        std::filesystem::path modulePath = scriptEngineData->project->GetScriptModulePath();
+        std::error_code ec;
+        if (!std::filesystem::exists(modulePath, ec))
+        {
+            const std::filesystem::path flatFallback = scriptEngineData->project->GetScriptBinDirectory() / modulePath.filename();
+            if (std::filesystem::exists(flatFallback, ec))
+                modulePath = flatFallback;
+        }
+        if (std::filesystem::exists(modulePath, ec))
+        {
+            scriptEngineData->appAssemblyLoaded = LoadAppAssembly(modulePath);
+            return scriptEngineData->appAssemblyLoaded ? FileStatus::Success : FileStatus::Failure;
+        }
+        LOG_WARN("[Script Engine] App assembly not found on Android: '{}'", modulePath.generic_string());
+        return FileStatus::Failure;
+#else
         LOG_ASSERT(!scriptEngineData->project->GetScriptModulePath().empty(), "[Script Engine] App Assembly should not empty!");
 
         // For initial project load/create, force asynchronous build first so app assembly
@@ -835,6 +864,7 @@ namespace ignite
         LOG_DEBUG("Building Visual Studio Solution (incremental)...");
         scriptEngineData->project->BuildSolution(false);
         return FileStatus::Pending;
+#endif
     }
 
     void ScriptEngine::InitHostFxr()

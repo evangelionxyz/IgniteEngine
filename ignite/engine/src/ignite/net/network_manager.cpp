@@ -10,8 +10,10 @@
 #include <ignite/scripting/lua/lua_script_runtime.hpp>
 #include <ignite/scripting/script_engine.hpp>
 
+#ifndef IGN_PLATFORM_ANDROID
 #include <steam/steamnetworkingsockets.h>
 #include <steam/isteamnetworkingutils.h>
+#endif
 #include <imgui.h>
 
 namespace ignite
@@ -545,6 +547,7 @@ namespace ignite
         m_SimLagMs = std::max(0, lagMs);
         m_SimPacketLoss = std::clamp(lossPercent, 0.0f, 100.0f);
 
+#ifndef IGN_PLATFORM_ANDROID
         if (SteamNetworkingUtils())
         {
             SteamNetworkingUtils()->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_FakePacketLag_Send, m_SimLagMs);
@@ -552,6 +555,7 @@ namespace ignite
             SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Send, m_SimPacketLoss);
             SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, m_SimPacketLoss);
         }
+#endif
     }
 
     void NetworkManager::SyncFromProject(Project *project)

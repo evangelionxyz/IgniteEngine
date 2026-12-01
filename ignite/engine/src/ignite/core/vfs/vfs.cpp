@@ -19,7 +19,9 @@
     #include <Windows.h>
     #include <commdlg.h>
 #elif __linux__ || __GNUG__
-    #include <glob.h>
+    #ifndef __ANDROID__
+        #include <glob.h>
+    #endif
     #include <iostream>
     #include <memory>
     #include <stdexcept>
@@ -128,7 +130,39 @@ namespace ignite::vfs
 
         return numEntries;
 
-#else // !WIN32
+#elif defined(__ANDROID__)
+        // Android API < 28 does not provide POSIX glob(); use std::filesystem instead.
+        std::filesystem::path patPath(pattern);
+        const std::filesystem::path dir = patPath.parent_path();
+        const std::string patName = patPath.filename().string();
+        std::string extFilter;
+        if (patName.size() > 1 && patName.front() == '*')
+            extFilter = patName.substr(1);
+
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dir, ec))
+            return 0;
+
+        int numEntries = 0;
+        for (const auto &entry : std::filesystem::directory_iterator(dir, ec))
+        {
+            if (ec)
+                break;
+            std::error_code ec2;
+            const bool isDir = entry.is_directory(ec2);
+            if (ec2 || isDir != directories)
+                continue;
+            const std::string name = entry.path().filename().string();
+            if (!extFilter.empty() &&
+                (name.size() < extFilter.size() || name.compare(name.size() - extFilter.size(), extFilter.size(), extFilter) != 0))
+            {
+                continue;
+            }
+            callback(name);
+            ++numEntries;
+        }
+        return numEntries;
+#else // !WIN32 && !__ANDROID__
 
         glob64_t glob_matches;
         int globResult = glob64(pattern, 0 /*flags*/, nullptr /*errfunc*/, &glob_matches);

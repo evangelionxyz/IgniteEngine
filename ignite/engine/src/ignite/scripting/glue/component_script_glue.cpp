@@ -2737,7 +2737,11 @@ namespace ignite
         static char *AllocStringForManaged(const std::string &str)
         {
             const size_t len = str.size();
+#ifdef _WIN32
             char *mem = static_cast<char *>(CoTaskMemAlloc(len + 1));
+#else
+            char *mem = static_cast<char *>(std::malloc(len + 1));
+#endif
             if (!mem)
                 return nullptr;
             std::memcpy(mem, str.c_str(), len);

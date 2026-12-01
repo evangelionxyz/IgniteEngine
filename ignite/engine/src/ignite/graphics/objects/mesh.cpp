@@ -13,14 +13,18 @@
 #include "ignite/animation/skeletal_animation.hpp"
 #include "ignite/serializer/binary_serializer.hpp"
 
+#ifndef IGN_PLATFORM_ANDROID
 #include <fbxsdk.h>
+#endif
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtx/matrix_decompose.hpp>
 #include <glm/gtx/quaternion.hpp>
 
 namespace ignite
 {
+#ifndef IGN_PLATFORM_ANDROID
     using namespace fbxsdk;
+#endif
 
     namespace
     {
@@ -226,19 +230,6 @@ namespace ignite
             return std::format("Mesh_{}_Part{}", submeshOrdinal, primIndex);
         }
 
-        static glm::mat4 ToGlmMatrix(const FbxAMatrix &matrix)
-        {
-            glm::mat4 result(1.0f);
-            for (int row = 0; row < 4; ++row)
-            {
-                for (int col = 0; col < 4; ++col)
-                {
-                    result[row][col] = static_cast<float>(matrix.Get(row, col));
-                }
-            }
-            return result;
-        }
-
         static std::string ToLowerCopy(std::string value)
         {
             std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c)
@@ -269,6 +260,27 @@ namespace ignite
             return value.empty() ? fallback : value;
         }
 
+        static Ref<Material> CreateDefaultMaterial(const std::string &name)
+        {
+            Ref<Material> material = CreateRef<Material>();
+            material->name = name.empty() ? "DefaultMaterial" : name;
+            return material;
+        }
+
+#ifndef IGN_PLATFORM_ANDROID
+        static glm::mat4 ToGlmMatrix(const FbxAMatrix &matrix)
+        {
+            glm::mat4 result(1.0f);
+            for (int row = 0; row < 4; ++row)
+            {
+                for (int col = 0; col < 4; ++col)
+                {
+                    result[row][col] = static_cast<float>(matrix.Get(row, col));
+                }
+            }
+            return result;
+        }
+
         static FbxAMatrix BuildNodeGeometricMatrix(FbxNode *node)
         {
             FbxAMatrix geometric;
@@ -284,13 +296,6 @@ namespace ignite
             geometric.SetS(node->GetGeometricScaling(FbxNode::eSourcePivot));
 
             return geometric;
-        }
-
-        static Ref<Material> CreateDefaultMaterial(const std::string &name)
-        {
-            Ref<Material> material = CreateRef<Material>();
-            material->name = name.empty() ? "DefaultMaterial" : name;
-            return material;
         }
 
         static bool TryGetMaterialPropertyVec3(FbxSurfaceMaterial *material, const std::initializer_list<const char *> &propertyNames, glm::vec3 &outValue)
@@ -519,6 +524,7 @@ namespace ignite
 
             return material;
         }
+#endif
 
         // Helper to build mat4 from glTF node TRS
         static glm::mat4 BuildNodeLocalMatrix(const tinygltf::Node &node)
@@ -2181,6 +2187,7 @@ namespace ignite
         return &buffer.data[accessor.byteOffset + bufferView.byteOffset];
     }
 
+#ifndef IGN_PLATFORM_ANDROID
     template<MeshVertex VertexType_T>
     void FBXMeshLoader::LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager, bool importSkeletonAndAnimations, const MeshImportOptions &options)
     {
@@ -3332,6 +3339,31 @@ namespace ignite
             SkeletonBuildHierarchy(node->GetChild(i), skeleton, outJointResult, scaleFactor);
         }
     }
+#else
+    template<MeshVertex VertexType_T>
+    void FBXMeshLoader::LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &, AssetManager *, bool, const MeshImportOptions &)
+    {
+        LOG_ERROR("[FBX Loader] Raw .fbx loading is not supported on Android: '{}'", filename);
+    }
+
+    MeshAssetInspection FBXMeshLoader::InspectFile(const std::string &filename, AssetManager *)
+    {
+        MeshAssetInspection inspection;
+        inspection.valid = false;
+        inspection.errorMessage = "Raw .fbx inspection is not supported on Android: " + filename;
+        return inspection;
+    }
+
+    void FBXMeshLoader::LoadSkeletonOnly(const std::string &filename, Ref<Skeleton> &, AssetManager *, const MeshImportOptions &)
+    {
+        LOG_ERROR("[FBX Loader] Raw .fbx skeleton loading is not supported on Android: '{}'", filename);
+    }
+
+    void FBXMeshLoader::LoadAnimationsOnly(const std::string &filename, Ref<Skeleton>, std::vector<Ref<SkeletalAnimation>> &, AssetManager *, const MeshImportOptions &)
+    {
+        LOG_ERROR("[FBX Loader] Raw .fbx animation loading is not supported on Android: '{}'", filename);
+    }
+#endif
 
     template<MeshVertex VertexType_T>
     void MeshLoader::LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager, const MeshImportOptions &options)

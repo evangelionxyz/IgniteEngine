@@ -26,7 +26,9 @@
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/serial.hpp"
 #include "ignite/core/core.hpp"
+#ifndef IGN_PLATFORM_ANDROID
 #include <fbxsdk.h>
+#endif
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -156,11 +158,13 @@ namespace ignite
             m_LoadScope.Wait();
         }
 
+#ifndef IGN_PLATFORM_ANDROID
         if (m_FbxSdkManager)
         {
             m_FbxSdkManager->Destroy();
             m_FbxSdkManager = nullptr;
         }
+#endif
 
         Reset();
         s_AssetManagerInstance = nullptr;
@@ -243,6 +247,9 @@ namespace ignite
 
     fbxsdk::FbxManager *AssetManager::GetOrCreateFbxSdkManager()
     {
+#ifdef IGN_PLATFORM_ANDROID
+        return nullptr;
+#else
         if (!m_FbxSdkManager)
         {
             std::unique_lock lock(m_FbxSdkMutex);
@@ -258,6 +265,7 @@ namespace ignite
         }
 
         return m_FbxSdkManager;
+#endif
     }
 
     AssetHandle AssetManager::ImportAsset(const std::filesystem::path &filepath)

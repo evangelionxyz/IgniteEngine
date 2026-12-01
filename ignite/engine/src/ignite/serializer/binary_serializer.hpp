@@ -6,8 +6,10 @@
 
 #include <stb_image.h>
 #include <stb_image_write.h>
+#ifndef IGN_PLATFORM_ANDROID
 #include <openexr.h>
 #include <openexr_errors.h>
+#endif
 
 #include "ignite/animation/skeletal_animation.hpp"
 #include "ignite/animation/skeleton.hpp"
@@ -203,6 +205,11 @@ namespace ignite
 
         static bool SerializeTextureToEXR(const Ref<Texture> &texture, const std::filesystem::path &filepath)
         {
+#ifdef IGN_PLATFORM_ANDROID
+            (void)texture;
+            (void)filepath;
+            return false;
+#else
             if (!texture)
             {
                 return false;
@@ -400,6 +407,7 @@ namespace ignite
 
             exr_finish(&ctx);
             return success;
+#endif
         }
 
         static std::vector<std::byte> SerializeMaterial(const Ref<Material> &mat, const std::filesystem::path &filepath)

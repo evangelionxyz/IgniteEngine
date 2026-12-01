@@ -37,10 +37,15 @@
         #define IGN_PHYSICS_API __declspec(dllimport)
     #endif
 
-// Linux Platform
+// Linux / Android Platform
 #elif __linux__ || __GNUG__
     #ifndef PLATFORM_LINUX
         #define PLATFORM_LINUX
+    #endif
+    #ifdef __ANDROID__
+        #ifndef IGN_PLATFORM_ANDROID
+            #define IGN_PLATFORM_ANDROID
+        #endif
     #endif
 
     #ifdef IGN_DLL_EXPORTS

@@ -905,6 +905,10 @@ R"(<Project>
 
     bool Project::BuildSolution(bool forceRebuild) const
     {
+#ifdef IGN_PLATFORM_ANDROID
+        (void)forceRebuild;
+        return std::filesystem::exists(GetScriptModulePath());
+#else
         const std::filesystem::path modulePath = GetScriptModulePath();
         const std::filesystem::path solutionPath = GetSolutionFilepath();
         bool buildSuccess = std::filesystem::exists(modulePath);
@@ -956,6 +960,7 @@ R"(<Project>
             LOG_ERROR("[Project] Failed to build Solution '{}' for configuration '{}'", solutionPath.generic_string(), configStr);
         }
         return buildSuccess;
+#endif
     }
 
     void Project::CreateCSharpScript(const std::filesystem::path &filepath)
@@ -1253,7 +1258,7 @@ R"(<Project>
     void Project::StartCoreDependencyWatchers()
     {
         m_CoreDependencyWatchers.clear();
-
+#ifndef IGN_PLATFORM_ANDROID
         const std::filesystem::path exeDir = vfs::GetExecutableDirectory();
         for (const auto &depFilepath : m_CoreDependencies | std::views::keys)
         {
@@ -1266,6 +1271,7 @@ R"(<Project>
                 OnCoreDependencyChanged(path, eventType);
             }));
         }
+#endif
     }
 
     void Project::SyncLuaTooling() const

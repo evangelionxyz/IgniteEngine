@@ -646,11 +646,15 @@ namespace ignite
             return nullptr;
 
         SDL_PropertiesID props = SDL_GetWindowProperties(m_Window);
+#ifdef IGN_PLATFORM_ANDROID
+        return SDL_GetPointerProperty(props, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr);
+#else
         void *x11_window = (void *)(uintptr_t)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
         if (x11_window)
             return x11_window;
 
         return SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr);
+#endif
     }
 #endif
 

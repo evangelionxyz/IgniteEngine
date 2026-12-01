@@ -810,7 +810,7 @@ namespace ignite
             ss << "Cannot create a Vulkan instance because the following required extension(s) are note supported: ";
             for (const auto& ext : requiredExtensions)
             {
-                ss << '\n' << ' - ' << ext;
+                ss << '\n' << " - " << ext;
             }
 
             LOG_ASSERT(false, "{}", ss.str());

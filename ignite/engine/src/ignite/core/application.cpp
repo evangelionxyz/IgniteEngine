@@ -4,6 +4,7 @@
 
 #include "application.hpp"
 #include "ignite/core/file_watcher.hpp"
+#include "ignite/core/vfs/pack_file_system.hpp"
 #include "ignite/core/profiler/profiler.hpp"
 #include "ignite/core/worker_manager.hpp"
 #include "input/app_event.hpp"
@@ -163,10 +164,18 @@ namespace ignite
             exeDir = std::filesystem::current_path();
         }
         {
-            std::error_code ec;
-            if (!std::filesystem::exists("resources", ec) && std::filesystem::exists(exeDir / "resources", ec))
+            const std::filesystem::path packedRoot = vfs::BootstrapGamePack(exeDir);
+            if (!packedRoot.empty())
             {
-                std::filesystem::current_path(exeDir, ec);
+                exeDir = packedRoot;
+            }
+            else
+            {
+                std::error_code ec;
+                if (!std::filesystem::exists("resources", ec) && std::filesystem::exists(exeDir / "resources", ec))
+                {
+                    std::filesystem::current_path(exeDir, ec);
+                }
             }
         }
         m_AppNativeFileSystem = CreateRef<vfs::NativeFileSystem>();

@@ -61,14 +61,18 @@ namespace ignite
 
     void Shader::InitShaderData()
     {
+#ifndef IGN_PLATFORM_ANDROID
         umbra::ShaderCompiler::SetLogCallback(ShaderDebugLog, nullptr);
+#endif
         Shader::s_ShaderCache.clear();
     }
 
     void Shader::ShutdownShaderData()
     {
         Shader::s_ShaderCache.clear();
+#ifndef IGN_PLATFORM_ANDROID
         umbra::ShaderCompiler::ClearLogCallback();
+#endif
     }
 
     Shader::Shader(const std::filesystem::path &filepath, UMBRA_ShaderType shaderType, bool recompile, const char *entryName)
@@ -152,9 +156,48 @@ namespace ignite
 
     std::vector<uint8_t> Shader::CompileOrGetShader(const std::filesystem::path &filepath, UMBRA_ShaderType shaderType, bool recompile, const char *entryName)
     {
-        LOG_ASSERT(std::filesystem::exists(filepath), "[Shader] File does not exists! '{}'", filepath.generic_string().c_str());
-
+        std::error_code fsEc;
         const nri::GraphicsAPI api = DeviceManager::GetInstance()->GetGraphicsAPI();
+        const std::filesystem::path cacheDir = filepath.parent_path() / "bin";
+        const std::filesystem::path cacheFilepath = cacheDir / filepath.filename().replace_extension(GetShaderExtension(api));
+
+        const bool sourceExists = std::filesystem::exists(filepath, fsEc);
+        const bool cacheExists = std::filesystem::exists(cacheFilepath, fsEc);
+
+        auto readCachedBytecode = [&]() -> std::vector<uint8_t>
+        {
+            std::ifstream file(cacheFilepath, std::ios::binary);
+            if (!file.is_open())
+                return {};
+            file.seekg(0, std::ios::end);
+            const std::streampos endPos = file.tellg();
+            if (endPos <= 0)
+                return {};
+            const size_t fileSize = static_cast<size_t>(endPos);
+            file.seekg(0, std::ios::beg);
+            std::vector<uint8_t> code(fileSize);
+            file.read(reinterpret_cast<char *>(code.data()), static_cast<std::streamsize>(fileSize));
+            return code;
+        };
+
+#ifdef IGN_PLATFORM_ANDROID
+        (void)shaderType;
+        (void)recompile;
+        (void)entryName;
+        if (cacheExists)
+            return readCachedBytecode();
+        LOG_ERROR("[Shader] Pre-compiled shader missing on Android: '{}'", cacheFilepath.generic_string());
+        return {};
+#else
+        // In packed builds (.ignpak), HLSL source files may be omitted while pre-compiled .spirv is bundled.
+        if (!sourceExists)
+        {
+            if (cacheExists)
+                return readCachedBytecode();
+            LOG_ASSERT(false, "[Shader] Neither source '{}' nor cached bytecode '{}' exists!",
+                filepath.generic_string().c_str(), cacheFilepath.generic_string().c_str());
+            return {};
+        }
 
         umbra::CompilerOptions options = {};
         options.compilerType = UMBRA_SHADER_COMPILER_TYPE_DXC;
@@ -164,7 +207,7 @@ namespace ignite
         options.platformType = UMBRA_SHADER_PLATFORM_TYPE_SPIRV;
 #endif
         options.filepath = filepath.generic_string();
-        options.outputFilepath = (filepath.parent_path() / "bin").generic_string();
+        options.outputFilepath = cacheDir.generic_string();
         options.shaderDesc.entryPoint = entryName;
         options.shaderDesc.shaderModel = "6_6";
         options.shaderDesc.vulkanVersion = "1.3";
@@ -185,9 +228,7 @@ namespace ignite
             options.AddCompilerOptions("2"); // set index (space2)
         }
 
-        std::vector<uint8_t> shaderCode;
-        std::filesystem::path cacheFilepath = (options.outputFilepath / options.filepath.filename().replace_extension(GetShaderExtension(api))).generic_string();
-        bool cacheValid = !recompile && std::filesystem::exists(cacheFilepath);
+        bool cacheValid = !recompile && cacheExists;
         if (cacheValid)
         {
             std::error_code ec;
@@ -216,20 +257,11 @@ namespace ignite
 
         if (cacheValid)
         {
-            std::ifstream file(cacheFilepath, std::ios::binary);
-            file.seekg(0, std::ios::end);
-            size_t fileSize = file.tellg();
-            file.seekg(0, std::ios::beg);
-
-            shaderCode.resize(fileSize);
-            file.read((char *)(shaderCode.data()), fileSize);
-        }
-        else
-        {
-            shaderCode = umbra::ShaderCompiler::CompileDXC(GetDXCInstance(), options);
+            return readCachedBytecode();
         }
 
-        return shaderCode;
+        return umbra::ShaderCompiler::CompileDXC(GetDXCInstance(), options);
+#endif
     }
 
     umbra::ShaderReflectionInfo Shader::Reflect(
@@ -247,6 +279,82 @@ namespace ignite
 
         umbra::ShaderReflectionInfo reflectInfo;
 
+#ifdef IGN_PLATFORM_ANDROID
+        if (shaderType == UMBRA_SHADER_TYPE_VERTEX && shaderCode.size() >= 20)
+        {
+            reflectInfo.shaderType = shaderType;
+            const uint32_t *words = reinterpret_cast<const uint32_t *>(shaderCode.data());
+            const size_t wordCount = shaderCode.size() / sizeof(uint32_t);
+            if (words[0] == 0x07230203u)
+            {
+                struct SpirvType { uint32_t op = 0; uint32_t width = 0; uint32_t signedness = 0; uint32_t elemType = 0; uint32_t count = 1; };
+                struct SpirvVar { uint32_t ptrType = 0; uint32_t storageClass = 0; };
+                std::unordered_map<uint32_t, std::string> names;
+                std::unordered_map<uint32_t, uint32_t> locations;
+                std::unordered_set<uint32_t> builtIns;
+                std::unordered_map<uint32_t, SpirvType> types;
+                std::unordered_map<uint32_t, SpirvVar> vars;
+
+                for (size_t i = 5; i < wordCount; )
+                {
+                    const uint32_t wc = words[i] >> 16;
+                    const uint32_t op = words[i] & 0xFFFFu;
+                    if (wc == 0 || i + wc > wordCount) break;
+                    if (op == 5 && wc >= 3) // OpName
+                    {
+                        std::string n(reinterpret_cast<const char *>(&words[i + 2]));
+                        if (n.starts_with("in.var.")) n.erase(0, 7);
+                        names[words[i + 1]] = std::move(n);
+                    }
+                    else if (op == 71 && wc >= 3) // OpDecorate
+                    {
+                        if (words[i + 2] == 30 && wc >= 4) locations[words[i + 1]] = words[i + 3]; // Location
+                        else if (words[i + 2] == 11) builtIns.insert(words[i + 1]); // BuiltIn
+                    }
+                    else if (op == 21 && wc >= 4) // OpTypeInt
+                        types[words[i + 1]] = { op, words[i + 2], words[i + 3], 0, 1 };
+                    else if (op == 22 && wc >= 3) // OpTypeFloat
+                        types[words[i + 1]] = { op, words[i + 2], 0, 0, 1 };
+                    else if (op == 23 && wc >= 4) // OpTypeVector
+                        types[words[i + 1]] = { op, 0, 0, words[i + 2], words[i + 3] };
+                    else if (op == 32 && wc >= 4) // OpTypePointer
+                        types[words[i + 1]] = { op, 0, words[i + 2], words[i + 3], 1 };
+                    else if (op == 59 && wc >= 4) // OpVariable
+                        vars[words[i + 2]] = { words[i + 1], words[i + 3] };
+                    i += wc;
+                }
+
+                for (const auto &[varId, var] : vars)
+                {
+                    if (var.storageClass != 1 || builtIns.contains(varId)) continue; // 1 == Input
+                    auto locIt = locations.find(varId);
+                    if (locIt == locations.end()) continue;
+                    uint32_t valTypeId = types.contains(var.ptrType) ? types[var.ptrType].elemType : 0;
+                    if (!types.contains(valTypeId)) continue;
+                    SpirvType t = types[valTypeId];
+                    uint32_t count = 1;
+                    if (t.op == 23) { count = t.count; t = types.contains(t.elemType) ? types[t.elemType] : SpirvType{}; }
+                    UMBRA_VertexElementFormat fmt = UMBRA_VERTEX_ELEMENT_FORMAT_INVALID;
+                    if (t.op == 22 && t.width == 32)
+                        fmt = count == 1 ? UMBRA_VERTEX_ELEMENT_FORMAT_FLOAT : count == 2 ? UMBRA_VERTEX_ELEMENT_FORMAT_FLOAT2 : count == 3 ? UMBRA_VERTEX_ELEMENT_FORMAT_FLOAT3 : UMBRA_VERTEX_ELEMENT_FORMAT_FLOAT4;
+                    else if (t.op == 21 && t.width == 32 && t.signedness == 1)
+                        fmt = count == 1 ? UMBRA_VERTEX_ELEMENT_FORMAT_INT : count == 2 ? UMBRA_VERTEX_ELEMENT_FORMAT_INT2 : count == 3 ? UMBRA_VERTEX_ELEMENT_FORMAT_INT3 : UMBRA_VERTEX_ELEMENT_FORMAT_INT4;
+                    else if (t.op == 21 && t.width == 32 && t.signedness == 0)
+                        fmt = count == 1 ? UMBRA_VERTEX_ELEMENT_FORMAT_UINT : count == 2 ? UMBRA_VERTEX_ELEMENT_FORMAT_UINT2 : count == 3 ? UMBRA_VERTEX_ELEMENT_FORMAT_UINT3 : UMBRA_VERTEX_ELEMENT_FORMAT_UINT4;
+                    if (fmt == UMBRA_VERTEX_ELEMENT_FORMAT_INVALID) continue;
+
+                    umbra::VertexAttribute va;
+                    va.name = names.contains(varId) ? names[varId] : ("TEXCOORD" + std::to_string(locIt->second));
+                    va.location = locIt->second;
+                    va.format = fmt;
+                    va.bufferIndex = 0;
+                    reflectInfo.vertexAttributes.push_back(std::move(va));
+                }
+                std::sort(reflectInfo.vertexAttributes.begin(), reflectInfo.vertexAttributes.end(),
+                    [](const auto &a, const auto &b) { return a.location < b.location; });
+            }
+        }
+#else
 #ifdef PLATFORM_WINDOWS
         const nri::GraphicsAPI api = DeviceManager::GetInstance()->GetGraphicsAPI();
         if (api == nri::GraphicsAPI::D3D12)
@@ -258,6 +366,7 @@ namespace ignite
         {
             reflectInfo = umbra::ShaderReflection::SPIRVReflect(shaderType, shaderCode);
         }
+#endif
 
         // Vertex inputs (only for vertex shaders)
         if (shaderType == UMBRA_SHADER_TYPE_VERTEX)
@@ -338,10 +447,12 @@ namespace ignite
 
     Ref<umbra::DXCInstance> Shader::GetDXCInstance()
     {
+#ifndef IGN_PLATFORM_ANDROID
         if (!s_DXCInstance)
         {
             s_DXCInstance = umbra::ShaderCompiler::CreateDXCCompiler();
         }
+#endif
 
         return s_DXCInstance;
     }

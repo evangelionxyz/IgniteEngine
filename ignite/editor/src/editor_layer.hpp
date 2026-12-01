@@ -6,6 +6,7 @@
 
 #include "ignite/core/layer.hpp"
 #include "ignite/project/project.hpp"
+#include "ignite/project/game_packager.hpp"
 #include "ignite/core/input/event.hpp"
 #include "ignite/core/input/mouse_event.hpp"
 #include "ignite/core/input/app_event.hpp"
@@ -147,6 +148,10 @@ namespace ignite
         static void OnScreenshotSaveFileSelected(void *userData, const char *const *filelist, int filter);
         static void OnProjectFolderSelected(void *userData, const char *const *filelist, int filter);
         static void OnPackageFolderSelected(void *userData, const char *const *filelist, int filter);
+        PackageTargetPlatform m_PendingPackagePlatform = PackageTargetPlatform::Windows;
+        bool m_PendingPackagePackAssets = false;
+        bool m_PendingAndroidBuildApk = true;
+        bool m_PendingAndroidBuildNative = true;
 
         void SerializeEditorState();
         void DeserializeEditorState();

@@ -3,7 +3,9 @@
 #include "terrain_builder.hpp"
 
 #include "ignite/core/logger.hpp"
+#ifndef IGN_PLATFORM_ANDROID
 #include "FastNoise/FastNoise.h"
+#endif
 
 #include "ignite/scene/component.hpp"
 
@@ -36,12 +38,14 @@ namespace ignite
 
     void TerrainBuilder::Generate()
     {
+#ifndef IGN_PLATFORM_ANDROID
         auto simplex = FastNoise::New<FastNoise::Simplex>();
         if (simplex)
         {
             float noiseVal = simplex->GenSingle2D(0.5f, 0.5f, 1337);
             LOG_INFO("FastNoise2 Simplex test sample at (0.5, 0.5): {}", noiseVal);
         }
+#endif
     }
 
     void TerrainBuilder::GenerateProcedural(TerrainData &data, float frequency, int seed)
@@ -49,6 +53,7 @@ namespace ignite
         uint32_t res = std::max(2u, data.resolution);
         data.heightmap.resize(static_cast<size_t>(res) * static_cast<size_t>(res));
 
+#ifndef IGN_PLATFORM_ANDROID
         auto fnSimplex = FastNoise::New<FastNoise::Simplex>();
         auto fnFractal = FastNoise::New<FastNoise::FractalFBm>();
         if (fnFractal && fnSimplex)
@@ -77,7 +82,9 @@ namespace ignite
             LOG_INFO("[TerrainBuilder] Generated FastNoise2 fractal terrain ({}x{}, min: {}, max: {})", res, res, minMax.min, minMax.max);
         }
         else
+#endif
         {
+            (void)seed;
             for (uint32_t z = 0; z < res; ++z)
             {
                 for (uint32_t x = 0; x < res; ++x)
