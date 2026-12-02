@@ -162,9 +162,11 @@ namespace ignite
         }
         else
         {
-            SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE;
-#ifndef IGN_PLATFORM_ANDROID
-            windowFlags |= SDL_WINDOW_HIDDEN;
+#ifdef IGN_PLATFORM_ANDROID
+            SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+            SDL_WindowFlags windowFlags = SDL_WINDOW_FULLSCREEN;
+#else
+            SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
 #endif
             if (graphicsApi == nri::GraphicsAPI::VK)
             {

@@ -610,7 +610,11 @@ namespace ignite
             res = m_PresentQueue.presentKHR(&info);
         }
 
+#ifdef IGN_PLATFORM_ANDROID
+        if (res == vk::Result::eErrorOutOfDateKHR)
+#else
         if (res == vk::Result::eErrorOutOfDateKHR || res == vk::Result::eSuboptimalKHR)
+#endif
         {
             ResizeSwapChain();
         }
@@ -1667,6 +1671,11 @@ namespace ignite
         else
             optimalPresentMode = vk::PresentModeKHR::eFifo;
 
+        const vk::SurfaceTransformFlagBitsKHR preTransform =
+            (capabilities.supportedTransforms & vk::SurfaceTransformFlagBitsKHR::eIdentity)
+                ? vk::SurfaceTransformFlagBitsKHR::eIdentity
+                : capabilities.currentTransform;
+
         vk::Extent2D extent;
         if (capabilities.currentExtent.width != 0xFFFFFFFF)
         {
@@ -1719,11 +1728,16 @@ namespace ignite
             .setFlags(vk::SwapchainCreateFlagBitsKHR(0))
             .setQueueFamilyIndexCount(enableSwapChainSharing ? uint32_t(queues.size()) : 0)
             .setPQueueFamilyIndices(enableSwapChainSharing ? queues.data() : nullptr)
-            .setPreTransform(capabilities.currentTransform)
+            .setPreTransform(preTransform)
             .setCompositeAlpha(compositeAlpha)
             .setPresentMode(optimalPresentMode)
             .setClipped(VK_TRUE)
             .setOldSwapchain(VK_NULL_HANDLE);
+
+        LOG_INFO("[Vulkan SwapChain] extent={}x{} (currentExtent={}x{}, currentTransform={}, preTransform={})",
+            extent.width, extent.height,
+            capabilities.currentExtent.width, capabilities.currentExtent.height,
+            vk::to_string(capabilities.currentTransform), vk::to_string(preTransform));
 
         const vk::Result res = m_VulkanDevice.createSwapchainKHR(&desc, nullptr, &m_SwapChain);
 
