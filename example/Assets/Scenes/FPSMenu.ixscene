@@ -44,6 +44,9 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
@@ -99,12 +102,14 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
                 "StaticMesh": {
-                    "Handle": 970617691749241032,
-                    "OverrideMaterials": []
+                    "Handle": 970617691749241032
                 }
             },
             {
@@ -149,6 +154,9 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
@@ -214,6 +222,9 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
@@ -309,17 +320,14 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
                 "StaticMesh": {
-                    "Handle": 5280275259340444489,
-                    "OverrideMaterials": [
-                        {
-                            "Mesh": 0,
-                            "MaterialHandle": 9362257802799095613
-                        }
-                    ]
+                    "Handle": 5280275259340444489
                 }
             },
             {
@@ -364,12 +372,14 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
                 "StaticMesh": {
-                    "Handle": 12091667214104364287,
-                    "OverrideMaterials": []
+                    "Handle": 12091667214104364287
                 }
             },
             {
@@ -414,17 +424,14 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
                 "StaticMesh": {
-                    "Handle": 5280275259340444490,
-                    "OverrideMaterials": [
-                        {
-                            "Mesh": 0,
-                            "MaterialHandle": 4187555684474507689
-                        }
-                    ]
+                    "Handle": 5280275259340444490
                 }
             },
             {
@@ -469,17 +476,14 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
                 "StaticMesh": {
-                    "Handle": 5280275259340444490,
-                    "OverrideMaterials": [
-                        {
-                            "Mesh": 0,
-                            "MaterialHandle": 12856994190560798432
-                        }
-                    ]
+                    "Handle": 5280275259340444490
                 }
             },
             {
@@ -524,17 +528,14 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
                 "StaticMesh": {
-                    "Handle": 5280275259340444490,
-                    "OverrideMaterials": [
-                        {
-                            "Mesh": 0,
-                            "MaterialHandle": 2045315682693042477
-                        }
-                    ]
+                    "Handle": 5280275259340444490
                 }
             },
             {
@@ -579,17 +580,14 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
                 "StaticMesh": {
-                    "Handle": 5280275259340444492,
-                    "OverrideMaterials": [
-                        {
-                            "Mesh": 0,
-                            "MaterialHandle": 6012538090998002116
-                        }
-                    ]
+                    "Handle": 5280275259340444492
                 }
             },
             {
@@ -634,17 +632,14 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
                 "StaticMesh": {
-                    "Handle": 5280275259340444496,
-                    "OverrideMaterials": [
-                        {
-                            "Mesh": 0,
-                            "MaterialHandle": 10148842803858111519
-                        }
-                    ]
+                    "Handle": 5280275259340444496
                 }
             },
             {
@@ -689,6 +684,9 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
@@ -705,7 +703,13 @@
                     "BakeIndirect": true,
                     "ConstantAttenuation": 1.0,
                     "LinearAttenuation": 0.09000000357627869,
-                    "QuadraticAttenuation": 0.03200000151991844
+                    "QuadraticAttenuation": 0.03200000151991844,
+                    "CastShadow": true,
+                    "BakeStaticShadow": true,
+                    "SoftShadows": true,
+                    "ShadowStrength": 1.0,
+                    "ShadowBias": 0.014999999664723873,
+                    "PCFRadius": 0.019999999552965164
                 }
             },
             {
@@ -750,6 +754,9 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
@@ -819,6 +826,9 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
@@ -835,7 +845,13 @@
                     "BakeIndirect": true,
                     "ConstantAttenuation": 1.0,
                     "LinearAttenuation": 0.09000000357627869,
-                    "QuadraticAttenuation": 0.03200000151991844
+                    "QuadraticAttenuation": 0.03200000151991844,
+                    "CastShadow": true,
+                    "BakeStaticShadow": true,
+                    "SoftShadows": true,
+                    "ShadowStrength": 1.0,
+                    "ShadowBias": 0.014999999664723873,
+                    "PCFRadius": 0.019999999552965164
                 }
             },
             {
@@ -880,6 +896,9 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
@@ -935,6 +954,9 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
@@ -990,6 +1012,9 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },
@@ -1045,6 +1070,9 @@
                 },
                 "Rendering": {
                     "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
                     "ContributeGI": true,
                     "ReceiveGI": true
                 },

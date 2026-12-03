@@ -241,6 +241,7 @@ namespace ignite
         m_EditorInputSystem = (EditorInputSystem *)AddSubsystem(new EditorInputSystem());
         m_GameInputSystem = (GameInputSystem *)AddSubsystem(new GameInputSystem());
         m_Renderer = (Renderer *)AddSubsystem(new Renderer(m_Window->GetDeviceManager(), m_CreateInfo.graphicsApi));
+        AddSubsystem(new GameUISystem());
 
         InputSystem::SetActiveSystem(m_EditorInputSystem);
 
@@ -724,6 +725,8 @@ namespace ignite
         SDL_Event sdlEvent;
         while (SDL_PollEvent(&sdlEvent))
         {
+            GameUISystem::ProcessSDLEvent(sdlEvent);
+
             if (auto* activeInput = InputSystem::GetActiveSystem())
             {
                 activeInput->ProcessEvent(&sdlEvent);

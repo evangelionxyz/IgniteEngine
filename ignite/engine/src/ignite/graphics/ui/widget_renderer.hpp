@@ -10,7 +10,15 @@
 #include "ignite/graphics/ui/widget.hpp"
 #include "ignite/graphics/vertex_data.hpp"
 #include <glm/glm.hpp>
+#include <cstdint>
+#include <string>
 #include <vector>
+
+namespace Rml
+{
+    class Context;
+    class ElementDocument;
+}
 
 namespace ignite
 {
@@ -37,6 +45,7 @@ namespace ignite
         void DrawString(const std::string &str, const Ref<Font> &font, const glm::vec4 &color, const glm::mat4 &transform, float kerning, float linespacing);
 
         void SetActiveWidget(const Ref<WidgetCanvas> &widget) { m_ActiveWidget = widget; }
+        void SetPrimaryGameContext(bool isPrimary);
         void SetMousePosition(uint32_t mouseX, uint32_t mouseY);
         void SetCanvasSize(uint32_t width, uint32_t height);
         void SetViewMatrix(const glm::mat4 &view) { m_View = view; }
@@ -87,6 +96,14 @@ namespace ignite
 
         Ref<WidgetCanvas> m_ActiveWidget = nullptr;
         std::vector<WidgetRenderLayer> m_RenderLayers;
+
+        Rml::Context *m_RmlContext = nullptr;
+        Rml::ElementDocument *m_RmlDocument = nullptr;
+        std::string m_RmlContextName;
+        WeakRef<WidgetCanvas> m_LoadedRmlWidget;
+        uint64_t m_LoadedRmlRevision = 0;
+        uint64_t m_LoadedHotReloadGen = 0;
+        bool m_IsPrimaryGameContext = false;
 
         glm::mat4 m_Projection;
         glm::mat4 m_View = glm::mat4(1.0f);

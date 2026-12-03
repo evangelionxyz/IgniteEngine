@@ -1,0 +1,35 @@
+{
+    "EditorStates": {
+        "Windows": {
+            "Console": true,
+            "Network": true,
+            "SceneRenderer": false,
+            "GameplayViewport": false
+        },
+        "Camera": {
+            "Translation": [
+                -7.016056060791016,
+                11.19104290008545,
+                20.038349151611328
+            ],
+            "Yaw": 1.907588243484497,
+            "Pitch": 0.48509618639945984,
+            "Fov": 45.0,
+            "FarPlane": 1000.0,
+            "NearPlane": 0.10000000149011612,
+            "OrthoSize": 10.0,
+            "Distance": 24.0,
+            "FocusTarget": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "ProjectionType": 1
+        },
+        "SceneRenderer": {
+            "ShowBoundingBox": false,
+            "ShowPhysicsCollider": false,
+            "ShowEntityNames": false
+        }
+    }
+}

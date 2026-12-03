@@ -3,6 +3,8 @@
 #include "ignite_pch.hpp"
 
 #include "widget_renderer.hpp"
+#include "game_ui_system.hpp"
+#include "rmlui_nri_backend.hpp"
 #include "ignite/graphics/bindless_system.hpp"
 #include "ignite/graphics/binding_set.hpp"
 #include "ignite/graphics/render_target.hpp"
@@ -27,6 +29,11 @@
 #include "ignite/scene/icamera.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <RmlUi/Core/Context.h>
+#include <RmlUi/Core/Core.h>
+#include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/Factory.h>
+#include <atomic>
 
 namespace ignite
 {
@@ -412,6 +419,7 @@ namespace ignite
         s_WidgetQuadPSOCache.clear();
         s_WidgetTextPSOCache.clear();
         s_WidgetBindingSetCache.clear();
+        RmlUiRenderInterface::ClearCache();
     }
 
     static Ref<GraphicsPipeline> GetWidgetQuadPipelineForFB(RenderTarget *framebuffer)
@@ -527,6 +535,9 @@ namespace ignite
     WidgetRenderer::WidgetRenderer(uint32_t width, uint32_t height)
         : m_Width(width), m_Height(height), m_MouseX(0), m_MouseY(0)
     {
+        static std::atomic<uint64_t> s_NextContextId{ 1 };
+        m_RmlContextName = "ignite_widget_ctx_" + std::to_string(s_NextContextId.fetch_add(1, std::memory_order_relaxed));
+
         m_Projection = glm::ortho(0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f);
         m_CameraBuffer = ConstantBuffer::Create(sizeof(CameraBufferData), false, 1, "[WidgetRenderer] Camera buffer");
 
@@ -536,10 +547,32 @@ namespace ignite
 
     WidgetRenderer::~WidgetRenderer()
     {
+        if (GameUISystem::IsRmlInitialized() && m_RmlContext)
+        {
+            std::lock_guard<std::recursive_mutex> lock(GameUISystem::GetRmlMutex());
+            if (m_IsPrimaryGameContext)
+            {
+                GameUISystem::RegisterPrimaryContext(nullptr);
+            }
+            m_RmlContext->UnloadAllDocuments();
+            Rml::RemoveContext(m_RmlContextName);
+            m_RmlContext = nullptr;
+            m_RmlDocument = nullptr;
+        }
+
         s_WidgetQuadPSOCache.clear();
         s_WidgetTextPSOCache.clear();
         s_WidgetBindingSetCache.clear();
         delete[] m_QuadIndicesBase;
+    }
+
+    void WidgetRenderer::SetPrimaryGameContext(bool isPrimary)
+    {
+        m_IsPrimaryGameContext = isPrimary;
+        if (GameUISystem::IsRmlInitialized() && m_RmlContext && isPrimary)
+        {
+            GameUISystem::RegisterPrimaryContext(m_RmlContext);
+        }
     }
 
     void WidgetRenderer::SetMousePosition(uint32_t mouseX, uint32_t mouseY)
@@ -973,6 +1006,105 @@ namespace ignite
                 }
             }
         }
+
+        // Update RmlUi document for active widget if present
+        if (GameUISystem::IsRmlInitialized())
+        {
+            std::lock_guard<std::recursive_mutex> lock(GameUISystem::GetRmlMutex());
+            if (m_ActiveWidget && m_ActiveWidget->IsEnabled() && m_ActiveWidget->HasRmlDocument())
+            {
+                if (!m_RmlContext)
+                {
+                    m_RmlContext = Rml::CreateContext(m_RmlContextName, Rml::Vector2i(static_cast<int>(canvasW), static_cast<int>(canvasH)));
+                    if (m_RmlContext && m_IsPrimaryGameContext)
+                    {
+                        GameUISystem::RegisterPrimaryContext(m_RmlContext);
+                    }
+                }
+
+                if (m_RmlContext)
+                {
+                    const Rml::Vector2i targetDims(static_cast<int>(canvasW), static_cast<int>(canvasH));
+                    if (m_RmlContext->GetDimensions() != targetDims)
+                    {
+                        m_RmlContext->SetDimensions(targetDims);
+                    }
+
+                    const uint64_t hotReloadGen = GameUISystem::GetHotReloadGeneration();
+                    const uint64_t widgetRev = m_ActiveWidget->GetRmlRevision();
+                    const bool widgetChanged = (m_LoadedRmlWidget.lock().get() != m_ActiveWidget.get());
+                    const bool revChanged = (widgetRev != m_LoadedRmlRevision);
+                    const bool hotReloaded = (hotReloadGen != m_LoadedHotReloadGen);
+
+                    if (widgetChanged || revChanged || hotReloaded || !m_RmlDocument)
+                    {
+                        if (hotReloaded)
+                        {
+                            Rml::Factory::ClearStyleSheetCache();
+                            Rml::Factory::ClearTemplateCache();
+                        }
+
+                        m_RmlContext->UnloadAllDocuments();
+                        m_RmlDocument = nullptr;
+
+                        const std::string &inlineSource = m_ActiveWidget->GetRmlSource();
+                        const std::string &inlineRcss = m_ActiveWidget->GetRmlStyleSheet();
+                        const std::string &docPath = m_ActiveWidget->GetRmlDocumentPath();
+
+                        if (!inlineSource.empty())
+                        {
+                            std::string fullDoc = inlineSource;
+                            if (!inlineRcss.empty())
+                            {
+                                const std::string styleTag = "<style>\n" + inlineRcss + "\n</style>\n";
+                                const size_t headClose = fullDoc.find("</head>");
+                                if (headClose != std::string::npos)
+                                {
+                                    fullDoc.insert(headClose, styleTag);
+                                }
+                                else if (fullDoc.find("<rml") == std::string::npos)
+                                {
+                                    fullDoc = "<rml>\n<head>\n" + styleTag + "</head>\n<body>\n" + fullDoc + "\n</body>\n</rml>";
+                                }
+                            }
+                            else if (fullDoc.find("<rml") == std::string::npos)
+                            {
+                                fullDoc = "<rml>\n<head></head>\n<body>\n" + fullDoc + "\n</body>\n</rml>";
+                            }
+
+                            m_RmlDocument = m_RmlContext->LoadDocumentFromMemory(fullDoc, docPath.empty() ? "inline.rml" : docPath);
+                        }
+                        else if (!docPath.empty())
+                        {
+                            GameUISystem::WatchFile(docPath);
+                            m_RmlDocument = m_RmlContext->LoadDocument(docPath);
+                        }
+
+                        if (m_RmlDocument)
+                        {
+                            m_RmlDocument->Show();
+                        }
+
+                        m_LoadedRmlWidget = m_ActiveWidget;
+                        m_LoadedRmlRevision = widgetRev;
+                        m_LoadedHotReloadGen = hotReloadGen;
+                    }
+
+                    if (allowPointerInteraction)
+                    {
+                        m_RmlContext->ProcessMouseMove(static_cast<int>(m_MouseX), static_cast<int>(m_MouseY), 0);
+                    }
+                    m_RmlContext->Update();
+                }
+            }
+            else if (m_RmlContext && m_RmlDocument)
+            {
+                m_RmlContext->UnloadAllDocuments();
+                m_RmlDocument = nullptr;
+                m_LoadedRmlWidget.reset();
+                m_LoadedRmlRevision = 0;
+            }
+        }
     }
 
     void WidgetRenderer::Begin(nri::CommandBuffer *cmd)
@@ -1092,6 +1224,17 @@ namespace ignite
         Begin(cmd);
         RenderWidgetItems();
         Flush(fb);
+
+        if (GameUISystem::IsRmlInitialized() && m_RmlContext && m_RmlDocument)
+        {
+            std::lock_guard<std::recursive_mutex> lock(GameUISystem::GetRmlMutex());
+            if (RmlUiRenderInterface *rmlRenderer = GameUISystem::GetRenderInterface())
+            {
+                rmlRenderer->BeginFrame(cmd, fb, m_Projection, m_View);
+                m_RmlContext->Render();
+                rmlRenderer->EndFrame();
+            }
+        }
     }
 
     void WidgetRenderer::SetCanvasSize(uint32_t width, uint32_t height)

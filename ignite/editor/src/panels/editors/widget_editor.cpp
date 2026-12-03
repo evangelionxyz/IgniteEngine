@@ -18,6 +18,7 @@
 #include "ignite/graphics/ui/widget_button.hpp"
 #include "ignite/graphics/ui/widget_label.hpp"
 #include "ignite/graphics/ui/widget_image.hpp"
+#include "ignite/graphics/ui/game_ui_system.hpp"
 
 #include "ignite/core/string_utils.hpp"
 
@@ -813,6 +814,63 @@ namespace ignite
             {
                 widget->SetBlocksWidgetsBelow(blocksBelow);
                 dirty = true;
+            }
+
+            if (ImGui::TreeNodeEx("##rmlui_document_settings", isRoot ? ImGuiTreeNodeFlags_DefaultOpen : 0, "RmlUi Document"))
+            {
+                bool hotReload = GameUISystem::IsHotReloadEnabled();
+                if (UI::DrawCheckbox("Hot Reload (.rml/.rcss)", &hotReload))
+                {
+                    GameUISystem::SetHotReloadEnabled(hotReload);
+                }
+
+                char rmlPathBuf[512] {};
+                std::strncpy(rmlPathBuf, widget->GetRmlDocumentPath().c_str(), sizeof(rmlPathBuf) - 1);
+                if (ImGui::InputText("RML Path", rmlPathBuf, sizeof(rmlPathBuf)))
+                {
+                    widget->SetRmlDocumentPath(rmlPathBuf);
+                    dirty = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Reload##rml_reload"))
+                {
+                    widget->MarkRmlDirty();
+                    GameUISystem::TriggerHotReload();
+                }
+
+                static std::vector<char> s_RmlSourceBuf(16384, '\0');
+                const std::string &currentRml = widget->GetRmlSource();
+                if (s_RmlSourceBuf.size() <= currentRml.size() + 256)
+                {
+                    s_RmlSourceBuf.resize(currentRml.size() + 4096, '\0');
+                }
+                std::fill(s_RmlSourceBuf.begin(), s_RmlSourceBuf.end(), '\0');
+                std::memcpy(s_RmlSourceBuf.data(), currentRml.data(), currentRml.size());
+
+                ImGui::TextUnformatted("Inline RML Markup");
+                if (ImGui::InputTextMultiline("##rml_inline_source", s_RmlSourceBuf.data(), s_RmlSourceBuf.size(), ImVec2(-FLT_MIN, 120.0f)))
+                {
+                    widget->SetRmlSource(s_RmlSourceBuf.data());
+                    dirty = true;
+                }
+
+                static std::vector<char> s_RcssBuf(16384, '\0');
+                const std::string &currentRcss = widget->GetRmlStyleSheet();
+                if (s_RcssBuf.size() <= currentRcss.size() + 256)
+                {
+                    s_RcssBuf.resize(currentRcss.size() + 4096, '\0');
+                }
+                std::fill(s_RcssBuf.begin(), s_RcssBuf.end(), '\0');
+                std::memcpy(s_RcssBuf.data(), currentRcss.data(), currentRcss.size());
+
+                ImGui::TextUnformatted("Inline RCSS Stylesheet");
+                if (ImGui::InputTextMultiline("##rml_inline_rcss", s_RcssBuf.data(), s_RcssBuf.size(), ImVec2(-FLT_MIN, 120.0f)))
+                {
+                    widget->SetRmlStyleSheet(s_RcssBuf.data());
+                    dirty = true;
+                }
+
+                ImGui::TreePop();
             }
 
             // Child widgets list

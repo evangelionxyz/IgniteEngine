@@ -464,7 +464,10 @@ namespace ignite
         target->compositeRT = RenderTarget::Create(compositeRTCreateInfo, "[Scene Renderer] Composite RT");
 
         if (!m_WidgetRenderer)
+        {
             m_WidgetRenderer = WidgetRenderer::Create(1280, 720);
+            m_WidgetRenderer->SetPrimaryGameContext(true);
+        }
 
         m_RenderTargets.emplace(camera, target);
 

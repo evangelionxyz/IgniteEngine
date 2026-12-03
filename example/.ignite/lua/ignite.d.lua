@@ -513,6 +513,24 @@ Ignite.Physics = {}
 ---@return RaycastHit
 function Ignite.Physics.Raycast(origin, direction, maxDistance) end
 
+---@class IgniteTerrain
+Ignite.Terrain = {}
+---@param entity Entity
+---@param x number
+---@param z number
+---@return number
+function Ignite.Terrain.SampleHeight(entity, x, z) end
+---@param entity Entity
+---@param x number
+---@param z number
+---@return Vec3
+function Ignite.Terrain.SampleNormal(entity, x, z) end
+---@param entity Entity
+---@param x number
+---@param z number
+---@return integer
+function Ignite.Terrain.GetDominantLayer(entity, x, z) end
+
 ---@class IgniteDebug
 Ignite.Debug = {}
 function Ignite.Debug.DrawTextWorld(...) end

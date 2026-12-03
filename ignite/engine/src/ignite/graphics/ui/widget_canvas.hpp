@@ -48,6 +48,40 @@ namespace ignite
         void SetBlocksWidgetsBelow(bool blockWidgetsBelow) { m_BlocksWidgetsBelow = blockWidgetsBelow; }
         bool BlocksWidgetsBelow() const { return m_BlocksWidgetsBelow; }
 
+        void SetRmlDocumentPath(const std::string &path)
+        {
+            if (m_RmlDocumentPath != path)
+            {
+                m_RmlDocumentPath = path;
+                MarkRmlDirty();
+            }
+        }
+        const std::string &GetRmlDocumentPath() const { return m_RmlDocumentPath; }
+
+        void SetRmlSource(const std::string &source)
+        {
+            if (m_RmlSource != source)
+            {
+                m_RmlSource = source;
+                MarkRmlDirty();
+            }
+        }
+        const std::string &GetRmlSource() const { return m_RmlSource; }
+
+        void SetRmlStyleSheet(const std::string &rcss)
+        {
+            if (m_RmlStyleSheet != rcss)
+            {
+                m_RmlStyleSheet = rcss;
+                MarkRmlDirty();
+            }
+        }
+        const std::string &GetRmlStyleSheet() const { return m_RmlStyleSheet; }
+
+        bool HasRmlDocument() const { return !m_RmlDocumentPath.empty() || !m_RmlSource.empty(); }
+        void MarkRmlDirty() { ++m_RmlRevision; }
+        uint64_t GetRmlRevision() const { return m_RmlRevision; }
+
         WidgetID AddButton(WidgetContainer *container, const std::string &text);
         WidgetID AddLabel(WidgetContainer *container, const std::string &text);
         WidgetID AddContainer(WidgetContainer *container = nullptr);
@@ -88,6 +122,11 @@ namespace ignite
         WidgetID m_NextWidgetItemId = 0;
 
         glm::uvec2 m_ViewportSize;
+
+        std::string m_RmlDocumentPath;
+        std::string m_RmlSource;
+        std::string m_RmlStyleSheet;
+        uint64_t m_RmlRevision = 0;
     };
 }
 

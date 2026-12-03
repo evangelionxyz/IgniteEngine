@@ -1,4 +1,4 @@
-﻿// Copyright (c) 2026 Evangelion Manuhutu
+// Copyright (c) 2026 Evangelion Manuhutu
 
 #include "ignite_pch.hpp"
 
@@ -41,6 +41,9 @@ namespace ignite
             const std::string &canvasName,
             bool enabled,
             bool blocksWidgetsBelow,
+            const std::string &rmlDocumentPath,
+            const std::string &rmlSource,
+            const std::string &rmlStyleSheet,
             const WidgetContainer *root,
             const std::unordered_map<WidgetID, Ref<IWidgetItem>> &widgetItems,
             const std::vector<WidgetChildEntry> &childWidgets,
@@ -52,6 +55,12 @@ namespace ignite
             sr.AddKeyValue("Name", canvasName);
             sr.AddKeyValue("Enabled", enabled);
             sr.AddKeyValue("BlocksWidgetsBelow", blocksWidgetsBelow);
+            if (!rmlDocumentPath.empty())
+                sr.AddKeyValue("RmlDocumentPath", rmlDocumentPath);
+            if (!rmlSource.empty())
+                sr.AddKeyValue("RmlSource", rmlSource);
+            if (!rmlStyleSheet.empty())
+                sr.AddKeyValue("RmlStyleSheet", rmlStyleSheet);
 
             std::vector<Ref<IWidgetItem>> orderedItems;
             orderedItems.reserve(widgetItems.size());
@@ -228,6 +237,9 @@ namespace ignite
             std::string &outName,
             bool &outEnabled,
             bool &outBlocksWidgetsBelow,
+            std::string &outRmlDocumentPath,
+            std::string &outRmlSource,
+            std::string &outRmlStyleSheet,
             std::unordered_map<WidgetID, Ref<IWidgetItem>> &outWidgetItems,
             std::vector<WidgetChildEntry> &outChildWidgets,
             Ref<WidgetContainer> &outRoot,
@@ -239,10 +251,16 @@ namespace ignite
             outWidgetItems.clear();
             outChildWidgets.clear();
             outNextWidgetItemId = 0;
+            outRmlDocumentPath.clear();
+            outRmlSource.clear();
+            outRmlStyleSheet.clear();
 
             if (widgetNode["Name"]) outName = widgetNode["Name"].as<std::string>();
             if (widgetNode["Enabled"]) outEnabled = widgetNode["Enabled"].as<bool>();
             if (widgetNode["BlocksWidgetsBelow"]) outBlocksWidgetsBelow = widgetNode["BlocksWidgetsBelow"].as<bool>();
+            if (widgetNode["RmlDocumentPath"]) outRmlDocumentPath = widgetNode["RmlDocumentPath"].as<std::string>();
+            if (widgetNode["RmlSource"]) outRmlSource = widgetNode["RmlSource"].as<std::string>();
+            if (widgetNode["RmlStyleSheet"]) outRmlStyleSheet = widgetNode["RmlStyleSheet"].as<std::string>();
 
             std::vector<WidgetID> loadedOrder;
             std::unordered_map<int, int> parentMap;
@@ -531,7 +549,7 @@ namespace ignite
     bool WidgetCanvas::Serialize(const std::filesystem::path &filepath)
     {
         Serializer sr(filepath);
-        SerializeWidgetCanvasToSerializer(name, m_Enabled, m_BlocksWidgetsBelow, m_Root.get(), m_WidgetItems, m_ChildWidgets, sr);
+        SerializeWidgetCanvasToSerializer(name, m_Enabled, m_BlocksWidgetsBelow, m_RmlDocumentPath, m_RmlSource, m_RmlStyleSheet, m_Root.get(), m_WidgetItems, m_ChildWidgets, sr);
         sr.Serialize();
         SetDirtyFlag(false);
         return true;
@@ -540,7 +558,7 @@ namespace ignite
     std::string WidgetCanvas::SerializeToString() const
     {
         Serializer sr("");
-        SerializeWidgetCanvasToSerializer(name, m_Enabled, m_BlocksWidgetsBelow, m_Root.get(), m_WidgetItems, m_ChildWidgets, sr);
+        SerializeWidgetCanvasToSerializer(name, m_Enabled, m_BlocksWidgetsBelow, m_RmlDocumentPath, m_RmlSource, m_RmlStyleSheet, m_Root.get(), m_WidgetItems, m_ChildWidgets, sr);
         return sr.GetRoot().dump();
     }
 
@@ -563,6 +581,9 @@ namespace ignite
             name,
             m_Enabled,
             m_BlocksWidgetsBelow,
+            m_RmlDocumentPath,
+            m_RmlSource,
+            m_RmlStyleSheet,
             m_WidgetItems,
             m_ChildWidgets,
             m_Root,
@@ -570,6 +591,7 @@ namespace ignite
             m_ViewportSize,
             false);
 
+        MarkRmlDirty();
         if (m_Root)
         {
             m_Root->MarkLayoutDirty();
@@ -598,6 +620,9 @@ namespace ignite
             widget->name,
             widget->m_Enabled,
             widget->m_BlocksWidgetsBelow,
+            widget->m_RmlDocumentPath,
+            widget->m_RmlSource,
+            widget->m_RmlStyleSheet,
             widget->m_WidgetItems,
             widget->m_ChildWidgets,
             widget->m_Root,
@@ -605,6 +630,7 @@ namespace ignite
             widget->m_ViewportSize,
             true);
 
+        widget->MarkRmlDirty();
         widget->SetDirtyFlag(false);
         widget->SetReadyFlag(true);
         return widget;
