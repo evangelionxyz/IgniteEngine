@@ -37,7 +37,28 @@ namespace ignite
         static RmlUiRenderInterface *GetRenderInterface();
         static std::recursive_mutex &GetRmlMutex();
         static void RegisterPrimaryContext(Rml::Context *context);
+        static Rml::Context *GetPrimaryContext();
+        static void OnContextDestroyed(Rml::Context *context);
+
+        // Viewport-mapped pointer & SDL input
+        static void UpdatePrimaryPointerTransform(
+            uint32_t viewportWidth,
+            uint32_t viewportHeight,
+            uint32_t contextWidth,
+            uint32_t contextHeight,
+            bool hovered,
+            float mappedX,
+            float mappedY);
+        static void ProcessViewportMouseMove(float viewportX, float viewportY, bool hovered);
+        static bool ProcessViewportMouseButton(int rmlButtonIndex, bool down);
+        static bool ProcessViewportMouseWheel(float wheelX, float wheelY);
         static bool ProcessSDLEvent(SDL_Event &event);
+
+        // RmlUi Debugger
+        static void SetDebuggerContext(Rml::Context *context);
+        static void SetDebuggerVisible(bool visible);
+        static bool IsDebuggerVisible();
+        static void ToggleDebugger();
 
         // Hot-reload / live-update (.rml / .rcss)
         static void WatchProjectDirectory(const std::filesystem::path &directory);

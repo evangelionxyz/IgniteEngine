@@ -5,10 +5,17 @@
 #include "ignite/graphics/ui/widget_button.hpp"
 #include "ignite/graphics/ui/widget_label.hpp"
 #include "ignite/graphics/ui/widget_image.hpp"
+#include "ignite/graphics/ui/widget_renderer.hpp"
+#include "ignite/graphics/ui/game_ui_system.hpp"
+#include "ignite/graphics/ui/rmlui_nri_backend.hpp"
 #include "ignite/core/vfs/vfs.hpp"
+
+#include <RmlUi/Core/Dictionary.h>
+#include <RmlUi/Core/Types.h>
 
 #include <gtest/gtest.h>
 #include <filesystem>
+#include <fstream>
 
 using namespace ignite;
 
@@ -240,4 +247,125 @@ TEST_F(WidgetSystemTest, Serialization_FullRoundtrip)
     ASSERT_NE(dstLbl, nullptr);
     EXPECT_EQ(dstLbl->text, "Title Label");
     EXPECT_FLOAT_EQ(dstLbl->style.fontSize, 24.0f);
+}
+
+TEST_F(WidgetSystemTest, RmlUi_LayoutBlockSpacingAndDomEvents)
+{
+    ASSERT_TRUE(GameUISystem::IsRmlInitialized());
+
+    const std::filesystem::path uiDir = std::filesystem::absolute("test-resources/temp/rml_dom_test");
+    std::error_code ec;
+    std::filesystem::remove_all(uiDir, ec);
+    std::filesystem::create_directories(uiDir, ec);
+
+    {
+        std::ofstream rcss(uiDir / "theme.rcss");
+        rcss << "body { margin: 0dp; width: 800dp; height: 600dp; }\n"
+             << "#FirstBlock { height: 40dp; margin-bottom: 12dp; }\n"
+             << "#SecondBlock { height: 30dp; }\n"
+             << "#ActionBtn { display: block; width: 200dp; height: 44dp; }\n";
+    }
+    {
+        std::ofstream rml(uiDir / "test_doc.rml");
+        rml << "<rml>\n<head>\n<link type=\"text/rcss\" href=\"theme.rcss\" />\n</head>\n<body>\n"
+            << "<div id=\"FirstBlock\">First</div>\n"
+            << "<div id=\"SecondBlock\">Second</div>\n"
+            << "<button id=\"ActionBtn\">Click Me</button>\n"
+            << "</body>\n</rml>\n";
+    }
+
+    Ref<WidgetCanvas> canvas = CreateRef<WidgetCanvas>();
+    canvas->SetRmlDocumentPath((uiDir / "test_doc.rml").string());
+    canvas->SetScaleMode(WidgetScaleMode::ConstantPixelSize);
+
+    Ref<WidgetRenderer> renderer = WidgetRenderer::Create(800, 600);
+    ASSERT_NE(renderer, nullptr);
+    renderer->SetActiveWidget(canvas);
+    renderer->SetPrimaryGameContext(true);
+    renderer->Update(1.0f / 60.0f);
+
+    ASSERT_NE(canvas->GetAttachedRmlDocument(), nullptr);
+    EXPECT_TRUE(canvas->HasRmlElementId("ActionBtn"));
+
+    // Block layout spacing: SecondBlock must be placed below FirstBlock (not 0px overlap)
+    const glm::vec2 firstPos = canvas->GetRmlElementPosition("FirstBlock");
+    const glm::vec2 firstSize = canvas->GetRmlElementSize("FirstBlock");
+    const glm::vec2 secondPos = canvas->GetRmlElementPosition("SecondBlock");
+    EXPECT_GE(secondPos.y, firstPos.y + firstSize.y + 10.0f);
+
+    canvas->SetRmlElementText("SecondBlock", "Updated Text");
+    EXPECT_EQ(canvas->GetRmlElementText("SecondBlock"), "Updated Text");
+
+    canvas->SetRmlElementVisible("FirstBlock", false);
+    EXPECT_FALSE(canvas->GetRmlElementVisible("FirstBlock"));
+    canvas->SetRmlElementVisible("FirstBlock", true);
+    EXPECT_TRUE(canvas->GetRmlElementVisible("FirstBlock"));
+
+    bool clicked = false;
+    bool hovered = false;
+    bool pressed = false;
+    bool released = false;
+    canvas->SetRmlEventCallback("ActionBtn", WidgetDomEventType::HoverEnter, [&]() { hovered = true; });
+    canvas->SetRmlEventCallback("ActionBtn", WidgetDomEventType::Pressed, [&]() { pressed = true; });
+    canvas->SetRmlEventCallback("ActionBtn", WidgetDomEventType::Released, [&]() { released = true; });
+    canvas->SetRmlEventCallback("ActionBtn", WidgetDomEventType::Click, [&]() { clicked = true; });
+
+    const glm::vec2 btnPos = canvas->GetRmlElementPosition("ActionBtn");
+    const glm::vec2 btnSize = canvas->GetRmlElementSize("ActionBtn");
+    const float hitX = btnPos.x + btnSize.x * 0.5f;
+    const float hitY = btnPos.y + btnSize.y * 0.5f;
+
+    GameUISystem::ProcessViewportMouseMove(hitX, hitY, true);
+    GameUISystem::ProcessViewportMouseButton(0, true);
+    GameUISystem::ProcessViewportMouseButton(0, false);
+
+    EXPECT_TRUE(hovered);
+    EXPECT_TRUE(pressed);
+    EXPECT_TRUE(released);
+    EXPECT_TRUE(clicked);
+
+    renderer.reset();
+    std::filesystem::remove_all(uiDir, ec);
+}
+
+TEST_F(WidgetSystemTest, RmlUi_RenderInterfaceFiltersAndShaders)
+{
+    RmlUiRenderInterface ri;
+
+    const char *kFilterNames[] = {
+        "opacity", "blur", "drop-shadow", "brightness", "contrast",
+        "invert", "grayscale", "sepia", "hue-rotate", "saturate"
+    };
+    for (const char *name : kFilterNames)
+    {
+        Rml::Dictionary params;
+        params["value"] = 0.5f;
+        params["sigma"] = 4.0f;
+        params["color"] = Rml::Colourb(0, 0, 0, 128);
+        params["offset"] = Rml::Vector2f(2.0f, 4.0f);
+        Rml::CompiledFilterHandle h = ri.CompileFilter(name, params);
+        EXPECT_NE(h, 0u) << "Failed filter: " << name;
+        ri.ReleaseFilter(h);
+    }
+
+    const char *kGradNames[] = { "linear-gradient", "radial-gradient", "conic-gradient" };
+    for (const char *name : kGradNames)
+    {
+        Rml::Dictionary params;
+        params["repeating"] = false;
+        params["p0"] = Rml::Vector2f(0.0f, 0.0f);
+        params["p1"] = Rml::Vector2f(1.0f, 1.0f);
+        params["center"] = Rml::Vector2f(0.5f, 0.5f);
+        params["radius"] = Rml::Vector2f(0.5f, 0.5f);
+        Rml::CompiledShaderHandle h = ri.CompileShader(name, params);
+        EXPECT_NE(h, 0u) << "Failed shader: " << name;
+        ri.ReleaseShader(h);
+    }
+
+    Rml::Dictionary creationParams;
+    creationParams["value"] = Rml::String("creation");
+    creationParams["dimensions"] = Rml::Vector2f(256.0f, 256.0f);
+    Rml::CompiledShaderHandle creationHandle = ri.CompileShader("shader", creationParams);
+    EXPECT_NE(creationHandle, 0u);
+    ri.ReleaseShader(creationHandle);
 }

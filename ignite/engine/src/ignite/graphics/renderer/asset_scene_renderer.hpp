@@ -36,6 +36,9 @@ namespace ignite
         void SetPreviewWidget(const Ref<WidgetCanvas> &widget);
         void SetPreviewMouseState(uint32_t mouseX, uint32_t mouseY, bool hovered);
         void SetPreviewCanvasTransform(uint32_t canvasWidth, uint32_t canvasHeight, const glm::vec2 &pan, float zoom);
+        void SetPreviewInteractionEnabled(bool enabled);
+        void ProcessPreviewMouseWheel(float wheelX, float wheelY);
+        const Ref<WidgetRenderer> &GetWidgetRenderer() const { return m_WidgetRenderer; }
 
         void Render(ICamera *camera, FrameContext *frameContext, const Ref<RenderTarget> &sceneRT, const Ref<RenderTarget> &uiRT, const Ref<RenderTarget> &compositeRT);
 

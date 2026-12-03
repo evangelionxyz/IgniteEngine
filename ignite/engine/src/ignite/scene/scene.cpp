@@ -11,6 +11,7 @@
 #include "ignite/physics/3d/physics_3d.hpp"
 #include "ignite/math/transform.hpp"
 #include "ignite/scripting/script_engine.hpp"
+#include "ignite/scripting/lua/lua_engine.hpp"
 #include "ignite/scripting/lua/lua_script_runtime.hpp"
 #include "ignite/core/application.hpp"
 #include "ignite/animation/skeleton.hpp"
@@ -263,6 +264,7 @@ namespace ignite
         {
             scriptEngine->SetSceneContext(this);
         }
+        lua::LuaEngine::SetActiveScene(this);
 
         m_LuaScriptRuntime = CreateScope<lua::ScriptRuntime>(this);
 
@@ -738,6 +740,10 @@ namespace ignite
         if (auto *scriptEngine = ScriptEngine::GetInstance())
         {
             scriptEngine->ClearSceneContext();
+        }
+        if (lua::LuaEngine::GetActiveScene() == this)
+        {
+            lua::LuaEngine::SetActiveScene(nullptr);
         }
 
         m_SharedAnimatorRuntime.clear();

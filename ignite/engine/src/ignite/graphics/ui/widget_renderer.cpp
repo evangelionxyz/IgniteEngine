@@ -33,6 +33,8 @@
 #include <RmlUi/Core/Core.h>
 #include <RmlUi/Core/ElementDocument.h>
 #include <RmlUi/Core/Factory.h>
+#include <RmlUi/Core/Input.h>
+#include <RmlUi/Core/StyleSheetContainer.h>
 #include <atomic>
 
 namespace ignite
@@ -539,10 +541,63 @@ namespace ignite
         m_RmlContextName = "ignite_widget_ctx_" + std::to_string(s_NextContextId.fetch_add(1, std::memory_order_relaxed));
 
         m_Projection = glm::ortho(0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f);
+        m_RmlProjection = m_Projection;
         m_CameraBuffer = ConstantBuffer::Create(sizeof(CameraBufferData), false, 1, "[WidgetRenderer] Camera buffer");
 
         InitQuadData();
         InitTextData();
+    }
+
+    static const char *kFallbackRmlUaRcss = R"rcss(
+body, div, p, h1, h2, h3, h4, h5, h6,
+section, header, footer, main, nav, article, aside,
+ul, ol, li, form, hr, tabset, tabs {
+    display: block;
+    box-sizing: border-box;
+}
+span, em, strong, a, label {
+    display: inline;
+}
+em { font-style: italic; }
+strong { font-weight: bold; }
+table { box-sizing: border-box; display: table; }
+tr { box-sizing: border-box; display: table-row; }
+td { box-sizing: border-box; display: table-cell; }
+)rcss";
+
+    static void ApplyDefaultUaStyleSheet(Rml::ElementDocument *doc)
+    {
+        if (!doc)
+            return;
+
+        Rml::SharedPtr<Rml::StyleSheetContainer> uaSheet = Rml::Factory::InstanceStyleSheetFile("resources/ui/rml_default.rcss");
+        if (!uaSheet)
+        {
+            uaSheet = Rml::Factory::InstanceStyleSheetString(kFallbackRmlUaRcss);
+        }
+        if (!uaSheet)
+            return;
+
+        if (const Rml::StyleSheetContainer *docSheet = doc->GetStyleSheetContainer())
+        {
+            doc->SetStyleSheetContainer(uaSheet->CombineStyleSheetContainer(*docSheet));
+        }
+        else
+        {
+            doc->SetStyleSheetContainer(uaSheet);
+        }
+    }
+
+    static int GetRmlModifiersFromInputSystem()
+    {
+        int mods = 0;
+        if (InputSystem::IsKeyPressed(IGNITE_KEY_LCTRL) || InputSystem::IsKeyPressed(IGNITE_KEY_RCTRL))
+            mods |= Rml::Input::KM_CTRL;
+        if (InputSystem::IsKeyPressed(IGNITE_KEY_LSHIFT) || InputSystem::IsKeyPressed(IGNITE_KEY_RSHIFT))
+            mods |= Rml::Input::KM_SHIFT;
+        if (InputSystem::IsKeyPressed(IGNITE_KEY_LALT) || InputSystem::IsKeyPressed(IGNITE_KEY_RALT))
+            mods |= Rml::Input::KM_ALT;
+        return mods;
     }
 
     WidgetRenderer::~WidgetRenderer()
@@ -550,11 +605,22 @@ namespace ignite
         if (GameUISystem::IsRmlInitialized() && m_RmlContext)
         {
             std::lock_guard<std::recursive_mutex> lock(GameUISystem::GetRmlMutex());
+            if (Ref<WidgetCanvas> attached = m_AttachedRmlCanvas.lock())
+            {
+                attached->DetachRmlDocument(m_RmlDocument);
+            }
+            m_AttachedRmlCanvas.reset();
+
             if (m_IsPrimaryGameContext)
             {
                 GameUISystem::RegisterPrimaryContext(nullptr);
             }
-            m_RmlContext->UnloadAllDocuments();
+            if (m_RmlDocument)
+            {
+                m_RmlDocument->Close();
+                m_RmlDocument = nullptr;
+            }
+            GameUISystem::OnContextDestroyed(m_RmlContext);
             Rml::RemoveContext(m_RmlContextName);
             m_RmlContext = nullptr;
             m_RmlDocument = nullptr;
@@ -579,6 +645,20 @@ namespace ignite
     {
         m_MouseX = mouseX;
         m_MouseY = mouseY;
+    }
+
+    void WidgetRenderer::SetMouseHovered(bool hovered)
+    {
+        m_MouseHovered = hovered;
+    }
+
+    void WidgetRenderer::ProcessMouseWheel(float wheelX, float wheelY)
+    {
+        if (!GameUISystem::IsRmlInitialized() || !m_RmlContext)
+            return;
+
+        std::lock_guard<std::recursive_mutex> lock(GameUISystem::GetRmlMutex());
+        m_RmlContext->ProcessMouseWheel(Rml::Vector2f(-wheelX, -wheelY), GetRmlModifiersFromInputSystem());
     }
 
     void WidgetRenderer::DrawQuad(const Rect &rect, float rotation, const glm::vec4 &color, const Ref<Texture> &texture, const glm::vec2 &uv0, const glm::vec2 &uv1, const glm::vec2 &tilingFactor)
@@ -1024,11 +1104,54 @@ namespace ignite
 
                 if (m_RmlContext)
                 {
-                    const Rml::Vector2i targetDims(static_cast<int>(canvasW), static_cast<int>(canvasH));
+                    uint32_t rmlCtxW = canvasW;
+                    uint32_t rmlCtxH = canvasH;
+                    float dpRatio = 1.0f;
+                    float rmlMouseX = static_cast<float>(m_MouseX);
+                    float rmlMouseY = static_cast<float>(m_MouseY);
+
+                    if (m_CanvasWidth > 0 && m_CanvasHeight > 0)
+                    {
+                        m_RmlProjection = m_Projection;
+                    }
+                    else
+                    {
+                        const glm::uvec2 &refRes = m_ActiveWidget->GetReferenceResolution();
+                        const uint32_t refW = std::max(1u, refRes.x);
+                        const uint32_t refH = std::max(1u, refRes.y);
+                        const uint32_t vpW = std::max(1u, m_Width);
+                        const uint32_t vpH = std::max(1u, m_Height);
+
+                        switch (m_ActiveWidget->GetScaleMode())
+                        {
+                        case WidgetScaleMode::ScaleToReferenceResolution:
+                            rmlCtxW = refW;
+                            rmlCtxH = refH;
+                            m_RmlProjection = glm::ortho(0.0f, static_cast<float>(refW), static_cast<float>(refH), 0.0f);
+                            rmlMouseX = static_cast<float>(m_MouseX) * static_cast<float>(refW) / static_cast<float>(vpW);
+                            rmlMouseY = static_cast<float>(m_MouseY) * static_cast<float>(refH) / static_cast<float>(vpH);
+                            break;
+                        case WidgetScaleMode::ScaleDpWithViewport:
+                            rmlCtxW = vpW;
+                            rmlCtxH = vpH;
+                            dpRatio = std::max(0.25f, std::min(static_cast<float>(vpW) / static_cast<float>(refW), static_cast<float>(vpH) / static_cast<float>(refH)));
+                            m_RmlProjection = m_Projection;
+                            break;
+                        case WidgetScaleMode::ConstantPixelSize:
+                        default:
+                            rmlCtxW = vpW;
+                            rmlCtxH = vpH;
+                            m_RmlProjection = m_Projection;
+                            break;
+                        }
+                    }
+
+                    const Rml::Vector2i targetDims(static_cast<int>(rmlCtxW), static_cast<int>(rmlCtxH));
                     if (m_RmlContext->GetDimensions() != targetDims)
                     {
                         m_RmlContext->SetDimensions(targetDims);
                     }
+                    m_RmlContext->SetDensityIndependentPixelRatio(dpRatio);
 
                     const uint64_t hotReloadGen = GameUISystem::GetHotReloadGeneration();
                     const uint64_t widgetRev = m_ActiveWidget->GetRmlRevision();
@@ -1044,8 +1167,17 @@ namespace ignite
                             Rml::Factory::ClearTemplateCache();
                         }
 
-                        m_RmlContext->UnloadAllDocuments();
-                        m_RmlDocument = nullptr;
+                        if (Ref<WidgetCanvas> prevAttached = m_AttachedRmlCanvas.lock())
+                        {
+                            prevAttached->DetachRmlDocument(m_RmlDocument);
+                        }
+                        m_AttachedRmlCanvas.reset();
+
+                        if (m_RmlDocument)
+                        {
+                            m_RmlDocument->Close();
+                            m_RmlDocument = nullptr;
+                        }
 
                         const std::string &inlineSource = m_ActiveWidget->GetRmlSource();
                         const std::string &inlineRcss = m_ActiveWidget->GetRmlStyleSheet();
@@ -1082,6 +1214,9 @@ namespace ignite
 
                         if (m_RmlDocument)
                         {
+                            ApplyDefaultUaStyleSheet(m_RmlDocument);
+                            m_ActiveWidget->AttachRmlDocument(m_RmlDocument);
+                            m_AttachedRmlCanvas = m_ActiveWidget;
                             m_RmlDocument->Show();
                         }
 
@@ -1090,16 +1225,62 @@ namespace ignite
                         m_LoadedHotReloadGen = hotReloadGen;
                     }
 
-                    if (allowPointerInteraction)
+                    const uint32_t vpW = std::max(1u, m_Width);
+                    const uint32_t vpH = std::max(1u, m_Height);
+                    const bool pointerHovered = allowPointerInteraction && m_MouseHovered;
+
+                    if (m_IsPrimaryGameContext)
                     {
-                        m_RmlContext->ProcessMouseMove(static_cast<int>(m_MouseX), static_cast<int>(m_MouseY), 0);
+                        GameUISystem::UpdatePrimaryPointerTransform(
+                            vpW,
+                            vpH,
+                            rmlCtxW,
+                            rmlCtxH,
+                            pointerHovered,
+                            rmlMouseX,
+                            rmlMouseY);
                     }
+
+                    const int rmlMods = GetRmlModifiersFromInputSystem();
+                    if (pointerHovered)
+                    {
+                        m_RmlContext->ProcessMouseMove(static_cast<int>(rmlMouseX), static_cast<int>(rmlMouseY), rmlMods);
+                    }
+                    else if (m_PrevMouseHovered)
+                    {
+                        m_RmlContext->ProcessMouseLeave();
+                    }
+                    m_PrevMouseHovered = pointerHovered;
+
+                    if (!m_IsPrimaryGameContext && m_PreviewInteractionEnabled)
+                    {
+                        const MouseCode mouseCodes[3] = { Mouse::ButtonLeft, Mouse::ButtonRight, Mouse::ButtonMiddle };
+                        for (int btnIdx = 0; btnIdx < 3; ++btnIdx)
+                        {
+                            const bool down = pointerHovered && InputSystem::IsMouseButtonPressed(mouseCodes[btnIdx]);
+                            if (down != m_PrevMouseButtons[btnIdx])
+                            {
+                                if (down)
+                                    m_RmlContext->ProcessMouseButtonDown(btnIdx, rmlMods);
+                                else
+                                    m_RmlContext->ProcessMouseButtonUp(btnIdx, rmlMods);
+                                m_PrevMouseButtons[btnIdx] = down;
+                            }
+                        }
+                    }
+
                     m_RmlContext->Update();
                 }
             }
             else if (m_RmlContext && m_RmlDocument)
             {
-                m_RmlContext->UnloadAllDocuments();
+                if (Ref<WidgetCanvas> prevAttached = m_AttachedRmlCanvas.lock())
+                {
+                    prevAttached->DetachRmlDocument(m_RmlDocument);
+                }
+                m_AttachedRmlCanvas.reset();
+
+                m_RmlDocument->Close();
                 m_RmlDocument = nullptr;
                 m_LoadedRmlWidget.reset();
                 m_LoadedRmlRevision = 0;
@@ -1230,7 +1411,7 @@ namespace ignite
             std::lock_guard<std::recursive_mutex> lock(GameUISystem::GetRmlMutex());
             if (RmlUiRenderInterface *rmlRenderer = GameUISystem::GetRenderInterface())
             {
-                rmlRenderer->BeginFrame(cmd, fb, m_Projection, m_View);
+                rmlRenderer->BeginFrame(cmd, fb, m_RmlProjection, m_View);
                 m_RmlContext->Render();
                 rmlRenderer->EndFrame();
             }
@@ -1274,6 +1455,7 @@ namespace ignite
         m_Width = width;
         m_Height = height;
         m_Projection = glm::ortho(0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f);
+        m_RmlProjection = m_Projection;
         if (m_CanvasWidth == 0 || m_CanvasHeight == 0)
         {
             for (const auto &layer : m_RenderLayers)

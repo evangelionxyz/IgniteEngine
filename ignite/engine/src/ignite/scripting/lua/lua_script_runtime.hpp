@@ -5,6 +5,7 @@
 #include "ignite/core/uuid.hpp"
 #include "ignite/asset/asset_types.hpp"
 #include "ignite/core/file_watcher.hpp"
+#include "lua_engine.hpp"
 #include "lua_field.hpp"
 
 #include <glm/glm.hpp>
@@ -33,7 +34,9 @@ namespace ignite::lua
         ScriptRuntime(const ScriptRuntime &) = delete;
         ScriptRuntime &operator=(const ScriptRuntime &) = delete;
 
-        bool IsInitialized() const { return m_State != nullptr; }
+        bool IsInitialized() const { return m_VM && m_VM->IsInitialized(); }
+        LuaVM *GetVM() const { return m_VM.get(); }
+        lua_State *GetState() const { return m_VM ? m_VM->GetState() : nullptr; }
         void CreateInstance(UUID entityId, const std::filesystem::path &scriptPath, AssetHandle scriptHandle = AssetHandle(0));
         void DestroyInstance(UUID entityId);
         bool ReloadInstance(UUID entityId);
@@ -73,7 +76,7 @@ namespace ignite::lua
         void UnwatchUnusedFiles();
 
         Scene *m_Scene = nullptr;
-        lua_State *m_State = nullptr;
+        Scope<LuaVM> m_VM;
         std::unordered_map<UUID, Instance> m_Instances;
 
         std::unordered_map<std::filesystem::path, FileWatchToken> m_WatchedFiles;

@@ -109,6 +109,8 @@ namespace
         { ignite::AssetType::Terrain,              "Terrain" },
         { ignite::AssetType::LuaScript,            "LuaScript" },
         { ignite::AssetType::World,                "World" },
+        { ignite::AssetType::RmlDocument,          "RmlDocument" },
+        { ignite::AssetType::RmlStyleSheet,        "RmlStyleSheet" },
     };
 }
 

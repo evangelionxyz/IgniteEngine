@@ -1,0 +1,52 @@
+/* Default User-Agent stylesheet for RmlUi documents in IgniteEngine */
+
+body, div, p, h1, h2, h3, h4, h5, h6,
+section, header, footer, main, nav, article, aside,
+ul, ol, li, form, hr, tabset, tabs {
+    display: block;
+    box-sizing: border-box;
+}
+
+span, em, strong, a, label {
+    display: inline;
+}
+
+em {
+    font-style: italic;
+}
+
+strong {
+    font-weight: bold;
+}
+
+select {
+    text-align: left;
+}
+
+table {
+    box-sizing: border-box;
+    display: table;
+}
+
+tr {
+    box-sizing: border-box;
+    display: table-row;
+}
+
+td {
+    box-sizing: border-box;
+    display: table-cell;
+}
+
+col {
+    box-sizing: border-box;
+    display: table-column;
+}
+
+colgroup {
+    display: table-column-group;
+}
+
+thead, tbody, tfoot {
+    display: table-row-group;
+}

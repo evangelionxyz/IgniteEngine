@@ -17,6 +17,7 @@
 #include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/graphics/window.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
+#include "ignite/scripting/lua/lua_engine.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_manager.hpp"
 #include "input/input_system.hpp"
@@ -241,6 +242,7 @@ namespace ignite
         m_EditorInputSystem = (EditorInputSystem *)AddSubsystem(new EditorInputSystem());
         m_GameInputSystem = (GameInputSystem *)AddSubsystem(new GameInputSystem());
         m_Renderer = (Renderer *)AddSubsystem(new Renderer(m_Window->GetDeviceManager(), m_CreateInfo.graphicsApi));
+        AddSubsystem(new lua::LuaEngine());
         AddSubsystem(new GameUISystem());
 
         InputSystem::SetActiveSystem(m_EditorInputSystem);

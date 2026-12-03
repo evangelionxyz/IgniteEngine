@@ -6,8 +6,36 @@
 
 #include "widget_container.hpp"
 
+#include <functional>
+#include <memory>
+#include <unordered_set>
+
+namespace Rml
+{
+    class Element;
+    class ElementDocument;
+}
+
 namespace ignite
 {
+    enum class WidgetScaleMode : uint8_t
+    {
+        ConstantPixelSize = 0,
+        ScaleToReferenceResolution = 1,
+        ScaleDpWithViewport = 2
+    };
+
+    enum class WidgetDomEventType : uint8_t
+    {
+        Click = 0,
+        Pressed = 1,
+        Released = 2,
+        HoverEnter = 3,
+        HoverExit = 4,
+        Change = 5,
+        Submit = 6
+    };
+
     struct WidgetChildEntry
     {
         AssetHandle handle = AssetHandle(0);
@@ -79,8 +107,71 @@ namespace ignite
         const std::string &GetRmlStyleSheet() const { return m_RmlStyleSheet; }
 
         bool HasRmlDocument() const { return !m_RmlDocumentPath.empty() || !m_RmlSource.empty(); }
-        void MarkRmlDirty() { ++m_RmlRevision; }
+        void MarkRmlDirty()
+        {
+            ++m_RmlRevision;
+            m_ParsedRmlIdsDirty = true;
+        }
         uint64_t GetRmlRevision() const { return m_RmlRevision; }
+
+        // RmlUi live DOM bridge
+        void AttachRmlDocument(Rml::ElementDocument *doc);
+        void DetachRmlDocument(Rml::ElementDocument *doc);
+        Rml::ElementDocument *GetAttachedRmlDocument() const { return m_AttachedRmlDoc; }
+        Rml::Element *FindRmlElementById(const std::string &id) const;
+        bool HasRmlElementId(const std::string &id) const;
+
+        void SetRmlEventCallback(const std::string &elementId, WidgetDomEventType eventType, std::function<void()> callback);
+        void ClearRmlEventCallback(const std::string &elementId, WidgetDomEventType eventType);
+        void ClearAllRmlEventCallbacks();
+
+        void SetRmlElementText(const std::string &id, const std::string &text);
+        std::string GetRmlElementText(const std::string &id) const;
+        void SetRmlElementInnerRml(const std::string &id, const std::string &rml);
+        void SetRmlElementVisible(const std::string &id, bool visible);
+        bool GetRmlElementVisible(const std::string &id) const;
+        void SetRmlElementColor(const std::string &id, const glm::vec4 &color);
+        glm::vec4 GetRmlElementColor(const std::string &id) const;
+        void SetRmlElementBackgroundColor(const std::string &id, const glm::vec4 &color);
+        glm::vec4 GetRmlElementBackgroundColor(const std::string &id) const;
+        void SetRmlElementBorderColor(const std::string &id, const glm::vec4 &color);
+        glm::vec4 GetRmlElementBorderColor(const std::string &id) const;
+        void SetRmlElementOpacity(const std::string &id, float opacity);
+        float GetRmlElementOpacity(const std::string &id) const;
+        void SetRmlElementFontSize(const std::string &id, float fontSize);
+        float GetRmlElementFontSize(const std::string &id) const;
+        void SetRmlElementSize(const std::string &id, const glm::vec2 &size);
+        glm::vec2 GetRmlElementSize(const std::string &id) const;
+        void SetRmlElementPosition(const std::string &id, const glm::vec2 &pos);
+        glm::vec2 GetRmlElementPosition(const std::string &id) const;
+        void SetRmlElementClass(const std::string &id, const std::string &className, bool active);
+        bool HasRmlElementClass(const std::string &id, const std::string &className) const;
+        void SetRmlElementStyle(const std::string &id, const std::string &property, const std::string &value);
+        void SetRmlElementAttribute(const std::string &id, const std::string &attr, const std::string &value);
+        bool IsRmlElementHovered(const std::string &id) const;
+        void SetRmlElementDisabled(const std::string &id, bool disabled);
+        bool IsRmlElementDisabled(const std::string &id) const;
+
+        void SetScaleMode(WidgetScaleMode mode)
+        {
+            if (m_ScaleMode != mode)
+            {
+                m_ScaleMode = mode;
+                MarkRmlDirty();
+            }
+        }
+        WidgetScaleMode GetScaleMode() const { return m_ScaleMode; }
+
+        void SetReferenceResolution(const glm::uvec2 &res)
+        {
+            const glm::uvec2 clamped = { std::max(1u, res.x), std::max(1u, res.y) };
+            if (m_ReferenceResolution != clamped)
+            {
+                m_ReferenceResolution = clamped;
+                MarkRmlDirty();
+            }
+        }
+        const glm::uvec2 &GetReferenceResolution() const { return m_ReferenceResolution; }
 
         WidgetID AddButton(WidgetContainer *container, const std::string &text);
         WidgetID AddLabel(WidgetContainer *container, const std::string &text);
@@ -127,6 +218,15 @@ namespace ignite
         std::string m_RmlSource;
         std::string m_RmlStyleSheet;
         uint64_t m_RmlRevision = 0;
+
+        WidgetScaleMode m_ScaleMode = WidgetScaleMode::ScaleToReferenceResolution;
+        glm::uvec2 m_ReferenceResolution = { 1920, 1080 };
+
+        struct RmlDomBridgeState;
+        Rml::ElementDocument *m_AttachedRmlDoc = nullptr;
+        std::shared_ptr<RmlDomBridgeState> m_RmlBridge;
+        mutable std::unordered_set<std::string> m_ParsedRmlIds;
+        mutable bool m_ParsedRmlIdsDirty = true;
     };
 }
 

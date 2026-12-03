@@ -779,3 +779,44 @@ TEST(LuaScriptRuntime, DecoratedFieldsSceneSerializationRoundtrip)
     std::filesystem::remove_all(tempDir, ec);
 }
 
+#include "ignite/scripting/lua/lua_engine.hpp"
+extern "C"
+{
+#include <lua.h>
+}
+
+TEST(LuaScriptRuntime, LuaVMAndLuaEngineAbstraction)
+{
+    Scene scene;
+    lua::LuaVM vm(lua::LuaLibraryMode::Full, &scene);
+    ASSERT_TRUE(vm.IsInitialized());
+    EXPECT_EQ(lua::LuaVM::GetActiveScene(vm.GetState()), &scene);
+
+    int envRef = vm.CreateIsolatedEnvironment();
+    int tableRef = -2;
+    std::string err;
+    const std::string src = R"lua(
+        local M = { value = 0 }
+        function M.ping(x)
+            M.value = x * 2
+        end
+        return M
+    )lua";
+    ASSERT_TRUE(vm.LoadChunkTable(src, "@test_vm", envRef, tableRef, err)) << err;
+
+    bool found = false;
+    ASSERT_TRUE(vm.InvokeTableCallback(tableRef, "ping", "test_vm", [](lua_State *L) -> int {
+        lua_pushnumber(L, 21);
+        return 1;
+    }, &found));
+    EXPECT_TRUE(found);
+
+    std::string outRes;
+    std::string outErr;
+    ASSERT_TRUE(vm.ExecuteSnippet("return 6 * 7", outRes, outErr)) << outErr;
+    EXPECT_EQ(outRes, "42");
+
+    vm.ReleaseRef(tableRef);
+    vm.ReleaseRef(envRef);
+}
+

@@ -818,10 +818,46 @@ namespace ignite
 
             if (ImGui::TreeNodeEx("##rmlui_document_settings", isRoot ? ImGuiTreeNodeFlags_DefaultOpen : 0, "RmlUi Document"))
             {
+                const char *scaleModes[] = {
+                    "Constant Pixel Size",
+                    "Scale To Reference Resolution",
+                    "Scale DP With Viewport"
+                };
+                int scaleModeIdx = static_cast<int>(widget->GetScaleMode());
+                if (ImGui::Combo("Scale Mode", &scaleModeIdx, scaleModes, IM_ARRAYSIZE(scaleModes)))
+                {
+                    widget->SetScaleMode(static_cast<WidgetScaleMode>(scaleModeIdx));
+                    dirty = true;
+                }
+
+                int refRes[2] = {
+                    static_cast<int>(widget->GetReferenceResolution().x),
+                    static_cast<int>(widget->GetReferenceResolution().y)
+                };
+                if (ImGui::InputInt2("Reference Resolution", refRes))
+                {
+                    widget->SetReferenceResolution({
+                        static_cast<uint32_t>(std::max(1, refRes[0])),
+                        static_cast<uint32_t>(std::max(1, refRes[1]))
+                    });
+                    dirty = true;
+                }
+
                 bool hotReload = GameUISystem::IsHotReloadEnabled();
                 if (UI::DrawCheckbox("Hot Reload (.rml/.rcss)", &hotReload))
                 {
                     GameUISystem::SetHotReloadEnabled(hotReload);
+                }
+
+                static bool s_InteractiveRmlPreview = true;
+                UI::DrawCheckbox("Interactive Preview", &s_InteractiveRmlPreview);
+                if (ImGui::Button("Toggle RmlUi Debugger"))
+                {
+                    if (Rml::Context *primary = GameUISystem::GetPrimaryContext())
+                    {
+                        GameUISystem::SetDebuggerContext(primary);
+                    }
+                    GameUISystem::ToggleDebugger();
                 }
 
                 char rmlPathBuf[512] {};
@@ -1924,6 +1960,17 @@ namespace ignite
 
                     if (sceneData.sceneRenderer)
                     {
+                        const bool interactiveRml = widget->HasRmlDocument();
+                        sceneData.sceneRenderer->SetPreviewInteractionEnabled(interactiveRml);
+                        if (interactiveRml && isViewportHovered && isMouseOverCanvas)
+                        {
+                            const ImGuiIO &io = ImGui::GetIO();
+                            if (io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f)
+                            {
+                                sceneData.sceneRenderer->ProcessPreviewMouseWheel(io.MouseWheelH, io.MouseWheel);
+                            }
+                        }
+
                         sceneData.sceneRenderer->SetPreviewCanvasTransform(
                             static_cast<uint32_t>(canvasW),
                             static_cast<uint32_t>(canvasH),

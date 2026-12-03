@@ -352,6 +352,8 @@ namespace ignite
                 case AssetType::Shader:               return { ICON_LC_SPARKLES, UI::Accent::Environment, "Shader" };
                 case AssetType::SpriteSheet:          return { ICON_LC_GRID_2X2, UI::Accent::Material, "Sprite Sheet" };
                 case AssetType::Widget:               return { ICON_LC_LAYOUT_TEMPLATE, UI::Accent::Widget, "Widget" };
+                case AssetType::RmlDocument:          return { ICON_LC_FILE_CODE, UI::Accent::Widget, "RML Document" };
+                case AssetType::RmlStyleSheet:        return { ICON_LC_PAINTBRUSH, UI::Accent::Widget, "RCSS Style" };
                 case AssetType::SkeletalAnimation:
                 case AssetType::Animation2D:          return { ICON_LC_FILM, UI::Accent::Animation, "Animation" };
                 case AssetType::AnimatorController:

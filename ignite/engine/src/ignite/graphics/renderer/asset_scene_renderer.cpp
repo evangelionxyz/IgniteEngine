@@ -223,6 +223,22 @@ namespace ignite
         m_PreviewZoom         = std::max(zoom, 0.01f);
     }
 
+    void AssetSceneRenderer::SetPreviewInteractionEnabled(bool enabled)
+    {
+        if (m_WidgetRenderer)
+        {
+            m_WidgetRenderer->SetPreviewInteractionEnabled(enabled);
+        }
+    }
+
+    void AssetSceneRenderer::ProcessPreviewMouseWheel(float wheelX, float wheelY)
+    {
+        if (m_WidgetRenderer)
+        {
+            m_WidgetRenderer->ProcessMouseWheel(wheelX, wheelY);
+        }
+    }
+
     void AssetSceneRenderer::Render(ICamera *camera, FrameContext *frameContext, const Ref<RenderTarget> &sceneRT, const Ref<RenderTarget> &uiRT, const Ref<RenderTarget> &compositeRT)
     {
         SyncRuntimeMaterialFromSource();
@@ -353,6 +369,7 @@ namespace ignite
                 * glm::scale(glm::mat4(1.0f), glm::vec3(m_PreviewZoom, m_PreviewZoom, 1.0f));
             m_WidgetRenderer->SetViewMatrix(view);
 
+            m_WidgetRenderer->SetMouseHovered(m_PreviewMouseHovered);
             if (m_PreviewMouseHovered)
             {
                 m_WidgetRenderer->SetMousePosition(m_PreviewMouseX, m_PreviewMouseY);

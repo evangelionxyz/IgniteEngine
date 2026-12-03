@@ -4,8 +4,8 @@
 #ifndef IGN_RMLUI_NRI_BACKEND_HPP
 #define IGN_RMLUI_NRI_BACKEND_HPP
 
+#include "ignite/core/base.hpp"
 #include "ignite/core/types.hpp"
-#include "ignite/graphics/vertex_data.hpp"
 
 #include <RmlUi/Core/FileInterface.h>
 #include <RmlUi/Core/RenderInterface.h>
@@ -24,11 +24,67 @@ class SystemInterface_SDL;
 
 namespace ignite
 {
-    class ConstantBuffer;
     class IndexBuffer;
     class RenderTarget;
     class Texture;
     class VertexBuffer;
+
+    struct VertexRmlUi
+    {
+        glm::vec2 position;
+        glm::vec2 texCoord;
+        glm::vec4 color;
+    };
+
+    struct RmlPushConstants
+    {
+        uint32_t drawIndex = 0;
+        uint32_t texIndex = 0;
+        uint32_t maskTexIndex = 0;
+        uint32_t flags = 0;
+    };
+
+    struct RmlDrawUniform
+    {
+        glm::mat4 transform = glm::mat4(1.0f);
+        glm::vec4 translateAndParams = glm::vec4(0.0f);
+        glm::vec4 clipOrColor0 = glm::vec4(0.0f);
+        glm::vec4 colorParam = glm::vec4(0.0f);
+        glm::mat4 colorMatrix = glm::mat4(1.0f);
+        glm::ivec4 gradInfo = glm::ivec4(0);
+        glm::vec4 gradPoints = glm::vec4(0.0f);
+        glm::vec4 stopColors[16] = {};
+        glm::vec4 stopPositions[4] = {};
+    };
+
+    enum class RmlShaderProgram : uint8_t
+    {
+        Color = 0,
+        Texture,
+        Gradient,
+        Creation,
+        Passthrough,
+        ColorMatrix,
+        Blur,
+        DropShadow,
+        BlendMask,
+        ClipMask
+    };
+
+    enum class RmlPipelineBlend : uint8_t
+    {
+        PremultipliedAlpha = 0,
+        Replace,
+        None
+    };
+
+    enum class RmlStencilMode : uint8_t
+    {
+        Off = 0,
+        TestEqual,
+        WriteReplace,
+        WriteIncr
+    };
 
     class IGN_API RmlUiRenderInterface final : public Rml::RenderInterface
     {
@@ -39,7 +95,7 @@ namespace ignite
         void BeginFrame(nri::CommandBuffer *cmd, RenderTarget *framebuffer, const glm::mat4 &projection, const glm::mat4 &view);
         void EndFrame();
 
-        // Rml::RenderInterface
+        // Rml::RenderInterface - required
         Rml::CompiledGeometryHandle CompileGeometry(Rml::Span<const Rml::Vertex> vertices, Rml::Span<const int> indices) override;
         void RenderGeometry(Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation, Rml::TextureHandle texture) override;
         void ReleaseGeometry(Rml::CompiledGeometryHandle geometry) override;
@@ -50,7 +106,25 @@ namespace ignite
 
         void EnableScissorRegion(bool enable) override;
         void SetScissorRegion(Rml::Rectanglei region) override;
+
+        // Rml::RenderInterface - optional advanced features
+        void EnableClipMask(bool enable) override;
+        void RenderToClipMask(Rml::ClipMaskOperation operation, Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation) override;
         void SetTransform(const Rml::Matrix4f *transform) override;
+
+        Rml::LayerHandle PushLayer() override;
+        void CompositeLayers(Rml::LayerHandle source, Rml::LayerHandle destination, Rml::BlendMode blend_mode, Rml::Span<const Rml::CompiledFilterHandle> filters) override;
+        void PopLayer() override;
+
+        Rml::TextureHandle SaveLayerAsTexture() override;
+        Rml::CompiledFilterHandle SaveLayerAsMaskImage() override;
+
+        Rml::CompiledFilterHandle CompileFilter(const Rml::String &name, const Rml::Dictionary &parameters) override;
+        void ReleaseFilter(Rml::CompiledFilterHandle filter) override;
+
+        Rml::CompiledShaderHandle CompileShader(const Rml::String &name, const Rml::Dictionary &parameters) override;
+        void RenderShader(Rml::CompiledShaderHandle shader, Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation, Rml::TextureHandle texture) override;
+        void ReleaseShader(Rml::CompiledShaderHandle shader) override;
 
         static void ClearCache();
 
@@ -61,18 +135,77 @@ namespace ignite
             std::vector<uint32_t> indices;
         };
 
-        struct DrawBatch
+        enum class RmlCommandType : uint8_t
         {
-            uint32_t indexOffset = 0;
-            uint32_t indexCount = 0;
-            bool scissorEnabled = false;
-            Rml::Rectanglei scissorRect = {};
+            DrawGeometry = 0,
+            ClearLayer,
+            CopyLayerToTarget
         };
 
-        void EnsureBuffers(size_t vertexCount, size_t indexCount);
+        struct RmlCommand
+        {
+            RmlCommandType type = RmlCommandType::DrawGeometry;
+            RmlShaderProgram program = RmlShaderProgram::Color;
+            RmlPipelineBlend blend = RmlPipelineBlend::PremultipliedAlpha;
+            RmlStencilMode stencilMode = RmlStencilMode::Off;
+            uint8_t stencilRef = 0;
+
+            bool scissorEnabled = false;
+            Rml::Rectanglei scissorRect = {};
+
+            uint32_t targetLayer = 0;     // 0 = base framebuffer, >0 = m_LayerPool[targetLayer - 1]
+            uint32_t indexOffset = 0;
+            uint32_t indexCount = 0;
+            uint32_t drawUniformIndex = 0;
+            uint32_t texIndex = 0;
+            uint32_t maskTexIndex = 0;
+
+            // ClearLayer options
+            bool clearColor = false;
+            bool clearStencil = false;
+            uint8_t clearStencilValue = 0;
+
+            // CopyLayerToTarget (SaveLayerAsTexture / MaskImage)
+            Ref<RenderTarget> copyDstRT;
+            uint32_t copySrcLayer = 0;
+        };
+
+        void EnsureBuffers(size_t vertexCount, size_t indexCount, size_t uniformCount);
+        void DestroyUniformBuffer();
+
+        RenderTarget *ResolveLayerTarget(uint32_t layerIndex) const;
+        uint32_t AcquireLayerSlot();
+        Rml::Rectanglei ProjectScissorToFramebuffer(const Rml::Rectanglei &rmlRect) const;
+        uint32_t AppendFullscreenQuadGeometry(const glm::vec2 &posMin, const glm::vec2 &posMax, const glm::vec2 &uvMin, const glm::vec2 &uvMax, uint32_t &outIndexOffset);
+        uint32_t AppendGeometry(const CompiledGeometryData &geom, const RmlDrawUniform &uniform, uint32_t &outIndexOffset);
+        uint32_t AppendUniform(const RmlDrawUniform &uniform);
+
+        void RecordDraw(
+            RmlShaderProgram program,
+            RmlPipelineBlend blend,
+            RmlStencilMode stencilMode,
+            uint8_t stencilRef,
+            uint32_t targetLayer,
+            uint32_t indexOffset,
+            uint32_t indexCount,
+            uint32_t drawUniformIndex,
+            uint32_t texIndex,
+            uint32_t maskTexIndex = 0,
+            bool scissorEnabled = false,
+            const Rml::Rectanglei &scissorRect = {});
+
+        void RenderBlurPass(
+            float sigma,
+            uint32_t srcTexIndex,
+            uint32_t dstLayerSlot,
+            const Rml::Rectanglei &scissorRect,
+            bool useScissor);
 
         nri::CommandBuffer *m_Cmd = nullptr;
         RenderTarget *m_Framebuffer = nullptr;
+        uint32_t m_FramebufferWidth = 1;
+        uint32_t m_FramebufferHeight = 1;
+
         glm::mat4 m_Projection = glm::mat4(1.0f);
         glm::mat4 m_View = glm::mat4(1.0f);
 
@@ -81,15 +214,28 @@ namespace ignite
         bool m_ScissorEnabled = false;
         Rml::Rectanglei m_ScissorRect = {};
 
-        std::vector<VertexWidgetQuad> m_FrameVertices;
-        std::vector<uint32_t> m_FrameIndices;
-        std::vector<DrawBatch> m_DrawBatches;
+        bool m_ClipMaskEnabled = false;
+        uint8_t m_StencilTestRef = 0;
 
-        Ref<ConstantBuffer> m_CameraBuffer;
+        std::vector<uint32_t> m_LayerStack; // stores layer slot indices (0 = base framebuffer)
+        std::vector<Ref<RenderTarget>> m_LayerPool;
+        std::vector<bool> m_LayerSlotInUse;
+        std::vector<Ref<RenderTarget>> m_SavedLayerRTs;
+
+        std::vector<VertexRmlUi> m_FrameVertices;
+        std::vector<uint32_t> m_FrameIndices;
+        std::vector<RmlDrawUniform> m_FrameUniforms;
+        std::vector<RmlCommand> m_FrameCommands;
+
         Ref<VertexBuffer> m_VertexBuffer;
         Ref<IndexBuffer> m_IndexBuffer;
         size_t m_VertexBufferCapacity = 0;
         size_t m_IndexBufferCapacity = 0;
+
+        nri::Buffer *m_UniformBuffer = nullptr;
+        nri::Descriptor *m_UniformSRV = nullptr;
+        uint8_t *m_UniformMapped = nullptr;
+        size_t m_UniformBufferCapacity = 0;
 
         uint64_t m_NextGeometryHandle = 1;
         uint64_t m_NextTextureHandle = 1;

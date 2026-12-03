@@ -4629,6 +4629,7 @@ namespace ignite
 
             if (useOverride)
             {
+                m_WidgetRenderer->SetMouseHovered(isHovered);
                 if (isHovered)
                 {
                     m_WidgetRenderer->SetMousePosition(mouseX, mouseY);
@@ -4641,6 +4642,7 @@ namespace ignite
             }
             else
             {
+                m_WidgetRenderer->SetMouseHovered(true);
                 const glm::ivec2 mousePos = glm::max(InputSystem::GetMousePosition(), glm::ivec2(0));
                 m_WidgetRenderer->SetMousePosition(mousePos.x, mousePos.y);
             }
