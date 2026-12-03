@@ -35,6 +35,7 @@
 #include "ignite/graphics/ui/widget_canvas.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/prefab.hpp"
+#include "ignite/world/world_asset.hpp"
 #include "ignite/scene/sprite_sheet.hpp"
 #include "ignite/graphics/font.hpp"
 #include "ignite/scripting/scriptable_object.hpp"
@@ -431,6 +432,7 @@ namespace ignite
     {
         { AssetType::Audio, AssetImporter::ImportAudio },
         { AssetType::Scene, AssetImporter::ImportScene },
+        { AssetType::World, AssetImporter::ImportWorld },
         { AssetType::Prefab, AssetImporter::ImportPrefab },
         { AssetType::Texture, [](AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager) { 
                     return AssetImporter::ImportTexture(handle, metadata, assetManager); 
@@ -1550,6 +1552,17 @@ namespace ignite
             scene->SetReadyFlag(true);
         }
         return scene;
+    }
+
+    Ref<WorldAsset> AssetImporter::ImportWorld(AssetHandle handle, const AssetMetaData &metadata, AssetManager *)
+    {
+        Ref<WorldAsset> world = WorldAsset::Deserialize(metadata.filepath);
+        if (world)
+        {
+            world->handle = handle;
+            world->SetReadyFlag(true);
+        }
+        return world;
     }
 
     Ref<Texture> AssetImporter::ImportTexture(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)

@@ -791,6 +791,10 @@ namespace ignite
             {
                 break;
             }
+            case AssetType::World:
+            {
+                break;
+            }
             case AssetType::Texture:
             case AssetType::Environment:
             case AssetType::Material:
@@ -1149,6 +1153,7 @@ namespace ignite
         }
         case AssetType::Skeleton:
         case AssetType::Scene:
+        case AssetType::World:
         case AssetType::Texture:
         {
             isValidType = true;

@@ -17,6 +17,7 @@
 #include "batch_builder.hpp"
 #include "frame_packet.hpp"
 #include "ignite/terrain/terrain_renderer.hpp"
+#include "ignite/terrain/terrain_editor.hpp"
 #include "ignite/scene/icamera.hpp"
 #include <entt/entt.hpp>
 
@@ -142,6 +143,7 @@ namespace ignite
         virtual Ref<CascadedShadowMap> GetCascadedShadowMap() override;
         Ref<Renderer2D> &GetRenderer2D() { return m_Renderer2D; }
         Ref<TerrainRenderer> &GetTerrainRenderer() { return m_TerrainRenderer; }
+        void SetTerrainBrushPreview(const TerrainBrushPreview &preview) { m_TerrainBrushPreview = preview; }
 
         Ref<CameraRenderTarget> GetRenderTarget(ICamera *camera);
 
@@ -241,6 +243,7 @@ namespace ignite
 
         Ref<GraphicsPipeline> GetStaticPSO(RenderTarget *framebuffer, nri::FillMode fillMode, nri::CullMode cullMode = nri::CullMode::FRONT, bool masked = false);
         Ref<GraphicsPipeline> GetStaticTransparentPSO(RenderTarget *framebuffer, nri::FillMode fillMode, nri::CullMode cullMode = nri::CullMode::NONE);
+        Ref<GraphicsPipeline> GetTerrainPSO(RenderTarget *framebuffer, nri::FillMode fillMode, nri::CullMode cullMode = nri::CullMode::FRONT);
 
         Ref<GraphicsPipeline> GetOrCreateSelectMeshPSO(std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> &cache,
             RenderTarget *framebuffer, nri::FillMode fillMode, const char *vertexShaderPath, const char *pixelShaderPath,
@@ -288,6 +291,8 @@ namespace ignite
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_AnimatedMaskedDepthPrepassPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_StaticReadOnlyDepthPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_StaticMaskedReadOnlyDepthPSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_TerrainPSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_TerrainReadOnlyDepthPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_AnimatedReadOnlyDepthPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_AnimatedMaskedReadOnlyDepthPSOCache;
         bool m_ColorPassDepthReadOnly = false;
@@ -339,6 +344,7 @@ namespace ignite
         std::map<std::pair<entt::entity, std::string>, std::vector<uint32_t>> m_SocketObjectIndexCache;
 
         Ref<TerrainRenderer> m_TerrainRenderer;
+        TerrainBrushPreview m_TerrainBrushPreview;
 
         // -----------------------------------------------------------------------
         // Batch builders for GPU instancing of opaque static meshes.

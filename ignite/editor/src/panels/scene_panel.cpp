@@ -5110,9 +5110,9 @@ namespace ignite
                     }
 
                     int res = static_cast<int>(c.resolution);
-                    if (UI::DrawIntControl("Resolution", &res, 1, 16, 2048))
+                    if (UI::DrawIntControl("Resolution", &res, 1, 16, 4096))
                     {
-                        c.resolution = static_cast<uint32_t>(std::max(16, res));
+                        c.resolution = static_cast<uint32_t>(std::clamp(res, 16, 4096));
                         if (!c.data)
                         {
                             c.data = CreateRef<TerrainData>();
@@ -5223,6 +5223,284 @@ namespace ignite
                             }
                         }
                     });
+
+                    ImGui::TreePop();
+                }
+
+                if (c.data && ImGui::TreeNodeEx("Layers & Auto-Texturing", ImGuiTreeNodeFlags_None))
+                {
+                    UI::DrawFloatControl("Auto-Rule Blend", &c.autoRuleBlend, 0.02f, 0.0f, 1.0f);
+
+                    if (c.data->layers.size() < kMaxTerrainLayers)
+                    {
+                        if (UI::Button("Add Layer", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(110.0f, 22.0f), ICON_LC_PLUS))
+                        {
+                            TerrainLayer nl;
+                            nl.name = "Layer " + std::to_string(c.data->layers.size());
+                            c.data->layers.push_back(nl);
+                            c.data->dirty = true;
+                        }
+                        ImGui::SameLine(0.0f, 6.0f);
+                    }
+                    if (UI::Button("Bake Rules to Splat", UI::ButtonVariant::Secondary, UI::ButtonSize::Small, ImVec2(160.0f, 22.0f), ICON_LC_PAINTBRUSH))
+                    {
+                        TerrainBuilder::BakeAutoRulesToSplat(*c.data);
+                    }
+
+                    auto drawTexSlot = [&](const char *slotLabel, AssetHandle &handle, const char *idSuffix)
+                    {
+                        std::string texName = assetManager->GetAssetDisplayName(handle);
+                        if (texName.empty()) texName = "None";
+                        UI::DrawButtonWithColumn(slotLabel, texName.c_str(), nullptr, [&]()
+                        {
+                            if (ImGui::BeginDragDropTarget())
+                            {
+                                if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_CONTENT_BROWSER_ITEM))
+                                {
+                                    AssetHandle h = *static_cast<AssetHandle *>(payload->Data);
+                                    if (assetManager->GetMetaData(h).type == AssetType::Texture)
+                                    {
+                                        handle = h;
+                                        c.data->dirty = true;
+                                    }
+                                }
+                                ImGui::EndDragDropTarget();
+                            }
+                            if (handle != AssetHandle(0))
+                            {
+                                ImGui::SameLine(0.0f, 4.0f);
+                                std::string btnId = std::string("##Clear") + idSuffix;
+                                if (UI::IconButton(btnId.c_str(), ICON_LC_X, UI::ButtonVariant::Outline, UI::ButtonSize::IconSm, "Clear"))
+                                {
+                                    handle = AssetHandle(0);
+                                    c.data->dirty = true;
+                                }
+                            }
+                        });
+                    };
+
+                    int removeIdx = -1;
+                    for (size_t li = 0; li < c.data->layers.size(); ++li)
+                    {
+                        auto &layer = c.data->layers[li];
+                        ImGui::PushID(static_cast<int>(li));
+                        const std::string header = "[" + std::to_string(li) + "] " + layer.name;
+                        if (ImGui::TreeNode(header.c_str()))
+                        {
+                            UI::DrawColorVec4("Tint", layer.tint);
+                            UI::DrawFloatControl("UV Scale", &layer.uvScale, 0.5f, 0.1f, 256.0f);
+                            UI::DrawFloatControl("Triplanar Threshold", &layer.triplanarThreshold, 0.02f, 0.0f, 1.0f);
+                            UI::DrawFloatControl("Height Contrast", &layer.heightContrast, 0.02f, 0.0f, 2.0f);
+
+                            drawTexSlot("Albedo", layer.albedoHandle, "Alb");
+                            drawTexSlot("Normal", layer.normalHandle, "Nrm");
+                            drawTexSlot("ORM (AO/Rough/H)", layer.ormHandle, "Orm");
+
+                            ImGui::SeparatorText("Slope / Height Rules");
+                            UI::DrawFloatControl("Rule Weight", &layer.rule.ruleWeight, 0.02f, 0.0f, 2.0f);
+                            UI::DrawFloatControl("Min Slope (deg)", &layer.rule.minSlopeDeg, 1.0f, 0.0f, 90.0f);
+                            UI::DrawFloatControl("Max Slope (deg)", &layer.rule.maxSlopeDeg, 1.0f, 0.0f, 90.0f);
+                            UI::DrawFloatControl("Slope Blend (deg)", &layer.rule.slopeBlendDeg, 0.5f, 0.0f, 45.0f);
+                            UI::DrawFloatControl("Min Height (0-1)", &layer.rule.minHeightNorm, 0.02f, 0.0f, 1.0f);
+                            UI::DrawFloatControl("Max Height (0-1)", &layer.rule.maxHeightNorm, 0.02f, 0.0f, 1.0f);
+                            UI::DrawFloatControl("Height Blend", &layer.rule.heightBlend, 0.01f, 0.0f, 0.5f);
+                            UI::DrawFloatControl("Noise Breakup", &layer.rule.noiseBreakup, 0.02f, 0.0f, 1.0f);
+                            UI::DrawFloatControl("Priority", &layer.rule.priority, 0.1f, 0.0f, 10.0f);
+
+                            if (c.data->layers.size() > 1 && UI::Button("Remove Layer", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(-1.0f, 22.0f), ICON_LC_TRASH_2))
+                            {
+                                removeIdx = static_cast<int>(li);
+                            }
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                    }
+
+                    if (removeIdx >= 0 && removeIdx < static_cast<int>(c.data->layers.size()))
+                    {
+                        c.data->layers.erase(c.data->layers.begin() + removeIdx);
+                        c.data->dirty = true;
+                    }
+
+                    ImGui::TreePop();
+                }
+
+                if (ImGui::TreeNodeEx("LOD, Culling & Streaming", ImGuiTreeNodeFlags_None))
+                {
+                    UI::DrawFloatControl("LOD Max Pixel Error", &c.lodMaxPixelError, 0.25f, 0.25f, 32.0f);
+                    UI::DrawFloatControl("LOD Bias", &c.lodBias, 0.1f, -4.0f, 4.0f);
+                    UI::DrawFloatControl("Skirt Depth", &c.skirtDepth, 0.25f, 0.0f, 50.0f);
+                    UI::DrawFloatControl("Max Visible Distance", &c.maxVisibleDistance, 25.0f, 50.0f, 20000.0f);
+                    UI::DrawSwitch("Frustum Culling", &c.enableFrustumCulling);
+                    UI::DrawSwitch("Horizon Culling", &c.enableHorizonCulling);
+                    UI::DrawSwitch("Max-Z Hi-Z Culling", &c.enableHiZCulling);
+                    UI::DrawSwitch("Tile Streaming (4k)", &c.enableTileStreaming);
+                    UI::DrawSwitch("Runtime Virtual Texture (RVT)", &c.enableRVT);
+                    UI::DrawSwitch("Foliage Scattering", &c.foliageEnabled);
+
+                    if (auto *sr = m_Scene ? m_Scene->GetSceneRenderer() : nullptr)
+                    {
+                        const auto &st = sr->GetLastFramePacket().stats;
+                        ImGui::TextDisabled("Chunks Drawn: %u | Culled: %u | Tris: %u",
+                            st.terrainChunksDrawn, st.terrainChunksCulled, st.terrainTrianglesDrawn);
+                        ImGui::TextDisabled("LODs [0..4]: %u / %u / %u / %u / %u",
+                            st.terrainChunksPerLod[0], st.terrainChunksPerLod[1], st.terrainChunksPerLod[2],
+                            st.terrainChunksPerLod[3], st.terrainChunksPerLod[4]);
+                    }
+
+                    ImGui::TreePop();
+                }
+
+                if (c.data && ImGui::TreeNodeEx("Foliage Palette", ImGuiTreeNodeFlags_None))
+                {
+                    if (UI::Button("Add Foliage Type", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(145.0f, 22.0f), ICON_LC_PLUS))
+                    {
+                        FoliageType ft;
+                        ft.name = "Foliage " + std::to_string(c.data->foliageTypes.size());
+                        c.data->foliageTypes.push_back(ft);
+                        c.data->dirty = true;
+                    }
+
+                    int removeFtIdx = -1;
+                    for (size_t fi = 0; fi < c.data->foliageTypes.size(); ++fi)
+                    {
+                        auto &ft = c.data->foliageTypes[fi];
+                        ImGui::PushID(static_cast<int>(fi));
+                        const std::string header = "[" + std::to_string(fi) + "] " + ft.name;
+                        if (ImGui::TreeNode(header.c_str()))
+                        {
+                            static const char *scatterModes[] = { "Procedural Dense", "Sparse Painted" };
+                            int smIdx = static_cast<int>(ft.scatterMode);
+                            if (UI::DrawComboBox("Scatter Mode", scatterModes, IM_ARRAYSIZE(scatterModes), &smIdx))
+                            {
+                                ft.scatterMode = static_cast<FoliageScatterMode>(smIdx);
+                                c.data->dirty = true;
+                            }
+
+                            UI::DrawFloatControl("Density (/m^2)", &ft.densityPerSqMeter, 0.25f, 0.05f, 64.0f);
+                            UI::DrawFloatControl("Min Scale", &ft.minScale, 0.05f, 0.1f, 10.0f);
+                            UI::DrawFloatControl("Max Scale", &ft.maxScale, 0.05f, 0.1f, 10.0f);
+                            UI::DrawFloatControl("Max Draw Distance", &ft.maxDrawDistance, 5.0f, 10.0f, 1000.0f);
+                            UI::DrawFloatControl("Min Slope (deg)", &ft.minSlopeDeg, 1.0f, 0.0f, 90.0f);
+                            UI::DrawFloatControl("Max Slope (deg)", &ft.maxSlopeDeg, 1.0f, 0.0f, 90.0f);
+                            UI::DrawFloatControl("Cluster Threshold", &ft.clusterThreshold, 0.02f, 0.0f, 1.0f);
+                            UI::DrawFloatControl("Wind Strength", &ft.windStrength, 0.02f, 0.0f, 3.0f);
+                            UI::DrawFloatControl("Wind Speed", &ft.windSpeed, 0.1f, 0.0f, 10.0f);
+                            UI::DrawColorVec4("Subsurface Tint", ft.subsurfaceTint);
+                            UI::DrawFloatControl("Terrain Color Blend", &ft.terrainColorBlend, 0.02f, 0.0f, 1.0f);
+                            UI::DrawSwitch("Cast Shadows", &ft.castShadows);
+
+                            if (UI::Button("Remove Foliage", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(-1.0f, 22.0f), ICON_LC_TRASH_2))
+                            {
+                                removeFtIdx = static_cast<int>(fi);
+                            }
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                    }
+
+                    if (removeFtIdx >= 0 && removeFtIdx < static_cast<int>(c.data->foliageTypes.size()))
+                    {
+                        c.data->foliageTypes.erase(c.data->foliageTypes.begin() + removeFtIdx);
+                        c.data->dirty = true;
+                    }
+
+                    ImGui::TreePop();
+                }
+
+                if (ImGui::TreeNodeEx("Terrain Tools", ImGuiTreeNodeFlags_DefaultOpen))
+                {
+                    const int curTool = static_cast<int>(m_TerrainEditor.toolMode);
+                    static const char *toolLabels[] = { "Off", "Sculpt", "Paint", "Foliage" };
+                    int nextTool = curTool;
+                    if (UI::DrawComboBox("Tool Mode", toolLabels, IM_ARRAYSIZE(toolLabels), &nextTool))
+                    {
+                        m_TerrainEditor.SetToolMode(static_cast<TerrainToolMode>(nextTool));
+                        if (m_TerrainEditor.IsActive())
+                        {
+                            SetGizmoOperation(GizmoOperation::NONE);
+                        }
+                    }
+
+                    if (m_TerrainEditor.IsActive())
+                    {
+                        if (m_TerrainEditor.toolMode == TerrainToolMode::Sculpt)
+                        {
+                            static const char *sculptModes[] = { "Raise", "Lower", "Flatten", "Smooth", "Noise" };
+                            int modeIdx = 0;
+                            switch (m_TerrainEditor.brush.mode)
+                            {
+                                case BrushMode::Raise: modeIdx = 0; break;
+                                case BrushMode::Lower: modeIdx = 1; break;
+                                case BrushMode::Flatten: modeIdx = 2; break;
+                                case BrushMode::Smooth: modeIdx = 3; break;
+                                case BrushMode::Noise: modeIdx = 4; break;
+                                default: modeIdx = 0; break;
+                            }
+                            if (UI::DrawComboBox("Sculpt Mode", sculptModes, IM_ARRAYSIZE(sculptModes), &modeIdx))
+                            {
+                                static const BrushMode map[] = { BrushMode::Raise, BrushMode::Lower, BrushMode::Flatten, BrushMode::Smooth, BrushMode::Noise };
+                                m_TerrainEditor.brush.mode = map[modeIdx];
+                            }
+                        }
+                        else
+                        {
+                            static const char *paintModes[] = { "Paint", "Erase" };
+                            int pIdx = (m_TerrainEditor.brush.mode == BrushMode::Erase) ? 1 : 0;
+                            if (UI::DrawComboBox("Brush Action", paintModes, IM_ARRAYSIZE(paintModes), &pIdx))
+                            {
+                                m_TerrainEditor.brush.mode = (pIdx == 1) ? BrushMode::Erase : BrushMode::Paint;
+                            }
+                        }
+
+                        static const char *shapeLabels[] = { "Circle", "Square", "CustomAlpha", "Noise" };
+                        int shapeIdx = static_cast<int>(m_TerrainEditor.brush.shape);
+                        if (UI::DrawComboBox("Brush Shape", shapeLabels, IM_ARRAYSIZE(shapeLabels), &shapeIdx))
+                        {
+                            m_TerrainEditor.brush.shape = static_cast<BrushShape>(shapeIdx);
+                        }
+
+                        UI::DrawFloatControl("Brush Radius", &m_TerrainEditor.brush.radius, 0.5f, 0.5f, 500.0f);
+                        UI::DrawFloatControl("Brush Strength", &m_TerrainEditor.brush.strength, 0.1f, 0.05f, 100.0f);
+                        UI::DrawFloatControl("Brush Falloff", &m_TerrainEditor.brush.fallOff, 0.02f, 0.0f, 1.0f);
+
+                        if (m_TerrainEditor.toolMode == TerrainToolMode::Paint && c.data)
+                        {
+                            int layerIdx = static_cast<int>(m_TerrainEditor.activePaintLayer);
+                            const int maxLayers = std::max(1, static_cast<int>(c.data->layers.size()));
+                            if (UI::DrawIntControl("Paint Layer", &layerIdx, 1, 0, maxLayers - 1))
+                            {
+                                m_TerrainEditor.activePaintLayer = static_cast<uint32_t>(std::clamp(layerIdx, 0, static_cast<int>(kMaxTerrainLayers) - 1));
+                            }
+                        }
+                        else if (m_TerrainEditor.toolMode == TerrainToolMode::Foliage)
+                        {
+                            UI::DrawSwitch("Paint Sparse Trees/Rocks", &m_TerrainEditor.paintSparseFoliage);
+                            if (m_TerrainEditor.paintSparseFoliage && c.data && !c.data->foliageTypes.empty())
+                            {
+                                int fIdx = static_cast<int>(m_TerrainEditor.activeFoliageType);
+                                if (UI::DrawIntControl("Foliage Type", &fIdx, 1, 0, static_cast<int>(c.data->foliageTypes.size()) - 1))
+                                {
+                                    m_TerrainEditor.activeFoliageType = static_cast<uint32_t>(fIdx);
+                                }
+                            }
+                        }
+
+                        ImGui::TextDisabled("LMB: Apply | Shift+LMB: Invert | [ / ]: Radius | Esc: Exit");
+                    }
+
+                    if (c.data && c.heightmapHandle != AssetHandle(0))
+                    {
+                        const std::string saveLabel = c.data->dirty ? "Save Terrain (.ter)*" : "Save Terrain (.ter)";
+                        if (UI::Button(saveLabel.c_str(), UI::ButtonVariant::Secondary, UI::ButtonSize::Small, ImVec2(-1.0f, 22.0f), ICON_LC_SAVE))
+                        {
+                            const AssetMetaData meta = assetManager->GetMetaData(c.heightmapHandle);
+                            if (!meta.filepath.empty())
+                            {
+                                c.data->Serialize(meta.filepath);
+                            }
+                        }
+                    }
 
                     ImGui::TreePop();
                 }
@@ -5770,8 +6048,91 @@ namespace ignite
                     activeSceneRenderer->SetCameraWidgetMousePosition(&m_EditorCamera, localMouseX, localMouseY, imageHovered);
                 }
 
+                // Terrain Brush Viewport Interaction (takes priority over ObjectID picking when active)
+                bool terrainBrushConsumedClick = false;
+                {
+                    Entity selEntity = GetSelectedEntity();
+                    const bool terrainToolActive = !m_Scene->IsPlaying()
+                        && selEntity.IsValid()
+                        && selEntity.HasComponent<TerrainComponent>()
+                        && m_TerrainEditor.IsActive();
+
+                    if (terrainToolActive && canvasSize.x > 0.0f && canvasSize.y > 0.0f)
+                    {
+                        auto &tc = selEntity.GetComponent<TerrainComponent>();
+                        const glm::mat4 worldMat = selEntity.GetComponent<TransformComponent>().world.GetMatrix();
+
+                        if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+                        {
+                            if (m_TerrainEditor.IsStroking())
+                                m_TerrainEditor.EndStroke(m_Scene, selEntity.GetUUID(), tc);
+                            m_TerrainEditor.SetToolMode(TerrainToolMode::None);
+                        }
+                        else
+                        {
+                            if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket))
+                                m_TerrainEditor.AdjustRadius(-std::max(0.5f, m_TerrainEditor.brush.radius * 0.15f));
+                            if (ImGui::IsKeyPressed(ImGuiKey_RightBracket))
+                                m_TerrainEditor.AdjustRadius(std::max(0.5f, m_TerrainEditor.brush.radius * 0.15f));
+                            if (imageHovered && ImGui::GetIO().KeyCtrl && std::abs(ImGui::GetIO().MouseWheel) > 0.01f)
+                                m_TerrainEditor.AdjustRadius(ImGui::GetIO().MouseWheel * std::max(0.5f, m_TerrainEditor.brush.radius * 0.15f));
+
+                            const float ndcX = (m_ViewportData.mousePos.x / canvasSize.x) * 2.0f - 1.0f;
+                            const float ndcY = 1.0f - (m_ViewportData.mousePos.y / canvasSize.y) * 2.0f;
+                            const glm::mat4 invVP = glm::inverse(editorViewCamera->GetProjection() * editorViewCamera->GetView());
+                            glm::vec4 nearW = invVP * glm::vec4(ndcX, ndcY, 0.0f, 1.0f);
+                            glm::vec4 farW = invVP * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
+                            nearW /= std::max(1e-6f, std::abs(nearW.w)) * (nearW.w < 0.0f ? -1.0f : 1.0f);
+                            farW /= std::max(1e-6f, std::abs(farW.w)) * (farW.w < 0.0f ? -1.0f : 1.0f);
+
+                            Ray worldRay;
+                            worldRay.origin = glm::vec3(nearW);
+                            worldRay.direction = glm::normalize(glm::vec3(farW - nearW));
+
+                            m_TerrainEditor.UpdateHover(worldRay, tc, worldMat);
+
+                            const bool rightCamDrag = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+                            if (imageHovered && !rightCamDrag && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+                            {
+                                m_TerrainEditor.BeginStroke(tc, worldMat);
+                                terrainBrushConsumedClick = true;
+                            }
+
+                            if (m_TerrainEditor.IsStroking())
+                            {
+                                if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !rightCamDrag)
+                                {
+                                    const bool invert = ImGui::IsKeyDown(ImGuiKey_LeftShift) || ImGui::IsKeyDown(ImGuiKey_RightShift);
+                                    m_TerrainEditor.ContinueStroke(tc, worldMat, Application::GetDeltaTime(), invert);
+                                    terrainBrushConsumedClick = true;
+                                }
+                                else
+                                {
+                                    m_TerrainEditor.EndStroke(m_Scene, selEntity.GetUUID(), tc);
+                                }
+                            }
+
+                            if (activeSceneRenderer)
+                            {
+                                activeSceneRenderer->SetTerrainBrushPreview(m_TerrainEditor.GetBrushPreview(tc, worldMat));
+                            }
+                        }
+                    }
+                    else
+                    {
+                        if (m_TerrainEditor.IsStroking() && selEntity.IsValid() && selEntity.HasComponent<TerrainComponent>())
+                        {
+                            m_TerrainEditor.EndStroke(m_Scene, selEntity.GetUUID(), selEntity.GetComponent<TerrainComponent>());
+                        }
+                        if (activeSceneRenderer)
+                        {
+                            activeSceneRenderer->SetTerrainBrushPreview(TerrainBrushPreview{});
+                        }
+                    }
+                }
+
                 // Mouse picking from viewport object-id attachment (on mouse down only)
-                if (!m_Scene->IsPlaying())
+                if (!m_Scene->IsPlaying() && !terrainBrushConsumedClick)
                 {
                     if (imageHovered && (mouseDown || mouseDoubleDown) && !m_Gizmo.IsManipulating() && !m_Gizmo.IsHovered())
                     {

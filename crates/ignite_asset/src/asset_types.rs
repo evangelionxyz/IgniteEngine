@@ -41,6 +41,7 @@ pub enum AssetType {
     Prefab,
     Terrain,
     LuaScript,
+    World,
 }
 
 impl AssetType {
@@ -81,6 +82,7 @@ impl AssetType {
             AssetType::Prefab => "Prefab",
             AssetType::Terrain => "Terrain",
             AssetType::LuaScript => "LuaScript",
+            AssetType::World => "World",
         }
     }
 
@@ -120,6 +122,7 @@ impl AssetType {
             "Prefab" => AssetType::Prefab,
             "Terrain" => AssetType::Terrain,
             "LuaScript" => AssetType::LuaScript,
+            "World" => AssetType::World,
             _ => AssetType::Invalid,
         }
     }

@@ -11,6 +11,7 @@
 #include "ignite/core/uuid.hpp"
 #include "ignite/core/types.hpp"
 #include "ignite/graphics/gizmo/gizmo.hpp"
+#include "ignite/terrain/terrain_editor.hpp"
 #include "editor_camera.hpp"
 #include <optional>
 #include <string>
@@ -119,6 +120,7 @@ namespace ignite
 
         Scene *m_Scene;
         Gizmo m_Gizmo;
+        TerrainEditor m_TerrainEditor;
         std::unordered_map<UUID, Entity> m_SelectedEntities;
         std::unordered_map<std::string, Ref<Texture>> m_Icons;
 

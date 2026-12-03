@@ -108,6 +108,7 @@ namespace
         { ignite::AssetType::Prefab,               "Prefab" },
         { ignite::AssetType::Terrain,              "Terrain" },
         { ignite::AssetType::LuaScript,            "LuaScript" },
+        { ignite::AssetType::World,                "World" },
     };
 }
 

@@ -13,6 +13,7 @@
         android:label="@APP_NAME@"
         android:icon="@drawable/ic_launcher"
         android:allowBackup="true"
+        android:allowNativeHeapPointerTagging="false"
         android:hardwareAccelerated="true"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
 

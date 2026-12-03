@@ -335,6 +335,10 @@ TEST(LuaScriptAsset, AssetManagerAndAssetHandleIntegration)
     EXPECT_EQ(AssetTypeFromString("LuaScript"), AssetType::LuaScript);
     EXPECT_EQ(GetAssetTypeFromExtension(".lua"), AssetType::LuaScript);
     EXPECT_EQ(GetAssetExtensionFromType(AssetType::LuaScript), ".lua");
+    EXPECT_EQ(AssetTypeToString(AssetType::World), "World");
+    EXPECT_EQ(AssetTypeFromString("World"), AssetType::World);
+    EXPECT_EQ(GetAssetTypeFromExtension(".ixworld"), AssetType::World);
+    EXPECT_EQ(GetAssetExtensionFromType(AssetType::World), ".ixworld");
 
     const std::filesystem::path scriptPath = CreateTempScript("ignite_lua_asset", "-- Hello Lua Asset\nreturn {}");
 

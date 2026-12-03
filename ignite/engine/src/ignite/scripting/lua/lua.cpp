@@ -22,6 +22,7 @@
 #include "ignite/scene/prefab.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_manager.hpp"
+#include "ignite/terrain/terrain_material.hpp"
 
 #include <glm/gtx/quaternion.hpp>
 #include <algorithm>
@@ -4311,6 +4312,69 @@ namespace ignite::lua
         lua_newtable(state);
         RegisterSceneClosure(state, scene, "Raycast", LuaPhysicsRaycast);
         lua_setfield(state, -2, "Physics");
+
+        // Ignite.Terrain
+        lua_newtable(state);
+        lua_pushcfunction(state, [](lua_State *L) -> int
+        {
+            auto *ref = static_cast<EntityRef *>(luaL_checkudata(L, 1, kEntityMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            const float x = static_cast<float>(luaL_checknumber(L, 2));
+            const float z = static_cast<float>(luaL_checknumber(L, 3));
+            if (entity && entity.HasComponent<TerrainComponent>())
+            {
+                const auto &tc = entity.GetComponent<TerrainComponent>();
+                if (tc.data)
+                {
+                    lua_pushnumber(L, tc.data->SampleHeight(x, z));
+                    return 1;
+                }
+            }
+            lua_pushnumber(L, 0.0);
+            return 1;
+        });
+        lua_setfield(state, -2, "SampleHeight");
+
+        lua_pushcfunction(state, [](lua_State *L) -> int
+        {
+            auto *ref = static_cast<EntityRef *>(luaL_checkudata(L, 1, kEntityMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            const float x = static_cast<float>(luaL_checknumber(L, 2));
+            const float z = static_cast<float>(luaL_checknumber(L, 3));
+            if (entity && entity.HasComponent<TerrainComponent>())
+            {
+                const auto &tc = entity.GetComponent<TerrainComponent>();
+                if (tc.data)
+                {
+                    PushVector(L, tc.data->SampleNormal(x, z));
+                    return 1;
+                }
+            }
+            PushVector(L, glm::vec3(0.0f, 1.0f, 0.0f));
+            return 1;
+        });
+        lua_setfield(state, -2, "SampleNormal");
+
+        lua_pushcfunction(state, [](lua_State *L) -> int
+        {
+            auto *ref = static_cast<EntityRef *>(luaL_checkudata(L, 1, kEntityMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            const float x = static_cast<float>(luaL_checknumber(L, 2));
+            const float z = static_cast<float>(luaL_checknumber(L, 3));
+            if (entity && entity.HasComponent<TerrainComponent>())
+            {
+                const auto &tc = entity.GetComponent<TerrainComponent>();
+                if (tc.data)
+                {
+                    lua_pushinteger(L, static_cast<lua_Integer>(TerrainMaterialUtils::GetDominantLayerCPU(*tc.data, x, z, tc.autoRuleBlend)));
+                    return 1;
+                }
+            }
+            lua_pushinteger(L, 0);
+            return 1;
+        });
+        lua_setfield(state, -2, "GetDominantLayer");
+        lua_setfield(state, -2, "Terrain");
 
         // Ignite.Debug
         lua_newtable(state);

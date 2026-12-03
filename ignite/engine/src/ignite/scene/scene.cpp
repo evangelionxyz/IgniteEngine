@@ -2066,6 +2066,21 @@ namespace ignite
         {
             addHandle(terrain.heightmapHandle);
             addHandle(terrain.materialHandle);
+            if (terrain.data)
+            {
+                for (const auto &layer : terrain.data->layers)
+                {
+                    addHandle(layer.albedoHandle);
+                    addHandle(layer.normalHandle);
+                    addHandle(layer.ormHandle);
+                }
+                for (const auto &ft : terrain.data->foliageTypes)
+                {
+                    for (const auto &mh : ft.meshHandles)
+                        addHandle(mh);
+                    addHandle(ft.materialHandle);
+                }
+            }
         });
 
         registry->view<Animator2DComponent>().each([&](entt::entity, const Animator2DComponent &animator)

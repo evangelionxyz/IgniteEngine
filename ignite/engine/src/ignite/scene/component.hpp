@@ -1063,6 +1063,18 @@ namespace ignite
         uint32_t chunkCount = 4;
         uint32_t lodLevels = 3;
 
+        float lodMaxPixelError = 2.0f;
+        float lodBias = 0.0f;
+        float skirtDepth = 2.0f;
+        float maxVisibleDistance = 2000.0f;
+        float autoRuleBlend = 1.0f;
+        bool enableFrustumCulling = true;
+        bool enableHorizonCulling = true;
+        bool enableHiZCulling = true;
+        bool enableRVT = false;
+        bool enableTileStreaming = false;
+        bool foliageEnabled = true;
+
         // TODO: heightmap handle should takes image or .ter file from ContentBrowser
         AssetHandle heightmapHandle = AssetHandle(0);
         AssetHandle materialHandle = AssetHandle(0);
@@ -1071,6 +1083,16 @@ namespace ignite
         std::vector<TerrainChunk> chunks;
         bool gpuInitialized = false;
         WeakRef<physics::PhysicsCollider> collider;
+
+        // GPU-driven heightmap/splat/foliage resources
+        Ref<Texture> heightmapTexture;
+        Ref<Texture> splatTexture0;
+        Ref<Texture> splatTexture1;
+        Ref<Texture> foliageMaskTexture;
+        Ref<ConstantBuffer> terrainMaterialBuffer;
+        Ref<BindingSet> terrainBindingSet;
+        Texture *terrainBindingEnvKey = nullptr;
+        Texture *terrainBindingShadowKey = nullptr;
 
         TerrainComponent() = default;
         ~TerrainComponent()
@@ -1083,8 +1105,21 @@ namespace ignite
             for (auto &chunk : chunks)
             {
                 chunk.primitive.reset();
+                for (auto &ib : chunk.lodIndexBuffers)
+                {
+                    ib.reset();
+                }
+                chunk.lodIndexCounts.fill(0);
             }
             chunks.clear();
+            heightmapTexture.reset();
+            splatTexture0.reset();
+            splatTexture1.reset();
+            foliageMaskTexture.reset();
+            terrainMaterialBuffer.reset();
+            terrainBindingSet.reset();
+            terrainBindingEnvKey = nullptr;
+            terrainBindingShadowKey = nullptr;
             gpuInitialized = false;
         }
 
