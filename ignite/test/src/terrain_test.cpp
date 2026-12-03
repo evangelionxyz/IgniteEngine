@@ -16,6 +16,7 @@
 #include "ignite/serializer/entity_serializer.hpp"
 #include "ignite/serializer/serializer.hpp"
 #include "ignite/physics/3d/jolt/jolt_physics.hpp"
+#include "ignite/project/project.hpp"
 #include <filesystem>
 #include <fstream>
 
@@ -689,13 +690,42 @@ TEST(TerrainLodTests, GPULodIndexBufferSizesMatchByteSizeAndTextureReady)
         }
 
         ASSERT_NE(comp.heightmapTexture, nullptr);
-        EXPECT_TRUE(comp.heightmapTexture->IsReady());
-        ASSERT_NE(comp.splatTexture0, nullptr);
-        EXPECT_TRUE(comp.splatTexture0->IsReady());
+    EXPECT_TRUE(comp.heightmapTexture->IsReady());
+    ASSERT_NE(comp.splatTexture0, nullptr);
+    EXPECT_TRUE(comp.splatTexture0->IsReady());
 
-        comp.ReleaseGPU();
-        nri.DestroyCommandBuffer(cmd);
+    comp.ReleaseGPU();
+    nri.DestroyCommandBuffer(cmd);
     }
     if (alloc)
         nri.DestroyCommandAllocator(alloc);
+}
+
+TEST(TerrainSerializationTests, ProjectRelativePathResolvesToProjectDirectory)
+{
+    const std::filesystem::path fakeRoot = std::filesystem::temp_directory_path() / "ignite_proj_terrain_test";
+    std::filesystem::create_directories(fakeRoot / "Assets");
+
+    ProjectInfo info;
+    info.name = "TestProj";
+    info.rootDirectory = fakeRoot;
+    info.assetDirectory = "Assets";
+    Project proj(info);
+
+    const std::filesystem::path resolved = proj.GetProjectFilepath("Assets/Terrain.ter");
+    EXPECT_EQ(resolved, (fakeRoot / "Assets" / "Terrain.ter").lexically_normal());
+    EXPECT_NE(resolved, std::filesystem::current_path() / "Assets" / "Terrain.ter");
+
+    TerrainData src;
+    src.InitFlat(32, 100.0f, 20.0f);
+    src.SetHeight(10, 10, 0.5f);
+    ASSERT_TRUE(src.Serialize(resolved));
+    EXPECT_TRUE(std::filesystem::exists(resolved));
+
+    Ref<TerrainData> loaded = TerrainData::Deserialize(resolved);
+    ASSERT_NE(loaded, nullptr);
+    EXPECT_NEAR(loaded->GetHeight(10, 10), 0.5f, 1e-4f);
+
+    std::error_code ec;
+    std::filesystem::remove_all(fakeRoot, ec);
 }

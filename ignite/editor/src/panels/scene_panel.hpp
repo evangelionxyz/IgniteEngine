@@ -29,6 +29,12 @@ namespace ignite
     class KeyPressedEvent;
     class EditorLayer;
 
+    enum class EditorViewportMode : int
+    {
+        Selection = 0,
+        Landscape = 1
+    };
+
     class ScenePanel final : public IPanel
     {
     public:
@@ -53,6 +59,8 @@ namespace ignite
 
         void SetGizmoOperation(GizmoOperation op);
         void SetGizmoMode(GizmoMode mode);
+        EditorViewportMode GetViewportMode() const { return m_Data.viewportMode; }
+        void SetViewportMode(EditorViewportMode mode);
         void SubmitGizmoForRender(SceneRenderer *renderer, ICamera *camera);
 
         bool IsGizmoBeingUse() const { return m_Data.isGizmoBeingUse; }
@@ -146,6 +154,7 @@ namespace ignite
             float gamePreviewZoom = 1.0f;
             glm::vec2 gamePreviewPan = glm::vec2(0.0f);
             GizmoOperation gizmoOp = GizmoOperation::NONE;
+            EditorViewportMode viewportMode = EditorViewportMode::Selection;
 		} m_Data;
 
         bool m_SceneFocused;

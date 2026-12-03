@@ -705,7 +705,7 @@ namespace ignite
             }
             case Key::Q:
             {
-                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight))
+                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) && m_ScenePanel->GetViewportMode() == EditorViewportMode::Selection)
                 {
                     m_ScenePanel->SetGizmoOperation(GizmoOperation::BOUND_SIZING_2D);
                 }
@@ -713,7 +713,7 @@ namespace ignite
             }
             case Key::B:
             {
-                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight))
+                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) && m_ScenePanel->GetViewportMode() == EditorViewportMode::Selection)
                 {
                     m_ScenePanel->SetGizmoOperation(GizmoOperation::BOUND_SIZING_3D);
                 }
@@ -721,7 +721,7 @@ namespace ignite
             }
             case Key::T:
             {
-                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight))
+                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) && m_ScenePanel->GetViewportMode() == EditorViewportMode::Selection)
                 {
                     m_ScenePanel->SetGizmoOperation(GizmoOperation::TRANSLATE);
                 }
@@ -729,7 +729,7 @@ namespace ignite
             }
             case Key::R:
             {
-                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight))
+                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) && m_ScenePanel->GetViewportMode() == EditorViewportMode::Selection)
                 {
                     m_ScenePanel->SetGizmoOperation(GizmoOperation::ROTATE);
                 }
@@ -737,7 +737,7 @@ namespace ignite
             }
             case Key::E:
             {
-                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight))
+                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) && m_ScenePanel->GetViewportMode() == EditorViewportMode::Selection)
                 {
                     m_ScenePanel->SetGizmoOperation(GizmoOperation::SCALE);
                 }

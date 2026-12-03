@@ -482,7 +482,7 @@ namespace ignite
         const bool wantsEntityNames = (drawDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
         const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty();
         if ((drawDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider
-            || sceneRenderSettings.showGIProbes || HasSelectedGIEntity())) || wantsEntityNames || hasQueuedDebug || m_TerrainBrushPreview.active)
+            || sceneRenderSettings.showGIProbes || HasSelectedGIEntity())) || wantsEntityNames || hasQueuedDebug)
         {
             plan.requiresDebugOverlay = true;
         }
@@ -5243,53 +5243,6 @@ namespace ignite
                 }
             }
 
-            // Terrain Brush Ring Preview
-            if (m_TerrainBrushPreview.active && m_TerrainBrushPreview.terrainData && m_TerrainBrushPreview.radius > 0.01f)
-            {
-                const TerrainData *td = m_TerrainBrushPreview.terrainData;
-                const glm::mat4 invWorld = glm::inverse(m_TerrainBrushPreview.worldTransform);
-                const glm::vec3 localHit = glm::vec3(invWorld * glm::vec4(m_TerrainBrushPreview.worldPos, 1.0f));
-
-                glm::vec4 outerColor(0.2f, 0.9f, 1.0f, 1.0f);
-                if (m_TerrainBrushPreview.mode == TerrainToolMode::Paint)
-                    outerColor = glm::vec4(1.0f, 0.75f, 0.15f, 1.0f);
-                else if (m_TerrainBrushPreview.mode == TerrainToolMode::Foliage)
-                    outerColor = glm::vec4(0.35f, 1.0f, 0.35f, 1.0f);
-
-                const glm::vec4 innerColor(outerColor.r, outerColor.g, outerColor.b, 0.65f);
-
-                auto drawProjectedRing = [&](float r, const glm::vec4 &col)
-                {
-                    if (r <= 0.05f) return;
-                    constexpr int kSegments = 64;
-                    glm::vec3 prevWorld(0.0f);
-                    for (int s = 0; s <= kSegments; ++s)
-                    {
-                        const float ang = (static_cast<float>(s) / static_cast<float>(kSegments)) * glm::two_pi<float>();
-                        const float lx = localHit.x + std::cos(ang) * r;
-                        const float lz = localHit.z + std::sin(ang) * r;
-                        const float ly = td->SampleHeight(lx, lz) + 0.08f;
-                        const glm::vec3 worldPt = glm::vec3(m_TerrainBrushPreview.worldTransform * glm::vec4(lx, ly, lz, 1.0f));
-                        if (s > 0)
-                        {
-                            m_DebugRenderer2D->DrawLine(prevWorld, worldPt, col);
-                        }
-                        prevWorld = worldPt;
-                    }
-                };
-
-                drawProjectedRing(m_TerrainBrushPreview.radius, outerColor);
-                const float innerR = m_TerrainBrushPreview.radius * std::clamp(1.0f - m_TerrainBrushPreview.fallOff, 0.0f, 1.0f);
-                if (innerR > 0.1f && innerR < m_TerrainBrushPreview.radius * 0.98f)
-                {
-                    drawProjectedRing(innerR, innerColor);
-                }
-
-                // Normal tick at cursor center
-                const glm::vec3 centerTip = m_TerrainBrushPreview.worldPos + m_TerrainBrushPreview.worldNormal * std::clamp(m_TerrainBrushPreview.radius * 0.25f, 0.5f, 4.0f);
-                m_DebugRenderer2D->DrawLine(m_TerrainBrushPreview.worldPos, centerTip, outerColor);
-            }
-
             // Terrain HeightField Colliders Debug Draw
             for (entt::entity e : m_Scene->registry->view<TransformComponent, RenderingComponent, TerrainComponent>())
             {
@@ -5330,53 +5283,6 @@ namespace ignite
                         m_DebugRenderer2D->DrawLine(v01, v11, colliderColor);
                     }
                 }
-            }
-
-            // Terrain Brush Ring Preview
-            if (m_TerrainBrushPreview.active && m_TerrainBrushPreview.terrainData && m_TerrainBrushPreview.radius > 0.01f)
-            {
-                const TerrainData *td = m_TerrainBrushPreview.terrainData;
-                const glm::mat4 invWorld = glm::inverse(m_TerrainBrushPreview.worldTransform);
-                const glm::vec3 localHit = glm::vec3(invWorld * glm::vec4(m_TerrainBrushPreview.worldPos, 1.0f));
-
-                glm::vec4 outerColor(0.2f, 0.9f, 1.0f, 1.0f);
-                if (m_TerrainBrushPreview.mode == TerrainToolMode::Paint)
-                    outerColor = glm::vec4(1.0f, 0.75f, 0.15f, 1.0f);
-                else if (m_TerrainBrushPreview.mode == TerrainToolMode::Foliage)
-                    outerColor = glm::vec4(0.35f, 1.0f, 0.35f, 1.0f);
-
-                const glm::vec4 innerColor(outerColor.r, outerColor.g, outerColor.b, 0.65f);
-
-                auto drawProjectedRing = [&](float r, const glm::vec4 &col)
-                {
-                    if (r <= 0.05f) return;
-                    constexpr int kSegments = 64;
-                    glm::vec3 prevWorld(0.0f);
-                    for (int s = 0; s <= kSegments; ++s)
-                    {
-                        const float ang = (static_cast<float>(s) / static_cast<float>(kSegments)) * glm::two_pi<float>();
-                        const float lx = localHit.x + std::cos(ang) * r;
-                        const float lz = localHit.z + std::sin(ang) * r;
-                        const float ly = td->SampleHeight(lx, lz) + 0.08f;
-                        const glm::vec3 worldPt = glm::vec3(m_TerrainBrushPreview.worldTransform * glm::vec4(lx, ly, lz, 1.0f));
-                        if (s > 0)
-                        {
-                            m_DebugRenderer2D->DrawLine(prevWorld, worldPt, col);
-                        }
-                        prevWorld = worldPt;
-                    }
-                };
-
-                drawProjectedRing(m_TerrainBrushPreview.radius, outerColor);
-                const float innerR = m_TerrainBrushPreview.radius * std::clamp(1.0f - m_TerrainBrushPreview.fallOff, 0.0f, 1.0f);
-                if (innerR > 0.1f && innerR < m_TerrainBrushPreview.radius * 0.98f)
-                {
-                    drawProjectedRing(innerR, innerColor);
-                }
-
-                // Normal tick at cursor center
-                const glm::vec3 centerTip = m_TerrainBrushPreview.worldPos + m_TerrainBrushPreview.worldNormal * std::clamp(m_TerrainBrushPreview.radius * 0.25f, 0.5f, 4.0f);
-                m_DebugRenderer2D->DrawLine(m_TerrainBrushPreview.worldPos, centerTip, outerColor);
             }
 
             // Physics Joint debug visualization

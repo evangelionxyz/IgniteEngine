@@ -5415,10 +5415,15 @@ namespace ignite
                     int nextTool = curTool;
                     if (UI::DrawComboBox("Tool Mode", toolLabels, IM_ARRAYSIZE(toolLabels), &nextTool))
                     {
-                        m_TerrainEditor.SetToolMode(static_cast<TerrainToolMode>(nextTool));
-                        if (m_TerrainEditor.IsActive())
+                        const TerrainToolMode newMode = static_cast<TerrainToolMode>(nextTool);
+                        m_TerrainEditor.SetToolMode(newMode);
+                        if (newMode != TerrainToolMode::None)
                         {
-                            SetGizmoOperation(GizmoOperation::NONE);
+                            SetViewportMode(EditorViewportMode::Landscape);
+                        }
+                        else
+                        {
+                            SetViewportMode(EditorViewportMode::Selection);
                         }
                     }
 
@@ -5489,15 +5494,42 @@ namespace ignite
                         ImGui::TextDisabled("LMB: Apply | Shift+LMB: Invert | [ / ]: Radius | Esc: Exit");
                     }
 
-                    if (c.data && c.heightmapHandle != AssetHandle(0))
+                    if (c.data)
                     {
                         const std::string saveLabel = c.data->dirty ? "Save Terrain (.ter)*" : "Save Terrain (.ter)";
                         if (UI::Button(saveLabel.c_str(), UI::ButtonVariant::Secondary, UI::ButtonSize::Small, ImVec2(-1.0f, 22.0f), ICON_LC_SAVE))
                         {
-                            const AssetMetaData meta = assetManager->GetMetaData(c.heightmapHandle);
-                            if (!meta.filepath.empty())
+                            Project *proj = m_Scene ? m_Scene->GetProject() : nullptr;
+                            Ref<Project> activeProj = Project::GetActive();
+                            if (!proj) proj = activeProj.get();
+
+                            if (c.heightmapHandle != AssetHandle(0))
                             {
-                                c.data->Serialize(meta.filepath);
+                                const AssetMetaData meta = assetManager->GetMetaData(c.heightmapHandle);
+                                if (!meta.filepath.empty())
+                                {
+                                    const std::filesystem::path savePath = proj ? proj->GetProjectFilepath(meta.filepath) : meta.filepath;
+                                    c.data->Serialize(savePath);
+                                    LOG_INFO("[Terrain] Saved terrain asset to {}", savePath.generic_string());
+                                }
+                            }
+                            else if (proj)
+                            {
+                                std::string entityName = selectedEntity.HasComponent<IDComponent>()
+                                    ? selectedEntity.GetComponent<IDComponent>().name
+                                    : std::string("Terrain");
+                                if (entityName.empty()) entityName = "Terrain";
+                                std::filesystem::path savePath = proj->GetAssetDirectory() / (entityName + ".ter");
+                                if (c.data->Serialize(savePath))
+                                {
+                                    AssetHandle imported = assetManager->ImportAsset(savePath);
+                                    if (imported != AssetHandle(0))
+                                    {
+                                        c.heightmapHandle = imported;
+                                        c.dirty = true;
+                                    }
+                                    LOG_INFO("[Terrain] Created & saved terrain asset to {}", savePath.generic_string());
+                                }
                             }
                         }
                     }
@@ -6066,7 +6098,7 @@ namespace ignite
                         {
                             if (m_TerrainEditor.IsStroking())
                                 m_TerrainEditor.EndStroke(m_Scene, selEntity.GetUUID(), tc);
-                            m_TerrainEditor.SetToolMode(TerrainToolMode::None);
+                            SetViewportMode(EditorViewportMode::Selection);
                         }
                         else
                         {
@@ -7081,63 +7113,158 @@ namespace ignite
 
         ImGui::SameLine();
 
+        // Editing Mode Dropdown (Selection / Landscape)
+        {
+            static const char *modeNames[] = { "Selection", "Landscape" };
+            int modeIdx = static_cast<int>(m_Data.viewportMode);
+            ImGui::SetNextItemWidth(108.0f);
+            if (ImGui::Combo("##EditorViewportMode", &modeIdx, modeNames, IM_ARRAYSIZE(modeNames)))
+            {
+                SetViewportMode(static_cast<EditorViewportMode>(modeIdx));
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Switch between Entity Selection & Landscape Editing");
+            }
+        }
+
+        ImGui::SameLine();
+
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2, 2));
 
-        if (UI::IconButton("Picking", ICON_LC_MOUSE_POINTER_2, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Pick Entity", m_Data.gizmoOp == GizmoOperation::NONE))
-            SetGizmoOperation(GizmoOperation::NONE);
-
-        ImGui::SameLine();
-        if (UI::IconButton("Translate", ICON_LC_MOVE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Translate Entity", m_Data.gizmoOp == GizmoOperation::TRANSLATE))
-            SetGizmoOperation(GizmoOperation::TRANSLATE);
-
-        ImGui::SameLine();
-        if (UI::IconButton("Rotate", ICON_LC_ROTATE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Rotate Entity", m_Data.gizmoOp == GizmoOperation::ROTATE))
-            SetGizmoOperation(GizmoOperation::ROTATE);
-
-        ImGui::SameLine();
-        if (UI::IconButton("Scale", ICON_LC_SCALE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Scale Entity", m_Data.gizmoOp == GizmoOperation::SCALE))
-            SetGizmoOperation(GizmoOperation::SCALE);
-
+        if (m_Data.viewportMode == EditorViewportMode::Selection)
         {
+            if (UI::IconButton("Picking", ICON_LC_MOUSE_POINTER_2, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Pick Entity", m_Data.gizmoOp == GizmoOperation::NONE))
+                SetGizmoOperation(GizmoOperation::NONE);
+
             ImGui::SameLine();
-            if (UI::IconButton("2D Bounds", ICON_LC_SQUARE, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "2D Bounds", m_Data.gizmoOp == GizmoOperation::BOUND_SIZING_2D))
-                SetGizmoOperation(GizmoOperation::BOUND_SIZING_2D);
-        }
+            if (UI::IconButton("Translate", ICON_LC_MOVE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Translate Entity", m_Data.gizmoOp == GizmoOperation::TRANSLATE))
+                SetGizmoOperation(GizmoOperation::TRANSLATE);
 
-        if (m_EditorCamera.GetNavigationMode() != EditorCamera::NavigationMode::Mode2D)
-        {
             ImGui::SameLine();
-            if (UI::IconButton("3D Bounds", ICON_LC_CUBOID, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "3D Bounds", m_Data.gizmoOp == GizmoOperation::BOUND_SIZING_3D))
-                SetGizmoOperation(GizmoOperation::BOUND_SIZING_3D);
+            if (UI::IconButton("Rotate", ICON_LC_ROTATE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Rotate Entity", m_Data.gizmoOp == GizmoOperation::ROTATE))
+                SetGizmoOperation(GizmoOperation::ROTATE);
+
+            ImGui::SameLine();
+            if (UI::IconButton("Scale", ICON_LC_SCALE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Scale Entity", m_Data.gizmoOp == GizmoOperation::SCALE))
+                SetGizmoOperation(GizmoOperation::SCALE);
+
+            {
+                ImGui::SameLine();
+                if (UI::IconButton("2D Bounds", ICON_LC_SQUARE, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "2D Bounds", m_Data.gizmoOp == GizmoOperation::BOUND_SIZING_2D))
+                    SetGizmoOperation(GizmoOperation::BOUND_SIZING_2D);
+            }
+
+            if (m_EditorCamera.GetNavigationMode() != EditorCamera::NavigationMode::Mode2D)
+            {
+                ImGui::SameLine();
+                if (UI::IconButton("3D Bounds", ICON_LC_CUBOID, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "3D Bounds", m_Data.gizmoOp == GizmoOperation::BOUND_SIZING_3D))
+                    SetGizmoOperation(GizmoOperation::BOUND_SIZING_3D);
+            }
+
+            ImGui::SameLine();
+            ImGui::Spacing();
+            ImGui::SameLine();
+
+            const bool isLocal = m_Gizmo.GetMode() == GizmoMode::LOCAL;
+            if (UI::Button(isLocal ? "Local" : "World", isLocal ? UI::ButtonVariant::Ghost : UI::ButtonVariant::Primary, UI::ButtonSize::IconMd, ImVec2(0.0f, 0.0f), isLocal ? ICON_LC_MOVE_3D : ICON_LC_GLOBE))
+                SetGizmoMode(isLocal ? GizmoMode::WORLD : GizmoMode::LOCAL);
+
+            ImGui::PopStyleVar(2);
+
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(90.0f);
+            switch (m_Gizmo.GetOperation())
+            {
+            default:
+            case GizmoOperation::TRANSLATE:
+                ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[0], 0.05f, 0.0f, 100.0f, "Snap %.2f");
+                break;
+            case GizmoOperation::ROTATE:
+                ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[1], 0.05f, 0.0f, 100.0f, "Snap %.2f");
+                break;
+            case GizmoOperation::SCALE:
+            case GizmoOperation::BOUND_SIZING_2D:
+            case GizmoOperation::BOUND_SIZING_3D:
+                ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[2], 0.05f, 0.0f, 100.0f, "Snap %.2f");
+                break;
+            }
         }
-
-        ImGui::SameLine();
-        ImGui::Spacing();
-        ImGui::SameLine();
-
-        const bool isLocal = m_Gizmo.GetMode() == GizmoMode::LOCAL;
-        if (UI::Button(isLocal ? "Local" : "World", isLocal ? UI::ButtonVariant::Ghost : UI::ButtonVariant::Primary, UI::ButtonSize::IconMd, ImVec2(0.0f, 0.0f), isLocal ? ICON_LC_MOVE_3D : ICON_LC_GLOBE))
-            SetGizmoMode(isLocal ? GizmoMode::WORLD : GizmoMode::LOCAL);
-
-        ImGui::PopStyleVar(2);
-
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(90.0f);
-        switch (m_Gizmo.GetOperation())
+        else // EditorViewportMode::Landscape
         {
-        default:
-        case GizmoOperation::TRANSLATE:
-            ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[0], 0.05f, 0.0f, 100.0f, "Snap %.2f");
-            break;
-        case GizmoOperation::ROTATE:
-            ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[1], 0.05f, 0.0f, 100.0f, "Snap %.2f");
-            break;
-        case GizmoOperation::SCALE:
-        case GizmoOperation::BOUND_SIZING_2D:
-        case GizmoOperation::BOUND_SIZING_3D:
-            ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[2], 0.05f, 0.0f, 100.0f, "Snap %.2f");
-            break;
+            if (UI::IconButton("Sculpt", ICON_LC_MOUNTAIN, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Sculpt Terrain", m_TerrainEditor.toolMode == TerrainToolMode::Sculpt))
+                m_TerrainEditor.SetToolMode(TerrainToolMode::Sculpt);
+
+            ImGui::SameLine();
+            if (UI::IconButton("Paint", ICON_LC_PAINTBRUSH, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Paint Terrain Layers", m_TerrainEditor.toolMode == TerrainToolMode::Paint))
+                m_TerrainEditor.SetToolMode(TerrainToolMode::Paint);
+
+            ImGui::SameLine();
+            if (UI::IconButton("Foliage", ICON_LC_TREES, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Paint Foliage", m_TerrainEditor.toolMode == TerrainToolMode::Foliage))
+                m_TerrainEditor.SetToolMode(TerrainToolMode::Foliage);
+
+            ImGui::PopStyleVar(2);
+
+            ImGui::SameLine();
+            if (m_TerrainEditor.toolMode == TerrainToolMode::Sculpt)
+            {
+                static const char *sculptModes[] = { "Raise", "Lower", "Flatten", "Smooth", "Noise" };
+                int mIdx = 0;
+                switch (m_TerrainEditor.brush.mode)
+                {
+                    case BrushMode::Raise: mIdx = 0; break;
+                    case BrushMode::Lower: mIdx = 1; break;
+                    case BrushMode::Flatten: mIdx = 2; break;
+                    case BrushMode::Smooth: mIdx = 3; break;
+                    case BrushMode::Noise: mIdx = 4; break;
+                    default: mIdx = 0; break;
+                }
+                ImGui::SetNextItemWidth(85.0f);
+                if (ImGui::Combo("##LandscapeSculptMode", &mIdx, sculptModes, IM_ARRAYSIZE(sculptModes)))
+                {
+                    static const BrushMode map[] = { BrushMode::Raise, BrushMode::Lower, BrushMode::Flatten, BrushMode::Smooth, BrushMode::Noise };
+                    m_TerrainEditor.brush.mode = map[mIdx];
+                }
+            }
+            else
+            {
+                static const char *paintModes[] = { "Paint", "Erase" };
+                int pIdx = (m_TerrainEditor.brush.mode == BrushMode::Erase) ? 1 : 0;
+                ImGui::SetNextItemWidth(76.0f);
+                if (ImGui::Combo("##LandscapePaintMode", &pIdx, paintModes, IM_ARRAYSIZE(paintModes)))
+                {
+                    m_TerrainEditor.brush.mode = (pIdx == 1) ? BrushMode::Erase : BrushMode::Paint;
+                }
+            }
+
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(78.0f);
+            ImGui::DragFloat("##LandscapeRadius", &m_TerrainEditor.brush.radius, 0.5f, 0.5f, 500.0f, "R %.1f");
+
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(78.0f);
+            ImGui::DragFloat("##LandscapeStrength", &m_TerrainEditor.brush.strength, 0.1f, 0.05f, 100.0f, "S %.1f");
+
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(72.0f);
+            ImGui::DragFloat("##LandscapeFalloff", &m_TerrainEditor.brush.fallOff, 0.02f, 0.0f, 1.0f, "F %.2f");
+
+            if (!GetSelectedEntity().IsValid() || !GetSelectedEntity().HasComponent<TerrainComponent>())
+            {
+                ImGui::SameLine();
+                if (UI::Button("Create Terrain", UI::ButtonVariant::Primary, UI::ButtonSize::Small, ImVec2(0.0f, 0.0f), ICON_LC_PLUS))
+                {
+                    Entity tEnt = SceneManager::CreateEmptyEntity(m_Scene, "Terrain");
+                    if (tEnt.IsValid())
+                    {
+                        auto &tc = tEnt.AddComponent<TerrainComponent>();
+                        tc.data = CreateRef<TerrainData>();
+                        tc.data->InitFlat(tc.resolution, tc.worldSize, tc.maxHeight);
+                        SetSelectedEntity(tEnt);
+                    }
+                }
+            }
         }
         ImGui::SameLine();
 
@@ -7431,10 +7558,212 @@ namespace ignite
         return AABB(glm::vec3(0.0f), glm::vec3(1.0f));
     }
 
+    void ScenePanel::SetViewportMode(EditorViewportMode mode)
+    {
+        m_Data.viewportMode = mode;
+        if (mode == EditorViewportMode::Landscape)
+        {
+            Entity sel = GetSelectedEntity();
+            if ((!sel.IsValid() || !sel.HasComponent<TerrainComponent>()) && m_Scene && m_Scene->registry)
+            {
+                auto view = m_Scene->registry->view<TerrainComponent>();
+                for (entt::entity e : view)
+                {
+                    SetSelectedEntity(Entity{ e, m_Scene });
+                    break;
+                }
+            }
+            if (m_TerrainEditor.toolMode == TerrainToolMode::None)
+            {
+                m_TerrainEditor.SetToolMode(TerrainToolMode::Sculpt);
+            }
+            SetGizmoOperation(GizmoOperation::NONE);
+        }
+        else
+        {
+            Entity sel = GetSelectedEntity();
+            if (m_TerrainEditor.IsStroking() && sel.IsValid() && sel.HasComponent<TerrainComponent>())
+            {
+                m_TerrainEditor.EndStroke(m_Scene, sel.GetUUID(), sel.GetComponent<TerrainComponent>());
+            }
+            m_TerrainEditor.SetToolMode(TerrainToolMode::None);
+        }
+    }
+
     void ScenePanel::SubmitGizmoForRender(SceneRenderer *renderer, ICamera *camera)
     {
         if (!renderer)
         {
+            return;
+        }
+
+        if (m_Scene && !m_Scene->IsPlaying() && m_Data.viewportMode == EditorViewportMode::Landscape && m_TerrainEditor.IsActive() && camera)
+        {
+            Entity sel = GetSelectedEntity();
+            if (sel.IsValid() && sel.HasComponent<TerrainComponent>() && m_TerrainEditor.hasHoverHit)
+            {
+                const auto &tc = sel.GetComponent<TerrainComponent>();
+                if (tc.data)
+                {
+                    const glm::mat4 worldMat = sel.GetComponent<TransformComponent>().world.GetMatrix();
+                    const glm::mat4 invWorld = glm::inverse(worldMat);
+                    const glm::vec3 localHit = glm::vec3(invWorld * glm::vec4(m_TerrainEditor.hoverWorldPos, 1.0f));
+
+                    const bool invert = (ImGui::GetCurrentContext() != nullptr) && (ImGui::GetIO().KeyShift);
+                    const bool isLower = (m_TerrainEditor.toolMode == TerrainToolMode::Sculpt)
+                        && ((m_TerrainEditor.brush.mode == BrushMode::Lower && !invert) || (m_TerrainEditor.brush.mode == BrushMode::Raise && invert));
+                    const bool isErase = (m_TerrainEditor.toolMode != TerrainToolMode::Sculpt)
+                        && ((m_TerrainEditor.brush.mode == BrushMode::Erase && !invert) || (m_TerrainEditor.brush.mode == BrushMode::Paint && invert));
+
+                    glm::vec4 primaryColor(0.15f, 0.88f, 1.0f, 1.0f);
+                    if (isLower || isErase)
+                        primaryColor = glm::vec4(1.0f, 0.35f, 0.25f, 1.0f);
+                    else if (m_TerrainEditor.toolMode == TerrainToolMode::Sculpt && m_TerrainEditor.brush.mode == BrushMode::Flatten)
+                        primaryColor = glm::vec4(1.0f, 0.72f, 0.18f, 1.0f);
+                    else if (m_TerrainEditor.toolMode == TerrainToolMode::Sculpt && m_TerrainEditor.brush.mode == BrushMode::Smooth)
+                        primaryColor = glm::vec4(0.72f, 0.45f, 1.0f, 1.0f);
+                    else if (m_TerrainEditor.toolMode == TerrainToolMode::Paint)
+                        primaryColor = glm::vec4(1.0f, 0.80f, 0.20f, 1.0f);
+                    else if (m_TerrainEditor.toolMode == TerrainToolMode::Foliage)
+                        primaryColor = glm::vec4(0.28f, 0.95f, 0.40f, 1.0f);
+
+                    GizmoDrawList terrainGizmo;
+                    const float camDist = std::max(1.0f, glm::length(camera->position - m_TerrainEditor.hoverWorldPos));
+                    const float ribbonHalfWidth = std::clamp(camDist * 0.0045f, 0.06f, 0.65f);
+
+                    auto appendTerrainRing = [&](float r, float halfW, const glm::vec4 &col, bool translucent)
+                    {
+                        if (r <= 0.05f) return;
+                        constexpr int kSegs = 64;
+                        const float innerR = std::max(0.02f, r - halfW);
+                        const float outerR = r + halfW;
+                        auto &dst = translucent ? terrainGizmo.dynamicTranslucentTriangles : terrainGizmo.dynamicOpaqueTriangles;
+
+                        for (int s = 0; s < kSegs; ++s)
+                        {
+                            const float a0 = (static_cast<float>(s) / static_cast<float>(kSegs)) * glm::two_pi<float>();
+                            const float a1 = (static_cast<float>(s + 1) / static_cast<float>(kSegs)) * glm::two_pi<float>();
+                            const float c0 = std::cos(a0), s0 = std::sin(a0);
+                            const float c1 = std::cos(a1), s1 = std::sin(a1);
+
+                            auto sampleWorld = [&](float rad, float ca, float sa) -> glm::vec3
+                            {
+                                const float lx = localHit.x + ca * rad;
+                                const float lz = localHit.z + sa * rad;
+                                const float ly = tc.data->SampleHeight(lx, lz) + 0.08f;
+                                return glm::vec3(worldMat * glm::vec4(lx, ly, lz, 1.0f));
+                            };
+
+                            const glm::vec3 pIn0 = sampleWorld(innerR, c0, s0);
+                            const glm::vec3 pOut0 = sampleWorld(outerR, c0, s0);
+                            const glm::vec3 pIn1 = sampleWorld(innerR, c1, s1);
+                            const glm::vec3 pOut1 = sampleWorld(outerR, c1, s1);
+
+                            GizmoVertex v;
+                            v.normal = m_TerrainEditor.hoverWorldNormal;
+                            v.color = col;
+                            v.hoverFactor = m_TerrainEditor.IsStroking() ? 1.0f : 0.25f;
+                            v.shadingMode = 1u;
+
+                            v.position = pIn0;  dst.push_back(v);
+                            v.position = pOut0; dst.push_back(v);
+                            v.position = pOut1; dst.push_back(v);
+
+                            v.position = pIn0;  dst.push_back(v);
+                            v.position = pOut1; dst.push_back(v);
+                            v.position = pIn1;  dst.push_back(v);
+                        }
+                    };
+
+                    // Outer brush ring + inner falloff ring
+                    appendTerrainRing(m_TerrainEditor.brush.radius, ribbonHalfWidth, primaryColor, false);
+                    const float innerR = m_TerrainEditor.brush.radius * std::clamp(1.0f - m_TerrainEditor.brush.fallOff, 0.0f, 1.0f);
+                    if (innerR > 0.15f && innerR < m_TerrainEditor.brush.radius * 0.96f)
+                    {
+                        appendTerrainRing(innerR, ribbonHalfWidth * 0.7f, glm::vec4(primaryColor.r, primaryColor.g, primaryColor.b, 0.55f), true);
+                    }
+
+                    // Translucent soft disc inside brush area
+                    {
+                        constexpr int kDiscSegs = 40;
+                        const glm::vec4 discCol(primaryColor.r, primaryColor.g, primaryColor.b, m_TerrainEditor.IsStroking() ? 0.20f : 0.11f);
+                        const glm::vec3 centerPt = m_TerrainEditor.hoverWorldPos + m_TerrainEditor.hoverWorldNormal * 0.06f;
+                        for (int s = 0; s < kDiscSegs; ++s)
+                        {
+                            const float a0 = (static_cast<float>(s) / static_cast<float>(kDiscSegs)) * glm::two_pi<float>();
+                            const float a1 = (static_cast<float>(s + 1) / static_cast<float>(kDiscSegs)) * glm::two_pi<float>();
+                            const float lx0 = localHit.x + std::cos(a0) * m_TerrainEditor.brush.radius;
+                            const float lz0 = localHit.z + std::sin(a0) * m_TerrainEditor.brush.radius;
+                            const float lx1 = localHit.x + std::cos(a1) * m_TerrainEditor.brush.radius;
+                            const float lz1 = localHit.z + std::sin(a1) * m_TerrainEditor.brush.radius;
+                            const glm::vec3 p0 = glm::vec3(worldMat * glm::vec4(lx0, tc.data->SampleHeight(lx0, lz0) + 0.06f, lz0, 1.0f));
+                            const glm::vec3 p1 = glm::vec3(worldMat * glm::vec4(lx1, tc.data->SampleHeight(lx1, lz1) + 0.06f, lz1, 1.0f));
+
+                            GizmoVertex v;
+                            v.normal = m_TerrainEditor.hoverWorldNormal;
+                            v.color = discCol;
+                            v.shadingMode = 1u;
+                            v.position = centerPt; terrainGizmo.dynamicTranslucentTriangles.push_back(v);
+                            v.position = p0;       terrainGizmo.dynamicTranslucentTriangles.push_back(v);
+                            v.position = p1;       terrainGizmo.dynamicTranslucentTriangles.push_back(v);
+                        }
+                    }
+
+                    // 3D Center Manipulation Handle (sphere + normal-aligned shaft + cone arrow)
+                    {
+                        const glm::vec3 nrm = glm::normalize(m_TerrainEditor.hoverWorldNormal);
+                        const glm::vec3 dir = isLower ? -nrm : nrm;
+                        const glm::vec3 upRef = std::abs(dir.y) < 0.99f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+                        const glm::vec3 right = glm::normalize(glm::cross(upRef, dir));
+                        const glm::vec3 fwd = glm::normalize(glm::cross(dir, right));
+                        glm::mat4 basis(1.0f);
+                        basis[0] = glm::vec4(right, 0.0f);
+                        basis[1] = glm::vec4(dir, 0.0f);
+                        basis[2] = glm::vec4(fwd, 0.0f);
+
+                        const float handleScale = std::clamp(camDist * 0.075f, 0.45f, 4.5f);
+                        const float hoverBoost = m_TerrainEditor.IsStroking() ? 1.0f : 0.35f;
+
+                        GizmoPrimitiveInstance sphere;
+                        sphere.meshType = GizmoMeshType::Sphere;
+                        sphere.worldMatrix = glm::translate(glm::mat4(1.0f), m_TerrainEditor.hoverWorldPos)
+                            * glm::scale(glm::mat4(1.0f), glm::vec3(handleScale * 0.14f));
+                        sphere.color = primaryColor;
+                        sphere.hoverFactor = hoverBoost;
+                        sphere.shadingMode = 0u;
+                        terrainGizmo.opaqueInstances.push_back(sphere);
+
+                        const glm::vec3 shaftCenter = m_TerrainEditor.hoverWorldPos + nrm * (handleScale * 0.55f);
+                        GizmoPrimitiveInstance shaft;
+                        shaft.meshType = GizmoMeshType::Cylinder;
+                        shaft.worldMatrix = glm::translate(glm::mat4(1.0f), shaftCenter)
+                            * basis
+                            * glm::scale(glm::mat4(1.0f), glm::vec3(handleScale * 0.045f, handleScale * 0.9f, handleScale * 0.045f));
+                        shaft.color = primaryColor;
+                        shaft.hoverFactor = hoverBoost;
+                        shaft.shadingMode = 0u;
+                        terrainGizmo.opaqueInstances.push_back(shaft);
+
+                        const glm::vec3 conePos = isLower
+                            ? (m_TerrainEditor.hoverWorldPos + nrm * (handleScale * 0.15f))
+                            : (m_TerrainEditor.hoverWorldPos + nrm * (handleScale * 1.15f));
+                        GizmoPrimitiveInstance cone;
+                        cone.meshType = GizmoMeshType::Cone;
+                        cone.worldMatrix = glm::translate(glm::mat4(1.0f), conePos)
+                            * basis
+                            * glm::scale(glm::mat4(1.0f), glm::vec3(handleScale * 0.16f, handleScale * 0.34f, handleScale * 0.16f));
+                        cone.color = primaryColor;
+                        cone.hoverFactor = hoverBoost;
+                        cone.shadingMode = 0u;
+                        terrainGizmo.opaqueInstances.push_back(cone);
+                    }
+
+                    renderer->SetGizmoDrawList(terrainGizmo);
+                    return;
+                }
+            }
+
+            renderer->ClearGizmoDrawList();
             return;
         }
 
