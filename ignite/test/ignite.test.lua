@@ -40,6 +40,7 @@ project "Ignite.Test"
         "freetype",
         "tracy",
         "MochiSharp.Native",
+        "RmlUi",
     }
 
     includedirs {
@@ -86,7 +87,9 @@ project "Ignite.Test"
         "%{IncludeDir.FASTNOISE2}",
         "%{IncludeDir.FASTSIMD}",
         "%{IncludeDir.LUA}",
-        "%{IncludeDir.FASTSIMD_CONFIG}"
+        "%{IncludeDir.FASTSIMD_CONFIG}",
+        "%{IncludeDir.RMLUI}",
+        "%{IncludeDir.RMLUI_BACKENDS}"
     }
 
     defines {
@@ -94,6 +97,8 @@ project "Ignite.Test"
         "JPH_SHARED_LIBRARY",
         "JPH_OBJECT_STREAM",
         "_WIN32_WINNT=0x0A00",
+        "RMLUI_STATIC_LIB",
+        "RMLUI_SDL_VERSION_MAJOR=3",
     }
 
     -- build rust

@@ -41,6 +41,7 @@ project "Ignite.Editor"
         "freetype",
         "tracy",
         "MochiSharp.Native",
+        "RmlUi",
 
     }
 
@@ -86,14 +87,18 @@ project "Ignite.Editor"
         "%{IncludeDir.FASTNOISE2}",
         "%{IncludeDir.FASTSIMD}",
         "%{IncludeDir.LUA}",
-        "%{IncludeDir.FASTSIMD_CONFIG}"
+        "%{IncludeDir.FASTSIMD_CONFIG}",
+        "%{IncludeDir.RMLUI}",
+        "%{IncludeDir.RMLUI_BACKENDS}"
     }
 
     defines {
         "IMGUI_DEFINE_MATH_OPERATORS",
         "VULKAN_HPP_NO_SPACESHIP_OPERATOR",
         "JPH_SHARED_LIBRARY",
-        "JPH_OBJECT_STREAM"
+        "JPH_OBJECT_STREAM",
+        "RMLUI_STATIC_LIB",
+        "RMLUI_SDL_VERSION_MAJOR=3"
     }
 
     -- build rust
