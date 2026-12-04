@@ -29,6 +29,7 @@ namespace ignite
     class AnimatorController;
     class AnimatorController2D;
     class Scene;
+    class WorldAsset;
     class Prefab;
     class Font;
     class WidgetCanvas;
@@ -68,9 +69,14 @@ namespace ignite
     struct StaticMeshImportPayload : public FileImportPayload
     {
 		bool importMaterials = true;
+		bool importTextures = true;
+		bool combineMeshes = false;
+		bool generatePrefab = true;
 		bool forceRebuild = false;
         bool overwriteExisting = false;
         std::filesystem::path outputMeshPath;
+        MeshImportOptions meshOptions;
+        AssetHandle *outGeneratedPrefabHandle = nullptr;
         std::vector<AssetHandle> *outUpdatedMaterials = nullptr;
         std::vector<AssetHandle> *outUpdatedTextures = nullptr;
     };
@@ -113,6 +119,7 @@ namespace ignite
         static Ref<lua::Script> ImportLuaScript(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<Prefab> ImportPrefab(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<Scene> ImportScene(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
+        static Ref<WorldAsset> ImportWorld(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<Texture> ImportTexture(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<Texture> ImportTexture(AssetHandle handle, const AssetMetaData &metadata, const TextureCreateInfo &createInfo, AssetManager *assetManager);
         static Ref<FmodSound> ImportAudio(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);

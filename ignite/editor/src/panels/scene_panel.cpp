@@ -251,7 +251,7 @@ namespace ignite
                 case CompType_ParticleSystem:       return { ICON_LC_SPARKLES, UI::Accent::Audio };
                 case CompType_Script:               return { ICON_LC_FILE_CODE_2, UI::Accent::ScriptCS };
                 case CompType_LuaScript:            return { ICON_LC_FILE_CODE, UI::Accent::ScriptLua };
-                case CompType_Prefab:               return { ICON_LC_PACKAGE, UI::Accent::Mesh };
+                case CompType_Prefab:               return { ICON_LC_PACKAGE, UI::Accent::Prefab };
                 case CompType_NetworkIdentity:      return { ICON_LC_NETWORK, UI::Accent::Network };
                 default:                            return { ICON_LC_SLIDERS_HORIZONTAL, t.mutedForeground };
             }
@@ -302,6 +302,8 @@ namespace ignite
         {
             const auto &idComp = entity.GetComponent<IDComponent>();
             if (idComp.IsInType(EntityType_Folder))             return { isOpen ? ICON_LC_FOLDER_OPEN : ICON_LC_FOLDER, UI::Accent::Folder };
+            if (idComp.IsInType(EntityType_Prefab) || (entity.HasComponent<PrefabComponent>() && entity.GetComponent<PrefabComponent>().isRoot))
+                return { ICON_LC_PACKAGE, UI::Accent::Prefab };
             if (entity.HasComponent<CameraComponent>())         return GetComponentVisual(CompType_Camera);
             if (entity.HasComponent<DirectionalLightComponent>()) return GetComponentVisual(CompType_DirectionalLight);
             if (entity.HasComponent<PointLightComponent>())     return GetComponentVisual(CompType_PointLight);
@@ -319,9 +321,18 @@ namespace ignite
             if (entity.HasComponent<Sprite2DComponent>())       return GetComponentVisual(CompType_Sprite2D);
             if (entity.HasComponent<Circle2DComponent>())       return GetComponentVisual(CompType_Circle2D);
             if (entity.HasComponent<TextComponent>())           return GetComponentVisual(CompType_Text);
-            if (idComp.IsInType(EntityType_Prefab) || entity.HasComponent<PrefabComponent>())
-                return { ICON_LC_PACKAGE, UI::Accent::Mesh };
+            if (entity.HasComponent<PrefabComponent>())
+                return { ICON_LC_PACKAGE, UI::Accent::Prefab };
             return { ICON_LC_CIRCLE_DOT, UI::GetTheme().mutedForeground };
+        }
+
+        bool IsEntityLockedPrefabChild(Scene *scene, EditorLayer *editorLayer, Entity entity)
+        {
+            if (!scene || !entity.IsValid())
+                return false;
+            if (editorLayer && editorLayer->IsInPrefabIsolation())
+                return false;
+            return SceneManager::IsPrefabChild(scene, entity);
         }
 
         bool EntityHasCompType(Entity entity, CompType type)
@@ -602,7 +613,7 @@ namespace ignite
         {
             if (ImGui::IsKeyPressed(ImGuiKey_F2, false))
             {
-                if (Entity selected = GetSelectedEntity(); selected.IsValid())
+                if (Entity selected = GetSelectedEntity(); selected.IsValid() && !IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, selected))
                 {
                     m_RenamingEntityUUID = selected.GetUUID();
                     std::memset(m_RenameBuffer, 0, sizeof(m_RenameBuffer));
@@ -612,7 +623,15 @@ namespace ignite
             }
             else if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !m_SelectedEntities.empty())
             {
-                m_PendingDeleteUUIDs = GetOrderedSelectedUUIDs();
+                m_PendingDeleteUUIDs.clear();
+                for (UUID uuid : GetOrderedSelectedUUIDs())
+                {
+                    Entity candidate = SceneManager::GetEntity(m_Scene, uuid);
+                    if (candidate.IsValid() && !IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, candidate))
+                    {
+                        m_PendingDeleteUUIDs.push_back(uuid);
+                    }
+                }
             }
         }
 
@@ -698,6 +717,41 @@ namespace ignite
                                         }
                                     }
                                 }
+                                else if (metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh)
+                                {
+                                    Ref<Mesh> meshAsset = assetManager->GetAssetImmediate<Mesh>(handle);
+                                    Entity spawned;
+                                    if (meshAsset && meshAsset->GetPrefabHandle() != AssetHandle(0))
+                                    {
+                                        if (Ref<Prefab> prefab = assetManager->GetAssetImmediate<Prefab>(meshAsset->GetPrefabHandle()))
+                                        {
+                                            spawned = SceneManager::InstantiatePrefab(m_Scene, prefab);
+                                        }
+                                    }
+
+                                    if (!spawned.IsValid())
+                                    {
+                                        const std::string meshName = assetManager->GetAssetDisplayName(handle);
+                                        spawned = SceneManager::CreateMesh(m_Scene, meshName.empty() ? "Mesh" : meshName);
+                                        if (metadata.type == AssetType::StaticMesh)
+                                        {
+                                            spawned.AddOrReplaceComponent<StaticMeshComponent>().handle = handle;
+                                        }
+                                        else
+                                        {
+                                            spawned.AddOrReplaceComponent<SkeletalMeshComponent>().handle = handle;
+                                        }
+                                    }
+
+                                    if (spawned.IsValid())
+                                    {
+                                        if (!m_Scene->IsRunning())
+                                        {
+                                            CommandManager::AddCommand(CreateScope<EntityCreateCommand>(m_Scene, spawned, "Drop Mesh"));
+                                        }
+                                        SetSelectedEntity(spawned);
+                                    }
+                                }
                             }
                         }
 
@@ -776,7 +830,7 @@ namespace ignite
                 for (UUID srcUUID : draggedTopLevel)
                 {
                     Entity srcEntity = SceneManager::GetEntity(m_Scene, srcUUID);
-                    if (!srcEntity.IsValid())
+                    if (!srcEntity.IsValid() || IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, srcEntity))
                         continue;
 
                     const UUID oldParent = srcEntity.GetComponent<IDComponent>().parent;
@@ -794,7 +848,7 @@ namespace ignite
             else if (drop.targetUUID != UUID(0))
             {
                 Entity targetEntity = SceneManager::GetEntity(m_Scene, drop.targetUUID);
-                if (targetEntity.IsValid())
+                if (targetEntity.IsValid() && !IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, targetEntity))
                 {
                     UUID prevAnchor = drop.targetUUID;
                     HierarchyDropPosition curPos = drop.position;
@@ -805,7 +859,7 @@ namespace ignite
                             continue;
 
                         Entity srcEntity = SceneManager::GetEntity(m_Scene, srcUUID);
-                        if (!srcEntity.IsValid())
+                        if (!srcEntity.IsValid() || IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, srcEntity))
                             continue;
 
                         const UUID oldParent = srcEntity.GetComponent<IDComponent>().parent;
@@ -1146,10 +1200,12 @@ namespace ignite
         const auto &theme = UI::GetTheme();
         auto &idComp = entity.GetComponent<IDComponent>();
         bool isDeleting = false;
-        const bool isPrefab = idComp.IsInType(EntityType_Prefab);
+        const bool isPrefab = idComp.IsInType(EntityType_Prefab) || entity.HasComponent<PrefabComponent>();
+        const bool isPrefabChild = SceneManager::IsPrefabChild(m_Scene, entity);
+        const bool isLockedPrefabChild = IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, entity);
         const bool isFolder = idComp.IsInType(EntityType_Folder);
         const bool isSelected = m_SelectedEntities.contains(entity.GetUUID());
-        const bool isRenaming = (m_RenamingEntityUUID == idComp.uuid);
+        const bool isRenaming = !isLockedPrefabChild && (m_RenamingEntityUUID == idComp.uuid);
         const bool isEntityVisible = !entity.HasComponent<RenderingComponent>() || entity.GetComponent<RenderingComponent>().visible;
 
         if (m_TrackingSelectedEntity != UUID(0) && m_LastAutoExpandedSelection != m_TrackingSelectedEntity && HasSelectedDescendant(entity))
@@ -1166,9 +1222,9 @@ namespace ignite
             | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_LabelSpanAllColumns;
 
         const auto imguiPushId = static_cast<intptr_t>(static_cast<uint64_t>(static_cast<uint32_t>(entity)));
-        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, UI::ToImVec4(theme.secondary));
-        ImGui::PushStyleColor(ImGuiCol_Header, UI::ToImVec4(theme.secondaryHover));
-        ImGui::PushStyleColor(ImGuiCol_HeaderActive, UI::ToImVec4(theme.secondaryActive));
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, UI::ToImVec4(isPrefab ? UI::WithAlpha(UI::Accent::Prefab, 0.22f) : theme.secondary));
+        ImGui::PushStyleColor(ImGuiCol_Header, UI::ToImVec4(isPrefab ? UI::WithAlpha(UI::Accent::Prefab, 0.30f) : theme.secondaryHover));
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive, UI::ToImVec4(isPrefab ? UI::WithAlpha(UI::Accent::Prefab, 0.38f) : theme.secondaryActive));
 
         std::string nodeLabel;
         if (isRenaming)
@@ -1183,7 +1239,9 @@ namespace ignite
         else
         {
             nodeLabel = fmt::format("     {}", idComp.name);
-            glm::vec4 textCol = isSelected ? theme.primary : (isPrefab ? UI::Accent::Mesh : theme.foreground);
+            glm::vec4 textCol = isSelected
+                ? (isPrefab ? UI::Accent::Prefab : theme.primary)
+                : (isPrefab ? (isPrefabChild ? UI::WithAlpha(UI::Accent::Prefab, 0.85f) : UI::Accent::Prefab) : theme.foreground);
             if (!isEntityVisible)
             {
                 textCol = UI::WithAlpha(textCol, 0.45f);
@@ -1221,7 +1279,7 @@ namespace ignite
                 dl->AddRectFilled(
                     ImVec2(itemRectMin.x, itemRectMin.y + 1.0f),
                     ImVec2(itemRectMin.x + 2.0f, itemRectMax.y - 1.0f),
-                    UI::ToU32(theme.primary));
+                    UI::ToU32(isPrefab ? UI::Accent::Prefab : theme.primary));
             }
 
             const NodeVisual vis = GetEntityVisual(entity, opened);
@@ -1241,7 +1299,7 @@ namespace ignite
             ImGui::PushID((int)imguiPushId);
             if (UI::BeginContextMenu(idComp.name.c_str()))
             {
-                if (UI::ContextMenuBeginSubMenu("Create Child", ICON_LC_CIRCLE_PLUS, true, UI::Accent::Mesh))
+                if (!isLockedPrefabChild && UI::ContextMenuBeginSubMenu("Create Child", ICON_LC_CIRCLE_PLUS, true, UI::Accent::Mesh))
                 {
                     if (UI::ContextMenuItem("Folder", nullptr, ICON_LC_FOLDER_PLUS, false, true, UI::Accent::Folder))
                     {
@@ -1260,51 +1318,114 @@ namespace ignite
                     UI::ContextMenuEndSubMenu();
                 }
 
-                UI::ContextMenuSeparator();
-
-                if (UI::ContextMenuItem("Rename", "F2", ICON_LC_PENCIL))
+                if (isPrefab)
                 {
-                    m_RenamingEntityUUID = idComp.uuid;
-                    std::memset(m_RenameBuffer, 0, sizeof(m_RenameBuffer));
-                    std::strncpy(m_RenameBuffer, idComp.name.c_str(), sizeof(m_RenameBuffer) - 1);
-                    m_FocusRenameInput = true;
-                }
+                    Entity prefabRoot = SceneManager::FindPrefabInstanceRoot(m_Scene, entity);
+                    if (!prefabRoot.IsValid())
+                        prefabRoot = entity;
 
-                if (UI::ContextMenuItem("Duplicate", "Ctrl+D", ICON_LC_COPY, false, true, UI::Accent::Camera))
-                {
-                    if (!m_SelectedEntities.contains(idComp.uuid))
+                    const AssetHandle prefabHandle = entity.HasComponent<PrefabComponent>()
+                        ? entity.GetComponent<PrefabComponent>().prefabHandle
+                        : (prefabRoot.HasComponent<PrefabComponent>() ? prefabRoot.GetComponent<PrefabComponent>().prefabHandle : AssetHandle(0));
+
+                    if (prefabHandle != AssetHandle(0) && UI::ContextMenuItem("Open Prefab", nullptr, ICON_LC_EXTERNAL_LINK, false, true, UI::Accent::Prefab))
                     {
-                        SetSelectedEntity(entity);
+                        if (m_EditorLayer)
+                            m_EditorLayer->EnterPrefabIsolation(prefabHandle);
                     }
-                    DuplicateSelectedEntity();
-                }
-
-                if (UI::ContextMenuItem("Group Selected in New Folder", nullptr, ICON_LC_FOLDER_INPUT, false, true, UI::Accent::Folder))
-                {
-                    if (!m_SelectedEntities.contains(idComp.uuid))
+                    if (!isLockedPrefabChild && UI::ContextMenuItem("Apply Changes to Prefab", nullptr, ICON_LC_CHECK, false, true, UI::Accent::Prefab))
                     {
-                        SetSelectedEntity(entity);
+                        SceneManager::ApplyPrefabChanges(prefabRoot, m_Scene, m_EditorLayer ? m_EditorLayer->GetActiveProject().get() : nullptr);
                     }
-                    m_PendingGroupSelectionInFolder = true;
+                    if (!isLockedPrefabChild && UI::ContextMenuItem("Unpack Prefab", nullptr, ICON_LC_UNLINK, false, true, UI::Accent::Prefab))
+                    {
+                        if (SceneManager::UnpackPrefab(m_Scene, prefabRoot))
+                            SetSelectedEntity(prefabRoot);
+                    }
+                    UI::ContextMenuSeparator();
                 }
 
-                if (isFolder && UI::ContextMenuItem("Ungroup Children", nullptr, ICON_LC_FOLDER_OUTPUT, false, true, UI::Accent::Folder))
+                if (!isLockedPrefabChild && (entity.HasComponent<StaticMeshComponent>() || entity.HasComponent<SkeletalMeshComponent>()))
                 {
-                    m_PendingUngroupFolderUUID = idComp.uuid;
+                    bool canDecompose = false;
+                    AssetManager *am = AssetManager::GetInstance();
+                    if (entity.HasComponent<StaticMeshComponent>())
+                    {
+                        const auto &smc = entity.GetComponent<StaticMeshComponent>();
+                        if (Ref<StaticMesh> sm = am ? am->GetAssetImmediate<StaticMesh>(smc.handle) : nullptr)
+                        {
+                            canDecompose = (sm->GetPrefabHandle() != AssetHandle(0)) || (sm->GetHierarchyNodes().size() > 1) || (sm->GetMeshInstances().size() > 1);
+                        }
+                    }
+                    else if (entity.HasComponent<SkeletalMeshComponent>())
+                    {
+                        const auto &smc = entity.GetComponent<SkeletalMeshComponent>();
+                        if (Ref<SkeletalMesh> sm = am ? am->GetAssetImmediate<SkeletalMesh>(smc.handle) : nullptr)
+                        {
+                            canDecompose = (sm->GetPrefabHandle() != AssetHandle(0)) || (sm->GetHierarchyNodes().size() > 1) || (sm->GetMeshInstances().size() > 1);
+                        }
+                    }
+
+                    if (canDecompose && UI::ContextMenuItem("Extract / Decompose Mesh", nullptr, ICON_LC_LAYERS, false, true, UI::Accent::Mesh))
+                    {
+                        SceneManager::DecomposeMeshEntity(m_Scene, entity, m_EditorLayer ? m_EditorLayer->GetActiveProject().get() : nullptr);
+                    }
                 }
 
-                UI::ContextMenuSeparator();
+                if (!isLockedPrefabChild)
+                {
+                    UI::ContextMenuSeparator();
 
-                std::vector<UUID> deleteCandidates = GetOrderedSelectedUUIDs();
-                if (std::find(deleteCandidates.begin(), deleteCandidates.end(), idComp.uuid) == deleteCandidates.end())
-                {
-                    deleteCandidates.push_back(idComp.uuid);
-                }
-                const auto deletString = std::format("Delete ({})", deleteCandidates.size());
-                if (UI::ContextMenuItem(deletString.c_str(), "Del", ICON_LC_TRASH_2, true))
-                {
-                    m_PendingDeleteUUIDs = std::move(deleteCandidates);
-                    isDeleting = true;
+                    if (UI::ContextMenuItem("Rename", "F2", ICON_LC_PENCIL))
+                    {
+                        m_RenamingEntityUUID = idComp.uuid;
+                        std::memset(m_RenameBuffer, 0, sizeof(m_RenameBuffer));
+                        std::strncpy(m_RenameBuffer, idComp.name.c_str(), sizeof(m_RenameBuffer) - 1);
+                        m_FocusRenameInput = true;
+                    }
+
+                    if (UI::ContextMenuItem("Duplicate", "Ctrl+D", ICON_LC_COPY, false, true, UI::Accent::Camera))
+                    {
+                        if (!m_SelectedEntities.contains(idComp.uuid))
+                        {
+                            SetSelectedEntity(entity);
+                        }
+                        DuplicateSelectedEntity();
+                    }
+
+                    if (UI::ContextMenuItem("Group Selected in New Folder", nullptr, ICON_LC_FOLDER_INPUT, false, true, UI::Accent::Folder))
+                    {
+                        if (!m_SelectedEntities.contains(idComp.uuid))
+                        {
+                            SetSelectedEntity(entity);
+                        }
+                        m_PendingGroupSelectionInFolder = true;
+                    }
+
+                    if (isFolder && UI::ContextMenuItem("Ungroup Children", nullptr, ICON_LC_FOLDER_OUTPUT, false, true, UI::Accent::Folder))
+                    {
+                        m_PendingUngroupFolderUUID = idComp.uuid;
+                    }
+
+                    UI::ContextMenuSeparator();
+
+                    std::vector<UUID> deleteCandidates;
+                    for (UUID cand : GetOrderedSelectedUUIDs())
+                    {
+                        Entity ce = SceneManager::GetEntity(m_Scene, cand);
+                        if (ce.IsValid() && !IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, ce))
+                            deleteCandidates.push_back(cand);
+                    }
+                    if (std::find(deleteCandidates.begin(), deleteCandidates.end(), idComp.uuid) == deleteCandidates.end())
+                    {
+                        deleteCandidates.push_back(idComp.uuid);
+                    }
+                    const auto deletString = std::format("Delete ({})", deleteCandidates.size());
+                    if (UI::ContextMenuItem(deletString.c_str(), "Del", ICON_LC_TRASH_2, true))
+                    {
+                        m_PendingDeleteUUIDs = std::move(deleteCandidates);
+                        isDeleting = true;
+                    }
                 }
 
                 UI::EndContextMenu();
@@ -1315,7 +1436,7 @@ namespace ignite
         if (!isDeleting && !isRenaming)
         {
             // drag and drop source
-            if (isPrefab == false && ImGui::BeginDragDropSource())
+            if (!isLockedPrefabChild && ImGui::BeginDragDropSource())
             {
                 std::vector<UUID> selectedUUIDs;
                 selectedUUIDs.reserve(m_SelectedEntities.size() + 1);
@@ -1349,7 +1470,7 @@ namespace ignite
             }
 
             // 3-zone target drop (Above / Inside / Below)
-            if (isPrefab == false && ImGui::BeginDragDropTarget())
+            if (!isLockedPrefabChild && ImGui::BeginDragDropTarget())
             {
                 if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_ENTITY_SOURCE_ITEM,
                     ImGuiDragDropFlags_AcceptPeekOnly | ImGuiDragDropFlags_AcceptNoDrawDefaultRect))
@@ -1413,6 +1534,35 @@ namespace ignite
                                     SetSelectedEntity(instantiated);
                                     SetHierarchyDirty();
                                 }
+                            }
+                        }
+                        else if (metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh)
+                        {
+                            Ref<Mesh> meshAsset = am ? am->GetAssetImmediate<Mesh>(handle) : nullptr;
+                            Entity spawned;
+                            if (meshAsset && meshAsset->GetPrefabHandle() != AssetHandle(0))
+                            {
+                                if (Ref<Prefab> prefab = am->GetAssetImmediate<Prefab>(meshAsset->GetPrefabHandle()))
+                                {
+                                    spawned = SceneManager::InstantiatePrefab(m_Scene, prefab, entity);
+                                }
+                            }
+                            if (!spawned.IsValid())
+                            {
+                                const std::string meshName = am ? am->GetAssetDisplayName(handle) : "Mesh";
+                                spawned = SceneManager::CreateMesh(m_Scene, meshName.empty() ? "Mesh" : meshName);
+                                if (metadata.type == AssetType::StaticMesh)
+                                    spawned.AddOrReplaceComponent<StaticMeshComponent>().handle = handle;
+                                else
+                                    spawned.AddOrReplaceComponent<SkeletalMeshComponent>().handle = handle;
+                                SceneManager::AddChild(m_Scene, entity, spawned);
+                            }
+                            if (spawned.IsValid())
+                            {
+                                if (!m_Scene->IsRunning())
+                                    CommandManager::AddCommand(CreateScope<EntityCreateCommand>(m_Scene, spawned, "Drop Mesh"));
+                                SetSelectedEntity(spawned);
+                                SetHierarchyDirty();
                             }
                         }
                         else if (metadata.type == AssetType::Material)
@@ -1571,6 +1721,38 @@ namespace ignite
             const float nameFieldW = isFolderEntity
                 ? -1.0f
                 : std::max(60.0f, ImGui::GetContentRegionAvail().x - addBtnW - 6.0f * scale);
+
+            const bool isLockedPrefabChild = IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, selectedEntity);
+
+            if (isLockedPrefabChild)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text, UI::ToImVec4(UI::Accent::Prefab));
+                ImGui::TextWrapped(ICON_LC_LOCK " Prefab child is locked. Open the Prefab asset or Unpack Prefab to modify.");
+                ImGui::PopStyleColor();
+
+                Entity prefabRoot = SceneManager::FindPrefabInstanceRoot(m_Scene, selectedEntity);
+                const AssetHandle prefabHandle = selectedEntity.HasComponent<PrefabComponent>()
+                    ? selectedEntity.GetComponent<PrefabComponent>().prefabHandle
+                    : (prefabRoot.IsValid() && prefabRoot.HasComponent<PrefabComponent>() ? prefabRoot.GetComponent<PrefabComponent>().prefabHandle : AssetHandle(0));
+
+                if (prefabHandle != AssetHandle(0) && UI::Button("Open Prefab", UI::ButtonVariant::Secondary, UI::ButtonSize::Small, ImVec2(0.0f, 22.0f), ICON_LC_EXTERNAL_LINK))
+                {
+                    if (m_EditorLayer)
+                        m_EditorLayer->EnterPrefabIsolation(prefabHandle);
+                }
+                if (prefabRoot.IsValid())
+                {
+                    if (prefabHandle != AssetHandle(0))
+                        ImGui::SameLine(0.0f, 6.0f);
+                    if (UI::Button("Unpack Prefab", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(0.0f, 22.0f), ICON_LC_UNLINK))
+                    {
+                        if (SceneManager::UnpackPrefab(m_Scene, prefabRoot))
+                            SetSelectedEntity(selectedEntity);
+                    }
+                }
+                ImGui::Separator();
+                ImGui::BeginDisabled();
+            }
 
             if (UI::TextField("##label", buffer, sizeof(buffer), "Entity name...", ImVec2(nameFieldW, headerH), nullptr, false, ImGuiInputTextFlags_EnterReturnsTrue))
             {
@@ -1800,8 +1982,11 @@ namespace ignite
                 ImGui::SameLine(0.0f, 4.0f);
                 if (UI::Button("Unpack", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(0.0f, 22.0f), ICON_LC_UNLINK))
                 {
-                    selectedEntity.RemoveComponent<PrefabComponent>();
-                    SetSelectedEntity(selectedEntity);
+                    Entity root = SceneManager::FindPrefabInstanceRoot(m_Scene, selectedEntity);
+                    if (!root.IsValid())
+                        root = selectedEntity;
+                    if (SceneManager::UnpackPrefab(m_Scene, root))
+                        SetSelectedEntity(selectedEntity);
                 }
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
                 {
@@ -2510,8 +2695,6 @@ namespace ignite
                                 std::string submeshName = instance->GetName();
                                 if (submeshName.empty())
                                     submeshName = "Submesh " + std::to_string(i);
-                                else
-                                    submeshName = std::format("{} ({})", submeshName, i);
 
                                 const AssetHandle matHandle = c.ResolveMaterialHandle(i, instance->GetMaterialAssetHandle());
                                 const std::string slotId = std::format("StaticMat_{}", i);
@@ -2689,8 +2872,6 @@ namespace ignite
                                 std::string submeshName = instance->GetName();
                                 if (submeshName.empty())
                                     submeshName = "Submesh " + std::to_string(i);
-                                else
-                                    submeshName = std::format("{} ({})", submeshName, i);
 
                                 const AssetHandle matHandle = c.ResolveMaterialHandle(i, instance->GetMaterialAssetHandle());
                                 const std::string slotId = std::format("SkelMat_{}", i);
@@ -4929,9 +5110,9 @@ namespace ignite
                     }
 
                     int res = static_cast<int>(c.resolution);
-                    if (UI::DrawIntControl("Resolution", &res, 1, 16, 2048))
+                    if (UI::DrawIntControl("Resolution", &res, 1, 16, 4096))
                     {
-                        c.resolution = static_cast<uint32_t>(std::max(16, res));
+                        c.resolution = static_cast<uint32_t>(std::clamp(res, 16, 4096));
                         if (!c.data)
                         {
                             c.data = CreateRef<TerrainData>();
@@ -5042,6 +5223,316 @@ namespace ignite
                             }
                         }
                     });
+
+                    ImGui::TreePop();
+                }
+
+                if (c.data && ImGui::TreeNodeEx("Layers & Auto-Texturing", ImGuiTreeNodeFlags_None))
+                {
+                    UI::DrawFloatControl("Auto-Rule Blend", &c.autoRuleBlend, 0.02f, 0.0f, 1.0f);
+
+                    if (c.data->layers.size() < kMaxTerrainLayers)
+                    {
+                        if (UI::Button("Add Layer", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(110.0f, 22.0f), ICON_LC_PLUS))
+                        {
+                            TerrainLayer nl;
+                            nl.name = "Layer " + std::to_string(c.data->layers.size());
+                            c.data->layers.push_back(nl);
+                            c.data->dirty = true;
+                        }
+                        ImGui::SameLine(0.0f, 6.0f);
+                    }
+                    if (UI::Button("Bake Rules to Splat", UI::ButtonVariant::Secondary, UI::ButtonSize::Small, ImVec2(160.0f, 22.0f), ICON_LC_PAINTBRUSH))
+                    {
+                        TerrainBuilder::BakeAutoRulesToSplat(*c.data);
+                    }
+
+                    auto drawTexSlot = [&](const char *slotLabel, AssetHandle &handle, const char *idSuffix)
+                    {
+                        std::string texName = assetManager->GetAssetDisplayName(handle);
+                        if (texName.empty()) texName = "None";
+                        UI::DrawButtonWithColumn(slotLabel, texName.c_str(), nullptr, [&]()
+                        {
+                            if (ImGui::BeginDragDropTarget())
+                            {
+                                if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_CONTENT_BROWSER_ITEM))
+                                {
+                                    AssetHandle h = *static_cast<AssetHandle *>(payload->Data);
+                                    if (assetManager->GetMetaData(h).type == AssetType::Texture)
+                                    {
+                                        handle = h;
+                                        c.data->dirty = true;
+                                    }
+                                }
+                                ImGui::EndDragDropTarget();
+                            }
+                            if (handle != AssetHandle(0))
+                            {
+                                ImGui::SameLine(0.0f, 4.0f);
+                                std::string btnId = std::string("##Clear") + idSuffix;
+                                if (UI::IconButton(btnId.c_str(), ICON_LC_X, UI::ButtonVariant::Outline, UI::ButtonSize::IconSm, "Clear"))
+                                {
+                                    handle = AssetHandle(0);
+                                    c.data->dirty = true;
+                                }
+                            }
+                        });
+                    };
+
+                    int removeIdx = -1;
+                    for (size_t li = 0; li < c.data->layers.size(); ++li)
+                    {
+                        auto &layer = c.data->layers[li];
+                        ImGui::PushID(static_cast<int>(li));
+                        const std::string header = "[" + std::to_string(li) + "] " + layer.name;
+                        if (ImGui::TreeNode(header.c_str()))
+                        {
+                            UI::DrawColorVec4("Tint", layer.tint);
+                            UI::DrawFloatControl("UV Scale", &layer.uvScale, 0.5f, 0.1f, 256.0f);
+                            UI::DrawFloatControl("Triplanar Threshold", &layer.triplanarThreshold, 0.02f, 0.0f, 1.0f);
+                            UI::DrawFloatControl("Height Contrast", &layer.heightContrast, 0.02f, 0.0f, 2.0f);
+
+                            drawTexSlot("Albedo", layer.albedoHandle, "Alb");
+                            drawTexSlot("Normal", layer.normalHandle, "Nrm");
+                            drawTexSlot("ORM (AO/Rough/H)", layer.ormHandle, "Orm");
+
+                            ImGui::SeparatorText("Slope / Height Rules");
+                            UI::DrawFloatControl("Rule Weight", &layer.rule.ruleWeight, 0.02f, 0.0f, 2.0f);
+                            UI::DrawFloatControl("Min Slope (deg)", &layer.rule.minSlopeDeg, 1.0f, 0.0f, 90.0f);
+                            UI::DrawFloatControl("Max Slope (deg)", &layer.rule.maxSlopeDeg, 1.0f, 0.0f, 90.0f);
+                            UI::DrawFloatControl("Slope Blend (deg)", &layer.rule.slopeBlendDeg, 0.5f, 0.0f, 45.0f);
+                            UI::DrawFloatControl("Min Height (0-1)", &layer.rule.minHeightNorm, 0.02f, 0.0f, 1.0f);
+                            UI::DrawFloatControl("Max Height (0-1)", &layer.rule.maxHeightNorm, 0.02f, 0.0f, 1.0f);
+                            UI::DrawFloatControl("Height Blend", &layer.rule.heightBlend, 0.01f, 0.0f, 0.5f);
+                            UI::DrawFloatControl("Noise Breakup", &layer.rule.noiseBreakup, 0.02f, 0.0f, 1.0f);
+                            UI::DrawFloatControl("Priority", &layer.rule.priority, 0.1f, 0.0f, 10.0f);
+
+                            if (c.data->layers.size() > 1 && UI::Button("Remove Layer", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(-1.0f, 22.0f), ICON_LC_TRASH_2))
+                            {
+                                removeIdx = static_cast<int>(li);
+                            }
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                    }
+
+                    if (removeIdx >= 0 && removeIdx < static_cast<int>(c.data->layers.size()))
+                    {
+                        c.data->layers.erase(c.data->layers.begin() + removeIdx);
+                        c.data->dirty = true;
+                    }
+
+                    ImGui::TreePop();
+                }
+
+                if (ImGui::TreeNodeEx("LOD, Culling & Streaming", ImGuiTreeNodeFlags_None))
+                {
+                    UI::DrawFloatControl("LOD Max Pixel Error", &c.lodMaxPixelError, 0.25f, 0.25f, 32.0f);
+                    UI::DrawFloatControl("LOD Bias", &c.lodBias, 0.1f, -4.0f, 4.0f);
+                    UI::DrawFloatControl("Skirt Depth", &c.skirtDepth, 0.25f, 0.0f, 50.0f);
+                    UI::DrawFloatControl("Max Visible Distance", &c.maxVisibleDistance, 25.0f, 50.0f, 20000.0f);
+                    UI::DrawSwitch("Frustum Culling", &c.enableFrustumCulling);
+                    UI::DrawSwitch("Horizon Culling", &c.enableHorizonCulling);
+                    UI::DrawSwitch("Max-Z Hi-Z Culling", &c.enableHiZCulling);
+                    UI::DrawSwitch("Tile Streaming (4k)", &c.enableTileStreaming);
+                    UI::DrawSwitch("Runtime Virtual Texture (RVT)", &c.enableRVT);
+                    UI::DrawSwitch("Foliage Scattering", &c.foliageEnabled);
+
+                    if (auto *sr = m_Scene ? m_Scene->GetSceneRenderer() : nullptr)
+                    {
+                        const auto &st = sr->GetLastFramePacket().stats;
+                        ImGui::TextDisabled("Chunks Drawn: %u | Culled: %u | Tris: %u",
+                            st.terrainChunksDrawn, st.terrainChunksCulled, st.terrainTrianglesDrawn);
+                        ImGui::TextDisabled("LODs [0..4]: %u / %u / %u / %u / %u",
+                            st.terrainChunksPerLod[0], st.terrainChunksPerLod[1], st.terrainChunksPerLod[2],
+                            st.terrainChunksPerLod[3], st.terrainChunksPerLod[4]);
+                    }
+
+                    ImGui::TreePop();
+                }
+
+                if (c.data && ImGui::TreeNodeEx("Foliage Palette", ImGuiTreeNodeFlags_None))
+                {
+                    if (UI::Button("Add Foliage Type", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(145.0f, 22.0f), ICON_LC_PLUS))
+                    {
+                        FoliageType ft;
+                        ft.name = "Foliage " + std::to_string(c.data->foliageTypes.size());
+                        c.data->foliageTypes.push_back(ft);
+                        c.data->dirty = true;
+                    }
+
+                    int removeFtIdx = -1;
+                    for (size_t fi = 0; fi < c.data->foliageTypes.size(); ++fi)
+                    {
+                        auto &ft = c.data->foliageTypes[fi];
+                        ImGui::PushID(static_cast<int>(fi));
+                        const std::string header = "[" + std::to_string(fi) + "] " + ft.name;
+                        if (ImGui::TreeNode(header.c_str()))
+                        {
+                            static const char *scatterModes[] = { "Procedural Dense", "Sparse Painted" };
+                            int smIdx = static_cast<int>(ft.scatterMode);
+                            if (UI::DrawComboBox("Scatter Mode", scatterModes, IM_ARRAYSIZE(scatterModes), &smIdx))
+                            {
+                                ft.scatterMode = static_cast<FoliageScatterMode>(smIdx);
+                                c.data->dirty = true;
+                            }
+
+                            UI::DrawFloatControl("Density (/m^2)", &ft.densityPerSqMeter, 0.25f, 0.05f, 64.0f);
+                            UI::DrawFloatControl("Min Scale", &ft.minScale, 0.05f, 0.1f, 10.0f);
+                            UI::DrawFloatControl("Max Scale", &ft.maxScale, 0.05f, 0.1f, 10.0f);
+                            UI::DrawFloatControl("Max Draw Distance", &ft.maxDrawDistance, 5.0f, 10.0f, 1000.0f);
+                            UI::DrawFloatControl("Min Slope (deg)", &ft.minSlopeDeg, 1.0f, 0.0f, 90.0f);
+                            UI::DrawFloatControl("Max Slope (deg)", &ft.maxSlopeDeg, 1.0f, 0.0f, 90.0f);
+                            UI::DrawFloatControl("Cluster Threshold", &ft.clusterThreshold, 0.02f, 0.0f, 1.0f);
+                            UI::DrawFloatControl("Wind Strength", &ft.windStrength, 0.02f, 0.0f, 3.0f);
+                            UI::DrawFloatControl("Wind Speed", &ft.windSpeed, 0.1f, 0.0f, 10.0f);
+                            UI::DrawColorVec4("Subsurface Tint", ft.subsurfaceTint);
+                            UI::DrawFloatControl("Terrain Color Blend", &ft.terrainColorBlend, 0.02f, 0.0f, 1.0f);
+                            UI::DrawSwitch("Cast Shadows", &ft.castShadows);
+
+                            if (UI::Button("Remove Foliage", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(-1.0f, 22.0f), ICON_LC_TRASH_2))
+                            {
+                                removeFtIdx = static_cast<int>(fi);
+                            }
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                    }
+
+                    if (removeFtIdx >= 0 && removeFtIdx < static_cast<int>(c.data->foliageTypes.size()))
+                    {
+                        c.data->foliageTypes.erase(c.data->foliageTypes.begin() + removeFtIdx);
+                        c.data->dirty = true;
+                    }
+
+                    ImGui::TreePop();
+                }
+
+                if (ImGui::TreeNodeEx("Terrain Tools", ImGuiTreeNodeFlags_DefaultOpen))
+                {
+                    const int curTool = static_cast<int>(m_TerrainEditor.toolMode);
+                    static const char *toolLabels[] = { "Off", "Sculpt", "Paint", "Foliage" };
+                    int nextTool = curTool;
+                    if (UI::DrawComboBox("Tool Mode", toolLabels, IM_ARRAYSIZE(toolLabels), &nextTool))
+                    {
+                        const TerrainToolMode newMode = static_cast<TerrainToolMode>(nextTool);
+                        m_TerrainEditor.SetToolMode(newMode);
+                        if (newMode != TerrainToolMode::None)
+                        {
+                            SetViewportMode(EditorViewportMode::Landscape);
+                        }
+                        else
+                        {
+                            SetViewportMode(EditorViewportMode::Selection);
+                        }
+                    }
+
+                    if (m_TerrainEditor.IsActive())
+                    {
+                        if (m_TerrainEditor.toolMode == TerrainToolMode::Sculpt)
+                        {
+                            static const char *sculptModes[] = { "Raise", "Lower", "Flatten", "Smooth", "Noise" };
+                            int modeIdx = 0;
+                            switch (m_TerrainEditor.brush.mode)
+                            {
+                                case BrushMode::Raise: modeIdx = 0; break;
+                                case BrushMode::Lower: modeIdx = 1; break;
+                                case BrushMode::Flatten: modeIdx = 2; break;
+                                case BrushMode::Smooth: modeIdx = 3; break;
+                                case BrushMode::Noise: modeIdx = 4; break;
+                                default: modeIdx = 0; break;
+                            }
+                            if (UI::DrawComboBox("Sculpt Mode", sculptModes, IM_ARRAYSIZE(sculptModes), &modeIdx))
+                            {
+                                static const BrushMode map[] = { BrushMode::Raise, BrushMode::Lower, BrushMode::Flatten, BrushMode::Smooth, BrushMode::Noise };
+                                m_TerrainEditor.brush.mode = map[modeIdx];
+                            }
+                        }
+                        else
+                        {
+                            static const char *paintModes[] = { "Paint", "Erase" };
+                            int pIdx = (m_TerrainEditor.brush.mode == BrushMode::Erase) ? 1 : 0;
+                            if (UI::DrawComboBox("Brush Action", paintModes, IM_ARRAYSIZE(paintModes), &pIdx))
+                            {
+                                m_TerrainEditor.brush.mode = (pIdx == 1) ? BrushMode::Erase : BrushMode::Paint;
+                            }
+                        }
+
+                        static const char *shapeLabels[] = { "Circle", "Square", "CustomAlpha", "Noise" };
+                        int shapeIdx = static_cast<int>(m_TerrainEditor.brush.shape);
+                        if (UI::DrawComboBox("Brush Shape", shapeLabels, IM_ARRAYSIZE(shapeLabels), &shapeIdx))
+                        {
+                            m_TerrainEditor.brush.shape = static_cast<BrushShape>(shapeIdx);
+                        }
+
+                        UI::DrawFloatControl("Brush Radius", &m_TerrainEditor.brush.radius, 0.5f, 0.5f, 500.0f);
+                        UI::DrawFloatControl("Brush Strength", &m_TerrainEditor.brush.strength, 0.1f, 0.05f, 100.0f);
+                        UI::DrawFloatControl("Brush Falloff", &m_TerrainEditor.brush.fallOff, 0.02f, 0.0f, 1.0f);
+
+                        if (m_TerrainEditor.toolMode == TerrainToolMode::Paint && c.data)
+                        {
+                            int layerIdx = static_cast<int>(m_TerrainEditor.activePaintLayer);
+                            const int maxLayers = std::max(1, static_cast<int>(c.data->layers.size()));
+                            if (UI::DrawIntControl("Paint Layer", &layerIdx, 1, 0, maxLayers - 1))
+                            {
+                                m_TerrainEditor.activePaintLayer = static_cast<uint32_t>(std::clamp(layerIdx, 0, static_cast<int>(kMaxTerrainLayers) - 1));
+                            }
+                        }
+                        else if (m_TerrainEditor.toolMode == TerrainToolMode::Foliage)
+                        {
+                            UI::DrawSwitch("Paint Sparse Trees/Rocks", &m_TerrainEditor.paintSparseFoliage);
+                            if (m_TerrainEditor.paintSparseFoliage && c.data && !c.data->foliageTypes.empty())
+                            {
+                                int fIdx = static_cast<int>(m_TerrainEditor.activeFoliageType);
+                                if (UI::DrawIntControl("Foliage Type", &fIdx, 1, 0, static_cast<int>(c.data->foliageTypes.size()) - 1))
+                                {
+                                    m_TerrainEditor.activeFoliageType = static_cast<uint32_t>(fIdx);
+                                }
+                            }
+                        }
+
+                        ImGui::TextDisabled("LMB: Apply | Shift+LMB: Invert | [ / ]: Radius | Esc: Exit");
+                    }
+
+                    if (c.data)
+                    {
+                        const std::string saveLabel = c.data->dirty ? "Save Terrain (.ter)*" : "Save Terrain (.ter)";
+                        if (UI::Button(saveLabel.c_str(), UI::ButtonVariant::Secondary, UI::ButtonSize::Small, ImVec2(-1.0f, 22.0f), ICON_LC_SAVE))
+                        {
+                            Project *proj = m_Scene ? m_Scene->GetProject() : nullptr;
+                            Ref<Project> activeProj = Project::GetActive();
+                            if (!proj) proj = activeProj.get();
+
+                            if (c.heightmapHandle != AssetHandle(0))
+                            {
+                                const AssetMetaData meta = assetManager->GetMetaData(c.heightmapHandle);
+                                if (!meta.filepath.empty())
+                                {
+                                    const std::filesystem::path savePath = proj ? proj->GetProjectFilepath(meta.filepath) : meta.filepath;
+                                    c.data->Serialize(savePath);
+                                    LOG_INFO("[Terrain] Saved terrain asset to {}", savePath.generic_string());
+                                }
+                            }
+                            else if (proj)
+                            {
+                                std::string entityName = selectedEntity.HasComponent<IDComponent>()
+                                    ? selectedEntity.GetComponent<IDComponent>().name
+                                    : std::string("Terrain");
+                                if (entityName.empty()) entityName = "Terrain";
+                                std::filesystem::path savePath = proj->GetAssetDirectory() / (entityName + ".ter");
+                                if (c.data->Serialize(savePath))
+                                {
+                                    AssetHandle imported = assetManager->ImportAsset(savePath);
+                                    if (imported != AssetHandle(0))
+                                    {
+                                        c.heightmapHandle = imported;
+                                        c.dirty = true;
+                                    }
+                                    LOG_INFO("[Terrain] Created & saved terrain asset to {}", savePath.generic_string());
+                                }
+                            }
+                        }
+                    }
 
                     ImGui::TreePop();
                 }
@@ -5320,6 +5811,11 @@ namespace ignite
             ImGui::PopStyleVar();
             ImGui::PopStyleColor(2);
             } // end else (!Folder)
+
+            if (isLockedPrefabChild)
+            {
+                ImGui::EndDisabled();
+            }
         }
 
         ImGui::End();
@@ -5425,7 +5921,13 @@ namespace ignite
                 {
                     ImGui::SetCursorScreenPos(ImVec2(canvasPos.x + 12.0f, canvasPos.y + 12.0f));
                     if (UI::Button("Back to Scene", UI::ButtonVariant::Secondary, UI::ButtonSize::Small, ImVec2(0.0f, 26.0f), ICON_LC_ARROW_LEFT))
-                        m_EditorLayer->ExitPrefabIsolation(true);
+                    {
+                        Application::SubmitToMainThread([editor = m_EditorLayer]()
+                        {
+                            if (editor && editor->IsInPrefabIsolation())
+                                editor->ExitPrefabIsolation(true);
+                        });
+                    }
                     if (ImGui::IsItemHovered())
                         imageHovered = false;
                 }
@@ -5578,8 +6080,91 @@ namespace ignite
                     activeSceneRenderer->SetCameraWidgetMousePosition(&m_EditorCamera, localMouseX, localMouseY, imageHovered);
                 }
 
+                // Terrain Brush Viewport Interaction (takes priority over ObjectID picking when active)
+                bool terrainBrushConsumedClick = false;
+                {
+                    Entity selEntity = GetSelectedEntity();
+                    const bool terrainToolActive = !m_Scene->IsPlaying()
+                        && selEntity.IsValid()
+                        && selEntity.HasComponent<TerrainComponent>()
+                        && m_TerrainEditor.IsActive();
+
+                    if (terrainToolActive && canvasSize.x > 0.0f && canvasSize.y > 0.0f)
+                    {
+                        auto &tc = selEntity.GetComponent<TerrainComponent>();
+                        const glm::mat4 worldMat = selEntity.GetComponent<TransformComponent>().world.GetMatrix();
+
+                        if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+                        {
+                            if (m_TerrainEditor.IsStroking())
+                                m_TerrainEditor.EndStroke(m_Scene, selEntity.GetUUID(), tc);
+                            SetViewportMode(EditorViewportMode::Selection);
+                        }
+                        else
+                        {
+                            if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket))
+                                m_TerrainEditor.AdjustRadius(-std::max(0.5f, m_TerrainEditor.brush.radius * 0.15f));
+                            if (ImGui::IsKeyPressed(ImGuiKey_RightBracket))
+                                m_TerrainEditor.AdjustRadius(std::max(0.5f, m_TerrainEditor.brush.radius * 0.15f));
+                            if (imageHovered && ImGui::GetIO().KeyCtrl && std::abs(ImGui::GetIO().MouseWheel) > 0.01f)
+                                m_TerrainEditor.AdjustRadius(ImGui::GetIO().MouseWheel * std::max(0.5f, m_TerrainEditor.brush.radius * 0.15f));
+
+                            const float ndcX = (m_ViewportData.mousePos.x / canvasSize.x) * 2.0f - 1.0f;
+                            const float ndcY = 1.0f - (m_ViewportData.mousePos.y / canvasSize.y) * 2.0f;
+                            const glm::mat4 invVP = glm::inverse(editorViewCamera->GetProjection() * editorViewCamera->GetView());
+                            glm::vec4 nearW = invVP * glm::vec4(ndcX, ndcY, 0.0f, 1.0f);
+                            glm::vec4 farW = invVP * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
+                            nearW /= std::max(1e-6f, std::abs(nearW.w)) * (nearW.w < 0.0f ? -1.0f : 1.0f);
+                            farW /= std::max(1e-6f, std::abs(farW.w)) * (farW.w < 0.0f ? -1.0f : 1.0f);
+
+                            Ray worldRay;
+                            worldRay.origin = glm::vec3(nearW);
+                            worldRay.direction = glm::normalize(glm::vec3(farW - nearW));
+
+                            m_TerrainEditor.UpdateHover(worldRay, tc, worldMat);
+
+                            const bool rightCamDrag = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+                            if (imageHovered && !rightCamDrag && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+                            {
+                                m_TerrainEditor.BeginStroke(tc, worldMat);
+                                terrainBrushConsumedClick = true;
+                            }
+
+                            if (m_TerrainEditor.IsStroking())
+                            {
+                                if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !rightCamDrag)
+                                {
+                                    const bool invert = ImGui::IsKeyDown(ImGuiKey_LeftShift) || ImGui::IsKeyDown(ImGuiKey_RightShift);
+                                    m_TerrainEditor.ContinueStroke(tc, worldMat, Application::GetDeltaTime(), invert);
+                                    terrainBrushConsumedClick = true;
+                                }
+                                else
+                                {
+                                    m_TerrainEditor.EndStroke(m_Scene, selEntity.GetUUID(), tc);
+                                }
+                            }
+
+                            if (activeSceneRenderer)
+                            {
+                                activeSceneRenderer->SetTerrainBrushPreview(m_TerrainEditor.GetBrushPreview(tc, worldMat));
+                            }
+                        }
+                    }
+                    else
+                    {
+                        if (m_TerrainEditor.IsStroking() && selEntity.IsValid() && selEntity.HasComponent<TerrainComponent>())
+                        {
+                            m_TerrainEditor.EndStroke(m_Scene, selEntity.GetUUID(), selEntity.GetComponent<TerrainComponent>());
+                        }
+                        if (activeSceneRenderer)
+                        {
+                            activeSceneRenderer->SetTerrainBrushPreview(TerrainBrushPreview{});
+                        }
+                    }
+                }
+
                 // Mouse picking from viewport object-id attachment (on mouse down only)
-                if (!m_Scene->IsPlaying())
+                if (!m_Scene->IsPlaying() && !terrainBrushConsumedClick)
                 {
                     if (imageHovered && (mouseDown || mouseDoubleDown) && !m_Gizmo.IsManipulating() && !m_Gizmo.IsHovered())
                     {
@@ -5742,6 +6327,34 @@ namespace ignite
                                                 }
                                                 SetSelectedEntity(instantiated);
                                             }
+                                        }
+                                    }
+                                    else if (metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh)
+                                    {
+                                        AssetManager *am = AssetManager::GetInstance();
+                                        Ref<Mesh> meshAsset = am ? am->GetAssetImmediate<Mesh>(*handle) : nullptr;
+                                        Entity spawned;
+                                        if (meshAsset && meshAsset->GetPrefabHandle() != AssetHandle(0))
+                                        {
+                                            if (Ref<Prefab> prefab = am->GetAssetImmediate<Prefab>(meshAsset->GetPrefabHandle()))
+                                            {
+                                                spawned = Prefab::Instantiate(prefab, m_Scene);
+                                            }
+                                        }
+                                        if (!spawned.IsValid())
+                                        {
+                                            const std::string meshName = am ? am->GetAssetDisplayName(*handle) : "Mesh";
+                                            spawned = SceneManager::CreateMesh(m_Scene, meshName.empty() ? "Mesh" : meshName);
+                                            if (metadata.type == AssetType::StaticMesh)
+                                                spawned.AddOrReplaceComponent<StaticMeshComponent>().handle = *handle;
+                                            else
+                                                spawned.AddOrReplaceComponent<SkeletalMeshComponent>().handle = *handle;
+                                        }
+                                        if (spawned.IsValid())
+                                        {
+                                            if (!m_Scene->IsRunning())
+                                                CommandManager::AddCommand(CreateScope<EntityCreateCommand>(m_Scene, spawned, "Drop Mesh"));
+                                            SetSelectedEntity(spawned);
                                         }
                                     }
                                     else if (metadata.type == AssetType::Material && target && target->sceneRT)
@@ -6500,63 +7113,158 @@ namespace ignite
 
         ImGui::SameLine();
 
+        // Editing Mode Dropdown (Selection / Landscape)
+        {
+            static const char *modeNames[] = { "Selection", "Landscape" };
+            int modeIdx = static_cast<int>(m_Data.viewportMode);
+            ImGui::SetNextItemWidth(108.0f);
+            if (ImGui::Combo("##EditorViewportMode", &modeIdx, modeNames, IM_ARRAYSIZE(modeNames)))
+            {
+                SetViewportMode(static_cast<EditorViewportMode>(modeIdx));
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Switch between Entity Selection & Landscape Editing");
+            }
+        }
+
+        ImGui::SameLine();
+
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2, 2));
 
-        if (UI::IconButton("Picking", ICON_LC_MOUSE_POINTER_2, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Pick Entity", m_Data.gizmoOp == GizmoOperation::NONE))
-            SetGizmoOperation(GizmoOperation::NONE);
-
-        ImGui::SameLine();
-        if (UI::IconButton("Translate", ICON_LC_MOVE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Translate Entity", m_Data.gizmoOp == GizmoOperation::TRANSLATE))
-            SetGizmoOperation(GizmoOperation::TRANSLATE);
-
-        ImGui::SameLine();
-        if (UI::IconButton("Rotate", ICON_LC_ROTATE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Rotate Entity", m_Data.gizmoOp == GizmoOperation::ROTATE))
-            SetGizmoOperation(GizmoOperation::ROTATE);
-
-        ImGui::SameLine();
-        if (UI::IconButton("Scale", ICON_LC_SCALE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Scale Entity", m_Data.gizmoOp == GizmoOperation::SCALE))
-            SetGizmoOperation(GizmoOperation::SCALE);
-
+        if (m_Data.viewportMode == EditorViewportMode::Selection)
         {
+            if (UI::IconButton("Picking", ICON_LC_MOUSE_POINTER_2, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Pick Entity", m_Data.gizmoOp == GizmoOperation::NONE))
+                SetGizmoOperation(GizmoOperation::NONE);
+
             ImGui::SameLine();
-            if (UI::IconButton("2D Bounds", ICON_LC_SQUARE, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "2D Bounds", m_Data.gizmoOp == GizmoOperation::BOUND_SIZING_2D))
-                SetGizmoOperation(GizmoOperation::BOUND_SIZING_2D);
-        }
+            if (UI::IconButton("Translate", ICON_LC_MOVE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Translate Entity", m_Data.gizmoOp == GizmoOperation::TRANSLATE))
+                SetGizmoOperation(GizmoOperation::TRANSLATE);
 
-        if (m_EditorCamera.GetNavigationMode() != EditorCamera::NavigationMode::Mode2D)
-        {
             ImGui::SameLine();
-            if (UI::IconButton("3D Bounds", ICON_LC_CUBOID, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "3D Bounds", m_Data.gizmoOp == GizmoOperation::BOUND_SIZING_3D))
-                SetGizmoOperation(GizmoOperation::BOUND_SIZING_3D);
+            if (UI::IconButton("Rotate", ICON_LC_ROTATE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Rotate Entity", m_Data.gizmoOp == GizmoOperation::ROTATE))
+                SetGizmoOperation(GizmoOperation::ROTATE);
+
+            ImGui::SameLine();
+            if (UI::IconButton("Scale", ICON_LC_SCALE_3D, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Scale Entity", m_Data.gizmoOp == GizmoOperation::SCALE))
+                SetGizmoOperation(GizmoOperation::SCALE);
+
+            {
+                ImGui::SameLine();
+                if (UI::IconButton("2D Bounds", ICON_LC_SQUARE, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "2D Bounds", m_Data.gizmoOp == GizmoOperation::BOUND_SIZING_2D))
+                    SetGizmoOperation(GizmoOperation::BOUND_SIZING_2D);
+            }
+
+            if (m_EditorCamera.GetNavigationMode() != EditorCamera::NavigationMode::Mode2D)
+            {
+                ImGui::SameLine();
+                if (UI::IconButton("3D Bounds", ICON_LC_CUBOID, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "3D Bounds", m_Data.gizmoOp == GizmoOperation::BOUND_SIZING_3D))
+                    SetGizmoOperation(GizmoOperation::BOUND_SIZING_3D);
+            }
+
+            ImGui::SameLine();
+            ImGui::Spacing();
+            ImGui::SameLine();
+
+            const bool isLocal = m_Gizmo.GetMode() == GizmoMode::LOCAL;
+            if (UI::Button(isLocal ? "Local" : "World", isLocal ? UI::ButtonVariant::Ghost : UI::ButtonVariant::Primary, UI::ButtonSize::IconMd, ImVec2(0.0f, 0.0f), isLocal ? ICON_LC_MOVE_3D : ICON_LC_GLOBE))
+                SetGizmoMode(isLocal ? GizmoMode::WORLD : GizmoMode::LOCAL);
+
+            ImGui::PopStyleVar(2);
+
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(90.0f);
+            switch (m_Gizmo.GetOperation())
+            {
+            default:
+            case GizmoOperation::TRANSLATE:
+                ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[0], 0.05f, 0.0f, 100.0f, "Snap %.2f");
+                break;
+            case GizmoOperation::ROTATE:
+                ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[1], 0.05f, 0.0f, 100.0f, "Snap %.2f");
+                break;
+            case GizmoOperation::SCALE:
+            case GizmoOperation::BOUND_SIZING_2D:
+            case GizmoOperation::BOUND_SIZING_3D:
+                ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[2], 0.05f, 0.0f, 100.0f, "Snap %.2f");
+                break;
+            }
         }
-
-        ImGui::SameLine();
-        ImGui::Spacing();
-        ImGui::SameLine();
-
-        const bool isLocal = m_Gizmo.GetMode() == GizmoMode::LOCAL;
-        if (UI::Button(isLocal ? "Local" : "World", isLocal ? UI::ButtonVariant::Ghost : UI::ButtonVariant::Primary, UI::ButtonSize::IconMd, ImVec2(0.0f, 0.0f), isLocal ? ICON_LC_MOVE_3D : ICON_LC_GLOBE))
-            SetGizmoMode(isLocal ? GizmoMode::WORLD : GizmoMode::LOCAL);
-
-        ImGui::PopStyleVar(2);
-
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(90.0f);
-        switch (m_Gizmo.GetOperation())
+        else // EditorViewportMode::Landscape
         {
-        default:
-        case GizmoOperation::TRANSLATE:
-            ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[0], 0.05f, 0.0f, 100.0f, "Snap %.2f");
-            break;
-        case GizmoOperation::ROTATE:
-            ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[1], 0.05f, 0.0f, 100.0f, "Snap %.2f");
-            break;
-        case GizmoOperation::SCALE:
-        case GizmoOperation::BOUND_SIZING_2D:
-        case GizmoOperation::BOUND_SIZING_3D:
-            ImGui::DragFloat("##GizmoSnapping", &m_ViewportData.snapValues[2], 0.05f, 0.0f, 100.0f, "Snap %.2f");
-            break;
+            if (UI::IconButton("Sculpt", ICON_LC_MOUNTAIN, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Sculpt Terrain", m_TerrainEditor.toolMode == TerrainToolMode::Sculpt))
+                m_TerrainEditor.SetToolMode(TerrainToolMode::Sculpt);
+
+            ImGui::SameLine();
+            if (UI::IconButton("Paint", ICON_LC_PAINTBRUSH, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Paint Terrain Layers", m_TerrainEditor.toolMode == TerrainToolMode::Paint))
+                m_TerrainEditor.SetToolMode(TerrainToolMode::Paint);
+
+            ImGui::SameLine();
+            if (UI::IconButton("Foliage", ICON_LC_TREES, UI::ButtonVariant::Ghost, UI::ButtonSize::IconMd, "Paint Foliage", m_TerrainEditor.toolMode == TerrainToolMode::Foliage))
+                m_TerrainEditor.SetToolMode(TerrainToolMode::Foliage);
+
+            ImGui::PopStyleVar(2);
+
+            ImGui::SameLine();
+            if (m_TerrainEditor.toolMode == TerrainToolMode::Sculpt)
+            {
+                static const char *sculptModes[] = { "Raise", "Lower", "Flatten", "Smooth", "Noise" };
+                int mIdx = 0;
+                switch (m_TerrainEditor.brush.mode)
+                {
+                    case BrushMode::Raise: mIdx = 0; break;
+                    case BrushMode::Lower: mIdx = 1; break;
+                    case BrushMode::Flatten: mIdx = 2; break;
+                    case BrushMode::Smooth: mIdx = 3; break;
+                    case BrushMode::Noise: mIdx = 4; break;
+                    default: mIdx = 0; break;
+                }
+                ImGui::SetNextItemWidth(85.0f);
+                if (ImGui::Combo("##LandscapeSculptMode", &mIdx, sculptModes, IM_ARRAYSIZE(sculptModes)))
+                {
+                    static const BrushMode map[] = { BrushMode::Raise, BrushMode::Lower, BrushMode::Flatten, BrushMode::Smooth, BrushMode::Noise };
+                    m_TerrainEditor.brush.mode = map[mIdx];
+                }
+            }
+            else
+            {
+                static const char *paintModes[] = { "Paint", "Erase" };
+                int pIdx = (m_TerrainEditor.brush.mode == BrushMode::Erase) ? 1 : 0;
+                ImGui::SetNextItemWidth(76.0f);
+                if (ImGui::Combo("##LandscapePaintMode", &pIdx, paintModes, IM_ARRAYSIZE(paintModes)))
+                {
+                    m_TerrainEditor.brush.mode = (pIdx == 1) ? BrushMode::Erase : BrushMode::Paint;
+                }
+            }
+
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(78.0f);
+            ImGui::DragFloat("##LandscapeRadius", &m_TerrainEditor.brush.radius, 0.5f, 0.5f, 500.0f, "R %.1f");
+
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(78.0f);
+            ImGui::DragFloat("##LandscapeStrength", &m_TerrainEditor.brush.strength, 0.1f, 0.05f, 100.0f, "S %.1f");
+
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(72.0f);
+            ImGui::DragFloat("##LandscapeFalloff", &m_TerrainEditor.brush.fallOff, 0.02f, 0.0f, 1.0f, "F %.2f");
+
+            if (!GetSelectedEntity().IsValid() || !GetSelectedEntity().HasComponent<TerrainComponent>())
+            {
+                ImGui::SameLine();
+                if (UI::Button("Create Terrain", UI::ButtonVariant::Primary, UI::ButtonSize::Small, ImVec2(0.0f, 0.0f), ICON_LC_PLUS))
+                {
+                    Entity tEnt = SceneManager::CreateEmptyEntity(m_Scene, "Terrain");
+                    if (tEnt.IsValid())
+                    {
+                        auto &tc = tEnt.AddComponent<TerrainComponent>();
+                        tc.data = CreateRef<TerrainData>();
+                        tc.data->InitFlat(tc.resolution, tc.worldSize, tc.maxHeight);
+                        SetSelectedEntity(tEnt);
+                    }
+                }
+            }
         }
         ImGui::SameLine();
 
@@ -6850,10 +7558,212 @@ namespace ignite
         return AABB(glm::vec3(0.0f), glm::vec3(1.0f));
     }
 
+    void ScenePanel::SetViewportMode(EditorViewportMode mode)
+    {
+        m_Data.viewportMode = mode;
+        if (mode == EditorViewportMode::Landscape)
+        {
+            Entity sel = GetSelectedEntity();
+            if ((!sel.IsValid() || !sel.HasComponent<TerrainComponent>()) && m_Scene && m_Scene->registry)
+            {
+                auto view = m_Scene->registry->view<TerrainComponent>();
+                for (entt::entity e : view)
+                {
+                    SetSelectedEntity(Entity{ e, m_Scene });
+                    break;
+                }
+            }
+            if (m_TerrainEditor.toolMode == TerrainToolMode::None)
+            {
+                m_TerrainEditor.SetToolMode(TerrainToolMode::Sculpt);
+            }
+            SetGizmoOperation(GizmoOperation::NONE);
+        }
+        else
+        {
+            Entity sel = GetSelectedEntity();
+            if (m_TerrainEditor.IsStroking() && sel.IsValid() && sel.HasComponent<TerrainComponent>())
+            {
+                m_TerrainEditor.EndStroke(m_Scene, sel.GetUUID(), sel.GetComponent<TerrainComponent>());
+            }
+            m_TerrainEditor.SetToolMode(TerrainToolMode::None);
+        }
+    }
+
     void ScenePanel::SubmitGizmoForRender(SceneRenderer *renderer, ICamera *camera)
     {
         if (!renderer)
         {
+            return;
+        }
+
+        if (m_Scene && !m_Scene->IsPlaying() && m_Data.viewportMode == EditorViewportMode::Landscape && m_TerrainEditor.IsActive() && camera)
+        {
+            Entity sel = GetSelectedEntity();
+            if (sel.IsValid() && sel.HasComponent<TerrainComponent>() && m_TerrainEditor.hasHoverHit)
+            {
+                const auto &tc = sel.GetComponent<TerrainComponent>();
+                if (tc.data)
+                {
+                    const glm::mat4 worldMat = sel.GetComponent<TransformComponent>().world.GetMatrix();
+                    const glm::mat4 invWorld = glm::inverse(worldMat);
+                    const glm::vec3 localHit = glm::vec3(invWorld * glm::vec4(m_TerrainEditor.hoverWorldPos, 1.0f));
+
+                    const bool invert = (ImGui::GetCurrentContext() != nullptr) && (ImGui::GetIO().KeyShift);
+                    const bool isLower = (m_TerrainEditor.toolMode == TerrainToolMode::Sculpt)
+                        && ((m_TerrainEditor.brush.mode == BrushMode::Lower && !invert) || (m_TerrainEditor.brush.mode == BrushMode::Raise && invert));
+                    const bool isErase = (m_TerrainEditor.toolMode != TerrainToolMode::Sculpt)
+                        && ((m_TerrainEditor.brush.mode == BrushMode::Erase && !invert) || (m_TerrainEditor.brush.mode == BrushMode::Paint && invert));
+
+                    glm::vec4 primaryColor(0.15f, 0.88f, 1.0f, 1.0f);
+                    if (isLower || isErase)
+                        primaryColor = glm::vec4(1.0f, 0.35f, 0.25f, 1.0f);
+                    else if (m_TerrainEditor.toolMode == TerrainToolMode::Sculpt && m_TerrainEditor.brush.mode == BrushMode::Flatten)
+                        primaryColor = glm::vec4(1.0f, 0.72f, 0.18f, 1.0f);
+                    else if (m_TerrainEditor.toolMode == TerrainToolMode::Sculpt && m_TerrainEditor.brush.mode == BrushMode::Smooth)
+                        primaryColor = glm::vec4(0.72f, 0.45f, 1.0f, 1.0f);
+                    else if (m_TerrainEditor.toolMode == TerrainToolMode::Paint)
+                        primaryColor = glm::vec4(1.0f, 0.80f, 0.20f, 1.0f);
+                    else if (m_TerrainEditor.toolMode == TerrainToolMode::Foliage)
+                        primaryColor = glm::vec4(0.28f, 0.95f, 0.40f, 1.0f);
+
+                    GizmoDrawList terrainGizmo;
+                    const float camDist = std::max(1.0f, glm::length(camera->position - m_TerrainEditor.hoverWorldPos));
+                    const float ribbonHalfWidth = std::clamp(camDist * 0.0045f, 0.06f, 0.65f);
+
+                    auto appendTerrainRing = [&](float r, float halfW, const glm::vec4 &col, bool translucent)
+                    {
+                        if (r <= 0.05f) return;
+                        constexpr int kSegs = 64;
+                        const float innerR = std::max(0.02f, r - halfW);
+                        const float outerR = r + halfW;
+                        auto &dst = translucent ? terrainGizmo.dynamicTranslucentTriangles : terrainGizmo.dynamicOpaqueTriangles;
+
+                        for (int s = 0; s < kSegs; ++s)
+                        {
+                            const float a0 = (static_cast<float>(s) / static_cast<float>(kSegs)) * glm::two_pi<float>();
+                            const float a1 = (static_cast<float>(s + 1) / static_cast<float>(kSegs)) * glm::two_pi<float>();
+                            const float c0 = std::cos(a0), s0 = std::sin(a0);
+                            const float c1 = std::cos(a1), s1 = std::sin(a1);
+
+                            auto sampleWorld = [&](float rad, float ca, float sa) -> glm::vec3
+                            {
+                                const float lx = localHit.x + ca * rad;
+                                const float lz = localHit.z + sa * rad;
+                                const float ly = tc.data->SampleHeight(lx, lz) + 0.08f;
+                                return glm::vec3(worldMat * glm::vec4(lx, ly, lz, 1.0f));
+                            };
+
+                            const glm::vec3 pIn0 = sampleWorld(innerR, c0, s0);
+                            const glm::vec3 pOut0 = sampleWorld(outerR, c0, s0);
+                            const glm::vec3 pIn1 = sampleWorld(innerR, c1, s1);
+                            const glm::vec3 pOut1 = sampleWorld(outerR, c1, s1);
+
+                            GizmoVertex v;
+                            v.normal = m_TerrainEditor.hoverWorldNormal;
+                            v.color = col;
+                            v.hoverFactor = m_TerrainEditor.IsStroking() ? 1.0f : 0.25f;
+                            v.shadingMode = 1u;
+
+                            v.position = pIn0;  dst.push_back(v);
+                            v.position = pOut0; dst.push_back(v);
+                            v.position = pOut1; dst.push_back(v);
+
+                            v.position = pIn0;  dst.push_back(v);
+                            v.position = pOut1; dst.push_back(v);
+                            v.position = pIn1;  dst.push_back(v);
+                        }
+                    };
+
+                    // Outer brush ring + inner falloff ring
+                    appendTerrainRing(m_TerrainEditor.brush.radius, ribbonHalfWidth, primaryColor, false);
+                    const float innerR = m_TerrainEditor.brush.radius * std::clamp(1.0f - m_TerrainEditor.brush.fallOff, 0.0f, 1.0f);
+                    if (innerR > 0.15f && innerR < m_TerrainEditor.brush.radius * 0.96f)
+                    {
+                        appendTerrainRing(innerR, ribbonHalfWidth * 0.7f, glm::vec4(primaryColor.r, primaryColor.g, primaryColor.b, 0.55f), true);
+                    }
+
+                    // Translucent soft disc inside brush area
+                    {
+                        constexpr int kDiscSegs = 40;
+                        const glm::vec4 discCol(primaryColor.r, primaryColor.g, primaryColor.b, m_TerrainEditor.IsStroking() ? 0.20f : 0.11f);
+                        const glm::vec3 centerPt = m_TerrainEditor.hoverWorldPos + m_TerrainEditor.hoverWorldNormal * 0.06f;
+                        for (int s = 0; s < kDiscSegs; ++s)
+                        {
+                            const float a0 = (static_cast<float>(s) / static_cast<float>(kDiscSegs)) * glm::two_pi<float>();
+                            const float a1 = (static_cast<float>(s + 1) / static_cast<float>(kDiscSegs)) * glm::two_pi<float>();
+                            const float lx0 = localHit.x + std::cos(a0) * m_TerrainEditor.brush.radius;
+                            const float lz0 = localHit.z + std::sin(a0) * m_TerrainEditor.brush.radius;
+                            const float lx1 = localHit.x + std::cos(a1) * m_TerrainEditor.brush.radius;
+                            const float lz1 = localHit.z + std::sin(a1) * m_TerrainEditor.brush.radius;
+                            const glm::vec3 p0 = glm::vec3(worldMat * glm::vec4(lx0, tc.data->SampleHeight(lx0, lz0) + 0.06f, lz0, 1.0f));
+                            const glm::vec3 p1 = glm::vec3(worldMat * glm::vec4(lx1, tc.data->SampleHeight(lx1, lz1) + 0.06f, lz1, 1.0f));
+
+                            GizmoVertex v;
+                            v.normal = m_TerrainEditor.hoverWorldNormal;
+                            v.color = discCol;
+                            v.shadingMode = 1u;
+                            v.position = centerPt; terrainGizmo.dynamicTranslucentTriangles.push_back(v);
+                            v.position = p0;       terrainGizmo.dynamicTranslucentTriangles.push_back(v);
+                            v.position = p1;       terrainGizmo.dynamicTranslucentTriangles.push_back(v);
+                        }
+                    }
+
+                    // 3D Center Manipulation Handle (sphere + normal-aligned shaft + cone arrow)
+                    {
+                        const glm::vec3 nrm = glm::normalize(m_TerrainEditor.hoverWorldNormal);
+                        const glm::vec3 dir = isLower ? -nrm : nrm;
+                        const glm::vec3 upRef = std::abs(dir.y) < 0.99f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+                        const glm::vec3 right = glm::normalize(glm::cross(upRef, dir));
+                        const glm::vec3 fwd = glm::normalize(glm::cross(dir, right));
+                        glm::mat4 basis(1.0f);
+                        basis[0] = glm::vec4(right, 0.0f);
+                        basis[1] = glm::vec4(dir, 0.0f);
+                        basis[2] = glm::vec4(fwd, 0.0f);
+
+                        const float handleScale = std::clamp(camDist * 0.075f, 0.45f, 4.5f);
+                        const float hoverBoost = m_TerrainEditor.IsStroking() ? 1.0f : 0.35f;
+
+                        GizmoPrimitiveInstance sphere;
+                        sphere.meshType = GizmoMeshType::Sphere;
+                        sphere.worldMatrix = glm::translate(glm::mat4(1.0f), m_TerrainEditor.hoverWorldPos)
+                            * glm::scale(glm::mat4(1.0f), glm::vec3(handleScale * 0.14f));
+                        sphere.color = primaryColor;
+                        sphere.hoverFactor = hoverBoost;
+                        sphere.shadingMode = 0u;
+                        terrainGizmo.opaqueInstances.push_back(sphere);
+
+                        const glm::vec3 shaftCenter = m_TerrainEditor.hoverWorldPos + nrm * (handleScale * 0.55f);
+                        GizmoPrimitiveInstance shaft;
+                        shaft.meshType = GizmoMeshType::Cylinder;
+                        shaft.worldMatrix = glm::translate(glm::mat4(1.0f), shaftCenter)
+                            * basis
+                            * glm::scale(glm::mat4(1.0f), glm::vec3(handleScale * 0.045f, handleScale * 0.9f, handleScale * 0.045f));
+                        shaft.color = primaryColor;
+                        shaft.hoverFactor = hoverBoost;
+                        shaft.shadingMode = 0u;
+                        terrainGizmo.opaqueInstances.push_back(shaft);
+
+                        const glm::vec3 conePos = isLower
+                            ? (m_TerrainEditor.hoverWorldPos + nrm * (handleScale * 0.15f))
+                            : (m_TerrainEditor.hoverWorldPos + nrm * (handleScale * 1.15f));
+                        GizmoPrimitiveInstance cone;
+                        cone.meshType = GizmoMeshType::Cone;
+                        cone.worldMatrix = glm::translate(glm::mat4(1.0f), conePos)
+                            * basis
+                            * glm::scale(glm::mat4(1.0f), glm::vec3(handleScale * 0.16f, handleScale * 0.34f, handleScale * 0.16f));
+                        cone.color = primaryColor;
+                        cone.hoverFactor = hoverBoost;
+                        cone.shadingMode = 0u;
+                        terrainGizmo.opaqueInstances.push_back(cone);
+                    }
+
+                    renderer->SetGizmoDrawList(terrainGizmo);
+                    return;
+                }
+            }
+
+            renderer->ClearGizmoDrawList();
             return;
         }
 
@@ -6898,6 +7808,14 @@ namespace ignite
 
         if (m_SelectedEntities.size() > 1)
         {
+            for (const auto &[uuid, e] : m_SelectedEntities)
+            {
+                if (IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, e))
+                {
+                    renderer->ClearGizmoDrawList();
+                    return;
+                }
+            }
             glm::vec3 pivot(0.0f);
             AABB sharedBounds(glm::vec3(0.0f), glm::vec3(1.0f));
             ComputeSharedGizmoPivotAndBounds(this, m_SelectedEntities, pivot, sharedBounds);
@@ -6905,6 +7823,11 @@ namespace ignite
         }
         else if (Entity entity = GetSelectedEntity(); entity.IsValid())
         {
+            if (IsEntityLockedPrefabChild(m_Scene, m_EditorLayer, entity))
+            {
+                renderer->ClearGizmoDrawList();
+                return;
+            }
             m_Gizmo.BuildDrawList(entity.GetTransform().world.GetMatrix(), ComputeEntityLocalBounds(entity));
         }
         else
@@ -7231,6 +8154,20 @@ namespace ignite
             activeSceneRenderer->ClearSelectedEntities();
         }
 
+        bool anyPrefabSelected = false;
+        std::function<void(Entity)> selectSubtreeForOutline = [&](Entity cur)
+        {
+            if (!cur.IsValid() || !activeSceneRenderer)
+                return;
+
+            activeSceneRenderer->SetSelectedEntity(cur);
+            const auto &idComp = cur.GetComponent<IDComponent>();
+            for (UUID childUUID : idComp.children)
+            {
+                selectSubtreeForOutline(SceneManager::GetEntity(m_Scene, childUUID));
+            }
+        };
+
         if (m_Scene)
         {
             for (UUID uuid : entityUUIDs)
@@ -7239,12 +8176,25 @@ namespace ignite
                 if (e.IsValid())
                 {
                     m_SelectedEntities[uuid] = e;
+                    const bool entityIsPrefab = e.HasComponent<PrefabComponent>() || e.GetComponent<IDComponent>().IsInType(EntityType_Prefab);
+                    if (entityIsPrefab)
+                        anyPrefabSelected = true;
+
                     if (activeSceneRenderer)
                     {
-                        activeSceneRenderer->SetSelectedEntity(e);
+                        if (entityIsPrefab)
+                            selectSubtreeForOutline(e);
+                        else
+                            activeSceneRenderer->SetSelectedEntity(e);
                     }
                 }
             }
+        }
+
+        if (activeSceneRenderer)
+        {
+            const glm::vec4 defaultOutlineColor(1.0f, 0.5f, 0.1f, 1.0f);
+            activeSceneRenderer->SetSelectionOutlineColor(anyPrefabSelected ? UI::Accent::Prefab : defaultOutlineColor);
         }
 
         if (m_SelectedEntities.empty())

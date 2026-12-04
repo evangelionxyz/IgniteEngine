@@ -7,6 +7,7 @@
 #include "ipanel.hpp"
 
 #include "ignite/asset/asset_importer.hpp"
+#include "ignite/graphics/objects/mesh.hpp"
 #include "ignite/core/signal_bus.hpp"
 #include "ignite/core/signals/asset_signal.hpp"
 
@@ -35,6 +36,7 @@ namespace ignite
 
 	private:
 		void DrawMeshImportOptions(const FileImportPayload &payload);
+		void EnsureMeshInspectionLoaded(const std::filesystem::path &filepath);
 		void DrawTextureImportOptions(const FileImportPayload &payload);
 		void DrawFontImportOptions(const FileImportPayload &payload);
 		void DrawGenericImportOptions(const FileImportPayload &payload);
@@ -61,6 +63,10 @@ namespace ignite
 		StaticMeshImportPayload m_StaticMeshImportPayload;
 		SkeletalMeshImportPayload m_SkeletalMeshImportPayload;
 		AssetType m_MeshImportType = AssetType::Invalid;
+		bool m_PendingTabSelect = false;
+		MeshAssetInspection m_CachedMeshInspection;
+		std::filesystem::path m_CachedInspectionPath;
+		std::vector<bool> m_SelectedAnimationFlags;
 
 		bool m_ShowImporterWindow = false;
 		bool m_SkipDialogForSameType = false;

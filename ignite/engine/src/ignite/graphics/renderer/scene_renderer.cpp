@@ -4,6 +4,8 @@
 
 #include "renderer_2d.hpp"
 #include "scene_renderer.hpp"
+#include "ignite/terrain/terrain_material.hpp"
+#include "ignite/terrain/terrain_culling.hpp"
 #include "ignite/graphics/bindless_system.hpp"
 #include "ignite/graphics/binding_cache.hpp"
 #include "ignite/math/frustum.hpp"
@@ -118,6 +120,7 @@ namespace ignite
         }
 
         ClearResources();
+        m_DeferredRenderTargets.clear();
         m_RuntimeMaterial.reset();
         m_ScreenCameraBuffer.reset();
         m_ScreenTextRenderer2D.reset();
@@ -155,6 +158,15 @@ namespace ignite
 
         m_Scene = scene;
 
+        if (scene != nullptr && !m_RenderTargets.empty())
+        {
+            for (auto &[cam, rt] : m_RenderTargets)
+            {
+                if (rt)
+                    m_DeferredRenderTargets.emplace_back(2u, std::move(rt));
+            }
+        }
+
         ClearResources();
 
         if (m_RuntimeMaterial)
@@ -183,6 +195,17 @@ namespace ignite
 
     void SceneRenderer::BeginFrame()
     {
+        for (auto it = m_DeferredRenderTargets.begin(); it != m_DeferredRenderTargets.end();)
+        {
+            if (it->first <= 1)
+                it = m_DeferredRenderTargets.erase(it);
+            else
+            {
+                --(it->first);
+                ++it;
+            }
+        }
+
         m_ResizeWaitedThisFrame = false;
         m_ViewsRenderedThisFrame = 0;
         m_Has2DPreRenderCache = false;
@@ -246,6 +269,8 @@ namespace ignite
         m_AnimatedMaskedDepthPrepassPSOCache.clear();
         m_StaticReadOnlyDepthPSOCache.clear();
         m_StaticMaskedReadOnlyDepthPSOCache.clear();
+        m_TerrainPSOCache.clear();
+        m_TerrainReadOnlyDepthPSOCache.clear();
         m_AnimatedReadOnlyDepthPSOCache.clear();
         m_AnimatedMaskedReadOnlyDepthPSOCache.clear();
         m_ColorPassDepthReadOnly = false;
@@ -839,7 +864,7 @@ namespace ignite
             const auto renderWidth = target->sceneRT ? target->sceneRT->GetWidth() : width;
             const auto renderHeight = target->sceneRT ? target->sceneRT->GetHeight() : height;
             const bool depthPrepassEnabled = sceneRenderSettings.enableDepthPrepass && needsPrepassConsumers
-                && plan.hasMeshes && target->depthPrepassRT != nullptr;
+                && (plan.hasMeshes || plan.hasTerrain) && target->depthPrepassRT != nullptr;
             const bool sharePrepassDepth = depthPrepassEnabled && target->msaaSampleCount == 1;
 
             // Configure loadOp=CLEAR values (folded into first BeginRendering of each pass;
@@ -1188,7 +1213,7 @@ namespace ignite
 
                     OutlineJFAParameter jfaParams;
                     jfaParams.outlineWidth = 2.5f;
-                    jfaParams.outlineColor = glm::vec4(1.0f, 0.5f, 0.1f, 1.0f);
+                    jfaParams.outlineColor = m_SelectionOutlineColor;
                     jfaParams.selectedCount = selectedCount;
 
                     m_OutlineJFA->ExecuteCompute(cmd, jfaParams, renderWidth, renderHeight);
@@ -2389,7 +2414,11 @@ namespace ignite
                 {
                     glm::mat4 meshTransform = meshInstance->global;
                     gpuData.transformation = tr.world.GetMatrix() * meshTransform;
-                    gpuData.normal = smc.normalMatrix;
+                    const glm::mat3 upper3(gpuData.transformation);
+                    const float det = glm::determinant(upper3);
+                    gpuData.normal = (std::abs(det) > 1e-8f)
+                        ? glm::mat4(glm::transpose(glm::inverse(upper3)))
+                        : smc.normalMatrix;
                 }
                 gpuData.objectID = objectID;
                 gpuData.boneOffset = 0;
@@ -2431,32 +2460,25 @@ namespace ignite
             if (!rc.visible)
                 continue;
 
-            if ((!tc.gpuInitialized || tc.chunks.empty()) && m_TerrainRenderer)
+            if (m_TerrainRenderer)
             {
-                m_TerrainRenderer->RebuildMesh(cmd, tc, tr.world.GetMatrix());
+                m_TerrainRenderer->SyncGPU(cmd, tc, tr.world.GetMatrix());
             }
 
             const uint32_t objectID = static_cast<uint32_t>(static_cast<uint64_t>(m_Scene->registry->get<IDComponent>(e).uuid));
 
-            std::vector<uint32_t> indices;
-            indices.reserve(tc.chunks.size());
-
             const glm::mat4 worldMat = tr.world.GetMatrix();
             const glm::mat4 normalMat = glm::transpose(glm::inverse(glm::mat3(worldMat)));
 
-            for (size_t idx = 0; idx < tc.chunks.size(); ++idx)
-            {
-                Mesh_GPUData gpuData;
-                gpuData.transformation = worldMat;
-                gpuData.normal = normalMat;
-                gpuData.objectID = objectID;
-                gpuData.boneOffset = 0;
-                gpuData.receiveShadow = rc.receiveShadow ? 1u : 0u;
+            Mesh_GPUData gpuData;
+            gpuData.transformation = worldMat;
+            gpuData.normal = normalMat;
+            gpuData.objectID = objectID;
+            gpuData.boneOffset = 0;
+            gpuData.receiveShadow = rc.receiveShadow ? 1u : 0u;
 
-                uint32_t objectIndex = frameContext->objectAllocator.Allocate(cmd, gpuData);
-                indices.push_back(objectIndex);
-            }
-            m_EntityObjectIndexCache[e] = indices;
+            const uint32_t objectIndex = frameContext->objectAllocator.Allocate(cmd, gpuData);
+            m_EntityObjectIndexCache[e] = { objectIndex };
 
             TerrainPacketItem terrainItem;
             terrainItem.entity = e;
@@ -2705,15 +2727,14 @@ namespace ignite
                             continue;
 
                         auto cacheIt = m_EntityObjectIndexCache.find(tItem.entity);
-                        if (cacheIt == m_EntityObjectIndexCache.end())
+                        if (cacheIt == m_EntityObjectIndexCache.end() || cacheIt->second.empty())
                             continue;
 
+                        const uint32_t objectIndex = cacheIt->second[0];
+                        const uint32_t maxLod = std::min(std::max(1u, tItem.component->lodLevels), kMaxTerrainLods) - 1u;
                         const auto &chunks = tItem.component->chunks;
                         for (size_t idx = 0; idx < chunks.size(); ++idx)
                         {
-                            if (idx >= cacheIt->second.size())
-                                break;
-
                             const auto &chunk = chunks[idx];
                             if (!chunk.primitive || !chunk.primitive->vertexBuffer || !chunk.primitive->indexBuffer)
                                 continue;
@@ -2722,19 +2743,21 @@ namespace ignite
                             if (!cascadeFrustum.IsAABBVisible(worldBounds))
                                 continue;
 
-                            const uint32_t objectIndex = cacheIt->second[idx];
+                            const uint32_t shadowLod = std::min(chunk.activeLod + static_cast<uint32_t>(i) + 1u, maxLod);
+                            const Ref<IndexBuffer> &ib = chunk.lodIndexBuffers[shadowLod] ? chunk.lodIndexBuffers[shadowLod] : chunk.primitive->indexBuffer;
+                            const uint32_t idxCount = chunk.lodIndexBuffers[shadowLod] ? chunk.lodIndexCounts[shadowLod] : chunk.primitive->indexBuffer->GetCount();
 
                             BatchKey key;
                             key.vertexBuffer = *chunk.primitive->vertexBuffer;
-                            key.indexBuffer = *chunk.primitive->indexBuffer;
+                            key.indexBuffer = *ib;
                             key.meshBindingSet = frameContext->staticMeshCSMBindingSet[i]->GetHandle();
                             key.materialBindingSet = nullptr;
                             key.pipeline = staticCSMPSO ? staticCSMPSO->GetHandle() : nullptr;
 
                             m_ShadowBatchBuilder.Submit(key,
-                                *chunk.primitive->vertexBuffer, *chunk.primitive->indexBuffer,
+                                *chunk.primitive->vertexBuffer, *ib,
                                 frameContext->staticMeshCSMBindingSet[i],
-                                nullptr, staticCSMPSO, chunk.primitive->indexBuffer->GetCount(), objectIndex);
+                                nullptr, staticCSMPSO, idxCount, objectIndex);
                         }
                     }
 
@@ -3178,11 +3201,13 @@ namespace ignite
                             continue;
 
                         auto cacheIt = m_EntityObjectIndexCache.find(tItem.entity);
-                        if (cacheIt == m_EntityObjectIndexCache.end())
+                        if (cacheIt == m_EntityObjectIndexCache.end() || cacheIt->second.empty())
                             continue;
 
+                        const uint32_t objectIndex = cacheIt->second[0];
+                        const uint32_t maxLod = std::min(std::max(1u, tItem.component->lodLevels), kMaxTerrainLods) - 1u;
                         const auto &chunks = tItem.component->chunks;
-                        for (size_t idx = 0; idx < chunks.size() && idx < cacheIt->second.size(); ++idx)
+                        for (size_t idx = 0; idx < chunks.size(); ++idx)
                         {
                             const auto &chunk = chunks[idx];
                             if (!chunk.primitive || !chunk.primitive->vertexBuffer || !chunk.primitive->indexBuffer)
@@ -3192,18 +3217,21 @@ namespace ignite
                             if (!faceFrustum.IsAABBVisible(worldBounds))
                                 continue;
 
-                            const uint32_t objectIndex = cacheIt->second[idx];
+                            const uint32_t shadowLod = std::min(chunk.activeLod + 1u, maxLod);
+                            const Ref<IndexBuffer> &ib = chunk.lodIndexBuffers[shadowLod] ? chunk.lodIndexBuffers[shadowLod] : chunk.primitive->indexBuffer;
+                            const uint32_t idxCount = chunk.lodIndexBuffers[shadowLod] ? chunk.lodIndexCounts[shadowLod] : chunk.primitive->indexBuffer->GetCount();
+
                             BatchKey key;
                             key.vertexBuffer = *chunk.primitive->vertexBuffer;
-                            key.indexBuffer = *chunk.primitive->indexBuffer;
+                            key.indexBuffer = *ib;
                             key.meshBindingSet = staticSet->GetHandle();
                             key.materialBindingSet = nullptr;
                             key.pipeline = staticPSO->GetHandle();
 
                             m_ShadowBatchBuilder.Submit(key,
-                                *chunk.primitive->vertexBuffer, *chunk.primitive->indexBuffer,
+                                *chunk.primitive->vertexBuffer, *ib,
                                 staticSet, nullptr, staticPSO,
-                                chunk.primitive->indexBuffer->GetCount(), objectIndex);
+                                idxCount, objectIndex);
                         }
                     }
 
@@ -3733,7 +3761,7 @@ namespace ignite
                     if (!tItem.component)
                         continue;
                     auto cacheIt = m_EntityObjectIndexCache.find(tItem.entity);
-                    if (cacheIt == m_EntityObjectIndexCache.end())
+                    if (cacheIt == m_EntityObjectIndexCache.end() || cacheIt->second.empty())
                         continue;
 
                     Material *material = tItem.material;
@@ -3754,26 +3782,44 @@ namespace ignite
                     if (!chunkPSO || !chunkPSO->GetHandle())
                         continue;
 
+                    const uint32_t objectIndex = cacheIt->second[0];
                     const auto &chunks = tItem.component->chunks;
-                    for (size_t idx = 0; idx < chunks.size() && idx < cacheIt->second.size(); ++idx)
+                    for (size_t idx = 0; idx < chunks.size(); ++idx)
                     {
                         const auto &chunk = chunks[idx];
                         if (!chunk.primitive || !chunk.primitive->vertexBuffer || !chunk.primitive->indexBuffer)
                             continue;
-                        AABB worldBounds = chunk.bounds.Transform(tItem.worldMatrix);
-                        if (!frustum.IsAABBVisible(worldBounds))
-                            continue;
 
-                        const uint32_t objectIndex = cacheIt->second[idx];
+                        if (TerrainCulling::TestChunkVisibility(
+                                chunk, tItem.worldMatrix, frustum, camera->position,
+                                tItem.component->maxVisibleDistance,
+                                tItem.component->enableFrustumCulling,
+                                tItem.component->enableHorizonCulling,
+                                false) != TerrainCullResult::Visible)
+                        {
+                            continue;
+                        }
+
+                        const uint32_t lod = TerrainRenderer::SelectChunkLOD(
+                            chunk, tItem.worldMatrix, camera->position,
+                            static_cast<float>(m_FramePacket.viewportHeight),
+                            glm::radians(camera->fov),
+                            tItem.component->lodMaxPixelError,
+                            tItem.component->lodBias,
+                            tItem.component->lodLevels,
+                            chunk.activeLod);
+                        const Ref<IndexBuffer> &ib = chunk.lodIndexBuffers[lod] ? chunk.lodIndexBuffers[lod] : chunk.primitive->indexBuffer;
+                        const uint32_t idxCount = chunk.lodIndexBuffers[lod] ? chunk.lodIndexCounts[lod] : chunk.primitive->indexBuffer->GetCount();
+
                         BatchKey key;
                         key.vertexBuffer = chunk.primitive->vertexBuffer->GetHandle();
-                        key.indexBuffer = chunk.primitive->indexBuffer->GetHandle();
+                        key.indexBuffer = ib->GetHandle();
                         key.meshBindingSet = frameContext->staticMeshBindingSet->GetHandle();
                         key.materialBindingSet = materialSet->GetHandle();
                         key.pipeline = chunkPSO->GetHandle();
-                        m_DepthPrepassBatchBuilder.Submit(key, *chunk.primitive->vertexBuffer, *chunk.primitive->indexBuffer,
+                        m_DepthPrepassBatchBuilder.Submit(key, *chunk.primitive->vertexBuffer, *ib,
                             frameContext->staticMeshBindingSet, materialSet, chunkPSO,
-                            chunk.primitive->indexBuffer->GetCount(), objectIndex, sizeof(VertexMeshStatic));
+                            idxCount, objectIndex, sizeof(VertexMeshStatic));
                     }
                 }
             }
@@ -4062,47 +4108,100 @@ namespace ignite
                 if (material && !material->UpdateBindingSet(GetEnvironmentMapColorTexture(), GetCascadedShadowMapDepthTexture()))
                     continue;
 
-                const Ref<BindingSet> materialBindingSet = (material && material->GetBindingSet())
-                    ? material->GetBindingSet() : (m_RuntimeMaterial ? m_RuntimeMaterial->GetBindingSet() : nullptr);
+                Ref<BindingSet> materialBindingSet = (material && material->GetBindingSet())
+                    ? material->GetBindingSet() : nullptr;
 
-                if (!materialBindingSet)
+                Ref<GraphicsPipeline> terrainPSO = nullptr;
+                if (materialBindingSet)
+                {
+                    const bool terrainMasked = material && material->GetType() == MaterialType::Masked;
+                    terrainPSO = terrainMasked
+                        ? GetStaticPSO(framebuffer, sceneRenderSettings.fillMode, nri::CullMode::FRONT, true)
+                        : staticPSO;
+                }
+                else
+                {
+                    auto *tcMut = const_cast<TerrainComponent *>(tItem.component);
+                    const Ref<Texture> envTex = GetEnvironmentMapColorTexture();
+                    const Ref<Texture> csmTex = GetCascadedShadowMapDepthTexture();
+                    nri::Descriptor *defSampler = m_RuntimeMaterial ? m_RuntimeMaterial->sampler : nullptr;
+                    if (TerrainMaterialUtils::EnsureTerrainBindingSet(
+                            *tcMut,
+                            Renderer::GetPipelineLayout(EBindingLayout::MATERIAL),
+                            envTex,
+                            csmTex,
+                            defSampler,
+                            csmTex ? csmTex->GetSampler() : nullptr))
+                    {
+                        materialBindingSet = tcMut->terrainBindingSet;
+                        terrainPSO = GetTerrainPSO(framebuffer, sceneRenderSettings.fillMode, nri::CullMode::FRONT);
+                    }
+                    else if (m_RuntimeMaterial && m_RuntimeMaterial->GetBindingSet())
+                    {
+                        materialBindingSet = m_RuntimeMaterial->GetBindingSet();
+                        terrainPSO = staticPSO;
+                    }
+                }
+
+                if (!materialBindingSet || !terrainPSO)
                     continue;
 
-                const bool terrainMasked = material && material->GetType() == MaterialType::Masked;
-                auto terrainPSO = terrainMasked
-                    ? GetStaticPSO(framebuffer, sceneRenderSettings.fillMode, nri::CullMode::FRONT, true)
-                    : staticPSO;
+                if (cacheIt == m_EntityObjectIndexCache.end() || cacheIt->second.empty())
+                    continue;
 
-                const auto &chunks = tItem.component->chunks;
+                const uint32_t objectIndex = cacheIt->second[0];
+                auto &chunks = const_cast<TerrainComponent *>(tItem.component)->chunks;
                 for (size_t idx = 0; idx < chunks.size(); ++idx)
                 {
-                    if (idx >= cacheIt->second.size())
-                        break;
-
-                    const auto &chunk = chunks[idx];
+                    auto &chunk = chunks[idx];
                     if (!chunk.primitive || !chunk.primitive->vertexBuffer || !chunk.primitive->indexBuffer)
                         continue;
 
-                    AABB worldBounds = chunk.bounds.Transform(tItem.worldMatrix);
-                    if (!frustum.IsAABBVisible(worldBounds))
+                    if (TerrainCulling::TestChunkVisibility(
+                            chunk, tItem.worldMatrix, frustum, camera->position,
+                            tItem.component->maxVisibleDistance,
+                            tItem.component->enableFrustumCulling,
+                            tItem.component->enableHorizonCulling,
+                            false) != TerrainCullResult::Visible)
+                    {
+                        m_FramePacket.stats.terrainChunksCulled++;
                         continue;
+                    }
 
-                    const uint32_t objectIndex = cacheIt->second[idx];
+                    const uint32_t lod = TerrainRenderer::SelectChunkLOD(
+                        chunk, tItem.worldMatrix, camera->position,
+                        static_cast<float>(m_FramePacket.viewportHeight),
+                        glm::radians(camera->fov),
+                        tItem.component->lodMaxPixelError,
+                        tItem.component->lodBias,
+                        tItem.component->lodLevels,
+                        chunk.activeLod);
+                    chunk.activeLod = lod;
+
+                    const Ref<IndexBuffer> &ib = chunk.lodIndexBuffers[lod] ? chunk.lodIndexBuffers[lod] : chunk.primitive->indexBuffer;
+                    const uint32_t idxCount = chunk.lodIndexBuffers[lod] ? chunk.lodIndexCounts[lod] : chunk.primitive->indexBuffer->GetCount();
+
+                    const AABB worldBounds = chunk.bounds.Transform(tItem.worldMatrix);
                     const glm::vec3 toCam = worldBounds.GetCenter() - camera->position;
                     const float distSq = glm::dot(toCam, toCam);
 
                     BatchKey key;
                     key.vertexBuffer = *chunk.primitive->vertexBuffer;
-                    key.indexBuffer = *chunk.primitive->indexBuffer;
+                    key.indexBuffer = *ib;
                     key.meshBindingSet = frameContext->staticMeshBindingSet->GetHandle();
                     key.materialBindingSet = materialBindingSet->GetHandle();
                     key.pipeline = terrainPSO ? terrainPSO->GetHandle() : nullptr;
 
                     m_OpaqueBatchBuilder.Submit(
-                        key, *chunk.primitive->vertexBuffer, *chunk.primitive->indexBuffer,
+                        key, *chunk.primitive->vertexBuffer, *ib,
                         frameContext->staticMeshBindingSet,
                         materialBindingSet, terrainPSO,
-                        chunk.primitive->indexBuffer->GetCount(), objectIndex, sizeof(VertexMeshStatic), distSq);
+                        idxCount, objectIndex, sizeof(VertexMeshStatic), distSq);
+
+                    m_FramePacket.stats.terrainChunksDrawn++;
+                    m_FramePacket.stats.terrainTrianglesDrawn += idxCount / 3u;
+                    if (lod < 5u)
+                        m_FramePacket.stats.terrainChunksPerLod[lod]++;
                 }
             }
 
@@ -4530,6 +4629,7 @@ namespace ignite
 
             if (useOverride)
             {
+                m_WidgetRenderer->SetMouseHovered(isHovered);
                 if (isHovered)
                 {
                     m_WidgetRenderer->SetMousePosition(mouseX, mouseY);
@@ -4542,6 +4642,7 @@ namespace ignite
             }
             else
             {
+                m_WidgetRenderer->SetMouseHovered(true);
                 const glm::ivec2 mousePos = glm::max(InputSystem::GetMousePosition(), glm::ivec2(0));
                 m_WidgetRenderer->SetMousePosition(mousePos.x, mousePos.y);
             }
@@ -5889,6 +5990,14 @@ namespace ignite
             EBindingLayout::MESH_STATIC, true);
     }
 
+    Ref<GraphicsPipeline> SceneRenderer::GetTerrainPSO(RenderTarget *framebuffer, nri::FillMode fillMode, nri::CullMode cullMode)
+    {
+        auto &cache = m_ColorPassDepthReadOnly ? m_TerrainReadOnlyDepthPSOCache : m_TerrainPSOCache;
+        return GetOrCreateMeshPSO(cache, framebuffer, fillMode, cullMode,
+            "resources/shaders/mesh_static.vertex.hlsl", "resources/shaders/terrain_opaque.pixel.hlsl",
+            EBindingLayout::MESH_STATIC, false, !m_ColorPassDepthReadOnly);
+    }
+
     Ref<GraphicsPipeline> SceneRenderer::GetOrCreateSelectMeshPSO(
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> &cache,
         RenderTarget *framebuffer, nri::FillMode fillMode,
@@ -6221,8 +6330,10 @@ namespace ignite
                 continue;
 
             auto cacheIt = m_EntityObjectIndexCache.find(e);
-            if (cacheIt == m_EntityObjectIndexCache.end())
+            if (cacheIt == m_EntityObjectIndexCache.end() || cacheIt->second.empty())
                 continue;
+
+            const uint32_t objectIndex = cacheIt->second[0];
 
             Ref<Material> material = ResolveAsset<Material>(tc.materialHandle);
             if (material && uploadedMaterialsThisPass.insert(material.get()).second)
@@ -6239,14 +6350,14 @@ namespace ignite
 
             for (size_t idx = 0; idx < tc.chunks.size(); ++idx)
             {
-                if (idx >= cacheIt->second.size())
-                    break;
-
                 auto &chunk = tc.chunks[idx];
                 if (!chunk.primitive || !chunk.primitive->vertexBuffer || !chunk.primitive->indexBuffer)
                     continue;
 
-                const uint32_t objectIndex = cacheIt->second[idx];
+                const uint32_t lod = std::min(chunk.activeLod, kMaxTerrainLods - 1u);
+                const Ref<IndexBuffer> &ib = chunk.lodIndexBuffers[lod] ? chunk.lodIndexBuffers[lod] : chunk.primitive->indexBuffer;
+                const uint32_t idxCount = chunk.lodIndexBuffers[lod] ? chunk.lodIndexCounts[lod] : chunk.primitive->indexBuffer->GetCount();
+
                 uint32_t baseOffset = frameContext->instanceIndexAllocator.Allocate(cmd, &objectIndex, 1);
 
                 nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::GRAPHICS, *staticSelectPSO->GetPipelineLayout());
@@ -6264,7 +6375,7 @@ namespace ignite
                 vbDesc.offset = 0;
                 vbDesc.stride = sizeof(VertexMeshStatic);
                 nri.CmdSetVertexBuffers(*cmd, 0, &vbDesc, 1);
-                nri.CmdSetIndexBuffer(*cmd, *chunk.primitive->indexBuffer->GetHandle(), 0, nri::IndexType::UINT32);
+                nri.CmdSetIndexBuffer(*cmd, *ib->GetHandle(), 0, nri::IndexType::UINT32);
 
                 nri::SetRootConstantsDesc rootConstDesc = {};
                 rootConstDesc.rootConstantIndex = 0;
@@ -6275,7 +6386,7 @@ namespace ignite
                 nri.CmdSetRootConstants(*cmd, rootConstDesc);
 
                 nri::DrawIndexedDesc drawDesc = {};
-                drawDesc.indexNum = chunk.primitive->indexBuffer->GetCount();
+                drawDesc.indexNum = idxCount;
                 drawDesc.instanceNum = 1;
                 nri.CmdDrawIndexed(*cmd, drawDesc);
             }
@@ -7254,7 +7365,11 @@ namespace ignite
                 }
 
                 gpuData.transformation = parentTransform * meshTransform;
-                gpuData.normal = normalMatrix;
+                const glm::mat3 upper3(gpuData.transformation);
+                const float det = glm::determinant(upper3);
+                gpuData.normal = (std::abs(det) > 1e-8f)
+                    ? glm::mat4(glm::transpose(glm::inverse(upper3)))
+                    : normalMatrix;
             }
 
             gpuData.objectID = objectID;

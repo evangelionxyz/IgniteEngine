@@ -11,6 +11,7 @@
 #include "ignite/core/uuid.hpp"
 #include "ignite/core/types.hpp"
 #include "ignite/graphics/gizmo/gizmo.hpp"
+#include "ignite/terrain/terrain_editor.hpp"
 #include "editor_camera.hpp"
 #include <optional>
 #include <string>
@@ -27,6 +28,12 @@ namespace ignite
     class JoystickConnectionEvent;
     class KeyPressedEvent;
     class EditorLayer;
+
+    enum class EditorViewportMode : int
+    {
+        Selection = 0,
+        Landscape = 1
+    };
 
     class ScenePanel final : public IPanel
     {
@@ -52,6 +59,8 @@ namespace ignite
 
         void SetGizmoOperation(GizmoOperation op);
         void SetGizmoMode(GizmoMode mode);
+        EditorViewportMode GetViewportMode() const { return m_Data.viewportMode; }
+        void SetViewportMode(EditorViewportMode mode);
         void SubmitGizmoForRender(SceneRenderer *renderer, ICamera *camera);
 
         bool IsGizmoBeingUse() const { return m_Data.isGizmoBeingUse; }
@@ -119,6 +128,7 @@ namespace ignite
 
         Scene *m_Scene;
         Gizmo m_Gizmo;
+        TerrainEditor m_TerrainEditor;
         std::unordered_map<UUID, Entity> m_SelectedEntities;
         std::unordered_map<std::string, Ref<Texture>> m_Icons;
 
@@ -144,6 +154,7 @@ namespace ignite
             float gamePreviewZoom = 1.0f;
             glm::vec2 gamePreviewPan = glm::vec2(0.0f);
             GizmoOperation gizmoOp = GizmoOperation::NONE;
+            EditorViewportMode viewportMode = EditorViewportMode::Selection;
 		} m_Data;
 
         bool m_SceneFocused;

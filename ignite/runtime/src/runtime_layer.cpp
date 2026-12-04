@@ -309,6 +309,15 @@ namespace ignite
 
         auto &cc = primaryCam.GetComponent<CameraComponent>();
 
+        if (framebuffer != nullptr)
+        {
+            const glm::uvec2 fbSize = framebuffer->GetSize();
+            if (fbSize.x > 0 && fbSize.y > 0)
+            {
+                m_FramebufferSize = fbSize;
+            }
+        }
+
         const glm::uvec2 desiredSize = glm::max(glm::uvec2(0), m_FramebufferSize);
         if (desiredSize.x == 0 || desiredSize.y == 0)
             return;

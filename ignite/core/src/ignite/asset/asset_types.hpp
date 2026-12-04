@@ -59,6 +59,9 @@ namespace ignite
         Prefab,
         Terrain,
         LuaScript,
+        World,
+        RmlDocument,
+        RmlStyleSheet,
     };
 }
 
@@ -104,6 +107,9 @@ typedef enum Ignite_AssetType
     Ignite_AssetType_Prefab,
     Ignite_AssetType_Terrain,
     Ignite_AssetType_LuaScript,
+    Ignite_AssetType_World,
+    Ignite_AssetType_RmlDocument,
+    Ignite_AssetType_RmlStyleSheet,
 } Ignite_AssetType;
 
 typedef Ignite_AssetType AssetType_RS;
@@ -184,6 +190,7 @@ namespace ignite
         { ".wdgt", AssetType::Widget },
         { ".ixproj", AssetType::Project },
         { ".ixscene", AssetType::Scene },
+        { ".ixworld", AssetType::World },
         { ".ixprefab", AssetType::Prefab },
         { ".ixso", AssetType::ScriptableObject },
 
@@ -229,6 +236,8 @@ namespace ignite
         { ".ac2d", AssetType::AnimatorController2D },
         { ".ter", AssetType::Terrain },
         { ".lua", AssetType::LuaScript },
+        { ".rml", AssetType::RmlDocument },
+        { ".rcss", AssetType::RmlStyleSheet },
     };
 
     // Binary Extensions
@@ -260,6 +269,9 @@ namespace ignite
             case AssetType::AnimatorController2D: return ".ac2d";
             case AssetType::Terrain: return ".ter";
             case AssetType::LuaScript: return ".lua";
+            case AssetType::World: return ".ixworld";
+            case AssetType::RmlDocument: return ".rml";
+            case AssetType::RmlStyleSheet: return ".rcss";
             default: return ".invalid";
         }
     }

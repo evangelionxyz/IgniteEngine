@@ -58,34 +58,19 @@ def run():
 
     DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Install Vulkan SDK (on Linux we download and extract it to get the DXC compiler)
+    print("-" * 80)
+    print("Installing dependencies...")
+    print("-" * 80)
     dp.install_vulkan_sdk(DOWNLOADS_DIR)
+    dp.install_fbx_sdk(DOWNLOADS_DIR)
+    dp.install_fidelity_fx(DOWNLOADS_DIR)
 
-    # On Linux inside the dev container or WSL the FBX SDK might be pre-installed.
-    # Skip the download/install if the env var already points to a valid SDK root.
-    fbx_sdk_env = os.environ.get("FBX_SDK", "")
-    if not fbx_sdk_env and platform.system() == "Linux":
-        if (Path("/opt/fbxsdk/2020.3.9") / "include" / "fbxsdk.h").exists():
-            fbx_sdk_env = "/opt/fbxsdk/2020.3.9"
-        elif (Path("/opt/fbxsdk") / "include" / "fbxsdk.h").exists():
-            fbx_sdk_env = "/opt/fbxsdk"
-        if fbx_sdk_env:
-            os.environ["FBX_SDK"] = fbx_sdk_env
-    fbx_sdk_preinstalled = (
-        platform.system() == "Linux"
-        and fbx_sdk_env
-        and (Path(fbx_sdk_env) / "include" / "fbxsdk.h").exists()
-    )
-
-    if fbx_sdk_preinstalled:
-        print(f"FBX SDK already available at: {fbx_sdk_env} (skipping download)")
-    else:
-        dp.install_fbx_sdk(DOWNLOADS_DIR)
-
-    premake_binary = dp.install_premake5(DOWNLOADS_DIR)
 
     # Always generate project files regardless of whether deps were freshly installed.
-    print("\nGenerating project files...")
+    premake_binary = dp.install_premake5(DOWNLOADS_DIR)
+    print("-" * 80)
+    print("Generating project files...")
+    print("-" * 80)
     generate_project_files(premake_binary)
 
     if platform.system() == "Windows" and os.environ.get("GITHUB_ACTIONS") != "true":

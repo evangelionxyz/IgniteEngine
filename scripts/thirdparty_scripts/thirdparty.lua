@@ -121,6 +121,8 @@ IncludeDir["gtest"]                 = "%{THIRDPARTY_DIR}/gtest/googletest/includ
 IncludeDir["FASTNOISE2"]            = "%{THIRDPARTY_DIR}/FastNoise2/include"
 IncludeDir["FASTSIMD"]              = "%{THIRDPARTY_DIR}/FastNoise2/build/_deps/fastsimd-src/include"
 IncludeDir["FASTSIMD_CONFIG"]       = "%{THIRDPARTY_DIR}/FastNoise2/build/src/fastsimd/FastSIMD_FastNoise/include"
+IncludeDir["RMLUI"]                 = "%{THIRDPARTY_DIR}/RmlUi/Include"
+IncludeDir["RMLUI_BACKENDS"]        = "%{THIRDPARTY_DIR}/RmlUi/Backends"
 
 
 
@@ -223,5 +225,6 @@ include "gtest.lua"
 include "umbrashadercompiler.lua"
 include "nri.lua"
 include "lua.lua"
+include "rmlui.lua"
 -- include "harfbuzz.lua"
 group ""

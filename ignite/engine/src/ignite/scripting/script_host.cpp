@@ -81,16 +81,45 @@ namespace ignite
             return true;
         }
 
-        if (!std::filesystem::exists(configPath))
+        std::filesystem::path resolvedConfigPath = configPath;
+#ifdef IGN_PLATFORM_ANDROID
+        const char *androidAbi = nullptr;
+#if defined(__aarch64__)
+        androidAbi = "arm64-v8a";
+#elif defined(__x86_64__)
+        androidAbi = "x86_64";
+#elif defined(__arm__)
+        androidAbi = "armeabi-v7a";
+#elif defined(__i386__)
+        androidAbi = "x86";
+#endif
+        if (androidAbi != nullptr)
         {
-            LOG_ERROR("[Script Host] MochiSharp runtime config not found: {}", configPath.generic_string());
+            const std::filesystem::path abiConfigPath = configPath.parent_path() / androidAbi / configPath.filename();
+            if (std::filesystem::exists(abiConfigPath))
+            {
+                resolvedConfigPath = abiConfigPath;
+            }
+        }
+#endif
+
+        if (!std::filesystem::exists(resolvedConfigPath))
+        {
+            LOG_ERROR("[Script Host] MochiSharp runtime config not found: {}", resolvedConfigPath.generic_string());
             return false;
         }
 
-        m_BaseDir = configPath.parent_path();
+        m_BaseDir = resolvedConfigPath.parent_path();
 
         mochi::HostSettings hostSettings;
         hostSettings.MochiSharpDirectory = m_BaseDir.string();
+#ifdef IGN_PLATFORM_ANDROID
+        hostSettings.DotNetRoot = m_BaseDir.string();
+        if (const char *nativeLibDir = std::getenv("IGNITE_NATIVE_LIB_DIR"); nativeLibDir && nativeLibDir[0] != '\0')
+        {
+            hostSettings.HostFXRPath = (std::filesystem::path(nativeLibDir) / "libhostfxr.so").string();
+        }
+#endif
         hostSettings.MessageCallback = ManagedLogCallback;
         hostSettings.ExceptionCallback = ManagedExceptionCallback;
 

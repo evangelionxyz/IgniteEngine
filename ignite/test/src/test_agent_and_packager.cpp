@@ -4,6 +4,8 @@
 
 #include "ignite/core/agent_controller.hpp"
 #include "ignite/core/vfs/vfs.hpp"
+#include "ignite/core/vfs/pack_file_system.hpp"
+#include "ignite/project/asset_packager.hpp"
 #include "ignite/project/game_packager.hpp"
 #include "ignite/project/project.hpp"
 #include "ignite/scene/scene.hpp"
@@ -279,4 +281,244 @@ TEST(AgentAndPackager, CrossDrivePathGuardAndLuaToolingAndFastOpen)
 
     Project::CloseActive();
     std::filesystem::remove_all(baseDir, ec);
+}
+
+TEST(AssetPackager, WritePackRoundTripThroughPackFileSystem)
+{
+    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteAssetPackTest";
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir / "src" / "Assets" / "Scenes", ec);
+    std::filesystem::create_directories(tempDir / "src" / "shaders" / "bin", ec);
+
+    const std::string sceneText(4096, 'S');
+    const std::string spirvText = "\x03\x02\x23\x07tiny";
+    {
+        std::ofstream(tempDir / "src" / "Assets" / "Scenes" / "Main.ixscene", std::ios::binary) << sceneText;
+        std::ofstream(tempDir / "src" / "shaders" / "bin" / "pbr.spirv", std::ios::binary) << spirvText;
+    }
+
+    std::vector<AssetPackager::SourceFile> files;
+    files.push_back({ "Assets/Scenes/Main.ixscene", tempDir / "src" / "Assets" / "Scenes" / "Main.ixscene", 42, 7 });
+    files.push_back({ "resources/shaders/bin/pbr.spirv", tempDir / "src" / "shaders" / "bin" / "pbr.spirv", 0, 0 });
+
+    AssetPackBuildConfig cfg;
+    cfg.outputPackPath = tempDir / "out" / "game.ignpak";
+    const AssetPackBuildResult built = AssetPackager::WritePack(files, cfg);
+    ASSERT_TRUE(built.success) << built.errorMessage;
+    EXPECT_EQ(built.entryCount, 2u);
+    EXPECT_LT(built.packedBytes, built.uncompressedBytes + 512);
+
+    auto pack = vfs::PackFileSystem::OpenFromFile(cfg.outputPackPath);
+    ASSERT_NE(pack, nullptr);
+    EXPECT_TRUE(pack->FileExists("Assets/Scenes/Main.ixscene"));
+    EXPECT_TRUE(pack->FileExists("./resources\\shaders/bin/pbr.spirv"));
+    EXPECT_FALSE(pack->FileExists("Assets/Missing.png"));
+    EXPECT_TRUE(pack->DirectoryExists("Assets/Scenes"));
+    EXPECT_TRUE(pack->DirectoryExists("resources/shaders"));
+
+    const auto *entry = pack->FindEntry("Assets/Scenes/Main.ixscene");
+    ASSERT_NE(entry, nullptr);
+    EXPECT_EQ(entry->assetHandle, 42u);
+    EXPECT_EQ(entry->assetType, 7u);
+
+    const Buffer scene = pack->ReadFile("Assets/Scenes/Main.ixscene");
+    ASSERT_EQ(scene.Size(), sceneText.size());
+    EXPECT_EQ(std::memcmp(scene.Data(), sceneText.data(), sceneText.size()), 0);
+
+    int spirvCount = 0;
+    pack->EnumerateFiles("resources/shaders/bin", { ".spirv" }, [&](std::string_view name) { EXPECT_EQ(name, "pbr.spirv"); ++spirvCount; });
+    EXPECT_EQ(spirvCount, 1);
+
+    // In-memory open (Android AAsset path)
+    std::ifstream f(cfg.outputPackPath, std::ios::binary);
+    std::vector<uint8_t> blob((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    auto memPack = vfs::PackFileSystem::OpenFromMemory(std::move(blob));
+    ASSERT_NE(memPack, nullptr);
+    EXPECT_EQ(memPack->ReadFile("resources/shaders/bin/pbr.spirv").Size(), spirvText.size());
+
+    // Extraction (Android runtime path) + stamp-based skip
+    const std::filesystem::path extractDir = tempDir / "extracted";
+    EXPECT_EQ(memPack->ExtractAll(extractDir), 2);
+    EXPECT_TRUE(std::filesystem::exists(extractDir / "Assets" / "Scenes" / "Main.ixscene"));
+    EXPECT_EQ(std::filesystem::file_size(extractDir / "Assets" / "Scenes" / "Main.ixscene"), sceneText.size());
+    EXPECT_EQ(memPack->ExtractAll(extractDir), 0);
+    EXPECT_EQ(memPack->ExtractAll(extractDir, true), 2);
+
+    // Streaming open (Android SDL_IOStream path) + cached stamp skip avoids reading payloads
+    const uint64_t packFileSize = std::filesystem::file_size(cfg.outputPackPath, ec);
+    ASSERT_FALSE(ec);
+    ASSERT_GT(packFileSize, sizeof(vfs::PackHeader));
+
+    auto makeStreamReader = [&](size_t &bytesRead) -> vfs::PackFileSystem::RawReadFn
+    {
+        auto stream = std::make_shared<std::ifstream>(cfg.outputPackPath, std::ios::binary);
+        return [stream, &bytesRead](uint64_t offset, void *dst, uint64_t size) -> bool
+        {
+            if (!stream || !stream->is_open())
+                return false;
+            stream->clear();
+            stream->seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+            stream->read(static_cast<char *>(dst), static_cast<std::streamsize>(size));
+            if (!(stream->good() || stream->gcount() == static_cast<std::streamsize>(size)))
+                return false;
+            bytesRead += static_cast<size_t>(size);
+            return true;
+        };
+    };
+
+    size_t streamBytesRead1 = 0;
+    auto streamPack1 = vfs::PackFileSystem::OpenFromStream(packFileSize, makeStreamReader(streamBytesRead1));
+    ASSERT_NE(streamPack1, nullptr);
+    EXPECT_LT(streamBytesRead1, packFileSize);
+
+    const Buffer streamedScene = streamPack1->ReadFile("Assets/Scenes/Main.ixscene");
+    ASSERT_EQ(streamedScene.Size(), sceneText.size());
+    EXPECT_EQ(std::memcmp(streamedScene.Data(), sceneText.data(), sceneText.size()), 0);
+
+    const std::filesystem::path streamExtractDir = tempDir / "stream_extracted";
+    EXPECT_EQ(streamPack1->ExtractAll(streamExtractDir), 2);
+
+    size_t streamBytesRead2 = 0;
+    auto streamPack2 = vfs::PackFileSystem::OpenFromStream(packFileSize, makeStreamReader(streamBytesRead2));
+    ASSERT_NE(streamPack2, nullptr);
+    EXPECT_EQ(streamPack2->ExtractAll(streamExtractDir), 0);
+    EXPECT_LT(streamBytesRead2, packFileSize);
+
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(AssetPackager, AndroidToolchainDiscoveryAndProjectExport)
+{
+    EXPECT_EQ(GamePackager::SanitizeApplicationId("My Awesome Game!"), "com.ignite.myawesomegame");
+    EXPECT_EQ(GamePackager::SanitizeApplicationId("123Test"), "com.ignite.game123test");
+    EXPECT_EQ(GamePackager::PlatformToString(PackageTargetPlatform::Windows), "windows");
+    EXPECT_EQ(GamePackager::PlatformToString(PackageTargetPlatform::Android), "android");
+
+    const AndroidToolchainPaths tc = GamePackager::DiscoverAndroidToolchain();
+    if (std::filesystem::is_directory("D:/Devkit/Android/SDK"))
+    {
+        EXPECT_FALSE(tc.sdkRoot.empty());
+        EXPECT_FALSE(tc.ndkRoot.empty());
+        EXPECT_TRUE(std::filesystem::is_regular_file(tc.ndkRoot / "source.properties"));
+        EXPECT_FALSE(tc.cmakeExe.empty());
+        EXPECT_FALSE(tc.ninjaExe.empty());
+        EXPECT_FALSE(tc.adbExe.empty());
+        EXPECT_FALSE(tc.jdkRoot.empty());
+        EXPECT_FALSE(tc.gradleExe.empty());
+        EXPECT_NE(tc.gradleExe.generic_string().find("gradle-8."), std::string::npos) << tc.gradleExe.string();
+        EXPECT_FALSE(tc.dotnetExe.empty());
+
+        const std::filesystem::path releaseFile = tc.jdkRoot / "release";
+        ASSERT_TRUE(std::filesystem::is_regular_file(releaseFile)) << releaseFile.string();
+        std::ifstream relIn(releaseFile);
+        std::string line;
+        int parsedMajor = 0;
+        while (std::getline(relIn, line))
+        {
+            if (line.starts_with("JAVA_VERSION=\""))
+            {
+                const std::string verStr = line.substr(14);
+                parsedMajor = std::stoi(verStr);
+                break;
+            }
+        }
+        EXPECT_GE(parsedMajor, 17);
+        EXPECT_LE(parsedMajor, 23);
+    }
+
+    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteAndroidExportTest";
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir / "Proj" / "Assets" / "Scenes", ec);
+    std::filesystem::create_directories(tempDir / "Proj" / "Scripts", ec);
+
+    {
+        std::ofstream(tempDir / "Proj" / "Assets" / "Scenes" / "Start.ixscene") << "Scene: Start\n";
+        std::ofstream(tempDir / "Proj" / "Scripts" / "main.lua") << "return { on_create = function() end }\n";
+    }
+
+    ProjectInfo info;
+    info.name = "AndroidTestGame";
+    info.rootDirectory = tempDir / "Proj";
+    info.filepath = info.rootDirectory / "AndroidTestGame.ixproj";
+    Ref<Project> project = Project::Create(info);
+    ASSERT_NE(project, nullptr);
+
+    EXPECT_EQ(GamePackager::GetDefaultOutputDirectory(project.get(), PackageTargetPlatform::Windows), project->GetDirectory() / "build" / "windows");
+    const std::filesystem::path defaultAndroidOut = GamePackager::GetDefaultOutputDirectory(project.get(), PackageTargetPlatform::Android);
+    EXPECT_EQ(defaultAndroidOut, project->GetDirectory() / "build" / "android");
+
+    int progressEvents = 0;
+    float lastProgress = 0.0f;
+    int logEvents = 0;
+
+    PackageBuildConfig cfg;
+    cfg.targetPlatform = PackageTargetPlatform::Android;
+    // Leave outputDirectory empty to verify automatic project/build/{platform} resolution
+    cfg.android.includeCSharpRuntime = false;
+    cfg.android.buildNativeLibraries = false;
+    cfg.android.buildApk = false;
+    cfg.android.abis = { "arm64-v8a", "x86_64" };
+    cfg.progressCallback = [&](std::string_view status, float progress)
+    {
+        if (!status.empty())
+            ++progressEvents;
+        lastProgress = progress;
+    };
+    cfg.logCallback = [&](PackageLogLevel, std::string_view message)
+    {
+        if (!message.empty())
+            ++logEvents;
+    };
+
+    const PackageBuildResult res = GamePackager::PackageProject(project.get(), cfg);
+    if (!tc.sdkRoot.empty())
+    {
+        ASSERT_TRUE(res.success) << res.errorMessage;
+        EXPECT_TRUE(std::filesystem::equivalent(res.outputDirectory, defaultAndroidOut));
+        EXPECT_GT(progressEvents, 0);
+        EXPECT_FLOAT_EQ(lastProgress, 1.0f);
+        EXPECT_GT(logEvents, 0);
+        EXPECT_TRUE(std::filesystem::is_regular_file(res.assetPackPath));
+        EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "settings.gradle.kts"));
+        EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "local.properties"));
+        EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "app" / "build.gradle.kts"));
+        if (!tc.ndkRoot.empty())
+        {
+            std::ifstream gradleIn(res.androidProjectDir / "app" / "build.gradle.kts");
+            const std::string gradleContent((std::istreambuf_iterator<char>(gradleIn)), std::istreambuf_iterator<char>());
+            EXPECT_NE(gradleContent.find("ndkVersion = \""), std::string::npos);
+        }
+        const std::filesystem::path manifestPath = res.androidProjectDir / "app" / "src" / "main" / "AndroidManifest.xml";
+        EXPECT_TRUE(std::filesystem::is_regular_file(manifestPath));
+        {
+            std::ifstream manifestIn(manifestPath);
+            const std::string manifestContent((std::istreambuf_iterator<char>(manifestIn)), std::istreambuf_iterator<char>());
+            EXPECT_NE(manifestContent.find("android.intent.action.MAIN"), std::string::npos);
+            EXPECT_NE(manifestContent.find("android.intent.category.LAUNCHER"), std::string::npos);
+            EXPECT_NE(manifestContent.find("@drawable/ic_launcher"), std::string::npos);
+        }
+        EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "app" / "src" / "main" / "res" / "drawable" / "ic_launcher.xml"));
+        EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "app" / "src" / "main" / "java" / "com" / "ignite" / "runtime" / "MainActivity.java"));
+        EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "app" / "src" / "main" / "jniLibs" / "arm64-v8a" / "libfmod.so"));
+        EXPECT_TRUE(std::filesystem::is_regular_file(res.androidProjectDir / "app" / "src" / "main" / "jniLibs" / "x86_64" / "libfmod.so"));
+
+        auto pack = vfs::PackFileSystem::OpenFromFile(res.assetPackPath);
+        ASSERT_NE(pack, nullptr);
+        EXPECT_TRUE(pack->FileExists("AndroidTestGame.ixproj"));
+        EXPECT_TRUE(pack->FileExists("Assets/Scenes/Start.ixscene"));
+        EXPECT_TRUE(pack->FileExists("Scripts/main.lua"));
+
+        int spirvCount = 0;
+        pack->EnumerateFiles("resources/shaders/bin", { ".spirv" }, [&](std::string_view) { ++spirvCount; });
+        EXPECT_GT(spirvCount, 0);
+        if (std::filesystem::is_regular_file("resources/shaders/bin/jfa_seed.compute.spirv", ec))
+        {
+            EXPECT_TRUE(pack->FileExists("resources/shaders/bin/jfa_seed.compute.spirv"));
+        }
+    }
+
+    Project::CloseActive();
+    std::filesystem::remove_all(tempDir, ec);
 }

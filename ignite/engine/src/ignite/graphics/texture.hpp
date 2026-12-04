@@ -8,8 +8,10 @@
 #include "mip_generator.hpp"
 
 #include <NRI.h>
+#ifndef IGN_PLATFORM_ANDROID
 #include <openexr.h>
 #include <openexr_errors.h>
+#endif
 
 namespace ignite
 {
@@ -76,6 +78,7 @@ namespace ignite
             return ToLowerCopy(filepath.extension().string()) == ".exr";
         }
 
+#ifndef IGN_PLATFORM_ANDROID
         static int FindExrChannelIndex(exr_decode_pipeline_t &decode, const char *name)
         {
             for (int i = 0; i < decode.channel_count; ++i)
@@ -105,6 +108,7 @@ namespace ignite
             channel.decode_to_ptr = reinterpret_cast<unsigned char *>(plane.data());
             return true;
         }
+#endif
 
         static uint8_t FloatToByte(float value)
         {

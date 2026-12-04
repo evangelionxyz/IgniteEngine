@@ -14,6 +14,8 @@
 #include "ignite/core/profiler/profiler.hpp"
 #include "ignite/core/signals/signals.hpp"
 
+#include <mutex>
+#include <thread>
 #include <utility>
 
 namespace ignite
@@ -115,6 +117,9 @@ namespace ignite
 
         Project *project = nullptr;
         Scene *scene = nullptr;
+
+        std::recursive_mutex loadMutex;
+        std::thread::id mainThreadId = std::this_thread::get_id();
     };
 
     static ScriptEngineData *scriptEngineData = nullptr;
@@ -157,6 +162,13 @@ namespace ignite
 
         // Script Core Assembly (Ignite.ScriptEngine.dll)
         scriptEngineData->coreAssemblyFilepath = scriptEngineData->project->GetScriptBinDirectory() / "Ignite.ScriptEngine.dll";
+
+        if (!scriptEngineData->scriptHost || !scriptEngineData->scriptHost->IsInitialized())
+        {
+            LOG_WARN("[Script Engine] HostFXR not initialized; skipping C# assembly loading.");
+            return;
+        }
+
         LOG_ASSERT(std::filesystem::exists(scriptEngineData->coreAssemblyFilepath), "[Script Engine] Script core assembly not found!");
 
         // Register method signatures AFTER Core Assembly is loaded
@@ -194,6 +206,7 @@ namespace ignite
 
     bool ScriptEngine::LoadCoreAssembly(const std::filesystem::path &filepath)
     {
+        std::lock_guard<std::recursive_mutex> lock(scriptEngineData->loadMutex);
         LOG_ASSERT(!filepath.empty(), "[Script Engine] Core Assembly should not empty!");
 
         // Skip reload
@@ -216,11 +229,17 @@ namespace ignite
 
     bool ScriptEngine::LoadAppAssembly(const std::filesystem::path &filepath)
     {
+        std::lock_guard<std::recursive_mutex> lock(scriptEngineData->loadMutex);
+
+        if (scriptEngineData->appAssemblyLoaded)
+            return true;
+
         // NOTE: Always makesure Core assembly is loaded
         LoadCoreAssembly(scriptEngineData->coreAssemblyFilepath);
 
         LOG_ASSERT(!filepath.empty(), "[Script Engine] App Assembly should not empty!");
 
+#ifndef IGN_PLATFORM_ANDROID
         if (scriptEngineData->hasAppAssemblyLastWriteTime && scriptEngineData->currentProjectConfig == scriptEngineData->project->GetConfiguration())
         {
             if (!vfs::WaitForFileNewerThan(filepath, scriptEngineData->appAssemblyLastWriteTime))
@@ -237,22 +256,26 @@ namespace ignite
             LOG_WARN("[Script Engine] App assembly may still be updating: {}", filepath.generic_string());
             return false;
         }
+#endif
 
         if (!scriptEngineData->scriptHost->LoadAssembly(filepath))
         {
             LOG_ASSERT(false, "[Script Engine] Failed to load App Assembly: {}", filepath.generic_string());
             return false;
         }
+        scriptEngineData->appAssemblyLoaded = true;
 
         // Configure field serialization
         if (!scriptEngineData->scriptHost->ConfigureSerialization(kSerializeFieldTypeName, kEntityTypeName))
         {
+            scriptEngineData->appAssemblyLoaded = false;
             LOG_ASSERT(false, "[Script Engine] Failed to configure Entity script serialization type names");
             return false;
         }
 
         if (!scriptEngineData->scriptHost->ConfigureSerialization(kSerializeFieldTypeName, kScriptableObjectTypeName))
         {
+            scriptEngineData->appAssemblyLoaded = false;
             LOG_ASSERT(false, "[Script Engine] Failed to configure Scriptable Object serialization type names");
             return false;
         }
@@ -260,16 +283,19 @@ namespace ignite
         // Initialize CORE & COMPONENT Internal Calls
         if (!scriptEngineData->scriptHost->InitializeCoreInternalCalls())
         {
+            scriptEngineData->appAssemblyLoaded = false;
             LOG_ASSERT(false, "[Script Engine] Failed to initialize CORE internal calls bridge");
             return false;
         }
 
         if (!scriptEngineData->scriptHost->InitializeComponentInternalCalls())
         {
+            scriptEngineData->appAssemblyLoaded = false;
             LOG_ASSERT(false, "[Script Engine] Failed to initialize COMPONENT internal calls bridge");
             return false;
         }
 
+#ifndef IGN_PLATFORM_ANDROID
         // Create App Assembly File-watcher
         LOG_WARN("[Script Engine] Watching App Assembly '{}'", filepath.string());
         scriptEngineData->appAssemblyFileWatcher = vfs::WatchFile(filepath.string(), ScriptEngine::OnAppAssemblyFileSystemEvent);
@@ -281,6 +307,7 @@ namespace ignite
             scriptEngineData->appAssemblyLastWriteTime = currentWriteTime;
             scriptEngineData->hasAppAssemblyLastWriteTime = true;
         }
+#endif
 
         LOG_INFO("[Script Engine] App assembly loaded: {}", filepath.generic_string());
 
@@ -295,6 +322,7 @@ namespace ignite
 
     bool ScriptEngine::ReloadAssembly()
     {
+        std::lock_guard<std::recursive_mutex> lock(scriptEngineData->loadMutex);
         scriptEngineData->appAssemblyLoaded = false;
         scriptEngineData->coreAssemblyLoaded = false;
 
@@ -759,6 +787,24 @@ namespace ignite
 
     FileStatus ScriptEngine::EnsureAppAssembly(bool waitForBuild)
     {
+#ifdef IGN_PLATFORM_ANDROID
+        (void)waitForBuild;
+        std::filesystem::path modulePath = scriptEngineData->project->GetScriptModulePath();
+        std::error_code ec;
+        if (!std::filesystem::exists(modulePath, ec))
+        {
+            const std::filesystem::path flatFallback = scriptEngineData->project->GetScriptBinDirectory() / modulePath.filename();
+            if (std::filesystem::exists(flatFallback, ec))
+                modulePath = flatFallback;
+        }
+        if (std::filesystem::exists(modulePath, ec))
+        {
+            scriptEngineData->appAssemblyLoaded = LoadAppAssembly(modulePath);
+            return scriptEngineData->appAssemblyLoaded ? FileStatus::Success : FileStatus::Failure;
+        }
+        LOG_WARN("[Script Engine] App assembly not found on Android: '{}'", modulePath.generic_string());
+        return FileStatus::Failure;
+#else
         LOG_ASSERT(!scriptEngineData->project->GetScriptModulePath().empty(), "[Script Engine] App Assembly should not empty!");
 
         // For initial project load/create, force asynchronous build first so app assembly
@@ -773,20 +819,39 @@ namespace ignite
                 if (signal.type != SignalType::ScriptEngine)
                     return;
 
-                LOG_ASSERT(signal.isSuccess, "[Script Engine] Failed to build solution!");
-                if (!signal.isSuccess)
-                    return;
-
-                if (scriptEngineData->scene && scriptEngineData->scene->IsRunning())
+                auto handleBuildSuccess = [](bool isSuccess)
                 {
-                    scriptEngineData->hotReloadPending = true;
-                    LOG_INFO("[Script Engine] Solution build finished during play. Hot reload scheduled for frame end.");
-                    return;
+                    if (!scriptEngineData)
+                        return;
+
+                    std::lock_guard<std::recursive_mutex> lock(scriptEngineData->loadMutex);
+                    LOG_ASSERT(isSuccess, "[Script Engine] Failed to build solution!");
+                    if (!isSuccess)
+                        return;
+
+                    if (scriptEngineData->scene && scriptEngineData->scene->IsRunning())
+                    {
+                        scriptEngineData->hotReloadPending = true;
+                        LOG_INFO("[Script Engine] Solution build finished during play. Hot reload scheduled for frame end.");
+                        return;
+                    }
+
+                    if (!scriptEngineData->appAssemblyLoaded)
+                    {
+                        scriptEngineData->appAssemblyLoaded = LoadAppAssembly(scriptEngineData->project->GetScriptModulePath());
+                    }
+                };
+
+                if (scriptEngineData && std::this_thread::get_id() != scriptEngineData->mainThreadId)
+                {
+                    Application::SubmitToMainThread([handleBuildSuccess, isSuccess = signal.isSuccess]()
+                    {
+                        handleBuildSuccess(isSuccess);
+                    });
                 }
-
-                if (!scriptEngineData->appAssemblyLoaded)
+                else
                 {
-                    scriptEngineData->appAssemblyLoaded = LoadAppAssembly(scriptEngineData->project->GetScriptModulePath());
+                    handleBuildSuccess(signal.isSuccess);
                 }
             });
         };
@@ -835,6 +900,7 @@ namespace ignite
         LOG_DEBUG("Building Visual Studio Solution (incremental)...");
         scriptEngineData->project->BuildSolution(false);
         return FileStatus::Pending;
+#endif
     }
 
     void ScriptEngine::InitHostFxr()

@@ -13,14 +13,18 @@
 #include "ignite/animation/skeletal_animation.hpp"
 #include "ignite/serializer/binary_serializer.hpp"
 
+#ifndef IGN_PLATFORM_ANDROID
 #include <fbxsdk.h>
+#endif
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtx/matrix_decompose.hpp>
 #include <glm/gtx/quaternion.hpp>
 
 namespace ignite
 {
+#ifndef IGN_PLATFORM_ANDROID
     using namespace fbxsdk;
+#endif
 
     namespace
     {
@@ -57,17 +61,173 @@ namespace ignite
             return result;
         }
 
-        static glm::mat4 ToGlmMatrix(const FbxAMatrix &matrix)
+        static glm::mat4 BuildImportTransformMatrix(const MeshImportOptions &options)
         {
-            glm::mat4 result(1.0f);
-            for (int row = 0; row < 4; ++row)
+            const float uniformScale = options.importScale > 0.0f ? options.importScale : 1.0f;
+            const glm::quat rotQuat(glm::radians(options.importRotationDegrees));
+            return glm::translate(glm::mat4(1.0f), options.importTranslation)
+                * glm::toMat4(rotQuat)
+                * glm::scale(glm::mat4(1.0f), glm::vec3(uniformScale));
+        }
+
+        static glm::vec3 SafeNormalize(const glm::vec3 &v, const glm::vec3 &fallback = glm::vec3(0.0f, 1.0f, 0.0f))
+        {
+            const float lenSq = glm::dot(v, v);
+            if (lenSq <= 1e-12f || !std::isfinite(lenSq))
             {
-                for (int col = 0; col < 4; ++col)
+                return fallback;
+            }
+            return v * glm::inversesqrt(lenSq);
+        }
+
+        template<MeshVertex VertexType_T>
+        static void ComputeNormalsIfMissingForGeometry(std::vector<VertexType_T> &vertices, const std::vector<uint32_t> &indices)
+        {
+            if (vertices.empty())
+                return;
+
+            std::vector<glm::vec3> accumNormals(vertices.size(), glm::vec3(0.0f));
+            const size_t idxCount = indices.empty() ? vertices.size() : indices.size();
+            for (size_t i = 0; i + 2 < idxCount; i += 3)
+            {
+                const uint32_t i0 = indices.empty() ? static_cast<uint32_t>(i) : indices[i];
+                const uint32_t i1 = indices.empty() ? static_cast<uint32_t>(i + 1) : indices[i + 1];
+                const uint32_t i2 = indices.empty() ? static_cast<uint32_t>(i + 2) : indices[i + 2];
+                if (i0 >= vertices.size() || i1 >= vertices.size() || i2 >= vertices.size())
+                    continue;
+
+                const glm::vec3 e1 = vertices[i1].position - vertices[i0].position;
+                const glm::vec3 e2 = vertices[i2].position - vertices[i0].position;
+                const glm::vec3 faceN = glm::cross(e1, e2);
+                accumNormals[i0] += faceN;
+                accumNormals[i1] += faceN;
+                accumNormals[i2] += faceN;
+            }
+
+            for (size_t i = 0; i < vertices.size(); ++i)
+            {
+                vertices[i].normal = SafeNormalize(accumNormals[i], glm::vec3(0.0f, 1.0f, 0.0f));
+            }
+        }
+
+        template<MeshVertex VertexType_T>
+        static void ComputeTangentsForGeometry(std::vector<VertexType_T> &vertices, const std::vector<uint32_t> &indices)
+        {
+            if (vertices.empty())
+                return;
+
+            std::vector<glm::vec3> tan1(vertices.size(), glm::vec3(0.0f));
+            std::vector<glm::vec3> tan2(vertices.size(), glm::vec3(0.0f));
+            const size_t idxCount = indices.empty() ? vertices.size() : indices.size();
+
+            for (size_t i = 0; i + 2 < idxCount; i += 3)
+            {
+                const uint32_t i0 = indices.empty() ? static_cast<uint32_t>(i) : indices[i];
+                const uint32_t i1 = indices.empty() ? static_cast<uint32_t>(i + 1) : indices[i + 1];
+                const uint32_t i2 = indices.empty() ? static_cast<uint32_t>(i + 2) : indices[i + 2];
+                if (i0 >= vertices.size() || i1 >= vertices.size() || i2 >= vertices.size())
+                    continue;
+
+                const glm::vec3 &p0 = vertices[i0].position;
+                const glm::vec3 &p1 = vertices[i1].position;
+                const glm::vec3 &p2 = vertices[i2].position;
+
+                const glm::vec2 &uv0 = vertices[i0].uv;
+                const glm::vec2 &uv1 = vertices[i1].uv;
+                const glm::vec2 &uv2 = vertices[i2].uv;
+
+                const glm::vec3 dp1 = p1 - p0;
+                const glm::vec3 dp2 = p2 - p0;
+                const glm::vec2 duv1 = uv1 - uv0;
+                const glm::vec2 duv2 = uv2 - uv0;
+
+                const float det = duv1.x * duv2.y - duv2.x * duv1.y;
+                if (std::abs(det) > 1e-8f)
                 {
-                    result[row][col] = static_cast<float>(matrix.Get(row, col));
+                    const float invDet = 1.0f / det;
+                    const glm::vec3 sdir = (dp1 * duv2.y - dp2 * duv1.y) * invDet;
+                    const glm::vec3 tdir = (dp2 * duv1.x - dp1 * duv2.x) * invDet;
+
+                    tan1[i0] += sdir;
+                    tan1[i1] += sdir;
+                    tan1[i2] += sdir;
+
+                    tan2[i0] += tdir;
+                    tan2[i1] += tdir;
+                    tan2[i2] += tdir;
                 }
             }
-            return result;
+
+            for (size_t i = 0; i < vertices.size(); ++i)
+            {
+                const glm::vec3 n = SafeNormalize(vertices[i].normal, glm::vec3(0.0f, 1.0f, 0.0f));
+                glm::vec3 t = tan1[i] - n * glm::dot(n, tan1[i]);
+                if (glm::dot(t, t) <= 1e-10f)
+                {
+                    const glm::vec3 helper = (std::abs(n.x) < 0.9f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+                    t = SafeNormalize(helper - n * glm::dot(n, helper), glm::vec3(1.0f, 0.0f, 0.0f));
+                    vertices[i].tangent = t;
+                    vertices[i].bitangent = SafeNormalize(glm::cross(n, t), glm::vec3(0.0f, 0.0f, 1.0f));
+                }
+                else
+                {
+                    t = SafeNormalize(t, glm::vec3(1.0f, 0.0f, 0.0f));
+                    const float handedness = (glm::dot(glm::cross(n, t), tan2[i]) < 0.0f) ? -1.0f : 1.0f;
+                    vertices[i].tangent = t;
+                    vertices[i].bitangent = SafeNormalize(glm::cross(n, t) * handedness, glm::vec3(0.0f, 0.0f, 1.0f));
+                }
+            }
+        }
+
+        static bool IsAnimationIndexSelected(const MeshImportOptions &options, int animIndex)
+        {
+            if (options.importAllAnimations)
+                return true;
+
+            return std::find(options.selectedAnimationIndices.begin(), options.selectedAnimationIndices.end(), animIndex)
+                != options.selectedAnimationIndices.end();
+        }
+
+        static std::string ResolveGLTFSubmeshName(const tinygltf::Model &model, const tinygltf::Node &node,
+            const tinygltf::Mesh &gltfMesh, const tinygltf::Primitive &gltfPrim,
+            size_t primIndex, size_t primCount, int submeshOrdinal)
+        {
+            std::string primExtraName;
+            if (gltfPrim.extras.IsObject() && gltfPrim.extras.Has("name"))
+            {
+                const tinygltf::Value &val = gltfPrim.extras.Get("name");
+                if (val.IsString())
+                    primExtraName = val.Get<std::string>();
+            }
+
+            std::string materialName;
+            if (gltfPrim.material >= 0 && gltfPrim.material < static_cast<int>(model.materials.size()))
+            {
+                materialName = model.materials[gltfPrim.material].name;
+            }
+
+            std::string baseName = !node.name.empty() ? node.name : gltfMesh.name;
+            if (!primExtraName.empty())
+            {
+                return primExtraName;
+            }
+
+            if (primCount <= 1)
+            {
+                if (!baseName.empty())
+                    return baseName;
+                if (!materialName.empty())
+                    return materialName;
+                return std::format("Mesh_{}", submeshOrdinal);
+            }
+
+            if (!baseName.empty() && !materialName.empty())
+                return std::format("{}_{}", baseName, materialName);
+            if (!baseName.empty())
+                return std::format("{}_Part{}", baseName, primIndex);
+            if (!materialName.empty())
+                return std::format("{}_{}", materialName, primIndex);
+            return std::format("Mesh_{}_Part{}", submeshOrdinal, primIndex);
         }
 
         static std::string ToLowerCopy(std::string value)
@@ -100,6 +260,27 @@ namespace ignite
             return value.empty() ? fallback : value;
         }
 
+        static Ref<Material> CreateDefaultMaterial(const std::string &name)
+        {
+            Ref<Material> material = CreateRef<Material>();
+            material->name = name.empty() ? "DefaultMaterial" : name;
+            return material;
+        }
+
+#ifndef IGN_PLATFORM_ANDROID
+        static glm::mat4 ToGlmMatrix(const FbxAMatrix &matrix)
+        {
+            glm::mat4 result(1.0f);
+            for (int row = 0; row < 4; ++row)
+            {
+                for (int col = 0; col < 4; ++col)
+                {
+                    result[row][col] = static_cast<float>(matrix.Get(row, col));
+                }
+            }
+            return result;
+        }
+
         static FbxAMatrix BuildNodeGeometricMatrix(FbxNode *node)
         {
             FbxAMatrix geometric;
@@ -115,13 +296,6 @@ namespace ignite
             geometric.SetS(node->GetGeometricScaling(FbxNode::eSourcePivot));
 
             return geometric;
-        }
-
-        static Ref<Material> CreateDefaultMaterial(const std::string &name)
-        {
-            Ref<Material> material = CreateRef<Material>();
-            material->name = name.empty() ? "DefaultMaterial" : name;
-            return material;
         }
 
         static bool TryGetMaterialPropertyVec3(FbxSurfaceMaterial *material, const std::initializer_list<const char *> &propertyNames, glm::vec3 &outValue)
@@ -350,6 +524,7 @@ namespace ignite
 
             return material;
         }
+#endif
 
         // Helper to build mat4 from glTF node TRS
         static glm::mat4 BuildNodeLocalMatrix(const tinygltf::Node &node)
@@ -530,20 +705,20 @@ namespace ignite
                 continue;
             }
 
-            // Vertices are already transformed when the mesh is loaded, so
-            // use vertex positions directly and do not apply the mesh local transform.
+            const bool isIdentity = Mat4NearEqual(mesh->global, glm::mat4(1.0f));
             for (const auto &vertex : prim->vertices)
             {
+                const glm::vec3 pos = isIdentity ? vertex.position : glm::vec3(mesh->global * glm::vec4(vertex.position, 1.0f));
                 if (!initialized)
                 {
-                    localAABB.min = vertex.position;
-                    localAABB.max = vertex.position;
+                    localAABB.min = pos;
+                    localAABB.max = pos;
                     initialized = true;
                 }
                 else
                 {
-                    localAABB.min = glm::min(localAABB.min, vertex.position);
-                    localAABB.max = glm::max(localAABB.max, vertex.position);
+                    localAABB.min = glm::min(localAABB.min, pos);
+                    localAABB.max = glm::max(localAABB.max, pos);
                 }
             }
         }
@@ -670,20 +845,20 @@ namespace ignite
                 continue;
             }
 
-            // Vertices are already transformed when the mesh is loaded, so
-            // use vertex positions directly and do not apply the mesh local transform.
+            const bool isIdentity = Mat4NearEqual(mesh->global, glm::mat4(1.0f));
             for (const auto &vertex : prim->vertices)
             {
+                const glm::vec3 pos = isIdentity ? vertex.position : glm::vec3(mesh->global * glm::vec4(vertex.position, 1.0f));
                 if (!initialized)
                 {
-                    localAABB.min = vertex.position;
-                    localAABB.max = vertex.position;
+                    localAABB.min = pos;
+                    localAABB.max = pos;
                     initialized = true;
                 }
                 else
                 {
-                    localAABB.min = glm::min(localAABB.min, vertex.position);
-                    localAABB.max = glm::max(localAABB.max, vertex.position);
+                    localAABB.min = glm::min(localAABB.min, pos);
+                    localAABB.max = glm::max(localAABB.max, pos);
                 }
             }
         }
@@ -970,8 +1145,11 @@ namespace ignite
     }
 
     template<MeshVertex VertexType_T>
-    void GLTFMeshLoader::LoadVertexData(std::vector<VertexType_T> &vertices, const tinygltf::Primitive &primitive, const tinygltf::Model &model)
+    void GLTFMeshLoader::LoadVertexData(std::vector<VertexType_T> &vertices, const tinygltf::Primitive &primitive, const tinygltf::Model &model, const MeshImportOptions &options, bool *outHasNormals, bool *outHasTangents)
     {
+        if (outHasNormals) *outHasNormals = false;
+        if (outHasTangents) *outHasTangents = false;
+
         // Get vertex positions
         glm::vec3 *positions = nullptr;
         size_t positionCount = 0;
@@ -989,6 +1167,7 @@ namespace ignite
         {
             const tinygltf::Accessor &accessor = model.accessors[primitive.attributes.at("NORMAL")];
             normals = (glm::vec3 *)GetBufferData(model, accessor);
+            if (outHasNormals && normals) *outHasNormals = true;
         }
 
         // Get vertex tangents (optional)
@@ -997,6 +1176,7 @@ namespace ignite
         {
             const tinygltf::Accessor &accessor = model.accessors[primitive.attributes.at("TANGENT")];
             tangents = (glm::vec4 *)GetBufferData(model, accessor);
+            if (outHasTangents && tangents) *outHasTangents = true;
         }
 
         // Get texture coordinates (optional)
@@ -1072,23 +1252,27 @@ namespace ignite
                 vertex.tangent = glm::vec3(tangents[i]);
                 vertex.bitangent = glm::cross(vertex.normal, vertex.tangent) * tangents[i].w;
             }
-            else if (normals)
+            else if (normals && options.computeTangents)
             {
                 // Generate safe orthonormal tangent basis when glTF omits tangents
-                const glm::vec3 n = glm::normalize(vertex.normal);
+                const glm::vec3 n = SafeNormalize(vertex.normal);
                 const glm::vec3 helper = (std::abs(n.x) < 0.9f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
-                vertex.tangent = glm::normalize(helper - n * glm::dot(n, helper));
-                vertex.bitangent = glm::normalize(glm::cross(n, vertex.tangent));
+                vertex.tangent = SafeNormalize(helper - n * glm::dot(n, helper), glm::vec3(1.0f, 0.0f, 0.0f));
+                vertex.bitangent = SafeNormalize(glm::cross(n, vertex.tangent), glm::vec3(0.0f, 0.0f, 1.0f));
             }
 
             if (texCoords)
             {
                 vertex.uv = texCoords[i];
+                if (options.flipUVs)
+                {
+                    vertex.uv.y = 1.0f - vertex.uv.y;
+                }
             }
 
             // Load vertex color
             vertex.color = glm::vec4(1.0f);
-            if (colorData && i < colorCount)
+            if (options.importVertexColors && colorData && i < colorCount)
             {
                 const unsigned char* ptr = colorData + i * colorStride;
                 if (colorType == TINYGLTF_TYPE_VEC4)
@@ -1234,14 +1418,15 @@ namespace ignite
     }
 
     template<MeshVertex VertexType_T>
-    void GLTFMeshLoader::LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager)
+    void GLTFMeshLoader::LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager, const MeshImportOptions &options)
     {
+        (void)assetManager;
         tinygltf::Model gltfModel;
         tinygltf::TinyGLTF loader;
         std::string err, warn;
 
         bool ok = false;
-        if (filename.ends_with(".glb")) ok = loader.LoadBinaryFromFile(&gltfModel, &err, &warn, filename);
+        if (ToLowerCopy(filename).ends_with(".glb")) ok = loader.LoadBinaryFromFile(&gltfModel, &err, &warn, filename);
         else ok = loader.LoadASCIIFromFile(&gltfModel, &err, &warn, filename);
 
         if (!ok)
@@ -1254,8 +1439,11 @@ namespace ignite
         const std::filesystem::path filenamePath(filename);
         const std::filesystem::path baseDir = filenamePath.parent_path();
         const std::string meshStem = SanitizeFilenameComponent(filenamePath.stem().string(), "Mesh");
-        const auto textures = LoadTextures(gltfModel, baseDir);
-        const auto samplers = GetSamplers(gltfModel);
+        const auto textures = options.importTextures ? LoadTextures(gltfModel, baseDir) : std::vector<LoadedGltfTexture>{};
+        const auto samplers = options.importMaterials ? GetSamplers(gltfModel) : std::vector<nri::SamplerDesc>{};
+        const glm::mat4 importTransform = BuildImportTransformMatrix(options);
+        const bool hasCustomImportTransform = !Mat4NearEqual(importTransform, glm::mat4(1.0f));
+        const float animSampleRate = options.animationSampleRate > 0.0f ? options.animationSampleRate : 30.0f;
 
         // preserve nodes
         outScene.nodes.resize(gltfModel.nodes.size());
@@ -1266,12 +1454,15 @@ namespace ignite
             const tinygltf::Node &node = gltfModel.nodes[i];
 
             MeshNode<VertexType_T> &meshNode = outScene.nodes[i];
-            meshNode.name = node.name;
+            meshNode.name = node.name.empty() ? std::format("Node_{}", i) : node.name;
             meshNode.local = BuildNodeLocalMatrix(node);
             for (int c : node.children)
             {
-                meshNode.children.push_back(c);
-                outScene.nodes[c].parent = static_cast<int>(i);
+                if (c >= 0 && c < static_cast<int>(outScene.nodes.size()))
+                {
+                    meshNode.children.push_back(c);
+                    outScene.nodes[c].parent = static_cast<int>(i);
+                }
             }
         }
 
@@ -1304,6 +1495,14 @@ namespace ignite
                 {
                     outScene.roots.push_back(static_cast<int>(i));
                 }
+            }
+        }
+
+        if (hasCustomImportTransform)
+        {
+            for (const int root : outScene.roots)
+            {
+                outScene.nodes[root].local = importTransform * outScene.nodes[root].local;
             }
         }
 
@@ -1392,7 +1591,7 @@ namespace ignite
                         joint.parentJointId = skeletonNodeToJoint[parentNodeIdx];
                     }
 
-                    joint.localTransform = BuildNodeLocalMatrix(gltfNode);
+                    joint.localTransform = outScene.nodes[nodeIdx].local;
                     Transform::Decompose(joint.localTransform, joint.defaultTransform);
 
                     joint.globalTransform = glm::mat4(1.0f);
@@ -1420,10 +1619,15 @@ namespace ignite
                 // Load GLTF Animations
                 for (size_t animIdx = 0; animIdx < gltfModel.animations.size(); ++animIdx)
                 {
+                    if (!IsAnimationIndexSelected(options, static_cast<int>(animIdx)))
+                    {
+                        continue;
+                    }
+
                     const auto &gltfAnim = gltfModel.animations[animIdx];
                     Ref<SkeletalAnimation> animation = CreateRef<SkeletalAnimation>();
                     animation->name = gltfAnim.name.empty() ? ("GLTFAnimation_" + std::to_string(animIdx)) : gltfAnim.name;
-                    animation->ticksPerSeconds = 30.0f;
+                    animation->ticksPerSeconds = animSampleRate;
 
                     float maxTimeSec = 0.0f;
                     for (const auto &sampler : gltfAnim.samplers)
@@ -1530,7 +1734,15 @@ namespace ignite
         std::vector<bool> jointUsedBySkin(outScene.skeleton ? outScene.skeleton->joints.size() : 0, false);
         std::vector<glm::mat4> jointSkinnedMeshGlobal(outScene.skeleton ? outScene.skeleton->joints.size() : 0, glm::mat4(1.0f));
 
+        bool keepBakedForSkeleton = false;
+        if constexpr (SkeletalMeshVertex<VertexType_T>)
+        {
+            keepBakedForSkeleton = (outScene.skeleton != nullptr);
+        }
+        const bool bakeNodeTransforms = options.bakeNodeTransforms || keepBakedForSkeleton;
+
         // load meshes referenced by nodes
+        int submeshOrdinal = 0;
         for (size_t i = 0; i < gltfModel.nodes.size(); ++i)
         {
             const tinygltf::Node &node = gltfModel.nodes[i];
@@ -1540,14 +1752,28 @@ namespace ignite
             const MeshNode<VertexType_T> &meshNode = outScene.nodes[i];
 
             const tinygltf::Mesh &gltfMesh = gltfModel.meshes[node.mesh];
-            for (const auto &gltfPrim : gltfMesh.primitives)
+            for (size_t primIdx = 0; primIdx < gltfMesh.primitives.size(); ++primIdx)
             {
+                const auto &gltfPrim = gltfMesh.primitives[primIdx];
                 std::vector<VertexType_T> vertices;
                 std::vector<uint32_t> indices;
+                bool hasNormals = false;
+                bool hasTangents = false;
 
                 // get vertices and indices
-                LoadVertexData(vertices, gltfPrim, gltfModel);
+                LoadVertexData(vertices, gltfPrim, gltfModel, options, &hasNormals, &hasTangents);
                 LoadIndicesData(indices, gltfPrim, gltfModel);
+
+                if (!hasNormals && options.computeNormalsIfMissing && !vertices.empty())
+                {
+                    ComputeNormalsIfMissingForGeometry(vertices, indices);
+                    hasNormals = true;
+                }
+
+                if (!hasTangents && options.computeTangents && hasNormals && !vertices.empty())
+                {
+                    ComputeTangentsForGeometry(vertices, indices);
+                }
 
                 const bool isSkinned = gltfPrim.attributes.contains("JOINTS_0");
                 if constexpr (SkeletalMeshVertex<VertexType_T>)
@@ -1572,15 +1798,15 @@ namespace ignite
                     }
                 }
 
-                if (!vertices.empty() && !indices.empty())
+                if (bakeNodeTransforms && !vertices.empty() && !indices.empty())
                 {
                     const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(meshNode.global)));
                     for (auto &vertex : vertices)
                     {
                         vertex.position  = glm::vec3(meshNode.global * glm::vec4(vertex.position, 1.0f));
-                        vertex.normal    = glm::normalize(normalMatrix * vertex.normal);
-                        vertex.tangent   = glm::normalize(normalMatrix * vertex.tangent);
-                        vertex.bitangent = glm::normalize(normalMatrix * vertex.bitangent);
+                        vertex.normal    = SafeNormalize(normalMatrix * vertex.normal, vertex.normal);
+                        vertex.tangent   = SafeNormalize(normalMatrix * vertex.tangent, vertex.tangent);
+                        vertex.bitangent = SafeNormalize(normalMatrix * vertex.bitangent, vertex.bitangent);
                     }
                 }
 
@@ -1590,21 +1816,25 @@ namespace ignite
                 std::array<MeshMaterialTextureMap, 5> materialTextureMap{};
 
                 int materialIndex = -1;
-                Ref<Material> material = LoadMaterial(gltfPrim, gltfModel.materials, textures, materialTextureMap, samplers, &materialIndex, meshStem);
+                Ref<Material> material;
+                if (options.importMaterials)
+                {
+                    material = LoadMaterial(gltfPrim, gltfModel.materials, textures, materialTextureMap, samplers, &materialIndex, meshStem);
+                }
                 if (!material)
                 {
                     material = CreateDefaultMaterial("DefaultMaterial");
                 }
 
-                // Since vertices are baked to model space, the mesh instance node local/global transforms should be identity.
-                MeshNode<VertexType_T> instanceNode = meshNode;
-                instanceNode.local = glm::mat4(1.0f);
-                instanceNode.global = glm::mat4(1.0f);
+                const std::string submeshName = ResolveGLTFSubmeshName(gltfModel, node, gltfMesh, gltfPrim, primIdx, gltfMesh.primitives.size(), submeshOrdinal++);
 
-                Ref<MeshInstanceFor<VertexType_T>> meshInstance;
+                Ref<MeshInstanceFor<VertexType_T>> meshInstance = MeshInstanceFor<VertexType_T>::Create(submeshName, primitive);
+                meshInstance->local = bakeNodeTransforms ? glm::mat4(1.0f) : meshNode.local;
+                meshInstance->global = bakeNodeTransforms ? glm::mat4(1.0f) : meshNode.global;
+
                 if constexpr (SkeletalMeshVertex<VertexType_T>)
                 {
-                    meshInstance = MeshInstanceFor<VertexType_T>::Create(instanceNode, primitive);
+                    meshInstance->isSkinned = isSkinned;
 
                     // Link unskinned meshes to matching joint in the glTF node tree
                     if (!isSkinned && outScene.skeleton && !outScene.skeleton->joints.empty())
@@ -1630,10 +1860,6 @@ namespace ignite
                         }
                         meshInstance->linkedJointIndex = linkedJointIdx;
                     }
-                }
-                else
-                {
-                    meshInstance = MeshInstanceFor<VertexType_T>::Create(instanceNode, primitive);
                 }
 
                 outScene.nodes[i].meshes.push_back(meshInstance);
@@ -1668,8 +1894,8 @@ namespace ignite
             node.global = parentGlobal * node.local;
             for (const auto &m : node.meshes)
             {
-                m->local = glm::mat4(1.0f);
-                m->global = glm::mat4(1.0f);
+                m->local = bakeNodeTransforms ? glm::mat4(1.0f) : node.local;
+                m->global = bakeNodeTransforms ? glm::mat4(1.0f) : node.global;
             }
 
             for (const int c : node.children)
@@ -1682,6 +1908,113 @@ namespace ignite
         {
             recurse(root, glm::mat4(1.0f));
         }
+    }
+
+    MeshAssetInspection GLTFMeshLoader::InspectFile(const std::string &filename)
+    {
+        MeshAssetInspection inspection;
+        const std::string lower = ToLowerCopy(filename);
+        inspection.sourceFormat = lower.ends_with(".glb") ? "GLB" : "glTF";
+
+        tinygltf::Model gltfModel;
+        tinygltf::TinyGLTF loader;
+        std::string err, warn;
+
+        const bool ok = lower.ends_with(".glb")
+            ? loader.LoadBinaryFromFile(&gltfModel, &err, &warn, filename)
+            : loader.LoadASCIIFromFile(&gltfModel, &err, &warn, filename);
+        if (!ok)
+        {
+            inspection.valid = false;
+            inspection.errorMessage = err.empty() ? "Failed to parse glTF file" : err;
+            return inspection;
+        }
+
+        inspection.valid = true;
+        inspection.nodeCount = static_cast<int>(gltfModel.nodes.size());
+        inspection.meshCount = static_cast<int>(gltfModel.meshes.size());
+        inspection.materialCount = static_cast<int>(gltfModel.materials.size());
+        inspection.textureCount = static_cast<int>(gltfModel.textures.size());
+        inspection.hasSkeleton = !gltfModel.skins.empty();
+        if (!gltfModel.skins.empty())
+        {
+            inspection.boneCount = static_cast<int>(gltfModel.skins[0].joints.size());
+        }
+
+        std::vector<int> parents(gltfModel.nodes.size(), -1);
+        for (size_t i = 0; i < gltfModel.nodes.size(); ++i)
+        {
+            for (int c : gltfModel.nodes[i].children)
+            {
+                if (c >= 0 && c < static_cast<int>(parents.size()))
+                    parents[c] = static_cast<int>(i);
+            }
+        }
+
+        int submeshOrdinal = 0;
+        inspection.nodes.reserve(gltfModel.nodes.size());
+        for (size_t i = 0; i < gltfModel.nodes.size(); ++i)
+        {
+            const tinygltf::Node &node = gltfModel.nodes[i];
+            MeshNodeSummary summary;
+            summary.name = node.name.empty() ? std::format("Node_{}", i) : node.name;
+            summary.parentIndex = parents[i];
+
+            if (node.mesh >= 0 && node.mesh < static_cast<int>(gltfModel.meshes.size()))
+            {
+                const tinygltf::Mesh &gltfMesh = gltfModel.meshes[node.mesh];
+                summary.primitiveCount = static_cast<int>(gltfMesh.primitives.size());
+                for (size_t primIdx = 0; primIdx < gltfMesh.primitives.size(); ++primIdx)
+                {
+                    const auto &prim = gltfMesh.primitives[primIdx];
+                    if (prim.attributes.contains("JOINTS_0"))
+                    {
+                        summary.hasSkinnedPrimitives = true;
+                        inspection.isSkinned = true;
+                    }
+                    inspection.submeshNames.push_back(ResolveGLTFSubmeshName(gltfModel, node, gltfMesh, prim, primIdx, gltfMesh.primitives.size(), submeshOrdinal++));
+                }
+            }
+            inspection.nodes.push_back(std::move(summary));
+        }
+
+        inspection.submeshCount = static_cast<int>(inspection.submeshNames.size());
+
+        inspection.materialNames.reserve(gltfModel.materials.size());
+        for (size_t i = 0; i < gltfModel.materials.size(); ++i)
+        {
+            const auto &mat = gltfModel.materials[i];
+            inspection.materialNames.push_back(mat.name.empty() ? std::format("Material_{}", i) : mat.name);
+        }
+
+        inspection.animations.reserve(gltfModel.animations.size());
+        for (size_t i = 0; i < gltfModel.animations.size(); ++i)
+        {
+            const auto &gltfAnim = gltfModel.animations[i];
+            MeshAnimationClipInfo info;
+            info.name = gltfAnim.name.empty() ? std::format("GLTFAnimation_{}", i) : gltfAnim.name;
+            info.sampleRate = 30.0f;
+            info.channelCount = static_cast<int>(gltfAnim.channels.size());
+
+            float maxTimeSec = 0.0f;
+            for (const auto &sampler : gltfAnim.samplers)
+            {
+                if (sampler.input < 0 || sampler.input >= static_cast<int>(gltfModel.accessors.size()))
+                    continue;
+                const tinygltf::Accessor &acc = gltfModel.accessors[sampler.input];
+                const unsigned char *data = GetBufferData(gltfModel, acc);
+                if (data && acc.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT)
+                {
+                    const auto *times = reinterpret_cast<const float *>(data);
+                    for (size_t k = 0; k < acc.count; ++k)
+                        maxTimeSec = std::max(maxTimeSec, times[k]);
+                }
+            }
+            info.durationSeconds = maxTimeSec;
+            inspection.animations.push_back(std::move(info));
+        }
+
+        return inspection;
     }
 
     std::vector<GLTFMeshLoader::LoadedGltfTexture> GLTFMeshLoader::LoadTextures(const tinygltf::Model &model, const std::filesystem::path &baseDir)
@@ -1854,8 +2187,9 @@ namespace ignite
         return &buffer.data[accessor.byteOffset + bufferView.byteOffset];
     }
 
+#ifndef IGN_PLATFORM_ANDROID
     template<MeshVertex VertexType_T>
-    void FBXMeshLoader::LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager, bool importSkeletonAndAnimations)
+    void FBXMeshLoader::LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager, bool importSkeletonAndAnimations, const MeshImportOptions &options)
     {
         FbxManager *sdkManager = assetManager->GetOrCreateFbxSdkManager();
         if (!sdkManager)
@@ -1902,7 +2236,9 @@ namespace ignite
             const FbxSystemUnit targetUnit = FbxSystemUnit::m;
             const FbxSystemUnit sceneUnit = fbxScene->GetGlobalSettings().GetSystemUnit();
 
-            const auto scaleFactor = (float)sceneUnit.GetConversionFactorTo(targetUnit);
+            const float scaleFactor = options.convertSceneUnits
+                ? static_cast<float>(sceneUnit.GetConversionFactorTo(targetUnit))
+                : 1.0f;
             LOG_INFO("[FBX Loader] Unit scale factor: {} (source unit scale: {})", scaleFactor, sceneUnit.GetScaleFactor());
 
             {
@@ -1914,11 +2250,24 @@ namespace ignite
                 LOG_WARN("[FBX Loader] Triangulate geometry completed for {}s", timer.Elapsed());
             }
 
+            const glm::mat4 importTransform = BuildImportTransformMatrix(options);
+
             JointLoader jointLoader;
             if (importSkeletonAndAnimations)
             {
                 outScene.skeleton = LoadSkeleton(fbxScene, jointLoader, scaleFactor);
-                LoadAnimations(fbxScene, outScene.skeleton, jointLoader.jointNodes, outScene.animations, scaleFactor);
+                if (outScene.skeleton && !Mat4NearEqual(importTransform, glm::mat4(1.0f)))
+                {
+                    for (Joint &joint : outScene.skeleton->joints)
+                    {
+                        if (joint.parentJointId == -1)
+                        {
+                            joint.localTransform = importTransform * joint.localTransform;
+                            Transform::Decompose(joint.localTransform, joint.defaultTransform);
+                        }
+                    }
+                }
+                LoadAnimations(fbxScene, outScene.skeleton, jointLoader.jointNodes, outScene.animations, scaleFactor, options);
             }
             else
             {
@@ -1936,7 +2285,7 @@ namespace ignite
             {
                 for (int i = 0; i < rootNode->GetChildCount(); ++i)
                 {
-                    BuildNode(rootNode->GetChild(i), fbxScene, outScene, materialLoader, jointLoader, sourceDir, meshStem, -1, glm::mat4(1.0f), scaleFactor, importSkeletonAndAnimations);
+                    BuildNode(rootNode->GetChild(i), fbxScene, outScene, materialLoader, jointLoader, sourceDir, meshStem, -1, importTransform, scaleFactor, importSkeletonAndAnimations, options);
                 }
             }
 
@@ -1944,8 +2293,161 @@ namespace ignite
         }
     }
 
-    void FBXMeshLoader::LoadSkeletonOnly(const std::string &filename, Ref<Skeleton> &skeleton, AssetManager *assetManager)
+    MeshAssetInspection FBXMeshLoader::InspectFile(const std::string &filename, AssetManager *assetManager)
     {
+        MeshAssetInspection inspection;
+        inspection.sourceFormat = "FBX";
+
+        FbxManager *sdkManager = assetManager ? assetManager->GetOrCreateFbxSdkManager() : nullptr;
+        if (!sdkManager)
+        {
+            inspection.valid = false;
+            inspection.errorMessage = "FBX SDK Manager unavailable";
+            return inspection;
+        }
+
+        std::unique_lock lock(assetManager->GetFbxSdkMutex());
+        FbxImporter *importer = FbxImporter::Create(sdkManager, "");
+        if (!importer->Initialize(filename.c_str(), -1, sdkManager->GetIOSettings()))
+        {
+            inspection.valid = false;
+            inspection.errorMessage = "Failed to initialize FBX importer";
+            importer->Destroy();
+            return inspection;
+        }
+
+        FbxScene *fbxScene = FbxScene::Create(sdkManager, "FBXInspectScene");
+        if (!importer->Import(fbxScene))
+        {
+            inspection.valid = false;
+            inspection.errorMessage = "Failed to import FBX file";
+            importer->Destroy();
+            fbxScene->Destroy();
+            return inspection;
+        }
+        importer->Destroy();
+
+        inspection.valid = true;
+
+        std::unordered_set<FbxSurfaceMaterial *> seenMaterials;
+        std::unordered_set<std::string> seenTextures;
+        int boneCount = 0;
+
+        std::function<void(FbxNode *, int)> traverseNode = [&](FbxNode *node, int parentIdx)
+        {
+            if (!node)
+                return;
+
+            const int currentIdx = static_cast<int>(inspection.nodes.size());
+            MeshNodeSummary summary;
+            const char *rawName = node->GetName();
+            summary.name = (rawName && rawName[0] != '\0') ? rawName : std::format("Node_{}", currentIdx);
+            summary.parentIndex = parentIdx;
+
+            if (FbxNodeAttribute *attr = node->GetNodeAttribute())
+            {
+                if (attr->GetAttributeType() == FbxNodeAttribute::eSkeleton)
+                {
+                    inspection.hasSkeleton = true;
+                    ++boneCount;
+                }
+            }
+
+            for (int m = 0; m < node->GetMaterialCount(); ++m)
+            {
+                if (FbxSurfaceMaterial *mat = node->GetMaterial(m))
+                {
+                    if (seenMaterials.insert(mat).second)
+                    {
+                        const char *matName = mat->GetName();
+                        inspection.materialNames.push_back((matName && matName[0] != '\0') ? matName : std::format("Material_{}", inspection.materialNames.size()));
+                    }
+                }
+            }
+
+            if (FbxMesh *fbxMesh = node->GetMesh())
+            {
+                ++inspection.meshCount;
+                summary.primitiveCount = 1;
+                const bool skinned = fbxMesh->GetDeformerCount(FbxDeformer::eSkin) > 0;
+                if (skinned)
+                {
+                    summary.hasSkinnedPrimitives = true;
+                    inspection.isSkinned = true;
+                    inspection.hasSkeleton = true;
+                }
+
+                std::string subName = summary.name;
+                if (subName.empty() && fbxMesh->GetName() && fbxMesh->GetName()[0] != '\0')
+                {
+                    subName = fbxMesh->GetName();
+                }
+                if (subName.empty())
+                {
+                    subName = std::format("Mesh_{}", inspection.submeshNames.size());
+                }
+                inspection.submeshNames.push_back(subName);
+            }
+
+            inspection.nodes.push_back(std::move(summary));
+            for (int i = 0; i < node->GetChildCount(); ++i)
+            {
+                traverseNode(node->GetChild(i), currentIdx);
+            }
+        };
+
+        if (FbxNode *root = fbxScene->GetRootNode())
+        {
+            for (int i = 0; i < root->GetChildCount(); ++i)
+            {
+                traverseNode(root->GetChild(i), -1);
+            }
+        }
+
+        const int texCount = fbxScene->GetSrcObjectCount<FbxFileTexture>();
+        for (int i = 0; i < texCount; ++i)
+        {
+            if (FbxFileTexture *tex = fbxScene->GetSrcObject<FbxFileTexture>(i))
+            {
+                const char *fname = tex->GetFileName();
+                seenTextures.insert(fname ? fname : std::format("Tex_{}", i));
+            }
+        }
+
+        inspection.nodeCount = static_cast<int>(inspection.nodes.size());
+        inspection.submeshCount = static_cast<int>(inspection.submeshNames.size());
+        inspection.materialCount = static_cast<int>(inspection.materialNames.size());
+        inspection.textureCount = static_cast<int>(seenTextures.size());
+        inspection.boneCount = boneCount;
+
+        const double frameRate = FbxTime::GetFrameRate(fbxScene->GetGlobalSettings().GetTimeMode());
+        const float sampleRate = frameRate > 0.0 ? static_cast<float>(frameRate) : 30.0f;
+        const int animStackCount = fbxScene->GetSrcObjectCount<FbxAnimStack>();
+        for (int s = 0; s < animStackCount; ++s)
+        {
+            FbxAnimStack *stack = fbxScene->GetSrcObject<FbxAnimStack>(s);
+            if (!stack || stack->GetMemberCount<FbxAnimLayer>() == 0)
+                continue;
+
+            const FbxTimeSpan span = stack->GetLocalTimeSpan();
+            const double startSec = span.GetStart().GetSecondDouble();
+            const double stopSec = span.GetStop().GetSecondDouble();
+
+            MeshAnimationClipInfo clip;
+            clip.name = (stack->GetName() && stack->GetName()[0] != '\0') ? stack->GetName() : std::format("FBXAnimation_{}", s);
+            clip.durationSeconds = std::max(0.0f, static_cast<float>(stopSec - startSec));
+            clip.sampleRate = sampleRate;
+            clip.channelCount = boneCount;
+            inspection.animations.push_back(std::move(clip));
+        }
+
+        fbxScene->Destroy();
+        return inspection;
+    }
+
+    void FBXMeshLoader::LoadSkeletonOnly(const std::string &filename, Ref<Skeleton> &skeleton, AssetManager *assetManager, const MeshImportOptions &options)
+    {
+        (void)options;
         if (!skeleton)
         {
             LOG_ERROR("[FBX Loader] Failed to load animation only: Skeleton is required");
@@ -2008,7 +2510,7 @@ namespace ignite
         }
     }
 
-    void FBXMeshLoader::LoadAnimationsOnly(const std::string &filename, Ref<Skeleton> skeleton, std::vector<Ref<SkeletalAnimation>> &outAnimations, AssetManager *assetManager)
+    void FBXMeshLoader::LoadAnimationsOnly(const std::string &filename, Ref<Skeleton> skeleton, std::vector<Ref<SkeletalAnimation>> &outAnimations, AssetManager *assetManager, const MeshImportOptions &options)
     {
         if (!skeleton)
         {
@@ -2050,7 +2552,7 @@ namespace ignite
 
             const FbxSystemUnit targetUnit = FbxSystemUnit::m;
             const FbxSystemUnit sceneUnit = fbxScene->GetGlobalSettings().GetSystemUnit();
-            const float scaleFactor = (float)sceneUnit.GetConversionFactorTo(targetUnit);
+            const float scaleFactor = options.convertSceneUnits ? static_cast<float>(sceneUnit.GetConversionFactorTo(targetUnit)) : 1.0f;
 
             JointLoader jointLoader;
 
@@ -2068,7 +2570,7 @@ namespace ignite
                 skeleton.reset();
             }
 
-            LoadAnimations(fbxScene, skeleton, jointLoader.jointNodes, outAnimations, scaleFactor);
+            LoadAnimations(fbxScene, skeleton, jointLoader.jointNodes, outAnimations, scaleFactor, options);
 
             fbxScene->Destroy();
         }
@@ -2224,13 +2726,14 @@ namespace ignite
     }
 
     template<MeshVertex VertexType_T>
-    void FBXMeshLoader::ProcessMeshGeometry(fbxsdk::FbxMesh *fbxMesh, const fbxsdk::FbxAMatrix &meshGeom, float scaleFactor, const std::vector<FBXBoneInfluence> &controlPointInfluence, bool importSkinningData, std::vector<VertexType_T> &vertices, std::vector<uint32_t> &indices)
+    void FBXMeshLoader::ProcessMeshGeometry(fbxsdk::FbxMesh *fbxMesh, const fbxsdk::FbxAMatrix &meshGeom, float scaleFactor, const std::vector<FBXBoneInfluence> &controlPointInfluence, bool importSkinningData, const MeshImportOptions &options, std::vector<VertexType_T> &vertices, std::vector<uint32_t> &indices)
     {
         const FbxVector4 *controlPoints = fbxMesh->GetControlPoints();
         FbxStringList uvSetNames;
         fbxMesh->GetUVSetNames(uvSetNames);
 
         FbxGeometryElementVertexColor *elementVertexColor = fbxMesh->GetElementVertexColor();
+        const bool hasNormalElement = fbxMesh->GetElementNormalCount() > 0;
 
         const int polygonCount = fbxMesh->GetPolygonCount();
         vertices.reserve(static_cast<size_t>(polygonCount) * 3);
@@ -2256,10 +2759,16 @@ namespace ignite
             };
 
             FbxVector4 normal(0.0, 1.0, 0.0, 0.0);
-            fbxMesh->GetPolygonVertexNormal(polygonIndex, polygonVertexIndex, normal);
-            normal = meshGeom.MultR(normal);
-            normal.Normalize();
-            vertex.normal = glm::vec3(static_cast<float>(normal[0]), static_cast<float>(normal[1]), static_cast<float>(normal[2]));
+            if (hasNormalElement && fbxMesh->GetPolygonVertexNormal(polygonIndex, polygonVertexIndex, normal))
+            {
+                normal = meshGeom.MultR(normal);
+                normal.Normalize();
+                vertex.normal = SafeNormalize(glm::vec3(static_cast<float>(normal[0]), static_cast<float>(normal[1]), static_cast<float>(normal[2])));
+            }
+            else
+            {
+                vertex.normal = glm::vec3(0.0f, 1.0f, 0.0f);
+            }
 
             if (uvSetNames.GetCount() > 0)
             {
@@ -2269,12 +2778,16 @@ namespace ignite
                 if (!unmapped)
                 {
                     vertex.uv = glm::vec2(static_cast<float>(uv[0]), static_cast<float>(uv[1]));
+                    if (options.flipUVs)
+                    {
+                        vertex.uv.y = 1.0f - vertex.uv.y;
+                    }
                 }
             }
 
             // Load vertex color
             vertex.color = glm::vec4(1.0f);
-            if (elementVertexColor)
+            if (options.importVertexColors && elementVertexColor)
             {
                 FbxColor fbxCol(1.0, 1.0, 1.0, 1.0);
                 const int vertexId = fbxMesh->GetPolygonVertexIndex(polygonIndex) + polygonVertexIndex;
@@ -2340,6 +2853,16 @@ namespace ignite
                 emitVertex(polygonIndex, v + 1);
             }
         }
+
+        if (!hasNormalElement && options.computeNormalsIfMissing && !vertices.empty())
+        {
+            ComputeNormalsIfMissingForGeometry(vertices, indices);
+        }
+
+        if (options.computeTangents && !vertices.empty())
+        {
+            ComputeTangentsForGeometry(vertices, indices);
+        }
     }
 
     void FBXMeshLoader::LinkUnskinnedMeshToSkeleton(fbxsdk::FbxNode *node, const MeshNode<VertexMeshAnim> &meshNode, Ref<SkeletalMeshInstance> &meshInstance, MeshScene<VertexMeshAnim> &outScene, fbxsdk::FbxScene *fbxScene)
@@ -2390,8 +2913,22 @@ namespace ignite
     }
 
     template<MeshVertex VertexType_T>
-    int FBXMeshLoader::ProcessMaterialAndTextures(fbxsdk::FbxNode *node, MeshScene<VertexType_T> &outScene, MaterialLoader &materialLoader, const std::filesystem::path &sourceDir, const std::string &meshStem)
+    int FBXMeshLoader::ProcessMaterialAndTextures(fbxsdk::FbxNode *node, MeshScene<VertexType_T> &outScene, MaterialLoader &materialLoader, const std::filesystem::path &sourceDir, const std::string &meshStem, const MeshImportOptions &options)
     {
+        if (!options.importMaterials)
+        {
+            if (materialLoader.materialIndices.contains(nullptr))
+            {
+                return materialLoader.materialIndices[nullptr];
+            }
+            Ref<Material> material = CreateDefaultMaterial("DefaultMaterial");
+            const int idx = static_cast<int>(outScene.materials.size());
+            outScene.materials.push_back(material);
+            outScene.materialTextureMap.push_back({});
+            materialLoader.materialIndices[nullptr] = idx;
+            return idx;
+        }
+
         FbxSurfaceMaterial *fbxMaterial = node->GetMaterialCount() > 0 ? node->GetMaterial(0) : nullptr;
         int sceneMaterialIndex = -1;
 
@@ -2405,7 +2942,7 @@ namespace ignite
             sceneMaterialIndex = static_cast<int>(outScene.materials.size());
 
             std::array<MeshMaterialTextureMap, 5> textureMap{};
-            if (fbxMaterial)
+            if (fbxMaterial && options.importTextures)
             {
                 TryLoadFBXTextureFromProperty(fbxMaterial, { "DiffuseColor", "Diffuse", "BaseColor" }, sourceDir, meshStem, "BaseColor", materialLoader, textureMap[0]);
                 TryLoadFBXTextureFromProperty(fbxMaterial, { "EmissiveColor", "Emissive" }, sourceDir, meshStem, "Emissive", materialLoader, textureMap[1]);
@@ -2423,7 +2960,7 @@ namespace ignite
     }
 
     template<MeshVertex VertexType_T>
-    void FBXMeshLoader::BuildNode(FbxNode *node, FbxScene *fbxScene, MeshScene<VertexType_T> &outScene, MaterialLoader &materialLoader, JointLoader &jointLoader, const std::filesystem::path &sourceDir, const std::string &meshStem, int parentIdx, const glm::mat4 &parentGlobal, float scaleFactor, bool importSkinningData)
+    void FBXMeshLoader::BuildNode(FbxNode *node, FbxScene *fbxScene, MeshScene<VertexType_T> &outScene, MaterialLoader &materialLoader, JointLoader &jointLoader, const std::filesystem::path &sourceDir, const std::string &meshStem, int parentIdx, const glm::mat4 &parentGlobal, float scaleFactor, bool importSkinningData, const MeshImportOptions &options)
     {
         if (!node)
         {
@@ -2435,9 +2972,18 @@ namespace ignite
 
         MeshNode<VertexType_T> &meshNode = outScene.nodes[nodeIndex];
         meshNode.parent = parentIdx;
-        meshNode.name = node->GetName() ? node->GetName() : "";
+        const char *rawNodeName = node->GetName();
+        meshNode.name = (rawNodeName && rawNodeName[0] != '\0') ? rawNodeName : std::format("Node_{}", nodeIndex);
         meshNode.local = ScaleTranslation(ToGlmMatrix(node->EvaluateLocalTransform()), scaleFactor);
-        meshNode.global = parentGlobal * meshNode.local;
+        if (parentIdx < 0 && !Mat4NearEqual(parentGlobal, glm::mat4(1.0f)))
+        {
+            meshNode.local = parentGlobal * meshNode.local;
+            meshNode.global = meshNode.local;
+        }
+        else
+        {
+            meshNode.global = parentGlobal * meshNode.local;
+        }
 
         if (parentIdx >= 0)
         {
@@ -2458,13 +3004,14 @@ namespace ignite
             // Extract bone influences for skinning
             size_t influencedControlPoints = 0;
             std::vector<FBXBoneInfluence> controlPointInfluence;
+            bool isSkinned = false;
 
             if constexpr (std::is_same_v<VertexType_T, VertexMeshAnim>)
             {
                 controlPointInfluence.resize(static_cast<size_t>(fbxMesh->GetControlPointsCount()));
 
                 const bool hasSkinDeformer = fbxMesh->GetDeformerCount(FbxDeformer::eSkin) > 0;
-                bool isSkinned = importSkinningData && hasSkinDeformer;
+                isSkinned = importSkinningData && hasSkinDeformer;
                 LOG_INFO("[FBX SKIN DEBUG] Node='{}' parent='{}' mesh='{}' skinned={} deformers={} cpCount={}",
                     meshNode.name,
                     (parentIdx >= 0 ? outScene.nodes[parentIdx].name : std::string("<root>")),
@@ -2502,35 +3049,53 @@ namespace ignite
                     LOG_INFO("[FBX SKIN DEBUG] Node='{}' influencedCP={}/{}", meshNode.name, influencedControlPoints, controlPointInfluence.size());
                 }
 
-                ProcessMeshGeometry(fbxMesh, meshGeom, scaleFactor, controlPointInfluence, importSkinningData, vertices, indices);
+                ProcessMeshGeometry(fbxMesh, meshGeom, scaleFactor, controlPointInfluence, importSkinningData, options, vertices, indices);
             }
             else
             {
-                ProcessMeshGeometry(fbxMesh, meshGeom, scaleFactor, {}, false, vertices, indices);
+                ProcessMeshGeometry(fbxMesh, meshGeom, scaleFactor, {}, false, options, vertices, indices);
             }
 
             if (!vertices.empty() && !indices.empty())
             {
+                bool keepBakedForSkeleton = false;
+                if constexpr (SkeletalMeshVertex<VertexType_T>)
+                {
+                    keepBakedForSkeleton = (outScene.skeleton != nullptr);
+                }
+                const bool bakeNodeTransforms = options.bakeNodeTransforms || keepBakedForSkeleton;
+
+                if (bakeNodeTransforms)
                 {
                     const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(meshNode.global)));
                     for (auto &vertex : vertices)
                     {
                         vertex.position  = glm::vec3(meshNode.global * glm::vec4(vertex.position, 1.0f));
-                        vertex.normal    = glm::normalize(normalMatrix * vertex.normal);
-                        vertex.tangent   = glm::normalize(normalMatrix * vertex.tangent);
-                        vertex.bitangent = glm::normalize(normalMatrix * vertex.bitangent);
+                        vertex.normal    = SafeNormalize(normalMatrix * vertex.normal, vertex.normal);
+                        vertex.tangent   = SafeNormalize(normalMatrix * vertex.tangent, vertex.tangent);
+                        vertex.bitangent = SafeNormalize(normalMatrix * vertex.bitangent, vertex.bitangent);
                     }
                     LOG_INFO("[FBX SKIN DEBUG] Node='{}' vertices pre-baked to model space", meshNode.name);
                 }
 
-                MeshNode instanceNode = meshNode;
-                instanceNode.global = glm::mat4(1.0f); // Vertices are now in model space
+                int sceneMaterialIndex = ProcessMaterialAndTextures(node, outScene, materialLoader, sourceDir, meshStem, options);
+
+                std::string instanceName = meshNode.name;
+                if (instanceName.empty() && fbxMesh->GetName() && fbxMesh->GetName()[0] != '\0')
+                    instanceName = fbxMesh->GetName();
+                if (instanceName.empty() && sceneMaterialIndex >= 0 && sceneMaterialIndex < static_cast<int>(outScene.materials.size()) && outScene.materials[sceneMaterialIndex])
+                    instanceName = outScene.materials[sceneMaterialIndex]->name;
+                if (instanceName.empty())
+                    instanceName = std::format("Mesh_{}", outScene.flatMeshes.size());
 
                 Ref<MeshPrimitive<VertexType_T>> primitive = MeshPrimitive<VertexType_T>::Create(vertices, indices);
-                Ref<MeshInstanceFor<VertexType_T>> meshInstance = MeshInstanceFor<VertexType_T>::Create(instanceNode, primitive);
+                Ref<MeshInstanceFor<VertexType_T>> meshInstance = MeshInstanceFor<VertexType_T>::Create(instanceName, primitive);
+                meshInstance->local = bakeNodeTransforms ? glm::mat4(1.0f) : meshNode.local;
+                meshInstance->global = bakeNodeTransforms ? glm::mat4(1.0f) : meshNode.global;
 
-                if constexpr (std::is_same_v<VertexType_T, VertexMeshAnim>)
+                if constexpr (SkeletalMeshVertex<VertexType_T>)
                 {
+                    meshInstance->isSkinned = isSkinned;
                     if (influencedControlPoints == 0)
                     {
                         LinkUnskinnedMeshToSkeleton(node, meshNode, meshInstance, outScene, fbxScene);
@@ -2540,15 +3105,13 @@ namespace ignite
                 outScene.nodes[nodeIndex].meshes.push_back(meshInstance);
                 outScene.flatMeshes.push_back(meshInstance);
 
-                int sceneMaterialIndex = ProcessMaterialAndTextures(node, outScene, materialLoader, sourceDir, meshStem);
-
                 outScene.materialMap[static_cast<int>(outScene.flatMeshes.size()) - 1] = sceneMaterialIndex;
             }
         }
 
         for (int i = 0; i < node->GetChildCount(); ++i)
         {
-            BuildNode(node->GetChild(i), fbxScene, outScene, materialLoader, jointLoader, sourceDir, meshStem, nodeIndex, meshNode.global, scaleFactor, importSkinningData);
+            BuildNode(node->GetChild(i), fbxScene, outScene, materialLoader, jointLoader, sourceDir, meshStem, nodeIndex, meshNode.global, scaleFactor, importSkinningData, options);
         }
     }
 
@@ -2578,7 +3141,7 @@ namespace ignite
         return skeleton;
     }
 
-    void FBXMeshLoader::LoadAnimations(fbxsdk::FbxScene *fbxScene, const Ref<Skeleton> &skeleton, JointMap &jointNodes, std::vector<Ref<SkeletalAnimation>> &outAnimations, float scaleFactor)
+    void FBXMeshLoader::LoadAnimations(fbxsdk::FbxScene *fbxScene, const Ref<Skeleton> &skeleton, JointMap &jointNodes, std::vector<Ref<SkeletalAnimation>> &outAnimations, float scaleFactor, const MeshImportOptions &options)
     {
         if (!fbxScene || !skeleton)
         {
@@ -2586,12 +3149,20 @@ namespace ignite
         }
 
         const double frameRate = FbxTime::GetFrameRate(fbxScene->GetGlobalSettings().GetTimeMode());
-        const float ticksPerSecond = frameRate > 0.0 ? static_cast<float>(frameRate) : 30.0f;
+        const float ticksPerSecond = options.animationSampleRate > 0.0f
+            ? options.animationSampleRate
+            : (frameRate > 0.0 ? static_cast<float>(frameRate) : 30.0f);
 
+        int validStackOrdinal = 0;
         for (int stackIndex = 0; stackIndex < fbxScene->GetSrcObjectCount<FbxAnimStack>(); ++stackIndex)
         {
             auto animStack = fbxScene->GetSrcObject<FbxAnimStack>(stackIndex);
             if (!animStack || animStack->GetMemberCount<FbxAnimLayer>() == 0)
+            {
+                continue;
+            }
+
+            if (!IsAnimationIndexSelected(options, validStackOrdinal++))
             {
                 continue;
             }
@@ -2768,18 +3339,43 @@ namespace ignite
             SkeletonBuildHierarchy(node->GetChild(i), skeleton, outJointResult, scaleFactor);
         }
     }
+#else
+    template<MeshVertex VertexType_T>
+    void FBXMeshLoader::LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &, AssetManager *, bool, const MeshImportOptions &)
+    {
+        LOG_ERROR("[FBX Loader] Raw .fbx loading is not supported on Android: '{}'", filename);
+    }
+
+    MeshAssetInspection FBXMeshLoader::InspectFile(const std::string &filename, AssetManager *)
+    {
+        MeshAssetInspection inspection;
+        inspection.valid = false;
+        inspection.errorMessage = "Raw .fbx inspection is not supported on Android: " + filename;
+        return inspection;
+    }
+
+    void FBXMeshLoader::LoadSkeletonOnly(const std::string &filename, Ref<Skeleton> &, AssetManager *, const MeshImportOptions &)
+    {
+        LOG_ERROR("[FBX Loader] Raw .fbx skeleton loading is not supported on Android: '{}'", filename);
+    }
+
+    void FBXMeshLoader::LoadAnimationsOnly(const std::string &filename, Ref<Skeleton>, std::vector<Ref<SkeletalAnimation>> &, AssetManager *, const MeshImportOptions &)
+    {
+        LOG_ERROR("[FBX Loader] Raw .fbx animation loading is not supported on Android: '{}'", filename);
+    }
+#endif
 
     template<MeshVertex VertexType_T>
-    void MeshLoader::LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager)
+    void MeshLoader::LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager, const MeshImportOptions &options)
     {
         const std::string extension = ToLowerCopy(std::filesystem::path(filename).extension().string());
         if (extension == ".fbx")
         {
-            FBXMeshLoader::LoadSceneGraph<VertexType_T>(filename, outScene, assetManager);
+            FBXMeshLoader::LoadSceneGraph<VertexType_T>(filename, outScene, assetManager, true, options);
         }
         else if (extension == ".gltf" || extension == ".glb")
         {
-            GLTFMeshLoader::LoadSceneGraph<VertexType_T>(filename, outScene, assetManager);
+            GLTFMeshLoader::LoadSceneGraph<VertexType_T>(filename, outScene, assetManager, options);
         }
         else
         {
@@ -2787,6 +3383,24 @@ namespace ignite
         }
     }
 
-    template void MeshLoader::LoadSceneGraph<VertexMeshStatic>(const std::string &filename, MeshScene<VertexMeshStatic> &outScene, AssetManager *assetManager);
-    template void MeshLoader::LoadSceneGraph<VertexMeshAnim>(const std::string &filename, MeshScene<VertexMeshAnim> &outScene, AssetManager *assetManager);
+    MeshAssetInspection MeshLoader::InspectFile(const std::string &filename, AssetManager *assetManager)
+    {
+        const std::string extension = ToLowerCopy(std::filesystem::path(filename).extension().string());
+        if (extension == ".fbx")
+        {
+            return FBXMeshLoader::InspectFile(filename, assetManager);
+        }
+        if (extension == ".gltf" || extension == ".glb")
+        {
+            return GLTFMeshLoader::InspectFile(filename);
+        }
+
+        MeshAssetInspection inspection;
+        inspection.valid = false;
+        inspection.errorMessage = "Unsupported 3D asset format";
+        return inspection;
+    }
+
+    template void MeshLoader::LoadSceneGraph<VertexMeshStatic>(const std::string &filename, MeshScene<VertexMeshStatic> &outScene, AssetManager *assetManager, const MeshImportOptions &options);
+    template void MeshLoader::LoadSceneGraph<VertexMeshAnim>(const std::string &filename, MeshScene<VertexMeshAnim> &outScene, AssetManager *assetManager, const MeshImportOptions &options);
 }

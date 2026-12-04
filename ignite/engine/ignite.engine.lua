@@ -65,7 +65,9 @@ project "Ignite.Engine"
         "%{IncludeDir.FASTNOISE2}",
         "%{IncludeDir.FASTSIMD}",
         "%{IncludeDir.LUA}",
-        "%{IncludeDir.FASTSIMD_CONFIG}"
+        "%{IncludeDir.FASTSIMD_CONFIG}",
+        "%{IncludeDir.RMLUI}",
+        "%{IncludeDir.RMLUI_BACKENDS}"
     }
 
     libdirs { "%{cfg.targetdir}" }
@@ -90,6 +92,7 @@ project "Ignite.Engine"
         "tracy",
         "MochiSharp.Native",
         "UmbraShaderCompiler",
+        "RmlUi",
     }
 
     defines {
@@ -98,6 +101,8 @@ project "Ignite.Engine"
         "JPH_SHARED_LIBRARY",
         "JPH_OBJECT_STREAM",
         "_WIN32_WINNT=0x0A00",
+        "RMLUI_STATIC_LIB",
+        "RMLUI_SDL_VERSION_MAJOR=3",
     }
 
     -- build rust, SDL, and FastNoise2

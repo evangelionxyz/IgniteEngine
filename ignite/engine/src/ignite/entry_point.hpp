@@ -6,6 +6,10 @@
 #include "core/application.hpp"
 #include "ignite/core/logger.hpp"
 
+#ifdef IGN_PLATFORM_ANDROID
+#include <SDL3/SDL_main.h>
+#endif
+
 inline int Main(const int argc, char **argv)
 {
     ignite::Logger::Init();
@@ -16,7 +20,7 @@ inline int Main(const int argc, char **argv)
     return 0;
 }
 
-int main(const int argc, char **argv)
+int main(int argc, char **argv)
 {
     return Main(argc, argv);
 }

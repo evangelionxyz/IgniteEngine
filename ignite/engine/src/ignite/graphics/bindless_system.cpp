@@ -21,6 +21,10 @@ namespace ignite
     std::vector<BindlessSystem::DeferredFree> BindlessSystem::s_DeferredFrees;
     uint32_t BindlessSystem::s_CurrentFrame = 0;
     uint32_t BindlessSystem::s_NextIndex = 1; // 0 is reserved for fallback/white texture
+    uint32_t BindlessSystem::s_Capacity = 16384u;
+    bool BindlessSystem::s_UseMutable = true;
+    bool BindlessSystem::s_AllowUpdateAfterSet = true;
+    bool BindlessSystem::s_PartiallyBound = true;
     std::mutex BindlessSystem::s_Mutex;
     bool BindlessSystem::s_Initialized = false;
     bool BindlessSystem::s_FallbackBound = false;
@@ -43,21 +47,52 @@ namespace ignite
         {
             auto *dm = DeviceManager::GetInstance();
             const auto &nri = dm->GetCoreInterface();
+            const nri::DeviceDesc &devDesc = nri.GetDeviceDesc(*s_Device);
+
+            s_UseMutable = devDesc.features.mutableDescriptorType;
+            s_AllowUpdateAfterSet = (dm ? dm->IsUpdateAfterBindSupported() : true)
+                && (devDesc.tiers.bindless >= 1
+                    || (devDesc.descriptorSet.updateAfterSet.textureMaxNum > 0 && devDesc.shaderStage.updateAfterSet.descriptorTextureMaxNum > 0));
+            s_PartiallyBound = (dm && dm->GetGraphicsAPI() == nri::GraphicsAPI::D3D12) || (devDesc.tiers.resourceBinding >= 2);
+
+            uint32_t maxTextures = 16384u;
+            auto clampLimit = [&maxTextures](uint32_t limit)
+            {
+                if (limit > 0)
+                    maxTextures = std::min(maxTextures, limit);
+            };
+            if (s_AllowUpdateAfterSet)
+            {
+                clampLimit(devDesc.descriptorSet.updateAfterSet.textureMaxNum);
+                clampLimit(devDesc.shaderStage.updateAfterSet.descriptorTextureMaxNum);
+                clampLimit(devDesc.shaderStage.updateAfterSet.resourceMaxNum);
+            }
+            else
+            {
+                clampLimit(devDesc.descriptorSet.textureMaxNum);
+                clampLimit(devDesc.shaderStage.descriptorTextureMaxNum);
+                clampLimit(devDesc.shaderStage.resourceMaxNum);
+            }
+            if (maxTextures > 64u && maxTextures < 16384u)
+            {
+                maxTextures -= 32u;
+            }
+            s_Capacity = std::clamp(maxTextures, 1u, 16384u);
 
             // 1. Create global descriptor pool (bindless set is allocated first at heap offset 0)
             // Keep samplerMaxNum <= 2048 for D3D12 shader-visible sampler heap compatibility.
             nri::DescriptorPoolDesc poolDesc = {};
             poolDesc.descriptorSetMaxNum = 4096;
-            poolDesc.mutableMaxNum = 16384;
+            poolDesc.mutableMaxNum = s_UseMutable ? s_Capacity : 0u;
             poolDesc.samplerMaxNum = 1024;
             poolDesc.constantBufferMaxNum = 8192;
-            poolDesc.textureMaxNum = 8192;
+            poolDesc.textureMaxNum = s_UseMutable ? 8192u : (8192u + s_Capacity);
             poolDesc.storageTextureMaxNum = 2048;
             poolDesc.bufferMaxNum = 2048;
             poolDesc.storageBufferMaxNum = 2048;
             poolDesc.structuredBufferMaxNum = 4096;
             poolDesc.storageStructuredBufferMaxNum = 2048;
-            poolDesc.flags = nri::DescriptorPoolBits::ALLOW_UPDATE_AFTER_SET;
+            poolDesc.flags = s_AllowUpdateAfterSet ? nri::DescriptorPoolBits::ALLOW_UPDATE_AFTER_SET : nri::DescriptorPoolBits::NONE;
 
             nri::Result res = nri.CreateDescriptorPool(*s_Device, poolDesc, s_DescriptorPool);
             LOG_ASSERT(res == nri::Result::SUCCESS && s_DescriptorPool, "[BindlessSystem] Failed to create descriptor pool");
@@ -75,12 +110,14 @@ namespace ignite
 
             s_BindlessRange = {};
             s_BindlessRange.baseRegisterIndex = 0;
-            s_BindlessRange.descriptorNum = 16384;
-            s_BindlessRange.descriptorType = nri::DescriptorType::MUTABLE;
+            s_BindlessRange.descriptorNum = s_Capacity;
+            s_BindlessRange.descriptorType = s_UseMutable ? nri::DescriptorType::MUTABLE : nri::DescriptorType::TEXTURE;
             s_BindlessRange.shaderStages = effectiveShaderStages;
-            s_BindlessRange.flags = nri::DescriptorRangeBits::PARTIALLY_BOUND
-                | nri::DescriptorRangeBits::ARRAY
-                | nri::DescriptorRangeBits::ALLOW_UPDATE_AFTER_SET;
+            s_BindlessRange.flags = nri::DescriptorRangeBits::ARRAY;
+            if (s_PartiallyBound)
+                s_BindlessRange.flags |= nri::DescriptorRangeBits::PARTIALLY_BOUND;
+            if (s_AllowUpdateAfterSet)
+                s_BindlessRange.flags |= nri::DescriptorRangeBits::ALLOW_UPDATE_AFTER_SET;
 
             s_BindlessSetDesc = {};
             s_BindlessSetDesc.registerSpace = 2;
@@ -105,7 +142,8 @@ namespace ignite
         }
 
         s_Initialized = true;
-        LOG_INFO("[BindlessSystem] Initialized bindless descriptor heap with capacity of 16384 slots");
+        LOG_INFO("[BindlessSystem] Initialized bindless descriptor heap (capacity={}, mutable={}, updateAfterSet={}, partiallyBound={})",
+            s_Capacity, s_UseMutable, s_AllowUpdateAfterSet, s_PartiallyBound);
     }
 
     void BindlessSystem::Shutdown()
@@ -138,6 +176,10 @@ namespace ignite
         s_DeferredFrees.clear();
         s_CurrentFrame = 0;
         s_NextIndex = 1;
+        s_Capacity = 16384u;
+        s_UseMutable = true;
+        s_AllowUpdateAfterSet = true;
+        s_PartiallyBound = true;
         s_Device = nullptr;
         s_FallbackBound = false;
         s_Initialized = false;
@@ -151,8 +193,6 @@ namespace ignite
         std::lock_guard<std::mutex> lock(s_Mutex);
         if (!s_Initialized) return 0;
 
-        constexpr uint32_t kMaxBindlessDescriptors = 16384u;
-
         uint32_t index = 0;
         if (!s_FreeIndices.empty())
         {
@@ -161,9 +201,9 @@ namespace ignite
         }
         else
         {
-            if (s_NextIndex >= kMaxBindlessDescriptors)
+            if (s_NextIndex >= s_Capacity)
             {
-                LOG_ERROR("[BindlessSystem] Bindless descriptor heap exhausted (capacity {})", kMaxBindlessDescriptors);
+                LOG_ERROR("[BindlessSystem] Bindless descriptor heap exhausted (capacity {})", s_Capacity);
                 return 0;
             }
             index = s_NextIndex++;
@@ -285,9 +325,17 @@ namespace ignite
 
     BindingLayoutDesc BindlessSystem::GetBindingLayout()
     {
-        return BindingLayoutDesc()
-            .SetRegisterSpace(2)
+        BindingLayoutDesc layout;
+        layout.SetRegisterSpace(2)
             .SetVisibility(nri::StageBits::ALL)
-            .AddItem(BindingLayoutItem::Mutable(0, 16384));
+            .AddItem({
+                0,
+                s_Capacity,
+                s_UseMutable ? nri::DescriptorType::MUTABLE : nri::DescriptorType::TEXTURE,
+                false,
+                s_BindlessRange.flags
+            });
+        layout.isBindless = true;
+        return layout;
     }
 }

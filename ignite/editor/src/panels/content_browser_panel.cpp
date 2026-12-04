@@ -338,6 +338,7 @@ namespace ignite
             switch (type)
             {
                 case AssetType::Scene:                return { ICON_LC_LAYERS, UI::Accent::Environment, "Scene" };
+                case AssetType::World:                return { ICON_LC_GLOBE, UI::Accent::Environment, "World" };
                 case AssetType::Prefab:               return { ICON_LC_PACKAGE, UI::Accent::Mesh, "Prefab" };
                 case AssetType::StaticMesh:
                 case AssetType::Mesh:                 return { ICON_LC_BOX, UI::Accent::Mesh, "Static Mesh" };
@@ -351,6 +352,8 @@ namespace ignite
                 case AssetType::Shader:               return { ICON_LC_SPARKLES, UI::Accent::Environment, "Shader" };
                 case AssetType::SpriteSheet:          return { ICON_LC_GRID_2X2, UI::Accent::Material, "Sprite Sheet" };
                 case AssetType::Widget:               return { ICON_LC_LAYOUT_TEMPLATE, UI::Accent::Widget, "Widget" };
+                case AssetType::RmlDocument:          return { ICON_LC_FILE_CODE, UI::Accent::Widget, "RML Document" };
+                case AssetType::RmlStyleSheet:        return { ICON_LC_PAINTBRUSH, UI::Accent::Widget, "RCSS Style" };
                 case AssetType::SkeletalAnimation:
                 case AssetType::Animation2D:          return { ICON_LC_FILM, UI::Accent::Animation, "Animation" };
                 case AssetType::AnimatorController:
@@ -465,7 +468,7 @@ namespace ignite
 
         static const SDL_DialogFileFilter kExtFilters[]
         {
-            {"All Supported Assets", "fbx;gltf;glb;png;jpg;jpeg;hdr;wav;mp3;flac;ttf;otf;ixscene;mesh;skmesh;ixmat;ixmat2d;ixsp;ixanim;ixmontage;ixskeleton;ixbs;ixloco;ac;ac2d;anim2d"},
+            {"All Supported Assets", "fbx;gltf;glb;png;jpg;jpeg;hdr;wav;mp3;flac;ttf;otf;ixscene;ixworld;mesh;skmesh;ixmat;ixmat2d;ixsp;ixanim;ixmontage;ixskeleton;ixbs;ixloco;ac;ac2d;anim2d"},
             {"FBX File (.fbx)", "fbx"},
             {"GLTF/GLB File (.gltf;.glb)", "gltf;glb"},
 
@@ -473,6 +476,7 @@ namespace ignite
             {"Audio", "wav;mp3;flac" },
             {"Font", "ttf;otf" },
             {"Ignite Scene (.ixscene)", "ixscene"},
+            {"Ignite World (.ixworld)", "ixworld"},
             {"Ignite Static Mesh (.mesh)", "mesh"},
             {"Ignite Skeletal Mesh (.skmesh)", "skmesh"},
             {"Ignite Material (.ixmat)", "ixmat"},
@@ -2232,7 +2236,7 @@ namespace ignite
 
         for (const auto &entry : std::filesystem::directory_iterator(directory.string()))
         {
-            if (entry.path().filename() == "Bin" || entry.path().filename() == "obj" || entry.path().filename() == ".vs" ||
+            if (entry.path().filename() == "Bin" || entry.path().filename() == "obj" || entry.path().filename() == "build" || entry.path().filename() == ".vs" ||
                 entry.path().filename() == "AssetRegistry.ixreg" || entry.path().extension() == ".slnx" ||
                 entry.path().extension() == ".ixproj" || entry.path().filename() == "premake5.lua")
             {
@@ -2249,7 +2253,7 @@ namespace ignite
 
             for (const auto &path : relativePath)
             {
-                // Skip dot file/directory
+                // Skip dot files/directories
                 if (relativePath.string()[0] == '.')
                     continue;
 
@@ -3477,7 +3481,8 @@ namespace ignite
     {
         switch (type)
         {
-            case AssetType::Scene: return s_SharedIcons["scene"];
+            case AssetType::Scene:
+            case AssetType::World: return s_SharedIcons["scene"];
             case AssetType::Audio: return s_SharedIcons["audio"];
             case AssetType::Shader: return s_SharedIcons["shader"];
             case AssetType::SpriteSheet: return s_SharedIcons["sprite_sheet"];

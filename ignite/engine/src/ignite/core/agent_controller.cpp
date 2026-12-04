@@ -2445,7 +2445,42 @@ namespace ignite
             cfg.includeDedicatedServer = cmd.value("include_server", false);
             cfg.overwriteExisting = cmd.value("overwrite", true);
             cfg.includePdbs = cmd.value("include_pdbs", false);
+            cfg.packAssets = cmd.value("pack_assets", false);
             cfg.executableName = cmd.value("executable_name", "");
+
+            const std::string platform = cmd.value("platform", "windows");
+            if (platform == "android" || platform == "Android")
+            {
+                cfg.targetPlatform = PackageTargetPlatform::Android;
+                if (cmd.contains("android") && cmd["android"].is_object())
+                {
+                    const auto &a = cmd["android"];
+                    cfg.android.applicationId = a.value("application_id", "");
+                    cfg.android.versionCode = a.value("version_code", 1);
+                    cfg.android.versionName = a.value("version_name", "1.0.0");
+                    cfg.android.minSdk = a.value("min_sdk", 26);
+                    cfg.android.targetSdk = a.value("target_sdk", 35);
+                    cfg.android.compileSdk = a.value("compile_sdk", 36);
+                    cfg.android.sdkRoot = a.value("sdk_root", "");
+                    cfg.android.ndkRoot = a.value("ndk_root", "");
+                    cfg.android.jdkRoot = a.value("jdk_root", "");
+                    cfg.android.gradleHome = a.value("gradle_home", "");
+                    cfg.android.prebuiltJniLibsDir = a.value("prebuilt_jni_libs", "");
+                    cfg.android.includeCSharpRuntime = a.value("include_csharp_runtime", true);
+                    cfg.android.buildNativeLibraries = a.value("build_native", true);
+                    cfg.android.buildApk = a.value("build_apk", true);
+                    cfg.android.releaseBuild = a.value("release", false);
+                    if (a.contains("abis") && a["abis"].is_array())
+                    {
+                        cfg.android.abis.clear();
+                        for (const auto &abi : a["abis"])
+                        {
+                            if (abi.is_string())
+                                cfg.android.abis.push_back(abi.get<std::string>());
+                        }
+                    }
+                }
+            }
 
             const PackageBuildResult pkg = GamePackager::PackageProject(ctx.project, cfg);
             res["ok"] = pkg.success;
@@ -2453,6 +2488,9 @@ namespace ignite
                 { "output_directory", pkg.outputDirectory.generic_string() },
                 { "executable_path", pkg.executablePath.generic_string() },
                 { "server_executable_path", pkg.serverExecutablePath.generic_string() },
+                { "asset_pack_path", pkg.assetPackPath.generic_string() },
+                { "android_project_dir", pkg.androidProjectDir.generic_string() },
+                { "apk_path", pkg.apkPath.generic_string() },
                 { "files_copied", pkg.filesCopied },
                 { "total_bytes_copied", pkg.totalBytesCopied }
             };

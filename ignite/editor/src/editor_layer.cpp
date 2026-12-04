@@ -116,6 +116,21 @@ namespace ignite
             }
         );
 
+        m_AssetChangeSignalToken = SignalBus::Subscribe<AssetChangeSignal>(
+            [this](const AssetChangeSignal &signal)
+            {
+                if (m_SyncingPrefabFromSignal || signal.type != AssetType::Prefab || signal.handle == AssetHandle(0))
+                    return;
+
+                m_SyncingPrefabFromSignal = true;
+                SceneManager::SyncAllPrefabInstancesAcrossProject(
+                    m_ActiveProject.get(),
+                    signal.handle,
+                    { m_ActiveScene.get(), m_EditorScene.get(), m_MainSceneBeforeIsolation.get() });
+                m_SyncingPrefabFromSignal = false;
+            }
+        );
+
         m_ScenePanel = new ScenePanel("Scene Panel", this);
         m_AssetImporterPanel = new AssetImporterPanel("AssetImporter Panel", this);
         m_AssetEditorPanel = new AssetEditorPanel("Animation Panel", this);
@@ -172,6 +187,11 @@ namespace ignite
         AssetWorker::SetStatusCallback(nullptr);
         SceneManager::SetStopCallback(nullptr);
 
+        if (m_PackageState)
+        {
+            m_PackageState->editorAlive.store(false, std::memory_order_release);
+        }
+
         if (s_Instance == this)
         {
             s_Instance = nullptr;
@@ -189,8 +209,10 @@ namespace ignite
         m_GIBaker.reset();
 
         // Unsubscribe signals
-        SignalBus::Unsubscribe<SuccessResultSignal>(m_FileImportSignalToken);
+        SignalBus::Unsubscribe<FileImportPayload>(m_FileImportSignalToken);
         m_FileImportSignalToken = kInvalidSignalToken;
+        SignalBus::Unsubscribe<AssetChangeSignal>(m_AssetChangeSignalToken);
+        m_AssetChangeSignalToken = kInvalidSignalToken;
     }
 
     void EditorLayer::AddContentBrowserPanel()
@@ -332,8 +354,68 @@ namespace ignite
 
         SyncActiveSceneFromProject();
 
+        if (m_PackageState)
+        {
+            std::vector<std::pair<PackageLogLevel, std::string>> drainedLogs;
+            std::string activeStatus;
+            float activeProgress = 0.0f;
+            PackageBuildResult finishedResult;
+
+            const bool isActive = m_PackageState->active.load(std::memory_order_acquire);
+            const bool didFinish = m_PackageState->finished.exchange(false, std::memory_order_acq_rel);
+            {
+                std::lock_guard<std::mutex> lock(m_PackageState->mutex);
+                drainedLogs.swap(m_PackageState->pendingLogs);
+                if (isActive)
+                {
+                    activeStatus = m_PackageState->statusText;
+                    activeProgress = m_PackageState->progress;
+                }
+                if (didFinish)
+                {
+                    finishedResult = m_PackageState->result;
+                }
+            }
+
+            for (const auto &[lvl, msg] : drainedLogs)
+            {
+                switch (lvl)
+                {
+                    case PackageLogLevel::Warning: LOG_WARN("{}", msg); break;
+                    case PackageLogLevel::Error:   LOG_ERROR("{}", msg); break;
+                    case PackageLogLevel::Info:
+                    default:                       LOG_INFO("{}", msg); break;
+                }
+            }
+
+            if (isActive && !didFinish)
+            {
+                if (!activeStatus.empty())
+                    SetStatusText(activeStatus);
+                SetLoadingProgress(activeProgress);
+            }
+            else if (didFinish)
+            {
+                SetLoadingProgress(0.0f);
+                if (finishedResult.success)
+                {
+                    const std::filesystem::path primaryOut = !finishedResult.apkPath.empty()
+                        ? finishedResult.apkPath
+                        : (!finishedResult.executablePath.empty() ? finishedResult.executablePath : finishedResult.androidProjectDir);
+                    SetStatusText("Packaged -> " + primaryOut.generic_string());
+                    LOG_INFO("[Editor] Game packaged successfully: {}", primaryOut.generic_string());
+                }
+                else
+                {
+                    SetStatusText("Package failed: " + finishedResult.errorMessage);
+                    LOG_ERROR("[Editor] Package failed: {}", finishedResult.errorMessage);
+                }
+            }
+        }
+
         const bool isImporting = m_AssetImporterPanel && m_AssetImporterPanel->IsImporting();
-        if (!isImporting)
+        const bool isPackaging = m_PackageState && m_PackageState->active.load(std::memory_order_acquire);
+        if (!isImporting && !isPackaging)
         {
             if (m_State.isLoading)
             {
@@ -623,7 +705,7 @@ namespace ignite
             }
             case Key::Q:
             {
-                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight))
+                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) && m_ScenePanel->GetViewportMode() == EditorViewportMode::Selection)
                 {
                     m_ScenePanel->SetGizmoOperation(GizmoOperation::BOUND_SIZING_2D);
                 }
@@ -631,7 +713,7 @@ namespace ignite
             }
             case Key::B:
             {
-                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight))
+                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) && m_ScenePanel->GetViewportMode() == EditorViewportMode::Selection)
                 {
                     m_ScenePanel->SetGizmoOperation(GizmoOperation::BOUND_SIZING_3D);
                 }
@@ -639,7 +721,7 @@ namespace ignite
             }
             case Key::T:
             {
-                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight))
+                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) && m_ScenePanel->GetViewportMode() == EditorViewportMode::Selection)
                 {
                     m_ScenePanel->SetGizmoOperation(GizmoOperation::TRANSLATE);
                 }
@@ -647,7 +729,7 @@ namespace ignite
             }
             case Key::R:
             {
-                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight))
+                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) && m_ScenePanel->GetViewportMode() == EditorViewportMode::Selection)
                 {
                     m_ScenePanel->SetGizmoOperation(GizmoOperation::ROTATE);
                 }
@@ -655,7 +737,7 @@ namespace ignite
             }
             case Key::E:
             {
-                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight))
+                if (!InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) && m_ScenePanel->GetViewportMode() == EditorViewportMode::Selection)
                 {
                     m_ScenePanel->SetGizmoOperation(GizmoOperation::SCALE);
                 }
@@ -1021,11 +1103,46 @@ namespace ignite
 
                 ImGui::Separator();
 
-                if (ImGui::MenuItem("Package Game...", nullptr, false, m_ActiveProject != nullptr))
+                const bool packagingBusy = m_PackageState && m_PackageState->active.load(std::memory_order_acquire);
+                if (ImGui::BeginMenu("Package Game", m_ActiveProject != nullptr && !packagingBusy))
                 {
-                    SDL_ShowOpenFolderDialog(OnPackageFolderSelected, this,
-                        Application::GetInstance()->GetWindow()->GetWindowHandle(),
-                        m_ActiveProject->GetDirectory().string().c_str(), false);
+                    const std::string winOutStr = m_ActiveProject
+                        ? GamePackager::GetDefaultOutputDirectory(m_ActiveProject.get(), PackageTargetPlatform::Windows).generic_string()
+                        : std::string{};
+                    const std::string androidOutStr = m_ActiveProject
+                        ? GamePackager::GetDefaultOutputDirectory(m_ActiveProject.get(), PackageTargetPlatform::Android).generic_string()
+                        : std::string{};
+
+                    if (ImGui::MenuItem("Windows (x64)"))
+                    {
+                        StartPackageGame(PackageTargetPlatform::Windows, false, false, false);
+                    }
+                    if (!winOutStr.empty() && ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Output: %s", winOutStr.c_str());
+
+                    if (ImGui::MenuItem("Windows (x64, Packed .ignpak)"))
+                    {
+                        StartPackageGame(PackageTargetPlatform::Windows, true, false, false);
+                    }
+                    if (!winOutStr.empty() && ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Output: %s", winOutStr.c_str());
+
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Android (APK)"))
+                    {
+                        StartPackageGame(PackageTargetPlatform::Android, true, true, true);
+                    }
+                    if (!androidOutStr.empty() && ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Output: %s", androidOutStr.c_str());
+
+                    if (ImGui::MenuItem("Android (Gradle Project Only)"))
+                    {
+                        StartPackageGame(PackageTargetPlatform::Android, true, false, false);
+                    }
+                    if (!androidOutStr.empty() && ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Output: %s", androidOutStr.c_str());
+
+                    ImGui::EndMenu();
                 }
 
                 ImGui::EndMenu();
@@ -1276,16 +1393,18 @@ namespace ignite
         // Render Project Creation Pop Up
         UIProjectCreation();
 
-        // Draw Loading Popup Modal
-        if (m_LoadingProgress > 0.0f && m_LoadingProgress < 1.0f)
+        // Draw Loading Popup Modal (skip during background packaging so Console & status bar remain interactive)
+        const bool isPackagingNow = m_PackageState && m_PackageState->active.load(std::memory_order_acquire);
+        if (!isPackagingNow && m_LoadingProgress > 0.0f && m_LoadingProgress < 1.0f)
             ImGui::OpenPopup("Please Wait...");
 
-        if (m_LoadingProgress > 0.0f && m_LoadingProgress < 1.0f)
+        if (!isPackagingNow && m_LoadingProgress > 0.0f && m_LoadingProgress < 1.0f)
         {
             if (ImGui::BeginPopupModal("Please Wait...", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
             {
+                const std::string pctOverlay = std::format("{}%", static_cast<int>(std::clamp(m_LoadingProgress, 0.0f, 1.0f) * 100.0f));
                 ImGui::TextUnformatted(m_StatusText.c_str());
-                UI::ProgressBar(m_LoadingProgress, ImVec2(320.0f, 24.0f));
+                UI::ProgressBar(m_LoadingProgress, ImVec2(320.0f, 24.0f), pctOverlay.c_str());
                 ImGui::EndPopup();
             }
         }
@@ -1450,7 +1569,51 @@ namespace ignite
             }
 
             const std::string versionStr = std::format("FPS: {:.7} | Version: {}", ImGui::GetIO().Framerate, Application::GetVersionString());
-            float versionWidth = ImGui::CalcTextSize(versionStr.c_str()).x;
+            const float versionWidth = ImGui::CalcTextSize(versionStr.c_str()).x;
+            const float rightEdgeLocal = ImGui::GetWindowWidth() - versionWidth - 18.0f * scale;
+            const float rightEdgeScreen = ImGui::GetWindowPos().x + rightEdgeLocal;
+
+            if (isPackagingNow)
+            {
+                const float availForProgress = rightEdgeLocal - ImGui::GetCursorPosX() - 12.0f * scale;
+                if (availForProgress > 60.0f * scale)
+                {
+                    ImGui::SameLine(0.0f, 12.0f * scale);
+                    const float barWidth = glm::min(180.0f * scale, availForProgress);
+                    const std::string pctLabel = std::format("{}%", static_cast<int>(std::clamp(m_LoadingProgress, 0.0f, 1.0f) * 100.0f));
+                    UI::ProgressBar(m_LoadingProgress, ImVec2(barWidth, 16.0f * scale), pctLabel.c_str());
+
+                    if (!m_StatusText.empty() && (ImGui::GetWindowPos().x + ImGui::GetCursorPosX() + 40.0f * scale) < rightEdgeScreen)
+                    {
+                        ImGui::SameLine(0.0f, 8.0f * scale);
+                        const ImVec2 clipMin = ImGui::GetCursorScreenPos();
+                        const ImVec2 clipMax(rightEdgeScreen, ImGui::GetWindowPos().y + ImGui::GetWindowHeight());
+                        ImGui::PushClipRect(clipMin, clipMax, true);
+                        ImGui::TextUnformatted(m_StatusText.c_str());
+                        ImGui::PopClipRect();
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            ImGui::SetTooltip("%s", m_StatusText.c_str());
+                    }
+                }
+            }
+            else if (!m_StatusText.empty() && (rightEdgeLocal - ImGui::GetCursorPosX()) > 50.0f * scale)
+            {
+                ImGui::SameLine(0.0f, 12.0f * scale);
+                ImVec4 statusColor = ImVec4(0.75f, 0.78f, 0.82f, 1.0f);
+                if (m_StatusText.starts_with("Packaged"))
+                    statusColor = ImVec4(0.35f, 0.85f, 0.45f, 1.0f);
+                else if (m_StatusText.starts_with("Package failed"))
+                    statusColor = ImVec4(0.95f, 0.35f, 0.35f, 1.0f);
+
+                const ImVec2 clipMin = ImGui::GetCursorScreenPos();
+                const ImVec2 clipMax(rightEdgeScreen, ImGui::GetWindowPos().y + ImGui::GetWindowHeight());
+                ImGui::PushClipRect(clipMin, clipMax, true);
+                ImGui::TextColored(statusColor, "%s", m_StatusText.c_str());
+                ImGui::PopClipRect();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", m_StatusText.c_str());
+            }
+
             ImGui::SameLine(ImGui::GetWindowWidth() - versionWidth - 10.0f);
             ImGui::TextUnformatted(versionStr.c_str());
         }
@@ -1555,8 +1718,12 @@ namespace ignite
                 ImGui::Separator();
                 if (ImGui::BeginChild("ScrollingRegion", ImVec2(0, 0), false, ImGuiWindowFlags_HorizontalScrollbar))
                 {
-                    const auto printLogFn = [](const LogMessage &log)
+                    std::string singleLineScratch;
+                    const auto printLogFn = [&singleLineScratch](const LogMessage &log)
                     {
+                        if (log.level < 0 || log.level >= spdlog::level::n_levels)
+                            return;
+
                         ImVec4 color = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
                         switch (log.level)
                         {
@@ -1569,40 +1736,55 @@ namespace ignite
                             default: break;
                         }
 
-                        if (log.level >= 0 && log.level < spdlog::level::n_levels)
+                        std::string_view text(log.message);
+                        while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+                            text.remove_suffix(1);
+
+                        const char *begin = text.data();
+                        const char *end = text.data() + text.size();
+                        if (text.find('\n') != std::string_view::npos || text.find('\r') != std::string_view::npos)
                         {
-                            ImGui::PushStyleColor(ImGuiCol_Text, color);
-                            ImGui::TextWrapped("%s", log.message.c_str());
-                            ImGui::PopStyleColor();
+                            singleLineScratch.assign(text);
+                            for (char &ch : singleLineScratch)
+                            {
+                                if (ch == '\n' || ch == '\r')
+                                    ch = ' ';
+                            }
+                            begin = singleLineScratch.data();
+                            end = singleLineScratch.data() + singleLineScratch.size();
                         }
+
+                        ImGui::PushStyleColor(ImGuiCol_Text, color);
+                        ImGui::TextUnformatted(begin, end);
+                        ImGui::PopStyleColor();
                     };
 
-                    // Print with search or default
-                    if (s_LastConsoleSearch.empty())
+                    const bool useFiltered = !s_LastConsoleSearch.empty();
+                    const int itemCount = useFiltered
+                        ? static_cast<int>(s_FilteredLogIndices.size())
+                        : static_cast<int>(logs.size());
+
+                    ImGuiListClipper clipper;
+                    clipper.Begin(itemCount, ImGui::GetTextLineHeightWithSpacing());
+                    while (clipper.Step())
                     {
-                        for (const auto &log : logs)
+                        for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row)
                         {
-                            printLogFn(log);
+                            const size_t logIdx = useFiltered
+                                ? s_FilteredLogIndices[static_cast<size_t>(row)]
+                                : static_cast<size_t>(row);
+                            if (logIdx < logs.size())
+                                printLogFn(logs[logIdx]);
                         }
                     }
-                    else
+                    clipper.End();
+
+                    // Scroll to the bottom when already pinned to the end
+                    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
                     {
-                        for (const size_t logIndex : s_FilteredLogIndices)
-                        {
-                            if (logIndex < logs.size())
-                            {
-                                printLogFn(logs[logIndex]);
-                            }
-                        }
+                        ImGui::SetScrollHereY(1.0f);
                     }
                 }
-
-                // Scroll to the bottom
-                if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
-                {
-                    ImGui::SetScrollHereY(1.0f);
-                }
-
                 ImGui::EndChild();
             }
             ImGui::End();
@@ -1676,11 +1858,6 @@ namespace ignite
 
     void EditorLayer::EnterPrefabIsolation(AssetHandle prefabHandle)
     {
-        if (m_InPrefabIsolationMode)
-        {
-            ExitPrefabIsolation(true);
-        }
-
         AssetWorker::SubmitJob([this, handle = prefabHandle]()
         {
             auto assetManager = AssetManager::GetInstance();
@@ -1694,13 +1871,18 @@ namespace ignite
                 return;
             }
 
-            m_MainSceneBeforeIsolation = m_ActiveScene;
-            m_EditingPrefab = prefab;
-            m_EditingPrefabHandle = handle;
-            m_InPrefabIsolationMode = true;
-
             Application::SubmitToMainThread([this, pr = prefab, assetManager, handle]()
             {
+                if (m_InPrefabIsolationMode)
+                {
+                    ExitPrefabIsolation(true);
+                }
+
+                m_MainSceneBeforeIsolation = m_ActiveScene;
+                m_EditingPrefab = pr;
+                m_EditingPrefabHandle = handle;
+                m_InPrefabIsolationMode = true;
+
                 if (auto *cmdMgr = Application::GetCommandManager())
                 {
                     cmdMgr->ClearSceneHistory();
@@ -1717,16 +1899,21 @@ namespace ignite
             return;
 
         auto assetManager = AssetManager::GetInstance();
-        bool isDirty = m_EditingPrefab && m_EditingPrefab->GetPrefabScene() && m_EditingPrefab->GetPrefabScene()->IsDirty();
+        Ref<Prefab> savedPrefab = m_EditingPrefab;
+        bool isDirty = savedPrefab && savedPrefab->GetPrefabScene() && savedPrefab->GetPrefabScene()->IsDirty();
+        bool savedAny = false;
 
-        if (save && isDirty && m_EditingPrefab && m_EditingPrefabHandle != AssetHandle(0))
+        if (save && isDirty && savedPrefab && m_EditingPrefabHandle != AssetHandle(0))
         {
             const auto &meta = assetManager->GetMetaData(m_EditingPrefabHandle);
             if (!meta.filepath.empty())
             {
                 auto project = m_ActiveProject;
                 std::filesystem::path fullPath = project ? project->GetProjectFilepath(meta.filepath) : meta.filepath;
-                m_EditingPrefab->Serialize(fullPath);
+                if (assetManager)
+                    assetManager->SuppressWatchPath(fullPath);
+                savedPrefab->Serialize(fullPath);
+                savedAny = true;
                 SetStatusText(fmt::format("Saved Prefab: {}", meta.filepath.filename().string()));
             }
         }
@@ -1744,12 +1931,21 @@ namespace ignite
             cmdMgr->ClearSceneHistory();
         }
 
+        if (savedAny && editingHandle != AssetHandle(0))
+        {
+            const size_t syncedCount = SceneManager::SyncAllPrefabInstancesAcrossProject(
+                m_ActiveProject.get(),
+                editingHandle,
+                { previousMainScene.get(), m_EditorScene.get() },
+                savedPrefab);
+            m_SyncingPrefabFromSignal = true;
+            SignalBus::Emit(AssetChangeSignal{ editingHandle, AssetType::Prefab });
+            m_SyncingPrefabFromSignal = false;
+            SetStatusText(fmt::format("Saved Prefab & synced {} scene(s)", syncedCount));
+        }
+
         if (previousMainScene)
         {
-            if (save && isDirty && editingHandle != AssetHandle(0))
-            {
-                SceneManager::SyncAllPrefabInstances(previousMainScene.get(), editingHandle);
-            }
             SetActiveScene(previousMainScene);
         }
     }
@@ -1817,13 +2013,28 @@ namespace ignite
         // Prefab Scene
         if (m_InPrefabIsolationMode)
         {
-            if (m_EditingPrefabHandle != AssetHandle(0))
+            if (m_EditingPrefab && m_EditingPrefabHandle != AssetHandle(0) && m_ActiveProject)
             {
-                // Get filepath to serialize
-                const auto &filepath = AssetManager::GetInstance()->GetFilepath(m_EditingPrefabHandle);
-                const auto &absPath = m_ActiveProject->GetProjectFilepath(filepath);
-                if (std::filesystem::exists(absPath))
-                    m_EditingPrefab->Serialize(absPath);
+                auto assetManager = AssetManager::GetInstance();
+                const auto &filepath = assetManager ? assetManager->GetFilepath(m_EditingPrefabHandle) : std::filesystem::path();
+                const auto absPath = filepath.empty() ? std::filesystem::path() : m_ActiveProject->GetProjectFilepath(filepath);
+                if (!absPath.empty())
+                {
+                    if (assetManager)
+                        assetManager->SuppressWatchPath(absPath);
+                    if (m_EditingPrefab->Serialize(absPath))
+                    {
+                        const size_t syncedCount = SceneManager::SyncAllPrefabInstancesAcrossProject(
+                            m_ActiveProject.get(),
+                            m_EditingPrefabHandle,
+                            { m_MainSceneBeforeIsolation.get(), m_EditorScene.get() },
+                            m_EditingPrefab);
+                        m_SyncingPrefabFromSignal = true;
+                        SignalBus::Emit(AssetChangeSignal{ m_EditingPrefabHandle, AssetType::Prefab });
+                        m_SyncingPrefabFromSignal = false;
+                        SetStatusText(fmt::format("Saved Prefab: {} (synced {} scene(s))", absPath.filename().string(), syncedCount));
+                    }
+                }
             }
         }
 
@@ -2389,33 +2600,69 @@ namespace ignite
         }
     }
 
-    void EditorLayer::OnPackageFolderSelected(void *userData, const char *const *filelist, int filter)
+    void EditorLayer::StartPackageGame(PackageTargetPlatform targetPlatform, bool packAssets, bool androidBuildNative, bool androidBuildApk)
     {
-        if (filelist == nullptr || *filelist == nullptr) return;
+        if (!m_ActiveProject)
+            return;
 
-        const std::string filepath = filelist[0];
-        if (filepath.empty()) return;
+        if (m_PackageState && m_PackageState->active.load(std::memory_order_acquire))
+            return;
 
-        auto *editor = static_cast<EditorLayer *>(userData);
-        if (!editor || !editor->m_ActiveProject) return;
+        const std::filesystem::path outDir = GamePackager::GetDefaultOutputDirectory(m_ActiveProject.get(), targetPlatform);
+        if (outDir.empty())
+        {
+            LOG_ERROR("[Editor] Failed to resolve default package output directory.");
+            return;
+        }
 
-        AssetWorker::SubmitJob([editor, f = filepath]()
+        // Open the Console window automatically so build output is immediately visible
+        m_State.consoleWindow = true;
+
+        auto state = std::make_shared<PackageProgressState>();
+        state->active.store(true, std::memory_order_release);
+        state->statusText = "Starting " + GamePackager::PlatformToString(targetPlatform) + " package build...";
+        state->progress = 0.02f;
+        m_PackageState = state;
+
+        SetStatusText(state->statusText);
+        SetLoadingProgress(0.02f);
+        LOG_INFO("[Editor] Packaging {} -> {}", GamePackager::PlatformToString(targetPlatform), outDir.generic_string());
+
+        Ref<Project> projectRef = m_ActiveProject;
+        AssetWorker::SubmitBackgroundJob([state, projectRef, outDir, targetPlatform, packAssets, androidBuildNative, androidBuildApk]()
         {
             PackageBuildConfig config;
-            config.outputDirectory = std::filesystem::path(f);
-            config.includeDedicatedServer = true;
+            config.targetPlatform = targetPlatform;
+            config.outputDirectory = outDir;
+            config.includeDedicatedServer = (targetPlatform == PackageTargetPlatform::Windows);
+            config.packAssets = packAssets;
+            config.android.buildNativeLibraries = androidBuildNative;
+            config.android.buildApk = androidBuildApk;
 
-            const PackageBuildResult result = GamePackager::PackageProject(editor->m_ActiveProject.get(), config);
-            if (result.success)
+            config.progressCallback = [state](std::string_view status, float progress)
             {
-                editor->SetStatusText("Packaged game to " + result.outputDirectory.string());
-                LOG_INFO("[Editor] Game packaged successfully: {}", result.executablePath.string());
-            }
-            else
+                if (!state->editorAlive.load(std::memory_order_acquire))
+                    return;
+                std::lock_guard<std::mutex> lock(state->mutex);
+                state->statusText.assign(status);
+                state->progress = progress;
+            };
+
+            config.logCallback = [state](PackageLogLevel level, std::string_view message)
             {
-                editor->SetStatusText("Package failed: " + result.errorMessage);
-                LOG_ERROR("[Editor] Package failed: {}", result.errorMessage);
+                if (!state->editorAlive.load(std::memory_order_acquire))
+                    return;
+                std::lock_guard<std::mutex> lock(state->mutex);
+                state->pendingLogs.emplace_back(level, std::string(message));
+            };
+
+            PackageBuildResult result = GamePackager::PackageProject(projectRef.get(), config);
+            {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                state->result = std::move(result);
             }
+            state->active.store(false, std::memory_order_release);
+            state->finished.store(true, std::memory_order_release);
         });
     }
 

@@ -2,6 +2,7 @@
 
 #include "ignite_pch.hpp"
 #include "lua.hpp"
+#include "lua_engine.hpp"
 
 #include "ignite/core/application.hpp"
 #include "ignite/core/logger.hpp"
@@ -22,6 +23,7 @@
 #include "ignite/scene/prefab.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_manager.hpp"
+#include "ignite/terrain/terrain_material.hpp"
 
 #include <glm/gtx/quaternion.hpp>
 #include <algorithm>
@@ -43,6 +45,10 @@ namespace ignite::lua
     {
         Scene *GetSceneUpvalue(lua_State *state)
         {
+            if (Scene *activeScene = LuaVM::GetActiveScene(state))
+            {
+                return activeScene;
+            }
             auto **scenePtr = static_cast<Scene **>(lua_touserdata(state, lua_upvalueindex(1)));
             return scenePtr ? *scenePtr : nullptr;
         }
@@ -1587,6 +1593,11 @@ namespace ignite::lua
             const bool visible = lua_toboolean(state, 3) != 0;
             Entity entity = ResolveEntity(ref->scene, ref->id);
             Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
+            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            {
+                canvas->SetRmlElementVisible(name, visible);
+                return 0;
+            }
             Ref<WidgetCanvas> owner;
             if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
             {
@@ -1602,6 +1613,11 @@ namespace ignite::lua
             const char *name = luaL_checkstring(state, 2);
             Entity entity = ResolveEntity(ref->scene, ref->id);
             Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
+            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            {
+                lua_pushboolean(state, canvas->GetRmlElementVisible(name));
+                return 1;
+            }
             Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name);
             lua_pushboolean(state, item ? item->IsVisible() : 0);
             return 1;
@@ -1614,6 +1630,11 @@ namespace ignite::lua
             const char *text = luaL_checkstring(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
             Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
+            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            {
+                canvas->SetRmlElementText(name, text);
+                return 0;
+            }
             Ref<WidgetCanvas> owner;
             if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
             {
@@ -1640,6 +1661,11 @@ namespace ignite::lua
             const glm::vec4 color = ReadVec4(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
             Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
+            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            {
+                canvas->SetRmlElementColor(name, color);
+                return 0;
+            }
             Ref<WidgetCanvas> owner;
             if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
             {
@@ -1660,6 +1686,11 @@ namespace ignite::lua
             const glm::vec2 sz = ReadVec2(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
             Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
+            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            {
+                canvas->SetRmlElementSize(name, sz);
+                return 0;
+            }
             Ref<WidgetCanvas> owner;
             if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
             {
@@ -1676,11 +1707,83 @@ namespace ignite::lua
             const glm::vec2 pos = ReadVec2(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
             Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
+            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            {
+                canvas->SetRmlElementPosition(name, pos);
+                return 0;
+            }
             Ref<WidgetCanvas> owner;
             if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
             {
                 item->SetPosition(pos);
                 if (owner && owner->GetRoot()) owner->GetRoot()->MarkLayoutDirty();
+            }
+            return 0;
+        }
+
+        int WidgetSetStyle(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const char *id = luaL_checkstring(state, 2);
+            const char *prop = luaL_checkstring(state, 3);
+            const char *val = luaL_checkstring(state, 4);
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            {
+                canvas->SetRmlElementStyle(id, prop, val);
+            }
+            return 0;
+        }
+
+        int WidgetSetClass(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const char *id = luaL_checkstring(state, 2);
+            const char *cls = luaL_checkstring(state, 3);
+            const bool active = lua_toboolean(state, 4) != 0;
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            {
+                canvas->SetRmlElementClass(id, cls, active);
+            }
+            return 0;
+        }
+
+        int WidgetSetInnerRml(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const char *id = luaL_checkstring(state, 2);
+            const char *rml = luaL_checkstring(state, 3);
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            {
+                canvas->SetRmlElementInnerRml(id, rml);
+            }
+            return 0;
+        }
+
+        int WidgetSetAttribute(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const char *id = luaL_checkstring(state, 2);
+            const char *attr = luaL_checkstring(state, 3);
+            const char *val = luaL_checkstring(state, 4);
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            {
+                canvas->SetRmlElementAttribute(id, attr, val);
+            }
+            return 0;
+        }
+
+        int WidgetReloadRml(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            {
+                canvas->MarkRmlDirty();
+                GameUISystem::TriggerHotReload();
             }
             return 0;
         }
@@ -2522,6 +2625,11 @@ namespace ignite::lua
             if (strcmp(key, "set_position") == 0) { lua_pushcfunction(state, WidgetSetPosition); return 1; }
             if (strcmp(key, "set_canvas_enabled") == 0) { lua_pushcfunction(state, WidgetSetCanvasEnabled); return 1; }
             if (strcmp(key, "is_canvas_enabled") == 0) { lua_pushcfunction(state, WidgetIsCanvasEnabled); return 1; }
+            if (strcmp(key, "set_style") == 0) { lua_pushcfunction(state, WidgetSetStyle); return 1; }
+            if (strcmp(key, "set_class") == 0) { lua_pushcfunction(state, WidgetSetClass); return 1; }
+            if (strcmp(key, "set_inner_rml") == 0) { lua_pushcfunction(state, WidgetSetInnerRml); return 1; }
+            if (strcmp(key, "set_attribute") == 0) { lua_pushcfunction(state, WidgetSetAttribute); return 1; }
+            if (strcmp(key, "reload_rml") == 0) { lua_pushcfunction(state, WidgetReloadRml); return 1; }
             break;
         }
         case ComponentType::NetworkIdentity:
@@ -4312,6 +4420,69 @@ namespace ignite::lua
         RegisterSceneClosure(state, scene, "Raycast", LuaPhysicsRaycast);
         lua_setfield(state, -2, "Physics");
 
+        // Ignite.Terrain
+        lua_newtable(state);
+        lua_pushcfunction(state, [](lua_State *L) -> int
+        {
+            auto *ref = static_cast<EntityRef *>(luaL_checkudata(L, 1, kEntityMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            const float x = static_cast<float>(luaL_checknumber(L, 2));
+            const float z = static_cast<float>(luaL_checknumber(L, 3));
+            if (entity && entity.HasComponent<TerrainComponent>())
+            {
+                const auto &tc = entity.GetComponent<TerrainComponent>();
+                if (tc.data)
+                {
+                    lua_pushnumber(L, tc.data->SampleHeight(x, z));
+                    return 1;
+                }
+            }
+            lua_pushnumber(L, 0.0);
+            return 1;
+        });
+        lua_setfield(state, -2, "SampleHeight");
+
+        lua_pushcfunction(state, [](lua_State *L) -> int
+        {
+            auto *ref = static_cast<EntityRef *>(luaL_checkudata(L, 1, kEntityMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            const float x = static_cast<float>(luaL_checknumber(L, 2));
+            const float z = static_cast<float>(luaL_checknumber(L, 3));
+            if (entity && entity.HasComponent<TerrainComponent>())
+            {
+                const auto &tc = entity.GetComponent<TerrainComponent>();
+                if (tc.data)
+                {
+                    PushVector(L, tc.data->SampleNormal(x, z));
+                    return 1;
+                }
+            }
+            PushVector(L, glm::vec3(0.0f, 1.0f, 0.0f));
+            return 1;
+        });
+        lua_setfield(state, -2, "SampleNormal");
+
+        lua_pushcfunction(state, [](lua_State *L) -> int
+        {
+            auto *ref = static_cast<EntityRef *>(luaL_checkudata(L, 1, kEntityMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            const float x = static_cast<float>(luaL_checknumber(L, 2));
+            const float z = static_cast<float>(luaL_checknumber(L, 3));
+            if (entity && entity.HasComponent<TerrainComponent>())
+            {
+                const auto &tc = entity.GetComponent<TerrainComponent>();
+                if (tc.data)
+                {
+                    lua_pushinteger(L, static_cast<lua_Integer>(TerrainMaterialUtils::GetDominantLayerCPU(*tc.data, x, z, tc.autoRuleBlend)));
+                    return 1;
+                }
+            }
+            lua_pushinteger(L, 0);
+            return 1;
+        });
+        lua_setfield(state, -2, "GetDominantLayer");
+        lua_setfield(state, -2, "Terrain");
+
         // Ignite.Debug
         lua_newtable(state);
         RegisterSceneClosure(state, scene, "DrawTextWorld", LuaDebugDrawTextWorld);
@@ -4384,6 +4555,8 @@ namespace ignite::lua
         lua_pushinteger(state, static_cast<lua_Integer>(Mouse::ButtonRight)); lua_setfield(state, -2, "Right");
         lua_pushinteger(state, static_cast<lua_Integer>(Mouse::ButtonMiddle)); lua_setfield(state, -2, "Middle");
         lua_setfield(state, -2, "Mouse");
+
+        RegisterUIBindings(state, scene);
 
         lua_setglobal(state, "Ignite");
     }

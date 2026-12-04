@@ -6,8 +6,11 @@
 
 #include <stb_image.h>
 #include <stb_image_write.h>
+#include <zlib.h>
+#ifndef IGN_PLATFORM_ANDROID
 #include <openexr.h>
 #include <openexr_errors.h>
+#endif
 
 #include "ignite/animation/skeletal_animation.hpp"
 #include "ignite/animation/skeleton.hpp"
@@ -64,6 +67,31 @@ namespace ignite
         int64_t sourceTimestamp = 0;
         uint64_t assetHandle = 0;
         std::vector<uint8_t> pixels;
+    };
+
+    struct TerrainTileDirectoryEntry
+    {
+        uint64_t fileOffset = 0;
+        uint32_t compressedBytes = 0;
+        uint32_t uncompressedBytes = 0;
+        float minH = 0.0f;
+        float maxH = 0.0f;
+        uint32_t flags = 0;
+    };
+
+    struct TerrainTilePayload
+    {
+        uint32_t tileX = 0;
+        uint32_t tileZ = 0;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        float minH = 0.0f;
+        float maxH = 0.0f;
+        std::vector<uint16_t> heightsQ16;
+        std::vector<uint8_t> splat0;
+        std::vector<uint8_t> splat1;
+        std::vector<uint8_t> foliageMask;
+        std::vector<FoliageSparseInstance> sparseInstances;
     };
 
     class BinarySerializer
@@ -203,6 +231,11 @@ namespace ignite
 
         static bool SerializeTextureToEXR(const Ref<Texture> &texture, const std::filesystem::path &filepath)
         {
+#ifdef IGN_PLATFORM_ANDROID
+            (void)texture;
+            (void)filepath;
+            return false;
+#else
             if (!texture)
             {
                 return false;
@@ -400,6 +433,7 @@ namespace ignite
 
             exr_finish(&ctx);
             return success;
+#endif
         }
 
         static std::vector<std::byte> SerializeMaterial(const Ref<Material> &mat, const std::filesystem::path &filepath)
@@ -465,27 +499,404 @@ namespace ignite
             return mat;
         }
 
+        static bool CompressBytesZlib(const void *src, size_t srcSize, std::vector<std::byte> &outCompressed)
+        {
+            outCompressed.clear();
+            if (!src || srcSize == 0)
+                return true;
+
+            uLongf bound = compressBound(static_cast<uLong>(srcSize));
+            outCompressed.resize(bound);
+            if (compress2(reinterpret_cast<Bytef *>(outCompressed.data()), &bound,
+                          reinterpret_cast<const Bytef *>(src), static_cast<uLong>(srcSize),
+                          Z_BEST_SPEED) != Z_OK)
+            {
+                outCompressed.clear();
+                return false;
+            }
+            outCompressed.resize(bound);
+            return true;
+        }
+
+        static bool DecompressBytesZlib(const void *src, size_t srcSize, size_t expectedSize, std::vector<std::byte> &outUncompressed)
+        {
+            outUncompressed.clear();
+            if (expectedSize == 0)
+                return true;
+            if (!src || srcSize == 0)
+                return false;
+
+            outUncompressed.resize(expectedSize);
+            uLongf destLen = static_cast<uLongf>(expectedSize);
+            if (uncompress(reinterpret_cast<Bytef *>(outUncompressed.data()), &destLen,
+                           reinterpret_cast<const Bytef *>(src), static_cast<uLong>(srcSize)) != Z_OK)
+            {
+                outUncompressed.clear();
+                return false;
+            }
+            outUncompressed.resize(destLen);
+            return true;
+        }
+
         static std::vector<std::byte> SerializeTerrain(const TerrainData *terrain, const std::filesystem::path &filepath)
         {
             std::vector<std::byte> buffer;
+            if (!terrain)
+                return buffer;
 
-            AppendRaw(buffer, terrain->resolution);
+            const uint32_t res = std::max(2u, terrain->resolution);
+            const uint32_t splatRes = terrain->splatResolution > 0 ? terrain->splatResolution : res;
+            const uint32_t tileSize = std::max(1u, terrain->tileSize);
+            const uint32_t tilesX = (res + tileSize - 1u) / tileSize;
+            const uint32_t tilesZ = (res + tileSize - 1u) / tileSize;
+            const uint32_t layerCount = std::min<uint32_t>(static_cast<uint32_t>(terrain->layers.size()), kMaxTerrainLayers);
+            const uint32_t foliageCount = static_cast<uint32_t>(terrain->foliageTypes.size());
+            const uint32_t persistentMipRes = std::min(res, 512u);
+
+            static constexpr char kMagic[4] = { 'T', 'E', 'R', '2' };
+            static constexpr uint32_t kVersion = 2;
+            static constexpr uint32_t kFlags = 1; // bit 0: zlib compressed
+
+            AppendBytes(buffer, kMagic, 4);
+            AppendRaw(buffer, kVersion);
+            AppendRaw(buffer, kFlags);
+            AppendRaw(buffer, res);
+            AppendRaw(buffer, splatRes);
+            AppendRaw(buffer, tileSize);
             AppendRaw(buffer, terrain->worldSize);
             AppendRaw(buffer, terrain->maxHeight);
             AppendRaw(buffer, static_cast<uint64_t>(terrain->heightmapTextureHandle));
+            AppendRaw(buffer, layerCount);
+            AppendRaw(buffer, foliageCount);
+            AppendRaw(buffer, persistentMipRes);
 
-            uint32_t heightCount = static_cast<uint32_t>(terrain->heightmap.size());
-            AppendRaw(buffer, heightCount);
-            if (heightCount > 0)
+            // Section 1: Layer & Foliage Configs
+            for (uint32_t i = 0; i < layerCount; ++i)
             {
-                AppendBytes(buffer, terrain->heightmap.data(), heightCount * sizeof(float));
+                const auto &l = terrain->layers[i];
+                uint32_t strLen = 0;
+                AppendString(buffer, l.name, strLen);
+                AppendRaw(buffer, static_cast<uint64_t>(l.albedoHandle));
+                AppendRaw(buffer, static_cast<uint64_t>(l.normalHandle));
+                AppendRaw(buffer, static_cast<uint64_t>(l.ormHandle));
+                AppendRaw(buffer, l.tint);
+                AppendRaw(buffer, l.uvScale);
+                AppendRaw(buffer, l.triplanarThreshold);
+                AppendRaw(buffer, l.heightContrast);
+                AppendRaw(buffer, l.rule);
             }
 
-            std::ofstream of(filepath, std::ios::binary);
-            of.write(reinterpret_cast<const char *>(buffer.data()), buffer.size());
-            of.close();
+            for (uint32_t i = 0; i < foliageCount; ++i)
+            {
+                const auto &f = terrain->foliageTypes[i];
+                uint32_t strLen = 0;
+                AppendString(buffer, f.name, strLen);
+                AppendRaw(buffer, static_cast<uint32_t>(f.scatterMode));
+                for (int k = 0; k < 3; ++k) AppendRaw(buffer, static_cast<uint64_t>(f.meshHandles[k]));
+                for (int k = 0; k < 3; ++k) AppendRaw(buffer, f.lodDistances[k]);
+                AppendRaw(buffer, f.maxDrawDistance);
+                AppendRaw(buffer, static_cast<uint64_t>(f.materialHandle));
+                AppendRaw(buffer, f.densityPerSqMeter);
+                AppendRaw(buffer, f.minScale);
+                AppendRaw(buffer, f.maxScale);
+                AppendRaw(buffer, f.alignToNormal);
+                AppendRaw(buffer, static_cast<uint8_t>(f.randomYaw ? 1 : 0));
+                AppendRaw(buffer, f.randomPitchDeg);
+                AppendRaw(buffer, f.allowedSplatMask);
+                AppendRaw(buffer, f.minSplatWeight);
+                AppendRaw(buffer, f.minSlopeDeg);
+                AppendRaw(buffer, f.maxSlopeDeg);
+                AppendRaw(buffer, f.minHeightNorm);
+                AppendRaw(buffer, f.maxHeightNorm);
+                AppendRaw(buffer, f.clusterNoiseScale);
+                AppendRaw(buffer, f.clusterThreshold);
+                AppendRaw(buffer, f.windStrength);
+                AppendRaw(buffer, f.windSpeed);
+                AppendRaw(buffer, f.windGustScale);
+                AppendRaw(buffer, f.subsurfaceTint);
+                AppendRaw(buffer, f.terrainColorBlend);
+                AppendRaw(buffer, static_cast<uint8_t>(f.castShadows ? 1 : 0));
+            }
+
+            // Section 2: Persistent Base Mips (downsampled up to 512x512)
+            std::vector<std::byte> mipRaw;
+            const size_t mipCount = static_cast<size_t>(persistentMipRes) * persistentMipRes;
+            mipRaw.reserve(mipCount * (sizeof(uint16_t) + 9u));
+            for (uint32_t z = 0; z < persistentMipRes; ++z)
+            {
+                const uint32_t srcZ = std::min(static_cast<uint32_t>((static_cast<uint64_t>(z) * (res - 1u)) / std::max(1u, persistentMipRes - 1u)), res - 1u);
+                const uint32_t sZ = std::min(static_cast<uint32_t>((static_cast<uint64_t>(z) * (splatRes - 1u)) / std::max(1u, persistentMipRes - 1u)), splatRes - 1u);
+                for (uint32_t x = 0; x < persistentMipRes; ++x)
+                {
+                    const uint32_t srcX = std::min(static_cast<uint32_t>((static_cast<uint64_t>(x) * (res - 1u)) / std::max(1u, persistentMipRes - 1u)), res - 1u);
+                    const uint32_t sX = std::min(static_cast<uint32_t>((static_cast<uint64_t>(x) * (splatRes - 1u)) / std::max(1u, persistentMipRes - 1u)), splatRes - 1u);
+                    const uint16_t hq = static_cast<uint16_t>(std::clamp(terrain->GetHeight(srcX, srcZ), 0.0f, 1.0f) * 65535.0f + 0.5f);
+                    AppendRaw(mipRaw, hq);
+                    for (uint32_t l = 0; l < 8u; ++l)
+                    {
+                        AppendRaw(mipRaw, terrain->GetSplatWeight(sX, sZ, l));
+                    }
+                    AppendRaw(mipRaw, terrain->GetFoliageMask(sX, sZ));
+                }
+            }
+            std::vector<std::byte> mipComp;
+            CompressBytesZlib(mipRaw.data(), mipRaw.size(), mipComp);
+            const uint32_t mipUncompSize = static_cast<uint32_t>(mipRaw.size());
+            const uint32_t mipCompSize = static_cast<uint32_t>(mipComp.size());
+            AppendRaw(buffer, mipUncompSize);
+            AppendRaw(buffer, mipCompSize);
+            AppendBytes(buffer, mipComp.data(), mipComp.size());
+
+            // Section 3: Reserve Tile Directory
+            const size_t totalTiles = static_cast<size_t>(tilesX) * static_cast<size_t>(tilesZ);
+            const size_t dirOffset = buffer.size();
+            std::vector<TerrainTileDirectoryEntry> directory(totalTiles);
+            buffer.resize(dirOffset + totalTiles * sizeof(TerrainTileDirectoryEntry));
+
+            // Partition sparse foliage instances by tile
+            std::vector<std::vector<FoliageSparseInstance>> tileSparse(totalTiles);
+            const float halfSize = terrain->worldSize * 0.5f;
+            const float cellSize = terrain->worldSize / static_cast<float>(res - 1u);
+            for (const auto &inst : terrain->sparseFoliage)
+            {
+                const uint32_t gx = static_cast<uint32_t>(std::clamp((inst.localPos.x + halfSize) / std::max(1e-5f, cellSize), 0.0f, static_cast<float>(res - 1u)));
+                const uint32_t gz = static_cast<uint32_t>(std::clamp((inst.localPos.z + halfSize) / std::max(1e-5f, cellSize), 0.0f, static_cast<float>(res - 1u)));
+                const uint32_t tx = std::min(gx / tileSize, tilesX - 1u);
+                const uint32_t tz = std::min(gz / tileSize, tilesZ - 1u);
+                tileSparse[static_cast<size_t>(tz) * tilesX + tx].push_back(inst);
+            }
+
+            // Section 4: Compressed Tile Payloads
+            for (uint32_t tz = 0; tz < tilesZ; ++tz)
+            {
+                for (uint32_t tx = 0; tx < tilesX; ++tx)
+                {
+                    const uint32_t startX = tx * tileSize;
+                    const uint32_t startZ = tz * tileSize;
+                    const uint32_t w = std::min(tileSize, res - startX);
+                    const uint32_t h = std::min(tileSize, res - startZ);
+
+                    std::vector<std::byte> tileRaw;
+                    const size_t tIdx = static_cast<size_t>(tz) * tilesX + tx;
+                    const auto &sp = tileSparse[tIdx];
+                    const uint32_t sparseCount = static_cast<uint32_t>(sp.size());
+
+                    float minH = 1.0f;
+                    float maxH = 0.0f;
+                    AppendRaw(tileRaw, w);
+                    AppendRaw(tileRaw, h);
+                    AppendRaw(tileRaw, sparseCount);
+
+                    for (uint32_t lz = 0; lz < h; ++lz)
+                    {
+                        for (uint32_t lx = 0; lx < w; ++lx)
+                        {
+                            const float hv = std::clamp(terrain->GetHeight(startX + lx, startZ + lz), 0.0f, 1.0f);
+                            minH = std::min(minH, hv);
+                            maxH = std::max(maxH, hv);
+                            const uint16_t hq = static_cast<uint16_t>(hv * 65535.0f + 0.5f);
+                            AppendRaw(tileRaw, hq);
+                        }
+                    }
+
+                    for (uint32_t lz = 0; lz < h; ++lz)
+                    {
+                        for (uint32_t lx = 0; lx < w; ++lx)
+                        {
+                            const uint32_t sx = std::min(startX + lx, splatRes - 1u);
+                            const uint32_t sz = std::min(startZ + lz, splatRes - 1u);
+                            for (uint32_t l = 0; l < 8u; ++l)
+                                AppendRaw(tileRaw, terrain->GetSplatWeight(sx, sz, l));
+                            AppendRaw(tileRaw, terrain->GetFoliageMask(sx, sz));
+                        }
+                    }
+
+                    if (sparseCount > 0)
+                    {
+                        AppendBytes(tileRaw, sp.data(), sparseCount * sizeof(FoliageSparseInstance));
+                    }
+
+                    std::vector<std::byte> tileComp;
+                    CompressBytesZlib(tileRaw.data(), tileRaw.size(), tileComp);
+
+                    auto &entry = directory[tIdx];
+                    entry.fileOffset = static_cast<uint64_t>(buffer.size());
+                    entry.uncompressedBytes = static_cast<uint32_t>(tileRaw.size());
+                    entry.compressedBytes = static_cast<uint32_t>(tileComp.size());
+                    entry.minH = minH;
+                    entry.maxH = maxH;
+                    entry.flags = 1u;
+
+                    AppendBytes(buffer, tileComp.data(), tileComp.size());
+                }
+            }
+
+            std::memcpy(buffer.data() + dirOffset, directory.data(), totalTiles * sizeof(TerrainTileDirectoryEntry));
+
+            if (!filepath.empty())
+            {
+                std::error_code ec;
+                if (filepath.has_parent_path())
+                    std::filesystem::create_directories(filepath.parent_path(), ec);
+
+                std::filesystem::path tempPath = filepath;
+                tempPath += ".tmp";
+                {
+                    std::ofstream of(tempPath, std::ios::binary | std::ios::trunc);
+                    if (of.is_open())
+                    {
+                        of.write(reinterpret_cast<const char *>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
+                    }
+                }
+                std::filesystem::rename(tempPath, filepath, ec);
+                if (ec)
+                {
+                    std::error_code rmEc;
+                    std::filesystem::remove(filepath, rmEc);
+                    ec.clear();
+                    std::filesystem::rename(tempPath, filepath, ec);
+                }
+            }
 
             return buffer;
+        }
+
+        static bool ReadTerrainTile(const std::filesystem::path &filepath, uint32_t tileX, uint32_t tileZ, TerrainTilePayload &outTile)
+        {
+            outTile = {};
+            std::ifstream inFile(filepath, std::ios::binary);
+            if (!inFile.is_open())
+                return false;
+
+            char magic[4] = {};
+            if (!ReadRaw(inFile, magic, 4) || std::memcmp(magic, "TER2", 4) != 0)
+                return false;
+
+            uint32_t version = 0, flags = 0, res = 0, splatRes = 0, tileSize = 0;
+            float worldSize = 0.0f, maxHeight = 0.0f;
+            uint64_t texHandle = 0;
+            uint32_t layerCount = 0, foliageCount = 0, persistentMipRes = 0;
+
+            if (!ReadRaw(inFile, &version) || version != 2 ||
+                !ReadRaw(inFile, &flags) ||
+                !ReadRaw(inFile, &res) ||
+                !ReadRaw(inFile, &splatRes) ||
+                !ReadRaw(inFile, &tileSize) ||
+                !ReadRaw(inFile, &worldSize) ||
+                !ReadRaw(inFile, &maxHeight) ||
+                !ReadRaw(inFile, &texHandle) ||
+                !ReadRaw(inFile, &layerCount) ||
+                !ReadRaw(inFile, &foliageCount) ||
+                !ReadRaw(inFile, &persistentMipRes))
+            {
+                return false;
+            }
+
+            // Skip layer & foliage metadata
+            for (uint32_t i = 0; i < layerCount; ++i)
+            {
+                uint32_t strSize = 0;
+                if (!ReadRaw(inFile, &strSize)) return false;
+                ReadString(inFile, strSize);
+                uint64_t handles[3] = {};
+                glm::vec4 tint{};
+                float floats[3] = {};
+                TerrainLayerRule rule{};
+                inFile.read(reinterpret_cast<char *>(handles), sizeof(handles));
+                inFile.read(reinterpret_cast<char *>(&tint), sizeof(tint));
+                inFile.read(reinterpret_cast<char *>(floats), sizeof(floats));
+                inFile.read(reinterpret_cast<char *>(&rule), sizeof(rule));
+            }
+            for (uint32_t i = 0; i < foliageCount; ++i)
+            {
+                uint32_t strSize = 0;
+                if (!ReadRaw(inFile, &strSize)) return false;
+                ReadString(inFile, strSize);
+                const size_t foliageFixedBytes =
+                    sizeof(uint32_t) + sizeof(uint64_t) * 3u + sizeof(float) * 3u + sizeof(float) +
+                    sizeof(uint64_t) + sizeof(float) * 4u + sizeof(uint8_t) + sizeof(float) +
+                    sizeof(uint32_t) + sizeof(float) * 7u + sizeof(float) * 3u + sizeof(glm::vec4) +
+                    sizeof(float) + sizeof(uint8_t);
+                inFile.seekg(static_cast<std::streamoff>(foliageFixedBytes), std::ios::cur);
+            }
+
+            uint32_t mipUncomp = 0, mipComp = 0;
+            if (!ReadRaw(inFile, &mipUncomp) || !ReadRaw(inFile, &mipComp))
+                return false;
+            inFile.seekg(static_cast<std::streamoff>(mipComp), std::ios::cur);
+
+            const uint32_t tilesX = (res + tileSize - 1u) / tileSize;
+            const uint32_t tilesZ = (res + tileSize - 1u) / tileSize;
+            if (tileX >= tilesX || tileZ >= tilesZ)
+                return false;
+
+            const size_t tileIdx = static_cast<size_t>(tileZ) * tilesX + tileX;
+            inFile.seekg(static_cast<std::streamoff>(tileIdx * sizeof(TerrainTileDirectoryEntry)), std::ios::cur);
+
+            TerrainTileDirectoryEntry entry{};
+            if (!ReadRaw(inFile, &entry))
+                return false;
+
+            inFile.seekg(static_cast<std::streamoff>(entry.fileOffset), std::ios::beg);
+            std::vector<std::byte> compBuf(entry.compressedBytes);
+            if (!ReadRaw(inFile, compBuf.data(), entry.compressedBytes))
+                return false;
+
+            std::vector<std::byte> rawBuf;
+            if (!DecompressBytesZlib(compBuf.data(), compBuf.size(), entry.uncompressedBytes, rawBuf))
+                return false;
+
+            const std::byte *ptr = rawBuf.data();
+            auto readMem = [&](void *dst, size_t sz) -> bool
+            {
+                if (static_cast<size_t>(ptr - rawBuf.data()) + sz > rawBuf.size())
+                    return false;
+                std::memcpy(dst, ptr, sz);
+                ptr += sz;
+                return true;
+            };
+
+            uint32_t w = 0, h = 0, sparseCount = 0;
+            if (!readMem(&w, sizeof(w)) || !readMem(&h, sizeof(h)) || !readMem(&sparseCount, sizeof(sparseCount)))
+                return false;
+
+            outTile.tileX = tileX;
+            outTile.tileZ = tileZ;
+            outTile.width = w;
+            outTile.height = h;
+            outTile.minH = entry.minH;
+            outTile.maxH = entry.maxH;
+
+            const size_t cellCount = static_cast<size_t>(w) * h;
+            outTile.heightsQ16.resize(cellCount);
+            if (!readMem(outTile.heightsQ16.data(), cellCount * sizeof(uint16_t)))
+                return false;
+
+            outTile.splat0.resize(cellCount * 4u);
+            outTile.splat1.resize(cellCount * 4u);
+            outTile.foliageMask.resize(cellCount);
+            for (size_t i = 0; i < cellCount; ++i)
+            {
+                uint8_t s[8] = {};
+                uint8_t fm = 255u;
+                if (!readMem(s, 8) || !readMem(&fm, 1))
+                    return false;
+                for (size_t c = 0; c < 4u; ++c)
+                {
+                    outTile.splat0[i * 4u + c] = s[c];
+                    outTile.splat1[i * 4u + c] = s[c + 4u];
+                }
+                outTile.foliageMask[i] = fm;
+            }
+
+            if (sparseCount > 0)
+            {
+                outTile.sparseInstances.resize(sparseCount);
+                if (!readMem(outTile.sparseInstances.data(), sparseCount * sizeof(FoliageSparseInstance)))
+                    return false;
+            }
+
+            return true;
         }
 
         static Ref<TerrainData> DeserializeTerrain(const std::filesystem::path &filepath)
@@ -496,26 +907,228 @@ namespace ignite
                 return nullptr;
             }
 
-            Ref<TerrainData> terrain = CreateRef<TerrainData>();
+            char magic[4] = {};
+            if (!ReadRaw(inFile, magic, 4))
+                return nullptr;
 
-            ReadRaw(inFile, &terrain->resolution);
-            ReadRaw(inFile, &terrain->worldSize);
-            ReadRaw(inFile, &terrain->maxHeight);
-
-            uint64_t texHandle = 0;
-            ReadRaw(inFile, &texHandle);
-            terrain->heightmapTextureHandle = AssetHandle(texHandle);
-
-            uint32_t heightCount = 0;
-            ReadRaw(inFile, &heightCount);
-            if (heightCount > 0)
+            // Legacy v0 fallback if magic != "TER2"
+            if (std::memcmp(magic, "TER2", 4) != 0)
             {
-                terrain->heightmap.resize(heightCount);
-                ReadRaw(inFile, terrain->heightmap.data(), heightCount * sizeof(float));
+                inFile.clear();
+                inFile.seekg(0, std::ios::beg);
+
+                Ref<TerrainData> terrain = CreateRef<TerrainData>();
+                ReadRaw(inFile, &terrain->resolution);
+                ReadRaw(inFile, &terrain->worldSize);
+                ReadRaw(inFile, &terrain->maxHeight);
+
+                uint64_t texHandle = 0;
+                ReadRaw(inFile, &texHandle);
+                terrain->heightmapTextureHandle = AssetHandle(texHandle);
+
+                uint32_t heightCount = 0;
+                ReadRaw(inFile, &heightCount);
+                if (heightCount > 0)
+                {
+                    terrain->heightmap.resize(heightCount);
+                    ReadRaw(inFile, terrain->heightmap.data(), heightCount * sizeof(float));
+                }
+
+                terrain->InitSplatAndMasks(terrain->resolution);
+                terrain->InitDefaultLayers();
+                inFile.close();
+                terrain->dirty = true;
+                return terrain;
             }
 
+            uint32_t version = 0, flags = 0;
+            if (!ReadRaw(inFile, &version) || version != 2 || !ReadRaw(inFile, &flags))
+                return nullptr;
+
+            Ref<TerrainData> terrain = CreateRef<TerrainData>();
+            uint64_t texHandle = 0;
+            uint32_t layerCount = 0, foliageCount = 0, persistentMipRes = 0;
+
+            if (!ReadRaw(inFile, &terrain->resolution) ||
+                !ReadRaw(inFile, &terrain->splatResolution) ||
+                !ReadRaw(inFile, &terrain->tileSize) ||
+                !ReadRaw(inFile, &terrain->worldSize) ||
+                !ReadRaw(inFile, &terrain->maxHeight) ||
+                !ReadRaw(inFile, &texHandle) ||
+                !ReadRaw(inFile, &layerCount) ||
+                !ReadRaw(inFile, &foliageCount) ||
+                !ReadRaw(inFile, &persistentMipRes))
+            {
+                return nullptr;
+            }
+            terrain->heightmapTextureHandle = AssetHandle(texHandle);
+
+            terrain->layers.resize(layerCount);
+            for (uint32_t i = 0; i < layerCount; ++i)
+            {
+                auto &l = terrain->layers[i];
+                uint32_t strSize = 0;
+                ReadRaw(inFile, &strSize);
+                l.name = ReadString(inFile, strSize);
+                uint64_t hA = 0, hN = 0, hO = 0;
+                ReadRaw(inFile, &hA);
+                ReadRaw(inFile, &hN);
+                ReadRaw(inFile, &hO);
+                l.albedoHandle = AssetHandle(hA);
+                l.normalHandle = AssetHandle(hN);
+                l.ormHandle = AssetHandle(hO);
+                ReadRaw(inFile, &l.tint);
+                ReadRaw(inFile, &l.uvScale);
+                ReadRaw(inFile, &l.triplanarThreshold);
+                ReadRaw(inFile, &l.heightContrast);
+                ReadRaw(inFile, &l.rule);
+            }
+
+            terrain->foliageTypes.resize(foliageCount);
+            for (uint32_t i = 0; i < foliageCount; ++i)
+            {
+                auto &f = terrain->foliageTypes[i];
+                uint32_t strSize = 0;
+                ReadRaw(inFile, &strSize);
+                f.name = ReadString(inFile, strSize);
+                uint32_t sm = 0;
+                ReadRaw(inFile, &sm);
+                f.scatterMode = static_cast<FoliageScatterMode>(sm);
+                for (int k = 0; k < 3; ++k) { uint64_t mh = 0; ReadRaw(inFile, &mh); f.meshHandles[k] = AssetHandle(mh); }
+                for (int k = 0; k < 3; ++k) ReadRaw(inFile, &f.lodDistances[k]);
+                ReadRaw(inFile, &f.maxDrawDistance);
+                uint64_t math = 0;
+                ReadRaw(inFile, &math);
+                f.materialHandle = AssetHandle(math);
+                ReadRaw(inFile, &f.densityPerSqMeter);
+                ReadRaw(inFile, &f.minScale);
+                ReadRaw(inFile, &f.maxScale);
+                ReadRaw(inFile, &f.alignToNormal);
+                uint8_t ry = 1;
+                ReadRaw(inFile, &ry);
+                f.randomYaw = (ry != 0);
+                ReadRaw(inFile, &f.randomPitchDeg);
+                ReadRaw(inFile, &f.allowedSplatMask);
+                ReadRaw(inFile, &f.minSplatWeight);
+                ReadRaw(inFile, &f.minSlopeDeg);
+                ReadRaw(inFile, &f.maxSlopeDeg);
+                ReadRaw(inFile, &f.minHeightNorm);
+                ReadRaw(inFile, &f.maxHeightNorm);
+                ReadRaw(inFile, &f.clusterNoiseScale);
+                ReadRaw(inFile, &f.clusterThreshold);
+                ReadRaw(inFile, &f.windStrength);
+                ReadRaw(inFile, &f.windSpeed);
+                ReadRaw(inFile, &f.windGustScale);
+                ReadRaw(inFile, &f.subsurfaceTint);
+                ReadRaw(inFile, &f.terrainColorBlend);
+                uint8_t cs = 0;
+                ReadRaw(inFile, &cs);
+                f.castShadows = (cs != 0);
+            }
+
+            // Skip persistent base mip (we reconstruct full terrain from tiles here)
+            uint32_t mipUncomp = 0, mipComp = 0;
+            ReadRaw(inFile, &mipUncomp);
+            ReadRaw(inFile, &mipComp);
+            inFile.seekg(static_cast<std::streamoff>(mipComp), std::ios::cur);
+
+            const uint32_t res = std::max(2u, terrain->resolution);
+            const uint32_t splatRes = terrain->splatResolution > 0 ? terrain->splatResolution : res;
+            const uint32_t ts = std::max(1u, terrain->tileSize);
+            const uint32_t tilesX = (res + ts - 1u) / ts;
+            const uint32_t tilesZ = (res + ts - 1u) / ts;
+            const size_t totalTiles = static_cast<size_t>(tilesX) * tilesZ;
+
+            std::vector<TerrainTileDirectoryEntry> directory(totalTiles);
+            if (!ReadRaw(inFile, directory.data(), totalTiles * sizeof(TerrainTileDirectoryEntry)))
+                return nullptr;
+
+            terrain->heightmap.assign(static_cast<size_t>(res) * res, 0.0f);
+            terrain->splatMap0.assign(static_cast<size_t>(splatRes) * splatRes * 4u, 0u);
+            terrain->splatMap1.assign(static_cast<size_t>(splatRes) * splatRes * 4u, 0u);
+            terrain->foliageMask.assign(static_cast<size_t>(splatRes) * splatRes, 255u);
+            terrain->sparseFoliage.clear();
+
+            for (uint32_t tz = 0; tz < tilesZ; ++tz)
+            {
+                for (uint32_t tx = 0; tx < tilesX; ++tx)
+                {
+                    const auto &entry = directory[static_cast<size_t>(tz) * tilesX + tx];
+                    inFile.seekg(static_cast<std::streamoff>(entry.fileOffset), std::ios::beg);
+                    std::vector<std::byte> compBuf(entry.compressedBytes);
+                    if (!ReadRaw(inFile, compBuf.data(), entry.compressedBytes))
+                        return nullptr;
+
+                    std::vector<std::byte> rawBuf;
+                    if (!DecompressBytesZlib(compBuf.data(), compBuf.size(), entry.uncompressedBytes, rawBuf))
+                        return nullptr;
+
+                    const std::byte *ptr = rawBuf.data();
+                    auto readMem = [&](void *dst, size_t sz) -> bool
+                    {
+                        if (static_cast<size_t>(ptr - rawBuf.data()) + sz > rawBuf.size())
+                            return false;
+                        std::memcpy(dst, ptr, sz);
+                        ptr += sz;
+                        return true;
+                    };
+
+                    uint32_t w = 0, h = 0, sparseCount = 0;
+                    if (!readMem(&w, sizeof(w)) || !readMem(&h, sizeof(h)) || !readMem(&sparseCount, sizeof(sparseCount)))
+                        return nullptr;
+
+                    const uint32_t startX = tx * ts;
+                    const uint32_t startZ = tz * ts;
+
+                    for (uint32_t lz = 0; lz < h; ++lz)
+                    {
+                        for (uint32_t lx = 0; lx < w; ++lx)
+                        {
+                            uint16_t hq = 0;
+                            if (!readMem(&hq, sizeof(hq))) return nullptr;
+                            if ((startX + lx) < res && (startZ + lz) < res)
+                            {
+                                terrain->heightmap[static_cast<size_t>(startZ + lz) * res + (startX + lx)] =
+                                    static_cast<float>(hq) / 65535.0f;
+                            }
+                        }
+                    }
+
+                    for (uint32_t lz = 0; lz < h; ++lz)
+                    {
+                        for (uint32_t lx = 0; lx < w; ++lx)
+                        {
+                            uint8_t s[8] = {};
+                            uint8_t fm = 255u;
+                            if (!readMem(s, 8) || !readMem(&fm, 1)) return nullptr;
+                            if ((startX + lx) < splatRes && (startZ + lz) < splatRes)
+                            {
+                                const size_t sIdx = (static_cast<size_t>(startZ + lz) * splatRes + (startX + lx)) * 4u;
+                                for (size_t c = 0; c < 4u; ++c)
+                                {
+                                    terrain->splatMap0[sIdx + c] = s[c];
+                                    terrain->splatMap1[sIdx + c] = s[c + 4u];
+                                }
+                                terrain->foliageMask[static_cast<size_t>(startZ + lz) * splatRes + (startX + lx)] = fm;
+                            }
+                        }
+                    }
+
+                    if (sparseCount > 0)
+                    {
+                        const size_t oldSz = terrain->sparseFoliage.size();
+                        terrain->sparseFoliage.resize(oldSz + sparseCount);
+                        if (!readMem(terrain->sparseFoliage.data() + oldSz, sparseCount * sizeof(FoliageSparseInstance)))
+                            return nullptr;
+                    }
+                }
+            }
+
+            terrain->MarkHeightDirty(0, 0, res - 1u, res - 1u);
+            terrain->MarkSplatDirty(0, 0, splatRes - 1u, splatRes - 1u);
+            terrain->MarkFoliageDirty(0, 0, splatRes - 1u, splatRes - 1u);
             inFile.close();
-            terrain->dirty = true;
+            terrain->dirty = false;
             return terrain;
         }
 
@@ -588,6 +1201,34 @@ namespace ignite
 
                 const uint64_t animatorHandle = static_cast<uint64_t>(mesh->GetAnimatorHandle());
                 AppendRaw(buffer, animatorHandle);
+            }
+
+            // Optional hierarchy + prefab tail ("HMSH")
+            constexpr uint32_t kHierarchyMagic = 0x48534D48u;
+            const auto &hierarchyNodes = mesh->GetHierarchyNodes();
+            const uint64_t prefabHandle = static_cast<uint64_t>(mesh->GetPrefabHandle());
+            if (!hierarchyNodes.empty() || prefabHandle != 0)
+            {
+                AppendRaw(buffer, kHierarchyMagic);
+                const uint32_t nodeCount = static_cast<uint32_t>(hierarchyNodes.size());
+                AppendRaw(buffer, nodeCount);
+                for (const MeshHierarchyNode &hNode : hierarchyNodes)
+                {
+                    uint32_t hNameSize = 0;
+                    AppendString(buffer, hNode.name, hNameSize);
+                    const int32_t parentIdx = static_cast<int32_t>(hNode.parentIndex);
+                    AppendRaw(buffer, parentIdx);
+                    for (int col = 0; col < 4; ++col)
+                    {
+                        AppendRaw(buffer, hNode.localTransform[col].x);
+                        AppendRaw(buffer, hNode.localTransform[col].y);
+                        AppendRaw(buffer, hNode.localTransform[col].z);
+                        AppendRaw(buffer, hNode.localTransform[col].w);
+                    }
+                    const int32_t instIdx = static_cast<int32_t>(hNode.meshInstanceIndex);
+                    AppendRaw(buffer, instIdx);
+                }
+                AppendRaw(buffer, prefabHandle);
             }
 
             std::ofstream of(filepath, std::ios::binary);
@@ -688,6 +1329,48 @@ namespace ignite
                 if (ReadRaw(inFile, &animatorHandle) && animatorHandle != 0)
                 {
                     mesh->SetAnimator(AssetHandle(animatorHandle));
+                }
+            }
+
+            // Optional hierarchy + prefab tail ("HMSH")
+            constexpr uint32_t kHierarchyMagic = 0x48534D48u;
+            uint32_t tailMagic = 0;
+            if (ReadRaw(inFile, &tailMagic) && tailMagic == kHierarchyMagic)
+            {
+                uint32_t nodeCount = 0;
+                if (ReadRaw(inFile, &nodeCount))
+                {
+                    std::vector<MeshHierarchyNode> hierarchyNodes;
+                    hierarchyNodes.reserve(nodeCount);
+                    for (uint32_t h = 0; h < nodeCount; ++h)
+                    {
+                        MeshHierarchyNode hNode{};
+                        uint32_t hNameSize = 0;
+                        if (!ReadRaw(inFile, &hNameSize))
+                            break;
+                        hNode.name = ReadString(inFile, hNameSize);
+                        int32_t parentIdx = -1;
+                        ReadRaw(inFile, &parentIdx);
+                        hNode.parentIndex = parentIdx;
+                        for (int col = 0; col < 4; ++col)
+                        {
+                            ReadRaw(inFile, &hNode.localTransform[col].x);
+                            ReadRaw(inFile, &hNode.localTransform[col].y);
+                            ReadRaw(inFile, &hNode.localTransform[col].z);
+                            ReadRaw(inFile, &hNode.localTransform[col].w);
+                        }
+                        int32_t instIdx = -1;
+                        ReadRaw(inFile, &instIdx);
+                        hNode.meshInstanceIndex = instIdx;
+                        hierarchyNodes.push_back(std::move(hNode));
+                    }
+                    mesh->SetHierarchyNodes(hierarchyNodes);
+                }
+
+                uint64_t prefabHandle = 0;
+                if (ReadRaw(inFile, &prefabHandle) && prefabHandle != 0)
+                {
+                    mesh->SetPrefabHandle(AssetHandle(prefabHandle));
                 }
             }
 

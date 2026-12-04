@@ -11,6 +11,15 @@ namespace ignite
 {
     class Project;
 
+    struct IGN_API PrefabMeshNodeBuildEntry
+    {
+        std::string name;
+        int parentIndex = -1;
+        glm::mat4 localTransform = glm::mat4(1.0f);
+        AssetHandle meshHandle = AssetHandle(0);
+        bool isSkeletal = false;
+    };
+
     class IGN_API Prefab final : public Asset
     {
     public:
@@ -26,6 +35,8 @@ namespace ignite
         static Ref<Prefab> Deserialize(const std::filesystem::path &filepath, Project *project);
 
         static Ref<Prefab> CreateFromEntity(Entity entity, Scene *scene, Project *project);
+        static Ref<Prefab> CreateFromMeshHierarchy(const std::string &rootName, const std::vector<PrefabMeshNodeBuildEntry> &entries, Project *project);
+        static void StripPrefabComponentsRecursive(Entity entity, Scene *scene);
         bool UpdateFromEntity(Entity entity, Scene *scene, Project *project);
         static Entity Instantiate(const Ref<Prefab> &prefab, Scene *targetScene);
 

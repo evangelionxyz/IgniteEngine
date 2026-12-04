@@ -528,6 +528,17 @@ namespace ignite
                     sr.AddKeyValue("NoiseSeed", comp.noiseSeed);
                     sr.AddKeyValue("ChunkCount", comp.chunkCount);
                     sr.AddKeyValue("LodLevels", comp.lodLevels);
+                    sr.AddKeyValue("LodMaxPixelError", comp.lodMaxPixelError);
+                    sr.AddKeyValue("LodBias", comp.lodBias);
+                    sr.AddKeyValue("SkirtDepth", comp.skirtDepth);
+                    sr.AddKeyValue("MaxVisibleDistance", comp.maxVisibleDistance);
+                    sr.AddKeyValue("AutoRuleBlend", comp.autoRuleBlend);
+                    sr.AddKeyValue("EnableFrustumCulling", comp.enableFrustumCulling);
+                    sr.AddKeyValue("EnableHorizonCulling", comp.enableHorizonCulling);
+                    sr.AddKeyValue("EnableHiZCulling", comp.enableHiZCulling);
+                    sr.AddKeyValue("EnableRVT", comp.enableRVT);
+                    sr.AddKeyValue("EnableTileStreaming", comp.enableTileStreaming);
+                    sr.AddKeyValue("FoliageEnabled", comp.foliageEnabled);
                     sr.AddKeyValue("HeightmapHandle", static_cast<uint64_t>(comp.heightmapHandle));
                     sr.AddKeyValue("MaterialHandle", static_cast<uint64_t>(comp.materialHandle));
 
@@ -1072,6 +1083,7 @@ namespace ignite
                 {
                     sr.AddKeyValue("PrefabHandle", static_cast<uint64_t>(comp.prefabHandle));
                     sr.AddKeyValue("PrefabEntityUUID", static_cast<uint64_t>(comp.prefabEntityUUID));
+                    sr.AddKeyValue("IsRoot", comp.isRoot);
                 }
                 sr.EndMap();
             }
@@ -1332,6 +1344,17 @@ namespace ignite
             if (auto n = node["NoiseSeed"]) comp.noiseSeed = n.as<int>();
             if (auto n = node["ChunkCount"]) comp.chunkCount = n.as<uint32_t>();
             if (auto n = node["LodLevels"]) comp.lodLevels = n.as<uint32_t>();
+            if (auto n = node["LodMaxPixelError"]) comp.lodMaxPixelError = n.as<float>();
+            if (auto n = node["LodBias"]) comp.lodBias = n.as<float>();
+            if (auto n = node["SkirtDepth"]) comp.skirtDepth = n.as<float>();
+            if (auto n = node["MaxVisibleDistance"]) comp.maxVisibleDistance = n.as<float>();
+            if (auto n = node["AutoRuleBlend"]) comp.autoRuleBlend = n.as<float>();
+            if (auto n = node["EnableFrustumCulling"]) comp.enableFrustumCulling = n.as<bool>();
+            if (auto n = node["EnableHorizonCulling"]) comp.enableHorizonCulling = n.as<bool>();
+            if (auto n = node["EnableHiZCulling"]) comp.enableHiZCulling = n.as<bool>();
+            if (auto n = node["EnableRVT"]) comp.enableRVT = n.as<bool>();
+            if (auto n = node["EnableTileStreaming"]) comp.enableTileStreaming = n.as<bool>();
+            if (auto n = node["FoliageEnabled"]) comp.foliageEnabled = n.as<bool>();
             if (auto n = node["HeightmapHandle"]) comp.heightmapHandle = AssetHandle(n.as<uint64_t>());
             if (auto n = node["MaterialHandle"]) comp.materialHandle = AssetHandle(n.as<uint64_t>());
 
@@ -1364,6 +1387,10 @@ namespace ignite
                 comp.data->worldSize = comp.worldSize;
                 comp.data->maxHeight = comp.maxHeight;
                 comp.data->heightmap = hNode.as<std::vector<float>>();
+                comp.data->InitSplatAndMasks(comp.resolution);
+                if (comp.data->layers.empty())
+                    comp.data->InitDefaultLayers();
+                comp.data->MarkHeightDirty(0, 0, comp.resolution - 1, comp.resolution - 1);
                 comp.data->dirty = true;
             }
             else
@@ -1814,6 +1841,7 @@ namespace ignite
             auto &comp = desEntity.AddComponent<PrefabComponent>();
             if (auto n = node["PrefabHandle"]) comp.prefabHandle = AssetHandle(n.as<uint64_t>());
             if (auto n = node["PrefabEntityUUID"]) comp.prefabEntityUUID = UUID(n.as<uint64_t>());
+            if (auto n = node["IsRoot"]) comp.isRoot = n.as<bool>();
         }
 
         JsonNode netNode = entityNode["NetworkIdentityComponent"];

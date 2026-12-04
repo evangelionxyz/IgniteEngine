@@ -17,6 +17,7 @@
 #include "batch_builder.hpp"
 #include "frame_packet.hpp"
 #include "ignite/terrain/terrain_renderer.hpp"
+#include "ignite/terrain/terrain_editor.hpp"
 #include "ignite/scene/icamera.hpp"
 #include <entt/entt.hpp>
 
@@ -114,6 +115,9 @@ namespace ignite
         void UnselectEntity(const Entity& entity);
         void ClearSelectedEntities();
 
+        void SetSelectionOutlineColor(const glm::vec4 &color) { m_SelectionOutlineColor = color; }
+        const glm::vec4 &GetSelectionOutlineColor() const { return m_SelectionOutlineColor; }
+
         int GetRenderMode() const { return m_SceneGPUData.renderMode; }
         void SetRenderMode(int renderMode) { m_SceneGPUData.renderMode = renderMode; }
 
@@ -139,6 +143,7 @@ namespace ignite
         virtual Ref<CascadedShadowMap> GetCascadedShadowMap() override;
         Ref<Renderer2D> &GetRenderer2D() { return m_Renderer2D; }
         Ref<TerrainRenderer> &GetTerrainRenderer() { return m_TerrainRenderer; }
+        void SetTerrainBrushPreview(const TerrainBrushPreview &preview) { m_TerrainBrushPreview = preview; }
 
         Ref<CameraRenderTarget> GetRenderTarget(ICamera *camera);
 
@@ -238,6 +243,7 @@ namespace ignite
 
         Ref<GraphicsPipeline> GetStaticPSO(RenderTarget *framebuffer, nri::FillMode fillMode, nri::CullMode cullMode = nri::CullMode::FRONT, bool masked = false);
         Ref<GraphicsPipeline> GetStaticTransparentPSO(RenderTarget *framebuffer, nri::FillMode fillMode, nri::CullMode cullMode = nri::CullMode::NONE);
+        Ref<GraphicsPipeline> GetTerrainPSO(RenderTarget *framebuffer, nri::FillMode fillMode, nri::CullMode cullMode = nri::CullMode::FRONT);
 
         Ref<GraphicsPipeline> GetOrCreateSelectMeshPSO(std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> &cache,
             RenderTarget *framebuffer, nri::FillMode fillMode, const char *vertexShaderPath, const char *pixelShaderPath,
@@ -273,6 +279,7 @@ namespace ignite
         Ref<ConstantBuffer> m_ScreenCameraBuffer;
 
         std::unordered_map<ICamera *, Ref<CameraRenderTarget>> m_RenderTargets;
+        std::vector<std::pair<uint32_t, Ref<CameraRenderTarget>>> m_DeferredRenderTargets;
         std::unordered_map<ICamera *, std::vector<Ref<Bloom>>> m_Blooms;
         std::unordered_map<ICamera *, std::vector<Ref<SSAO>>> m_SSAOs;
         std::unordered_map<ICamera *, std::vector<Ref<GTAO>>> m_GTAOs;
@@ -284,6 +291,8 @@ namespace ignite
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_AnimatedMaskedDepthPrepassPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_StaticReadOnlyDepthPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_StaticMaskedReadOnlyDepthPSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_TerrainPSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_TerrainReadOnlyDepthPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_AnimatedReadOnlyDepthPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_AnimatedMaskedReadOnlyDepthPSOCache;
         bool m_ColorPassDepthReadOnly = false;
@@ -324,6 +333,7 @@ namespace ignite
         bool m_UseGameplayWidgetMouseOverride = false;
 
         Ref<Material> m_RuntimeMaterial;
+        glm::vec4 m_SelectionOutlineColor = glm::vec4(1.0f, 0.5f, 0.1f, 1.0f);
 
         uint64_t m_TAAFrameIndex = 0;
         bool m_ResizeWaitedThisFrame = false;
@@ -334,6 +344,7 @@ namespace ignite
         std::map<std::pair<entt::entity, std::string>, std::vector<uint32_t>> m_SocketObjectIndexCache;
 
         Ref<TerrainRenderer> m_TerrainRenderer;
+        TerrainBrushPreview m_TerrainBrushPreview;
 
         // -----------------------------------------------------------------------
         // Batch builders for GPU instancing of opaque static meshes.

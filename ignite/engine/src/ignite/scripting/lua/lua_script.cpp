@@ -3,6 +3,7 @@
 #include "ignite_pch.hpp"
 #include "lua_script.hpp"
 #include "lua.hpp"
+#include "lua_engine.hpp"
 #include "ignite/core/logger.hpp"
 
 #include <fstream>
@@ -88,52 +89,29 @@ namespace ignite::lua
         if (source.empty())
             return true;
 
-        lua_State *state = luaL_newstate();
-        if (!state)
+        LuaVM vm(LuaLibraryMode::Sandboxed, nullptr);
+        if (!vm.IsInitialized())
             return false;
 
-        // Open safe standard libraries for top-level script metadata inspection
-        luaL_requiref(state, "_G", luaopen_base, 1);   lua_pop(state, 1);
-        luaL_requiref(state, LUA_MATHLIBNAME, luaopen_math, 1);     lua_pop(state, 1);
-        luaL_requiref(state, LUA_TABLIBNAME, luaopen_table, 1);     lua_pop(state, 1);
-        luaL_requiref(state, LUA_STRLIBNAME, luaopen_string, 1);    lua_pop(state, 1);
-        luaL_requiref(state, LUA_UTF8LIBNAME, luaopen_utf8, 1);     lua_pop(state, 1);
+        lua_State *state = vm.GetState();
+        LuaStackGuard guard(state);
 
-        lua::RegisterBindings(state, nullptr);
-
-        // Isolated environment for chunk inspection
-        lua_newtable(state);
-        lua_newtable(state);
-        lua_pushglobaltable(state);
-        lua_setfield(state, -2, "__index");
-        lua_setmetatable(state, -2);
-        const int envIdx = lua_gettop(state);
-
+        int envRef = vm.CreateIsolatedEnvironment();
+        int tableRef = LUA_NOREF;
+        std::string error;
         const std::string chunkName = "@" + debugName;
-        if (luaL_loadbuffer(state, source.data(), source.size(), chunkName.c_str()) != LUA_OK)
+        if (!vm.LoadChunkTable(source, chunkName, envRef, tableRef, error))
         {
-            LOG_WARN("[LuaScript] Field inspection load failed for '{}': {}", debugName, lua::LuaErrorMessage(state));
-            lua_close(state);
+            LOG_WARN("[LuaScript] Field inspection failed for '{}': {}", debugName, error);
+            vm.ReleaseRef(envRef);
             return false;
         }
 
-        lua_pushvalue(state, envIdx);
-        lua_setupvalue(state, -2, 1);
+        lua_rawgeti(state, LUA_REGISTRYINDEX, tableRef);
+        const bool ok = lua_istable(state, -1) && lua::ExtractFieldDescriptorsFromTable(state, -1, outFields);
 
-        if (lua_pcall(state, 0, 1, 0) != LUA_OK)
-        {
-            LOG_WARN("[LuaScript] Field inspection execution failed for '{}': {}", debugName, lua::LuaErrorMessage(state));
-            lua_close(state);
-            return false;
-        }
-
-        bool ok = false;
-        if (lua_istable(state, -1))
-        {
-            ok = lua::ExtractFieldDescriptorsFromTable(state, -1, outFields);
-        }
-
-        lua_close(state);
+        vm.ReleaseRef(tableRef);
+        vm.ReleaseRef(envRef);
         return ok;
     }
 

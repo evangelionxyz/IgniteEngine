@@ -4,6 +4,7 @@
 
 #include "application.hpp"
 #include "ignite/core/file_watcher.hpp"
+#include "ignite/core/vfs/pack_file_system.hpp"
 #include "ignite/core/profiler/profiler.hpp"
 #include "ignite/core/worker_manager.hpp"
 #include "input/app_event.hpp"
@@ -16,6 +17,7 @@
 #include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/graphics/window.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
+#include "ignite/scripting/lua/lua_engine.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_manager.hpp"
 #include "input/input_system.hpp"
@@ -163,10 +165,18 @@ namespace ignite
             exeDir = std::filesystem::current_path();
         }
         {
-            std::error_code ec;
-            if (!std::filesystem::exists("resources", ec) && std::filesystem::exists(exeDir / "resources", ec))
+            const std::filesystem::path packedRoot = vfs::BootstrapGamePack(exeDir);
+            if (!packedRoot.empty())
             {
-                std::filesystem::current_path(exeDir, ec);
+                exeDir = packedRoot;
+            }
+            else
+            {
+                std::error_code ec;
+                if (!std::filesystem::exists("resources", ec) && std::filesystem::exists(exeDir / "resources", ec))
+                {
+                    std::filesystem::current_path(exeDir, ec);
+                }
             }
         }
         m_AppNativeFileSystem = CreateRef<vfs::NativeFileSystem>();
@@ -232,6 +242,8 @@ namespace ignite
         m_EditorInputSystem = (EditorInputSystem *)AddSubsystem(new EditorInputSystem());
         m_GameInputSystem = (GameInputSystem *)AddSubsystem(new GameInputSystem());
         m_Renderer = (Renderer *)AddSubsystem(new Renderer(m_Window->GetDeviceManager(), m_CreateInfo.graphicsApi));
+        AddSubsystem(new lua::LuaEngine());
+        AddSubsystem(new GameUISystem());
 
         InputSystem::SetActiveSystem(m_EditorInputSystem);
 
@@ -715,6 +727,8 @@ namespace ignite
         SDL_Event sdlEvent;
         while (SDL_PollEvent(&sdlEvent))
         {
+            GameUISystem::ProcessSDLEvent(sdlEvent);
+
             if (auto* activeInput = InputSystem::GetActiveSystem())
             {
                 activeInput->ProcessEvent(&sdlEvent);

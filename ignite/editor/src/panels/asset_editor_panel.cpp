@@ -3849,8 +3849,11 @@ namespace ignite
 									if (!instance)
 										continue;
 
-									ImGui::PushID(static_cast<int>(i));
-                                    const std::string meshInstanceName = std::format("{} (Submesh {})", instance->GetName(), i);
+                                    ImGui::PushID(static_cast<int>(i));
+                                    const std::string &instName = instance->GetName();
+                                    const std::string meshInstanceName = !instName.empty()
+                                        ? instName
+                                        : std::format("Submesh {}", i);
 
 									std::string materialButtonLabel = "Drop Material Here";
 									AssetHandle materialHandle = instance->GetMaterialAssetHandle();
@@ -4322,7 +4325,10 @@ namespace ignite
                                                     continue;
 
                                                 ImGui::PushID(static_cast<int>(i));
-                                                const std::string meshInstanceName = std::format("{} (Submesh {})", instance->GetName(), i);
+                                                const std::string &instName = instance->GetName();
+                                                const std::string meshInstanceName = !instName.empty()
+                                                    ? instName
+                                                    : std::format("Submesh {}", i);
 
 												std::string materialButtonLabel = "Drop Material Here";
 												AssetHandle materialHandle = instance->GetMaterialAssetHandle();

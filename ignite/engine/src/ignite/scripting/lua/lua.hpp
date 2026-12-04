@@ -114,6 +114,7 @@ namespace ignite::lua
     bool ReadLuaFieldValue(lua_State *state, int idx, ScriptFieldType type, LuaFieldValue &outValue);
 
     void RegisterBindings(lua_State *state, Scene *scene);
+    void RegisterUIBindings(lua_State *state, Scene *scene);
 }
 
 #endif

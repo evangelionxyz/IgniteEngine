@@ -10,7 +10,15 @@
 #include "ignite/graphics/ui/widget.hpp"
 #include "ignite/graphics/vertex_data.hpp"
 #include <glm/glm.hpp>
+#include <cstdint>
+#include <string>
 #include <vector>
+
+namespace Rml
+{
+    class Context;
+    class ElementDocument;
+}
 
 namespace ignite
 {
@@ -22,7 +30,7 @@ namespace ignite
     class ConstantBuffer;
     class Font;
 
-    class WidgetRenderer
+    class IGN_API WidgetRenderer
     {
     public:
         WidgetRenderer(uint32_t width, uint32_t height);
@@ -37,9 +45,17 @@ namespace ignite
         void DrawString(const std::string &str, const Ref<Font> &font, const glm::vec4 &color, const glm::mat4 &transform, float kerning, float linespacing);
 
         void SetActiveWidget(const Ref<WidgetCanvas> &widget) { m_ActiveWidget = widget; }
+        void SetPrimaryGameContext(bool isPrimary);
         void SetMousePosition(uint32_t mouseX, uint32_t mouseY);
+        void SetMouseHovered(bool hovered);
+        void SetPreviewInteractionEnabled(bool enabled) { m_PreviewInteractionEnabled = enabled; }
+        bool IsPreviewInteractionEnabled() const { return m_PreviewInteractionEnabled; }
+        void ProcessMouseWheel(float wheelX, float wheelY);
         void SetCanvasSize(uint32_t width, uint32_t height);
         void SetViewMatrix(const glm::mat4 &view) { m_View = view; }
+
+        Rml::Context *GetRmlContext() const { return m_RmlContext; }
+        Rml::ElementDocument *GetRmlDocument() const { return m_RmlDocument; }
 
         void Update(float deltaTime);
         void Render(nri::CommandBuffer *cmd, RenderTarget *fb);
@@ -88,7 +104,21 @@ namespace ignite
         Ref<WidgetCanvas> m_ActiveWidget = nullptr;
         std::vector<WidgetRenderLayer> m_RenderLayers;
 
+        Rml::Context *m_RmlContext = nullptr;
+        Rml::ElementDocument *m_RmlDocument = nullptr;
+        std::string m_RmlContextName;
+        WeakRef<WidgetCanvas> m_LoadedRmlWidget;
+        WeakRef<WidgetCanvas> m_AttachedRmlCanvas;
+        uint64_t m_LoadedRmlRevision = 0;
+        uint64_t m_LoadedHotReloadGen = 0;
+        bool m_IsPrimaryGameContext = false;
+        bool m_MouseHovered = true;
+        bool m_PrevMouseHovered = false;
+        bool m_PreviewInteractionEnabled = false;
+        bool m_PrevMouseButtons[3] = { false, false, false };
+
         glm::mat4 m_Projection;
+        glm::mat4 m_RmlProjection = glm::mat4(1.0f);
         glm::mat4 m_View = glm::mat4(1.0f);
     };
 }

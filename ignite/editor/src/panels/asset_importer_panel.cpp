@@ -176,9 +176,8 @@ namespace ignite
 					if (ImGui::Button("Close"))
 					{
 						ResetImportState();
-						ImGui::CloseCurrentPopup();
 					}
-					ImGui::EndPopup();
+					ImGui::End();
 					return;
 				}
 
@@ -212,62 +211,207 @@ namespace ignite
 				if (ImGui::Button("Import##import_button"))
 				{
 					ImportCurrentAsset();
-					if (!m_CurrentAsset.has_value())
-					{
-						ImGui::CloseCurrentPopup();
-					}
 				}
 
 				ImGui::SameLine();
 				if (ImGui::Button("Skip"))
 				{
 					SkipCurrentAsset();
-					if (!m_CurrentAsset.has_value())
-					{
-						ImGui::CloseCurrentPopup();
-					}
 				}
 
 				ImGui::SameLine();
 				if (ImGui::Button("Cancel"))
 				{
 					ResetImportState();
-					ImGui::CloseCurrentPopup();
 				}
-
-				ImGui::End();
 			}
+			ImGui::End();
+        }
+    }
+
+    void AssetImporterPanel::EnsureMeshInspectionLoaded(const std::filesystem::path &filepath)
+    {
+        if (filepath.empty() || filepath == m_CachedInspectionPath)
+            return;
+
+        m_CachedInspectionPath = filepath;
+        m_CachedMeshInspection = MeshLoader::InspectFile(filepath.generic_string(), AssetManager::GetInstance());
+        m_SelectedAnimationFlags.assign(m_CachedMeshInspection.animations.size(), true);
+        if (m_CachedMeshInspection.valid && m_CachedMeshInspection.isSkinned)
+        {
+            m_MeshImportType = AssetType::SkeletalMesh;
+            m_PendingTabSelect = true;
+        }
+        else if (m_CachedMeshInspection.valid)
+        {
+            m_MeshImportType = AssetType::StaticMesh;
+            m_PendingTabSelect = true;
         }
     }
 
     void AssetImporterPanel::DrawMeshImportOptions(const FileImportPayload &payload)
     {
         IGN_PROFILE_FUNCTION();
+        EnsureMeshInspectionLoaded(payload.metadata.filepath);
+
+        if (m_CachedMeshInspection.valid)
+        {
+            if (ImGui::TreeNodeEx("Source Asset Summary", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                ImGui::Text("Format: %s | Nodes: %d | Meshes: %d | Submeshes: %d",
+                    m_CachedMeshInspection.sourceFormat.c_str(),
+                    m_CachedMeshInspection.nodeCount,
+                    m_CachedMeshInspection.meshCount,
+                    m_CachedMeshInspection.submeshCount);
+                ImGui::Text("Materials: %d | Textures: %d | Skeleton: %s (%d bones)",
+                    m_CachedMeshInspection.materialCount,
+                    m_CachedMeshInspection.textureCount,
+                    m_CachedMeshInspection.hasSkeleton ? "Yes" : "No",
+                    m_CachedMeshInspection.boneCount);
+                ImGui::Text("Animations Found: %d", static_cast<int>(m_CachedMeshInspection.animations.size()));
+
+                if (!m_CachedMeshInspection.submeshNames.empty() && ImGui::TreeNode("Submeshes & Hierarchy"))
+                {
+                    for (size_t i = 0; i < m_CachedMeshInspection.submeshNames.size(); ++i)
+                    {
+                        ImGui::BulletText("%s", m_CachedMeshInspection.submeshNames[i].c_str());
+                    }
+                    ImGui::TreePop();
+                }
+
+                if (!m_CachedMeshInspection.animations.empty() && ImGui::TreeNode("Discovered Animation Clips"))
+                {
+                    for (size_t i = 0; i < m_CachedMeshInspection.animations.size(); ++i)
+                    {
+                        const auto &clip = m_CachedMeshInspection.animations[i];
+                        ImGui::BulletText("%s (%.2fs @ %.0f Hz)", clip.name.c_str(), clip.durationSeconds, clip.sampleRate);
+                    }
+                    ImGui::TreePop();
+                }
+                ImGui::TreePop();
+            }
+            ImGui::Separator();
+        }
+        else if (!m_CachedMeshInspection.errorMessage.empty())
+        {
+            ImGui::TextDisabled("Inspection failed: %s", m_CachedMeshInspection.errorMessage.c_str());
+            ImGui::Separator();
+        }
+
+        auto drawCommonTransformAndGeometryOptions = [](MeshImportOptions &opts, bool isSkeletalTab)
+        {
+            if (ImGui::TreeNode("Transform & Geometry Options"))
+            {
+                ImGui::DragFloat("Import Scale", &opts.importScale, 0.01f, 0.001f, 1000.0f);
+                ImGui::DragFloat3("Import Translation", &opts.importTranslation.x, 0.05f);
+                ImGui::DragFloat3("Import Rotation (deg)", &opts.importRotationDegrees.x, 0.5f);
+                ImGui::Checkbox("Convert Scene Units (to meters)", &opts.convertSceneUnits);
+                if (!isSkeletalTab)
+                {
+                    ImGui::Checkbox("Bake Node Transforms", &opts.bakeNodeTransforms);
+                }
+                ImGui::Checkbox("Flip UVs", &opts.flipUVs);
+                ImGui::Checkbox("Import Vertex Colors", &opts.importVertexColors);
+                ImGui::Checkbox("Compute Normals If Missing", &opts.computeNormalsIfMissing);
+                ImGui::Checkbox("Compute Tangents", &opts.computeTangents);
+                ImGui::TreePop();
+            }
+        };
+
         if (ImGui::BeginTabBar("##mesh_importer_tab_bar"))
         {
-			if (ImGui::BeginTabItem("Static Mesh"))
+			const ImGuiTabItemFlags staticFlags = (m_PendingTabSelect && m_MeshImportType == AssetType::StaticMesh) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+			if (ImGui::BeginTabItem("Static Mesh", nullptr, staticFlags))
 			{
 				m_MeshImportType = AssetType::StaticMesh;
 
-				ImGui::Checkbox("Import Materials & Textures", &m_StaticMeshImportPayload.importMaterials);
-				ImGui::Checkbox("Force Rebuild ?", &m_StaticMeshImportPayload.forceRebuild);
+				ImGui::Checkbox("Combine Meshes", &m_StaticMeshImportPayload.combineMeshes);
+				if (m_StaticMeshImportPayload.combineMeshes)
+				{
+					m_StaticMeshImportPayload.generatePrefab = false;
+					ImGui::BeginDisabled();
+				}
+				ImGui::Checkbox("Generate Prefab & Node Parts", &m_StaticMeshImportPayload.generatePrefab);
+				if (m_StaticMeshImportPayload.combineMeshes)
+				{
+					ImGui::EndDisabled();
+				}
+
+				ImGui::Checkbox("Import Materials", &m_StaticMeshImportPayload.importMaterials);
+				if (!m_StaticMeshImportPayload.importMaterials)
+				{
+					ImGui::BeginDisabled();
+				}
+				ImGui::Checkbox("Import Textures", &m_StaticMeshImportPayload.importTextures);
+				if (!m_StaticMeshImportPayload.importMaterials)
+				{
+					ImGui::EndDisabled();
+				}
+				ImGui::Checkbox("Force Rebuild", &m_StaticMeshImportPayload.forceRebuild);
+
+				drawCommonTransformAndGeometryOptions(m_StaticMeshImportPayload.meshOptions, false);
 				ImGui::EndTabItem();
 			}
 
-			if (ImGui::BeginTabItem("Skeletal Mesh"))
+			const ImGuiTabItemFlags skelFlags = (m_PendingTabSelect && m_MeshImportType == AssetType::SkeletalMesh) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+			if (ImGui::BeginTabItem("Skeletal Mesh", nullptr, skelFlags))
 			{
 				m_MeshImportType = AssetType::SkeletalMesh;
 
 				ImGui::Checkbox("Import Mesh", &m_SkeletalMeshImportPayload.importMesh);
-				ImGui::Checkbox("Import Materials & Textures", &m_SkeletalMeshImportPayload.importMaterials);
+				ImGui::Checkbox("Combine Meshes", &m_SkeletalMeshImportPayload.combineMeshes);
+				if (m_SkeletalMeshImportPayload.combineMeshes)
+				{
+					m_SkeletalMeshImportPayload.generatePrefab = false;
+					ImGui::BeginDisabled();
+				}
+				ImGui::Checkbox("Generate Prefab & Part Assets", &m_SkeletalMeshImportPayload.generatePrefab);
+				if (m_SkeletalMeshImportPayload.combineMeshes)
+				{
+					ImGui::EndDisabled();
+				}
+
+				ImGui::Checkbox("Import Materials", &m_SkeletalMeshImportPayload.importMaterials);
+				if (!m_SkeletalMeshImportPayload.importMaterials)
+				{
+					ImGui::BeginDisabled();
+				}
+				ImGui::Checkbox("Import Textures", &m_SkeletalMeshImportPayload.importTextures);
+				if (!m_SkeletalMeshImportPayload.importMaterials)
+				{
+					ImGui::EndDisabled();
+				}
 				ImGui::Checkbox("Import Skeleton", &m_SkeletalMeshImportPayload.importSkeleton);
 				ImGui::Checkbox("Import Animations", &m_SkeletalMeshImportPayload.importAnimations);
-				ImGui::Checkbox("Force Rebuild ?", &m_SkeletalMeshImportPayload.forceRebuild);
+				ImGui::Checkbox("Force Rebuild", &m_SkeletalMeshImportPayload.forceRebuild);
+
+				drawCommonTransformAndGeometryOptions(m_SkeletalMeshImportPayload.meshOptions, true);
 
 				if (m_SkeletalMeshImportPayload.importAnimations)
 				{
 					if (ImGui::TreeNodeEx("Animation Options", ImGuiTreeNodeFlags_DefaultOpen))
 					{
+						ImGui::DragFloat("Animation Sample Rate (Hz)", &m_SkeletalMeshImportPayload.meshOptions.animationSampleRate, 1.0f, 1.0f, 240.0f, "%.0f");
+						ImGui::Checkbox("Import All Animations", &m_SkeletalMeshImportPayload.meshOptions.importAllAnimations);
+
+						if (!m_SkeletalMeshImportPayload.meshOptions.importAllAnimations && !m_CachedMeshInspection.animations.empty())
+						{
+							if (ImGui::TreeNodeEx("Select Animation Clips", ImGuiTreeNodeFlags_DefaultOpen))
+							{
+								for (size_t i = 0; i < m_CachedMeshInspection.animations.size(); ++i)
+								{
+									bool checked = i < m_SelectedAnimationFlags.size() ? m_SelectedAnimationFlags[i] : true;
+									const auto &clip = m_CachedMeshInspection.animations[i];
+									if (ImGui::Checkbox(std::format("{} ({:.2f}s)##anim_clip_{}", clip.name, clip.durationSeconds, i).c_str(), &checked))
+									{
+										if (i < m_SelectedAnimationFlags.size())
+											m_SelectedAnimationFlags[i] = checked;
+									}
+								}
+								ImGui::TreePop();
+							}
+						}
+
 						ImGui::Checkbox("Use Existing Skeleton", &m_SkeletalMeshImportPayload.useExistingSkeletonForAnimations);
 
 						if (m_SkeletalMeshImportPayload.useExistingSkeletonForAnimations)
@@ -277,11 +421,11 @@ namespace ignite
 
 							if (ImGui::BeginDragDropTarget())
 							{
-								if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_CONTENT_BROWSER_ITEM))
+								if (const ImGuiPayload *dndPayload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_CONTENT_BROWSER_ITEM))
 								{
-									if (payload->Data && payload->DataSize == sizeof(AssetHandle))
+									if (dndPayload->Data && dndPayload->DataSize == sizeof(AssetHandle))
 									{
-										const AssetHandle droppedHandle = *static_cast<const AssetHandle *>(payload->Data);
+										const AssetHandle droppedHandle = *static_cast<const AssetHandle *>(dndPayload->Data);
 										auto project = m_EditorLayer->GetActiveProject();
 										if (project)
 										{
@@ -311,9 +455,8 @@ namespace ignite
 				ImGui::EndTabItem();
 			}
             ImGui::EndTabBar();
+            m_PendingTabSelect = false;
         }
-
-
     }
 
     void AssetImporterPanel::DrawTextureImportOptions(const FileImportPayload &payload)
@@ -367,6 +510,15 @@ namespace ignite
         SkeletalMeshImportPayload skeletalPayload = m_SkeletalMeshImportPayload;
         skeletalPayload.targetDirectory = m_TargetDirectory;
         skeletalPayload.overwriteExisting = false;
+        skeletalPayload.meshOptions.selectedAnimationIndices.clear();
+        if (!skeletalPayload.meshOptions.importAllAnimations)
+        {
+            for (size_t i = 0; i < m_SelectedAnimationFlags.size(); ++i)
+            {
+                if (m_SelectedAnimationFlags[i])
+                    skeletalPayload.meshOptions.selectedAnimationIndices.push_back(static_cast<int>(i));
+            }
+        }
 
         AssetWorker::SubmitJob([this, project, jobAssetManager, jobData, meshImportType, staticPayload, skeletalPayload]() mutable
             {
@@ -457,6 +609,10 @@ namespace ignite
         m_ImportTypeOrder.clear();
         m_CurrentTypeQueueIndex = 0;
         m_CurrentAsset.reset();
+        m_PendingTabSelect = false;
+        m_CachedInspectionPath.clear();
+        m_CachedMeshInspection = {};
+        m_SelectedAnimationFlags.clear();
         m_SkipDialogForSameType = false;
         m_ShowImporterWindow = false;
         m_TotalImportItems = 0;

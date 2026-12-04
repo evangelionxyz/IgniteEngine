@@ -81,10 +81,56 @@ namespace ignite
         bool computeNormalsIfMissing = true;
         bool computeTangents = true;
         bool combineMeshes = false;
+        bool generatePrefab = true;
+        bool importMaterials = true;
+        bool importTextures = true;
         bool bakeNodeTransforms = true;
         float animationSampleRate = 30.0f;
         bool importAllAnimations = true;
         std::vector<int> selectedAnimationIndices;
+    };
+
+    struct IGN_API MeshAnimationClipInfo
+    {
+        std::string name;
+        float durationSeconds = 0.0f;
+        float sampleRate = 30.0f;
+        int channelCount = 0;
+    };
+
+    struct IGN_API MeshNodeSummary
+    {
+        std::string name;
+        int parentIndex = -1;
+        int primitiveCount = 0;
+        bool hasSkinnedPrimitives = false;
+    };
+
+    struct IGN_API MeshAssetInspection
+    {
+        bool valid = false;
+        std::string errorMessage;
+        std::string sourceFormat;
+        bool isSkinned = false;
+        bool hasSkeleton = false;
+        int nodeCount = 0;
+        int meshCount = 0;
+        int submeshCount = 0;
+        int materialCount = 0;
+        int textureCount = 0;
+        int boneCount = 0;
+        std::vector<MeshNodeSummary> nodes;
+        std::vector<std::string> submeshNames;
+        std::vector<std::string> materialNames;
+        std::vector<MeshAnimationClipInfo> animations;
+    };
+
+    struct IGN_API MeshHierarchyNode
+    {
+        std::string name;
+        int parentIndex = -1;
+        glm::mat4 localTransform = glm::mat4(1.0f);
+        int meshInstanceIndex = -1;
     };
 
     template<MeshVertex VertexType_T>
@@ -245,8 +291,8 @@ namespace ignite
         static AssetType GetStaticType() { return AssetType::Mesh; }
         virtual AssetType GetAssetType() override { return GetStaticType(); }
 
-        // void SetHierarchyNodes(const std::vector<MeshHierarchyNode> &nodes) { m_HierarchyNodes = nodes; }
-        // const std::vector<MehsHierarchyNode> &GetHierarchyNodes() { return m_HierarchyNodes; }
+        void SetHierarchyNodes(const std::vector<MeshHierarchyNode> &nodes) { m_HierarchyNodes = nodes; }
+        const std::vector<MeshHierarchyNode> &GetHierarchyNodes() const { return m_HierarchyNodes; }
 
         void SetPrefabHandle(AssetHandle prefabHandle) { m_PrefabHandle = prefabHandle; }
         AssetHandle GetPrefabHandle() const { return m_PrefabHandle; }
@@ -254,7 +300,7 @@ namespace ignite
         AABB localAABB;
 
     protected:
-        // std::vector<MeshHierarchyNode> m_HierarchyNodes;
+        std::vector<MeshHierarchyNode> m_HierarchyNodes;
         AssetHandle m_PrefabHandle = AssetHandle(0);
     };
 
@@ -329,13 +375,15 @@ namespace ignite
             const std::vector<nri::SamplerDesc> &loadedSamplers, int *materialIndex, const std::string &meshStem = "Mesh");
 
         template<MeshVertex VertexType_T>
-        static void LoadVertexData(std::vector<VertexType_T>& vertices, const tinygltf::Primitive& primitive, const tinygltf::Model& model);
+        static void LoadVertexData(std::vector<VertexType_T>& vertices, const tinygltf::Primitive& primitive, const tinygltf::Model& model, const MeshImportOptions &options = {}, bool *outHasNormals = nullptr, bool *outHasTangents = nullptr);
 
         static void LoadIndicesData(std::vector<uint32_t>& indices, const tinygltf::Primitive& primitive, const tinygltf::Model& model);
 
         // Generic loader
         template<MeshVertex VertexType_T>
-        static void LoadSceneGraph(const std::string& filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager);
+        static void LoadSceneGraph(const std::string& filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager, const MeshImportOptions &options = {});
+
+        static MeshAssetInspection InspectFile(const std::string &filename);
 
     private:
         static std::vector<LoadedGltfTexture> LoadTextures(const tinygltf::Model& model, const std::filesystem::path &baseDir = {});
@@ -370,16 +418,18 @@ namespace ignite
 
         // Generic loader
         template<MeshVertex VertexType_T>
-        static void LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager, bool importSkeletonAndAnimations = true);
+        static void LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager, bool importSkeletonAndAnimations = true, const MeshImportOptions &options = {});
 
-        static void LoadSkeletonOnly(const std::string &filename, Ref<Skeleton> &skeleton, AssetManager *assetManager);
-        static void LoadAnimationsOnly(const std::string &filename, Ref<Skeleton> skeleton, std::vector<Ref<SkeletalAnimation>> &outAnimations, AssetManager *assetManager);
+        static MeshAssetInspection InspectFile(const std::string &filename, AssetManager *assetManager);
+
+        static void LoadSkeletonOnly(const std::string &filename, Ref<Skeleton> &skeleton, AssetManager *assetManager, const MeshImportOptions &options = {});
+        static void LoadAnimationsOnly(const std::string &filename, Ref<Skeleton> skeleton, std::vector<Ref<SkeletalAnimation>> &outAnimations, AssetManager *assetManager, const MeshImportOptions &options = {});
 
         template<MeshVertex VertexType_T>
-        static void BuildNode(fbxsdk::FbxNode *node, fbxsdk::FbxScene *fbxScene, MeshScene<VertexType_T> &outscene, MaterialLoader &materialLoader, JointLoader &jointLoader, const std::filesystem::path &sourceDir, const std::string &meshStem, int parentIdx, const glm::mat4 &parentGlobal, float scaleFactor, bool importSkinningData = true);
+        static void BuildNode(fbxsdk::FbxNode *node, fbxsdk::FbxScene *fbxScene, MeshScene<VertexType_T> &outscene, MaterialLoader &materialLoader, JointLoader &jointLoader, const std::filesystem::path &sourceDir, const std::string &meshStem, int parentIdx, const glm::mat4 &parentGlobal, float scaleFactor, bool importSkinningData = true, const MeshImportOptions &options = {});
 
         static Ref<Skeleton> LoadSkeleton(fbxsdk::FbxScene *fbxScene, JointLoader &outJointResult, float scaleFactor);
-        static void LoadAnimations(fbxsdk::FbxScene *fbxScene, const Ref<Skeleton> &skeleton, JointMap &jointNodes, std::vector<Ref<SkeletalAnimation>> &outAnimations, float scaleFactor);
+        static void LoadAnimations(fbxsdk::FbxScene *fbxScene, const Ref<Skeleton> &skeleton, JointMap &jointNodes, std::vector<Ref<SkeletalAnimation>> &outAnimations, float scaleFactor, const MeshImportOptions &options = {});
 
     private:
         static void SkeletonBuildHierarchy(fbxsdk::FbxNode *node, const Ref<Skeleton> &skeleton, JointLoader &outJointResult, float scaleFactor);
@@ -387,18 +437,20 @@ namespace ignite
 
         static void ExtractBonesAndWeights(fbxsdk::FbxMesh *fbxMesh, const MeshNode<VertexMeshAnim> &meshNode, std::vector<FBXBoneInfluence> &controlPointInfluence, MeshScene<VertexMeshAnim> &outScene, JointLoader &jointLoader, float scaleFactor, bool importSkinningData);
         template<MeshVertex VertexType_T>
-        static void ProcessMeshGeometry(fbxsdk::FbxMesh *fbxMesh, const fbxsdk::FbxAMatrix &meshGeom, float scaleFactor, const std::vector<FBXBoneInfluence> &controlPointInfluence, bool importSkinningData, std::vector<VertexType_T> &vertices, std::vector<uint32_t> &indices);
+        static void ProcessMeshGeometry(fbxsdk::FbxMesh *fbxMesh, const fbxsdk::FbxAMatrix &meshGeom, float scaleFactor, const std::vector<FBXBoneInfluence> &controlPointInfluence, bool importSkinningData, const MeshImportOptions &options, std::vector<VertexType_T> &vertices, std::vector<uint32_t> &indices);
         static void LinkUnskinnedMeshToSkeleton(fbxsdk::FbxNode *node, const MeshNode<VertexMeshAnim> &meshNode, Ref<SkeletalMeshInstance> &meshInstance, MeshScene<VertexMeshAnim> &outScene, fbxsdk::FbxScene *fbxScene);
 
         template<MeshVertex VertexType_T>
-        static int ProcessMaterialAndTextures(fbxsdk::FbxNode *node, MeshScene<VertexType_T> &outScene, MaterialLoader &materialLoader, const std::filesystem::path &sourceDir, const std::string &meshStem);
+        static int ProcessMaterialAndTextures(fbxsdk::FbxNode *node, MeshScene<VertexType_T> &outScene, MaterialLoader &materialLoader, const std::filesystem::path &sourceDir, const std::string &meshStem, const MeshImportOptions &options);
     };
 
     class IGN_API MeshLoader
     {
     public:
         template<MeshVertex VertexType_T>
-        static void LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager);
+        static void LoadSceneGraph(const std::string &filename, MeshScene<VertexType_T> &outScene, AssetManager *assetManager, const MeshImportOptions &options = {});
+
+        static MeshAssetInspection InspectFile(const std::string &filename, AssetManager *assetManager = nullptr);
     };
 }
 

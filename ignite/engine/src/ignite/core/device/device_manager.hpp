@@ -245,6 +245,7 @@ namespace ignite
 
         virtual bool IsDepthClampSupported() const { return false; }
         virtual bool IsMultiViewportSupported() const { return false; }
+        virtual bool IsUpdateAfterBindSupported() const { return true; }
 
         virtual bool IsVulkanInstanceExtensionEnabled(const char *extensionName) const { return false; }
         virtual bool IsVulkanDeviceExtensionEnabled(const char *extensionName) const { return false; }

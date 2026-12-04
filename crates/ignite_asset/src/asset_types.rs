@@ -41,6 +41,9 @@ pub enum AssetType {
     Prefab,
     Terrain,
     LuaScript,
+    World,
+    RmlDocument,
+    RmlStyleSheet,
 }
 
 impl AssetType {
@@ -81,6 +84,9 @@ impl AssetType {
             AssetType::Prefab => "Prefab",
             AssetType::Terrain => "Terrain",
             AssetType::LuaScript => "LuaScript",
+            AssetType::World => "World",
+            AssetType::RmlDocument => "RmlDocument",
+            AssetType::RmlStyleSheet => "RmlStyleSheet",
         }
     }
 
@@ -120,6 +126,9 @@ impl AssetType {
             "Prefab" => AssetType::Prefab,
             "Terrain" => AssetType::Terrain,
             "LuaScript" => AssetType::LuaScript,
+            "World" => AssetType::World,
+            "RmlDocument" => AssetType::RmlDocument,
+            "RmlStyleSheet" => AssetType::RmlStyleSheet,
             _ => AssetType::Invalid,
         }
     }

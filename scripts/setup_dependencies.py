@@ -3,9 +3,7 @@ import platform
 import stat
 import subprocess
 from pathlib import Path
-
 import utils
-
 
 def install_vulkan_sdk(target_directory):
     """Install the Vulkan SDK. Windows and Linux support."""
@@ -70,7 +68,7 @@ def install_vulkan_sdk(target_directory):
                 existing_vulkan_sdk = str(vulkan_install_root)
 
             if not existing_vulkan_sdk is None:
-                print(f"Vulkan SDK already installed at: {existing_vulkan_sdk}")
+                print(f"Vulkan SDK installed: \"{existing_vulkan_sdk}\"")
                 if existing_vulkan_sdk:
                     utils.set_env_variable("VULKAN_SDK", str(existing_vulkan_sdk))
                     os.environ["VULKAN_SDK"] = str(existing_vulkan_sdk)
@@ -154,36 +152,102 @@ def install_premake5(target_directory):
     premake_archive_path = target_directory / ("premake.zip" if platform.system() == "Windows" else "premake.tar.gz")
     premake_download_url = premake_link_windows if platform.system() == "Windows" else premake_link_linux
 
-    premake_binary = target_directory / ("premake5.exe" if platform.system() == "Windows" else "premake5")
-    if not premake_binary.exists():
+    premake_binary_path = target_directory / ("premake5.exe" if platform.system() == "Windows" else "premake5")
+    if not premake_binary_path.exists():
         if not premake_archive_path.exists():
             utils.download_file(premake_download_url, str(premake_archive_path))
         utils.extract_archive(str(premake_archive_path), delete_after_extraction=True)
 
-    if not premake_binary.exists():
-        raise FileNotFoundError(f"Premake executable not found at {premake_binary}")
+    if not premake_binary_path.exists():
+        raise FileNotFoundError(f"Premake executable not found at {premake_binary_path}")
 
     # Ensure the binary is executable on Linux
     if platform.system() == "Linux":
-        premake_binary.chmod(premake_binary.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+        premake_binary_path.chmod(premake_binary_path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
-    print("Premake Installed")
-    return premake_binary
+    print(f"Premake Installed: \"{premake_binary_path}\"")
+    return premake_binary_path
+
+# ---------------------------------------------------------------------------
+# AMD Fidelity FX — Windows
+# ---------------------------------------------------------------------------
+def install_fidelity_fx(target_directory):
+    fidelity_fx_version = "2.4.0"
+
+    download_url = f"https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/archive/refs/tags/v{fidelity_fx_version}.zip"
+    target_directory = Path(target_directory)
+    target_directory.mkdir(parents=True, exist_ok=True)
+
+    def is_valid_fidelity_fx_root(path: str | Path) -> bool:
+        if not (Path(path) / "Kits" / "FidelityFX").exists():
+            return False
+        return (Path(path) / "Kits" / "FidelityFX" / "api" / "internal" / "ffx_api.cpp").exists()
+
+    def find_existing_fidelity_fx():
+        candidates = [
+            f"C:\\FidelityFX-SDK-{fidelity_fx_version}",
+            f"C:\\Program Files\\AMD\\FidelityFX SDK\\{fidelity_fx_version}",
+        ]
+        env_path = utils.get_env_variable("AMD_FIDELITY_FX_SDK")
+        if env_path:
+            candidates.append(env_path)
+
+        for candidate in candidates:
+            if is_valid_fidelity_fx_root(candidate):
+                print(f"AMD Fidelity FX SDK Installed: \"{candidate}\"")
+                return candidate
+
+        print("AMD Fidelity FX SDK not found")
+        return None
+
+    fidelity_fx_path = find_existing_fidelity_fx()
+    if fidelity_fx_path:
+        return fidelity_fx_path
+
+    # Download and extract the AMD Fidelity FX SDK
+    utils.download_file(download_url, str(target_directory / f"Fidelity-FX-SDK-{fidelity_fx_version}.zip"))
+    utils.extract_archive(str(target_directory / f"Fidelity-FX-SDK-{fidelity_fx_version}.zip"), delete_after_extraction=True)
+
+    if not utils.get_env_variable("AMD_FIDELITY_FX_SDK"):
+        utils.set_env_variable("AMD_FIDELITY_FX_SDK", str(target_directory / f"FidelityFX-SDK-{fidelity_fx_version}"))
+        print(f"AMD_FIDELITY_FX_SDK set to {os.environ['AMD_FIDELITY_FX_SDK']}")
+
+    print("AMD Fidelity FX Installed")
+    return target_directory
 
 
 # ---------------------------------------------------------------------------
 # FBX SDK — Windows
 # ---------------------------------------------------------------------------
-
 def install_fbx_sdk(target_directory):
     """Dispatch FBX SDK installation to the correct platform handler."""
+
+    # On Linux inside the dev container or WSL the FBX SDK might be pre-installed.
+    # Skip the download/install if the env var already points to a valid SDK root.
+    fbx_sdk_env = os.environ.get("FBX_SDK", "")
+    if not fbx_sdk_env and platform.system() == "Linux":
+        if (Path("/opt/fbxsdk/2020.3.9") / "include" / "fbxsdk.h").exists():
+            fbx_sdk_env = "/opt/fbxsdk/2020.3.9"
+        elif (Path("/opt/fbxsdk") / "include" / "fbxsdk.h").exists():
+            fbx_sdk_env = "/opt/fbxsdk"
+        if fbx_sdk_env:
+            os.environ["FBX_SDK"] = fbx_sdk_env
+
+    fbx_sdk_preinstalled = (
+        platform.system() == "Linux"
+        and fbx_sdk_env
+        and (Path(fbx_sdk_env) / "include" / "fbxsdk.h").exists()
+    )
+
+    if platform.system() == "Linux":
+        if fbx_sdk_preinstalled:
+            print(f"FBX SDK already available at: {fbx_sdk_env} (skipping download)")
+            return None
+        else:
+            return install_fbx_sdk_linux(target_directory)
+
     if platform.system() == "Windows":
         return _install_fbx_sdk_windows(target_directory)
-    elif platform.system() == "Linux":
-        return install_fbx_sdk_linux(target_directory)
-    else:
-        print(f"FBX SDK auto-install is not supported on {platform.system()}")
-        return None
 
 
 def _install_fbx_sdk_windows(target_directory):
@@ -224,7 +288,7 @@ def _install_fbx_sdk_windows(target_directory):
     if existing_path is not None:
         utils.set_env_variable("FBX_SDK", str(existing_path))
         os.environ["FBX_SDK"] = str(existing_path)
-        print(f"FBX SDK Installed: {existing_path}")
+        print(f"FBX SDK Installed: \"{existing_path}\"")
         return existing_path
 
     fbx_link_windows = f"https://damassets.autodesk.net/content/dam/autodesk/www/files/{fbx_sdk_version}_fbxsdk_vs2022_win.exe"
@@ -255,7 +319,7 @@ def _install_fbx_sdk_windows(target_directory):
         if detected_path is not None:
             utils.set_env_variable("FBX_SDK", str(detected_path))
             os.environ["FBX_SDK"] = str(detected_path)
-            print(f"FBX SDK Installed: {detected_path}")
+            print(f"FBX SDK Installed: \"{detected_path}\"")
             return detected_path
 
     raise RuntimeError(

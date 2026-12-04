@@ -1037,6 +1037,14 @@ namespace ignite
 
     bool texture_utils::LoadEXRTexture(const std::filesystem::path &filepath, int &outWidth, int &outHeight, nri::Format &outFormat, std::vector<uint8_t> &data)
     {
+#ifdef IGN_PLATFORM_ANDROID
+        (void)outWidth;
+        (void)outHeight;
+        (void)outFormat;
+        (void)data;
+        LOG_ERROR("[Texture] EXR loading is not supported on Android: '{}'", filepath.generic_string());
+        return false;
+#else
         exr_context_t ctx = nullptr;
         exr_context_initializer_t cinit = EXR_DEFAULT_CONTEXT_INITIALIZER;
         exr_result_t rv = exr_start_read(&ctx, filepath.string().c_str(), &cinit);
@@ -1324,6 +1332,7 @@ namespace ignite
 
         exr_finish(&ctx);
         return success;
+#endif
     }
 
     void texture_utils::FlipImageBuffer(std::vector<uint8_t> &data, int width, int height, int rowPitch)

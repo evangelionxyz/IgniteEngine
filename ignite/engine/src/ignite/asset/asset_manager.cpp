@@ -26,7 +26,9 @@
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/serial.hpp"
 #include "ignite/core/core.hpp"
+#ifndef IGN_PLATFORM_ANDROID
 #include <fbxsdk.h>
+#endif
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -156,11 +158,13 @@ namespace ignite
             m_LoadScope.Wait();
         }
 
+#ifndef IGN_PLATFORM_ANDROID
         if (m_FbxSdkManager)
         {
             m_FbxSdkManager->Destroy();
             m_FbxSdkManager = nullptr;
         }
+#endif
 
         Reset();
         s_AssetManagerInstance = nullptr;
@@ -243,6 +247,9 @@ namespace ignite
 
     fbxsdk::FbxManager *AssetManager::GetOrCreateFbxSdkManager()
     {
+#ifdef IGN_PLATFORM_ANDROID
+        return nullptr;
+#else
         if (!m_FbxSdkManager)
         {
             std::unique_lock lock(m_FbxSdkMutex);
@@ -258,6 +265,7 @@ namespace ignite
         }
 
         return m_FbxSdkManager;
+#endif
     }
 
     AssetHandle AssetManager::ImportAsset(const std::filesystem::path &filepath)
@@ -783,6 +791,10 @@ namespace ignite
             {
                 break;
             }
+            case AssetType::World:
+            {
+                break;
+            }
             case AssetType::Texture:
             case AssetType::Environment:
             case AssetType::Material:
@@ -1141,6 +1153,7 @@ namespace ignite
         }
         case AssetType::Skeleton:
         case AssetType::Scene:
+        case AssetType::World:
         case AssetType::Texture:
         {
             isValidType = true;
@@ -1638,6 +1651,8 @@ namespace ignite
                 payload.targetDirectory = targetDir;
                 payload.outputMeshPath = existingMeshFullPath;
                 payload.importMaterials = true;
+                payload.generatePrefab = false;
+                payload.meshOptions.generatePrefab = false;
                 payload.forceRebuild = true;
                 payload.overwriteExisting = true;
                 payload.outUpdatedMaterials = &updatedMaterials;
@@ -1653,6 +1668,8 @@ namespace ignite
                 payload.outputMeshPath = existingMeshFullPath;
                 payload.importMesh = true;
                 payload.importMaterials = true;
+                payload.generatePrefab = false;
+                payload.meshOptions.generatePrefab = false;
                 payload.importSkeleton = true;
                 payload.importAnimations = false;
                 payload.forceRebuild = true;

@@ -6,6 +6,7 @@
 
 #include "ignite/core/layer.hpp"
 #include "ignite/project/project.hpp"
+#include "ignite/project/game_packager.hpp"
 #include "ignite/core/input/event.hpp"
 #include "ignite/core/input/mouse_event.hpp"
 #include "ignite/core/input/app_event.hpp"
@@ -23,7 +24,10 @@
 #include "ignite/graphics/renderer/asset_scene_renderer.hpp"
 
 
+#include <atomic>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_set>
 
@@ -146,7 +150,20 @@ namespace ignite
 
         static void OnScreenshotSaveFileSelected(void *userData, const char *const *filelist, int filter);
         static void OnProjectFolderSelected(void *userData, const char *const *filelist, int filter);
-        static void OnPackageFolderSelected(void *userData, const char *const *filelist, int filter);
+        void StartPackageGame(PackageTargetPlatform targetPlatform, bool packAssets, bool androidBuildNative, bool androidBuildApk);
+
+        struct PackageProgressState
+        {
+            std::mutex mutex;
+            std::atomic<bool> active{ false };
+            std::atomic<bool> finished{ false };
+            std::atomic<bool> editorAlive{ true };
+            std::string statusText;
+            float progress = 0.0f;
+            std::vector<std::pair<PackageLogLevel, std::string>> pendingLogs;
+            PackageBuildResult result;
+        };
+        std::shared_ptr<PackageProgressState> m_PackageState;
 
         void SerializeEditorState();
         void DeserializeEditorState();
@@ -200,6 +217,8 @@ namespace ignite
         uint32_t m_ActiveEditorDockspaceId = 0;
 
         SignalToken m_FileImportSignalToken = kInvalidSignalToken;
+        SignalToken m_AssetChangeSignalToken = kInvalidSignalToken;
+        bool m_SyncingPrefabFromSignal = false;
 
         std::string m_StatusText;
         float m_LoadingProgress = 0.0f;

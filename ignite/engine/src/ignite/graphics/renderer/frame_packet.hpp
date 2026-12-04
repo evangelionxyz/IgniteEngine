@@ -83,6 +83,10 @@ namespace ignite
         uint32_t totalSkeletalMeshes = 0;
         uint32_t visibleSkeletalMeshes = 0;
         uint32_t totalTerrains = 0;
+        uint32_t terrainChunksDrawn = 0;
+        uint32_t terrainChunksCulled = 0;
+        uint32_t terrainTrianglesDrawn = 0;
+        uint32_t terrainChunksPerLod[5] = {};
         uint32_t pointLightCount = 0;
         uint32_t spotLightCount = 0;
         uint32_t shadowDrawCalls = 0;
