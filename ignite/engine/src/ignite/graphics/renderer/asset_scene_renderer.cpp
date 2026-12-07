@@ -13,7 +13,6 @@
 #include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/graphics/binding_cache.hpp"
 #include "ignite/project/project.hpp"
-#include "ignite/graphics/ui/widget.hpp"
 #include "ignite/graphics/ui/widget_renderer.hpp"
 #include "ignite/graphics/objects/environment.hpp"
 #include "ignite/graphics/objects/procedural_sky.hpp"

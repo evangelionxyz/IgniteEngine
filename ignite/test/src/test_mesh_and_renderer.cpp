@@ -11,7 +11,6 @@
 #include "ignite/graphics/renderer/frame_packet.hpp"
 #include "ignite/graphics/texture.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
-#include "ignite/graphics/ui/widget_label.hpp"
 #include "ignite/math/frustum.hpp"
 #include "ignite/project/project.hpp"
 #include "ignite/scene/component.hpp"
@@ -492,21 +491,19 @@ TEST(RendererShadowAndCamera, SceneReadinessBlocksPlayUntilRelatedAssetsReady)
     auto &sprite = spriteEntity.AddComponent<Sprite2DComponent>();
     sprite.handle = texHandle;
 
-    // Entity 3: WidgetCanvas containing a Label referencing an unready Font
-    const AssetHandle fontHandle(987654321ULL);
-    Ref<Font> pendingFont = CreateRef<Font>();
-    pendingFont->handle = fontHandle;
-    pendingFont->SetReadyFlag(false);
-    assetManager->AssignMetaData(fontHandle, AssetMetaData("Assets/test_font.ttf", AssetType::Font));
-    assetManager->AssignAsset(fontHandle, pendingFont);
+    // Entity 3: WidgetCanvas referencing an unready child WidgetCanvas
+    const AssetHandle childWidgetHandle(987654321ULL);
+    Ref<WidgetCanvas> pendingChildWidget = CreateRef<WidgetCanvas>(scene.get());
+    pendingChildWidget->handle = childWidgetHandle;
+    pendingChildWidget->SetReadyFlag(false);
+    assetManager->AssignMetaData(childWidgetHandle, AssetMetaData("Assets/test_overlay.wdgt", AssetType::Widget));
+    assetManager->AssignAsset(childWidgetHandle, pendingChildWidget);
 
     const AssetHandle widgetHandle(555666777ULL);
     Ref<WidgetCanvas> widget = CreateRef<WidgetCanvas>(scene.get());
     widget->handle = widgetHandle;
-    WidgetContainer *root = widget->CreateRoot(1280, 720);
-    WidgetID labelId = widget->AddLabel(root, "HUD");
-    auto label = widget->GetItems().at(labelId)->As<WidgetLabel>();
-    label->fontHandle = fontHandle;
+    widget->SetRmlSource("<rml><body><div id=\"hud\">HUD</div></body></rml>");
+    widget->GetChildWidgets().push_back({ childWidgetHandle, true, false });
     widget->SetReadyFlag(true);
     assetManager->AssignMetaData(widgetHandle, AssetMetaData("Assets/test_hud.wdgt", AssetType::Widget));
     assetManager->AssignAsset(widgetHandle, widget);
@@ -528,9 +525,9 @@ TEST(RendererShadowAndCamera, SceneReadinessBlocksPlayUntilRelatedAssetsReady)
     EXPECT_FALSE(blockedPlayRes.value("ok", true));
     EXPECT_FALSE(scene->IsPlaying());
 
-    // Mark Texture and Font ready; wait if default font was also triggered asynchronously
+    // Mark Texture and child Widget ready; wait if default font was also triggered asynchronously
     pendingTex->SetReadyFlag(true);
-    pendingFont->SetReadyFlag(true);
+    pendingChildWidget->SetReadyFlag(true);
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
     while (!scene->IsReadyToPlay() && std::chrono::steady_clock::now() < deadline)

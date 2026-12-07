@@ -16,10 +16,10 @@
 #include "ignite/graphics/gi/gi_baker.hpp"
 #include "ignite/graphics/texture.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
-#include "ignite/graphics/ui/widget.hpp"
-#include "ignite/graphics/ui/widget_button.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
-#include "ignite/graphics/ui/widget_label.hpp"
+#include <RmlUi/Core/Context.h>
+#include <RmlUi/Core/Element.h>
+#include <RmlUi/Core/ElementDocument.h>
 #include "ignite/net/network_manager.hpp"
 #include "ignite/physics/2d/physics_2d_component.hpp"
 #include "ignite/physics/3d/physics_3d.hpp"
@@ -2504,46 +2504,44 @@ namespace ignite
             if (!ctx.scene) { res["error"] = "No active scene"; return res; }
             nlohmann::ordered_json itemsJson = nlohmann::ordered_json::array();
 
-            std::function<void(const Ref<IWidgetItem> &)> collectItems = [&](const Ref<IWidgetItem> &item)
+            if (GameUISystem::IsRmlInitialized())
             {
-                if (!item) return;
-                nlohmann::ordered_json ij;
-                ij["id"] = item->id;
-                ij["name"] = item->name;
-                ij["type"] = static_cast<int>(item->GetWidgetType());
-                ij["visible"] = item->IsEffectivelyVisible();
-                ij["world_rect"] = { item->worldRect.min.x, item->worldRect.min.y, item->worldRect.max.x, item->worldRect.max.y };
-                ij["center"] = { (item->worldRect.min.x + item->worldRect.max.x) * 0.5f, (item->worldRect.min.y + item->worldRect.max.y) * 0.5f };
-                if (item->GetWidgetType() == WidgetType::Button)
+                std::lock_guard<std::recursive_mutex> lock(GameUISystem::GetRmlMutex());
+                if (Rml::Context *rmlCtx = GameUISystem::GetPrimaryContext())
                 {
-                    auto btn = item->As<WidgetButton>();
-                    ij["hovered"] = btn->hovered;
-                    ij["pressed"] = btn->pressed;
-                    ij["interactable"] = btn->interactable;
-                    ij["text"] = btn->label ? btn->label->text : "";
-                }
-                else if (item->GetWidgetType() == WidgetType::Label)
-                {
-                    ij["text"] = item->As<WidgetLabel>()->text;
-                }
-                itemsJson.push_back(std::move(ij));
-                for (const auto &child : item->children)
-                    collectItems(child);
-            };
-
-            if (Ref<WidgetCanvas> rootWidget = ctx.scene->GetRootWidget())
-            {
-                if (rootWidget->GetRoot())
-                    collectItems(rootWidget->GetRoot()->As<IWidgetItem>());
-                if (auto *am = AssetManager::GetInstance())
-                {
-                    for (const WidgetChildEntry &child : rootWidget->GetChildWidgets())
+                    std::function<void(Rml::Element *)> collectRml = [&](Rml::Element *el)
                     {
-                        if (!child.enabled || child.handle == AssetHandle(0)) continue;
-                        if (Ref<WidgetCanvas> cc = am->GetAsset<WidgetCanvas>(child.handle))
+                        if (!el)
+                            return;
+
+                        if (!el->GetId().empty() || el->GetTagName() == "button" || el->GetTagName() == "input")
                         {
-                            if (cc->GetRoot())
-                                collectItems(cc->GetRoot()->As<IWidgetItem>());
+                            const Rml::Vector2f absPos = el->GetAbsoluteOffset(Rml::BoxArea::Border);
+                            const Rml::Vector2f boxSize = el->GetBox().GetSize(Rml::BoxArea::Border);
+                            nlohmann::ordered_json ij;
+                            ij["id"] = el->GetId();
+                            ij["tag"] = el->GetTagName();
+                            ij["visible"] = el->IsVisible();
+                            ij["hovered"] = el->IsPseudoClassSet("hover");
+                            ij["world_rect"] = { absPos.x, absPos.y, absPos.x + boxSize.x, absPos.y + boxSize.y };
+                            ij["center"] = { absPos.x + boxSize.x * 0.5f, absPos.y + boxSize.y * 0.5f };
+                            ij["text"] = el->GetInnerRML();
+                            itemsJson.push_back(std::move(ij));
+                        }
+
+                        const int childCount = el->GetNumChildren();
+                        for (int i = 0; i < childCount; ++i)
+                        {
+                            collectRml(el->GetChild(i));
+                        }
+                    };
+
+                    const int docCount = rmlCtx->GetNumDocuments();
+                    for (int d = 0; d < docCount; ++d)
+                    {
+                        if (Rml::ElementDocument *doc = rmlCtx->GetDocument(d))
+                        {
+                            collectRml(doc);
                         }
                     }
                 }

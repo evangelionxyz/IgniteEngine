@@ -12,11 +12,7 @@
 #include "ignite/project/project.hpp"
 #include "ignite/globals/globals.hpp"
 
-#include "ignite/graphics/ui/widget.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
-#include "ignite/graphics/ui/widget_button.hpp"
-#include "ignite/graphics/ui/widget_label.hpp"
-#include "ignite/graphics/ui/widget_image.hpp"
 
 #include "ignite/audio/fmod_sound.hpp"
 #include "ignite/audio/fmod_audio.hpp"
@@ -472,60 +468,6 @@ namespace ignite
             return assetManager->GetAssetImmediate<WidgetCanvas>(widgetComponent.widgetHandle);
         }
 
-        static Ref<IWidgetItem> FindWidgetItemInCanvasRecursive(const Ref<WidgetCanvas> &canvas, const std::string &itemName, Ref<WidgetCanvas> *outOwnerCanvas = nullptr)
-        {
-            if (!canvas || itemName.empty())
-            {
-                return nullptr;
-            }
-
-            if (Ref<IWidgetItem> found = canvas->FindItemByName(itemName))
-            {
-                if (outOwnerCanvas) *outOwnerCanvas = canvas;
-                return found;
-            }
-
-            AssetManager *am = AssetManager::GetInstance();
-            if (!am)
-            {
-                return nullptr;
-            }
-
-            for (const WidgetChildEntry &child : canvas->GetChildWidgets())
-            {
-                if (child.handle == AssetHandle(0))
-                    continue;
-                if (Ref<WidgetCanvas> childCanvas = am->GetAssetImmediate<WidgetCanvas>(child.handle))
-                {
-                    if (Ref<IWidgetItem> found = FindWidgetItemInCanvasRecursive(childCanvas, itemName, outOwnerCanvas))
-                    {
-                        return found;
-                    }
-                }
-            }
-            return nullptr;
-        }
-
-        static Ref<IWidgetItem> FindWidgetItem(Entity entity, const std::string &itemName, Ref<WidgetCanvas> *outOwnerCanvas = nullptr)
-        {
-            Ref<WidgetCanvas> widgetCanvas = GetEntityWidgetCanvas(entity);
-            return FindWidgetItemInCanvasRecursive(widgetCanvas, itemName, outOwnerCanvas);
-        }
-
-        static void MarkWidgetLayoutChanged(const Ref<WidgetCanvas> &canvas, const Ref<IWidgetItem> &item)
-        {
-            if (item)
-            {
-                item->MarkLayoutDirty();
-                item->MarkPaintDirty();
-            }
-            if (canvas && canvas->GetRoot())
-            {
-                canvas->GetRoot()->MarkLayoutDirty();
-                canvas->GetRoot()->MarkPaintDirty();
-            }
-        }
-
         static Ref<WidgetCanvas> FindRmlCanvasWithElementIdRecursive(const Ref<WidgetCanvas> &canvas, const std::string &id)
         {
             if (!canvas || id.empty())
@@ -561,12 +503,6 @@ namespace ignite
             return root->HasRmlDocument() ? root : nullptr;
         }
 
-        static Ref<WidgetButton> FindWidgetButton(Entity entity, const std::string &buttonName)
-        {
-            Ref<IWidgetItem> item = FindWidgetItem(entity, buttonName);
-            return (item && item->GetWidgetType() == WidgetType::Button) ? item->As<WidgetButton>() : nullptr;
-        }
-
         static void InvokeWidgetButtonCallbacks(const WidgetButtonEventKey &key)
         {
             if (!GetEntityByID(key.entityID).IsValid())
@@ -600,50 +536,6 @@ namespace ignite
                 }
 
                 scriptHost->Invoke(binding.methodId, nullptr, 0, nullptr);
-            }
-        }
-
-        static void ApplyWidgetButtonCallback(Ref<WidgetButton> button, const WidgetButtonEventKey &key)
-        {
-            if (!button)
-            {
-                return;
-            }
-
-            const auto bindingsIt = s_WidgetButtonEventBindings.find(key);
-            const bool hasBindings = bindingsIt != s_WidgetButtonEventBindings.end() && !bindingsIt->second.empty();
-
-            const auto callback = hasBindings
-                ? std::function<void()>([key]()
-                {
-                    if (Application::GetInstance())
-                    {
-                        Application::SubmitToMainThread([key]() { InvokeWidgetButtonCallbacks(key); }, "WidgetButtonEvent");
-                    }
-                    else
-                    {
-                        InvokeWidgetButtonCallbacks(key);
-                    }
-                })
-                : std::function<void()> {};
-
-            switch (key.eventType)
-            {
-                case WidgetButtonEventType::Click:
-                    button->SetOnClick(callback);
-                    break;
-                case WidgetButtonEventType::Pressed:
-                    button->SetOnPressed(callback);
-                    break;
-                case WidgetButtonEventType::Released:
-                    button->SetOnReleased(callback);
-                    break;
-                case WidgetButtonEventType::HoverEnter:
-                    button->SetOnHoverEnter(callback);
-                    break;
-                case WidgetButtonEventType::HoverExit:
-                    button->SetOnHoverExit(callback);
-                    break;
             }
         }
 
@@ -906,60 +798,39 @@ namespace ignite
             if (!entity.IsValid())
                 return false;
 
-            if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, buttonName))
-            {
-                if (rmlCanvas->HasRmlElementId(buttonName))
-                    return true;
-            }
-
-            return static_cast<bool>(FindWidgetButton(entity, std::string(buttonName)));
+            Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, buttonName);
+            return rmlCanvas && rmlCanvas->HasRmlElementId(buttonName);
         }
 
         static bool WidgetComponent_AddButtonEventCallback(uint64_t entityID, const char *buttonName, int32_t eventType, const char *methodName)
         {
             if (!buttonName || !methodName)
-            {
                 return false;
-            }
 
             const std::string resolvedButtonName = TrimString(buttonName);
             const std::string resolvedMethodName = TrimString(methodName);
             if (resolvedButtonName.empty() || resolvedMethodName.empty())
-            {
                 return false;
-            }
 
             WidgetButtonEventType resolvedEventType;
             if (!TryParseWidgetButtonEventType(eventType, resolvedEventType))
-            {
                 return false;
-            }
 
             Entity entity = GetEntityByID(entityID);
             if (!entity.IsValid())
-            {
                 return false;
-            }
 
             Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, resolvedButtonName);
-            const bool hasRmlElement = rmlCanvas && rmlCanvas->HasRmlElementId(resolvedButtonName);
-            Ref<WidgetButton> button = hasRmlElement ? nullptr : FindWidgetButton(entity, resolvedButtonName);
-            if (!hasRmlElement && !button)
-            {
+            if (!rmlCanvas || !rmlCanvas->HasRmlElementId(resolvedButtonName))
                 return false;
-            }
 
             ScriptEngine *scriptEngine = ScriptEngine::GetInstance();
             if (!scriptEngine)
-            {
                 return false;
-            }
 
             Ref<ScriptInstance> scriptInstance = scriptEngine->GetEntityScriptInstance(entity.GetUUID());
             if (!scriptInstance || !scriptInstance->GetScriptClass())
-            {
                 return false;
-            }
 
             const int methodId = scriptInstance->GetScriptClass()->BindInstanceMethod(scriptInstance->GetInstanceId(), resolvedMethodName);
             if (methodId == 0)
@@ -970,60 +841,39 @@ namespace ignite
 
             const WidgetButtonEventKey key { entityID, resolvedButtonName, resolvedEventType };
             s_WidgetButtonEventBindings[key].push_back({ resolvedMethodName, methodId });
-            if (hasRmlElement)
-            {
-                rmlCanvas->SetRmlEventCallback(
-                    resolvedButtonName,
-                    static_cast<WidgetDomEventType>(static_cast<int32_t>(resolvedEventType)),
-                    [key]() { InvokeWidgetButtonCallbacks(key); });
-            }
-            else
-            {
-                ApplyWidgetButtonCallback(button, key);
-            }
+            rmlCanvas->SetRmlEventCallback(
+                resolvedButtonName,
+                static_cast<WidgetDomEventType>(static_cast<int32_t>(resolvedEventType)),
+                [key]() { InvokeWidgetButtonCallbacks(key); });
             return true;
         }
 
         static bool WidgetComponent_RemoveButtonEventCallback(uint64_t entityID, const char *buttonName, int32_t eventType, const char *methodName)
         {
             if (!buttonName || !methodName)
-            {
                 return false;
-            }
 
             const std::string resolvedButtonName = TrimString(buttonName);
             const std::string resolvedMethodName = TrimString(methodName);
             if (resolvedButtonName.empty() || resolvedMethodName.empty())
-            {
                 return false;
-            }
 
             WidgetButtonEventType resolvedEventType;
             if (!TryParseWidgetButtonEventType(eventType, resolvedEventType))
-            {
                 return false;
-            }
 
             Entity entity = GetEntityByID(entityID);
             if (!entity.IsValid())
-            {
                 return false;
-            }
 
             Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, resolvedButtonName);
-            const bool hasRmlElement = rmlCanvas && rmlCanvas->HasRmlElementId(resolvedButtonName);
-            Ref<WidgetButton> button = hasRmlElement ? nullptr : FindWidgetButton(entity, resolvedButtonName);
-            if (!hasRmlElement && !button)
-            {
+            if (!rmlCanvas || !rmlCanvas->HasRmlElementId(resolvedButtonName))
                 return false;
-            }
 
             const WidgetButtonEventKey key { entityID, resolvedButtonName, resolvedEventType };
             const auto bindingsIt = s_WidgetButtonEventBindings.find(key);
             if (bindingsIt == s_WidgetButtonEventBindings.end())
-            {
                 return false;
-            }
 
             auto &bindings = bindingsIt->second;
             const auto removeIt = std::find_if(bindings.begin(), bindings.end(), [&](const ScriptWidgetCallbackBinding &binding)
@@ -1032,47 +882,18 @@ namespace ignite
             });
 
             if (removeIt == bindings.end())
-            {
                 return false;
-            }
 
             bindings.erase(removeIt);
             const bool emptyAfter = bindings.empty();
             if (emptyAfter)
             {
                 s_WidgetButtonEventBindings.erase(bindingsIt);
-            }
-
-            if (hasRmlElement)
-            {
-                if (emptyAfter)
-                {
-                    rmlCanvas->ClearRmlEventCallback(
-                        resolvedButtonName,
-                        static_cast<WidgetDomEventType>(static_cast<int32_t>(resolvedEventType)));
-                }
-            }
-            else
-            {
-                ApplyWidgetButtonCallback(button, key);
+                rmlCanvas->ClearRmlEventCallback(
+                    resolvedButtonName,
+                    static_cast<WidgetDomEventType>(static_cast<int32_t>(resolvedEventType)));
             }
             return true;
-        }
-
-        // =====================================================================
-        // Widget Label / Image helper finders
-        // =====================================================================
-
-        static Ref<WidgetLabel> FindWidgetLabel(Entity entity, const std::string &name, Ref<WidgetCanvas> *outCanvas = nullptr)
-        {
-            Ref<IWidgetItem> item = FindWidgetItem(entity, name, outCanvas);
-            return (item && item->GetWidgetType() == WidgetType::Label) ? item->As<WidgetLabel>() : nullptr;
-        }
-
-        static Ref<WidgetImage> FindWidgetImage(Entity entity, const std::string &name, Ref<WidgetCanvas> *outCanvas = nullptr)
-        {
-            Ref<IWidgetItem> item = FindWidgetItem(entity, name, outCanvas);
-            return (item && item->GetWidgetType() == WidgetType::Image) ? item->As<WidgetImage>() : nullptr;
         }
 
         // --- Label ---
@@ -1080,12 +901,8 @@ namespace ignite
         {
             if (!labelName) return false;
             Entity entity = GetEntityByID(entityID);
-            if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, labelName))
-            {
-                if (rmlCanvas->HasRmlElementId(labelName))
-                    return true;
-            }
-            return static_cast<bool>(FindWidgetLabel(entity, std::string(labelName)));
+            Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, labelName);
+            return rmlCanvas && rmlCanvas->HasRmlElementId(labelName);
         }
 
         static std::string s_WidgetLabelTextBuffer;
@@ -1097,12 +914,6 @@ namespace ignite
             {
                 s_WidgetLabelTextBuffer = rmlCanvas->GetRmlElementText(labelName);
                 *result = s_WidgetLabelTextBuffer.c_str();
-                return;
-            }
-            if (Ref<WidgetLabel> lbl = FindWidgetLabel(entity, std::string(labelName)))
-            {
-                s_WidgetLabelTextBuffer = lbl->text;
-                *result = s_WidgetLabelTextBuffer.c_str();
             }
         }
 
@@ -1113,13 +924,6 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, labelName); rmlCanvas && rmlCanvas->HasRmlElementId(labelName))
             {
                 rmlCanvas->SetRmlElementText(labelName, text);
-                return;
-            }
-            Ref<WidgetCanvas> ownerCanvas;
-            if (Ref<WidgetLabel> lbl = FindWidgetLabel(entity, std::string(labelName), &ownerCanvas))
-            {
-                lbl->text = text;
-                MarkWidgetLayoutChanged(ownerCanvas, lbl);
             }
         }
 
@@ -1130,10 +934,7 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, labelName); rmlCanvas && rmlCanvas->HasRmlElementId(labelName))
             {
                 *result = rmlCanvas->GetRmlElementColor(labelName);
-                return;
             }
-            if (Ref<WidgetLabel> lbl = FindWidgetLabel(entity, std::string(labelName)))
-                *result = lbl->style.color;
         }
 
         static void WidgetComponent_SetLabelColor(uint64_t entityID, const char *labelName, glm::vec4 *color)
@@ -1143,13 +944,6 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, labelName); rmlCanvas && rmlCanvas->HasRmlElementId(labelName))
             {
                 rmlCanvas->SetRmlElementColor(labelName, *color);
-                return;
-            }
-            Ref<WidgetCanvas> ownerCanvas;
-            if (Ref<WidgetLabel> lbl = FindWidgetLabel(entity, std::string(labelName), &ownerCanvas))
-            {
-                lbl->style.color = *color;
-                MarkWidgetLayoutChanged(ownerCanvas, lbl);
             }
         }
 
@@ -1160,10 +954,7 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, labelName); rmlCanvas && rmlCanvas->HasRmlElementId(labelName))
             {
                 *result = rmlCanvas->GetRmlElementFontSize(labelName);
-                return;
             }
-            if (Ref<WidgetLabel> lbl = FindWidgetLabel(entity, std::string(labelName)))
-                *result = lbl->style.fontSize;
         }
 
         static void WidgetComponent_SetLabelFontSize(uint64_t entityID, const char *labelName, float size)
@@ -1173,13 +964,6 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, labelName); rmlCanvas && rmlCanvas->HasRmlElementId(labelName))
             {
                 rmlCanvas->SetRmlElementFontSize(labelName, size);
-                return;
-            }
-            Ref<WidgetCanvas> ownerCanvas;
-            if (Ref<WidgetLabel> lbl = FindWidgetLabel(entity, std::string(labelName), &ownerCanvas))
-            {
-                lbl->style.fontSize = size;
-                MarkWidgetLayoutChanged(ownerCanvas, lbl);
             }
         }
 
@@ -1188,30 +972,55 @@ namespace ignite
         {
             if (!imageName) return false;
             Entity entity = GetEntityByID(entityID);
-            if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, imageName); rmlCanvas && rmlCanvas->HasRmlElementId(imageName))
-            {
-                return true;
-            }
-            return static_cast<bool>(FindWidgetImage(entity, std::string(imageName)));
+            Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, imageName);
+            return rmlCanvas && rmlCanvas->HasRmlElementId(imageName);
         }
 
         static void WidgetComponent_GetImageHandle(uint64_t entityID, const char *imageName, uint64_t *result)
         {
             if (!imageName || !result) return;
-            if (Ref<WidgetImage> img = FindWidgetImage(GetEntityByID(entityID), std::string(imageName)))
-                *result = static_cast<uint64_t>(img->imageHandle);
+            *result = 0;
+            Entity entity = GetEntityByID(entityID);
+            if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, imageName); rmlCanvas && rmlCanvas->HasRmlElementId(imageName))
+            {
+                const std::string src = rmlCanvas->GetRmlElementAttribute(imageName, "src");
+                if (!src.empty())
+                {
+                    if (AssetManager *am = AssetManager::GetInstance())
+                    {
+                        const std::string targetNorm = std::filesystem::path(src).lexically_normal().generic_string();
+                        for (const auto &[handle, meta] : am->GetAssetAssetRegistry())
+                        {
+                            if (meta.filepath.lexically_normal().generic_string() == targetNorm)
+                            {
+                                *result = static_cast<uint64_t>(handle);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         static void WidgetComponent_SetImageHandle(uint64_t entityID, const char *imageName, uint64_t handle)
         {
             if (!imageName) return;
             Entity entity = GetEntityByID(entityID);
-            Ref<WidgetCanvas> ownerCanvas;
-            if (Ref<WidgetImage> img = FindWidgetImage(entity, std::string(imageName), &ownerCanvas))
+            if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, imageName); rmlCanvas && rmlCanvas->HasRmlElementId(imageName))
             {
-                img->imageHandle = AssetHandle(handle);
-                img->image = nullptr;
-                MarkWidgetLayoutChanged(ownerCanvas, img);
+                std::string srcPath;
+                if (handle != 0)
+                {
+                    if (AssetManager *am = AssetManager::GetInstance())
+                    {
+                        const AssetMetaData meta = am->GetMetaData(AssetHandle(handle));
+                        if (!meta.filepath.empty())
+                        {
+                            srcPath = meta.filepath.generic_string();
+                        }
+                    }
+                }
+                rmlCanvas->SetRmlElementAttribute(imageName, "src", srcPath);
             }
         }
 
@@ -1228,7 +1037,6 @@ namespace ignite
             if (Ref<WidgetCanvas> c = GetEntityWidgetCanvas(GetEntityByID(entityID)))
             {
                 c->SetEnabled(enabled);
-                if (c->GetRoot()) c->GetRoot()->MarkLayoutDirty();
             }
         }
 
@@ -1236,24 +1044,19 @@ namespace ignite
         {
             if (!itemName) return false;
             Entity entity = GetEntityByID(entityID);
-            if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
-            {
-                return true;
-            }
-            return static_cast<bool>(FindWidgetItem(entity, std::string(itemName)));
+            Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName);
+            return rmlCanvas && rmlCanvas->HasRmlElementId(itemName);
         }
 
         static void WidgetComponent_GetItemVisible(uint64_t entityID, const char *itemName, bool *result)
         {
             if (!itemName || !result) return;
+            *result = false;
             Entity entity = GetEntityByID(entityID);
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 *result = rmlCanvas->GetRmlElementVisible(itemName);
-                return;
             }
-            Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName));
-            *result = item ? item->IsVisible() : false;
         }
 
         static void WidgetComponent_SetItemVisible(uint64_t entityID, const char *itemName, bool visible)
@@ -1263,13 +1066,6 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 rmlCanvas->SetRmlElementVisible(itemName, visible);
-                return;
-            }
-            Ref<WidgetCanvas> ownerCanvas;
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName), &ownerCanvas))
-            {
-                item->SetVisible(visible);
-                MarkWidgetLayoutChanged(ownerCanvas, item);
             }
         }
 
@@ -1280,10 +1076,7 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 *result = rmlCanvas->GetRmlElementBackgroundColor(itemName);
-                return;
             }
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName)))
-                *result = item->baseStyle.backgroundColor;
         }
 
         static void WidgetComponent_SetItemBackgroundColor(uint64_t entityID, const char *itemName, const glm::vec4 *color)
@@ -1293,13 +1086,6 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 rmlCanvas->SetRmlElementBackgroundColor(itemName, *color);
-                return;
-            }
-            Ref<WidgetCanvas> ownerCanvas;
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName), &ownerCanvas))
-            {
-                item->baseStyle.backgroundColor = *color;
-                MarkWidgetLayoutChanged(ownerCanvas, item);
             }
         }
 
@@ -1310,10 +1096,7 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 *result = rmlCanvas->GetRmlElementBorderColor(itemName);
-                return;
             }
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName)))
-                *result = item->baseStyle.borderColor;
         }
 
         static void WidgetComponent_SetItemBorderColor(uint64_t entityID, const char *itemName, const glm::vec4 *color)
@@ -1323,17 +1106,6 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 rmlCanvas->SetRmlElementBorderColor(itemName, *color);
-                return;
-            }
-            Ref<WidgetCanvas> ownerCanvas;
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName), &ownerCanvas))
-            {
-                item->baseStyle.borderColor = *color;
-                if (item->GetWidgetType() == WidgetType::Button)
-                {
-                    item->As<WidgetButton>()->style.borderColor = *color;
-                }
-                MarkWidgetLayoutChanged(ownerCanvas, item);
             }
         }
 
@@ -1344,10 +1116,7 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 *result = rmlCanvas->GetRmlElementOpacity(itemName);
-                return;
             }
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName)))
-                *result = item->baseStyle.opacity;
         }
 
         static void WidgetComponent_SetItemOpacity(uint64_t entityID, const char *itemName, float opacity)
@@ -1357,13 +1126,6 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 rmlCanvas->SetRmlElementOpacity(itemName, opacity);
-                return;
-            }
-            Ref<WidgetCanvas> ownerCanvas;
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName), &ownerCanvas))
-            {
-                item->baseStyle.opacity = opacity;
-                MarkWidgetLayoutChanged(ownerCanvas, item);
             }
         }
 
@@ -1374,10 +1136,7 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 *result = rmlCanvas->GetRmlElementSize(itemName);
-                return;
             }
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName)))
-                *result = item->GetSize();
         }
 
         static void WidgetComponent_SetItemSize(uint64_t entityID, const char *itemName, const glm::vec2 *size)
@@ -1387,13 +1146,6 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 rmlCanvas->SetRmlElementSize(itemName, *size);
-                return;
-            }
-            Ref<WidgetCanvas> ownerCanvas;
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName), &ownerCanvas))
-            {
-                item->SetSize(*size);
-                MarkWidgetLayoutChanged(ownerCanvas, item);
             }
         }
 
@@ -1404,10 +1156,7 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 *result = rmlCanvas->GetRmlElementPosition(itemName);
-                return;
             }
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName)))
-                *result = item->GetPosition();
         }
 
         static void WidgetComponent_SetItemPosition(uint64_t entityID, const char *itemName, const glm::vec2 *pos)
@@ -1417,13 +1166,6 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, itemName); rmlCanvas && rmlCanvas->HasRmlElementId(itemName))
             {
                 rmlCanvas->SetRmlElementPosition(itemName, *pos);
-                return;
-            }
-            Ref<WidgetCanvas> ownerCanvas;
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(itemName), &ownerCanvas))
-            {
-                item->SetPosition(*pos);
-                MarkWidgetLayoutChanged(ownerCanvas, item);
             }
         }
 
@@ -1436,12 +1178,6 @@ namespace ignite
             {
                 s_WidgetButtonTextBuffer = rmlCanvas->GetRmlElementText(buttonName);
                 *result = s_WidgetButtonTextBuffer.c_str();
-                return;
-            }
-            if (Ref<WidgetButton> btn = FindWidgetButton(entity, std::string(buttonName)))
-            {
-                s_WidgetButtonTextBuffer = btn->label ? btn->label->text : "";
-                *result = s_WidgetButtonTextBuffer.c_str();
             }
         }
 
@@ -1452,20 +1188,6 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, buttonName); rmlCanvas && rmlCanvas->HasRmlElementId(buttonName))
             {
                 rmlCanvas->SetRmlElementText(buttonName, text);
-                return;
-            }
-            Ref<WidgetCanvas> ownerCanvas;
-            if (Ref<IWidgetItem> item = FindWidgetItem(entity, std::string(buttonName), &ownerCanvas))
-            {
-                if (item->GetWidgetType() == WidgetType::Button)
-                {
-                    Ref<WidgetButton> btn = item->As<WidgetButton>();
-                    if (btn->label)
-                    {
-                        btn->label->text = text;
-                        MarkWidgetLayoutChanged(ownerCanvas, btn);
-                    }
-                }
             }
         }
 
@@ -1476,10 +1198,7 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, buttonName); rmlCanvas && rmlCanvas->HasRmlElementId(buttonName))
             {
                 *result = !rmlCanvas->IsRmlElementDisabled(buttonName);
-                return;
             }
-            if (Ref<WidgetButton> btn = FindWidgetButton(entity, std::string(buttonName)))
-                *result = btn->interactable;
         }
 
         static void WidgetComponent_SetButtonInteractable(uint64_t entityID, const char *buttonName, bool interactable)
@@ -1489,46 +1208,30 @@ namespace ignite
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, buttonName); rmlCanvas && rmlCanvas->HasRmlElementId(buttonName))
             {
                 rmlCanvas->SetRmlElementDisabled(buttonName, !interactable);
-                return;
-            }
-            if (Ref<WidgetButton> btn = FindWidgetButton(entity, std::string(buttonName)))
-            {
-                btn->interactable = interactable;
-                if (!interactable)
-                    btn->ResetInteractionState();
-                btn->MarkPaintDirty();
             }
         }
 
         static void WidgetComponent_IsButtonHovered(uint64_t entityID, const char *buttonName, bool *result)
         {
             if (!buttonName || !result) return;
+            *result = false;
             Entity entity = GetEntityByID(entityID);
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, buttonName); rmlCanvas && rmlCanvas->HasRmlElementId(buttonName))
             {
                 *result = rmlCanvas->IsRmlElementHovered(buttonName);
-                return;
             }
-            Ref<WidgetButton> btn = FindWidgetButton(entity, std::string(buttonName));
-            *result = btn ? btn->hovered : false;
         }
 
         static void WidgetComponent_SetButtonColors(uint64_t entityID, const char *buttonName, const glm::vec4 *normalColor, const glm::vec4 *hoverColor, const glm::vec4 *pressedColor)
         {
+            (void)hoverColor;
+            (void)pressedColor;
             if (!buttonName) return;
             Entity entity = GetEntityByID(entityID);
             if (Ref<WidgetCanvas> rmlCanvas = FindRmlCanvasForEntityElement(entity, buttonName); rmlCanvas && rmlCanvas->HasRmlElementId(buttonName))
             {
                 if (normalColor)
                     rmlCanvas->SetRmlElementBackgroundColor(buttonName, *normalColor);
-                return;
-            }
-            if (Ref<WidgetButton> btn = FindWidgetButton(entity, std::string(buttonName)))
-            {
-                if (normalColor) btn->style.color = *normalColor;
-                if (hoverColor) btn->style.hoverColor = *hoverColor;
-                if (pressedColor) btn->style.pressedColor = *pressedColor;
-                btn->MarkPaintDirty();
             }
         }
 

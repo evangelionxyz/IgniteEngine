@@ -20,11 +20,9 @@
 #include "ignite/core/signal_bus.hpp"
 #include "ignite/core/signals/asset_signal.hpp"
 #include "ignite/project/project.hpp"
-
 #include "ignite/graphics/font.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/graphics/renderer.hpp"
-#include "ignite/graphics/ui/widget.hpp"
 #include "ignite/graphics/ui/widget_renderer.hpp"
 #include "ignite/scene/entity.hpp"
 #include "ignite/scene/component.hpp"
@@ -6951,12 +6949,13 @@ namespace ignite
         return bindingSet;
     }
 
-    bool SceneRenderer::FlushBatches(BatchBuilder &builder, nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor, bool clearDepth)
+    bool SceneRenderer::FlushBatches(BatchBuilder &builder, nri::CommandBuffer *cmd, FrameContext *frameContext,
+        RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack, bool updateDrawStatistics)
     {
         if (builder.IsEmpty() || !cmd || !frameContext || !framebuffer)
             return false;
 
-        builder.Finalize();
+        builder.Finalize(sortFrontToBack);
         const auto &batches = builder.GetBatches();
         std::vector<uint32_t> allObjectIndices;
         std::vector<uint32_t> baseOffsets;
@@ -7054,6 +7053,12 @@ namespace ignite
             draw.indexNum = batch.indexCount;
             draw.instanceNum = batch.GetInstanceCount();
             nri.CmdDrawIndexed(*cmd, draw);
+
+            if (updateDrawStatistics)
+            {
+                Renderer::Stats.drawCallCount++;
+                Renderer::Stats.indexCount3D += batch.indexCount * batch.GetInstanceCount();
+            }
         }
 
         if (startedRendering)
@@ -7068,126 +7073,9 @@ namespace ignite
     // InstanceIndexBuffer and referenced via push constant base offset.
     bool SceneRenderer::FlushOpaqueBatches(nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack)
     {
-        if (m_OpaqueBatchBuilder.IsEmpty() || !framebuffer)
-            return false;
-
         IGN_PROFILE_SCOPE("SceneRenderer::FlushOpaqueBatches");
-
-        m_OpaqueBatchBuilder.Finalize(sortFrontToBack);
-        const auto &batches = m_OpaqueBatchBuilder.GetBatches();
-
-        // Batch upload all instance indices upfront in a single contiguous writeBuffer call
-        std::vector<uint32_t> allObjectIndices;
-        std::vector<uint32_t> batchBaseOffsets;
-        batchBaseOffsets.reserve(batches.size());
-
-        for (const DrawBatch &batch : batches)
-        {
-            const auto offset = static_cast<uint32_t>(allObjectIndices.size());
-            batchBaseOffsets.push_back(offset);
-            allObjectIndices.insert(allObjectIndices.end(), batch.objectIndices.begin(), batch.objectIndices.end());
-        }
-        if (allObjectIndices.empty())
-            return false;
-
-        const uint32_t globalBaseOffset = frameContext->instanceIndexAllocator
-            .Allocate(cmd, allObjectIndices.data(), static_cast<uint32_t>(allObjectIndices.size()));
-
-        const bool startedRendering = !framebuffer->IsRendering();
-        if (startedRendering)
-            framebuffer->BeginRendering(cmd, clearColor, clearDepth);
-
-        const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
-        nri::PipelineLayout *lastLayout = nullptr;
-        nri::Pipeline *lastPipeline = nullptr;
-        nri::DescriptorSet *lastSet0 = nullptr;
-        nri::DescriptorSet *lastSet1 = nullptr;
-        bool boundSet2 = false;
-        nri::Buffer *lastVB = nullptr;
-        uint32_t lastStride = 0;
-        nri::Buffer *lastIB = nullptr;
-        nri::DescriptorSet *bindlessSet = BindlessSystem::GetDescriptorSet();
-
-        for (size_t i = 0; i < batches.size(); ++i)
-        {
-            const DrawBatch &batch = batches[i];
-            if (!batch.meshBindingSet || !batch.materialBindingSet || !batch.vertexBuffer || !batch.indexBuffer || !batch.pipeline || !batch.pipeline->GetHandle())
-                continue;
-
-            const uint32_t baseOffset = globalBaseOffset + batchBaseOffsets[i];
-
-            nri::PipelineLayout *layout = batch.pipeline->GetPipelineLayout();
-            if (layout != lastLayout)
-            {
-                nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::GRAPHICS, *layout);
-                lastLayout = layout;
-                lastSet0 = nullptr;
-                lastSet1 = nullptr;
-                boundSet2 = false;
-            }
-            if (batch.pipeline->GetHandle() != lastPipeline)
-            {
-                nri.CmdSetPipeline(*cmd, *batch.pipeline->GetHandle());
-                lastPipeline = batch.pipeline->GetHandle();
-            }
-
-            if (batch.meshBindingSet->GetHandle() != lastSet0)
-            {
-                nri::SetDescriptorSetDesc set0 = { 0, batch.meshBindingSet->GetHandle(), nri::BindPoint::GRAPHICS };
-                nri.CmdSetDescriptorSet(*cmd, set0);
-                lastSet0 = batch.meshBindingSet->GetHandle();
-            }
-            if (batch.materialBindingSet->GetHandle() != lastSet1)
-            {
-                nri::SetDescriptorSetDesc set1 = { 1, batch.materialBindingSet->GetHandle(), nri::BindPoint::GRAPHICS };
-                nri.CmdSetDescriptorSet(*cmd, set1);
-                lastSet1 = batch.materialBindingSet->GetHandle();
-            }
-            if (!boundSet2)
-            {
-                nri::SetDescriptorSetDesc set2 = { 2, bindlessSet, nri::BindPoint::GRAPHICS };
-                nri.CmdSetDescriptorSet(*cmd, set2);
-                boundSet2 = true;
-            }
-
-            const uint32_t stride = batch.vertexStride ? batch.vertexStride : static_cast<uint32_t>(sizeof(VertexMeshStatic));
-            if (batch.vertexBuffer != lastVB || stride != lastStride)
-            {
-                nri::VertexBufferDesc vbDesc = {};
-                vbDesc.buffer = batch.vertexBuffer;
-                vbDesc.offset = 0;
-                vbDesc.stride = stride;
-                nri.CmdSetVertexBuffers(*cmd, 0, &vbDesc, 1);
-                lastVB = batch.vertexBuffer;
-                lastStride = stride;
-            }
-            if (batch.indexBuffer != lastIB)
-            {
-                nri.CmdSetIndexBuffer(*cmd, *batch.indexBuffer, 0, nri::IndexType::UINT32);
-                lastIB = batch.indexBuffer;
-            }
-
-            nri::SetRootConstantsDesc rootConstDesc = {};
-            rootConstDesc.rootConstantIndex = 0;
-            rootConstDesc.data = &baseOffset;
-            rootConstDesc.size = sizeof(baseOffset);
-            rootConstDesc.offset = 0;
-            rootConstDesc.bindPoint = nri::BindPoint::GRAPHICS;
-            nri.CmdSetRootConstants(*cmd, rootConstDesc);
-
-            nri::DrawIndexedDesc drawDesc = {};
-            drawDesc.indexNum = batch.indexCount;
-            drawDesc.instanceNum = batch.GetInstanceCount();
-            nri.CmdDrawIndexed(*cmd, drawDesc);
-
-            Renderer::Stats.drawCallCount++;
-            Renderer::Stats.indexCount3D += batch.indexCount * batch.GetInstanceCount();
-        }
-
-        if (startedRendering)
-            framebuffer->EndRendering(cmd);
-
-        return true;
+        return FlushBatches(m_OpaqueBatchBuilder, cmd, frameContext, framebuffer, clearColor, clearDepth,
+            sortFrontToBack, true);
     }
 
     // ---------------------------------------------------------------------------
@@ -7307,6 +7195,40 @@ namespace ignite
         return true;
     }
 
+    uint32_t SceneRenderer::GetOrAllocateObjectIndex(nri::CommandBuffer *cmd, FrameContext *frameContext,
+        Mesh_GPUData &gpuData, const std::vector<glm::mat4> &boneTransforms, bool isSkeletal,
+        size_t instanceIndex, entt::entity entity, const std::string &socketName)
+    {
+        if (entity != entt::null)
+        {
+            if (!socketName.empty())
+            {
+                const auto cacheIt = m_SocketObjectIndexCache.find(std::make_pair(entity, socketName));
+                if (cacheIt != m_SocketObjectIndexCache.end() && instanceIndex < cacheIt->second.size())
+                    return cacheIt->second[instanceIndex];
+            }
+            else
+            {
+                const auto cacheIt = m_EntityObjectIndexCache.find(entity);
+                if (cacheIt != m_EntityObjectIndexCache.end() && instanceIndex < cacheIt->second.size())
+                    return cacheIt->second[instanceIndex];
+            }
+        }
+
+        if (isSkeletal)
+        {
+            glm::mat4 bones[MAX_BONES];
+            FillBoneArray(bones, boneTransforms);
+            gpuData.boneOffset = frameContext->boneAllocator.Allocate(cmd, bones, MAX_BONES);
+        }
+        else
+        {
+            gpuData.boneOffset = 0;
+        }
+
+        return frameContext->objectAllocator.Allocate(cmd, gpuData);
+    }
+
     template<typename MeshT>
     void SceneRenderer::DrawMesh(nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer,
         const Ref<MeshT> &mesh, const glm::mat4 &parentTransform, const glm::mat4 &normalMatrix, uint32_t objectID,
@@ -7374,46 +7296,8 @@ namespace ignite
 
             gpuData.objectID = objectID;
 
-            uint32_t PushConstant_ObjectIndex = 0;
-            bool foundInCache = false;
-            if (entity != entt::null)
-            {
-                if (!socketName.empty())
-                {
-                    auto key = std::make_pair(entity, socketName);
-                    auto cacheIt = m_SocketObjectIndexCache.find(key);
-                    if (cacheIt != m_SocketObjectIndexCache.end() && idx < cacheIt->second.size())
-                    {
-                        PushConstant_ObjectIndex = cacheIt->second[idx];
-                        foundInCache = true;
-                    }
-                }
-                else
-                {
-                    auto cacheIt = m_EntityObjectIndexCache.find(entity);
-                    if (cacheIt != m_EntityObjectIndexCache.end() && idx < cacheIt->second.size())
-                    {
-                        PushConstant_ObjectIndex = cacheIt->second[idx];
-                        foundInCache = true;
-                    }
-                }
-            }
-
-            if (!foundInCache)
-            {
-                if constexpr (isSkeletal)
-                {
-                    glm::mat4 bones[MAX_BONES];
-                    FillBoneArray(bones, boneTransforms);
-                    gpuData.boneOffset = frameContext->boneAllocator.Allocate(cmd, bones, MAX_BONES);
-                }
-                else
-                {
-                    gpuData.boneOffset = 0;
-                }
-
-                PushConstant_ObjectIndex = frameContext->objectAllocator.Allocate(cmd, gpuData);
-            }
+            const uint32_t PushConstant_ObjectIndex = GetOrAllocateObjectIndex(cmd, frameContext, gpuData,
+                boneTransforms, isSkeletal, idx, entity, socketName);
 
             Ref<BindingSet> meshBindingSet = frameContext->staticMeshBindingSet;
             if constexpr (isSkeletal)
@@ -7593,45 +7477,8 @@ namespace ignite
                 gpuData.normal = normalMatrix;
             }
 
-            uint32_t PushConstant_ObjectIndex = 0;
-            bool foundInCache = false;
-            if (entity != entt::null)
-            {
-                if (!socketName.empty())
-                {
-                    auto key = std::make_pair(entity, socketName);
-                    auto cacheIt = m_SocketObjectIndexCache.find(key);
-                    if (cacheIt != m_SocketObjectIndexCache.end() && idx < cacheIt->second.size())
-                    {
-                        PushConstant_ObjectIndex = cacheIt->second[idx];
-                        foundInCache = true;
-                    }
-                }
-                else
-                {
-                    auto cacheIt = m_EntityObjectIndexCache.find(entity);
-                    if (cacheIt != m_EntityObjectIndexCache.end() && idx < cacheIt->second.size())
-                    {
-                        PushConstant_ObjectIndex = cacheIt->second[idx];
-                        foundInCache = true;
-                    }
-                }
-            }
-
-            if (!foundInCache)
-            {
-                if constexpr (isSkeletal)
-                {
-                    glm::mat4 bones[MAX_BONES];
-                    FillBoneArray(bones, boneTransforms);
-                    gpuData.boneOffset = frameContext->boneAllocator.Allocate(cmd, bones, MAX_BONES);
-                }
-                else
-                {
-                    gpuData.boneOffset = 0;
-                }
-                PushConstant_ObjectIndex = frameContext->objectAllocator.Allocate(cmd, gpuData);
-            }
+            const uint32_t PushConstant_ObjectIndex = GetOrAllocateObjectIndex(cmd, frameContext, gpuData,
+                boneTransforms, isSkeletal, idx, entity, socketName);
 
             Ref<BindingSet> meshBindingSet = frameContext->staticMeshCSMBindingSet[cascadeIndex];
             if constexpr (isSkeletal)

@@ -11,10 +11,7 @@
 #include "ignite/audio/fmod_sound.hpp"
 #include "ignite/graphics/renderer.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
-#include "ignite/graphics/ui/widget.hpp"
-#include "ignite/graphics/ui/widget_button.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
-#include "ignite/graphics/ui/widget_label.hpp"
 #include "ignite/net/network_manager.hpp"
 #include "ignite/physics/2d/physics_2d.hpp"
 #include "ignite/physics/2d/physics_2d_component.hpp"
@@ -1561,15 +1558,12 @@ namespace ignite::lua
             return scene->GetAssetManager()->GetAsset<WidgetCanvas>(wc.widgetHandle);
         }
 
-        Ref<IWidgetItem> FindLuaWidgetItem(const Ref<WidgetCanvas> &canvas, const char *name, Ref<WidgetCanvas> *outOwner = nullptr)
+        Ref<WidgetCanvas> FindLuaRmlCanvasForElement(const Ref<WidgetCanvas> &canvas, const char *id)
         {
-            if (!canvas || !name || !*name)
+            if (!canvas || !id || !*id)
                 return nullptr;
-            if (Ref<IWidgetItem> item = canvas->FindItemByName(name))
-            {
-                if (outOwner) *outOwner = canvas;
-                return item;
-            }
+            if (canvas->HasRmlDocument() && canvas->HasRmlElementId(id))
+                return canvas;
             if (AssetManager *am = AssetManager::GetInstance())
             {
                 for (const WidgetChildEntry &child : canvas->GetChildWidgets())
@@ -1578,12 +1572,12 @@ namespace ignite::lua
                         continue;
                     if (Ref<WidgetCanvas> cc = am->GetAsset<WidgetCanvas>(child.handle))
                     {
-                        if (Ref<IWidgetItem> item = FindLuaWidgetItem(cc, name, outOwner))
-                            return item;
+                        if (Ref<WidgetCanvas> found = FindLuaRmlCanvasForElement(cc, id))
+                            return found;
                     }
                 }
             }
-            return nullptr;
+            return canvas->HasRmlDocument() ? canvas : nullptr;
         }
 
         int WidgetSetVisible(lua_State *state)
@@ -1592,17 +1586,9 @@ namespace ignite::lua
             const char *name = luaL_checkstring(state, 2);
             const bool visible = lua_toboolean(state, 3) != 0;
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
             {
                 canvas->SetRmlElementVisible(name, visible);
-                return 0;
-            }
-            Ref<WidgetCanvas> owner;
-            if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
-            {
-                item->SetVisible(visible);
-                if (owner && owner->GetRoot()) owner->GetRoot()->MarkLayoutDirty();
             }
             return 0;
         }
@@ -1612,14 +1598,8 @@ namespace ignite::lua
             auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
             const char *name = luaL_checkstring(state, 2);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
-            {
-                lua_pushboolean(state, canvas->GetRmlElementVisible(name));
-                return 1;
-            }
-            Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name);
-            lua_pushboolean(state, item ? item->IsVisible() : 0);
+            Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name);
+            lua_pushboolean(state, (canvas && canvas->HasRmlElementId(name)) ? canvas->GetRmlElementVisible(name) : 0);
             return 1;
         }
 
@@ -1629,29 +1609,26 @@ namespace ignite::lua
             const char *name = luaL_checkstring(state, 2);
             const char *text = luaL_checkstring(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
             {
                 canvas->SetRmlElementText(name, text);
-                return 0;
-            }
-            Ref<WidgetCanvas> owner;
-            if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
-            {
-                if (item->GetWidgetType() == WidgetType::Label)
-                {
-                    item->As<WidgetLabel>()->text = text;
-                }
-                else if (item->GetWidgetType() == WidgetType::Button)
-                {
-                    auto btn = item->As<WidgetButton>();
-                    if (btn->label) btn->label->text = text;
-                }
-                item->MarkLayoutDirty();
-                item->MarkPaintDirty();
-                if (owner && owner->GetRoot()) owner->GetRoot()->MarkLayoutDirty();
             }
             return 0;
+        }
+
+        int WidgetGetText(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const char *name = luaL_checkstring(state, 2);
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
+            {
+                const std::string text = canvas->GetRmlElementText(name);
+                lua_pushlstring(state, text.data(), text.size());
+                return 1;
+            }
+            lua_pushstring(state, "");
+            return 1;
         }
 
         int WidgetSetColor(lua_State *state)
@@ -1660,21 +1637,9 @@ namespace ignite::lua
             const char *name = luaL_checkstring(state, 2);
             const glm::vec4 color = ReadVec4(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
             {
                 canvas->SetRmlElementColor(name, color);
-                return 0;
-            }
-            Ref<WidgetCanvas> owner;
-            if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
-            {
-                if (item->GetWidgetType() == WidgetType::Label)
-                    item->As<WidgetLabel>()->style.color = color;
-                else
-                    item->baseStyle.backgroundColor = color;
-                item->MarkPaintDirty();
-                if (owner && owner->GetRoot()) owner->GetRoot()->MarkPaintDirty();
             }
             return 0;
         }
@@ -1685,17 +1650,9 @@ namespace ignite::lua
             const char *name = luaL_checkstring(state, 2);
             const glm::vec2 sz = ReadVec2(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
             {
                 canvas->SetRmlElementSize(name, sz);
-                return 0;
-            }
-            Ref<WidgetCanvas> owner;
-            if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
-            {
-                item->SetSize(sz);
-                if (owner && owner->GetRoot()) owner->GetRoot()->MarkLayoutDirty();
             }
             return 0;
         }
@@ -1706,17 +1663,9 @@ namespace ignite::lua
             const char *name = luaL_checkstring(state, 2);
             const glm::vec2 pos = ReadVec2(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
             {
                 canvas->SetRmlElementPosition(name, pos);
-                return 0;
-            }
-            Ref<WidgetCanvas> owner;
-            if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
-            {
-                item->SetPosition(pos);
-                if (owner && owner->GetRoot()) owner->GetRoot()->MarkLayoutDirty();
             }
             return 0;
         }
@@ -1728,7 +1677,7 @@ namespace ignite::lua
             const char *prop = luaL_checkstring(state, 3);
             const char *val = luaL_checkstring(state, 4);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), id))
             {
                 canvas->SetRmlElementStyle(id, prop, val);
             }
@@ -1742,7 +1691,7 @@ namespace ignite::lua
             const char *cls = luaL_checkstring(state, 3);
             const bool active = lua_toboolean(state, 4) != 0;
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), id))
             {
                 canvas->SetRmlElementClass(id, cls, active);
             }
@@ -1755,7 +1704,7 @@ namespace ignite::lua
             const char *id = luaL_checkstring(state, 2);
             const char *rml = luaL_checkstring(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), id))
             {
                 canvas->SetRmlElementInnerRml(id, rml);
             }
@@ -1769,7 +1718,7 @@ namespace ignite::lua
             const char *attr = luaL_checkstring(state, 3);
             const char *val = luaL_checkstring(state, 4);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), id))
             {
                 canvas->SetRmlElementAttribute(id, attr, val);
             }
@@ -1796,7 +1745,6 @@ namespace ignite::lua
             if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
             {
                 canvas->SetEnabled(enabled);
-                if (canvas->GetRoot()) canvas->GetRoot()->MarkLayoutDirty();
             }
             return 0;
         }
@@ -2620,6 +2568,7 @@ namespace ignite::lua
             if (strcmp(key, "set_visible") == 0) { lua_pushcfunction(state, WidgetSetVisible); return 1; }
             if (strcmp(key, "is_visible") == 0) { lua_pushcfunction(state, WidgetIsVisible); return 1; }
             if (strcmp(key, "set_text") == 0) { lua_pushcfunction(state, WidgetSetText); return 1; }
+            if (strcmp(key, "get_text") == 0) { lua_pushcfunction(state, WidgetGetText); return 1; }
             if (strcmp(key, "set_color") == 0) { lua_pushcfunction(state, WidgetSetColor); return 1; }
             if (strcmp(key, "set_size") == 0) { lua_pushcfunction(state, WidgetSetSize); return 1; }
             if (strcmp(key, "set_position") == 0) { lua_pushcfunction(state, WidgetSetPosition); return 1; }

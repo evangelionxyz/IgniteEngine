@@ -20,9 +20,6 @@
 #include "ignite/animation/animator/animator_controller_2d.hpp"
 #include "ignite/project/project.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
-#include "ignite/graphics/ui/widget_button.hpp"
-#include "ignite/graphics/ui/widget_label.hpp"
-#include "ignite/graphics/ui/widget_image.hpp"
 #include "ignite/graphics/objects/material.hpp"
 #include "ignite/graphics/objects/mesh.hpp"
 #include "ignite/graphics/renderer.hpp"
@@ -2099,36 +2096,6 @@ namespace ignite
 
     namespace
     {
-        void CollectWidgetItemAssetHandles(const Ref<IWidgetItem> &item, const std::function<void(AssetHandle)> &enqueue)
-        {
-            if (!item)
-            {
-                return;
-            }
-
-            if (const auto button = std::dynamic_pointer_cast<WidgetButton>(item))
-            {
-                enqueue(button->imageHandle);
-                if (button->label)
-                {
-                    enqueue(button->label->fontHandle);
-                }
-            }
-            else if (const auto label = std::dynamic_pointer_cast<WidgetLabel>(item))
-            {
-                enqueue(label->fontHandle);
-            }
-            else if (const auto img = std::dynamic_pointer_cast<WidgetImage>(item))
-            {
-                enqueue(img->imageHandle);
-            }
-
-            for (const auto &child : item->children)
-            {
-                CollectWidgetItemAssetHandles(child, enqueue);
-            }
-        }
-
         void CollectTransitiveAssetHandles(const Ref<Asset> &asset, const std::function<void(AssetHandle)> &enqueue)
         {
             if (!asset)
@@ -2184,10 +2151,6 @@ namespace ignite
                     {
                         enqueue(child.handle);
                     }
-                }
-                if (WidgetContainer *root = canvas->GetRoot())
-                {
-                    CollectWidgetItemAssetHandles(root->As<IWidgetItem>(), enqueue);
                 }
                 break;
             }

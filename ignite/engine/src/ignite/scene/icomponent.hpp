@@ -36,6 +36,7 @@ namespace ignite
         CompType_CapsuleCollider,
         CompType_MeshCollider,
         CompType_AudioSource,
+        CompType_AudioListener,
         CompType_Script,
         CompType_WorldEnvironment,
         CompType_Animator2D,

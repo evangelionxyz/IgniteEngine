@@ -22,7 +22,6 @@
 #include "ignite/graphics/objects/material_2d.hpp"
 #include "ignite/graphics/font.hpp"
 #include "ignite/graphics/window.hpp"
-#include "ignite/graphics/ui/widget.hpp"
 #include "ignite/imgui/imgui_layer.hpp"
 #include "ignite/math/math.hpp"
 #include "ignite/math/transform.hpp"
@@ -2022,7 +2021,7 @@ namespace ignite
                             LOG_ASSERT(payload->DataSize == sizeof(AssetHandle), "WRONG ITEM, that should be an asset handle");
                             AssetHandle handle = *static_cast<AssetHandle *>(payload->Data);
                             AssetMetaData metadata = assetManager->GetMetaData(handle);
-                            if (metadata.type == AssetType::Widget)
+                            if (metadata.type == AssetType::Widget || metadata.type == AssetType::RmlDocument)
                             {
                                 c.widgetHandle = handle;
                                 c.dirty = true;
@@ -7982,10 +7981,7 @@ namespace ignite
 
     bool ScenePanel::OnMouseScrolledEvent(MouseScrolledEvent &event)
     {
-        if (m_IsHovered)
-        {
-            m_EditorCamera.mouse.scroll = { event.GetXOffset(), event.GetYOffset() };
-        }
+        m_EditorCamera.mouse.scroll = { event.GetXOffset(), event.GetYOffset() };
 
         return false;
     }

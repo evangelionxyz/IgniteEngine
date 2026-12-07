@@ -6,6 +6,7 @@
 
 #include <fmod.hpp>
 #include <fmod_dsp.h>
+#include <glm/glm.hpp>
 
 #include "ignite/asset/asset.hpp"
 
@@ -33,6 +34,10 @@ namespace ignite {
         void SetVolume(float volume) const;
         void SetPitch(float pitch) const;
         void SetMode(FMOD_MODE mode);
+        void SetSpatial(bool spatial);
+        bool IsSpatial() const;
+        void Set3DMinMaxDistance(float minDistance, float maxDistance);
+        void Set3DAttributes(const glm::vec3 &position, const glm::vec3 &velocity);
         void SetFadeIn(uint32_t fade_in_start_ms, uint32_t fade_in_end_ms);
         void SetFadeOut(uint32_t fade_out_start_ms, uint32_t fade_out_end_ms);
         void AddToChannelGroup(FMOD::ChannelGroup *channel_group);
@@ -80,6 +85,11 @@ namespace ignite {
 
         FMOD::ChannelGroup *m_ChannelGroup;
         std::vector<FMOD::DSP *> m_DSPs;
+
+        float m_MinDistance = 1.0f;
+        float m_MaxDistance = 50.0f;
+        glm::vec3 m_3DPos = glm::vec3(0.0f);
+        glm::vec3 m_3DVel = glm::vec3(0.0f);
     };
 }
 

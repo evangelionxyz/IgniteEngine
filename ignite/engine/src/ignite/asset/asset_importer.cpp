@@ -31,7 +31,6 @@
 #include "ignite/animation/animator/animator_controller.hpp"
 #include "ignite/animation/animator/animator_controller_2d.hpp"
 
-#include "ignite/graphics/ui/widget.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/prefab.hpp"
@@ -448,6 +447,7 @@ namespace ignite
         { AssetType::SpriteSheet, AssetImporter::ImportSpriteSheet },
         { AssetType::Font, AssetImporter::ImportFont },
         { AssetType::Widget, AssetImporter::ImportWidget },
+        { AssetType::RmlDocument, AssetImporter::ImportRmlDocument },
         { AssetType::Skeleton, AssetImporter::ImportSkeleton },
         { AssetType::SkeletalAnimation, AssetImporter::ImportSkeletalAnimation },
         { AssetType::AnimationMontage, AssetImporter::ImportAnimationMontage },
@@ -543,6 +543,24 @@ namespace ignite
             widget->SetReadyFlag(true);
         }
 
+        return widget;
+    }
+
+    Ref<WidgetCanvas> AssetImporter::ImportRmlDocument(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
+    {
+        (void)assetManager;
+        if (!std::filesystem::exists(metadata.filepath))
+        {
+            LOG_ERROR("File does not exists {0}", metadata.filepath.generic_string());
+            return nullptr;
+        }
+
+        Ref<WidgetCanvas> widget = CreateRef<WidgetCanvas>(nullptr);
+        widget->handle = handle;
+        widget->SetName(metadata.filepath.stem().string());
+        widget->SetRmlDocumentPath(metadata.filepath.generic_string());
+        widget->SetDirtyFlag(false);
+        widget->SetReadyFlag(true);
         return widget;
     }
 

@@ -512,10 +512,8 @@ namespace ignite
                     position += GetForwardDirection() * (wheelDelta * controls.zoomSensitivity);
                     m_Target = position + GetForwardDirection() * glm::max(m_Distance, 1.0f);
 				}
-                return;
             }
-
-			if (projectionType == ProjectionType::Orthographic)
+			else if (projectionType == ProjectionType::Orthographic)
 			{
 				const float minOrthoSize = 0.1f;
 				const float zoomStep = glm::max(orthoSize * 0.12f, 0.01f);
@@ -529,8 +527,6 @@ namespace ignite
 					UpdateView();
 					UpdateProjection(m_ViewportSize.x, m_ViewportSize.y);
 				}
-
-				return;
 			}
 
 			// Apply zoom velocity for smooth zooming (integrated & damped in ApplyInertia)
@@ -644,32 +640,6 @@ namespace ignite
 			{
 				const glm::vec3 toTarget = m_FocusTarget - position;
 				const float toTargetLen = glm::length(toTarget);
-
-#if 0
-				const float PI = 3.14159265358979323846f;
-
-				if (toTargetLen > 0.0001f)
-				{
-					const glm::vec3 forwardToTarget = glm::normalize(toTarget);
-
-					// derive desired pitch and yaw the same way other code does
-					const float desiredPitch = glm::clamp(std::asin(glm::clamp(-forwardToTarget.y, -1.0f, 1.0f)), controls.minPitch, controls.maxPitch);
-					const float desiredYaw = std::atan2(-forwardToTarget.z, -forwardToTarget.x);
-
-					// shortest-path angle interpolation
-					auto LerpAngle = [&](float current, float target, float t)
-					{
-						float diff = std::fmod(target - current, 2.0f * PI);
-						if (diff < -PI) diff += 2.0f * PI;
-						if (diff > PI) diff -= 2.0f * PI;
-						return current + diff * t;
-					};
-
-					yaw = LerpAngle(yaw, desiredYaw, blend * 0.45f);
-					pitch = LerpAngle(pitch, desiredPitch, blend * 0.45);
-					pitch = glm::clamp(pitch, controls.minPitch, controls.maxPitch);
-				}
-#endif
 
 				// Move the camera position so that the camera will be at focusDistance from the focus target
 				const glm::vec3 desiredPosition = m_FocusTarget - GetForwardDirection() * m_FocusDistance;

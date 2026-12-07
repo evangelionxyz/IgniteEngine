@@ -31,12 +31,7 @@
 #include "ignite/asset/asset_importer.hpp"
 #include "ignite/audio/fmod_sound.hpp"
 
-#include "ignite/graphics/ui/widget.hpp"
-#include "ignite/graphics/ui/widget_container.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
-#include "ignite/graphics/ui/widget_button.hpp"
-#include "ignite/graphics/ui/widget_label.hpp"
-#include "ignite/graphics/ui/widget_image.hpp"
 
 #include "ignite/scripting/scriptable_object.hpp"
 
@@ -1157,7 +1152,20 @@ namespace ignite
             }
             case AssetType::Widget:
             {
-                m_CreateRequest.asset = CreateRef<WidgetCanvas>(nullptr);
+                Ref<WidgetCanvas> canvas = CreateRef<WidgetCanvas>(nullptr);
+                canvas->SetRmlSource(
+                    "<rml>\n<head>\n  <title>Widget</title>\n</head>\n<body>\n"
+                    "  <div id=\"root_panel\" class=\"panel\">\n"
+                    "    <h1 id=\"title_label\">New RmlUi Canvas</h1>\n"
+                    "    <button id=\"action_btn\">Button</button>\n"
+                    "  </div>\n</body>\n</rml>\n");
+                canvas->SetRmlStyleSheet(
+                    "body { width: 100%; height: 100%; margin: 0dp; font-family: Geist; }\n"
+                    ".panel { padding: 24dp; background-color: rgba(18, 20, 26, 200); border: 1dp rgba(80, 90, 110, 180); border-radius: 8dp; }\n"
+                    "h1 { font-size: 28dp; color: #ffffff; margin-bottom: 12dp; }\n"
+                    "button { padding: 10dp 18dp; background-color: #3b82f6; color: #ffffff; border-radius: 6dp; }\n"
+                    "button:hover { background-color: #60a5fa; }\n");
+                m_CreateRequest.asset = canvas;
                 break;
             }
             case AssetType::Invalid:
@@ -5694,7 +5702,20 @@ namespace ignite
             }
             case AssetType::Widget:
             {
-                m_CreateRequest.asset = CreateRef<WidgetCanvas>(nullptr);
+                Ref<WidgetCanvas> canvas = CreateRef<WidgetCanvas>(nullptr);
+                canvas->SetRmlSource(
+                    "<rml>\n<head>\n  <title>Widget</title>\n</head>\n<body>\n"
+                    "  <div id=\"root_panel\" class=\"panel\">\n"
+                    "    <h1 id=\"title_label\">New RmlUi Canvas</h1>\n"
+                    "    <button id=\"action_btn\">Button</button>\n"
+                    "  </div>\n</body>\n</rml>\n");
+                canvas->SetRmlStyleSheet(
+                    "body { width: 100%; height: 100%; margin: 0dp; font-family: Geist; }\n"
+                    ".panel { padding: 24dp; background-color: rgba(18, 20, 26, 200); border: 1dp rgba(80, 90, 110, 180); border-radius: 8dp; }\n"
+                    "h1 { font-size: 28dp; color: #ffffff; margin-bottom: 12dp; }\n"
+                    "button { padding: 10dp 18dp; background-color: #3b82f6; color: #ffffff; border-radius: 6dp; }\n"
+                    "button:hover { background-color: #60a5fa; }\n");
+                m_CreateRequest.asset = canvas;
                 defaultBaseName = "NewWidget";
                 break;
             }

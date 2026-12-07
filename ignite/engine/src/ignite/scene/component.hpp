@@ -75,6 +75,7 @@ namespace ignite
         { "Mesh Collider", CompType_MeshCollider },
         { "Plane Collider", CompType_PlaneCollider },
         { "Audio Source", CompType_AudioSource },
+        { "Audio Listener", CompType_AudioListener },
         { "World Environment", CompType_WorldEnvironment },
         { "C# Script", CompType_Script },
         { "Lua Script", CompType_LuaScript },
@@ -1023,12 +1024,37 @@ namespace ignite
         float pan = 0.0f;
         bool playOnStart = false;
         bool loop = false;
+        bool spatial = false;
+        float minDistance = 1.0f;
+        float maxDistance = 50.0f;
 
         std::vector<DspSettings> dsps;
+
+        // Runtime transient state (not serialized)
+        glm::vec3 runtimePrevPos = glm::vec3(0.0f);
+        bool runtimeHasPrevPos = false;
 
         AudioSourceComponent() = default;
 
         COMPONENT_CLASS_TYPE(CompType_AudioSource)
+    };
+
+    class AudioListenerComponent : public IComponent
+    {
+    public:
+        bool enabled = true;
+        bool primary = true;
+        float dopplerScale = 1.0f;
+        float distanceFactor = 1.0f;
+        float rolloffScale = 1.0f;
+
+        // Runtime transient state (not serialized)
+        glm::vec3 runtimePrevPos = glm::vec3(0.0f);
+        bool runtimeHasPrevPos = false;
+
+        AudioListenerComponent() = default;
+
+        COMPONENT_CLASS_TYPE(CompType_AudioListener)
     };
 
     class ScriptComponent : public IComponent

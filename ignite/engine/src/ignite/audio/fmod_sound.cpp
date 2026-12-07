@@ -44,6 +44,14 @@ namespace ignite
 
         m_Channel->setMode(m_Mode);
 
+        if ((m_Mode & FMOD_3D) != 0)
+        {
+            const FMOD_VECTOR fPos = { m_3DPos.x, m_3DPos.y, m_3DPos.z };
+            const FMOD_VECTOR fVel = { m_3DVel.x, m_3DVel.y, m_3DVel.z };
+            m_Channel->set3DMinMaxDistance(m_MinDistance, m_MaxDistance);
+            m_Channel->set3DAttributes(&fPos, &fVel);
+        }
+
         // remove dsp
         int dsp_count = 0;
         m_Channel->getNumDSPs(&dsp_count);
@@ -125,10 +133,78 @@ namespace ignite
 
     void FmodSound::SetMode(const FMOD_MODE mode)
     {
+        const bool was3D = (m_Mode & FMOD_3D) != 0;
         m_Mode = mode;
+        if (was3D && (m_Mode & FMOD_3D) == 0 && (m_Mode & FMOD_2D) == 0)
+        {
+            m_Mode |= (FMOD_3D | FMOD_3D_WORLDRELATIVE | FMOD_3D_INVERSEROLLOFF);
+        }
+        if (m_Sound)
+        {
+            m_Sound->setMode(m_Mode);
+        }
         if (m_Channel)
         {
             m_Channel->setMode(m_Mode);
+        }
+    }
+
+    void FmodSound::SetSpatial(bool spatial)
+    {
+        FMOD_MODE newMode = m_Mode;
+        if (spatial)
+        {
+            newMode &= ~FMOD_2D;
+            newMode |= (FMOD_3D | FMOD_3D_WORLDRELATIVE | FMOD_3D_INVERSEROLLOFF);
+        }
+        else
+        {
+            newMode &= ~(FMOD_3D | FMOD_3D_WORLDRELATIVE | FMOD_3D_HEADRELATIVE | FMOD_3D_INVERSEROLLOFF | FMOD_3D_LINEARROLLOFF);
+            newMode |= FMOD_2D;
+        }
+
+        if (newMode != m_Mode)
+        {
+            m_Mode = newMode;
+            if (m_Sound)
+            {
+                m_Sound->setMode(m_Mode);
+            }
+            if (m_Channel)
+            {
+                m_Channel->setMode(m_Mode);
+            }
+        }
+    }
+
+    bool FmodSound::IsSpatial() const
+    {
+        return (m_Mode & FMOD_3D) != 0;
+    }
+
+    void FmodSound::Set3DMinMaxDistance(float minDistance, float maxDistance)
+    {
+        m_MinDistance = std::max(0.01f, minDistance);
+        m_MaxDistance = std::max(m_MinDistance, maxDistance);
+        if (m_Sound)
+        {
+            m_Sound->set3DMinMaxDistance(m_MinDistance, m_MaxDistance);
+        }
+        if (m_Channel && (m_Mode & FMOD_3D) != 0)
+        {
+            m_Channel->set3DMinMaxDistance(m_MinDistance, m_MaxDistance);
+        }
+    }
+
+    void FmodSound::Set3DAttributes(const glm::vec3 &position, const glm::vec3 &velocity)
+    {
+        m_3DPos = position;
+        m_3DVel = velocity;
+        if (m_Channel && (m_Mode & FMOD_3D) != 0)
+        {
+            const FMOD_VECTOR fPos = { position.x, position.y, position.z };
+            const FMOD_VECTOR fVel = { velocity.x, velocity.y, velocity.z };
+            m_Channel->set3DAttributes(&fPos, &fVel);
         }
     }
 

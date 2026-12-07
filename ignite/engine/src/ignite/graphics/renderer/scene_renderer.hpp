@@ -187,7 +187,8 @@ namespace ignite
         /// Flush all accumulated shadow (CSM) static-mesh batches to the command list.
         bool FlushShadowBatches(nri::CommandBuffer *cmd, FrameContext *frameContext, uint32_t cascadeIndex, bool clearDepth = false);
 
-        bool FlushBatches(BatchBuilder &builder, nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor = false, bool clearDepth = false);
+        bool FlushBatches(BatchBuilder &builder, nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer,
+            bool clearColor = false, bool clearDepth = false, bool sortFrontToBack = false, bool updateDrawStatistics = false);
 
         // Depth + normal prepass / GTAO / SSR
         void EnsureDepthPrepassRT(Ref<CameraRenderTarget> target, uint32_t renderWidth, uint32_t renderHeight);
@@ -217,6 +218,10 @@ namespace ignite
             Ref<MeshInstance> meshInstance;
             nri::CullMode cullMode = nri::CullMode::NONE;
         };
+
+        uint32_t GetOrAllocateObjectIndex(nri::CommandBuffer *cmd, FrameContext *frameContext, Mesh_GPUData &gpuData,
+            const std::vector<glm::mat4> &boneTransforms, bool isSkeletal, size_t instanceIndex, entt::entity entity,
+            const std::string &socketName);
 
         template<typename MeshT>
         void DrawMesh(nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer, const Ref<MeshT> &mesh, const glm::mat4 &parentTransform,

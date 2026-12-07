@@ -54,6 +54,7 @@ namespace ignite
         MeshColliderComponent,
         PlaneColliderComponent,
         AudioSourceComponent,
+        AudioListenerComponent,
         ScriptComponent,
         LuaScriptComponent,
         TextComponent,

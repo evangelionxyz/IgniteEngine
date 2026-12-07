@@ -22,7 +22,7 @@ workspace "IGN-Managed"
 
     group "Managed"
         include "../scriptengine/ignite.scriptengine.lua"
-        include "../ignite/editorv2/ignite.editorv2.lua"
+        -- include "../ignite/editorv2/ignite.editorv2.lua"
         include "../ignite/managed/ignite.managed.lua"
         include "mochisharp-managed.lua"
     group ""
