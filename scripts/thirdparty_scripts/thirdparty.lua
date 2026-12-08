@@ -123,6 +123,7 @@ IncludeDir["FASTSIMD"]              = "%{THIRDPARTY_DIR}/FastNoise2/build/_deps/
 IncludeDir["FASTSIMD_CONFIG"]       = "%{THIRDPARTY_DIR}/FastNoise2/build/src/fastsimd/FastSIMD_FastNoise/include"
 IncludeDir["RMLUI"]                 = "%{THIRDPARTY_DIR}/RmlUi/Include"
 IncludeDir["RMLUI_BACKENDS"]        = "%{THIRDPARTY_DIR}/RmlUi/Backends"
+IncludeDir["MESHOPTIMIZER"]         = "%{THIRDPARTY_DIR}/meshoptimizer/src"
 
 
 
@@ -226,5 +227,6 @@ include "umbrashadercompiler.lua"
 include "nri.lua"
 include "lua.lua"
 include "rmlui.lua"
+include "meshoptimizer.lua"
 -- include "harfbuzz.lua"
 group ""

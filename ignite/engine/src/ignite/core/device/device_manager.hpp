@@ -203,6 +203,8 @@ namespace ignite
         const nri::CoreInterface &GetNRI() const { return GetCoreInterface(); }
         const nri::HelperInterface &GetHelperNRI() const { return GetHelperInterface(); }
         virtual nri::Queue *GetGraphicsQueue() const = 0;
+        virtual nri::Queue *GetComputeQueue() const { return GetGraphicsQueue(); }
+        virtual nri::Queue *GetCopyQueue() const { return GetGraphicsQueue(); }
 
         DeviceParameters &GetDeviceParameters() { return m_DeviceParameters; }
         double GetAverageFrameTimeSeconds() const { return m_AverageFrameTime; }

@@ -488,3 +488,60 @@ TEST(ThumbnailsAndWatcher, MeshSourceTrackingOnlyIfExistsAndAutoReload)
     am->Reset();
 }
 
+TEST(ThumbnailsAndWatcher, ReadingPreexistingAssetsDoesNotTriggerSpuriousHotReload)
+{
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempProject("NoSpuriousReadReload", projectDir);
+    ASSERT_NE(project, nullptr);
+
+    AssetManager *am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+
+    FileWatcher::SetDebounceMs(50);
+
+    // Write a pre-existing material file BEFORE starting the project watcher, then restart watchers.
+    const std::filesystem::path matPath = project->GetAssetDirectory() / "Preexisting.ixmat";
+    {
+        Ref<Material> mat = CreateRef<Material>();
+        mat->name = "Preexisting";
+        ASSERT_TRUE(mat->Serialize(matPath));
+    }
+
+    // Re-attach project so StartProjectAssetWatchers sees the file as pre-existing
+    am->Reset();
+    am->SetActiveProject(project);
+
+    const AssetHandle matHandle = AssetHandle();
+    am->AssignMetaData(matHandle, { project->GetProjectRelativeFilepath(matPath), AssetType::Material });
+    Ref<Material> loaded = am->GetAssetImmediate<Material>(matHandle);
+    ASSERT_NE(loaded, nullptr);
+
+    std::atomic<int> changeCount{ 0 };
+    SignalToken token = SignalBus::Subscribe<AssetChangeSignal>([&](const AssetChangeSignal &sig)
+    {
+        if (sig.handle == matHandle)
+            changeCount.fetch_add(1);
+    });
+
+    // Repeatedly open and read the file from disk (simulating asset loading / stbi_load reads)
+    for (int i = 0; i < 5; ++i)
+    {
+        std::ifstream in(matPath, std::ios::binary);
+        std::string contents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        ASSERT_FALSE(contents.empty());
+    }
+
+    uint64_t frameIdx = 1;
+    for (int i = 0; i < 10; ++i)
+    {
+        PumpEngineQueuesOnce(frameIdx, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    SignalBus::Unsubscribe<AssetChangeSignal>(token);
+    EXPECT_EQ(changeCount.load(), 0);
+
+    FileWatcher::SetDebounceMs(150);
+    am->Reset();
+}
+

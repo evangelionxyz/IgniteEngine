@@ -1046,6 +1046,22 @@ namespace ignite
                 }
             }
 
+            {
+                MeshLODSettings lodSettings = MeshLODSettings::Default();
+                lodSettings.optimizeOnImport = importOpts.optimizeMesh;
+                lodSettings.autoGenerateLODs = importOpts.generateLODs;
+                lodSettings.lodCount = std::clamp(importOpts.lodCount, 1u, 8u);
+                asset->SetLODSettings(lodSettings);
+                if (importOpts.optimizeMesh)
+                {
+                    asset->OptimizeMesh();
+                }
+                else if (importOpts.generateLODs && lodSettings.lodCount > 1)
+                {
+                    asset->GenerateLODs(&lodSettings);
+                }
+            }
+
             prepareMeshGpuAndMaterials(asset);
             assetManager->SuppressWatchPath(meshBinaryPath);
             asset->Serialize(meshBinaryPath);
@@ -1368,6 +1384,22 @@ namespace ignite
                 asset->SetPrefabHandle(generatedPrefabHandle);
                 if (payload.outGeneratedPrefabHandle)
                     *payload.outGeneratedPrefabHandle = generatedPrefabHandle;
+            }
+        }
+
+        {
+            MeshLODSettings lodSettings = MeshLODSettings::Default();
+            lodSettings.optimizeOnImport = importOpts.optimizeMesh;
+            lodSettings.autoGenerateLODs = importOpts.generateLODs;
+            lodSettings.lodCount = std::clamp(importOpts.lodCount, 1u, 8u);
+            asset->SetLODSettings(lodSettings);
+            if (importOpts.optimizeMesh)
+            {
+                asset->OptimizeMesh();
+            }
+            else if (importOpts.generateLODs && lodSettings.lodCount > 1)
+            {
+                asset->GenerateLODs(&lodSettings);
             }
         }
 

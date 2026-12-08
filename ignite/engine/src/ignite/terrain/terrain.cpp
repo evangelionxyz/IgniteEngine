@@ -549,12 +549,25 @@ namespace ignite
         const float cellSize = worldSize / static_cast<float>(resolution - 1u);
         const float step = std::max(0.05f, cellSize * 0.5f);
 
+        auto isSampleHole = [&](float x, float z) -> bool
+        {
+            if (holeMask.size() != static_cast<size_t>(resolution) * resolution)
+                return false;
+            const float u = (x + halfSize) / worldSize;
+            const float v = (z + halfSize) / worldSize;
+            if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f)
+                return false;
+            const uint32_t gx = std::min(resolution - 2u, static_cast<uint32_t>(u * static_cast<float>(resolution - 1u)));
+            const uint32_t gz = std::min(resolution - 2u, static_cast<uint32_t>(v * static_cast<float>(resolution - 1u)));
+            return IsHole(gx, gz) || IsHole(gx + 1u, gz) || IsHole(gx, gz + 1u) || IsHole(gx + 1u, gz + 1u);
+        };
+
         float prevT = tMin;
         glm::vec3 prevP = localRay.origin + dir * prevT;
         float prevDiff = prevP.y - SampleHeight(prevP.x, prevP.z);
 
         // Ray already starts below terrain surface
-        if (prevDiff <= 0.0f && prevT == 0.0f)
+        if (prevDiff <= 0.0f && prevT == 0.0f && !isSampleHole(prevP.x, prevP.z))
         {
             outHit.fraction = 0.0f;
             outHit.hitPoint = glm::vec3(prevP.x, SampleHeight(prevP.x, prevP.z), prevP.z);
@@ -587,12 +600,15 @@ namespace ignite
 
                 const float hitT = 0.5f * (lo + hi);
                 glm::vec3 hitP = localRay.origin + dir * hitT;
-                hitP.y = SampleHeight(hitP.x, hitP.z);
+                if (!isSampleHole(hitP.x, hitP.z))
+                {
+                    hitP.y = SampleHeight(hitP.x, hitP.z);
 
-                outHit.fraction = std::clamp(hitT / maxDist, 0.0f, 1.0f);
-                outHit.hitPoint = hitP;
-                outHit.hitNormal = SampleNormal(hitP.x, hitP.z);
-                return true;
+                    outHit.fraction = std::clamp(hitT / maxDist, 0.0f, 1.0f);
+                    outHit.hitPoint = hitP;
+                    outHit.hitNormal = SampleNormal(hitP.x, hitP.z);
+                    return true;
+                }
             }
 
             prevT = clampedT;

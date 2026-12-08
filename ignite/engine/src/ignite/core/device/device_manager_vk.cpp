@@ -276,6 +276,15 @@ namespace ignite
             return false;
         }
 
+        if (m_DeviceParameters.enableComputeQueue)
+        {
+            m_NRI.GetQueue(*m_Device, nri::QueueType::COMPUTE, 0, m_NriComputeQueue);
+        }
+        if (m_DeviceParameters.enableCopyQueue)
+        {
+            m_NRI.GetQueue(*m_Device, nri::QueueType::COPY, 0, m_NriCopyQueue);
+        }
+
         const auto &devDesc = m_NRI.GetDeviceDesc(*m_Device);
         LOG_INFO("[Vulkan Device] Initialized NRI device with {} (Adapter: {})", nriGetGraphicsAPIString(devDesc.graphicsAPI), devDesc.adapterDesc.name);
 
@@ -1533,6 +1542,8 @@ namespace ignite
             .setFragmentStoresAndAtomics(supportedFeatures.fragmentStoresAndAtomics)
             .setDualSrcBlend(supportedFeatures.dualSrcBlend)
             .setVertexPipelineStoresAndAtomics(supportedFeatures.vertexPipelineStoresAndAtomics)
+            .setMultiDrawIndirect(supportedFeatures.multiDrawIndirect)
+            .setDrawIndirectFirstInstance(supportedFeatures.drawIndirectFirstInstance)
             .setDepthClamp(m_DepthClampSupported)
             .setMultiViewport(m_MultiViewportSupported);
 
@@ -1566,6 +1577,7 @@ namespace ignite
             .setVulkanMemoryModel(vulkan12PhysicalFeatures.vulkanMemoryModel)
             .setVulkanMemoryModelDeviceScope(vulkan12PhysicalFeatures.vulkanMemoryModelDeviceScope)
             .setStorageBuffer8BitAccess(vulkan12PhysicalFeatures.storageBuffer8BitAccess)
+            .setDrawIndirectCount(vulkan12PhysicalFeatures.drawIndirectCount)
             .setBufferDeviceAddress(accelStructSupported ? vulkan12PhysicalFeatures.bufferDeviceAddress : VK_FALSE);
 
         if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1)

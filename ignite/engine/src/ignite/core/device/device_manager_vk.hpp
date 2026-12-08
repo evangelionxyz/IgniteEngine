@@ -98,6 +98,8 @@ namespace ignite
         const nri::CoreInterface &GetCoreInterface() const override { return m_NRI; }
         const nri::HelperInterface &GetHelperInterface() const override { return m_HelperNRI; }
         nri::Queue *GetGraphicsQueue() const override { return m_NriGraphicsQueue; }
+        nri::Queue *GetComputeQueue() const override { return m_NriComputeQueue ? m_NriComputeQueue : m_NriGraphicsQueue; }
+        nri::Queue *GetCopyQueue() const override { return m_NriCopyQueue ? m_NriCopyQueue : m_NriGraphicsQueue; }
 
         static DeviceManager_VK *GetInstance();
 
@@ -198,6 +200,8 @@ namespace ignite
         nri::HelperInterface m_HelperNRI{};
         nri::WrapperVKInterface m_WrapperVK{};
         nri::Queue *m_NriGraphicsQueue = nullptr;
+        nri::Queue *m_NriComputeQueue = nullptr;
+        nri::Queue *m_NriCopyQueue = nullptr;
 
         // NRI Back buffers & depth buffers
         std::vector<Ref<RenderTarget>> m_BackBufferRenderTargets;

@@ -9,9 +9,19 @@
 #include "physics_collider.hpp"
 #include "physics_character_controller.hpp"
 #include "physics_joint.hpp"
+#include <functional>
 
 namespace ignite::physics
 {
+	struct PhysicsDebugDrawSettings
+	{
+		bool drawShapes = true;
+		bool drawBoundingBoxes = false;
+		bool drawConstraints = true;
+		bool drawVelocity = false;
+		bool wireframe = true;
+	};
+
 	class IGN_PHYSICS_API Physics3D
 	{
 	public:
@@ -54,6 +64,9 @@ namespace ignite::physics
 
 		virtual std::vector<CollisionEvent> DrainCollisionEvents() = 0;
 		virtual std::vector<BodyActivationEvent> DrainActivationEvents() = 0;
+
+		virtual void DrawDebug(const std::function<void(const glm::vec3 &, const glm::vec3 &, const glm::vec4 &)> &drawLineFn,
+			const PhysicsDebugDrawSettings &settings = {}) = 0;
 
 		static Scope<Physics3D> Create(Physics3DType type);
 	};

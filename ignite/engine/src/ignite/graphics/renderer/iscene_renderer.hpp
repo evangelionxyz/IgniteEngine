@@ -119,6 +119,7 @@ namespace ignite
         int giModeOverride = -1;     // -1 = Volume default, 0 = Off, 1 = Fast, 2 = LeakResistant
         int aoModeOverride = -1;     // -1 = Camera PostProcessing, 0 = Off, 1 = LegacySSAO, 2 = GTAO
         bool enableDepthPrepass = true;
+        bool enableGPUCulling = true;
         bool enableSpecularAA = true;
         bool enableSSR = true;
         bool enableBloom = true;
@@ -217,6 +218,13 @@ namespace ignite
 
         glm::mat4 projectionInv = glm::mat4(1.0f);
         glm::mat4 taaReprojection = glm::mat4(1.0f); // prevUnjitteredViewProj * inv(currUnjitteredViewProj)
+    };
+
+    struct TAAResolve_GPUData
+    {
+        glm::vec4 taaParams = glm::vec4(0.0f); // x=enableTAA, y=currentFrameWeight, z=historyValid, w=0
+        glm::vec4 taaJitter = glm::vec4(0.0f); // xy=currJitterUV, zw=prevJitterUV
+        glm::mat4 taaReprojection = glm::mat4(1.0f);
     };
 
     struct FXAA_GPUData

@@ -665,6 +665,10 @@ namespace ignite
                 sr.BeginMap("StaticMesh");
                 {
                     sr.AddKeyValue("Handle", static_cast<uint64_t>(comp.handle));
+                    if (comp.forcedLOD != -1)
+                        sr.AddKeyValue("ForcedLOD", comp.forcedLOD);
+                    if (comp.lodBias != 0.0f)
+                        sr.AddKeyValue("LODBias", comp.lodBias);
                     if (!comp.materialOverrides.empty())
                     {
                         sr.BeginSequence("MaterialOverrides");
@@ -1503,6 +1507,8 @@ namespace ignite
         {
             auto &comp = desEntity.AddComponent<StaticMeshComponent>();
             if (auto n = node["Handle"]) comp.handle = AssetHandle(n.as<uint64_t>());
+            if (auto n = node["ForcedLOD"]) comp.forcedLOD = n.as<int32_t>();
+            if (auto n = node["LODBias"]) comp.lodBias = n.as<float>();
             if (JsonNode overridesNode = node["MaterialOverrides"])
             {
                 for (JsonNode ovNode : overridesNode)

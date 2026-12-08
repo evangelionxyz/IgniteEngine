@@ -99,9 +99,25 @@ namespace ignite
             nri::Buffer *buffer = nullptr;
         };
 
+        struct RetiredDescriptor
+        {
+            uint64_t retiredFrame = 0;
+            nri::Descriptor *descriptor = nullptr;
+        };
+
         std::vector<RetiredStagingBuffer> s_RetiredStagingBuffers;
+        std::vector<RetiredDescriptor> s_RetiredDescriptors;
         std::mutex s_RetiredStagingMutex;
         std::atomic<uint64_t> s_StagingCurrentFrame{ 0 };
+
+        void RetireDescriptor(nri::Descriptor *descriptor)
+        {
+            if (!descriptor)
+                return;
+
+            std::lock_guard<std::mutex> lock(s_RetiredStagingMutex);
+            s_RetiredDescriptors.push_back({ s_StagingCurrentFrame.load(std::memory_order_relaxed), descriptor });
+        }
     }
 
     TextureCreateInfo Texture::GetDefaultCreateInfo(const AssetMetaData &metadata)
@@ -698,6 +714,7 @@ namespace ignite
     void Texture::ClearRetiredStagingBuffers(uint64_t currentFrame, bool forceAll)
     {
         std::vector<nri::Buffer *> toDestroy;
+        std::vector<nri::Descriptor *> descriptorsToDestroy;
         {
             std::lock_guard<std::mutex> lock(s_RetiredStagingMutex);
             if (currentFrame > 0)
@@ -717,6 +734,13 @@ namespace ignite
                         toDestroy.push_back(entry.buffer);
                 }
                 s_RetiredStagingBuffers.clear();
+
+                for (const auto &entry : s_RetiredDescriptors)
+                {
+                    if (entry.descriptor)
+                        descriptorsToDestroy.push_back(entry.descriptor);
+                }
+                s_RetiredDescriptors.clear();
             }
             else
             {
@@ -734,10 +758,24 @@ namespace ignite
                             return false;
                         }),
                     s_RetiredStagingBuffers.end());
+
+                s_RetiredDescriptors.erase(
+                    std::remove_if(s_RetiredDescriptors.begin(), s_RetiredDescriptors.end(),
+                        [currentFrame, &descriptorsToDestroy](const RetiredDescriptor &entry)
+                        {
+                            if (currentFrame >= entry.retiredFrame + kRetireDelayFrames)
+                            {
+                                if (entry.descriptor)
+                                    descriptorsToDestroy.push_back(entry.descriptor);
+                                return true;
+                            }
+                            return false;
+                        }),
+                    s_RetiredDescriptors.end());
             }
         }
 
-        if (toDestroy.empty())
+        if (toDestroy.empty() && descriptorsToDestroy.empty())
             return;
 
         auto *dm = DeviceManager::GetInstance();
@@ -748,6 +786,11 @@ namespace ignite
         for (nri::Buffer *buf : toDestroy)
         {
             nri.DestroyBuffer(buf);
+        }
+        for (nri::Descriptor *desc : descriptorsToDestroy)
+        {
+            ImGui_NRI::InvalidateTextureCache(desc);
+            nri.DestroyDescriptor(desc);
         }
     }
 
@@ -1368,7 +1411,7 @@ namespace ignite
     };
 
     static std::mutex s_UploadQueueMutex;
-    static std::queue<TextureUploadTask> s_UploadQueue;
+    static std::deque<TextureUploadTask> s_UploadQueue;
 
     namespace
     {
@@ -1544,14 +1587,28 @@ namespace ignite
         if (!texture)
             return;
 
+        if (texture->IsReady() && texture->GetHandle() && !texture->HasPendingCpuData())
+        {
+            if (onComplete)
+                onComplete();
+            return;
+        }
+
         auto *app = Application::GetInstance();
         if (!app || !Application::IsRenderThreadRunning())
         {
             if (DeviceManager::GetInstance() && DeviceManager::GetInstance()->GetDevice())
             {
+                if (!texture->HasPendingCpuData() && texture->GetHandle())
+                {
+                    texture->SetReadyFlag(true);
+                    if (onComplete) onComplete();
+                    return;
+                }
                 texture->SetReadyFlag(false);
                 texture->SetData(nullptr, 4);
                 texture->SetReadyFlag(true);
+                texture->m_UploadQueued.store(false, std::memory_order_release);
                 if (BindlessSystem::HasPendingWrites())
                 {
                     BindlessSystem::FlushPendingWrites();
@@ -1561,12 +1618,38 @@ namespace ignite
             return;
         }
 
+        bool pushed = false;
         {
             std::lock_guard<std::mutex> lock(s_UploadQueueMutex);
-            s_UploadQueue.push({ texture, onComplete });
+            if (texture->m_UploadQueued.load(std::memory_order_acquire))
+            {
+                if (onComplete)
+                {
+                    for (auto &queued : s_UploadQueue)
+                    {
+                        if (queued.texture.get() == texture.get())
+                        {
+                            auto prev = std::move(queued.onComplete);
+                            queued.onComplete = [prev = std::move(prev), next = std::move(onComplete)]()
+                            {
+                                if (prev) prev();
+                                if (next) next();
+                            };
+                            break;
+                        }
+                    }
+                }
+                return;
+            }
+            texture->m_UploadQueued.store(true, std::memory_order_release);
+            s_UploadQueue.push_back({ texture, std::move(onComplete) });
+            pushed = true;
         }
 
-        Application::SubmitToRenderThread([]() {});
+        if (pushed)
+        {
+            Application::SubmitToRenderThread([]() {});
+        }
     }
 
     bool Texture::HasPendingUploads()
@@ -1581,7 +1664,9 @@ namespace ignite
             std::lock_guard<std::mutex> lock(s_UploadQueueMutex);
             while (!s_UploadQueue.empty())
             {
-                s_UploadQueue.pop();
+                if (s_UploadQueue.front().texture)
+                    s_UploadQueue.front().texture->m_UploadQueued.store(false, std::memory_order_release);
+                s_UploadQueue.pop_front();
             }
         }
         TeardownAsyncUploadState();
@@ -1608,13 +1693,13 @@ namespace ignite
 
             while (!s_UploadQueue.empty() && count < maxUploadsPerFrame)
             {
-                auto task = s_UploadQueue.front();
-                s_UploadQueue.pop();
+                auto task = std::move(s_UploadQueue.front());
+                s_UploadQueue.pop_front();
 
                 if (task.texture)
                 {
                     uint64_t texBytes = static_cast<uint64_t>(task.texture->GetApproxSizeBytes());
-                    batch.push_back(task);
+                    batch.push_back(std::move(task));
                     accumulatedBytes += texBytes;
                     count++;
 
@@ -1659,6 +1744,9 @@ namespace ignite
             for (auto &task : batch)
             {
                 if (!task.texture)
+                    continue;
+
+                if (task.texture->IsReady() && task.texture->GetHandle() && !task.texture->HasPendingCpuData())
                     continue;
 
                 task.texture->SetReadyFlag(false);
@@ -1711,6 +1799,7 @@ namespace ignite
             {
                 if (!task.texture)
                     continue;
+                task.texture->m_UploadQueued.store(false, std::memory_order_release);
                 task.texture->SetReadyFlag(true);
                 if (task.onComplete)
                 {
@@ -1725,8 +1814,12 @@ namespace ignite
                 if (!task.texture)
                     continue;
 
-                task.texture->SetReadyFlag(false);
-                task.texture->SetData(nullptr, 4);
+                if (!task.texture->IsReady() || !task.texture->GetHandle() || task.texture->HasPendingCpuData())
+                {
+                    task.texture->SetReadyFlag(false);
+                    task.texture->SetData(nullptr, 4);
+                }
+                task.texture->m_UploadQueued.store(false, std::memory_order_release);
                 task.texture->SetReadyFlag(true);
                 if (task.onComplete)
                 {
@@ -2342,5 +2435,98 @@ namespace ignite
         uint32_t pixelValue = 0xFFFFFFFFu;
         ReadPixelData(&pixelValue, sizeof(uint32_t), x, y, 1, 1);
         return pixelValue;
+    }
+
+    uint64_t Texture::CalculateEstimatedGPUBytes(uint32_t residentMipOffset) const
+    {
+        const uint32_t totalMips = std::max(1u, m_CreateInfo.mipLevels);
+        const uint32_t startMip = std::min(residentMipOffset, totalMips - 1u);
+        const uint32_t bpp = static_cast<uint32_t>(texture_utils::GetBytesPerPixel(m_CreateInfo.format));
+        const uint32_t layers = std::max(1u, m_CreateInfo.arraySize);
+
+        uint64_t bytes = 0;
+        for (uint32_t mip = startMip; mip < totalMips; ++mip)
+        {
+            const uint32_t mw = std::max(1u, m_CreateInfo.width >> mip);
+            const uint32_t mh = std::max(1u, m_CreateInfo.height >> mip);
+            const uint32_t md = std::max(1u, m_CreateInfo.depth >> mip);
+            bytes += static_cast<uint64_t>(mw) * static_cast<uint64_t>(mh) * static_cast<uint64_t>(md) * bpp * layers;
+        }
+        return bytes;
+    }
+
+    void Texture::InitializeStreamingMetadata()
+    {
+        const uint32_t totalMips = std::max(1u, m_CreateInfo.mipLevels);
+        m_TailMipOffset = 0;
+        if (!m_CreateInfo.isRenderTarget && !m_CreateInfo.isCubeMap && m_CreateInfo.dimension == nri::TextureType::TEXTURE_2D
+            && m_CreateInfo.width >= 256 && m_CreateInfo.height >= 256 && totalMips >= 4)
+        {
+            m_StreamingEnabled = true;
+            uint32_t mip = 0;
+            while (mip + 1u < totalMips && (std::max(m_CreateInfo.width >> mip, m_CreateInfo.height >> mip) > 64u))
+            {
+                ++mip;
+            }
+            m_TailMipOffset = mip;
+        }
+        m_ResidentMipOffset = std::min(m_ResidentMipOffset, m_TailMipOffset);
+        m_EstimatedGPUBytes = CalculateEstimatedGPUBytes(m_ResidentMipOffset);
+    }
+
+    bool Texture::SetResidentMipOffset(uint32_t newMipOffset)
+    {
+        if (m_TailMipOffset == 0 && !m_StreamingEnabled)
+            InitializeStreamingMetadata();
+
+        const uint32_t totalMips = std::max(1u, m_CreateInfo.mipLevels);
+        const uint32_t clamped = std::min(newMipOffset, std::min(m_TailMipOffset, totalMips - 1u));
+        const uint64_t newBytes = CalculateEstimatedGPUBytes(clamped);
+
+        if (clamped == m_ResidentMipOffset && m_EstimatedGPUBytes == newBytes)
+            return false;
+
+        m_ResidentMipOffset = clamped;
+        m_EstimatedGPUBytes = newBytes;
+
+        // If a GPU handle exists, update its SRV mipOffset view and re-register bindless slot
+        auto *dm = DeviceManager::GetInstance();
+        nri::Device *device = dm ? dm->GetDevice() : nullptr;
+        if (device && m_Handle)
+        {
+            const auto &nri = dm->GetCoreInterface();
+            const auto &desc = nri.GetTextureDesc(*m_Handle);
+            if ((desc.usage & nri::TextureUsageBits::SHADER_RESOURCE) != 0)
+            {
+                nri::TextureViewDesc srvDesc = {};
+                srvDesc.texture = m_Handle;
+                srvDesc.type = m_CreateInfo.isCubeMap
+                    ? ((m_CreateInfo.arraySize > 6) ? nri::TextureView::TEXTURE_CUBE_ARRAY : nri::TextureView::TEXTURE_CUBE)
+                    : ((m_CreateInfo.arraySize > 1) ? nri::TextureView::TEXTURE_ARRAY : nri::TextureView::TEXTURE);
+                srvDesc.layerOffset = 0;
+                srvDesc.layerNum = nri::REMAINING;
+                srvDesc.format = m_CreateInfo.format;
+                srvDesc.mipOffset = static_cast<nri::Dim_t>(m_ResidentMipOffset);
+                srvDesc.mipNum = static_cast<nri::Dim_t>(totalMips - m_ResidentMipOffset);
+                srvDesc.planes = nri::PlaneBits::ALL;
+
+                nri::Descriptor *newSRV = nullptr;
+                if (nri.CreateTextureView(srvDesc, newSRV) == nri::Result::SUCCESS && newSRV)
+                {
+                    nri::Descriptor *oldSRV = m_ShaderResourceView;
+                    m_ShaderResourceView = newSRV;
+                    if (m_BindlessIndex != 0xFFFFFFFF)
+                    {
+                        BindlessSystem::UpdateTexture(m_BindlessIndex, m_ShaderResourceView);
+                    }
+                    if (oldSRV)
+                    {
+                        RetireDescriptor(oldSRV);
+                    }
+                }
+            }
+        }
+
+        return true;
     }
 }

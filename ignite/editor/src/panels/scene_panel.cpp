@@ -2705,6 +2705,20 @@ namespace ignite
                     },
                     "Clear Static Mesh", "StaticMeshSlot");
 
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("Forced LOD");
+                ImGui::SameLine(UI::defColWidth);
+                ImGui::SetNextItemWidth(-1.0f);
+                ImGui::DragInt("##StaticMeshForcedLOD", &c.forcedLOD, 0.1f, -1, 7);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("-1 = Auto by screen size, 0..7 = Force specific LOD level");
+
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("LOD Bias");
+                ImGui::SameLine(UI::defColWidth);
+                ImGui::SetNextItemWidth(-1.0f);
+                ImGui::DragFloat("##StaticMeshLODBias", &c.lodBias, 0.05f, -4.0f, 4.0f);
+
                 if (c.handle != AssetHandle(0))
                 {
                     Ref<StaticMesh> sm = assetManager->GetAsset<StaticMesh>(c.handle);
@@ -5495,7 +5509,7 @@ namespace ignite
                 if (ImGui::TreeNodeEx("Terrain Tools", ImGuiTreeNodeFlags_DefaultOpen))
                 {
                     const int curTool = static_cast<int>(m_TerrainEditor.toolMode);
-                    static const char *toolLabels[] = { "Off", "Sculpt", "Paint", "Foliage" };
+                    static const char *toolLabels[] = { "Off", "Sculpt", "Paint", "Foliage", "Hole" };
                     int nextTool = curTool;
                     if (UI::DrawComboBox("Tool Mode", toolLabels, IM_ARRAYSIZE(toolLabels), &nextTool))
                     {

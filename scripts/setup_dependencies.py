@@ -210,7 +210,8 @@ def install_fidelity_fx(target_directory):
 
     if not utils.get_env_variable("AMD_FIDELITY_FX_SDK"):
         utils.set_env_variable("AMD_FIDELITY_FX_SDK", str(target_directory / f"FidelityFX-SDK-{fidelity_fx_version}"))
-        print(f"AMD_FIDELITY_FX_SDK set to {os.environ['AMD_FIDELITY_FX_SDK']}")
+        env_path = os.environ.get("AMD_FIDELITY_FX_SDK", "")
+        print(f"AMD_FIDELITY_FX_SDK set to {str(env_path)}")
 
     print("AMD Fidelity FX Installed")
     return target_directory

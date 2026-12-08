@@ -420,4 +420,51 @@ namespace ignite::physics
 	{
 		return m_BodyInterface;
 	}
+
+	void JoltPhysics::DrawDebug(const std::function<void(const glm::vec3 &, const glm::vec3 &, const glm::vec4 &)> &drawLineFn,
+		const PhysicsDebugDrawSettings &settings)
+	{
+		if (!drawLineFn)
+			return;
+
+#ifdef JPH_DEBUG_RENDERER
+		if (!m_DebugRenderer)
+			m_DebugRenderer = CreateScope<JoltDebugRenderer>();
+
+		m_DebugRenderer->SetDrawLineCallback(drawLineFn);
+
+		JPH::BodyManager::DrawSettings drawSettings;
+		drawSettings.mDrawShape = settings.drawShapes;
+		drawSettings.mDrawShapeWireframe = settings.wireframe;
+		drawSettings.mDrawBoundingBox = settings.drawBoundingBoxes;
+		drawSettings.mDrawVelocity = settings.drawVelocity;
+		m_PhysicsSystem.DrawBodies(drawSettings, m_DebugRenderer.get());
+
+		if (settings.drawConstraints)
+			m_PhysicsSystem.DrawConstraints(m_DebugRenderer.get());
+#else
+		(void)settings;
+		JPH::BodyIDVector bodyIDs;
+		m_PhysicsSystem.GetBodies(bodyIDs);
+		const glm::vec4 color(0.2f, 0.9f, 0.35f, 1.0f);
+		for (const JPH::BodyID &id : bodyIDs)
+		{
+			JPH::BodyLockRead lock(m_PhysicsSystem.GetBodyLockInterface(), id);
+			if (!lock.Succeeded())
+				continue;
+			const JPH::AABox box = lock.GetBody().GetWorldSpaceBounds();
+			const glm::vec3 bmin(box.mMin.GetX(), box.mMin.GetY(), box.mMin.GetZ());
+			const glm::vec3 bmax(box.mMax.GetX(), box.mMax.GetY(), box.mMax.GetZ());
+			const glm::vec3 p[8] = {
+				{ bmin.x, bmin.y, bmin.z }, { bmax.x, bmin.y, bmin.z },
+				{ bmax.x, bmax.y, bmin.z }, { bmin.x, bmax.y, bmin.z },
+				{ bmin.x, bmin.y, bmax.z }, { bmax.x, bmin.y, bmax.z },
+				{ bmax.x, bmax.y, bmax.z }, { bmin.x, bmax.y, bmax.z }
+			};
+			constexpr int e[12][2] = { {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7} };
+			for (const auto &edge : e)
+				drawLineFn(p[edge[0]], p[edge[1]], color);
+		}
+#endif
+	}
 }

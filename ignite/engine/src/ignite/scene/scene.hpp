@@ -176,6 +176,11 @@ namespace ignite
         SceneAssetLoadProgress GetAssetLoadProgress() const;
         bool IsReadyToPlay() const;
 
+        // World Partition sub-scene streaming mount/unmount
+        std::vector<UUID> MergeSubScene(const Ref<Scene> &subScene, UUID cellId);
+        uint32_t UnloadSubScene(UUID cellId);
+        bool IsCellMounted(UUID cellId) const;
+
         float timeInSeconds = 0.0f;
         bool showDebugEntityNames = false;
 
@@ -213,6 +218,7 @@ namespace ignite
         uint64_t m_StepFrame = 0;
         SignalToken m_AssetChangeToken = kInvalidSignalToken;
         ESceneState m_State = ESceneState::Stop;
+        std::unordered_map<UUID, std::vector<UUID>> m_StreamedCellEntities;
         ESceneState m_PreviousState = ESceneState::Stop;
 
         std::unordered_map<AssetHandle, Ref<Asset>> m_LoadedAssets;

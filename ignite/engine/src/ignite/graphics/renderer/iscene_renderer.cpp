@@ -715,6 +715,7 @@ namespace ignite
             sr.AddKeyValue("GIModeOverride", giModeOverride);
             sr.AddKeyValue("AOModeOverride", aoModeOverride);
             sr.AddKeyValue("EnableDepthPrepass", enableDepthPrepass);
+            sr.AddKeyValue("EnableGPUCulling", enableGPUCulling);
             sr.AddKeyValue("EnableSpecularAA", enableSpecularAA);
             sr.AddKeyValue("EnableSSR", enableSSR);
             sr.AddKeyValue("EnableBloom", enableBloom);
@@ -787,6 +788,7 @@ namespace ignite
                     scalability.ambientOcclusion = static_cast<AOMode>(aoModeOverride);
             }
             if (sr["EnableDepthPrepass"]) enableDepthPrepass = sr["EnableDepthPrepass"].as<bool>();
+            if (sr["EnableGPUCulling"]) enableGPUCulling = sr["EnableGPUCulling"].as<bool>();
             if (sr["EnableSpecularAA"]) enableSpecularAA = sr["EnableSpecularAA"].as<bool>();
             if (sr["EnableSSR"]) enableSSR = sr["EnableSSR"].as<bool>();
             if (sr["EnableBloom"]) enableBloom = sr["EnableBloom"].as<bool>();

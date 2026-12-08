@@ -131,8 +131,227 @@ namespace ignite
         {
             AssetHandle skeletonHandle = AssetHandle(0);
             Ref<Skeleton> cachedSkeleton;
-			float previewColumnWidth = 0.0f;
+            float previewColumnWidth = 0.0f;
+            int previewLODMode = -1; // -1 = Auto
+            bool previewWireframe = false;
+            MeshOptimizerStats lastOptimizeStats{};
+            bool hasOptimizeStats = false;
         };
+
+        template<typename MeshT>
+        static void DrawMeshPreviewHUD(const UI::AssetEditorData &assetData, const Ref<MeshT> &mesh, MeshEditorState &editorState, ImVec2 viewportMin)
+        {
+            if (!assetData.sceneData.sceneRenderer || !mesh)
+                return;
+
+            const auto &sr = assetData.sceneData.sceneRenderer;
+            const uint32_t lodCount = std::max(1u, mesh->GetLODCount());
+            const uint32_t activeLOD = sr->GetLastPreviewLOD();
+            const uint32_t tris = sr->GetLastPreviewTriangleCount();
+            const uint32_t verts = sr->GetLastPreviewVertexCount();
+            const float screenPct = sr->GetLastPreviewScreenSize() * 100.0f;
+
+            const std::string hudText = std::format(
+                "LOD {} / {} ({})\nTris: {} | Verts: {}\nScreen Size: {:.1f}%",
+                activeLOD,
+                lodCount,
+                editorState.previewLODMode < 0 ? "Auto" : "Forced",
+                tris,
+                verts,
+                screenPct);
+
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            const ImVec2 pad(8.0f, 6.0f);
+            const ImVec2 textSize = ImGui::CalcTextSize(hudText.c_str());
+            const ImVec2 boxMin(viewportMin.x + 10.0f, viewportMin.y + 10.0f);
+            const ImVec2 boxMax(boxMin.x + textSize.x + pad.x * 2.0f, boxMin.y + textSize.y + pad.y * 2.0f);
+            dl->AddRectFilled(boxMin, boxMax, IM_COL32(16, 18, 22, 195), 4.0f);
+            dl->AddRect(boxMin, boxMax, IM_COL32(90, 100, 120, 140), 4.0f);
+            dl->AddText(ImVec2(boxMin.x + pad.x, boxMin.y + pad.y), IM_COL32(230, 235, 245, 255), hudText.c_str());
+        }
+
+        template<typename MeshT>
+        static void DrawMeshOptimizerAndLODPanel(const Ref<MeshT> &mesh, MeshEditorState &editorState, UI::AssetEditorData &assetData)
+        {
+            if (!mesh)
+                return;
+
+            if (assetData.sceneData.sceneRenderer)
+            {
+                assetData.sceneData.sceneRenderer->SetPreviewForcedLOD(editorState.previewLODMode);
+                assetData.sceneData.sceneRenderer->SetPreviewWireframe(editorState.previewWireframe);
+            }
+
+            const uint32_t lodCount = std::max(1u, mesh->GetLODCount());
+            if (editorState.previewLODMode >= static_cast<int>(lodCount))
+                editorState.previewLODMode = -1;
+
+            // Preview toolbar
+            ImGui::SeparatorText("Preview Controls");
+            std::string previewLabel = (editorState.previewLODMode < 0)
+                ? "Auto"
+                : std::format("LOD {}", editorState.previewLODMode);
+            ImGui::SetNextItemWidth(140.0f);
+            if (ImGui::BeginCombo("Preview LOD", previewLabel.c_str()))
+            {
+                if (ImGui::Selectable("Auto", editorState.previewLODMode == -1))
+                    editorState.previewLODMode = -1;
+                for (uint32_t l = 0; l < lodCount; ++l)
+                {
+                    const std::string itemLabel = std::format("LOD {}", l);
+                    if (ImGui::Selectable(itemLabel.c_str(), editorState.previewLODMode == static_cast<int>(l)))
+                        editorState.previewLODMode = static_cast<int>(l);
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("Wireframe", &editorState.previewWireframe);
+
+            if (ImGui::TreeNodeEx("Mesh Optimization (meshoptimizer)", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                ImGui::Text("Submeshes: %zu | Vertices: %u | Base Tris: %u",
+                    mesh->GetMeshInstances().size(),
+                    mesh->GetTotalVertexCount(),
+                    mesh->GetTotalTriangleCount(0));
+
+                if (ImGui::Button("Optimize Mesh"))
+                {
+                    editorState.lastOptimizeStats = mesh->OptimizeMesh();
+                    editorState.hasOptimizeStats = true;
+                    mesh->SetDirtyFlag(true);
+                }
+
+                if (editorState.hasOptimizeStats)
+                {
+                    const auto &st = editorState.lastOptimizeStats;
+                    ImGui::TextDisabled("Vertices: %u -> %u", st.verticesBefore, st.verticesAfter);
+                    ImGui::TextDisabled("ACMR: %.3f -> %.3f | ATVR: %.3f -> %.3f",
+                        st.acmrBefore, st.acmrAfter, st.atvrBefore, st.atvrAfter);
+                }
+                ImGui::TreePop();
+            }
+
+            if (ImGui::TreeNodeEx("LOD Settings & Generation", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                MeshLODSettings &lodSettings = mesh->GetLODSettings();
+                bool settingsChanged = false;
+
+                int targetLodCount = static_cast<int>(lodSettings.lodCount);
+                if (ImGui::SliderInt("LOD Count", &targetLodCount, 1, 8))
+                {
+                    lodSettings.lodCount = static_cast<uint32_t>(std::clamp(targetLodCount, 1, 8));
+                    while (lodSettings.levels.size() + 1u < lodSettings.lodCount)
+                    {
+                        const uint32_t idx = static_cast<uint32_t>(lodSettings.levels.size() + 1u);
+                        MeshLODGenConfig cfg;
+                        cfg.targetRatio = std::max(0.05f, std::pow(0.5f, static_cast<float>(idx)));
+                        cfg.screenSizeThreshold = std::max(0.01f, 0.35f * std::pow(0.45f, static_cast<float>(idx - 1u)));
+                        cfg.maxError = std::min(0.25f, 0.01f * std::pow(2.0f, static_cast<float>(idx - 1u)));
+                        cfg.allowSloppyFallback = false;
+                        lodSettings.levels.push_back(cfg);
+                    }
+                    settingsChanged = true;
+                }
+                if (ImGui::DragFloat("LOD Bias", &lodSettings.lodBias, 0.05f, -4.0f, 4.0f))
+                    settingsChanged = true;
+                if (ImGui::DragInt("Default Forced LOD", &lodSettings.forcedLOD, 0.1f, -1, 7))
+                    settingsChanged = true;
+
+                const uint32_t baseTris = std::max(1u, mesh->GetTotalTriangleCount(0));
+                if (ImGui::BeginTable("##lod_levels_table", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
+                {
+                    ImGui::TableSetupColumn("LOD", ImGuiTableColumnFlags_WidthFixed, 42.0f);
+                    ImGui::TableSetupColumn("Tris (%)", ImGuiTableColumnFlags_WidthFixed, 82.0f);
+                    ImGui::TableSetupColumn("Ratio");
+                    ImGui::TableSetupColumn("Screen");
+                    ImGui::TableSetupColumn("MaxErr");
+                    ImGui::TableSetupColumn("Act", ImGuiTableColumnFlags_WidthFixed, 54.0f);
+                    ImGui::TableHeadersRow();
+
+                    for (uint32_t l = 0; l < lodSettings.lodCount; ++l)
+                    {
+                        ImGui::TableNextRow();
+                        ImGui::PushID(static_cast<int>(l));
+
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::Text("LOD %u", l);
+
+                        const uint32_t triCount = (l < lodCount) ? mesh->GetTotalTriangleCount(l) : 0u;
+                        const float pct = (static_cast<float>(triCount) / static_cast<float>(baseTris)) * 100.0f;
+                        ImGui::TableSetColumnIndex(1);
+                        if (l < lodCount)
+                            ImGui::Text("%u (%.0f%%)", triCount, pct);
+                        else
+                            ImGui::TextDisabled("N/A");
+
+                        ImGui::TableSetColumnIndex(2);
+                        if (l == 0)
+                        {
+                            ImGui::TextDisabled("1.00");
+                        }
+                        else if (l - 1u < lodSettings.levels.size())
+                        {
+                            ImGui::SetNextItemWidth(-1.0f);
+                            if (ImGui::DragFloat("##ratio", &lodSettings.levels[l - 1u].targetRatio, 0.01f, 0.02f, 0.98f, "%.2f"))
+                                settingsChanged = true;
+                        }
+
+                        ImGui::TableSetColumnIndex(3);
+                        if (l == 0)
+                        {
+                            ImGui::TextDisabled("1.00");
+                        }
+                        else if (l - 1u < lodSettings.levels.size())
+                        {
+                            ImGui::SetNextItemWidth(-1.0f);
+                            if (ImGui::DragFloat("##screen", &lodSettings.levels[l - 1u].screenSizeThreshold, 0.005f, 0.005f, 1.0f, "%.3f"))
+                                settingsChanged = true;
+                        }
+
+                        ImGui::TableSetColumnIndex(4);
+                        if (l == 0)
+                        {
+                            ImGui::TextDisabled("-");
+                        }
+                        else if (l - 1u < lodSettings.levels.size())
+                        {
+                            ImGui::SetNextItemWidth(-1.0f);
+                            if (ImGui::DragFloat("##err", &lodSettings.levels[l - 1u].maxError, 0.001f, 0.001f, 0.5f, "%.3f"))
+                                settingsChanged = true;
+                        }
+
+                        ImGui::TableSetColumnIndex(5);
+                        if (ImGui::SmallButton("View"))
+                        {
+                            editorState.previewLODMode = static_cast<int>(l);
+                        }
+
+                        ImGui::PopID();
+                    }
+                    ImGui::EndTable();
+                }
+
+                if (ImGui::Button("Generate LODs"))
+                {
+                    mesh->GenerateLODs(&lodSettings);
+                    mesh->SetDirtyFlag(true);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Clear LODs"))
+                {
+                    mesh->ClearLODs();
+                    editorState.previewLODMode = -1;
+                    mesh->SetDirtyFlag(true);
+                }
+
+                if (settingsChanged)
+                {
+                    mesh->SetDirtyFlag(true);
+                }
+
+                ImGui::TreePop();
+            }
+        }
 
         static std::unordered_map<uint64_t, MaterialEditorState> s_MaterialEditorState;
         static std::unordered_map<uint64_t, SkeletonPreviewEditorState> s_SkeletonPreviewEditorState;
@@ -3805,6 +4024,7 @@ namespace ignite
 						ImGui::BeginChild("##mesh_preview_column", ImVec2(editorState.previewColumnWidth, 0.0f), ImGuiChildFlags_None);
 						ImGui::BeginChild("##mesh_preview_viewport", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
 						{
+							const ImVec2 viewportMin = ImGui::GetCursorScreenPos();
 							const ImVec2 viewportSize = ImGui::GetContentRegionAvail();
 							assetData.sceneData.viewportWidth = std::max(1u, static_cast<uint32_t>(viewportSize.x));
 							assetData.sceneData.viewportHeight = std::max(1u, static_cast<uint32_t>(viewportSize.y));
@@ -3819,6 +4039,7 @@ namespace ignite
 								ImGui::Dummy(viewportSize);
 								assetData.sceneData.viewportHovered = ImGui::IsItemHovered();
 							}
+							DrawMeshPreviewHUD(assetData, mesh, editorState, viewportMin);
 						}
                         ImGui::EndChild();
                         ImGui::EndChild();
@@ -3846,6 +4067,7 @@ namespace ignite
                         ImGui::BeginChild("##mesh_controls_column", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
 						{
                             assetData.DrawSceneDetails();
+                            DrawMeshOptimizerAndLODPanel(mesh, editorState, assetData);
 
 							// Asset details
 							if (ImGui::TreeNodeEx("Static Mesh Details", ImGuiTreeNodeFlags_DefaultOpen))
@@ -4317,6 +4539,9 @@ namespace ignite
                                             meshEditorState.cachedSkeleton = (skeletonHandle != AssetHandle(0)) ? assetManager->GetAsset<Skeleton>(skeletonHandle) : nullptr;
                                             skeleton = meshEditorState.cachedSkeleton;
                                         }
+
+                                        ImGui::SeparatorText("LOD & Optimization");
+                                        DrawMeshOptimizerAndLODPanel(mesh, meshEditorState, assetData);
 
                                         ImGui::SeparatorText("Details");
                                         const auto &meshInstances = mesh->GetMeshInstances();

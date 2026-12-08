@@ -68,6 +68,15 @@ namespace ignite
             uint32_t alphaW = 0,
             uint32_t alphaH = 0);
 
+        static bool ApplyHoleBrush(
+            TerrainData &data,
+            const TerrainBrush &brush,
+            glm::vec2 localXZ,
+            bool fillRestore = false,
+            const std::vector<uint8_t> *alphaData = nullptr,
+            uint32_t alphaW = 0,
+            uint32_t alphaH = 0);
+
         static void BakeAutoRulesToSplat(TerrainData &data);
 
         enum class BrushPreset

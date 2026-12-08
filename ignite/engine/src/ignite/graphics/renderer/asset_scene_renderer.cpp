@@ -346,8 +346,12 @@ namespace ignite
 
         if (hasMeshPreview)
         {
-            DrawPreviewStaticMesh(cmd, sceneRT.get(), frameContext, *uniforms);
-            DrawPreviewSkeletalMesh(cmd, sceneRT.get(), frameContext, *uniforms);
+            m_LastPreviewLOD = 0;
+            m_LastPreviewScreenSize = 1.0f;
+            m_LastPreviewTriangleCount = 0;
+            m_LastPreviewVertexCount = 0;
+            DrawPreviewStaticMesh(cmd, camera, sceneRT.get(), frameContext, *uniforms);
+            DrawPreviewSkeletalMesh(cmd, camera, sceneRT.get(), frameContext, *uniforms);
         }
 
         if (m_PreviewWidget)
@@ -545,11 +549,12 @@ namespace ignite
     }
 
     template<typename MeshT>
-    void AssetSceneRenderer::DrawPreviewMeshImpl(const Ref<MeshT> &mesh, nri::CommandBuffer *cmd, RenderTarget *rt,
+    void AssetSceneRenderer::DrawPreviewMeshImpl(const Ref<MeshT> &mesh, nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt,
         FrameContext *frameContext, PreviewFrameUniforms &uniforms,
         const char *vertexShaderPath, const char *pixelShaderPath, EBindingLayout meshBindingLayout,
         std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &opaqueCache,
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &transparentCache)
+        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &transparentCache,
+        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &wireframeCache)
     {
         constexpr bool isSkeletal = std::is_same_v<MeshT, SkeletalMesh>;
 
@@ -568,9 +573,28 @@ namespace ignite
         for (auto &meshInstance : mesh->GetMeshInstances())
         {
             auto &primitive = meshInstance->GetPrimitive();
-            if (primitive && (!primitive->vertexBuffer || !primitive->indexBuffer))
+            if (!primitive)
+                continue;
+            bool needsWrite = (!primitive->vertexBuffer || !primitive->indexBuffer);
+            if (!needsWrite)
+            {
+                for (const auto &lod : primitive->lods)
+                {
+                    if (!lod.indices.empty() && !lod.indexBuffer)
+                    {
+                        needsWrite = true;
+                        break;
+                    }
+                }
+            }
+            if (needsWrite)
                 primitive->WriteBuffer(cmd);
         }
+
+        const float projScaleY = camera ? std::abs(camera->GetProjection()[1][1]) : 1.0f;
+        const glm::vec3 camPos = camera ? camera->position : glm::vec3(0.0f);
+        const float screenSize = MeshOptimizer::ComputeProjectedScreenSize(mesh->localAABB, camPos, projScaleY);
+        m_LastPreviewScreenSize = screenSize;
 
         // Pre-build bone matrix array (only for skeletal meshes)
         glm::mat4 bones[MAX_BONES];
@@ -626,7 +650,9 @@ namespace ignite
 
             const MaterialType materialType = material ? material->GetType() : m_RuntimeMaterial->GetType();
             const bool isTransparent = materialType == MaterialType::Transparent;
-            auto &pipelineCache = isTransparent ? transparentCache : opaqueCache;
+            auto &pipelineCache = m_PreviewWireframe
+                ? wireframeCache
+                : (isTransparent ? transparentCache : opaqueCache);
 
             Ref<GraphicsPipeline> geopPipeline;
             if (auto it = pipelineCache.find(rt); it != pipelineCache.end())
@@ -638,12 +664,12 @@ namespace ignite
                 GraphicsPipelineParams params;
                 params.enableDepthTest = true;
                 params.enableDepthStencil = false;
-                params.fillMode = nri::FillMode::SOLID;
+                params.fillMode = m_PreviewWireframe ? nri::FillMode::WIREFRAME : nri::FillMode::SOLID;
                 params.cullMode = nri::CullMode::NONE;
                 params.depthFunc = nri::CompareOp::LESS_EQUAL;
-                params.enableBlend = isTransparent;
+                params.enableBlend = (!m_PreviewWireframe && isTransparent);
 
-                if (isTransparent)
+                if (params.enableBlend)
                 {
                     params.srcBlend = nri::BlendFactor::SRC_ALPHA;
                     params.destBlend = nri::BlendFactor::ONE_MINUS_SRC_ALPHA;
@@ -724,13 +750,31 @@ namespace ignite
                 nri.CmdSetDescriptorSet(*cmd, set1);
                 nri.CmdSetDescriptorSet(*cmd, set2);
 
+                std::vector<float> thresholds;
+                thresholds.reserve(primitive->lods.size());
+                for (const auto &lvl : primitive->lods)
+                    thresholds.push_back(lvl.screenSizeThreshold);
+
+                const uint32_t selectedLOD = MeshOptimizer::SelectLOD(
+                    mesh->GetLODSettings(),
+                    primitive->GetLODCount(),
+                    thresholds,
+                    screenSize,
+                    0.0f,
+                    m_PreviewForcedLOD,
+                    0.0f);
+                const Ref<IndexBuffer> activeIndexBuffer = primitive->GetLODIndexBuffer(selectedLOD);
+                m_LastPreviewLOD = std::max(m_LastPreviewLOD, selectedLOD);
+                m_LastPreviewVertexCount += static_cast<uint32_t>(primitive->vertices.size());
+                m_LastPreviewTriangleCount += activeIndexBuffer ? (activeIndexBuffer->GetCount() / 3u) : primitive->GetLODTriangleCount(selectedLOD);
+
                 constexpr uint32_t vertexStride = isSkeletal ? static_cast<uint32_t>(sizeof(VertexMeshAnim)) : static_cast<uint32_t>(sizeof(VertexMeshStatic));
                 nri::VertexBufferDesc vbDesc = {};
                 vbDesc.buffer = primitive->vertexBuffer->GetHandle();
                 vbDesc.offset = 0;
                 vbDesc.stride = vertexStride;
                 nri.CmdSetVertexBuffers(*cmd, 0, &vbDesc, 1);
-                nri.CmdSetIndexBuffer(*cmd, *primitive->indexBuffer->GetHandle(), 0, nri::IndexType::UINT32);
+                nri.CmdSetIndexBuffer(*cmd, *activeIndexBuffer->GetHandle(), 0, nri::IndexType::UINT32);
 
                 // Push the object ID to the shader via push constants
                 const uint32_t rootConstantVal = isSkeletal ? PushConstant_ObjectIndex : baseOffset;
@@ -743,7 +787,7 @@ namespace ignite
                 nri.CmdSetRootConstants(*cmd, rootConstDesc);
 
                 nri::DrawIndexedDesc drawDesc = {};
-                drawDesc.indexNum = primitive->indexBuffer->GetCount();
+                drawDesc.indexNum = activeIndexBuffer->GetCount();
                 drawDesc.instanceNum = 1;
                 nri.CmdDrawIndexed(*cmd, drawDesc);
             }
@@ -758,28 +802,30 @@ namespace ignite
     // Uses the static-mesh shaders and its own pipeline cache pair so it never
     // collides with the skeletal-mesh pipeline cache.
     // ---------------------------------------------------------------------------
-    void AssetSceneRenderer::DrawPreviewStaticMesh(nri::CommandBuffer *cmd, RenderTarget *rt, FrameContext *frameContext, PreviewFrameUniforms &uniforms)
+    void AssetSceneRenderer::DrawPreviewStaticMesh(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt, FrameContext *frameContext, PreviewFrameUniforms &uniforms)
     {
-        DrawPreviewMeshImpl(m_PreviewStaticMesh, cmd, rt, frameContext, uniforms,
+        DrawPreviewMeshImpl(m_PreviewStaticMesh, cmd, camera, rt, frameContext, uniforms,
             "resources/shaders/mesh_static.vertex.hlsl",
             "resources/shaders/mesh_static.pixel.hlsl",
             EBindingLayout::MESH_STATIC,
             m_StaticGeometryPipelineCache,
-            m_StaticTransparentPipelineCache);
+            m_StaticTransparentPipelineCache,
+            m_StaticWireframePipelineCache);
     }
 
     // ---------------------------------------------------------------------------
     // DrawPreviewSkeletalMesh — delegates to the generic template.
     // Uses the animated-mesh shaders and its own pipeline cache pair.
     // ---------------------------------------------------------------------------
-    void AssetSceneRenderer::DrawPreviewSkeletalMesh(nri::CommandBuffer *cmd, RenderTarget *rt, FrameContext *frameContext, PreviewFrameUniforms &uniforms)
+    void AssetSceneRenderer::DrawPreviewSkeletalMesh(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt, FrameContext *frameContext, PreviewFrameUniforms &uniforms)
     {
-        DrawPreviewMeshImpl(m_PreviewSkeletalMesh, cmd, rt, frameContext, uniforms,
+        DrawPreviewMeshImpl(m_PreviewSkeletalMesh, cmd, camera, rt, frameContext, uniforms,
             "resources/shaders/mesh_anim.vertex.hlsl",
             "resources/shaders/mesh_anim.pixel.hlsl",
             EBindingLayout::MESH_ANIM,
             m_SkeletalGeometryPipelineCache,
-            m_SkeletalTransparentPipelineCache);
+            m_SkeletalTransparentPipelineCache,
+            m_SkeletalWireframePipelineCache);
     }
 
     // ---------------------------------------------------------------------------

@@ -799,6 +799,159 @@ namespace ignite
         return !outVertices.empty() && !outIndices.empty();
     }
 
+    template<typename MeshInstanceT>
+    static MeshOptimizerStats OptimizeMeshInstances(std::vector<Ref<MeshInstanceT>> &instances)
+    {
+        MeshOptimizerStats totalStats;
+        uint32_t optimizedCount = 0;
+        for (const auto &inst : instances)
+        {
+            if (!inst)
+                continue;
+            auto &prim = inst->GetPrimitive();
+            if (!prim || prim->vertices.empty() || prim->indices.empty())
+                continue;
+
+            MeshOptimizerStats s;
+            if (MeshOptimizer::OptimizePrimitive(*prim, &s))
+            {
+                totalStats.verticesBefore += s.verticesBefore;
+                totalStats.verticesAfter += s.verticesAfter;
+                totalStats.trianglesBefore += s.trianglesBefore;
+                totalStats.trianglesAfter += s.trianglesAfter;
+                totalStats.acmrBefore += s.acmrBefore;
+                totalStats.acmrAfter += s.acmrAfter;
+                totalStats.atvrBefore += s.atvrBefore;
+                totalStats.atvrAfter += s.atvrAfter;
+                ++optimizedCount;
+            }
+        }
+        if (optimizedCount > 0)
+        {
+            totalStats.acmrBefore /= static_cast<float>(optimizedCount);
+            totalStats.acmrAfter /= static_cast<float>(optimizedCount);
+            totalStats.atvrBefore /= static_cast<float>(optimizedCount);
+            totalStats.atvrAfter /= static_cast<float>(optimizedCount);
+        }
+        return totalStats;
+    }
+
+    MeshOptimizerStats StaticMesh::OptimizeMesh()
+    {
+        MeshOptimizerStats stats = OptimizeMeshInstances(m_MeshInstances);
+        if (m_LODSettings.autoGenerateLODs && m_LODSettings.lodCount > 1)
+        {
+            GenerateLODs(&m_LODSettings);
+        }
+        InvalidateGPUBuffers();
+        return stats;
+    }
+
+    void StaticMesh::GenerateLODs(const MeshLODSettings *overrideSettings)
+    {
+        if (overrideSettings)
+        {
+            m_LODSettings = *overrideSettings;
+        }
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (!inst || !inst->GetPrimitive())
+                continue;
+            MeshOptimizer::GenerateLODs(*inst->GetPrimitive(), m_LODSettings);
+        }
+        InvalidateGPUBuffers();
+    }
+
+    void StaticMesh::ClearLODs()
+    {
+        auto *am = AssetManager::GetInstance();
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive())
+            {
+                auto &prim = inst->GetPrimitive();
+                if (am)
+                {
+                    for (auto &lod : prim->lods)
+                    {
+                        if (lod.indexBuffer)
+                            am->DeferReleaseResource(std::move(lod.indexBuffer));
+                    }
+                }
+                prim->lods.clear();
+            }
+        }
+    }
+
+    uint32_t StaticMesh::GetLODCount() const
+    {
+        uint32_t maxLod = 1u;
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive())
+            {
+                maxLod = std::max(maxLod, inst->GetPrimitive()->GetLODCount());
+            }
+        }
+        return maxLod;
+    }
+
+    uint32_t StaticMesh::GetTotalVertexCount() const
+    {
+        uint32_t total = 0u;
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive())
+            {
+                total += static_cast<uint32_t>(inst->GetPrimitive()->vertices.size());
+            }
+        }
+        return total;
+    }
+
+    uint32_t StaticMesh::GetTotalTriangleCount(uint32_t lod) const
+    {
+        uint32_t total = 0u;
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive())
+            {
+                total += inst->GetPrimitive()->GetLODTriangleCount(lod);
+            }
+        }
+        return total;
+    }
+
+    void StaticMesh::InvalidateGPUBuffers()
+    {
+        auto *am = AssetManager::GetInstance();
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive())
+            {
+                auto &prim = inst->GetPrimitive();
+                if (am)
+                {
+                    if (prim->vertexBuffer) am->DeferReleaseResource(std::move(prim->vertexBuffer));
+                    if (prim->indexBuffer) am->DeferReleaseResource(std::move(prim->indexBuffer));
+                    for (auto &lod : prim->lods)
+                    {
+                        if (lod.indexBuffer) am->DeferReleaseResource(std::move(lod.indexBuffer));
+                    }
+                }
+                else
+                {
+                    prim->vertexBuffer.reset();
+                    prim->indexBuffer.reset();
+                    for (auto &lod : prim->lods)
+                    {
+                        lod.indexBuffer.reset();
+                    }
+                }
+            }
+        }
+    }
+
     // ===================================
     // Skeletal Mesh
     // ===================================
@@ -937,6 +1090,122 @@ namespace ignite
         }
 
         return !outVertices.empty() && !outIndices.empty();
+    }
+
+    MeshOptimizerStats SkeletalMesh::OptimizeMesh()
+    {
+        MeshOptimizerStats stats = OptimizeMeshInstances(m_MeshInstances);
+        if (m_LODSettings.autoGenerateLODs && m_LODSettings.lodCount > 1)
+        {
+            GenerateLODs(&m_LODSettings);
+        }
+        InvalidateGPUBuffers();
+        return stats;
+    }
+
+    void SkeletalMesh::GenerateLODs(const MeshLODSettings *overrideSettings)
+    {
+        if (overrideSettings)
+        {
+            m_LODSettings = *overrideSettings;
+        }
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (!inst || !inst->GetPrimitive())
+                continue;
+            MeshOptimizer::GenerateLODs(*inst->GetPrimitive(), m_LODSettings);
+        }
+        InvalidateGPUBuffers();
+    }
+
+    void SkeletalMesh::ClearLODs()
+    {
+        auto *am = AssetManager::GetInstance();
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive())
+            {
+                auto &prim = inst->GetPrimitive();
+                if (am)
+                {
+                    for (auto &lod : prim->lods)
+                    {
+                        if (lod.indexBuffer)
+                            am->DeferReleaseResource(std::move(lod.indexBuffer));
+                    }
+                }
+                prim->lods.clear();
+            }
+        }
+    }
+
+    uint32_t SkeletalMesh::GetLODCount() const
+    {
+        uint32_t maxLod = 1u;
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive())
+            {
+                maxLod = std::max(maxLod, inst->GetPrimitive()->GetLODCount());
+            }
+        }
+        return maxLod;
+    }
+
+    uint32_t SkeletalMesh::GetTotalVertexCount() const
+    {
+        uint32_t total = 0u;
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive())
+            {
+                total += static_cast<uint32_t>(inst->GetPrimitive()->vertices.size());
+            }
+        }
+        return total;
+    }
+
+    uint32_t SkeletalMesh::GetTotalTriangleCount(uint32_t lod) const
+    {
+        uint32_t total = 0u;
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive())
+            {
+                total += inst->GetPrimitive()->GetLODTriangleCount(lod);
+            }
+        }
+        return total;
+    }
+
+    void SkeletalMesh::InvalidateGPUBuffers()
+    {
+        auto *am = AssetManager::GetInstance();
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive())
+            {
+                auto &prim = inst->GetPrimitive();
+                if (am)
+                {
+                    if (prim->vertexBuffer) am->DeferReleaseResource(std::move(prim->vertexBuffer));
+                    if (prim->indexBuffer) am->DeferReleaseResource(std::move(prim->indexBuffer));
+                    for (auto &lod : prim->lods)
+                    {
+                        if (lod.indexBuffer) am->DeferReleaseResource(std::move(lod.indexBuffer));
+                    }
+                }
+                else
+                {
+                    prim->vertexBuffer.reset();
+                    prim->indexBuffer.reset();
+                    for (auto &lod : prim->lods)
+                    {
+                        lod.indexBuffer.reset();
+                    }
+                }
+            }
+        }
     }
 
     SkeletalMesh::~SkeletalMesh()

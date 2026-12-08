@@ -396,6 +396,15 @@ namespace ignite
             return false;
         }
 
+        if (m_DeviceParameters.enableComputeQueue)
+        {
+            m_NRI.GetQueue(*m_Device, nri::QueueType::COMPUTE, 0, m_NriComputeQueue);
+        }
+        if (m_DeviceParameters.enableCopyQueue)
+        {
+            m_NRI.GetQueue(*m_Device, nri::QueueType::COPY, 0, m_NriCopyQueue);
+        }
+
         const auto &desc = m_NRI.GetDeviceDesc(*m_Device);
         LOG_INFO("[D3D12 Device] Initialized NRI device with {} (Adapter: {})", nriGetGraphicsAPIString(desc.graphicsAPI), desc.adapterDesc.name);
 

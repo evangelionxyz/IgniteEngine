@@ -16,6 +16,7 @@ namespace ignite
         uint64_t vramBudgetBytes = 256 * 1024 * 1024;
         uint32_t maxUploadsPerFrame = 4;
         uint64_t maxUploadBytesPerFrame = 16 * 1024 * 1024;
+        float mipDistanceScale = 8.0f;
     };
 
     class IGN_API TextureStreamer
@@ -24,20 +25,32 @@ namespace ignite
         static void SetConfig(const TextureStreamerConfig &config);
         static const TextureStreamerConfig &GetConfig();
 
-        static void RequestTexture(const Ref<Texture> &texture, float distanceToCamera);
+        static void RequestTexture(const Ref<Texture> &texture, float distanceToCamera, float screenCoverage = 1.0f);
         static void ProcessFrame();
+        static void ResetForTest();
+
         static uint64_t GetTrackedVRAMBytes();
+        static uint32_t GetResidentTextureCount();
+        static uint32_t GetPendingPromotionCount();
+        static uint64_t GetEvictionCount();
 
     private:
         struct TrackedEntry
         {
             WeakRef<Texture> texture;
             float minDistance = 1e9f;
+            float maxScreenCoverage = 0.0f;
+            float priority = 0.0f;
+            uint32_t desiredMipOffset = 0;
+            uint64_t lastRequestedFrame = 0;
             uint64_t estimatedBytes = 0;
         };
 
         static TextureStreamerConfig s_Config;
         static std::unordered_map<Texture *, TrackedEntry> s_Tracked;
+        static uint64_t s_FrameCounter;
+        static uint64_t s_EvictionCount;
+        static uint32_t s_PendingPromotionCount;
     };
 }
 

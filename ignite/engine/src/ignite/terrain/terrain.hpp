@@ -220,6 +220,15 @@ namespace ignite
         static Ref<TerrainData> Deserialize(const std::filesystem::path &filepath);
     };
 
+    enum TerrainEdgeMask : uint8_t
+    {
+        TerrainEdge_None  = 0,
+        TerrainEdge_North = 1 << 0,
+        TerrainEdge_South = 1 << 1,
+        TerrainEdge_East  = 1 << 2,
+        TerrainEdge_West  = 1 << 3
+    };
+
     class IGN_API TerrainChunk
     {
     public:
@@ -243,6 +252,8 @@ namespace ignite
         Ref<MeshPrimitive<VertexMeshStatic>> primitive;
         std::array<Ref<IndexBuffer>, kMaxTerrainLods> lodIndexBuffers;
         std::array<uint32_t, kMaxTerrainLods> lodIndexCounts = {};
+        std::unordered_map<uint64_t, Ref<IndexBuffer>> stitchIndexBuffers;
+        std::unordered_map<uint64_t, uint32_t> stitchIndexCounts;
     };
 
     class TerrainRenderer;

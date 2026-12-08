@@ -51,9 +51,23 @@ namespace ignite
         bool operator==(const RGTextureDesc &) const = default;
     };
 
+    struct IGN_API RGBufferDesc
+    {
+        uint64_t size = 0;
+        nri::BufferUsageBits usage = nri::BufferUsageBits::SHADER_RESOURCE_STORAGE;
+        uint32_t structureStride = 0;
+
+        bool operator==(const RGBufferDesc &) const = default;
+    };
+
     struct IGN_API RGTextureDescHash
     {
         size_t operator()(const RGTextureDesc &d) const noexcept;
+    };
+
+    struct IGN_API RGBufferDescHash
+    {
+        size_t operator()(const RGBufferDesc &d) const noexcept;
     };
 
     enum class RGPassType : uint8_t
@@ -70,9 +84,12 @@ namespace ignite
         uint32_t executedPasses = 0;
         uint32_t culledPasses = 0;
         uint32_t transientTextures = 0;
+        uint32_t transientBuffers = 0;
         uint32_t pooledTransientAllocations = 0;
         uint32_t aliasedTransientReuses = 0;
         uint32_t barriersEmitted = 0;
+        uint32_t barrierCount = 0;
+        uint32_t asyncComputePasses = 0;
     };
 
     class RenderGraph;
@@ -99,6 +116,7 @@ namespace ignite
         void WriteBuffer(RGBufferHandle handle, nri::AccessBits access, nri::StageBits stages);
 
         void HasSideEffects() { m_HasSideEffects = true; }
+        void UseAsyncCompute(bool enabled = true) { m_UseAsyncCompute = enabled; }
         void SetGPUTimerZone(const char *zoneName) { m_TimerZone = zoneName; }
 
     private:
@@ -127,6 +145,7 @@ namespace ignite
         std::vector<TextureAccess> m_TextureAccesses;
         std::vector<BufferAccess> m_BufferAccesses;
         bool m_HasSideEffects = false;
+        bool m_UseAsyncCompute = false;
         const char *m_TimerZone = nullptr;
     };
 
@@ -155,17 +174,28 @@ namespace ignite
 
         Ref<Texture> AcquireTexture(const RGTextureDesc &desc, const std::string &debugName, bool &outReused, bool headless = false);
         void ReleaseTextureForAliasing(const RGTextureDesc &desc, const Ref<Texture> &texture);
+        nri::Buffer *AcquireTransientBuffer(const RGBufferDesc &desc, const std::string &debugName, bool &outReused, bool headless = false);
+        void ReleaseBufferForAliasing(const RGBufferDesc &desc, nri::Buffer *buffer);
         void EndGraphCompilation();
 
         Ref<RenderTarget> AcquireTransientRenderTarget(const Ref<Texture> &colorTex, const Ref<Texture> &depthTex, const std::string &debugName);
 
         uint32_t GetPooledTextureCount() const { return static_cast<uint32_t>(m_TexturePool.size()); }
+        uint32_t GetPooledBufferCount() const { return static_cast<uint32_t>(m_BufferPool.size()); }
 
     private:
         struct PooledTextureEntry
         {
             RGTextureDesc desc;
             Ref<Texture> texture;
+            uint64_t lastUsedFrame = 0;
+            bool inUseInCurrentGraph = false;
+        };
+
+        struct PooledBufferEntry
+        {
+            RGBufferDesc desc;
+            nri::Buffer *buffer = nullptr;
             uint64_t lastUsedFrame = 0;
             bool inUseInCurrentGraph = false;
         };
@@ -189,6 +219,7 @@ namespace ignite
         };
 
         std::vector<PooledTextureEntry> m_TexturePool;
+        std::vector<PooledBufferEntry> m_BufferPool;
         std::unordered_map<TransientRTKey, PooledRTEntry, TransientRTKeyHash> m_RenderTargetCache;
         uint64_t m_FrameIndex = 0;
     };
@@ -203,6 +234,7 @@ namespace ignite
         RGBufferHandle ImportBuffer(const std::string &name, nri::Buffer *buffer,
             nri::AccessBits initialAccess = nri::AccessBits::NONE,
             nri::StageBits initialStages = nri::StageBits::NONE);
+        RGBufferHandle CreateBuffer(const std::string &name, const RGBufferDesc &desc);
 
         void MarkOutput(RGTextureHandle handle);
 
@@ -234,27 +266,34 @@ namespace ignite
         struct BufferNode
         {
             std::string name;
+            RGBufferDesc desc;
             nri::Buffer *buffer = nullptr;
+            bool imported = true;
             nri::AccessBits currentAccess = nri::AccessBits::NONE;
             nri::StageBits currentStages = nri::StageBits::NONE;
+            uint32_t firstPass = std::numeric_limits<uint32_t>::max();
+            uint32_t lastPass = 0;
         };
 
         struct PassNode
         {
             std::string name;
             RGPassType type = RGPassType::Graphics;
+            uint32_t originalIndex = 0;
             std::vector<RGPassBuilder::TextureAccess> textureAccesses;
             std::vector<RGPassBuilder::BufferAccess> bufferAccesses;
             std::vector<uint32_t> producers;
             PassExecuteFn execute;
             const char *timerZone = nullptr;
             bool hasSideEffects = false;
+            bool useAsyncCompute = false;
             bool culled = false;
         };
 
         std::vector<TextureNode> m_Textures;
         std::vector<BufferNode> m_Buffers;
         std::vector<PassNode> m_Passes;
+        std::vector<nri::Buffer *> m_OwnedUnpooledBuffers;
         RenderGraphStats m_Stats;
         bool m_Compiled = false;
     };

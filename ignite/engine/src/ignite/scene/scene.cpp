@@ -465,6 +465,7 @@ namespace ignite
                         desc.scale = glm::vec3(step, tc.maxHeight, step) * tr.world.scale;
                         desc.sampleCount = res;
                         desc.heights = tc.data->heightmap;
+                        desc.holeMask = tc.data->holeMask;
 
                         auto col = m_Physics3D->CreateHeightFieldCollider(desc);
                         return col;
@@ -496,6 +497,7 @@ namespace ignite
                         desc.scale = glm::vec3(step, tc.maxHeight, step) * tr.world.scale;
                         desc.sampleCount = res;
                         desc.heights = tc.data->heightmap;
+                        desc.holeMask = tc.data->holeMask;
 
                         auto col = m_Physics3D->CreateHeightFieldCollider(desc);
                         tc.collider = col;
@@ -3112,5 +3114,78 @@ namespace ignite
     {
         auto &id = entity.GetComponent<IDComponent>();
         id.type = id.type | EntityType_Joint;
+    }
+
+    std::vector<UUID> Scene::MergeSubScene(const Ref<Scene> &subScene, UUID cellId)
+    {
+        std::vector<UUID> mounted;
+        if (!subScene || !subScene->registry || !registry)
+            return mounted;
+
+        if (m_StreamedCellEntities.find(cellId) != m_StreamedCellEntities.end())
+            return m_StreamedCellEntities[cellId];
+
+        // Collect root entities from subScene
+        std::vector<Entity> roots;
+        for (entt::entity e : subScene->registry->view<IDComponent>())
+        {
+            const auto &id = subScene->registry->get<IDComponent>(e);
+            if (id.parent == UUID(0))
+            {
+                roots.emplace_back(e, subScene.get());
+            }
+        }
+
+        for (Entity srcRoot : roots)
+        {
+            std::unordered_map<UUID, UUID> srcToDest;
+            Entity clonedRoot = SceneManager::CloneEntityTreeWithMap(this, subScene.get(), srcRoot, &srcToDest);
+            if (clonedRoot.IsValid())
+            {
+                for (const auto &[srcId, dstId] : srcToDest)
+                {
+                    (void)srcId;
+                    mounted.push_back(dstId);
+                    if (IsRunning())
+                    {
+                        Entity dstEnt = SceneManager::GetEntity(this, dstId);
+                        if (dstEnt.IsValid() && dstEnt.HasComponent<BoxCollider2DComponent>())
+                            CreatePhysics2DBody(dstEnt);
+                    }
+                }
+            }
+        }
+
+        m_StreamedCellEntities[cellId] = mounted;
+        return mounted;
+    }
+
+    uint32_t Scene::UnloadSubScene(UUID cellId)
+    {
+        auto it = m_StreamedCellEntities.find(cellId);
+        if (it == m_StreamedCellEntities.end())
+            return 0u;
+
+        std::vector<UUID> uuids = std::move(it->second);
+        m_StreamedCellEntities.erase(it);
+
+        uint32_t destroyedCount = 0;
+        for (const UUID &id : uuids)
+        {
+            Entity ent = SceneManager::GetEntity(this, id);
+            if (ent.IsValid())
+            {
+                if (IsRunning())
+                    DestroyPhysics2DBody(ent);
+                SceneManager::DestroyEntity(this, ent);
+                ++destroyedCount;
+            }
+        }
+        return destroyedCount;
+    }
+
+    bool Scene::IsCellMounted(UUID cellId) const
+    {
+        return m_StreamedCellEntities.find(cellId) != m_StreamedCellEntities.end();
     }
 }

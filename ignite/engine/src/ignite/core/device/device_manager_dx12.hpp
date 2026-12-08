@@ -70,6 +70,8 @@ namespace ignite
         nri::HelperInterface m_HelperNRI{};
         nri::WrapperD3D12Interface m_WrapperD3D12{};
         nri::Queue *m_NriGraphicsQueue = nullptr;
+        nri::Queue *m_NriComputeQueue = nullptr;
+        nri::Queue *m_NriCopyQueue = nullptr;
 
         // NRI back buffers & depth buffers
         std::vector<Ref<RenderTarget>> m_BackBufferRenderTargets;
@@ -127,6 +129,14 @@ namespace ignite
         nri::Queue *GetGraphicsQueue() const override
         {
             return m_NriGraphicsQueue;
+        }
+        nri::Queue *GetComputeQueue() const override
+        {
+            return m_NriComputeQueue ? m_NriComputeQueue : m_NriGraphicsQueue;
+        }
+        nri::Queue *GetCopyQueue() const override
+        {
+            return m_NriCopyQueue ? m_NriCopyQueue : m_NriGraphicsQueue;
         }
 
         void WaitForIdle() override;

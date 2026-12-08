@@ -15,6 +15,7 @@
 #include "jolt_height_field_collider.hpp"
 #include "jolt_character_controller.hpp"
 #include "jolt_joint.hpp"
+#include "jolt_debug_renderer.hpp"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Math/Real.h>
@@ -304,6 +305,9 @@ namespace ignite::physics
 		virtual std::vector<CollisionEvent> DrainCollisionEvents() override;
 		virtual std::vector<BodyActivationEvent> DrainActivationEvents() override;
 
+		virtual void DrawDebug(const std::function<void(const glm::vec3 &, const glm::vec3 &, const glm::vec4 &)> &drawLineFn,
+			const PhysicsDebugDrawSettings &settings = {}) override;
+
 		JPH::PhysicsSystem *GetPhysicsSystem() { return &m_PhysicsSystem; }
 		JPH::BodyInterface *GetBodyInterface() const;
 
@@ -326,6 +330,9 @@ namespace ignite::physics
 		std::vector<Ref<PhysicsStaticActor>> m_StaticBodies;
 		std::vector<Ref<PhysicsCharacterController>> m_CharacterControllers;
 		std::vector<Ref<PhysicsJoint>> m_Joints;
+#ifdef JPH_DEBUG_RENDERER
+		Scope<JoltDebugRenderer> m_DebugRenderer;
+#endif
 	};
 }
 

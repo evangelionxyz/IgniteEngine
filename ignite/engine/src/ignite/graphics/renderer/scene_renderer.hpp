@@ -8,6 +8,8 @@
 #include "iscene_renderer.hpp"
 #include "ignite/graphics/hash_keys.hpp"
 #include "ignite/graphics/render_graph.hpp"
+#include "ignite/graphics/gpu_culler.hpp"
+#include "ignite/graphics/renderer/debug/debug_renderer.hpp"
 #include "ignite/graphics/gpu_timer.hpp"
 #include "ignite/graphics/gtao.hpp"
 #include "ignite/graphics/ssr.hpp"
@@ -149,6 +151,8 @@ namespace ignite
 
         void PreallocateGPUData(nri::CommandBuffer *cmd, FrameContext *frameContext);
         const FramePacket &GetLastFramePacket() const { return m_FramePacket; }
+        DebugRenderer &GetDebugRenderer() { return m_DebugRenderer; }
+        const DebugRenderer &GetDebugRenderer() const { return m_DebugRenderer; }
         const std::unordered_map<std::string, double> &GetLastGPUTimingsMs() const { return m_LastGPUTimingsMs; }
         const RenderGraphStats &GetLastRenderGraphStats() const { return m_RenderGraph.GetStats(); }
 
@@ -173,7 +177,8 @@ namespace ignite
         void ColorPass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *framebuffer, RenderTarget *selectionFramebuffer, bool drawDebug, bool has2D, bool drawSky, bool &sceneColorCleared, bool &sceneDepthCleared);
         void UIPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext);
         void DebugPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext);
-        void CompositePass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, Ref<CameraRenderTarget> target, const CameraLens &lens, const PostProcessing &postProcessing, Ref<Texture> edgeTexture = nullptr, Ref<Texture> bloomTexture = nullptr, Ref<Texture> ssaoTexture = nullptr, Ref<Texture> gizmoTexture = nullptr, bool msaaResolved = false, RenderTarget *targetFramebuffer = nullptr, bool enableOutline = true, bool hasUI = false, bool hasDebug = false);
+        void CompositePass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, Ref<CameraRenderTarget> target, const CameraLens &lens, const PostProcessing &postProcessing, Ref<Texture> edgeTexture = nullptr, Ref<Texture> bloomTexture = nullptr, Ref<Texture> ssaoTexture = nullptr, Ref<Texture> gizmoTexture = nullptr, bool msaaResolved = false, RenderTarget *targetFramebuffer = nullptr, bool enableOutline = true, bool hasUI = false, bool hasDebug = false, Ref<Texture> sceneColorOverride = nullptr);
+        void TAAResolvePass(nri::CommandBuffer *cmd, Ref<CameraRenderTarget> target, RenderTarget *destHistoryRT, Ref<Texture> sceneColorTex, Ref<Texture> depthTex, Ref<Texture> prevHistoryTex, float blendFactor, bool historyValid);
         void FXAAPass(nri::CommandBuffer *cmd, RenderTarget *framebuffer, Ref<Texture> inputTexture, bool bypass = false);
         void ObjectIdResolvePass(nri::CommandBuffer *cmd, Ref<CameraRenderTarget> target);
 
@@ -183,6 +188,7 @@ namespace ignite
 
         /// Flush all accumulated opaque static-mesh batches to the command list.
         bool FlushOpaqueBatches(nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor = false, bool clearDepth = false, bool sortFrontToBack = false);
+        bool FlushOpaqueBatchesIndirect(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack);
 
         /// Flush all accumulated shadow (CSM) static-mesh batches to the command list.
         bool FlushShadowBatches(nri::CommandBuffer *cmd, FrameContext *frameContext, uint32_t cascadeIndex, bool clearDepth = false);
@@ -262,6 +268,7 @@ namespace ignite
 
         Ref<GraphicsPipeline> GetEnvironmentPSO(RenderTarget *framebuffer, nri::FillMode fillMode);
         Ref<GraphicsPipeline> GetCompositePSO(RenderTarget *framebuffer, nri::FillMode fillMode);
+        Ref<GraphicsPipeline> GetTAAResolvePSO(RenderTarget *framebuffer);
         Ref<GraphicsPipeline> GetFXAAPSO(RenderTarget *framebuffer);
         Ref<GraphicsPipeline> GetObjectIdResolvePSO(RenderTarget *framebuffer);
         Ref<GraphicsPipeline> GetDebugProbePSO(RenderTarget *framebuffer, nri::FillMode fillMode);
@@ -271,7 +278,7 @@ namespace ignite
 
         Ref<BindingSet> GetOrCreateDebugGridBindingSet(nri::PipelineLayout *pipelineLayout, const ConstantBuffer &cameraBuffer, const ConstantBuffer &gridBuffer);
         Ref<BindingSet> GetOrCreateCompositeBindingSet(nri::PipelineLayout *pipelineLayout, Ref<CameraRenderTarget> target, Ref<Texture> edgeTexture,
-            Ref<Texture> bloomTexture, Ref<Texture> ssaoTexture, Ref<Texture> taaHistoryTexture, Ref<Texture> gizmoTexture, const ConstantBuffer &postProcessBuffer, nri::Descriptor *sampler, bool useResolvedScene = false);
+            Ref<Texture> bloomTexture, Ref<Texture> ssaoTexture, Ref<Texture> taaHistoryTexture, Ref<Texture> gizmoTexture, const ConstantBuffer &postProcessBuffer, nri::Descriptor *sampler, bool useResolvedScene = false, Ref<Texture> sceneColorOverride = nullptr);
 
         Ref<CameraRenderTarget> GetOrCreateRenderTarget(ICamera *camera);
         std::vector<Ref<Bloom>> GetOrCreateBlooms(ICamera *camera);
@@ -317,6 +324,7 @@ namespace ignite
 
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_EnvironmentPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_CompositePSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_TAAResolvePSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_FXAAPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_ObjectIdResolvePSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_DebugGridPSOCache;
@@ -339,6 +347,7 @@ namespace ignite
 
         Ref<Material> m_RuntimeMaterial;
         glm::vec4 m_SelectionOutlineColor = glm::vec4(1.0f, 0.5f, 0.1f, 1.0f);
+        ConstantBuffer m_TAAResolveBuffer{ sizeof(TAAResolve_GPUData), true, 16, "TAA Resolve Buffer" };
 
         uint64_t m_TAAFrameIndex = 0;
         bool m_ResizeWaitedThisFrame = false;
@@ -361,6 +370,8 @@ namespace ignite
         FramePacket m_FramePacket;
         RenderGraph m_RenderGraph;
         RenderGraphResourcePool m_RenderGraphPool;
+        GPUCuller m_GPUCuller;
+        DebugRenderer m_DebugRenderer;
 
         std::array<GPUTimer, 6> m_GPUTimers;
         std::unordered_map<std::string, double> m_LastGPUTimingsMs;
@@ -429,8 +440,18 @@ namespace ignite
         std::array<bool, NUM_CASCADES> m_CSMCascadeInitialized{ false, false, false, false };
         std::array<glm::mat4, NUM_CASCADES> m_CSMCachedLightViewProj{};
         std::array<float, NUM_CASCADES> m_CSMCachedCascadeSplits{};
+        std::array<uint32_t, NUM_CASCADES> m_CSMCascadeLastUpdateFrame{ 0, 0, 0, 0 };
         ShadowMapQuality m_CSMLastQuality = ShadowMapQuality::COUNT;
         const Scene *m_CSMLastScene = nullptr;
+        const ICamera *m_CSMLastCamera = nullptr;
+        std::unordered_map<entt::entity, uint32_t> m_EntityLastSelectedLOD;
+
+        uint32_t m_LocalShadowResolution = kLocalShadowResolution;
+        uint32_t m_ActiveMaxLocalShadowLights = kMaxLocalShadowLights;
+
+        uint32_t GetShadowQualityLevel() const;
+        uint32_t GetTargetLocalShadowResolution() const;
+        uint32_t GetTargetMaxLocalShadowLights() const;
 
         Ref<Texture> m_DynamicLocalShadowCubeArray;
         Ref<Texture> m_DynamicLocalShadowDepthTex;

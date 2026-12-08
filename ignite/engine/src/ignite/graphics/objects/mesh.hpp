@@ -14,6 +14,7 @@
 #include "ignite/math/aabb.hpp"
 #include "ignite/graphics/vertex_data.hpp"
 #include "material.hpp"
+#include "mesh_optimizer.hpp"
 
 #include <tinygltf.h>
 #include <unordered_map>
@@ -88,6 +89,9 @@ namespace ignite
         float animationSampleRate = 30.0f;
         bool importAllAnimations = true;
         std::vector<int> selectedAnimationIndices;
+        bool optimizeMesh = true;
+        bool generateLODs = true;
+        uint32_t lodCount = 4;
     };
 
     struct IGN_API MeshAnimationClipInfo
@@ -173,6 +177,7 @@ namespace ignite
             // Clear GPU buffers
             vertexBuffer.reset();
             indexBuffer.reset();
+            lods.clear();
 
             // Clear CPU data
             vertices.clear();
@@ -189,10 +194,38 @@ namespace ignite
 
         std::vector<VertexType_T> vertices;
         std::vector<uint32_t> indices;
+        std::vector<MeshLODLevel> lods;
 
         static Ref<MeshPrimitive> Create(const std::vector<VertexType_T> &vertices, const std::vector<uint32_t> &indices)
         {
             return CreateRef<MeshPrimitive>(vertices, indices);
+        }
+
+        uint32_t GetLODCount() const
+        {
+            return 1u + static_cast<uint32_t>(lods.size());
+        }
+
+        Ref<IndexBuffer> GetLODIndexBuffer(uint32_t lod) const
+        {
+            if (lod == 0u || lods.empty())
+                return indexBuffer;
+            const uint32_t extraIdx = std::min(lod - 1u, static_cast<uint32_t>(lods.size() - 1u));
+            return lods[extraIdx].indexBuffer ? lods[extraIdx].indexBuffer : indexBuffer;
+        }
+
+        const std::vector<uint32_t> &GetLODIndices(uint32_t lod) const
+        {
+            if (lod == 0u || lods.empty())
+                return indices;
+            const uint32_t extraIdx = std::min(lod - 1u, static_cast<uint32_t>(lods.size() - 1u));
+            return !lods[extraIdx].indices.empty() ? lods[extraIdx].indices : indices;
+        }
+
+        uint32_t GetLODTriangleCount(uint32_t lod) const
+        {
+            const auto &idx = GetLODIndices(lod);
+            return static_cast<uint32_t>(idx.size() / 3u);
         }
 
         void WriteBuffer(nri::CommandBuffer *cmd = nullptr)
@@ -212,12 +245,43 @@ namespace ignite
 
             vertexBuffer->SetData(Buffer(vertices.data(), sizeof(VertexType_T) * vertices.size()));
             indexBuffer->SetData(Buffer(indices.data(), sizeof(uint32_t) * indices.size()));
+
+            for (auto &lod : lods)
+            {
+                if (!lod.indices.empty() && !lod.indexBuffer)
+                {
+                    lod.WriteBuffer(cmd);
+                }
+            }
+        }
+
+        void RebuildGPUBuffers(nri::CommandBuffer *cmd = nullptr)
+        {
+            vertexBuffer.reset();
+            indexBuffer.reset();
+            for (auto &lod : lods)
+            {
+                lod.indexBuffer.reset();
+            }
+
+            if (!vertices.empty() && !indices.empty())
+            {
+                WriteBuffer(cmd);
+                for (auto &lod : lods)
+                {
+                    lod.WriteBuffer(cmd);
+                }
+            }
         }
 
         void ClearPrimitivesData()
         {
             vertices.clear();
             indices.clear();
+            for (auto &lod : lods)
+            {
+                lod.indices.clear();
+            }
         }
     };
 
@@ -297,11 +361,16 @@ namespace ignite
         void SetPrefabHandle(AssetHandle prefabHandle) { m_PrefabHandle = prefabHandle; }
         AssetHandle GetPrefabHandle() const { return m_PrefabHandle; }
 
+        MeshLODSettings &GetLODSettings() { return m_LODSettings; }
+        const MeshLODSettings &GetLODSettings() const { return m_LODSettings; }
+        void SetLODSettings(const MeshLODSettings &settings) { m_LODSettings = settings; }
+
         AABB localAABB;
 
     protected:
         std::vector<MeshHierarchyNode> m_HierarchyNodes;
         AssetHandle m_PrefabHandle = AssetHandle(0);
+        MeshLODSettings m_LODSettings = MeshLODSettings::Default();
     };
 
     class IGN_API StaticMesh : public Mesh
@@ -323,6 +392,14 @@ namespace ignite
 
         virtual const AABB &CalculateLocalAABB() override;
         virtual bool ExtractMeshData(std::vector<glm::vec3> &outVertices, std::vector<uint32_t> &outIndices) const override;
+
+        MeshOptimizerStats OptimizeMesh();
+        void GenerateLODs(const MeshLODSettings *overrideSettings = nullptr);
+        void ClearLODs();
+        uint32_t GetLODCount() const;
+        uint32_t GetTotalVertexCount() const;
+        uint32_t GetTotalTriangleCount(uint32_t lod = 0) const;
+        void InvalidateGPUBuffers();
     private:
         std::vector<Ref<StaticMeshInstance>> m_MeshInstances;
     };
@@ -352,6 +429,14 @@ namespace ignite
 
         virtual const AABB &CalculateLocalAABB() override;
         virtual bool ExtractMeshData(std::vector<glm::vec3> &outVertices, std::vector<uint32_t> &outIndices) const override;
+
+        MeshOptimizerStats OptimizeMesh();
+        void GenerateLODs(const MeshLODSettings *overrideSettings = nullptr);
+        void ClearLODs();
+        uint32_t GetLODCount() const;
+        uint32_t GetTotalVertexCount() const;
+        uint32_t GetTotalTriangleCount(uint32_t lod = 0) const;
+        void InvalidateGPUBuffers();
     private:
         AssetHandle m_AnimatorHandle = AssetHandle(0);
         AssetHandle m_SkeletonHandle = AssetHandle(0);

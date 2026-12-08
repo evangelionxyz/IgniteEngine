@@ -205,6 +205,9 @@ namespace ignite
         static void RetireStagingBuffer(nri::Buffer *buffer);
         static void ClearRetiredStagingBuffers(uint64_t currentFrame, bool forceAll = false);
 
+        bool IsUploadQueued() const { return m_UploadQueued.load(std::memory_order_acquire); }
+        bool HasPendingCpuData() const { return !m_Buffer.empty() || m_UploadDataPrepared; }
+
         TextureCreateInfo GetCreateInfo() const { return m_CreateInfo; }
         nri::Texture *GetHandle() const { return m_Handle; }
         nri::Descriptor *GetShaderResourceView() const { return m_ShaderResourceView; }
@@ -227,6 +230,18 @@ namespace ignite
         int GetChannels() const { return 4; }
         int GetMipLevel() const { return m_CreateInfo.mipLevels; }
         nri::Format GetFormat() const { return m_CreateInfo.format; }
+
+        // Mip streaming residency control
+        void SetStreamingEnabled(bool enabled) { m_StreamingEnabled = enabled; }
+        bool IsStreamingEnabled() const { return m_StreamingEnabled; }
+        uint32_t GetResidentMipOffset() const { return m_ResidentMipOffset; }
+        uint32_t GetTailMipOffset() const { return m_TailMipOffset; }
+        uint32_t GetDesiredMipOffset() const { return m_DesiredMipOffset; }
+        void SetDesiredMipOffset(uint32_t mip) { m_DesiredMipOffset = mip; }
+        uint64_t GetEstimatedGPUBytes() const { return m_EstimatedGPUBytes; }
+        uint64_t CalculateEstimatedGPUBytes(uint32_t residentMipOffset) const;
+        void InitializeStreamingMetadata();
+        bool SetResidentMipOffset(uint32_t newMipOffset);
         nri::Layout GetCurrentLayout() const { return m_CurrentLayout; }
         nri::AccessBits GetCurrentAccess() const { return m_CurrentAccess; }
         nri::StageBits GetCurrentStages() const { return m_CurrentStages; }
@@ -268,7 +283,14 @@ namespace ignite
         uint32_t m_BindlessIndex = 0xFFFFFFFF;
         bool m_TracyAllocationTracked = false;
         bool m_UploadDataPrepared = false;
+        std::atomic<bool> m_UploadQueued{ false };
         std::vector<MipLevelData> m_PreparedMipChain;
+
+        bool m_StreamingEnabled = false;
+        uint32_t m_ResidentMipOffset = 0;
+        uint32_t m_TailMipOffset = 0;
+        uint32_t m_DesiredMipOffset = 0;
+        uint64_t m_EstimatedGPUBytes = 0;
 
         nri::AccessBits m_CurrentAccess = nri::AccessBits::SHADER_RESOURCE;
         nri::Layout m_CurrentLayout = nri::Layout::SHADER_RESOURCE;

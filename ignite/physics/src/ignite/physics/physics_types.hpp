@@ -206,6 +206,7 @@ namespace ignite::physics
 		glm::vec3 scale = { 1.0f, 1.0f, 1.0f };
 		uint32_t sampleCount = 0;
 		std::vector<float> heights;
+		std::vector<uint8_t> holeMask;
 	};
 
 	struct CharacterControllerDesc

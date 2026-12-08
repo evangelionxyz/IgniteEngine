@@ -20,6 +20,7 @@ namespace ignite
         static void Shutdown();
 
         static uint32_t RegisterTexture(nri::Descriptor* textureDescriptor);
+        static void UpdateTexture(uint32_t index, nri::Descriptor* textureDescriptor);
         static void UnregisterTexture(uint32_t index);
 
         // NRI accessors
