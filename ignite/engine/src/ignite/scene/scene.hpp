@@ -142,6 +142,8 @@ namespace ignite
         void OnComponentAdded(Entity entity, T &comp);
 
         Entity GetPrimaryCamera();
+        Entity GetPrimaryAudioListener();
+        void UpdateAudio(float deltaTime);
         inline Project *GetProject() { return m_Project; }
         lua::ScriptRuntime * GetLuaScriptRuntime() const { return m_LuaScriptRuntime.get(); }
         inline AssetManager *GetAssetManager() { return m_AssetManager; }

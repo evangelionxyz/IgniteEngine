@@ -166,6 +166,7 @@ namespace ignite
             if (e.HasComponent<TextComponent>()) comps.push_back("Text");
             if (e.HasComponent<WidgetComponent>()) comps.push_back("Widget");
             if (e.HasComponent<AudioSourceComponent>()) comps.push_back("AudioSource");
+            if (e.HasComponent<AudioListenerComponent>()) comps.push_back("AudioListener");
             if (e.HasComponent<LuaScriptComponent>()) comps.push_back("LuaScript");
             if (e.HasComponent<ScriptComponent>()) comps.push_back("Script");
             if (e.HasComponent<NetworkIdentityComponent>()) comps.push_back("NetworkIdentity");
@@ -733,6 +734,20 @@ namespace ignite
                 if (props.contains("pan")) as.pan = props["pan"].get<float>();
                 if (props.contains("loop")) as.loop = props["loop"].get<bool>();
                 if (props.contains("play_on_start")) as.playOnStart = props["play_on_start"].get<bool>();
+                if (props.contains("spatial")) as.spatial = props["spatial"].get<bool>();
+                if (props.contains("min_distance")) as.minDistance = std::max(0.01f, props["min_distance"].get<float>());
+                if (props.contains("max_distance")) as.maxDistance = std::max(as.minDistance, props["max_distance"].get<float>());
+                return true;
+            }
+
+            if (type == "AudioListener" || type == "Audio Listener")
+            {
+                auto &al = e.HasComponent<AudioListenerComponent>() ? e.GetComponent<AudioListenerComponent>() : e.AddComponent<AudioListenerComponent>();
+                if (props.contains("enabled")) al.enabled = props["enabled"].get<bool>();
+                if (props.contains("primary")) al.primary = props["primary"].get<bool>();
+                if (props.contains("doppler_scale")) al.dopplerScale = std::max(0.0f, props["doppler_scale"].get<float>());
+                if (props.contains("distance_factor")) al.distanceFactor = std::max(0.001f, props["distance_factor"].get<float>());
+                if (props.contains("rolloff_scale")) al.rolloffScale = std::max(0.0f, props["rolloff_scale"].get<float>());
                 return true;
             }
 
@@ -1730,6 +1745,7 @@ namespace ignite
             else if (type == "SphereCollider" && e.HasComponent<SphereColliderComponent>()) e.RemoveComponent<SphereColliderComponent>();
             else if (type == "CapsuleCollider" && e.HasComponent<CapsuleColliderComponent>()) e.RemoveComponent<CapsuleColliderComponent>();
             else if (type == "AudioSource" && e.HasComponent<AudioSourceComponent>()) e.RemoveComponent<AudioSourceComponent>();
+            else if ((type == "AudioListener" || type == "Audio Listener") && e.HasComponent<AudioListenerComponent>()) e.RemoveComponent<AudioListenerComponent>();
             else if (type == "LuaScript" && e.HasComponent<LuaScriptComponent>()) e.RemoveComponent<LuaScriptComponent>();
             else if (type == "NetworkIdentity" && e.HasComponent<NetworkIdentityComponent>()) e.RemoveComponent<NetworkIdentityComponent>();
             else if (type == "Text" && e.HasComponent<TextComponent>()) e.RemoveComponent<TextComponent>();

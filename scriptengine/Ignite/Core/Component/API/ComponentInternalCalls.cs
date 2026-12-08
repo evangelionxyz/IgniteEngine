@@ -438,6 +438,24 @@ public static class ComponentInternalCalls
     private static ComponentNativeAPI.Funcs.WidgetComponentGetBoolByNameFn? s_WidgetIsButtonHovered;
     private static ComponentNativeAPI.Funcs.WidgetComponentSetButtonColorsFn? s_WidgetSetButtonColors;
 
+    // AudioListenerComponent & AudioSourceComponent 3D extensions
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_AudioListenerGetEnabled;
+    private static CoreNativeAPI.Funcs.SetBoolFn? s_AudioListenerSetEnabled;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_AudioListenerGetPrimary;
+    private static CoreNativeAPI.Funcs.SetBoolFn? s_AudioListenerSetPrimary;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_AudioListenerGetDopplerScale;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_AudioListenerSetDopplerScale;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_AudioListenerGetDistanceFactor;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_AudioListenerSetDistanceFactor;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_AudioListenerGetRolloffScale;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_AudioListenerSetRolloffScale;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_AudioSourceGetSpatial;
+    private static CoreNativeAPI.Funcs.SetBoolFn? s_AudioSourceSetSpatial;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_AudioSourceGetMinDistance;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_AudioSourceSetMinDistance;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_AudioSourceGetMaxDistance;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_AudioSourceSetMaxDistance;
+
     public static void Initialize(ulong apiPtr)
     {
         if (apiPtr == 0)
@@ -864,6 +882,23 @@ public static class ComponentInternalCalls
         s_WidgetSetButtonInteractable = BindOpt<ComponentNativeAPI.Funcs.WidgetComponentSetBoolByNameFn>(api.WidgetComponent_SetButtonInteractable);
         s_WidgetIsButtonHovered = BindOpt<ComponentNativeAPI.Funcs.WidgetComponentGetBoolByNameFn>(api.WidgetComponent_IsButtonHovered);
         s_WidgetSetButtonColors = BindOpt<ComponentNativeAPI.Funcs.WidgetComponentSetButtonColorsFn>(api.WidgetComponent_SetButtonColors);
+
+        s_AudioListenerGetEnabled = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.AudioListenerComponent_GetEnabled);
+        s_AudioListenerSetEnabled = BindOpt<CoreNativeAPI.Funcs.SetBoolFn>(api.AudioListenerComponent_SetEnabled);
+        s_AudioListenerGetPrimary = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.AudioListenerComponent_GetPrimary);
+        s_AudioListenerSetPrimary = BindOpt<CoreNativeAPI.Funcs.SetBoolFn>(api.AudioListenerComponent_SetPrimary);
+        s_AudioListenerGetDopplerScale = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.AudioListenerComponent_GetDopplerScale);
+        s_AudioListenerSetDopplerScale = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.AudioListenerComponent_SetDopplerScale);
+        s_AudioListenerGetDistanceFactor = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.AudioListenerComponent_GetDistanceFactor);
+        s_AudioListenerSetDistanceFactor = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.AudioListenerComponent_SetDistanceFactor);
+        s_AudioListenerGetRolloffScale = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.AudioListenerComponent_GetRolloffScale);
+        s_AudioListenerSetRolloffScale = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.AudioListenerComponent_SetRolloffScale);
+        s_AudioSourceGetSpatial = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.AudioSourceComponent_GetSpatial);
+        s_AudioSourceSetSpatial = BindOpt<CoreNativeAPI.Funcs.SetBoolFn>(api.AudioSourceComponent_SetSpatial);
+        s_AudioSourceGetMinDistance = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.AudioSourceComponent_GetMinDistance);
+        s_AudioSourceSetMinDistance = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.AudioSourceComponent_SetMinDistance);
+        s_AudioSourceGetMaxDistance = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.AudioSourceComponent_GetMaxDistance);
+        s_AudioSourceSetMaxDistance = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.AudioSourceComponent_SetMaxDistance);
 
         s_Initialized = true;
     }
@@ -2827,4 +2862,22 @@ public static class ComponentInternalCalls
         try { s_WidgetSetButtonColors(id, ptr, ref n, ref h, ref p); }
         finally { Marshal.FreeCoTaskMem(ptr); }
     }
+
+    internal static void AudioListenerComponent_GetEnabled(ulong id, out bool result) { EnsureInitialized(); result = false; s_AudioListenerGetEnabled?.Invoke(id, out result); }
+    internal static void AudioListenerComponent_SetEnabled(ulong id, bool value) { EnsureInitialized(); s_AudioListenerSetEnabled?.Invoke(id, value); }
+    internal static void AudioListenerComponent_GetPrimary(ulong id, out bool result) { EnsureInitialized(); result = false; s_AudioListenerGetPrimary?.Invoke(id, out result); }
+    internal static void AudioListenerComponent_SetPrimary(ulong id, bool value) { EnsureInitialized(); s_AudioListenerSetPrimary?.Invoke(id, value); }
+    internal static void AudioListenerComponent_GetDopplerScale(ulong id, out float result) { EnsureInitialized(); result = 1.0f; s_AudioListenerGetDopplerScale?.Invoke(id, out result); }
+    internal static void AudioListenerComponent_SetDopplerScale(ulong id, float value) { EnsureInitialized(); s_AudioListenerSetDopplerScale?.Invoke(id, value); }
+    internal static void AudioListenerComponent_GetDistanceFactor(ulong id, out float result) { EnsureInitialized(); result = 1.0f; s_AudioListenerGetDistanceFactor?.Invoke(id, out result); }
+    internal static void AudioListenerComponent_SetDistanceFactor(ulong id, float value) { EnsureInitialized(); s_AudioListenerSetDistanceFactor?.Invoke(id, value); }
+    internal static void AudioListenerComponent_GetRolloffScale(ulong id, out float result) { EnsureInitialized(); result = 1.0f; s_AudioListenerGetRolloffScale?.Invoke(id, out result); }
+    internal static void AudioListenerComponent_SetRolloffScale(ulong id, float value) { EnsureInitialized(); s_AudioListenerSetRolloffScale?.Invoke(id, value); }
+
+    internal static void AudioSourceComponent_GetSpatial(ulong id, out bool result) { EnsureInitialized(); result = false; s_AudioSourceGetSpatial?.Invoke(id, out result); }
+    internal static void AudioSourceComponent_SetSpatial(ulong id, bool value) { EnsureInitialized(); s_AudioSourceSetSpatial?.Invoke(id, value); }
+    internal static void AudioSourceComponent_GetMinDistance(ulong id, out float result) { EnsureInitialized(); result = 1.0f; s_AudioSourceGetMinDistance?.Invoke(id, out result); }
+    internal static void AudioSourceComponent_SetMinDistance(ulong id, float value) { EnsureInitialized(); s_AudioSourceSetMinDistance?.Invoke(id, value); }
+    internal static void AudioSourceComponent_GetMaxDistance(ulong id, out float result) { EnsureInitialized(); result = 50.0f; s_AudioSourceGetMaxDistance?.Invoke(id, out result); }
+    internal static void AudioSourceComponent_SetMaxDistance(ulong id, float value) { EnsureInitialized(); s_AudioSourceSetMaxDistance?.Invoke(id, value); }
 }

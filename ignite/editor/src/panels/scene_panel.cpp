@@ -247,6 +247,7 @@ namespace ignite
                 case CompType_CharacterController:  return { ICON_LC_PERSON_STANDING, UI::Accent::Physics };
                 case CompType_PhysicsJoint:         return { ICON_LC_ANCHOR, UI::Accent::Physics };
                 case CompType_AudioSource:          return { ICON_LC_VOLUME_2, UI::Accent::Audio };
+                case CompType_AudioListener:        return { ICON_LC_HEADPHONES, UI::Accent::Audio };
                 case CompType_ParticleSystem:       return { ICON_LC_SPARKLES, UI::Accent::Audio };
                 case CompType_Script:               return { ICON_LC_FILE_CODE_2, UI::Accent::ScriptCS };
                 case CompType_LuaScript:            return { ICON_LC_FILE_CODE, UI::Accent::ScriptLua };
@@ -290,6 +291,7 @@ namespace ignite
             if (name == "Physics Joint")        return GetComponentVisual(CompType_PhysicsJoint);
             if (name == "Text")                 return GetComponentVisual(CompType_Text);
             if (name == "Audio Source")         return GetComponentVisual(CompType_AudioSource);
+            if (name == "Audio Listener" || name == "AudioListener") return GetComponentVisual(CompType_AudioListener);
             if (name == "C# Script")            return GetComponentVisual(CompType_Script);
             if (name == "Lua Script")           return GetComponentVisual(CompType_LuaScript);
             if (name == "Terrain")              return GetComponentVisual(CompType_Terrain);
@@ -314,6 +316,7 @@ namespace ignite
             if (entity.HasComponent<TerrainComponent>())        return GetComponentVisual(CompType_Terrain);
             if (entity.HasComponent<ParticleSystemComponent>()) return GetComponentVisual(CompType_ParticleSystem);
             if (entity.HasComponent<AudioSourceComponent>())    return GetComponentVisual(CompType_AudioSource);
+            if (entity.HasComponent<AudioListenerComponent>())  return GetComponentVisual(CompType_AudioListener);
             if (entity.HasComponent<SkeletalMeshComponent>())   return GetComponentVisual(CompType_SkeletalMesh);
             if (entity.HasComponent<StaticMeshComponent>())     return GetComponentVisual(CompType_StaticMesh);
             if (entity.HasComponent<WidgetComponent>())         return GetComponentVisual(CompType_Widget);
@@ -366,6 +369,7 @@ namespace ignite
                 case CompType_HeightFieldCollider: return entity.HasComponent<HeightFieldColliderComponent>();
                 case CompType_Prefab:              return entity.HasComponent<PrefabComponent>();
                 case CompType_AudioSource:         return entity.HasComponent<AudioSourceComponent>();
+                case CompType_AudioListener:       return entity.HasComponent<AudioListenerComponent>();
                 case CompType_WorldEnvironment:    return entity.HasComponent<WorldEnvironment>();
                 case CompType_Script:              return entity.HasComponent<ScriptComponent>();
                 case CompType_LuaScript:           return entity.HasComponent<LuaScriptComponent>();
@@ -1109,6 +1113,27 @@ namespace ignite
                         entity.AddComponent<RigidbodyComponent>();
                     if (!entity.HasComponent<PhysicsJointComponent>())
                         entity.AddComponent<PhysicsJointComponent>();
+                }
+            }
+            UI::ContextMenuEndSubMenu();
+        }
+
+        if (UI::ContextMenuBeginSubMenu("Audio", ICON_LC_VOLUME_2, true, UI::Accent::Audio))
+        {
+            if (UI::ContextMenuItem("Audio Source", nullptr, ICON_LC_VOLUME_2, false, true, UI::Accent::Audio))
+            {
+                entity = SetSelectedEntity(SceneManager::CreateEmptyEntity(m_Scene, "Audio Source"));
+                if (entity.IsValid() && !entity.HasComponent<AudioSourceComponent>())
+                {
+                    entity.AddComponent<AudioSourceComponent>();
+                }
+            }
+            if (UI::ContextMenuItem("Audio Listener", nullptr, ICON_LC_HEADPHONES, false, true, UI::Accent::Audio))
+            {
+                entity = SetSelectedEntity(SceneManager::CreateEmptyEntity(m_Scene, "Audio Listener"));
+                if (entity.IsValid() && !entity.HasComponent<AudioListenerComponent>())
+                {
+                    entity.AddComponent<AudioListenerComponent>();
                 }
             }
             UI::ContextMenuEndSubMenu();
@@ -3954,6 +3979,32 @@ namespace ignite
                                 sound->SetMode(FMOD_LOOP_OFF);
                         }
 
+                        if (UI::DrawSwitch("Spatial (3D)", &c.spatial))
+                        {
+                            sound->SetSpatial(c.spatial);
+                            if (c.spatial)
+                            {
+                                sound->Set3DMinMaxDistance(c.minDistance, c.maxDistance);
+                                sound->Set3DAttributes(selectedEntity.GetTransform().world.translation, glm::vec3(0.0f));
+                            }
+                        }
+
+                        if (c.spatial)
+                        {
+                            if (UI::DrawFloatControl("Min Distance", &c.minDistance, 0.1f, 0.01f, 1000.0f, 1.0f))
+                            {
+                                c.minDistance = std::max(0.01f, c.minDistance);
+                                if (c.maxDistance < c.minDistance)
+                                    c.maxDistance = c.minDistance;
+                                sound->Set3DMinMaxDistance(c.minDistance, c.maxDistance);
+                            }
+                            if (UI::DrawFloatControl("Max Distance", &c.maxDistance, 0.5f, c.minDistance, 10000.0f, 50.0f))
+                            {
+                                c.maxDistance = std::max(c.minDistance, c.maxDistance);
+                                sound->Set3DMinMaxDistance(c.minDistance, c.maxDistance);
+                            }
+                        }
+
                         bool dspChainChanged = false;
 
                         if (UI::Button("Add DSP", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(0.0f, 22.0f), ICON_LC_PLUS))
@@ -4153,6 +4204,40 @@ namespace ignite
 
                         }
                     }
+                }
+            });
+
+            RenderComponent<AudioListenerComponent>("Audio Listener", selectedEntity, [ & ]()
+            {
+                auto &c = selectedEntity.GetComponent<AudioListenerComponent>();
+
+                UI::DrawSwitch("Enabled", &c.enabled);
+
+                if (UI::DrawSwitch("Primary", &c.primary))
+                {
+                    if (c.primary && m_Scene && m_Scene->registry)
+                    {
+                        for (entt::entity e : m_Scene->registry->view<AudioListenerComponent>())
+                        {
+                            if (e != static_cast<entt::entity>(selectedEntity))
+                            {
+                                m_Scene->registry->get<AudioListenerComponent>(e).primary = false;
+                            }
+                        }
+                    }
+                }
+
+                if (UI::DrawFloatControl("Doppler Scale", &c.dopplerScale, 0.05f, 0.0f, 10.0f, 1.0f))
+                {
+                    c.dopplerScale = std::clamp(c.dopplerScale, 0.0f, 10.0f);
+                }
+                if (UI::DrawFloatControl("Distance Factor", &c.distanceFactor, 0.05f, 0.001f, 1000.0f, 1.0f))
+                {
+                    c.distanceFactor = std::clamp(c.distanceFactor, 0.001f, 1000.0f);
+                }
+                if (UI::DrawFloatControl("Rolloff Scale", &c.rolloffScale, 0.05f, 0.0f, 10.0f, 1.0f))
+                {
+                    c.rolloffScale = std::clamp(c.rolloffScale, 0.0f, 10.0f);
                 }
             });
 
@@ -5757,6 +5842,7 @@ namespace ignite
                     case CompType_HeightFieldCollider: addTyped(HeightFieldColliderComponent{}); break;
                     case CompType_Prefab: addTyped(PrefabComponent{}); break;
                     case CompType_AudioSource: addTyped(AudioSourceComponent{}); break;
+                    case CompType_AudioListener: addTyped(AudioListenerComponent{}); break;
                     case CompType_WorldEnvironment: addTyped(WorldEnvironment{}); break;
                     case CompType_Script: addTyped(ScriptComponent{}); break;
                     case CompType_LuaScript: addTyped(LuaScriptComponent{}); break;

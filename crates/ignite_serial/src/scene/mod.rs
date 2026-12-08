@@ -91,6 +91,8 @@ pub struct EntitySerial {
     // Audio & UI & Script
     #[serde(rename = "AudioSource", skip_serializing_if = "Option::is_none", default)]
     pub audio_source: Option<AudioSourceComponentSerial>,
+    #[serde(rename = "AudioListener", skip_serializing_if = "Option::is_none", default)]
+    pub audio_listener: Option<AudioListenerComponentSerial>,
     #[serde(rename = "TextComponent", skip_serializing_if = "Option::is_none", default)]
     pub text_component: Option<TextComponentSerial>,
     #[serde(rename = "WidgetComponent", skip_serializing_if = "Option::is_none", default)]

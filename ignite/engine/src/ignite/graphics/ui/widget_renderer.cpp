@@ -403,6 +403,10 @@ td { box-sizing: border-box; display: table-cell; }
                         {
                             fullDoc = "<rml>\n<head>\n" + styleTag + "</head>\n<body>\n" + fullDoc + "\n</body>\n</rml>";
                         }
+                        else if (const size_t bodyOpen = fullDoc.find("<body"); bodyOpen != std::string::npos)
+                        {
+                            fullDoc.insert(bodyOpen, "<head>\n" + styleTag + "</head>\n");
+                        }
                     }
                     else if (fullDoc.find("<rml") == std::string::npos)
                     {

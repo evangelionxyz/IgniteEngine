@@ -7,6 +7,7 @@
 #include "ignite/core/base.hpp"
 #include "iscene_renderer.hpp"
 #include "ignite/graphics/hash_keys.hpp"
+#include "ignite/graphics/render_graph.hpp"
 #include "ignite/graphics/gpu_timer.hpp"
 #include "ignite/graphics/gtao.hpp"
 #include "ignite/graphics/ssr.hpp"
@@ -72,7 +73,6 @@ namespace ignite
         Ref<RenderTarget> selectionRT;     // Single-sample selected-object ID mask for outlines
         Ref<RenderTarget> widgetRT;
         Ref<RenderTarget> gizmoRT;
-        Ref<RenderTarget> postProcessRT;  // Intermediate LDR target for tonemapping before FXAA/UI
         Ref<RenderTarget> objectIdResolveRT; // Single-sample R32_UINT object-ID resolve (MSAA picking)
         Ref<RenderTarget> compositeRT;
         Ref<RenderTarget> debugRT;
@@ -150,6 +150,7 @@ namespace ignite
         void PreallocateGPUData(nri::CommandBuffer *cmd, FrameContext *frameContext);
         const FramePacket &GetLastFramePacket() const { return m_FramePacket; }
         const std::unordered_map<std::string, double> &GetLastGPUTimingsMs() const { return m_LastGPUTimingsMs; }
+        const RenderGraphStats &GetLastRenderGraphStats() const { return m_RenderGraph.GetStats(); }
 
     private:
         void ClearResources();
@@ -159,7 +160,6 @@ namespace ignite
         void EnsureWidgetRT(Ref<CameraRenderTarget> target, uint32_t width, uint32_t height);
         void EnsureGizmoRT(Ref<CameraRenderTarget> target, uint32_t width, uint32_t height);
         void EnsureSelectionRT(Ref<CameraRenderTarget> target, uint32_t renderWidth, uint32_t renderHeight);
-        void EnsurePostProcessRT(Ref<CameraRenderTarget> target, uint32_t width, uint32_t height);
         void EnsureDebugRT(Ref<CameraRenderTarget> target, uint32_t renderWidth, uint32_t renderHeight);
         void EnsureTAAHistoryRT(Ref<CameraRenderTarget> target, uint32_t width, uint32_t height);
         void EnsureMSAARenderTargets(Ref<CameraRenderTarget> target, int desiredSampleCount, uint32_t renderWidth, uint32_t renderHeight);
@@ -359,6 +359,8 @@ namespace ignite
         BatchBuilder m_ShadowBatchBuilder;   // Shadow pass (CSM) static meshes
         BatchBuilder m_DepthPrepassBatchBuilder; // Depth + normal prepass static meshes
         FramePacket m_FramePacket;
+        RenderGraph m_RenderGraph;
+        RenderGraphResourcePool m_RenderGraphPool;
 
         std::array<GPUTimer, 6> m_GPUTimers;
         std::unordered_map<std::string, double> m_LastGPUTimingsMs;

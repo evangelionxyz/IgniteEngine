@@ -34,6 +34,7 @@ namespace ignite::lua
         StaticMesh,
         SkeletalMesh,
         AudioSource,
+        AudioListener,
         Camera,
         DirectionalLight,
         PointLight,

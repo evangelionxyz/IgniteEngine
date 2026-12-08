@@ -363,6 +363,13 @@ namespace ignite
                 continue;
 
             const nri::Layout curLayout = m_ColorAttachments[i]->GetCurrentLayout();
+            if (curLayout == nri::Layout::COLOR_ATTACHMENT
+                && (m_ColorAttachments[i]->GetCurrentAccess() | nri::AccessBits::COLOR_ATTACHMENT) == m_ColorAttachments[i]->GetCurrentAccess()
+                && (m_ColorAttachments[i]->GetCurrentStages() | nri::StageBits::COLOR_ATTACHMENT) == m_ColorAttachments[i]->GetCurrentStages())
+            {
+                continue;
+            }
+
             nri::TextureBarrierDesc b = {};
             b.texture = m_ColorAttachments[i]->GetHandle();
             if (curLayout != nri::Layout::UNDEFINED)
@@ -411,43 +418,53 @@ namespace ignite
 
         if (m_DepthAttachment && m_DepthAttachment->GetHandle() && barrierCount < barriers.size())
         {
-            const auto &depthDesc = nri.GetTextureDesc(*m_DepthAttachment->GetHandle());
-            const bool depthSupportsShaderResource = (depthDesc.usage & nri::TextureUsageBits::SHADER_RESOURCE) != 0;
-
-            nri::TextureBarrierDesc b = {};
-            b.texture = m_DepthAttachment->GetHandle();
-            if (m_DepthAttachment->GetCurrentLayout() != nri::Layout::UNDEFINED)
-            {
-                b.before = { m_DepthAttachment->GetCurrentAccess(), m_DepthAttachment->GetCurrentLayout(), m_DepthAttachment->GetCurrentStages() };
-            }
-            else if (m_AttachmentsInitialized && !m_CreateInfo.depthAttachmentOverride)
-            {
-                if (depthSupportsShaderResource)
-                {
-                    b.before = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER };
-                }
-                else
-                {
-                    b.before = { nri::AccessBits::DEPTH_STENCIL_ATTACHMENT_WRITE, nri::Layout::DEPTH_STENCIL_ATTACHMENT, nri::StageBits::DEPTH_STENCIL_ATTACHMENT };
-                }
-            }
-            else
-            {
-                b.before = { nri::AccessBits::NONE, nri::Layout::UNDEFINED, nri::StageBits::NONE };
-            }
             const nri::AccessBits depthAccess = clearDepth
                 ? nri::AccessBits::DEPTH_STENCIL_ATTACHMENT_WRITE
                 : (nri::AccessBits::DEPTH_STENCIL_ATTACHMENT_READ | nri::AccessBits::DEPTH_STENCIL_ATTACHMENT_WRITE);
-            b.after = { depthAccess, nri::Layout::DEPTH_STENCIL_ATTACHMENT, nri::StageBits::DEPTH_STENCIL_ATTACHMENT };
-            b.mipOffset = 0;
-            b.mipNum = nri::REMAINING;
-            b.layerOffset = 0;
-            b.layerNum = nri::REMAINING;
-            b.planes = HasStencilComponent(m_DepthAttachment->GetFormat())
-                ? (nri::PlaneBits::DEPTH | nri::PlaneBits::STENCIL)
-                : nri::PlaneBits::DEPTH;
-            barriers[barrierCount++] = b;
-            m_DepthAttachment->SetCurrentState(b.after.layout, b.after.access, b.after.stages);
+
+            if (m_DepthAttachment->GetCurrentLayout() == nri::Layout::DEPTH_STENCIL_ATTACHMENT
+                && (m_DepthAttachment->GetCurrentAccess() | depthAccess) == m_DepthAttachment->GetCurrentAccess()
+                && (m_DepthAttachment->GetCurrentStages() | nri::StageBits::DEPTH_STENCIL_ATTACHMENT) == m_DepthAttachment->GetCurrentStages())
+            {
+                // Already transitioned (e.g., by RenderGraph)
+            }
+            else
+            {
+                const auto &depthDesc = nri.GetTextureDesc(*m_DepthAttachment->GetHandle());
+                const bool depthSupportsShaderResource = (depthDesc.usage & nri::TextureUsageBits::SHADER_RESOURCE) != 0;
+
+                nri::TextureBarrierDesc b = {};
+                b.texture = m_DepthAttachment->GetHandle();
+                if (m_DepthAttachment->GetCurrentLayout() != nri::Layout::UNDEFINED)
+                {
+                    b.before = { m_DepthAttachment->GetCurrentAccess(), m_DepthAttachment->GetCurrentLayout(), m_DepthAttachment->GetCurrentStages() };
+                }
+                else if (m_AttachmentsInitialized && !m_CreateInfo.depthAttachmentOverride)
+                {
+                    if (depthSupportsShaderResource)
+                    {
+                        b.before = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER };
+                    }
+                    else
+                    {
+                        b.before = { nri::AccessBits::DEPTH_STENCIL_ATTACHMENT_WRITE, nri::Layout::DEPTH_STENCIL_ATTACHMENT, nri::StageBits::DEPTH_STENCIL_ATTACHMENT };
+                    }
+                }
+                else
+                {
+                    b.before = { nri::AccessBits::NONE, nri::Layout::UNDEFINED, nri::StageBits::NONE };
+                }
+                b.after = { depthAccess, nri::Layout::DEPTH_STENCIL_ATTACHMENT, nri::StageBits::DEPTH_STENCIL_ATTACHMENT };
+                b.mipOffset = 0;
+                b.mipNum = nri::REMAINING;
+                b.layerOffset = 0;
+                b.layerNum = nri::REMAINING;
+                b.planes = HasStencilComponent(m_DepthAttachment->GetFormat())
+                    ? (nri::PlaneBits::DEPTH | nri::PlaneBits::STENCIL)
+                    : nri::PlaneBits::DEPTH;
+                barriers[barrierCount++] = b;
+                m_DepthAttachment->SetCurrentState(b.after.layout, b.after.access, b.after.stages);
+            }
         }
 
         if (barrierCount > 0)
@@ -577,7 +594,10 @@ namespace ignite
             {
                 nri::TextureBarrierDesc b = {};
                 b.texture = m_DepthAttachment->GetHandle();
-                b.before = { nri::AccessBits::DEPTH_STENCIL_ATTACHMENT_WRITE, nri::Layout::DEPTH_STENCIL_ATTACHMENT, nri::StageBits::DEPTH_STENCIL_ATTACHMENT };
+                const nri::AccessBits prevDepthAccess = m_DepthAttachment->GetCurrentAccess() != nri::AccessBits::NONE
+                    ? m_DepthAttachment->GetCurrentAccess()
+                    : nri::AccessBits::DEPTH_STENCIL_ATTACHMENT_WRITE;
+                b.before = { prevDepthAccess, nri::Layout::DEPTH_STENCIL_ATTACHMENT, nri::StageBits::DEPTH_STENCIL_ATTACHMENT };
                 b.after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER };
                 b.mipOffset = 0;
                 b.mipNum = nri::REMAINING;

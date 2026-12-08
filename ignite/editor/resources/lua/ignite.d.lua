@@ -4,7 +4,7 @@
 -- (verified by scripts/gen_lua_stubs.py --check).
 
 ---@alias PrimitiveName "Cube"|"Sphere"|"Plane"|"Cylinder"|"Cone"|"Torus"
----@alias ComponentName "Rendering"|"Transform"|"Rigidbody2D"|"Rigidbody"|"Rigidbody3D"|"Sprite2D"|"Circle2D"|"StaticMesh"|"SkeletalMesh"|"AudioSource"|"Camera"|"DirectionalLight"|"PointLight"|"SpotLight"|"CharacterController"|"BoxCollider"|"SphereCollider"|"CapsuleCollider"|"BoxCollider2D"|"CircleCollider2D"|"Text"|"Widget"|"NetworkIdentity"|"PhysicsJoint"|"Joint"|"ParticleSystem"|"Particle"
+---@alias ComponentName "Rendering"|"Transform"|"Rigidbody2D"|"Rigidbody"|"Rigidbody3D"|"Sprite2D"|"Circle2D"|"StaticMesh"|"SkeletalMesh"|"AudioSource"|"AudioListener"|"Camera"|"DirectionalLight"|"PointLight"|"SpotLight"|"CharacterController"|"BoxCollider"|"SphereCollider"|"CapsuleCollider"|"BoxCollider2D"|"CircleCollider2D"|"Text"|"Widget"|"NetworkIdentity"|"PhysicsJoint"|"Joint"|"ParticleSystem"|"Particle"
 
 ---@class Vec2
 ---@field x number
@@ -174,11 +174,21 @@ function SkeletalMeshComponent:play_state(state) end
 ---@field play_on_start boolean
 ---@field is_playing boolean
 ---@field is_paused boolean
+---@field spatial boolean
+---@field min_distance number
+---@field max_distance number
 local AudioSourceComponent = {}
 function AudioSourceComponent:play() end
 function AudioSourceComponent:stop() end
 function AudioSourceComponent:pause() end
 function AudioSourceComponent:resume() end
+
+---@class AudioListenerComponent : Component
+---@field enabled boolean
+---@field primary boolean
+---@field doppler_scale number
+---@field distance_factor number
+---@field rolloff_scale number
 
 ---@class CameraComponent : Component
 ---@field primary boolean
@@ -212,6 +222,9 @@ function WidgetComponent:is_visible(itemName) end
 ---@param itemName string
 ---@param text string
 function WidgetComponent:set_text(itemName, text) end
+---@param itemName string
+---@return string
+function WidgetComponent:get_text(itemName) end
 ---@param itemName string
 ---@param color Vec4
 function WidgetComponent:set_color(itemName, color) end
@@ -253,6 +266,7 @@ function Entity:has_component(name) end
 ---@overload fun(self: Entity, name: "Rigidbody"|"Rigidbody3D"): RigidbodyComponent
 ---@overload fun(self: Entity, name: "SkeletalMesh"): SkeletalMeshComponent
 ---@overload fun(self: Entity, name: "AudioSource"): AudioSourceComponent
+---@overload fun(self: Entity, name: "AudioListener"): AudioListenerComponent
 ---@overload fun(self: Entity, name: "Camera"): CameraComponent
 ---@overload fun(self: Entity, name: "DirectionalLight"|"PointLight"|"SpotLight"): LightComponent
 ---@overload fun(self: Entity, name: "Widget"): WidgetComponent

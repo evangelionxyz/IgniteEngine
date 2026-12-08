@@ -25,6 +25,7 @@ namespace ignite
         if (!m_ResizeWaitedThisFrame)
         {
             GPUUploadSync::DeviceWaitIdle(m_Device);
+            m_RenderGraphPool.Clear();
             BindingCache::Clear();
             ImGui_NRI::ClearTextureCache();
             m_ResizeWaitedThisFrame = true;
@@ -127,8 +128,6 @@ namespace ignite
                 target->gizmoRT->Resize(width, height, false);
             if (target->compositeRT)
                 target->compositeRT->Resize(width, height, false);
-            if (target->postProcessRT)
-                target->postProcessRT->Resize(width, height, false);
             for (Ref<RenderTarget> &historyRT : target->taaHistoryRT)
             {
                 if (historyRT)
@@ -213,27 +212,6 @@ namespace ignite
         else if (target->selectionRT->GetWidth() != safeW || target->selectionRT->GetHeight() != safeH)
         {
             target->selectionRT->Resize(safeW, safeH);
-        }
-    }
-
-    void SceneRenderer::EnsurePostProcessRT(Ref<CameraRenderTarget> target, uint32_t width, uint32_t height)
-    {
-        const uint32_t safeW = std::max(width, 1u);
-        const uint32_t safeH = std::max(height, 1u);
-        if (!target->postProcessRT)
-        {
-            RenderTargetCreateInfo postProcessRTCreateInfo = {};
-            postProcessRTCreateInfo.width = safeW;
-            postProcessRTCreateInfo.height = safeH;
-            postProcessRTCreateInfo.attachments =
-            {
-                FramebufferAttachments{ "[Post Process Color Attachment]", nri::Format::RGBA8_UNORM, nri::Layout::COLOR_ATTACHMENT }
-            };
-            target->postProcessRT = RenderTarget::Create(postProcessRTCreateInfo, "[Scene Renderer] Post Process RT");
-        }
-        else if (target->postProcessRT->GetWidth() != safeW || target->postProcessRT->GetHeight() != safeH)
-        {
-            target->postProcessRT->Resize(safeW, safeH);
         }
     }
 
@@ -334,6 +312,7 @@ namespace ignite
         if (!m_ResizeWaitedThisFrame)
         {
             GPUUploadSync::DeviceWaitIdle(m_Device);
+            m_RenderGraphPool.Clear();
             BindingCache::Clear();
             ImGui_NRI::ClearTextureCache();
             m_ResizeWaitedThisFrame = true;

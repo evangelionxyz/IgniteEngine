@@ -908,6 +908,9 @@ namespace ignite
                     sr.AddKeyValue("Pan", comp.pan);
                     sr.AddKeyValue("PlayOnStart", comp.playOnStart);
                     sr.AddKeyValue("Loop", comp.loop);
+                    sr.AddKeyValue("Spatial", comp.spatial);
+                    sr.AddKeyValue("MinDistance", comp.minDistance);
+                    sr.AddKeyValue("MaxDistance", comp.maxDistance);
 
                     sr.BeginSequence("DSPs");
                     for (const auto &dsp : comp.dsps)
@@ -953,6 +956,21 @@ namespace ignite
                         sr.EndMap();
                     }
                     sr.EndSequence();
+                }
+                sr.EndMap();
+            }
+
+            // Audio Listener
+            if (entity.HasComponent<AudioListenerComponent>())
+            {
+                const auto &comp = entity.GetComponent<AudioListenerComponent>();
+                sr.BeginMap("AudioListener");
+                {
+                    sr.AddKeyValue("Enabled", comp.enabled);
+                    sr.AddKeyValue("Primary", comp.primary);
+                    sr.AddKeyValue("DopplerScale", comp.dopplerScale);
+                    sr.AddKeyValue("DistanceFactor", comp.distanceFactor);
+                    sr.AddKeyValue("RolloffScale", comp.rolloffScale);
                 }
                 sr.EndMap();
             }
@@ -1683,6 +1701,9 @@ namespace ignite
             if (auto n = node["Pan"]) comp.pan = n.as<float>();
             if (auto n = node["PlayOnStart"]) comp.playOnStart = n.as<bool>();
             if (auto n = node["Loop"]) comp.loop = n.as<bool>();
+            if (auto n = node["Spatial"]) comp.spatial = n.as<bool>();
+            if (auto n = node["MinDistance"]) comp.minDistance = n.as<float>();
+            if (auto n = node["MaxDistance"]) comp.maxDistance = n.as<float>();
 
             if (JsonNode dspsNode = node["DSPs"])
             {
@@ -1729,6 +1750,17 @@ namespace ignite
                     comp.dsps.push_back(settings);
                 }
             }
+        }
+
+        // AudioListener Component
+        if (JsonNode node = entityNode["AudioListener"])
+        {
+            auto &comp = desEntity.AddComponent<AudioListenerComponent>();
+            if (auto n = node["Enabled"]) comp.enabled = n.as<bool>();
+            if (auto n = node["Primary"]) comp.primary = n.as<bool>();
+            if (auto n = node["DopplerScale"]) comp.dopplerScale = n.as<float>();
+            if (auto n = node["DistanceFactor"]) comp.distanceFactor = n.as<float>();
+            if (auto n = node["RolloffScale"]) comp.rolloffScale = n.as<float>();
         }
 
         // WorldEnvironment

@@ -140,8 +140,8 @@ TEST_F(WidgetSystemTest, RmlUi_InlineDocumentAndAttributeRoundtrip)
 
     Ref<WidgetCanvas> canvas = CreateRef<WidgetCanvas>();
     canvas->SetScaleMode(WidgetScaleMode::ConstantPixelSize);
-    canvas->SetRmlSource("<rml><body><img id=\"icon\" src=\"\" /></body></rml>");
-    canvas->SetRmlStyleSheet("#icon { width: 64dp; height: 64dp; }");
+    canvas->SetRmlSource("<rml><body><div id=\"icon\" src=\"\"></div></body></rml>");
+    canvas->SetRmlStyleSheet("body { display: block; width: 640dp; height: 480dp; } #icon { display: block; width: 64dp; height: 64dp; }");
 
     Ref<WidgetRenderer> renderer = WidgetRenderer::Create(640, 480);
     ASSERT_NE(renderer, nullptr);
@@ -150,6 +150,7 @@ TEST_F(WidgetSystemTest, RmlUi_InlineDocumentAndAttributeRoundtrip)
 
     ASSERT_NE(canvas->GetAttachedRmlDocument(), nullptr);
     canvas->SetRmlElementAttribute("icon", "src", "Assets/Textures/crosshair.png");
+    renderer->Update(1.0f / 60.0f);
     EXPECT_EQ(canvas->GetRmlElementAttribute("icon", "src"), "Assets/Textures/crosshair.png");
     EXPECT_FLOAT_EQ(canvas->GetRmlElementSize("icon").x, 64.0f);
     EXPECT_FLOAT_EQ(canvas->GetRmlElementSize("icon").y, 64.0f);

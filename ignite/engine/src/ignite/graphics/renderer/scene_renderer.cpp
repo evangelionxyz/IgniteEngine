@@ -206,6 +206,12 @@ namespace ignite
 
         m_ResizeWaitedThisFrame = false;
         m_ViewsRenderedThisFrame = 0;
+        if (m_RenderGraphPool.BeginFrame())
+        {
+            m_CompositeBindingSetCache.clear();
+            m_FXAABindingSetCache.clear();
+            BindingCache::Clear();
+        }
         m_Has2DPreRenderCache = false;
         if (m_Renderer2D)
         {
@@ -283,6 +289,8 @@ namespace ignite
         m_ResolvedAssetsCache.clear();
         ClearRetainedCommandBufferAssets();
         m_FramePacket.Clear();
+        m_RenderGraph.Reset();
+        m_RenderGraphPool.Clear();
         m_ScreenCameraBuffer.reset();
 
         if (m_RuntimeMaterial)
@@ -670,9 +678,23 @@ namespace ignite
             {
                 EnsureGizmoRT(target, baseWidth, baseHeight);
             }
-            if (sceneRenderSettings.enableFXAA)
+            if (desiredSampleCount > 1 && plan.requiresObjectId)
             {
-                EnsurePostProcessRT(target, baseWidth, baseHeight);
+                if (!target->objectIdResolveRT)
+                {
+                    RenderTargetCreateInfo createInfo = {};
+                    createInfo.width = renderWidth;
+                    createInfo.height = renderHeight;
+                    createInfo.sampleCount = 1;
+                    FramebufferAttachments objIdResolveAtt{ "[Scene Object ID Resolve]", nri::Format::R32_UINT, nri::Layout::COLOR_ATTACHMENT };
+                    objIdResolveAtt.allowHostReadback = true;
+                    createInfo.attachments = { objIdResolveAtt };
+                    target->objectIdResolveRT = RenderTarget::Create(createInfo, "[Scene Renderer] Object ID Resolve RT");
+                }
+                else if (target->objectIdResolveRT->GetWidth() != renderWidth || target->objectIdResolveRT->GetHeight() != renderHeight)
+                {
+                    target->objectIdResolveRT->Resize(renderWidth, renderHeight, false);
+                }
             }
             if (!isGameCamera && !m_SelectedEntities.empty())
             {
@@ -864,124 +886,238 @@ namespace ignite
             const bool depthPrepassEnabled = sceneRenderSettings.enableDepthPrepass && needsPrepassConsumers
                 && (plan.hasMeshes || plan.hasTerrain) && target->depthPrepassRT != nullptr;
             const bool sharePrepassDepth = depthPrepassEnabled && target->msaaSampleCount == 1;
+            const bool drawWorldEnv = m_WorldEnvironment && m_WorldEnvironment->environment && !m_WorldEnvironment->dirtyEnvironment;
+            const bool msaaActive = target->msaaSampleCount > 1 && target->sceneResolvedRT;
 
-            // Configure loadOp=CLEAR values (folded into first BeginRendering of each pass;
-            // only inactive-transitioning auxiliary targets execute a single combined clear).
+            const uint32_t currHistoryIndex = static_cast<uint32_t>(m_TAAFrameIndex & 1u);
+            const uint32_t previousHistoryIndex = static_cast<uint32_t>((m_TAAFrameIndex ^ 1u) & 1u);
+            RenderTarget *finalCompositeFB = targetFramebuffer ? targetFramebuffer : target->compositeRT->GetFramebuffer();
+            const bool hasExternalTarget = targetFramebuffer && target->compositeRT && targetFramebuffer != target->compositeRT->GetFramebuffer();
+            const bool mirrorCompositeForAgent = hasExternalTarget && AgentController::IsAutomationActive();
+            const bool hasUI = plan.hasWidgets || plan.hasScreenText;
+            const bool hasDebug = plan.requiresDebugOverlay;
+            const bool taaUsesHistoryRT = postProcessing.taaProperties.enable
+                && !sceneRenderSettings.enableFXAA
+                && target->taaHistoryRT[currHistoryIndex] != nullptr;
+
+            // Build RenderGraph for the frame
+            m_RenderGraph.Reset();
+
+            struct RGFrameState
             {
-                target->sceneRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
-                if (target->sceneRT->GetColorAttachmentCount() > 1)
-                {
-                    target->sceneRT->SetClearColorAttachmentUint(0xFFFFFFFFu, 1);
-                }
-                target->sceneRT->SetClearDepthAttachment(1.0f, 0);
+                bool gtaoActive = false;
+                int32_t gtaoBindlessIdx = -1;
+                bool ssrActive = false;
+                int32_t ssrBindlessIdx = -1;
+                Ref<Texture> edgeTexture;
+                Ref<Texture> bloomTexture;
+                Ref<Texture> ssaoTexture;
+                Ref<Texture> gizmoTexture;
+            } rgState;
 
-                if (depthPrepassEnabled && target->depthPrepassRT)
-                {
-                    target->depthPrepassRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
-                    target->depthPrepassRT->SetClearDepthAttachment(1.0f, 0);
-                }
+            auto importIfValid = [&](const std::string &name, const Ref<Texture> &tex) -> RGTextureHandle
+            {
+                return tex ? m_RenderGraph.ImportTexture(name, tex) : RGTextureHandle{};
+            };
 
-                if (target->widgetRT)
-                {
-                    target->widgetRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
-                    target->widgetRT->SetClearDepthAttachment(1.0f, 0);
-                    if ((plan.hasWidgets || plan.hasScreenText) || (target->previousPlan.hasWidgets || target->previousPlan.hasScreenText))
-                    {
-                        target->widgetRT->BeginRendering(cmd, true, target->widgetRT->HasDepthAttachment());
-                        target->widgetRT->EndRendering(cmd);
-                    }
-                }
+            RGTextureHandle sceneColorH = importIfValid("Scene.Color", target->sceneRT ? target->sceneRT->GetColorAttachment(0) : nullptr);
+            RGTextureHandle sceneObjectIdH = importIfValid("Scene.ObjectID", (target->sceneRT && target->sceneRT->GetColorAttachmentCount() > 1) ? target->sceneRT->GetColorAttachment(1) : nullptr);
+            RGTextureHandle sceneDepthH = importIfValid("Scene.Depth", target->sceneRT ? target->sceneRT->GetDepthAttachment() : nullptr);
+            RGTextureHandle sceneResolvedH = importIfValid("Scene.ResolvedColor", msaaActive ? target->sceneResolvedRT->GetColorAttachment(0) : nullptr);
+            RGTextureHandle objectIdResolveH = importIfValid("Scene.ObjectIDResolved", (msaaActive && plan.requiresObjectId && target->objectIdResolveRT) ? target->objectIdResolveRT->GetColorAttachment(0) : nullptr);
 
-                if (target->debugRT)
-                {
-                    target->debugRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
-                    target->debugRT->SetClearColorAttachmentUint(0xFFFFFFFFu, 1);
-                    if (plan.requiresDebugOverlay || target->previousPlan.requiresDebugOverlay)
-                    {
-                        target->debugRT->BeginRendering(cmd, true, target->debugRT->HasDepthAttachment());
-                        target->debugRT->EndRendering(cmd);
-                    }
-                }
+            RGTextureHandle selectionColorH = importIfValid("Selection.Color", (!isGameCamera && !m_SelectedEntities.empty() && target->selectionRT) ? target->selectionRT->GetColorAttachment(0) : nullptr);
+            RGTextureHandle selectionObjectIdH = importIfValid("Selection.ObjectID", (!isGameCamera && !m_SelectedEntities.empty() && target->selectionRT && target->selectionRT->GetColorAttachmentCount() > 1) ? target->selectionRT->GetColorAttachment(1) : nullptr);
 
-                if (target->gizmoRT)
-                {
-                    target->gizmoRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
-                    target->gizmoRT->SetClearDepthAttachment(1.0f, 0);
-                    if (plan.requiresGizmo || target->previousPlan.requiresGizmo)
-                    {
-                        target->gizmoRT->BeginRendering(cmd, true, target->gizmoRT->HasDepthAttachment());
-                        target->gizmoRT->EndRendering(cmd);
-                    }
-                }
+            RGTextureHandle prepassNormalH = importIfValid("Prepass.Normal", (depthPrepassEnabled && target->depthPrepassRT) ? target->depthPrepassRT->GetColorAttachment(0) : nullptr);
+            RGTextureHandle prepassDepthH = importIfValid("Prepass.Depth", (depthPrepassEnabled && target->depthPrepassRT) ? target->depthPrepassRT->GetDepthAttachment() : nullptr);
+            if (sharePrepassDepth && prepassDepthH.IsValid())
+            {
+                prepassDepthH = sceneDepthH;
             }
 
-            RenderTarget *sceneFramebuffer = target->sceneRT->GetFramebuffer();
+            RGTextureHandle prevSceneColorH = importIfValid("SSR.PrevSceneColor", (sceneRenderSettings.enableSSR && target->prevSceneColor) ? target->prevSceneColor : nullptr);
+            RGTextureHandle widgetColorH = importIfValid("UI.WidgetColor", target->widgetRT ? target->widgetRT->GetColorAttachment(0) : nullptr);
+            RGTextureHandle widgetDepthH = importIfValid("UI.WidgetDepth", target->widgetRT ? target->widgetRT->GetDepthAttachment() : nullptr);
+            RGTextureHandle debugColorH = importIfValid("Debug.Color", target->debugRT ? target->debugRT->GetColorAttachment(0) : nullptr);
+            RGTextureHandle debugObjectIdH = importIfValid("Debug.ObjectID", (target->debugRT && target->debugRT->GetColorAttachmentCount() > 1) ? target->debugRT->GetColorAttachment(1) : nullptr);
+            RGTextureHandle debugDepthH = importIfValid("Debug.Depth", target->debugRT ? target->debugRT->GetDepthAttachment() : nullptr);
+            RGTextureHandle gizmoColorH = importIfValid("Gizmo.Color", target->gizmoRT ? target->gizmoRT->GetColorAttachment(0) : nullptr);
+            RGTextureHandle gizmoDepthH = importIfValid("Gizmo.Depth", target->gizmoRT ? target->gizmoRT->GetDepthAttachment() : nullptr);
 
-            const uint32_t shadowZone = gpuTimer.BeginZone(cmd, "ShadowPass");
-            ShadowPass(cmd, camera, frameContext);
-            gpuTimer.EndZone(cmd, shadowZone);
+            RGTextureHandle prevTaaHistoryH = importIfValid("TAA.PrevHistory", (target->taaHistoryValid && target->taaHistoryRT[previousHistoryIndex]) ? target->taaHistoryRT[previousHistoryIndex]->GetColorAttachment(0) : nullptr);
+            RGTextureHandle currTaaHistoryH = importIfValid("TAA.CurrHistory", (taaUsesHistoryRT && target->taaHistoryRT[currHistoryIndex]) ? target->taaHistoryRT[currHistoryIndex]->GetColorAttachment(0) : nullptr);
 
-            const bool drawWorldEnv = m_WorldEnvironment && m_WorldEnvironment->environment && !m_WorldEnvironment->dirtyEnvironment;
+            RGTextureHandle finalOutH = importIfValid("Composite.FinalOutput", (finalCompositeFB && finalCompositeFB->GetColorAttachmentCount() > 0) ? finalCompositeFB->GetColorAttachment(0) : nullptr);
+            RGTextureHandle mirrorOutH = importIfValid("Composite.MirrorOutput",
+                ((mirrorCompositeForAgent || (sceneRenderSettings.enableFXAA && postProcessing.taaProperties.enable && hasExternalTarget))
+                    && target->compositeRT && target->compositeRT->GetFramebuffer() != finalCompositeFB
+                    && target->compositeRT->GetColorAttachmentCount() > 0)
+                ? target->compositeRT->GetColorAttachment(0)
+                : nullptr);
+
+            RGTextureHandle csmDepthH = importIfValid("Shadow.CSMDepth", m_CascadedShadowMap ? m_CascadedShadowMap->GetDepthTexture(frameContext->frameIndexInFlight) : nullptr);
+            RGTextureHandle skyEnvH = importIfValid("Sky.EnvironmentLUT", GetEnvironmentMapColorTexture());
+
+            // 1. Auxiliary Target Clears
+            m_RenderGraph.AddPass("AuxTargetClear", RGPassType::Graphics,
+                [&](RGPassBuilder &b)
+                {
+                    b.HasSideEffects();
+                },
+                [&](nri::CommandBuffer *c, const RGPassResources &)
+                {
+                    target->sceneRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
+                    if (target->sceneRT->GetColorAttachmentCount() > 1)
+                        target->sceneRT->SetClearColorAttachmentUint(0xFFFFFFFFu, 1);
+                    target->sceneRT->SetClearDepthAttachment(1.0f, 0);
+
+                    if (depthPrepassEnabled && target->depthPrepassRT)
+                    {
+                        target->depthPrepassRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
+                        target->depthPrepassRT->SetClearDepthAttachment(1.0f, 0);
+                    }
+
+                    if (target->widgetRT)
+                    {
+                        target->widgetRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
+                        target->widgetRT->SetClearDepthAttachment(1.0f, 0);
+                        if ((plan.hasWidgets || plan.hasScreenText) || (target->previousPlan.hasWidgets || target->previousPlan.hasScreenText))
+                        {
+                            target->widgetRT->BeginRendering(c, true, target->widgetRT->HasDepthAttachment());
+                            target->widgetRT->EndRendering(c);
+                        }
+                    }
+
+                    if (target->debugRT)
+                    {
+                        target->debugRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
+                        target->debugRT->SetClearColorAttachmentUint(0xFFFFFFFFu, 1);
+                        if (plan.requiresDebugOverlay || target->previousPlan.requiresDebugOverlay)
+                        {
+                            target->debugRT->BeginRendering(c, true, target->debugRT->HasDepthAttachment());
+                            target->debugRT->EndRendering(c);
+                        }
+                    }
+
+                    if (target->gizmoRT)
+                    {
+                        target->gizmoRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
+                        target->gizmoRT->SetClearDepthAttachment(1.0f, 0);
+                        if (plan.requiresGizmo || target->previousPlan.requiresGizmo)
+                        {
+                            target->gizmoRT->BeginRendering(c, true, target->gizmoRT->HasDepthAttachment());
+                            target->gizmoRT->EndRendering(c);
+                        }
+                    }
+                });
+
+            // 2. Shadow Pass
+            m_RenderGraph.AddPass("ShadowPass", RGPassType::Graphics,
+                [&](RGPassBuilder &b)
+                {
+                    b.SetGPUTimerZone("ShadowPass");
+                    if (csmDepthH.IsValid())
+                        b.ProduceExternalTexture(csmDepthH);
+                    b.HasSideEffects();
+                },
+                [&](nri::CommandBuffer *c, const RGPassResources &)
+                {
+                    ShadowPass(c, camera, frameContext);
+                });
+
+            // 3. Procedural Sky LUT
             if (drawWorldEnv && m_WorldEnvironment->skyType == SkyType::ProceduralSky && m_WorldEnvironment->environment->GetProceduralSky())
             {
-                glm::vec3 sunDir = glm::vec3(m_SceneGPUData.sunDirection);
-                glm::vec3 sunCol = glm::vec3(m_SceneGPUData.sunColor);
-                float sunIntensity = glm::clamp(m_SceneGPUData.sunColor.a, 0.1f, 5.0f);
-                float sunRadius = m_SceneGPUData.sunAngularRadius;
+                m_RenderGraph.AddPass("ProceduralSkyLUT", RGPassType::Compute,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("ProceduralSkyLUT");
+                        if (skyEnvH.IsValid())
+                            b.ProduceExternalTexture(skyEnvH);
+                        b.HasSideEffects();
+                    },
+                    [&](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        glm::vec3 sunDir = glm::vec3(m_SceneGPUData.sunDirection);
+                        glm::vec3 sunCol = glm::vec3(m_SceneGPUData.sunColor);
+                        float sunIntensity = glm::clamp(m_SceneGPUData.sunColor.a, 0.1f, 5.0f);
+                        float sunRadius = m_SceneGPUData.sunAngularRadius;
 
-                const uint32_t skyLutZone = gpuTimer.BeginZone(cmd, "ProceduralSkyLUT");
-                m_WorldEnvironment->environment->GetProceduralSky()->GetParams() = m_WorldEnvironment->atmosphereParams;
-                m_WorldEnvironment->environment->GetProceduralSky()->RenderLUTs(cmd, sunDir, sunCol, sunIntensity, sunRadius, camera->position);
-                gpuTimer.EndZone(cmd, skyLutZone);
+                        m_WorldEnvironment->environment->GetProceduralSky()->GetParams() = m_WorldEnvironment->atmosphereParams;
+                        m_WorldEnvironment->environment->GetProceduralSky()->RenderLUTs(c, sunDir, sunCol, sunIntensity, sunRadius, camera->position);
+                    });
             }
 
-            {
-                IGN_PROFILE_SCOPE("SceneRenderer::UpdateSkyIBL");
-                const uint32_t skyZone = gpuTimer.BeginZone(cmd, "SkyIBL");
-                UpdateSkyIBL(cmd, camera, frameContext);
-                gpuTimer.EndZone(cmd, skyZone);
-            }
+            // 4. Sky IBL
+            m_RenderGraph.AddPass("SkyIBL", RGPassType::Compute,
+                [&](RGPassBuilder &b)
+                {
+                    b.SetGPUTimerZone("SkyIBL");
+                    if (skyEnvH.IsValid())
+                        b.ReadTexture(skyEnvH, nri::StageBits::COMPUTE_SHADER);
+                    b.HasSideEffects();
+                },
+                [&](nri::CommandBuffer *c, const RGPassResources &)
+                {
+                    IGN_PROFILE_SCOPE("SceneRenderer::UpdateSkyIBL");
+                    UpdateSkyIBL(c, camera, frameContext);
+                });
 
-            bool gtaoActive = false;
-            int32_t gtaoBindlessIdx = -1;
-            bool ssrActive = false;
-            int32_t ssrBindlessIdx = -1;
+            // 5. Depth-Normal Prepass + GTAO + SSR
+            RGTextureHandle gtaoOutH{};
+            RGTextureHandle ssrOutH{};
             if (depthPrepassEnabled && target->depthPrepassRT)
             {
-                {
-                    IGN_PROFILE_SCOPE("SceneRenderer::DepthNormalPrepass");
-                    const uint32_t prepassZone = gpuTimer.BeginZone(cmd, "DepthNormalPrepass");
-                    DepthPrepass(cmd, camera, frameContext, target->depthPrepassRT->GetFramebuffer());
-                    gpuTimer.EndZone(cmd, prepassZone);
-                }
-
-                Ref<Texture> prepassDepthTex = target->depthPrepassRT->GetDepthAttachment();
                 const uint32_t effectSlot = target->prepassEffectSlotCursor++;
+
+                m_RenderGraph.AddPass("DepthNormalPrepass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("DepthNormalPrepass");
+                        b.WriteColor(prepassNormalH);
+                        b.WriteDepth(prepassDepthH);
+                    },
+                    [&](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        IGN_PROFILE_SCOPE("SceneRenderer::DepthNormalPrepass");
+                        DepthPrepass(c, camera, frameContext, target->depthPrepassRT->GetFramebuffer());
+                    });
 
                 if (effectiveAOMode == AOMode::GTAO)
                 {
                     auto gtaoIt = m_GTAOs.find(camera);
                     Ref<GTAO> gtao = (gtaoIt != m_GTAOs.end() && !gtaoIt->second.empty())
                         ? gtaoIt->second[effectSlot % gtaoIt->second.size()] : nullptr;
-                    if (gtao && gtao->GetAOTexture() && prepassDepthTex)
+                    if (gtao && gtao->GetAOTexture() && prepassDepthH.IsValid())
                     {
-                        IGN_PROFILE_SCOPE("SceneRenderer::GTAOPass");
-                        const uint32_t gtaoZone = gpuTimer.BeginZone(cmd, "GTAO");
-                        GTAOQualitySettings gtaoQuality;
-                        gtaoQuality.sliceCount = sceneRenderSettings.gtaoSliceCount;
-                        gtaoQuality.stepsPerSlice = sceneRenderSettings.gtaoStepsPerSlice;
-                        gtaoQuality.denoiseRadius = sceneRenderSettings.gtaoDenoiseRadius;
-                        gtaoQuality.upsampleMode = sceneRenderSettings.gtaoUpsampleMode;
-                        gtao->Build(cmd, prepassDepthTex, target->depthPrepassRT->GetColorAttachment(0),
-                            camera, postProcessing, m_TAAFrameIndex, gtaoQuality);
-                        gpuTimer.EndZone(cmd, gtaoZone);
-                        Ref<Texture> gtaoTex = gtao->GetAOTexture();
-                        gtaoBindlessIdx = gtaoTex ? static_cast<int32_t>(gtaoTex->GetBindlessIndex()) : -1;
-                        gtaoActive = (gtaoBindlessIdx > 0);
+                        gtaoOutH = importIfValid("GTAO.Output", gtao->GetAOTexture());
+                        m_RenderGraph.AddPass("GTAO", RGPassType::Compute,
+                            [&](RGPassBuilder &b)
+                            {
+                                b.SetGPUTimerZone("GTAO");
+                                b.ReadDepthTexture(prepassDepthH, nri::StageBits::COMPUTE_SHADER);
+                                b.ReadTexture(prepassNormalH, nri::StageBits::COMPUTE_SHADER);
+                                b.ProduceExternalTexture(gtaoOutH);
+                            },
+                            [&, gtao, postProcessing](nri::CommandBuffer *c, const RGPassResources &)
+                            {
+                                IGN_PROFILE_SCOPE("SceneRenderer::GTAOPass");
+                                GTAOQualitySettings gtaoQuality;
+                                gtaoQuality.sliceCount = sceneRenderSettings.gtaoSliceCount;
+                                gtaoQuality.stepsPerSlice = sceneRenderSettings.gtaoStepsPerSlice;
+                                gtaoQuality.denoiseRadius = sceneRenderSettings.gtaoDenoiseRadius;
+                                gtaoQuality.upsampleMode = sceneRenderSettings.gtaoUpsampleMode;
+                                gtao->Build(c, target->depthPrepassRT->GetDepthAttachment(), target->depthPrepassRT->GetColorAttachment(0),
+                                    camera, postProcessing, m_TAAFrameIndex, gtaoQuality);
+                                Ref<Texture> gtaoTex = gtao->GetAOTexture();
+                                rgState.gtaoBindlessIdx = gtaoTex ? static_cast<int32_t>(gtaoTex->GetBindlessIndex()) : -1;
+                                rgState.gtaoActive = (rgState.gtaoBindlessIdx > 0);
+                            });
                     }
                 }
 
-                if (sceneRenderSettings.enableSSR && target->prevSceneColorValid && target->prevSceneColor && prepassDepthTex)
+                if (sceneRenderSettings.enableSSR && target->prevSceneColorValid && prevSceneColorH.IsValid() && prepassDepthH.IsValid())
                 {
                     auto ssrIt = m_SSRs.find(camera);
                     const size_t ssrCount = (ssrIt != m_SSRs.end()) ? ssrIt->second.size() : 0;
@@ -990,16 +1126,27 @@ namespace ignite
                     Ref<Texture> prevSsrTex = prevSsr ? prevSsr->GetSSRTexture() : nullptr;
                     if (ssr && ssr->GetSSRTexture())
                     {
-                        IGN_PROFILE_SCOPE("SceneRenderer::SSRPass");
-                        const uint32_t ssrZone = gpuTimer.BeginZone(cmd, "SSR");
-                        ssr->Build(cmd, prepassDepthTex, target->depthPrepassRT->GetColorAttachment(0),
-                            target->prevSceneColor, prevSsrTex, target->ssrHistoryValid, camera, projection, target->prevViewProj,
-                            sceneRenderSettings.ssrMaxRoughness, m_TAAFrameIndex,
-                            sceneRenderSettings.ssrMaxSteps, sceneRenderSettings.ssrBinarySearchSteps);
-                        gpuTimer.EndZone(cmd, ssrZone);
-                        ssrBindlessIdx = static_cast<int32_t>(ssr->GetSSRTexture()->GetBindlessIndex());
-                        ssrActive = (ssrBindlessIdx > 0);
-                        target->ssrHistoryValid = ssrActive;
+                        ssrOutH = importIfValid("SSR.Output", ssr->GetSSRTexture());
+                        m_RenderGraph.AddPass("SSR", RGPassType::Compute,
+                            [&](RGPassBuilder &b)
+                            {
+                                b.SetGPUTimerZone("SSR");
+                                b.ReadDepthTexture(prepassDepthH, nri::StageBits::COMPUTE_SHADER);
+                                b.ReadTexture(prepassNormalH, nri::StageBits::COMPUTE_SHADER);
+                                b.ReadTexture(prevSceneColorH, nri::StageBits::COMPUTE_SHADER);
+                                b.ProduceExternalTexture(ssrOutH);
+                            },
+                            [&, ssr, prevSsrTex, projection](nri::CommandBuffer *c, const RGPassResources &)
+                            {
+                                IGN_PROFILE_SCOPE("SceneRenderer::SSRPass");
+                                ssr->Build(c, target->depthPrepassRT->GetDepthAttachment(), target->depthPrepassRT->GetColorAttachment(0),
+                                    target->prevSceneColor, prevSsrTex, target->ssrHistoryValid, camera, projection, target->prevViewProj,
+                                    sceneRenderSettings.ssrMaxRoughness, m_TAAFrameIndex,
+                                    sceneRenderSettings.ssrMaxSteps, sceneRenderSettings.ssrBinarySearchSteps);
+                                rgState.ssrBindlessIdx = static_cast<int32_t>(ssr->GetSSRTexture()->GetBindlessIndex());
+                                rgState.ssrActive = (rgState.ssrBindlessIdx > 0);
+                                target->ssrHistoryValid = rgState.ssrActive;
+                            });
                     }
                 }
                 else
@@ -1008,347 +1155,462 @@ namespace ignite
                 }
             }
 
-            m_GIGPUData.aoMode = gtaoActive ? static_cast<int32_t>(AOMode::GTAO) : static_cast<int32_t>(AOMode::Off);
-            m_GIGPUData.aoIntensity = postProcessing.aoIntensity;
-            m_GIGPUData.aoPower = postProcessing.aoPower;
-            m_GIGPUData.gtaoTextureIndex = gtaoActive ? gtaoBindlessIdx : -1;
-            m_GIGPUData.ssrTextureIndex = ssrActive ? ssrBindlessIdx : -1;
-            m_GIGPUData.ssrIntensity = sceneRenderSettings.ssrIntensity;
-            m_GIGPUData.ssrMaxRoughness = sceneRenderSettings.ssrMaxRoughness;
-            m_GIGPUData.renderFeatureFlags =
-                (sceneRenderSettings.enableSpecularAA ? 1u : 0u) |
-                (sceneRenderSettings.enableSSR ? 2u : 0u);
-            m_GIGPUData.viewportInvSizeAndFlags = glm::vec4(
-                1.0f / static_cast<float>(std::max(renderWidth, 1u)),
-                1.0f / static_cast<float>(std::max(renderHeight, 1u)),
-                depthPrepassEnabled ? 1.0f : 0.0f,
-                1.0f);
-            frameContext->giBuffer.SetData(&m_GIGPUData, sizeof(m_GIGPUData));
-
-            // Simulate particle compute shaders before opening sceneFramebuffer graphics rendering
+            // 6. Particle Simulation (Compute)
             if (plan.hasParticles && m_Scene && m_Scene->registry)
             {
-                const float dt = Application::GetDeltaTime();
-                auto particleView = m_Scene->registry->view<TransformComponent, RenderingComponent, ParticleSystemComponent>();
-                for (entt::entity e : particleView)
-                {
-                    auto [tr, rc, pc] = particleView.get<TransformComponent, RenderingComponent, ParticleSystemComponent>(e);
-                    if (!rc.visible || !pc.isPlaying)
-                        continue;
-
-                    if (!pc.system)
+                m_RenderGraph.AddPass("ParticleSimulate", RGPassType::Compute,
+                    [&](RGPassBuilder &b)
                     {
-                        pc.system = ParticleSystem::Create(pc.settings.maxParticles);
-                        pc.system->Reset(cmd);
-                    }
-
-                    if (m_ViewsRenderedThisFrame <= 1)
+                        b.HasSideEffects();
+                    },
+                    [&](nri::CommandBuffer *c, const RGPassResources &)
                     {
-                        pc.system->Simulate(cmd, dt, tr.world.translation, pc.settings);
-                    }
-                }
+                        const float dt = Application::GetDeltaTime();
+                        auto particleView = m_Scene->registry->view<TransformComponent, RenderingComponent, ParticleSystemComponent>();
+                        for (entt::entity e : particleView)
+                        {
+                            auto [tr, rc, pc] = particleView.get<TransformComponent, RenderingComponent, ParticleSystemComponent>(e);
+                            if (!rc.visible || !pc.isPlaying)
+                                continue;
+
+                            if (!pc.system)
+                            {
+                                pc.system = ParticleSystem::Create(pc.settings.maxParticles);
+                                pc.system->Reset(c);
+                            }
+
+                            if (m_ViewsRenderedThisFrame <= 1)
+                            {
+                                pc.system->Simulate(c, dt, tr.world.translation, pc.settings);
+                            }
+                        }
+                    });
             }
 
-            bool sceneColorCleared = false;
-            bool sceneDepthCleared = sharePrepassDepth;
+            // 7. Color Pass
+            m_RenderGraph.AddPass("ColorPass", RGPassType::Graphics,
+                [&](RGPassBuilder &b)
+                {
+                    b.SetGPUTimerZone("ColorPass");
+                    if (csmDepthH.IsValid())
+                        b.ReadDepthTexture(csmDepthH, nri::StageBits::FRAGMENT_SHADER);
+                    if (gtaoOutH.IsValid())
+                        b.ReadTexture(gtaoOutH, nri::StageBits::FRAGMENT_SHADER);
+                    if (ssrOutH.IsValid())
+                        b.ReadTexture(ssrOutH, nri::StageBits::FRAGMENT_SHADER);
 
-            m_ColorPassDepthReadOnly = sharePrepassDepth;
+                    b.WriteColor(sceneColorH);
+                    if (sceneObjectIdH.IsValid())
+                        b.WriteColor(sceneObjectIdH);
+                    if (sceneDepthH.IsValid())
+                    {
+                        if (sharePrepassDepth)
+                            b.ReadDepthAttachment(sceneDepthH);
+                        else
+                            b.WriteDepth(sceneDepthH);
+                    }
+                    if (selectionColorH.IsValid())
+                        b.WriteColor(selectionColorH);
+                    if (selectionObjectIdH.IsValid())
+                        b.WriteColor(selectionObjectIdH);
+                },
+                [&, postProcessing, depthPrepassEnabled, sharePrepassDepth, drawWorldEnv, renderWidth, renderHeight](nri::CommandBuffer *c, const RGPassResources &)
+                {
+                    m_GIGPUData.aoMode = rgState.gtaoActive ? static_cast<int32_t>(AOMode::GTAO) : static_cast<int32_t>(AOMode::Off);
+                    m_GIGPUData.aoIntensity = postProcessing.aoIntensity;
+                    m_GIGPUData.aoPower = postProcessing.aoPower;
+                    m_GIGPUData.gtaoTextureIndex = rgState.gtaoActive ? rgState.gtaoBindlessIdx : -1;
+                    m_GIGPUData.ssrTextureIndex = rgState.ssrActive ? rgState.ssrBindlessIdx : -1;
+                    m_GIGPUData.ssrIntensity = sceneRenderSettings.ssrIntensity;
+                    m_GIGPUData.ssrMaxRoughness = sceneRenderSettings.ssrMaxRoughness;
+                    m_GIGPUData.renderFeatureFlags =
+                        (sceneRenderSettings.enableSpecularAA ? 1u : 0u) |
+                        (sceneRenderSettings.enableSSR ? 2u : 0u);
+                    m_GIGPUData.viewportInvSizeAndFlags = glm::vec4(
+                        1.0f / static_cast<float>(std::max(renderWidth, 1u)),
+                        1.0f / static_cast<float>(std::max(renderHeight, 1u)),
+                        depthPrepassEnabled ? 1.0f : 0.0f,
+                        1.0f);
+                    frameContext->giBuffer.SetData(&m_GIGPUData, sizeof(m_GIGPUData));
 
-            RenderTarget *selectionFramebuffer = target->selectionRT
-                ? target->selectionRT->GetFramebuffer()
-                : nullptr;
-            const uint32_t colorZone = gpuTimer.BeginZone(cmd, "ColorPass");
-            ColorPass(cmd, camera, frameContext, sceneFramebuffer, selectionFramebuffer, drawDebug, plan.has2D, drawWorldEnv, sceneColorCleared, sceneDepthCleared);
-            gpuTimer.EndZone(cmd, colorZone);
-            m_ColorPassDepthReadOnly = false;
+                    bool sceneColorCleared = false;
+                    bool sceneDepthCleared = sharePrepassDepth;
+                    m_ColorPassDepthReadOnly = sharePrepassDepth;
 
+                    RenderTarget *sceneFramebuffer = target->sceneRT->GetFramebuffer();
+                    RenderTarget *selectionFramebuffer = target->selectionRT ? target->selectionRT->GetFramebuffer() : nullptr;
+                    ColorPass(c, camera, frameContext, sceneFramebuffer, selectionFramebuffer, drawDebug, plan.has2D, drawWorldEnv, sceneColorCleared, sceneDepthCleared);
+                    m_ColorPassDepthReadOnly = false;
+                });
+
+            // 8. UI Pass (RmlUi + screen-space text)
             if ((plan.hasWidgets || plan.hasScreenText) && target->widgetRT)
             {
-                const uint32_t uiZone = gpuTimer.BeginZone(cmd, "UIPass");
-                UIPass(cmd, camera, target->widgetRT->GetFramebuffer(), frameContext);
-                gpuTimer.EndZone(cmd, uiZone);
+                m_RenderGraph.AddPass("UIPass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("UIPass");
+                        b.WriteColor(widgetColorH);
+                        if (widgetDepthH.IsValid())
+                            b.WriteDepth(widgetDepthH);
+                    },
+                    [&](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        UIPass(c, camera, target->widgetRT->GetFramebuffer(), frameContext);
+                    });
             }
 
+            // 9. Debug Pass
             if (plan.requiresDebugOverlay && target->debugRT)
             {
-                const uint32_t debugZone = gpuTimer.BeginZone(cmd, "DebugPass");
-                RenderTarget *debugFramebuffer = target->debugRT->GetFramebuffer();
-                DebugPass(cmd, camera, debugFramebuffer, frameContext);
-                gpuTimer.EndZone(cmd, debugZone);
+                m_RenderGraph.AddPass("DebugPass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("DebugPass");
+                        b.WriteColor(debugColorH);
+                        if (debugObjectIdH.IsValid())
+                            b.WriteColor(debugObjectIdH);
+                        if (debugDepthH.IsValid())
+                            b.WriteDepth(debugDepthH);
+                    },
+                    [&](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        DebugPass(c, camera, target->debugRT->GetFramebuffer(), frameContext);
+                    });
             }
 
-            // MSAA resolve: if the scene was rendered with multiple samples, resolve to a
-            // single-sample texture so post-processing passes can sample it normally.
-            const bool msaaActive = target->msaaSampleCount > 1 && target->sceneResolvedRT;
+            // 10. MSAA Resolve (Color + ObjectID)
             if (msaaActive)
             {
-                IGN_PROFILE_SCOPE("SceneRenderer::MSAAResolve");
-                const uint32_t resolveZone = gpuTimer.BeginZone(cmd, "MSAAResolve");
-                Ref<Texture> msaaColor = target->sceneRT->GetColorAttachment(0);
-                Ref<Texture> resolvedColor = target->sceneResolvedRT->GetColorAttachment(0);
-                if (msaaColor && resolvedColor)
-                {
-                    const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
-                    nri::TextureBarrierDesc barriers[2] = {};
-                    barriers[0].texture = resolvedColor->GetHandle();
-                    barriers[0].before = { resolvedColor->GetCurrentAccess(), resolvedColor->GetCurrentLayout(), resolvedColor->GetCurrentStages() };
-                    if (barriers[0].before.layout == nri::Layout::UNDEFINED)
-                        barriers[0].before = { nri::AccessBits::NONE, nri::Layout::UNDEFINED, nri::StageBits::NONE };
-                    barriers[0].after = { nri::AccessBits::RESOLVE_DESTINATION, nri::Layout::RESOLVE_DESTINATION, nri::StageBits::RESOLVE };
-                    barriers[0].mipNum = nri::REMAINING;
-                    barriers[0].layerNum = nri::REMAINING;
-                    barriers[0].planes = nri::PlaneBits::ALL;
+                m_RenderGraph.AddPass("MSAAResolve", RGPassType::Transfer,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("MSAAResolve");
+                        b.ResolveSource(sceneColorH);
+                        b.ResolveDest(sceneResolvedH);
+                        if (plan.requiresObjectId && sceneObjectIdH.IsValid() && objectIdResolveH.IsValid())
+                        {
+                            b.ReadTexture(sceneObjectIdH, nri::StageBits::FRAGMENT_SHADER);
+                            b.WriteColor(objectIdResolveH);
+                        }
+                    },
+                    [&](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        IGN_PROFILE_SCOPE("SceneRenderer::MSAAResolve");
+                        Ref<Texture> msaaColor = target->sceneRT->GetColorAttachment(0);
+                        Ref<Texture> resolvedColor = target->sceneResolvedRT->GetColorAttachment(0);
+                        if (msaaColor && resolvedColor && msaaColor->GetHandle() && resolvedColor->GetHandle())
+                        {
+                            const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
+                            nri.CmdResolveTexture(*c, *resolvedColor->GetHandle(), nullptr, *msaaColor->GetHandle(), nullptr, nri::ResolveOp::AVERAGE);
+                        }
 
-                    barriers[1].texture = msaaColor->GetHandle();
-                    barriers[1].before = { msaaColor->GetCurrentAccess(), msaaColor->GetCurrentLayout(), msaaColor->GetCurrentStages() };
-                    if (barriers[1].before.layout == nri::Layout::UNDEFINED)
-                        barriers[1].before = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::ALL };
-                    barriers[1].after = { nri::AccessBits::RESOLVE_SOURCE, nri::Layout::RESOLVE_SOURCE, nri::StageBits::RESOLVE };
-                    barriers[1].mipNum = nri::REMAINING;
-                    barriers[1].layerNum = nri::REMAINING;
-                    barriers[1].planes = nri::PlaneBits::ALL;
-
-                    nri::BarrierDesc barrierDesc = {};
-                    barrierDesc.textures = barriers;
-                    barrierDesc.textureNum = 2;
-                    nri.CmdBarrier(*cmd, barrierDesc);
-
-                    nri.CmdResolveTexture(*cmd, *resolvedColor->GetHandle(), nullptr, *msaaColor->GetHandle(), nullptr, nri::ResolveOp::AVERAGE);
-
-                    barriers[0].before = barriers[0].after;
-                    barriers[0].after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER };
-                    barriers[1].before = barriers[1].after;
-                    barriers[1].after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER };
-                    nri.CmdBarrier(*cmd, barrierDesc);
-
-                    resolvedColor->SetCurrentState(nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER);
-                    msaaColor->SetCurrentState(nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER);
-                }
-
-                // R32_UINT cannot be hardware-resolved (MULTISAMPLE_RESOLVE unsupported), so resolve the
-                // object-ID attachment with a tiny fullscreen pass into a single-sample pick target.
-                // Without this, viewport mouse picking under MSAA always read 0.
-                if (plan.requiresObjectId)
-                {
-                    ObjectIdResolvePass(cmd, target);
-                }
-                gpuTimer.EndZone(cmd, resolveZone);
+                        if (plan.requiresObjectId)
+                        {
+                            ObjectIdResolvePass(c, target);
+                        }
+                    });
             }
 
-            // Copy single-sample HDR scene color into prevSceneColor for next frame's SSR.
-            if (sceneRenderSettings.enableSSR && target->prevSceneColor)
+            RGTextureHandle singleSampleSceneColorH = msaaActive ? sceneResolvedH : sceneColorH;
+            RGTextureHandle resolvedOrSceneObjectIdH = (msaaActive && objectIdResolveH.IsValid()) ? objectIdResolveH : sceneObjectIdH;
+
+            // 11. Copy Single-Sample HDR Scene Color for next frame's SSR
+            if (sceneRenderSettings.enableSSR && prevSceneColorH.IsValid() && singleSampleSceneColorH.IsValid())
             {
-                IGN_PROFILE_SCOPE("SceneRenderer::SSRCopyPrevColor");
-                const uint32_t ssrCopyZone = gpuTimer.BeginZone(cmd, "SSRCopyPrevColor");
-                Ref<Texture> srcColor = (msaaActive && target->sceneResolvedRT)
-                    ? target->sceneResolvedRT->GetColorAttachment(0)
-                    : (target->sceneRT ? target->sceneRT->GetColorAttachment(0) : nullptr);
-                if (srcColor && srcColor->GetHandle() && target->prevSceneColor->GetHandle()
-                    && srcColor->GetWidth() == target->prevSceneColor->GetWidth()
-                    && srcColor->GetHeight() == target->prevSceneColor->GetHeight())
-                {
-                    const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
-                    nri::TextureBarrierDesc barriers[2] = {};
-                    barriers[0].texture = srcColor->GetHandle();
-                    barriers[0].before = { srcColor->GetCurrentAccess(), srcColor->GetCurrentLayout(), srcColor->GetCurrentStages() };
-                    if (barriers[0].before.layout == nri::Layout::UNDEFINED)
-                        barriers[0].before = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::ALL };
-                    barriers[0].after = { nri::AccessBits::COPY_SOURCE, nri::Layout::COPY_SOURCE, nri::StageBits::COPY };
-                    barriers[0].mipNum = nri::REMAINING;
-                    barriers[0].layerNum = nri::REMAINING;
-                    barriers[0].planes = nri::PlaneBits::ALL;
-
-                    barriers[1].texture = target->prevSceneColor->GetHandle();
-                    barriers[1].before = { target->prevSceneColor->GetCurrentAccess(), target->prevSceneColor->GetCurrentLayout(), target->prevSceneColor->GetCurrentStages() };
-                    if (barriers[1].before.layout == nri::Layout::UNDEFINED)
-                        barriers[1].before = { nri::AccessBits::NONE, nri::Layout::UNDEFINED, nri::StageBits::NONE };
-                    barriers[1].after = { nri::AccessBits::COPY_DESTINATION, nri::Layout::COPY_DESTINATION, nri::StageBits::COPY };
-                    barriers[1].mipNum = nri::REMAINING;
-                    barriers[1].layerNum = nri::REMAINING;
-                    barriers[1].planes = nri::PlaneBits::ALL;
-
-                    nri::BarrierDesc barrierDesc = {};
-                    barrierDesc.textures = barriers;
-                    barrierDesc.textureNum = 2;
-                    nri.CmdBarrier(*cmd, barrierDesc);
-
-                    nri.CmdCopyTexture(*cmd, *target->prevSceneColor->GetHandle(), nullptr, *srcColor->GetHandle(), nullptr);
-
-                    barriers[0].before = barriers[0].after;
-                    barriers[0].after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER };
-                    barriers[1].before = barriers[1].after;
-                    barriers[1].after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE,
-                        nri::StageBits::COMPUTE_SHADER | nri::StageBits::FRAGMENT_SHADER };
-                    nri.CmdBarrier(*cmd, barrierDesc);
-
-                    srcColor->SetCurrentState(nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER);
-                    target->prevSceneColor->SetCurrentState(nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE,
-                        nri::StageBits::COMPUTE_SHADER | nri::StageBits::FRAGMENT_SHADER);
-                    target->prevViewProj = camera->GetProjection() * camera->GetView();
-                    target->prevSceneColorValid = true;
-                }
-                gpuTimer.EndZone(cmd, ssrCopyZone);
+                m_RenderGraph.AddPass("SSRCopyPrevColor", RGPassType::Transfer,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("SSRCopyPrevColor");
+                        b.CopySource(singleSampleSceneColorH);
+                        b.CopyDest(prevSceneColorH);
+                        b.HasSideEffects();
+                    },
+                    [&](nri::CommandBuffer *c, const RGPassResources &res)
+                    {
+                        IGN_PROFILE_SCOPE("SceneRenderer::SSRCopyPrevColor");
+                        Ref<Texture> srcColor = res.GetTexture(singleSampleSceneColorH);
+                        if (srcColor && srcColor->GetHandle() && target->prevSceneColor && target->prevSceneColor->GetHandle()
+                            && srcColor->GetWidth() == target->prevSceneColor->GetWidth()
+                            && srcColor->GetHeight() == target->prevSceneColor->GetHeight())
+                        {
+                            const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
+                            nri.CmdCopyTexture(*c, *target->prevSceneColor->GetHandle(), nullptr, *srcColor->GetHandle(), nullptr);
+                            target->prevViewProj = camera->GetProjection() * camera->GetView();
+                            target->prevSceneColorValid = true;
+                        }
+                    });
             }
 
-            // Skip selection highlights/outlines for the game camera (gameplay viewport).
-            // This avoids running OutlineJFA compute shaders and recreating the outline texture for the game's resolution.
-            Ref<Texture> edgeTexture = nullptr;
-            if (!isGameCamera && m_OutlineJFA && !m_SelectedEntities.empty()
+            // 12. Selection Outline JFA
+            RGTextureHandle edgeOutH{};
+            if (!isGameCamera && m_OutlineJFA && !m_SelectedEntities.empty() && selectionObjectIdH.IsValid()
                 && m_OutlineJFA->GetOutputTexture()
                 && m_OutlineJFA->GetOutputTexture()->GetWidth() == static_cast<int>(renderWidth)
                 && m_OutlineJFA->GetOutputTexture()->GetHeight() == static_cast<int>(renderHeight))
             {
+                edgeOutH = importIfValid("Selection.OutlineEdge", m_OutlineJFA->GetOutputTexture());
+                m_RenderGraph.AddPass("OutlineJFA", RGPassType::Compute,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.ReadTexture(selectionObjectIdH, nri::StageBits::COMPUTE_SHADER);
+                        b.ProduceExternalTexture(edgeOutH);
+                    },
+                    [&, renderWidth, renderHeight](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        Ref<Texture> edgeObjIDSrc = target->selectionRT ? target->selectionRT->GetColorAttachment(1) : nullptr;
+                        m_OutlineJFA->UpdateBindingSet(edgeObjIDSrc);
 
-                // Read the selected-object mask, not the scene object-ID buffer used by picking.
-                Ref<Texture> edgeObjIDSrc = target->selectionRT ? target->selectionRT->GetColorAttachment(1) : nullptr;
-                m_OutlineJFA->UpdateBindingSet(edgeObjIDSrc);
+                        constexpr uint32_t kMaxSelectedIDs = 100;
+                        const uint32_t selectedCount = static_cast<uint32_t>(std::min(m_SelectedEntities.size(), static_cast<size_t>(kMaxSelectedIDs)));
+                        if (selectedCount > 0)
+                        {
+                            m_OutlineJFA->SetSelectedIDs(m_SelectedEntities.data(), selectedCount);
 
-                constexpr uint32_t kMaxSelectedIDs = 100;
-                const uint32_t selectedCount = static_cast<uint32_t>(std::min(m_SelectedEntities.size(), static_cast<size_t>(kMaxSelectedIDs)));
-                if (selectedCount > 0)
-                {
-                    m_OutlineJFA->SetSelectedIDs(m_SelectedEntities.data(), selectedCount);
+                            OutlineJFAParameter jfaParams;
+                            jfaParams.outlineWidth = 2.5f;
+                            jfaParams.outlineColor = m_SelectionOutlineColor;
+                            jfaParams.selectedCount = selectedCount;
 
-                    OutlineJFAParameter jfaParams;
-                    jfaParams.outlineWidth = 2.5f;
-                    jfaParams.outlineColor = m_SelectionOutlineColor;
-                    jfaParams.selectedCount = selectedCount;
-
-                    m_OutlineJFA->ExecuteCompute(cmd, jfaParams, renderWidth, renderHeight);
-                    edgeTexture = m_OutlineJFA->GetOutputTexture();
-                }
+                            m_OutlineJFA->ExecuteCompute(c, jfaParams, renderWidth, renderHeight);
+                            rgState.edgeTexture = m_OutlineJFA->GetOutputTexture();
+                        }
+                    });
             }
 
-            Ref<Texture> bloomTexture = nullptr;
+            // 13. Bloom
+            RGTextureHandle bloomOutH{};
             if (postProcessing.enableBloom)
             {
-                IGN_PROFILE_SCOPE("SceneRenderer::BloomPass");
-                const uint32_t bloomZone = gpuTimer.BeginZone(cmd, "Bloom");
                 const auto &blooms = GetOrCreateBlooms(camera);
                 Ref<Bloom> bloomInstance = blooms[frameContext->frameIndexInFlight % blooms.size()];
-                bloomInstance->settings.intensity = postProcessing.bloomIntensity;
-                bloomInstance->settings.knee = postProcessing.bloomKnee;
-                bloomInstance->settings.radius = postProcessing.bloomRadius;
-                bloomInstance->settings.threshold = postProcessing.bloomThreshold;
-                bloomInstance->settings.iterations = std::min(postProcessing.bloomIterations, sceneRenderSettings.bloomMaxIterations);
+                bloomOutH = importIfValid("Post.Bloom", bloomInstance ? bloomInstance->GetBloomTexture() : nullptr);
+                if (bloomInstance)
+                {
+                    m_RenderGraph.AddPass("Bloom", RGPassType::Graphics,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.SetGPUTimerZone("Bloom");
+                            b.ReadTexture(singleSampleSceneColorH, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER);
+                            if (bloomOutH.IsValid())
+                                b.ProduceExternalTexture(bloomOutH);
+                        },
+                        [&, bloomInstance, postProcessing](nri::CommandBuffer *c, const RGPassResources &res)
+                        {
+                            IGN_PROFILE_SCOPE("SceneRenderer::BloomPass");
+                            bloomInstance->settings.intensity = postProcessing.bloomIntensity;
+                            bloomInstance->settings.knee = postProcessing.bloomKnee;
+                            bloomInstance->settings.radius = postProcessing.bloomRadius;
+                            bloomInstance->settings.threshold = postProcessing.bloomThreshold;
+                            bloomInstance->settings.iterations = std::min(postProcessing.bloomIterations, sceneRenderSettings.bloomMaxIterations);
 
-                // Bloom reads from the resolved (single-sample) texture
-                Ref<Texture> bloomSrc = (msaaActive && target->sceneResolvedRT) ? target->sceneResolvedRT->GetColorAttachment(0) : target->sceneRT->GetColorAttachment(0);
-                bloomInstance->Build(cmd, bloomSrc, m_CompositeVertexBuffer);
-                bloomTexture = bloomInstance->GetBloomTexture();
-                gpuTimer.EndZone(cmd, bloomZone);
+                            Ref<Texture> bloomSrc = res.GetTexture(singleSampleSceneColorH);
+                            bloomInstance->Build(c, bloomSrc, m_CompositeVertexBuffer);
+                            rgState.bloomTexture = bloomInstance->GetBloomTexture();
+                        });
+                }
             }
 
-            Ref<Texture> ssaoTexture = nullptr;
+            // 14. Legacy SSAO (when selected)
+            RGTextureHandle ssaoOutH{};
             if (effectiveAOMode == AOMode::SSAO && !msaaActive)
             {
-                IGN_PROFILE_SCOPE_COLOR("SceneRenderer::HBAOPass", 0x404040FF);
                 const auto &SSAOs = GetOrCreateSSAOs(cmd, camera);
                 Ref<SSAO> ssaoInstance = SSAOs[frameContext->frameIndexInFlight % SSAOs.size()];
-                ssaoInstance->Build(cmd, target->sceneRT->GetDepthAttachment(), camera, postProcessing, m_CompositeVertexBuffer);
-                ssaoTexture = ssaoInstance->GetAOTexture();
+                ssaoOutH = importIfValid("Post.SSAO", ssaoInstance ? ssaoInstance->GetAOTexture() : nullptr);
+                if (ssaoInstance)
+                {
+                    m_RenderGraph.AddPass("LegacySSAO", RGPassType::Graphics,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.ReadDepthTexture(sceneDepthH, nri::StageBits::FRAGMENT_SHADER);
+                            if (ssaoOutH.IsValid())
+                                b.ProduceExternalTexture(ssaoOutH);
+                        },
+                        [&, ssaoInstance, postProcessing](nri::CommandBuffer *c, const RGPassResources &)
+                        {
+                            IGN_PROFILE_SCOPE_COLOR("SceneRenderer::HBAOPass", 0x404040FF);
+                            ssaoInstance->Build(c, target->sceneRT->GetDepthAttachment(), camera, postProcessing, m_CompositeVertexBuffer);
+                            rgState.ssaoTexture = ssaoInstance->GetAOTexture();
+                        });
+                }
             }
 
-            Ref<Texture> gizmoTexture = nullptr;
+            // 15. Gizmo Pass
             if (plan.requiresGizmo && m_GizmoRenderer && target->gizmoRT)
             {
-                IGN_PROFILE_SCOPE("SceneRenderer::GizmoPass");
-                Ref<Texture> gizmoSceneDepth = (target->sceneRT && target->sceneRT->GetDepthAttachment() && target->msaaSampleCount == 1)
-                    ? target->sceneRT->GetDepthAttachment()
-                    : Renderer::GetWhiteTexture();
+                m_RenderGraph.AddPass("GizmoPass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        if (target->msaaSampleCount == 1 && sceneDepthH.IsValid())
+                            b.ReadDepthTexture(sceneDepthH, nri::StageBits::FRAGMENT_SHADER);
+                        b.WriteColor(gizmoColorH);
+                        if (gizmoDepthH.IsValid())
+                            b.WriteDepth(gizmoDepthH);
+                    },
+                    [&](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        IGN_PROFILE_SCOPE("SceneRenderer::GizmoPass");
+                        Ref<Texture> gizmoSceneDepth = (target->sceneRT && target->sceneRT->GetDepthAttachment() && target->msaaSampleCount == 1)
+                            ? target->sceneRT->GetDepthAttachment()
+                            : Renderer::GetWhiteTexture();
 
-                if (gizmoSceneDepth && gizmoSceneDepth->GetHandle() && gizmoSceneDepth->GetCurrentLayout() != nri::Layout::SHADER_RESOURCE)
-                {
-                    const nri::Format fmt = gizmoSceneDepth->GetFormat();
-                    const bool isDepth = (fmt == nri::Format::D16_UNORM || fmt == nri::Format::D32_SFLOAT
-                        || fmt == nri::Format::D24_UNORM_S8_UINT || fmt == nri::Format::D32_SFLOAT_S8_UINT);
-                    const bool hasStencil = (fmt == nri::Format::D24_UNORM_S8_UINT || fmt == nri::Format::D32_SFLOAT_S8_UINT);
+                        m_GizmoRenderer->Render(
+                            c,
+                            target->gizmoRT->GetFramebuffer(),
+                            camera,
+                            m_GizmoDrawList,
+                            gizmoSceneDepth,
+                            &m_SceneGPUData,
+                            &m_FramePacket.pointLights,
+                            &m_FramePacket.spotLights,
+                            &m_GIGPUData);
 
-                    nri::TextureBarrierDesc b = {};
-                    b.texture = gizmoSceneDepth->GetHandle();
-                    b.before = { gizmoSceneDepth->GetCurrentAccess(), gizmoSceneDepth->GetCurrentLayout(), gizmoSceneDepth->GetCurrentStages() };
-                    if (b.before.layout == nri::Layout::UNDEFINED)
-                        b.before = { nri::AccessBits::NONE, nri::Layout::UNDEFINED, nri::StageBits::NONE };
-                    b.after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER };
-                    b.mipOffset = 0;
-                    b.mipNum = nri::REMAINING;
-                    b.layerOffset = 0;
-                    b.layerNum = nri::REMAINING;
-                    b.planes = isDepth
-                        ? (hasStencil ? (nri::PlaneBits::DEPTH | nri::PlaneBits::STENCIL) : nri::PlaneBits::DEPTH)
-                        : nri::PlaneBits::ALL;
-
-                    nri::BarrierDesc bd = {};
-                    bd.textures = &b;
-                    bd.textureNum = 1;
-                    DeviceManager::GetInstance()->GetCoreInterface().CmdBarrier(*cmd, bd);
-                    gizmoSceneDepth->SetCurrentState(b.after.layout, b.after.access, b.after.stages);
-                }
-
-                m_GizmoRenderer->Render(
-                    cmd,
-                    target->gizmoRT->GetFramebuffer(),
-                    camera,
-                    m_GizmoDrawList,
-                    gizmoSceneDepth,
-                    &m_SceneGPUData,
-                    &m_FramePacket.pointLights,
-                    &m_FramePacket.spotLights,
-                    &m_GIGPUData);
-
-                gizmoTexture = target->gizmoRT->GetColorAttachment(0);
+                        rgState.gizmoTexture = target->gizmoRT->GetColorAttachment(0);
+                    });
             }
 
-            const uint32_t currHistoryIndex = static_cast<uint32_t>(m_TAAFrameIndex & 1u);
+            // 16. Composite + AA Present
+            auto addCompositeInputReads = [&](RGPassBuilder &b)
             {
-                IGN_PROFILE_SCOPE("SceneRenderer::CompositePass");
-                const uint32_t compositeZone = gpuTimer.BeginZone(cmd, "CompositePass");
-                RenderTarget *finalCompositeFB = targetFramebuffer ? targetFramebuffer : target->compositeRT->GetFramebuffer();
-                const bool hasExternalTarget = targetFramebuffer && target->compositeRT && targetFramebuffer != target->compositeRT->GetFramebuffer();
-                const bool mirrorCompositeForAgent = hasExternalTarget && AgentController::IsAutomationActive();
-                const bool enableOutline = !isGameCamera && (edgeTexture != nullptr);
-                const bool hasUI = plan.hasWidgets || plan.hasScreenText;
-                const bool hasDebug = plan.requiresDebugOverlay;
+                b.ReadTexture(singleSampleSceneColorH, nri::StageBits::FRAGMENT_SHADER);
+                if (widgetColorH.IsValid())
+                    b.ReadTexture(widgetColorH, nri::StageBits::FRAGMENT_SHADER);
+                if (edgeOutH.IsValid())
+                    b.ReadTexture(edgeOutH, nri::StageBits::FRAGMENT_SHADER);
+                if (bloomOutH.IsValid())
+                    b.ReadTexture(bloomOutH, nri::StageBits::FRAGMENT_SHADER);
+                if (ssaoOutH.IsValid())
+                    b.ReadTexture(ssaoOutH, nri::StageBits::FRAGMENT_SHADER);
+                if (!msaaActive && sceneDepthH.IsValid())
+                    b.ReadDepthTexture(sceneDepthH, nri::StageBits::FRAGMENT_SHADER);
+                if (debugColorH.IsValid())
+                    b.ReadTexture(debugColorH, nri::StageBits::FRAGMENT_SHADER);
+                if (resolvedOrSceneObjectIdH.IsValid())
+                    b.ReadTexture(resolvedOrSceneObjectIdH, nri::StageBits::FRAGMENT_SHADER);
+                if (prevTaaHistoryH.IsValid())
+                    b.ReadTexture(prevTaaHistoryH, nri::StageBits::FRAGMENT_SHADER);
+                if (plan.requiresGizmo && gizmoColorH.IsValid())
+                    b.ReadTexture(gizmoColorH, nri::StageBits::FRAGMENT_SHADER);
+            };
 
-                const bool taaUsesHistoryRT = postProcessing.taaProperties.enable
-                    && !sceneRenderSettings.enableFXAA
-                    && target->taaHistoryRT[currHistoryIndex] != nullptr;
+            const bool enableOutline = !isGameCamera && edgeOutH.IsValid();
 
-                if (sceneRenderSettings.enableFXAA && target->postProcessRT)
-                {
-                    CompositePass(cmd, camera, frameContext, target, cameraLens, postProcessing, edgeTexture, bloomTexture, ssaoTexture, gizmoTexture, msaaActive, target->postProcessRT->GetFramebuffer(), enableOutline, hasUI, hasDebug);
+            if (sceneRenderSettings.enableFXAA)
+            {
+                RGTextureDesc fxaaLdrDesc;
+                fxaaLdrDesc.width = std::max(1u, width);
+                fxaaLdrDesc.height = std::max(1u, height);
+                fxaaLdrDesc.format = nri::Format::RGBA8_UNORM;
+                fxaaLdrDesc.isRenderTarget = true;
+                fxaaLdrDesc.isUAV = false;
+                RGTextureHandle fxaaLdrH = m_RenderGraph.CreateTexture("FXAA.LDRInput", fxaaLdrDesc);
 
-                    IGN_PROFILE_SCOPE("SceneRenderer::FXAAPass");
-                    FXAAPass(cmd, finalCompositeFB, target->postProcessRT->GetColorAttachment(0));
-                    if (mirrorCompositeForAgent || (postProcessing.taaProperties.enable && hasExternalTarget))
+                m_RenderGraph.AddPass("CompositePass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
                     {
-                        FXAAPass(cmd, target->compositeRT->GetFramebuffer(), target->postProcessRT->GetColorAttachment(0));
-                    }
-                }
-                else if (taaUsesHistoryRT)
-                {
-                    // Render TAA directly into RGBA16F history RT to prevent 8-bit quantization/oil-painting
-                    // artifacts at low blendFactor, then present to finalCompositeFB (and compositeRT if mirrored).
-                    Ref<RenderTarget> currHistoryRT = target->taaHistoryRT[currHistoryIndex];
-                    CompositePass(cmd, camera, frameContext, target, cameraLens, postProcessing, edgeTexture, bloomTexture, ssaoTexture, gizmoTexture, msaaActive, currHistoryRT->GetFramebuffer(), enableOutline, hasUI, hasDebug);
+                        b.SetGPUTimerZone("CompositePass");
+                        addCompositeInputReads(b);
+                        b.WriteColor(fxaaLdrH);
+                    },
+                    [&, cameraLens, postProcessing, msaaActive, enableOutline, hasUI, hasDebug](nri::CommandBuffer *c, const RGPassResources &res)
+                    {
+                        IGN_PROFILE_SCOPE("SceneRenderer::CompositePass");
+                        Ref<RenderTarget> transientLdrRT = m_RenderGraphPool.AcquireTransientRenderTarget(res.GetTexture(fxaaLdrH), nullptr, "[RG] FXAA PostProcess RT");
+                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, transientLdrRT.get(), enableOutline, hasUI, hasDebug);
+                    });
 
-                    Ref<Texture> historyColor = currHistoryRT->GetColorAttachment(0);
-                    FXAAPass(cmd, finalCompositeFB, historyColor, true);
-                    if (mirrorCompositeForAgent)
+                m_RenderGraph.AddPass("FXAAPass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
                     {
-                        FXAAPass(cmd, target->compositeRT->GetFramebuffer(), historyColor, true);
-                    }
-                }
-                else
-                {
-                    CompositePass(cmd, camera, frameContext, target, cameraLens, postProcessing, edgeTexture, bloomTexture, ssaoTexture, gizmoTexture, msaaActive, finalCompositeFB, enableOutline, hasUI, hasDebug);
-                    if (mirrorCompositeForAgent)
+                        b.ReadTexture(fxaaLdrH, nri::StageBits::FRAGMENT_SHADER);
+                        if (finalOutH.IsValid())
+                            b.WriteColor(finalOutH);
+                        if (mirrorOutH.IsValid())
+                            b.WriteColor(mirrorOutH);
+                        b.HasSideEffects();
+                    },
+                    [&, finalCompositeFB, mirrorOutH](nri::CommandBuffer *c, const RGPassResources &res)
                     {
-                        CompositePass(cmd, camera, frameContext, target, cameraLens, postProcessing, edgeTexture, bloomTexture, ssaoTexture, gizmoTexture, msaaActive, target->compositeRT->GetFramebuffer(), enableOutline, hasUI, hasDebug);
-                    }
-                }
-                gpuTimer.EndZone(cmd, compositeZone);
+                        IGN_PROFILE_SCOPE("SceneRenderer::FXAAPass");
+                        Ref<Texture> ldrInput = res.GetTexture(fxaaLdrH);
+                        FXAAPass(c, finalCompositeFB, ldrInput);
+                        if (mirrorOutH.IsValid())
+                        {
+                            FXAAPass(c, target->compositeRT->GetFramebuffer(), ldrInput);
+                        }
+                    });
             }
+            else if (taaUsesHistoryRT)
+            {
+                // Render TAA directly into RGBA16F history RT to prevent 8-bit quantization/oil-painting
+                // artifacts at low blendFactor, then present to finalCompositeFB (and compositeRT if mirrored).
+                Ref<RenderTarget> currHistoryRT = target->taaHistoryRT[currHistoryIndex];
+
+                m_RenderGraph.AddPass("CompositePass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("CompositePass");
+                        addCompositeInputReads(b);
+                        b.WriteColor(currTaaHistoryH);
+                    },
+                    [&, currHistoryRT, cameraLens, postProcessing, msaaActive, enableOutline, hasUI, hasDebug](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        IGN_PROFILE_SCOPE("SceneRenderer::CompositePass");
+                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, currHistoryRT->GetFramebuffer(), enableOutline, hasUI, hasDebug);
+                    });
+
+                m_RenderGraph.AddPass("TAAPresentPass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.ReadTexture(currTaaHistoryH, nri::StageBits::FRAGMENT_SHADER);
+                        if (finalOutH.IsValid())
+                            b.WriteColor(finalOutH);
+                        if (mirrorOutH.IsValid())
+                            b.WriteColor(mirrorOutH);
+                        b.HasSideEffects();
+                    },
+                    [&, currHistoryRT, finalCompositeFB, mirrorOutH](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        Ref<Texture> historyColor = currHistoryRT->GetColorAttachment(0);
+                        FXAAPass(c, finalCompositeFB, historyColor, true);
+                        if (mirrorOutH.IsValid())
+                        {
+                            FXAAPass(c, target->compositeRT->GetFramebuffer(), historyColor, true);
+                        }
+                    });
+            }
+            else
+            {
+                m_RenderGraph.AddPass("CompositePass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("CompositePass");
+                        addCompositeInputReads(b);
+                        if (finalOutH.IsValid())
+                            b.WriteColor(finalOutH);
+                        if (mirrorOutH.IsValid())
+                            b.WriteColor(mirrorOutH);
+                        b.HasSideEffects();
+                    },
+                    [&, finalCompositeFB, mirrorOutH, cameraLens, postProcessing, msaaActive, enableOutline, hasUI, hasDebug](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        IGN_PROFILE_SCOPE("SceneRenderer::CompositePass");
+                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, finalCompositeFB, enableOutline, hasUI, hasDebug);
+                        if (mirrorOutH.IsValid())
+                        {
+                            CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, target->compositeRT->GetFramebuffer(), enableOutline, hasUI, hasDebug);
+                        }
+                    });
+            }
+
+            if (finalOutH.IsValid())
+                m_RenderGraph.MarkOutput(finalOutH);
+            if (mirrorOutH.IsValid())
+                m_RenderGraph.MarkOutput(mirrorOutH);
+
+            m_RenderGraph.Compile(&m_RenderGraphPool);
+            m_RenderGraph.Execute(cmd, &gpuTimer);
 
             if (postProcessing.taaProperties.enable && target->taaHistoryRT[currHistoryIndex])
             {
@@ -6685,25 +6947,6 @@ namespace ignite
             return;
 
         const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
-        if (msaaObjectId->GetCurrentLayout() != nri::Layout::SHADER_RESOURCE)
-        {
-            nri::TextureBarrierDesc b = {};
-            b.texture = msaaObjectId->GetHandle();
-            if (msaaObjectId->GetCurrentLayout() == nri::Layout::UNDEFINED)
-                b.before = { nri::AccessBits::NONE, nri::Layout::UNDEFINED, nri::StageBits::NONE };
-            else
-                b.before = { msaaObjectId->GetCurrentAccess(), msaaObjectId->GetCurrentLayout(), msaaObjectId->GetCurrentStages() };
-            b.after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER };
-            b.mipNum = nri::REMAINING;
-            b.layerNum = nri::REMAINING;
-            b.planes = nri::PlaneBits::ALL;
-
-            nri::BarrierDesc bd = {};
-            bd.textures = &b;
-            bd.textureNum = 1;
-            nri.CmdBarrier(*cmd, bd);
-            msaaObjectId->SetCurrentState(b.after.layout, b.after.access, b.after.stages);
-        }
 
         nri::PipelineLayout *layout = pso->GetPipelineLayout();
         FXAABindingKey bindKey{ layout, msaaObjectId->GetShaderResourceView() };

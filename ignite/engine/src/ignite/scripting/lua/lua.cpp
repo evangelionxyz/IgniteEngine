@@ -846,10 +846,21 @@ namespace ignite::lua
                     FMOD_MODE mode = sound->GetMode();
                     mode = c.loop ? ((mode & ~FMOD_LOOP_OFF) | FMOD_LOOP_NORMAL) : ((mode & ~FMOD_LOOP_NORMAL) | FMOD_LOOP_OFF);
                     sound->SetMode(mode);
+                    sound->SetSpatial(c.spatial);
+                    if (c.spatial && entity.HasComponent<TransformComponent>())
+                    {
+                        sound->Set3DMinMaxDistance(c.minDistance, c.maxDistance);
+                        sound->Set3DAttributes(entity.GetComponent<TransformComponent>().world.translation, glm::vec3(0.0f));
+                    }
                     sound->Play();
                     sound->SetVolume(c.volume);
                     sound->SetPitch(c.pitch);
                     sound->SetPan(c.pan);
+                    if (c.spatial && entity.HasComponent<TransformComponent>())
+                    {
+                        sound->Set3DMinMaxDistance(c.minDistance, c.maxDistance);
+                        sound->Set3DAttributes(entity.GetComponent<TransformComponent>().world.translation, glm::vec3(0.0f));
+                    }
                 }
             }
             return 0;
@@ -1957,6 +1968,7 @@ namespace ignite::lua
         if (name == "StaticMesh") { type = ComponentType::StaticMesh; return true; }
         if (name == "SkeletalMesh") { type = ComponentType::SkeletalMesh; return true; }
         if (name == "AudioSource") { type = ComponentType::AudioSource; return true; }
+        if (name == "AudioListener" || name == "AudioListenerComponent") { type = ComponentType::AudioListener; return true; }
         if (name == "Camera") { type = ComponentType::Camera; return true; }
         if (name == "DirectionalLight") { type = ComponentType::DirectionalLight; return true; }
         if (name == "PointLight") { type = ComponentType::PointLight; return true; }
@@ -1991,6 +2003,7 @@ namespace ignite::lua
         case ComponentType::StaticMesh:          return entity.HasComponent<StaticMeshComponent>();
         case ComponentType::SkeletalMesh:        return entity.HasComponent<SkeletalMeshComponent>();
         case ComponentType::AudioSource:         return entity.HasComponent<AudioSourceComponent>();
+        case ComponentType::AudioListener:       return entity.HasComponent<AudioListenerComponent>();
         case ComponentType::Camera:              return entity.HasComponent<CameraComponent>();
         case ComponentType::DirectionalLight:    return entity.HasComponent<DirectionalLightComponent>();
         case ComponentType::PointLight:          return entity.HasComponent<PointLightComponent>();
@@ -2063,6 +2076,7 @@ namespace ignite::lua
         case ComponentType::StaticMesh:          PushNewComponentRef<StaticMeshComponent>(state, ref->scene, ref->id, type, entity); return 1;
         case ComponentType::SkeletalMesh:        PushNewComponentRef<SkeletalMeshComponent>(state, ref->scene, ref->id, type, entity); return 1;
         case ComponentType::AudioSource:         PushNewComponentRef<AudioSourceComponent>(state, ref->scene, ref->id, type, entity); return 1;
+        case ComponentType::AudioListener:       PushNewComponentRef<AudioListenerComponent>(state, ref->scene, ref->id, type, entity); return 1;
         case ComponentType::Camera:              PushNewComponentRef<CameraComponent>(state, ref->scene, ref->id, type, entity); return 1;
         case ComponentType::DirectionalLight:    PushNewComponentRef<DirectionalLightComponent>(state, ref->scene, ref->id, type, entity); return 1;
         case ComponentType::PointLight:          PushNewComponentRef<PointLightComponent>(state, ref->scene, ref->id, type, entity); return 1;
@@ -2119,6 +2133,7 @@ namespace ignite::lua
         case ComponentType::StaticMesh:          if (entity.HasComponent<StaticMeshComponent>()) entity.RemoveComponent<StaticMeshComponent>(); break;
         case ComponentType::SkeletalMesh:        if (entity.HasComponent<SkeletalMeshComponent>()) entity.RemoveComponent<SkeletalMeshComponent>(); break;
         case ComponentType::AudioSource:         if (entity.HasComponent<AudioSourceComponent>()) entity.RemoveComponent<AudioSourceComponent>(); break;
+        case ComponentType::AudioListener:       if (entity.HasComponent<AudioListenerComponent>()) entity.RemoveComponent<AudioListenerComponent>(); break;
         case ComponentType::Camera:              if (entity.HasComponent<CameraComponent>()) entity.RemoveComponent<CameraComponent>(); break;
         case ComponentType::DirectionalLight:    if (entity.HasComponent<DirectionalLightComponent>()) entity.RemoveComponent<DirectionalLightComponent>(); break;
         case ComponentType::PointLight:          if (entity.HasComponent<PointLightComponent>()) entity.RemoveComponent<PointLightComponent>(); break;
@@ -2442,6 +2457,9 @@ namespace ignite::lua
             if (strcmp(key, "pan") == 0) { lua_pushnumber(state, c.pan); return 1; }
             if (strcmp(key, "loop") == 0) { lua_pushboolean(state, c.loop); return 1; }
             if (strcmp(key, "play_on_start") == 0) { lua_pushboolean(state, c.playOnStart); return 1; }
+            if (strcmp(key, "spatial") == 0) { lua_pushboolean(state, c.spatial); return 1; }
+            if (strcmp(key, "min_distance") == 0) { lua_pushnumber(state, c.minDistance); return 1; }
+            if (strcmp(key, "max_distance") == 0) { lua_pushnumber(state, c.maxDistance); return 1; }
             if (strcmp(key, "is_playing") == 0)
             {
                 auto sound = GetAudioSound(ref->scene, c);
@@ -2458,6 +2476,16 @@ namespace ignite::lua
             if (strcmp(key, "stop") == 0) { lua_pushcfunction(state, AudioSourceStop); return 1; }
             if (strcmp(key, "pause") == 0) { lua_pushcfunction(state, AudioSourcePause); return 1; }
             if (strcmp(key, "resume") == 0) { lua_pushcfunction(state, AudioSourceResume); return 1; }
+            break;
+        }
+        case ComponentType::AudioListener:
+        {
+            auto &c = entity.GetComponent<AudioListenerComponent>();
+            if (strcmp(key, "enabled") == 0) { lua_pushboolean(state, c.enabled); return 1; }
+            if (strcmp(key, "primary") == 0) { lua_pushboolean(state, c.primary); return 1; }
+            if (strcmp(key, "doppler_scale") == 0) { lua_pushnumber(state, c.dopplerScale); return 1; }
+            if (strcmp(key, "distance_factor") == 0) { lua_pushnumber(state, c.distanceFactor); return 1; }
+            if (strcmp(key, "rolloff_scale") == 0) { lua_pushnumber(state, c.rolloffScale); return 1; }
             break;
         }
         case ComponentType::Camera:
@@ -2857,6 +2885,35 @@ namespace ignite::lua
                 return 0;
             }
             if (strcmp(key, "play_on_start") == 0) { c.playOnStart = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "spatial") == 0)
+            {
+                c.spatial = lua_toboolean(state, 3) != 0;
+                if (sound) sound->SetSpatial(c.spatial);
+                return 0;
+            }
+            if (strcmp(key, "min_distance") == 0)
+            {
+                c.minDistance = std::max(0.01f, static_cast<float>(luaL_checknumber(state, 3)));
+                if (c.maxDistance < c.minDistance) c.maxDistance = c.minDistance;
+                if (sound) sound->Set3DMinMaxDistance(c.minDistance, c.maxDistance);
+                return 0;
+            }
+            if (strcmp(key, "max_distance") == 0)
+            {
+                c.maxDistance = std::max(c.minDistance, static_cast<float>(luaL_checknumber(state, 3)));
+                if (sound) sound->Set3DMinMaxDistance(c.minDistance, c.maxDistance);
+                return 0;
+            }
+            break;
+        }
+        case ComponentType::AudioListener:
+        {
+            auto &c = entity.GetComponent<AudioListenerComponent>();
+            if (strcmp(key, "enabled") == 0) { c.enabled = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "primary") == 0) { c.primary = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "doppler_scale") == 0) { c.dopplerScale = std::max(0.0f, static_cast<float>(luaL_checknumber(state, 3))); return 0; }
+            if (strcmp(key, "distance_factor") == 0) { c.distanceFactor = std::max(0.001f, static_cast<float>(luaL_checknumber(state, 3))); return 0; }
+            if (strcmp(key, "rolloff_scale") == 0) { c.rolloffScale = std::max(0.0f, static_cast<float>(luaL_checknumber(state, 3))); return 0; }
             break;
         }
         case ComponentType::StaticMesh:

@@ -1262,11 +1262,155 @@ namespace ignite
             }
 
             RebuildAudioSourceDspChain(entity, sound);
+            sound->SetSpatial(audioSource.spatial);
+            if (audioSource.spatial && entity.HasComponent<TransformComponent>())
+            {
+                sound->Set3DMinMaxDistance(audioSource.minDistance, audioSource.maxDistance);
+                sound->Set3DAttributes(entity.GetComponent<TransformComponent>().world.translation, glm::vec3(0.0f));
+            }
             sound->Play();
             sound->SetVolume(audioSource.volume);
             sound->SetPitch(audioSource.pitch);
             sound->SetPan(audioSource.pan);
             sound->SetMode(audioSource.loop ? FMOD_LOOP_NORMAL : FMOD_LOOP_OFF);
+            if (audioSource.spatial && entity.HasComponent<TransformComponent>())
+            {
+                sound->Set3DMinMaxDistance(audioSource.minDistance, audioSource.maxDistance);
+                sound->Set3DAttributes(entity.GetComponent<TransformComponent>().world.translation, glm::vec3(0.0f));
+            }
+        }
+
+        static void AudioSourceComponent_GetSpatial(uint64_t entityID, bool *result)
+        {
+            if (!result) return;
+            Entity entity = GetEntityByID(entityID);
+            *result = (entity.IsValid() && entity.HasComponent<AudioSourceComponent>())
+                ? entity.GetComponent<AudioSourceComponent>().spatial : false;
+        }
+
+        static void AudioSourceComponent_SetSpatial(uint64_t entityID, bool value)
+        {
+            Entity entity = GetEntityByID(entityID);
+            if (!entity.IsValid() || !entity.HasComponent<AudioSourceComponent>()) return;
+            auto &comp = entity.GetComponent<AudioSourceComponent>();
+            comp.spatial = value;
+            if (auto sound = GetAudioSourceSound(entity))
+            {
+                sound->SetSpatial(value);
+            }
+        }
+
+        static void AudioSourceComponent_GetMinDistance(uint64_t entityID, float *result)
+        {
+            if (!result) return;
+            Entity entity = GetEntityByID(entityID);
+            *result = (entity.IsValid() && entity.HasComponent<AudioSourceComponent>())
+                ? entity.GetComponent<AudioSourceComponent>().minDistance : 1.0f;
+        }
+
+        static void AudioSourceComponent_SetMinDistance(uint64_t entityID, float value)
+        {
+            Entity entity = GetEntityByID(entityID);
+            if (!entity.IsValid() || !entity.HasComponent<AudioSourceComponent>()) return;
+            auto &comp = entity.GetComponent<AudioSourceComponent>();
+            comp.minDistance = std::max(0.01f, value);
+            if (comp.maxDistance < comp.minDistance)
+                comp.maxDistance = comp.minDistance;
+            if (auto sound = GetAudioSourceSound(entity))
+                sound->Set3DMinMaxDistance(comp.minDistance, comp.maxDistance);
+        }
+
+        static void AudioSourceComponent_GetMaxDistance(uint64_t entityID, float *result)
+        {
+            if (!result) return;
+            Entity entity = GetEntityByID(entityID);
+            *result = (entity.IsValid() && entity.HasComponent<AudioSourceComponent>())
+                ? entity.GetComponent<AudioSourceComponent>().maxDistance : 50.0f;
+        }
+
+        static void AudioSourceComponent_SetMaxDistance(uint64_t entityID, float value)
+        {
+            Entity entity = GetEntityByID(entityID);
+            if (!entity.IsValid() || !entity.HasComponent<AudioSourceComponent>()) return;
+            auto &comp = entity.GetComponent<AudioSourceComponent>();
+            comp.maxDistance = std::max(comp.minDistance, value);
+            if (auto sound = GetAudioSourceSound(entity))
+                sound->Set3DMinMaxDistance(comp.minDistance, comp.maxDistance);
+        }
+
+        static void AudioListenerComponent_GetEnabled(uint64_t entityID, bool *result)
+        {
+            if (!result) return;
+            Entity entity = GetEntityByID(entityID);
+            *result = (entity.IsValid() && entity.HasComponent<AudioListenerComponent>())
+                ? entity.GetComponent<AudioListenerComponent>().enabled : false;
+        }
+
+        static void AudioListenerComponent_SetEnabled(uint64_t entityID, bool value)
+        {
+            Entity entity = GetEntityByID(entityID);
+            if (entity.IsValid() && entity.HasComponent<AudioListenerComponent>())
+                entity.GetComponent<AudioListenerComponent>().enabled = value;
+        }
+
+        static void AudioListenerComponent_GetPrimary(uint64_t entityID, bool *result)
+        {
+            if (!result) return;
+            Entity entity = GetEntityByID(entityID);
+            *result = (entity.IsValid() && entity.HasComponent<AudioListenerComponent>())
+                ? entity.GetComponent<AudioListenerComponent>().primary : false;
+        }
+
+        static void AudioListenerComponent_SetPrimary(uint64_t entityID, bool value)
+        {
+            Entity entity = GetEntityByID(entityID);
+            if (entity.IsValid() && entity.HasComponent<AudioListenerComponent>())
+                entity.GetComponent<AudioListenerComponent>().primary = value;
+        }
+
+        static void AudioListenerComponent_GetDopplerScale(uint64_t entityID, float *result)
+        {
+            if (!result) return;
+            Entity entity = GetEntityByID(entityID);
+            *result = (entity.IsValid() && entity.HasComponent<AudioListenerComponent>())
+                ? entity.GetComponent<AudioListenerComponent>().dopplerScale : 1.0f;
+        }
+
+        static void AudioListenerComponent_SetDopplerScale(uint64_t entityID, float value)
+        {
+            Entity entity = GetEntityByID(entityID);
+            if (entity.IsValid() && entity.HasComponent<AudioListenerComponent>())
+                entity.GetComponent<AudioListenerComponent>().dopplerScale = std::max(0.0f, value);
+        }
+
+        static void AudioListenerComponent_GetDistanceFactor(uint64_t entityID, float *result)
+        {
+            if (!result) return;
+            Entity entity = GetEntityByID(entityID);
+            *result = (entity.IsValid() && entity.HasComponent<AudioListenerComponent>())
+                ? entity.GetComponent<AudioListenerComponent>().distanceFactor : 1.0f;
+        }
+
+        static void AudioListenerComponent_SetDistanceFactor(uint64_t entityID, float value)
+        {
+            Entity entity = GetEntityByID(entityID);
+            if (entity.IsValid() && entity.HasComponent<AudioListenerComponent>())
+                entity.GetComponent<AudioListenerComponent>().distanceFactor = std::max(0.001f, value);
+        }
+
+        static void AudioListenerComponent_GetRolloffScale(uint64_t entityID, float *result)
+        {
+            if (!result) return;
+            Entity entity = GetEntityByID(entityID);
+            *result = (entity.IsValid() && entity.HasComponent<AudioListenerComponent>())
+                ? entity.GetComponent<AudioListenerComponent>().rolloffScale : 1.0f;
+        }
+
+        static void AudioListenerComponent_SetRolloffScale(uint64_t entityID, float value)
+        {
+            Entity entity = GetEntityByID(entityID);
+            if (entity.IsValid() && entity.HasComponent<AudioListenerComponent>())
+                entity.GetComponent<AudioListenerComponent>().rolloffScale = std::max(0.0f, value);
         }
 
         static void AudioSourceComponent_Stop(uint64_t entityID)
@@ -4672,33 +4816,32 @@ namespace ignite
         static void StaticMeshComponent_SetOverrideMaterial(uint64_t entityID, int32_t slot, uint64_t materialHandle)
         {
             Entity e = GetEntityByID(entityID);
-            if (!e.IsValid() || !e.HasComponent<StaticMeshComponent>())
+            if (!e.IsValid() || !e.HasComponent<StaticMeshComponent>() || slot < 0)
                 return;
-            AssetHandle meshHandle = e.GetComponent<StaticMeshComponent>().handle;
-            if (meshHandle == AssetHandle(0) || !AssetManager::GetInstance())
-                return;
-            if (auto mesh = AssetManager::GetInstance()->GetAsset<StaticMesh>(meshHandle))
-            {
-                const auto &instances = mesh->GetMeshInstances();
-                if (slot >= 0 && static_cast<size_t>(slot) < instances.size() && instances[slot])
-                    instances[slot]->SetMaterial(AssetHandle(materialHandle));
-            }
+            e.GetComponent<StaticMeshComponent>().SetMaterialOverride(static_cast<size_t>(slot), AssetHandle(materialHandle));
         }
         static void StaticMeshComponent_GetOverrideMaterial(uint64_t entityID, int32_t slot, uint64_t *result)
         {
             if (!result) return;
             *result = 0;
             Entity e = GetEntityByID(entityID);
-            if (!e.IsValid() || !e.HasComponent<StaticMeshComponent>())
+            if (!e.IsValid() || !e.HasComponent<StaticMeshComponent>() || slot < 0)
                 return;
-            AssetHandle meshHandle = e.GetComponent<StaticMeshComponent>().handle;
-            if (meshHandle == AssetHandle(0) || !AssetManager::GetInstance())
-                return;
-            if (auto mesh = AssetManager::GetInstance()->GetAsset<StaticMesh>(meshHandle))
+            const auto &comp = e.GetComponent<StaticMeshComponent>();
+            AssetHandle ov = comp.GetMaterialOverride(static_cast<size_t>(slot));
+            if (ov != AssetHandle(0))
             {
-                const auto &instances = mesh->GetMeshInstances();
-                if (slot >= 0 && static_cast<size_t>(slot) < instances.size() && instances[slot])
-                    *result = static_cast<uint64_t>(instances[slot]->GetMaterialAssetHandle());
+                *result = static_cast<uint64_t>(ov);
+                return;
+            }
+            if (comp.handle != AssetHandle(0) && AssetManager::GetInstance())
+            {
+                if (auto mesh = AssetManager::GetInstance()->GetAsset<StaticMesh>(comp.handle))
+                {
+                    const auto &instances = mesh->GetMeshInstances();
+                    if (static_cast<size_t>(slot) < instances.size() && instances[slot])
+                        *result = static_cast<uint64_t>(instances[slot]->GetMaterialAssetHandle());
+                }
             }
         }
 
@@ -5538,7 +5681,25 @@ namespace ignite
             &WidgetComponent_GetButtonInteractable,
             &WidgetComponent_SetButtonInteractable,
             &WidgetComponent_IsButtonHovered,
-            &WidgetComponent_SetButtonColors
+            &WidgetComponent_SetButtonColors,
+
+            &AudioListenerComponent_GetEnabled,
+            &AudioListenerComponent_SetEnabled,
+            &AudioListenerComponent_GetPrimary,
+            &AudioListenerComponent_SetPrimary,
+            &AudioListenerComponent_GetDopplerScale,
+            &AudioListenerComponent_SetDopplerScale,
+            &AudioListenerComponent_GetDistanceFactor,
+            &AudioListenerComponent_SetDistanceFactor,
+            &AudioListenerComponent_GetRolloffScale,
+            &AudioListenerComponent_SetRolloffScale,
+
+            &AudioSourceComponent_GetSpatial,
+            &AudioSourceComponent_SetSpatial,
+            &AudioSourceComponent_GetMinDistance,
+            &AudioSourceComponent_SetMinDistance,
+            &AudioSourceComponent_GetMaxDistance,
+            &AudioSourceComponent_SetMaxDistance
         };
     }
 

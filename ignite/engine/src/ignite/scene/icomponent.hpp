@@ -36,7 +36,6 @@ namespace ignite
         CompType_CapsuleCollider,
         CompType_MeshCollider,
         CompType_AudioSource,
-        CompType_AudioListener,
         CompType_Script,
         CompType_WorldEnvironment,
         CompType_Animator2D,
@@ -52,6 +51,7 @@ namespace ignite
         CompType_LuaScript,
         CompType_IrradianceVolume,
         CompType_ReflectionProbe,
+        CompType_AudioListener,
 
         CompType_COUNT
     };

@@ -271,6 +271,16 @@ namespace ignite
         // Ensure world transforms are computed from local transforms before creating physics bodies
         UpdateTransforms(0.0f);
 
+        for (entt::entity e : registry->view<AudioListenerComponent>())
+        {
+            registry->get<AudioListenerComponent>(e).runtimeHasPrevPos = false;
+        }
+        for (entt::entity e : registry->view<AudioSourceComponent>())
+        {
+            registry->get<AudioSourceComponent>(e).runtimeHasPrevPos = false;
+        }
+        UpdateAudio(0.0f);
+
         // play on start audio
         auto audioView = registry->view<AudioSourceComponent>();
         for (entt::entity e : audioView)
@@ -279,12 +289,18 @@ namespace ignite
             if (as.handle == AssetHandle(0))
                 continue;
 
-            Ref<FmodSound> sound = m_AssetManager->GetAsset<FmodSound>(as.handle);
+            Ref<FmodSound> sound = m_AssetManager ? m_AssetManager->GetAsset<FmodSound>(as.handle) : nullptr;
             if (sound)
             {
                 RebuildAudioSourceDspChain(as, sound);
 
                 sound->Stop();
+                sound->SetSpatial(as.spatial);
+                if (as.spatial && registry->all_of<TransformComponent>(e))
+                {
+                    sound->Set3DMinMaxDistance(as.minDistance, as.maxDistance);
+                    sound->Set3DAttributes(registry->get<TransformComponent>(e).world.translation, glm::vec3(0.0f));
+                }
 
                 if (as.playOnStart)
                     sound->Play();
@@ -293,6 +309,11 @@ namespace ignite
                 sound->SetPitch(as.pitch);
                 sound->SetPan(as.pan);
                 sound->SetMode(as.loop ? FMOD_LOOP_NORMAL : FMOD_LOOP_OFF);
+                if (as.spatial && registry->all_of<TransformComponent>(e))
+                {
+                    sound->Set3DMinMaxDistance(as.minDistance, as.maxDistance);
+                    sound->Set3DAttributes(registry->get<TransformComponent>(e).world.translation, glm::vec3(0.0f));
+                }
             }
 
         }
@@ -970,6 +991,95 @@ namespace ignite
         return Entity{};
     }
 
+    Entity Scene::GetPrimaryAudioListener()
+    {
+        if (!registry)
+            return Entity{};
+
+        Entity fallback;
+        auto listenerView = registry->view<TransformComponent, AudioListenerComponent>();
+        for (entt::entity entity : listenerView)
+        {
+            const auto &al = listenerView.get<AudioListenerComponent>(entity);
+            if (!al.enabled)
+                continue;
+
+            if (al.primary)
+                return Entity{ entity, this };
+
+            if (!fallback.IsValid())
+                fallback = Entity{ entity, this };
+        }
+
+        return fallback;
+    }
+
+    void Scene::UpdateAudio(float deltaTime)
+    {
+        IGN_PROFILE_FUNCTION();
+
+        if (!registry)
+            return;
+
+        if (Entity listener = GetPrimaryAudioListener())
+        {
+            const auto &tr = listener.GetComponent<TransformComponent>();
+            auto &al = listener.GetComponent<AudioListenerComponent>();
+
+            const glm::vec3 pos = tr.world.translation;
+            const glm::vec3 fwd = tr.world.rotation * glm::vec3(0.0f, 0.0f, -1.0f);
+            const glm::vec3 up = tr.world.rotation * glm::vec3(0.0f, 1.0f, 0.0f);
+            glm::vec3 vel(0.0f);
+            if (al.runtimeHasPrevPos && deltaTime > 1e-5f)
+            {
+                vel = (pos - al.runtimePrevPos) / deltaTime;
+            }
+            al.runtimePrevPos = pos;
+            al.runtimeHasPrevPos = true;
+
+            FmodAudio::Set3DSettings(al.dopplerScale, al.distanceFactor, al.rolloffScale);
+            FmodAudio::SetListenerAttributes(pos, vel, fwd, up);
+        }
+
+        auto srcView = registry->view<TransformComponent, AudioSourceComponent>();
+        for (entt::entity e : srcView)
+        {
+            const auto &tr = srcView.get<TransformComponent>(e);
+            auto &as = srcView.get<AudioSourceComponent>(e);
+
+            glm::vec3 srcVel(0.0f);
+            if (as.runtimeHasPrevPos && deltaTime > 1e-5f)
+            {
+                srcVel = (tr.world.translation - as.runtimePrevPos) / deltaTime;
+            }
+            else if (const auto *rb = registry->try_get<RigidbodyComponent>(e))
+            {
+                srcVel = rb->linearVelocity;
+            }
+            as.runtimePrevPos = tr.world.translation;
+            as.runtimeHasPrevPos = true;
+
+            if (as.handle == AssetHandle(0) || !m_AssetManager)
+                continue;
+
+            Ref<FmodSound> sound = m_AssetManager->GetAsset<FmodSound>(as.handle);
+            if (!sound)
+                continue;
+
+            sound->SetSpatial(as.spatial);
+            if (as.spatial)
+            {
+                sound->Set3DMinMaxDistance(as.minDistance, as.maxDistance);
+                sound->Set3DAttributes(tr.world.translation, srcVel);
+            }
+
+            if (deltaTime > 0.0f)
+            {
+                sound->Update(deltaTime);
+            }
+        }
+    }
+
     Ref<WidgetCanvas> Scene::GetRootWidget() const
     {
         const auto &widgetView = registry->view<WidgetComponent>();
@@ -998,17 +1108,6 @@ namespace ignite
             IGN_PROFILE_SCOPE("Scene::RuntimeTick");
             timeInSeconds += deltaTime;
             ClearDebugDraw();
-
-            // Update audio
-            registry->view<AudioSourceComponent>().each([this, deltaTime](entt::entity e, AudioSourceComponent &as)
-            {
-                if (as.handle == AssetHandle(0))
-                    return;
-
-                Ref<FmodSound> sound = m_AssetManager->GetAsset<FmodSound>(as.handle);
-                if (sound)
-                    sound->Update(deltaTime);
-            });
 
             {
                 IGN_PROFILE_SCOPE("Scene::Script OnUpdate");
@@ -1526,6 +1625,8 @@ namespace ignite
             // down the parent-child hierarchy so attached cameras, weapon rigs, and child meshes
             // stay in lockstep on the exact same frame instead of lagging one frame behind.
             SyncPostPhysicsTransforms();
+
+            UpdateAudio(deltaTime);
 
             // Dispatch Jolt collision events to C# scripts
             {
@@ -2910,6 +3011,11 @@ namespace ignite
 
     template<>
     IGN_API void Scene::OnComponentAdded<ScriptComponent>(Entity entity, ScriptComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<AudioListenerComponent>(Entity entity, AudioListenerComponent &comp)
     {
     }
 
