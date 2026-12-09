@@ -504,10 +504,13 @@ namespace ignite
                         sr.AddKeyValue("AoIntensity", pp.aoIntensity);
                         sr.AddKeyValue("AoPower", pp.aoPower);
 
-                        sr.AddKeyValue("TAA", pp.taaProperties.enable);
+                        sr.AddKeyValue("SampleMethod", static_cast<int>(pp.sampleMethod));
                         sr.AddKeyValue("TAABlendFactor", pp.taaProperties.blendFactor);
-                        sr.AddKeyValue("MSAA", pp.msaaProperties.enable);
                         sr.AddKeyValue("MSAASampleCount", pp.msaaProperties.sampleCount);
+                        sr.AddKeyValue("FXAASubPixelQuality", pp.fxaaProperties.subpixQuality);
+                        sr.AddKeyValue("FXAAEdgeThreshold", pp.fxaaProperties.edgeThreshold);
+                        sr.AddKeyValue("FXAAEdgeThresholdMin", pp.fxaaProperties.edgeThresholdMin);
+
                         sr.AddKeyValue("TonemapMode", static_cast<int>(pp.tonemapMode));
 
                         sr.AddKeyValue("UpscalingMode", static_cast<int>(pp.upscalingMode));
@@ -1277,10 +1280,13 @@ namespace ignite
                 if (auto n = ppNode["AoIntensity"]) pp.aoIntensity = n.as<float>();
                 if (auto n = ppNode["AoPower"]) pp.aoPower = n.as<float>();
 
-                if (auto n = ppNode["TAA"]) pp.taaProperties.enable = n.as<bool>();
+                if (auto n = ppNode["SampleMethod"]) pp.sampleMethod = static_cast<SampleMethod>(n.as<int>());
                 if (auto n = ppNode["TAABlendFactor"]) pp.taaProperties.blendFactor = n.as<float>();
-                if (auto n = ppNode["MSAA"]) pp.msaaProperties.enable = n.as<bool>();
                 if (auto n = ppNode["MSAASampleCount"]) pp.msaaProperties.sampleCount = n.as<int>();
+                if (auto n = ppNode["FXAASubPixelQuality"]) pp.fxaaProperties.subpixQuality = n.as<float>();
+                if (auto n = ppNode["FXAAEdgeThreshold"]) pp.fxaaProperties.edgeThreshold = n.as<float>();
+                if (auto n = ppNode["FXAAEdgeThresholdMin"]) pp.fxaaProperties.edgeThresholdMin = n.as<float>();
+
                 if (auto n = ppNode["TonemapMode"]) pp.tonemapMode = static_cast<TonemapMode>(n.as<int>());
 
                 if (auto n = ppNode["UpscalingMode"]) pp.upscalingMode = static_cast<UpscalingMode>(std::clamp(n.as<int>(), 0, 3));

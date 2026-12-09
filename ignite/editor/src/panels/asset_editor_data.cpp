@@ -29,19 +29,28 @@ namespace ignite::UI
 
                 if (ImGui::TreeNodeEx("Anti Aliasing"))
                 {
-                    if (ImGui::TreeNodeEx("TAA", ImGuiTreeNodeFlags_DefaultOpen))
+                    static const char *sampleMethods[] = { "NONE", "TAA", "MSAA", "FXAA" };
+                    auto index = static_cast<int>(pp.sampleMethod);
+                    if (UI::DrawComboBox("Method", sampleMethods, IM_ARRAYSIZE(sampleMethods), &index))
                     {
-                        UI::DrawCheckbox("Enable", &pp.taaProperties.enable);
-                        UI::DrawFloatControl("Blend Factor", &pp.taaProperties.blendFactor, 0.025f, 0.01f, 1.0f, 1.0f);
-                        ImGui::TreePop();
+                        pp.sampleMethod = static_cast<SampleMethod>(index);
                     }
 
-                    if (ImGui::TreeNodeEx("MSAA", ImGuiTreeNodeFlags_DefaultOpen))
+                    switch (pp.sampleMethod)
                     {
-                        UI::DrawCheckbox("Enable", &pp.msaaProperties.enable);
+                    case SampleMethod::NONE:
+                    default: break;
+                    case SampleMethod::FXAA:
+                        UI::DrawFloatControl("Subpixel Quality", &pp.fxaaProperties.subpixQuality, 0.02f, 0.0f, 1.0f, 0.75f);
+                        UI::DrawFloatControl("Edge Threshold", &pp.fxaaProperties.edgeThreshold, 0.01f, 0.063f, 0.333f, 0.125f);
+                        UI::DrawFloatControl("Min Threshold", &pp.fxaaProperties.edgeThresholdMin, 0.005f, 0.015f, 0.0833f, 0.0417f);
+                        break;
+                    case SampleMethod::TAA:
+                        UI::DrawFloatControl("Blend Factor", &pp.taaProperties.blendFactor, 0.025f, 0.01f, 1.0f, 1.0f);
+                        break;
+                    case SampleMethod::MSAA:
                         UI::DrawIntControl("Samples", &pp.msaaProperties.sampleCount, 1, 1, 16);
-                        ImGui::TextDisabled("Requires resolved MSAA render targets in this preview path.");
-                        ImGui::TreePop();
+                        break;
                     }
 
                     UI::DrawFloatControl("Render Scale", &pp.renderScale, 0.01f, 0.25f, 1.0f, 1.0f);

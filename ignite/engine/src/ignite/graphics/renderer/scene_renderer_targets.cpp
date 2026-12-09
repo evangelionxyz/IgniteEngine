@@ -405,7 +405,7 @@ namespace ignite
         if (sceneRenderSettings.sampleMethod == SampleMethod::MSAA)
             sampleCount = sceneRenderSettings.msaaProperties.sampleCount;
         else if (sceneRenderSettings.sampleMethod != SampleMethod::NONE && sceneRenderSettings.sampleMethod != SampleMethod::FXAA && sceneRenderSettings.sampleMethod != SampleMethod::TAA)
-            sampleCount = pp.msaaProperties.enable ? pp.msaaProperties.sampleCount : 1;
+            sampleCount = pp.sampleMethod == SampleMethod::MSAA ? pp.msaaProperties.sampleCount : 1;
 
         if (sampleCount <= 1) sampleCount = 1;
         else if (sampleCount <= 2) sampleCount = 2;

@@ -53,7 +53,6 @@ namespace ignite
 
         virtual void OnEvent(Event &event) override;
         bool OnMouseScrolledEvent(MouseScrolledEvent &event);
-        bool OnMouseMovedEvent(MouseMovedEvent &event);
         bool OnJoystickConnectionEvent(JoystickConnectionEvent &event);
         bool OnKeyPressedEvent(KeyPressedEvent &event);
 

@@ -1926,7 +1926,7 @@ namespace ignite
                 if (cmd.contains("show_entity_names")) ctx.sceneRenderer->sceneRenderSettings.showEntityNames = cmd["show_entity_names"].get<bool>();
                 if (cmd.contains("fxaa"))
                 {
-                    ctx.sceneRenderer->SetSampleMethod(cmd["fxaa"].get<bool>() ? SampleMethod::FXAA : SampleMethod::None);
+                    ctx.sceneRenderer->SetSampleMethod(cmd["fxaa"].get<bool>() ? SampleMethod::FXAA : SampleMethod::NONE);
                 }
                 auto parseScalability = [](const nlohmann::ordered_json &val, ScalabilityLevel &out) -> bool
                 {

@@ -679,13 +679,12 @@ namespace ignite::tests
         cam.position = glm::vec3(0.0f, 0.0f, 4.5f);
         cam.SetView(glm::lookAt(cam.position, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)));
         cam.postProcessing.enableSSAO = false;
-        cam.postProcessing.taaProperties.enable = false;
+        cam.postProcessing.sampleMethod = SampleMethod::NONE;
 
         Ref<SceneRenderer> sceneRenderer = CreateRef<SceneRenderer>();
         sceneRenderer->SetActiveScene(scene);
         sceneRenderer->sceneRenderSettings.enableDepthPrepass = true;
-        sceneRenderer->sceneRenderSettings.enableFXAA = true;
-        sceneRenderer->sceneRenderSettings.SetSampleMethod(SampleMethod::FXAA);
+        sceneRenderer->sceneRenderSettings.sampleMethod = SampleMethod::FXAA;
 
         Renderer *renderer = Application::GetInstance()->GetRenderer();
         ASSERT_NE(renderer, nullptr);

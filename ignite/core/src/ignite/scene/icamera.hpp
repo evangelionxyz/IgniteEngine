@@ -15,7 +15,16 @@ namespace ignite
 {
     enum class ProjectionType
     {
-        Orthographic = 0, Perspective = 1
+        Orthographic = 0,
+        Perspective = 1
+    };
+
+    enum class SampleMethod : uint8_t
+    {
+        NONE = 0,
+        TAA = 1,
+        MSAA = 2,
+        FXAA = 3
     };
 
     enum class TonemapMode
@@ -87,21 +96,19 @@ namespace ignite
         bool rightButtonDown = false;
     };
 
+    // Sample method properties
     struct TAAProperties
     {
-        bool enable = false;
         float blendFactor = 0.10f; // Current-frame weight; lower is smoother, higher is more responsive
     };
 
     struct MSAAProperties
     {
-        bool enable = false;
         int sampleCount = 4; // Requested MSAA sample count for compatible render paths
     };
 
     struct FXAAProperties
     {
-        bool enable = true;
         float subpixQuality = 0.75f;      // 0.0 (sharp) .. 1.0 (soft subpixel AA)
         float edgeThreshold = 0.125f;     // 0.063 (high) .. 0.333 (low)
         float edgeThresholdMin = 0.0417f; // Minimum luma delta to process edges
@@ -115,7 +122,6 @@ namespace ignite
         bool enableBloom = false;
         bool enableSSAO = true; // HBAO-compatible ambient occlusion toggle
         bool debugSSAO = false; // Visualize raw AO buffer
-        bool enableFXAA = false; // Fast Approximate Anti-Aliasing
 
         // Bloom
         float bloomIntensity = 1.5f;
@@ -141,10 +147,14 @@ namespace ignite
         float aoIntensity = 1.35f;  // blend strength when applied in post
         float aoPower = 1.0f;       // curve/power for contrast
 
-		// Anti-aliasing & Upscaling
+		// Anti-aliasing
+        SampleMethod sampleMethod = SampleMethod::FXAA;
 		TAAProperties taaProperties;   // Current-frame weight; lower is smoother, higher is more responsive
 		MSAAProperties msaaProperties; // Requested MSAA sample count for compatible render paths
-		float renderScale = 1.0f;      // Internal scene resolution scale, composite remains native size
+        FXAAProperties fxaaProperties;
+
+        // Upscaling
+        float renderScale = 1.0f;      // Internal scene resolution scale, composite remains native size
 		UpscalingMode upscalingMode = UpscalingMode::Off;
 		float upscaleSharpness = 0.25f;
 

@@ -728,7 +728,7 @@ namespace ignite::tests
         cam.position = glm::vec3(0.0f, 5.2f, 12.2f);
         cam.SetView(glm::lookAt(cam.position, glm::vec3(0.0f, 0.0f, 6.0f), glm::vec3(0.0f, 1.0f, 0.0f)));
         cam.postProcessing.enableSSAO = false;
-        cam.postProcessing.taaProperties.enable = false;
+        cam.postProcessing.sampleMethod = SampleMethod::NONE;
         cam.UpdateProjection(320, 240);
 
         Ref<SceneRenderer> sr = CreateRef<SceneRenderer>();

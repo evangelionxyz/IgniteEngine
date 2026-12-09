@@ -847,10 +847,12 @@ namespace ignite
             m_PostProcessing.vignetteIntensity,
             m_PostProcessing.chromAbAmount
         );
+
         m_PostProcessingData.chromAbParams = glm::vec4(m_PostProcessing.chromAbRadial, 0.0f, m_PostProcessing.aoIntensity, 0.0f);
         m_PostProcessingData.vignetteColor = glm::vec4(m_PostProcessing.vignetteColor, 1.0f);
         m_PostProcessingData.taaParams = glm::vec4(0.0f);
         m_PostProcessingData.enableDOF = camera && camera->lens.enabledDOF ? 1 : 0;
+
         if (camera)
         {
             m_PostProcessingData.projectionInv = glm::inverse(camera->GetProjection());

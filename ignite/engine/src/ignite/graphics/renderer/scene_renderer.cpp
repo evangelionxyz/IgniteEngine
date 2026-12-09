@@ -515,7 +515,6 @@ namespace ignite
         plan.requiresGizmo = !isGameCamera && !m_GizmoDrawList.Empty();
         plan.requiresBloom = postProcessing.enableBloom && sceneRenderSettings.enableBloom;
         plan.requiresSSAO = postProcessing.enableSSAO;
-        plan.requiresTAA = postProcessing.taaProperties.enable;
 
         return plan;
     }
@@ -569,30 +568,18 @@ namespace ignite
         switch (sceneRenderSettings.sampleMethod)
         {
         case SampleMethod::NONE:
-            postProcessing.taaProperties.enable = false;
-            postProcessing.msaaProperties.enable = false;
-            postProcessing.enableFXAA = false;
-            sceneRenderSettings.enableFXAA = false;
+        default: break;
+
+        case SampleMethod::FXAA:
+            postProcessing.fxaaProperties.subpixQuality = sceneRenderSettings.fxaaProperties.subpixQuality;
+            postProcessing.fxaaProperties.edgeThreshold = sceneRenderSettings.fxaaProperties.edgeThreshold;
+            postProcessing.fxaaProperties.edgeThresholdMin = sceneRenderSettings.fxaaProperties.edgeThresholdMin;
             break;
         case SampleMethod::TAA:
-            postProcessing.taaProperties.enable = true;
             postProcessing.taaProperties.blendFactor = sceneRenderSettings.taaProperties.blendFactor;
-            postProcessing.msaaProperties.enable = false;
-            postProcessing.enableFXAA = false;
-            sceneRenderSettings.enableFXAA = false;
             break;
         case SampleMethod::MSAA:
-            postProcessing.taaProperties.enable = false;
-            postProcessing.msaaProperties.enable = true;
             postProcessing.msaaProperties.sampleCount = sceneRenderSettings.msaaProperties.sampleCount;
-            postProcessing.enableFXAA = false;
-            sceneRenderSettings.enableFXAA = false;
-            break;
-        case SampleMethod::FXAA:
-            postProcessing.taaProperties.enable = false;
-            postProcessing.msaaProperties.enable = false;
-            postProcessing.enableFXAA = true;
-            sceneRenderSettings.enableFXAA = true;
             break;
         }
 
@@ -627,8 +614,7 @@ namespace ignite
                 }
             }
 
-            const bool msaaEnabled = postProcessing.msaaProperties.enable;
-            int desiredSampleCount = msaaEnabled ? postProcessing.msaaProperties.sampleCount : 1;
+            int desiredSampleCount = postProcessing.sampleMethod == SampleMethod::MSAA ? postProcessing.msaaProperties.sampleCount : 1;
             if (desiredSampleCount <= 1) desiredSampleCount = 1;
             else if (desiredSampleCount <= 2) desiredSampleCount = 2;
             else if (desiredSampleCount <= 4) desiredSampleCount = 4;
@@ -709,7 +695,7 @@ namespace ignite
             {
                 EnsureSelectionRT(target, renderWidth, renderHeight);
             }
-            if (postProcessing.taaProperties.enable)
+            if (postProcessing.sampleMethod == SampleMethod::TAA)
             {
                 EnsureTAAHistoryRT(target, baseWidth, baseHeight);
             }
@@ -767,7 +753,7 @@ namespace ignite
             target->taaCurrJitterUV = glm::vec2(0.0f);
 
             glm::mat4 projection = unjitteredProj;
-            if ((postProcessing.taaProperties.enable || postProcessing.upscalingMode == UpscalingMode::TAAU || postProcessing.upscalingMode == UpscalingMode::FSR3) && target->sceneRT)
+            if ((postProcessing.sampleMethod == SampleMethod::TAA || postProcessing.upscalingMode == UpscalingMode::TAAU || postProcessing.upscalingMode == UpscalingMode::FSR3) && target->sceneRT)
             {
                 const glm::vec2 jitter = GetTAAJitter(m_TAAFrameIndex, target->sceneRT->GetWidth(), target->sceneRT->GetHeight(), postProcessing.renderScale);
                 if (camera->projectionType == ProjectionType::Orthographic)
@@ -905,8 +891,8 @@ namespace ignite
             const bool mirrorCompositeForAgent = hasExternalTarget && AgentController::IsAutomationActive();
             const bool hasUI = plan.hasWidgets || plan.hasScreenText;
             const bool hasDebug = plan.requiresDebugOverlay;
-            const bool taaUsesHistoryRT = postProcessing.taaProperties.enable
-                && !sceneRenderSettings.enableFXAA
+            const bool taaUsesHistoryRT = postProcessing.sampleMethod == SampleMethod::TAA
+                && sceneRenderSettings.sampleMethod != SampleMethod::FXAA
                 && target->taaHistoryRT[currHistoryIndex] != nullptr;
 
             // Build RenderGraph for the frame
@@ -960,7 +946,7 @@ namespace ignite
 
             RGTextureHandle finalOutH = importIfValid("Composite.FinalOutput", (finalCompositeFB && finalCompositeFB->GetColorAttachmentCount() > 0) ? finalCompositeFB->GetColorAttachment(0) : nullptr);
             RGTextureHandle mirrorOutH = importIfValid("Composite.MirrorOutput",
-                ((mirrorCompositeForAgent || (sceneRenderSettings.enableFXAA && postProcessing.taaProperties.enable && hasExternalTarget))
+                ((mirrorCompositeForAgent || (sceneRenderSettings.sampleMethod == SampleMethod::FXAA && postProcessing.sampleMethod == SampleMethod::TAA && hasExternalTarget))
                     && target->compositeRT && target->compositeRT->GetFramebuffer() != finalCompositeFB
                     && target->compositeRT->GetColorAttachmentCount() > 0)
                 ? target->compositeRT->GetColorAttachment(0)
@@ -1624,7 +1610,7 @@ namespace ignite
 
             const bool enableOutline = !isGameCamera && edgeOutH.IsValid();
 
-            if (sceneRenderSettings.enableFXAA && !fsr3Active)
+            if (sceneRenderSettings.sampleMethod == SampleMethod::FXAA && !fsr3Active)
             {
                 RGTextureDesc fxaaLdrDesc;
                 fxaaLdrDesc.width = std::max(1u, width);
@@ -1703,13 +1689,13 @@ namespace ignite
             m_RenderGraph.Compile(&m_RenderGraphPool);
             m_RenderGraph.Execute(cmd, &gpuTimer);
 
-            if ((postProcessing.taaProperties.enable || postProcessing.upscalingMode == UpscalingMode::TAAU || postProcessing.upscalingMode == UpscalingMode::FSR3) && (target->taaHistoryRT[currHistoryIndex] || target->fsrUpscaler))
+            if ((postProcessing.sampleMethod == SampleMethod::TAA || postProcessing.upscalingMode == UpscalingMode::TAAU || postProcessing.upscalingMode == UpscalingMode::FSR3) && (target->taaHistoryRT[currHistoryIndex] || target->fsrUpscaler))
             {
                 target->taaHistoryValid = true;
                 target->taaPrevUnjitteredViewProj = target->currUnjitteredViewProj;
                 target->taaPrevJitterUV = target->taaCurrJitterUV;
             }
-            else if (!postProcessing.taaProperties.enable && postProcessing.upscalingMode != UpscalingMode::TAAU && postProcessing.upscalingMode != UpscalingMode::FSR3)
+            else if (postProcessing.sampleMethod != SampleMethod::TAA && postProcessing.upscalingMode != UpscalingMode::TAAU && postProcessing.upscalingMode != UpscalingMode::FSR3)
             {
                 target->taaHistoryValid = false;
             }
@@ -2557,7 +2543,7 @@ namespace ignite
     void SceneRenderer::UnselectEntity(const Entity &entity)
     {
         const uint32_t objectID = static_cast<uint32_t>(static_cast<uint64_t>(entity.GetUUID()));
-        std::erase_if(m_SelectedEntities, [&objectID](uint32_t id)
+        std::erase_if(m_SelectedEntities, [ &objectID ](uint32_t id)
         {
             return id == objectID;
         });
@@ -2569,9 +2555,8 @@ namespace ignite
     }
 
     // Helper to build a debug-grid pipeline per framebuffer (once)
-    uint32_t SceneRenderer::GetOrAllocateObjectIndex(nri::CommandBuffer *cmd, FrameContext *frameContext,
-        Mesh_GPUData &gpuData, const std::vector<glm::mat4> &boneTransforms, bool isSkeletal,
-        size_t instanceIndex, entt::entity entity, const std::string &socketName)
+    uint32_t SceneRenderer::GetOrAllocateObjectIndex(nri::CommandBuffer *cmd, FrameContext *frameContext, Mesh_GPUData &gpuData,
+        const std::vector<glm::mat4> &boneTransforms, bool isSkeletal, size_t instanceIndex, entt::entity entity, const std::string &socketName)
     {
         if (entity != entt::null)
         {

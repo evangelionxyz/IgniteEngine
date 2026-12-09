@@ -3868,13 +3868,16 @@ namespace ignite
                         settingsChanged = true;
                     }
 
-                    if (renderSettings.sampleMethod == SampleMethod::TAA)
+                    switch (renderSettings.sampleMethod)
                     {
+                    case SampleMethod::NONE:
+                    default: break;
+
+                    case SampleMethod::TAA:
                         if (UI::DrawFloatControl("Blend Factor", &renderSettings.taaProperties.blendFactor, 0.01f, 0.02f, 1.0f, 0.10f))
                             settingsChanged = true;
-                    }
-                    else if (renderSettings.sampleMethod == SampleMethod::MSAA)
-                    {
+                        break;
+                    case SampleMethod::MSAA:
                         if (UI::DrawIntControl("Samples", &renderSettings.msaaProperties.sampleCount, 1, 2, 8))
                         {
                             if (renderSettings.msaaProperties.sampleCount <= 2) renderSettings.msaaProperties.sampleCount = 2;
@@ -3882,15 +3885,15 @@ namespace ignite
                             else renderSettings.msaaProperties.sampleCount = 8;
                             settingsChanged = true;
                         }
-                    }
-                    else if (renderSettings.sampleMethod == SampleMethod::FXAA)
-                    {
+                        break;
+                    case SampleMethod::FXAA:
                         if (UI::DrawFloatControl("Subpixel Quality", &renderSettings.fxaaProperties.subpixQuality, 0.02f, 0.0f, 1.0f, 0.75f))
                             settingsChanged = true;
                         if (UI::DrawFloatControl("Edge Threshold", &renderSettings.fxaaProperties.edgeThreshold, 0.01f, 0.063f, 0.333f, 0.125f))
                             settingsChanged = true;
                         if (UI::DrawFloatControl("Min Threshold", &renderSettings.fxaaProperties.edgeThresholdMin, 0.005f, 0.015f, 0.0833f, 0.0417f))
                             settingsChanged = true;
+                        break;
                     }
 
                     if (settingsChanged)
@@ -3908,6 +3911,7 @@ namespace ignite
                 {
                     if (UI::DrawFloatControl("Factor", &renderSettings.renderScale, 0.025f, 0.25f, 1.0f, 1.0f))
                         settingsChanged = true;
+
                     if (UI::DrawButtonWithColumn("", "Apply"))
                     {
                         m_State.gameplayRequestToResize = true;
@@ -3919,11 +3923,23 @@ namespace ignite
 
                 if (ImGui::TreeNodeEx("Shading"))
                 {
-                    static const char *renderModeLabels[] = {
-                        "Color", "Diffuse", "Normals", "Metallic", "Roughness",
-                        "Subsurface", "Transmission", "Coat", "Fuzz",
-                        "GI Diffuse", "GI Specular", "AO", "Probe Weights"
+                    static const char *renderModeLabels[] =
+                    {
+                        "Color",
+                        "Diffuse",
+                        "Normals",
+                        "Metallic",
+                        "Roughness",
+                        "Subsurface",
+                        "Transmission",
+                        "Coat",
+                        "Fuzz",
+                        "GI Diffuse",
+                        "GI Specular",
+                        "AO",
+                        "Probe Weights"
                     };
+
                     static const char *debugShadowLabels[] = { "Off", "Cascade Colors", "Shadow Term" };
                     static const char *tonemapLabels[] = { "Reinhard", "Uncharted2", "ACES Filmic" };
                     static const char *fillModeLabels[]{ "Solid", "Wireframe" };

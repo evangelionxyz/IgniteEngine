@@ -38,15 +38,6 @@ namespace ignite
     class CascadedShadowMap;
     class WorldEnvironment;
 
-    enum class SampleMethod : uint8_t
-    {
-        NONE = 0,
-        TAA,
-        MSAA,
-        FXAA,
-        None = NONE
-    };
-
     enum class ScalabilityLevel : uint8_t
     {
         Low = 0,
@@ -143,7 +134,6 @@ namespace ignite
         TAAProperties taaProperties;   // Current-frame weight; lower is smoother, higher is more responsive
         MSAAProperties msaaProperties; // Requested MSAA sample count for compatible render paths
         FXAAProperties fxaaProperties; // Tunable FXAA quality/threshold parameters
-        bool enableFXAA = true;
         float renderScale = 1.0f;
 
         GraphicsScalability scalability;
@@ -155,7 +145,7 @@ namespace ignite
         {
             worldGrid2D.enableZAxis = false;
             worldGrid2D.gridSize = 100.0f;
-            SetSampleMethod(SampleMethod::FXAA);
+            sampleMethod = SampleMethod::FXAA;
         }
 
         void ApplyOverallScalability(ScalabilityLevel level);
@@ -165,15 +155,6 @@ namespace ignite
         void SyncFromDirectionalLight(uint32_t shadowResolution);
         bool SerializeToFile(const std::filesystem::path &filepath) const;
         bool DeserializeFromFile(const std::filesystem::path &filepath);
-
-        void SetSampleMethod(SampleMethod method)
-        {
-            sampleMethod = method;
-            enableFXAA = (method == SampleMethod::FXAA);
-            fxaaProperties.enable = enableFXAA;
-            msaaProperties.enable = (method == SampleMethod::MSAA);
-            taaProperties.enable = (method == SampleMethod::TAA);
-        }
     };
 
     struct DebugGrid_GPUData

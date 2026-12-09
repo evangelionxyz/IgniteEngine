@@ -34,7 +34,7 @@ namespace ignite
             m_PostProcessingData.chromAbParams.y = 0.0f;
             m_PostProcessingData.chromAbParams.z = postProcessing.aoIntensity;
             m_PostProcessingData.vignetteColor = glm::vec4(postProcessing.vignetteColor, 1.0f);
-            const bool enableTAA = postProcessing.taaProperties.enable && target->taaHistoryValid;
+            const bool enableTAA = postProcessing.sampleMethod == SampleMethod::TAA && target->taaHistoryValid;
             m_PostProcessingData.taaParams = glm::vec4(
                 enableTAA ? 1.0f : 0.0f,
                 glm::clamp(postProcessing.taaProperties.blendFactor, 0.01f, 1.0f),

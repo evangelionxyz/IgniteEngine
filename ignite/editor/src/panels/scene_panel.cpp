@@ -3598,7 +3598,6 @@ namespace ignite
         }
 
         dispatcher.Dispatch<MouseScrolledEvent>(BIND_CLASS_EVENT_FN(ScenePanel::OnMouseScrolledEvent));
-        dispatcher.Dispatch<MouseMovedEvent>(BIND_CLASS_EVENT_FN(ScenePanel::OnMouseMovedEvent));
         dispatcher.Dispatch<JoystickConnectionEvent>(BIND_CLASS_EVENT_FN(ScenePanel::OnJoystickConnectionEvent));
     }
 
@@ -3629,11 +3628,6 @@ namespace ignite
             return m_EditorCameraMouseLocked;
         }
 
-        return false;
-    }
-
-    bool ScenePanel::OnMouseMovedEvent(MouseMovedEvent &event)
-    {
         return false;
     }
 

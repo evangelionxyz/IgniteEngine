@@ -56,7 +56,6 @@ namespace ignite
         bool requiresGizmo = false;
         bool requiresBloom = false;
         bool requiresSSAO = false;
-        bool requiresTAA = false;
         bool isGameCamera = false;
 
         bool HasRenderables() const
@@ -86,11 +85,13 @@ namespace ignite
         Ref<AutoExposure> autoExposure;    // Per-camera GPU luminance histogram + eye adaptation
         Ref<FSRUpscaler> fsrUpscaler;      // Per-camera FidelityFX FSR3 upscaler via NRI
         Ref<GPUCuller> gpuCuller;          // Per-camera HiZ + indirect batch culler (avoids cross-viewport thrashing)
+
         glm::mat4 prevViewProj = glm::mat4(1.0f);
         glm::mat4 currUnjitteredViewProj = glm::mat4(1.0f);
         glm::mat4 taaPrevUnjitteredViewProj = glm::mat4(1.0f);
         glm::vec2 taaCurrJitterUV = glm::vec2(0.0f);
         glm::vec2 taaPrevJitterUV = glm::vec2(0.0f);
+
         bool prevSceneColorValid = false;
         bool ssrHistoryValid = false;
         uint32_t prepassEffectSlotCursor = 0;
@@ -118,8 +119,8 @@ namespace ignite
         virtual void ResizeFramebuffer(ICamera *camera, uint32_t width, uint32_t height) override;
         void SetFillMode(nri::FillMode mode);
 
-        void SetSelectedEntity(const Entity& entity);
-        void UnselectEntity(const Entity& entity);
+        void SetSelectedEntity(const Entity &entity);
+        void UnselectEntity(const Entity &entity);
         void ClearSelectedEntities();
 
         void SetSelectionOutlineColor(const glm::vec4 &color) { m_SelectionOutlineColor = color; }
@@ -201,7 +202,7 @@ namespace ignite
         bool FlushBatches(BatchBuilder &builder, nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer,
             bool clearColor = false, bool clearDepth = false, bool sortFrontToBack = false, bool updateDrawStatistics = false);
 
-        // Depth + normal prepass / GTAO / SSR
+        // Depth + normal pre-pass / GTAO / SSR
         void EnsureDepthPrepassRT(Ref<CameraRenderTarget> target, uint32_t renderWidth, uint32_t renderHeight);
         void EnsurePrevSceneColor(Ref<CameraRenderTarget> target, uint32_t renderWidth, uint32_t renderHeight);
         std::vector<Ref<GTAO>> GetOrCreateGTAOs(ICamera *camera, uint32_t renderWidth, uint32_t renderHeight, float resolutionScale = 0.5f);

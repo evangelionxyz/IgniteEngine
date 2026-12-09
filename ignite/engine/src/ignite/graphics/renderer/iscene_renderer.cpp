@@ -438,7 +438,7 @@ namespace ignite
 
     void ISceneRenderer::SetSampleMethod(SampleMethod method)
     {
-        sceneRenderSettings.SetSampleMethod(method);
+        sceneRenderSettings.sampleMethod = method;
     }
 
     void SceneRenderSettings::ApplyOverallScalability(ScalabilityLevel level)
@@ -590,32 +590,22 @@ namespace ignite
             switch (sampleMethod)
             {
             case SampleMethod::NONE:
-                pp.taaProperties.enable = false;
-                pp.msaaProperties.enable = false;
-                pp.enableFXAA = false;
+            default: break;
+
+            case SampleMethod::FXAA:
+                pp.fxaaProperties.subpixQuality = fxaaProperties.subpixQuality;
+                pp.fxaaProperties.edgeThreshold = fxaaProperties.edgeThreshold;
+                pp.fxaaProperties.edgeThresholdMin = fxaaProperties.edgeThresholdMin;
                 break;
             case SampleMethod::TAA:
-                pp.taaProperties.enable = true;
                 pp.taaProperties.blendFactor = taaProperties.blendFactor;
-                pp.msaaProperties.enable = false;
-                pp.enableFXAA = false;
                 break;
             case SampleMethod::MSAA:
-                pp.taaProperties.enable = false;
-                pp.msaaProperties.enable = true;
                 pp.msaaProperties.sampleCount = msaaProperties.sampleCount;
-                pp.enableFXAA = false;
-                break;
-            case SampleMethod::FXAA:
-                pp.taaProperties.enable = false;
-                pp.msaaProperties.enable = false;
-                pp.enableFXAA = true;
                 break;
             }
 
-            const AOMode effectiveAO = (aoModeOverride >= 0)
-                ? static_cast<AOMode>(std::clamp(aoModeOverride, 0, 2))
-                : scalability.ambientOcclusion;
+            const AOMode effectiveAO = (aoModeOverride >= 0) ? static_cast<AOMode>(std::clamp(aoModeOverride, 0, 2)) : scalability.ambientOcclusion;
             pp.enableSSAO = (effectiveAO != AOMode::Off);
             pp.aoMode = effectiveAO;
             pp.enableBloom = enableBloom;
@@ -646,24 +636,22 @@ namespace ignite
 
     void SceneRenderSettings::SyncFromPostProcessing(const PostProcessing &pp)
     {
-        if (pp.taaProperties.enable)
+        sampleMethod = pp.sampleMethod;
+
+        if (pp.sampleMethod == SampleMethod::TAA)
         {
-            SetSampleMethod(SampleMethod::TAA);
             taaProperties.blendFactor = std::clamp(pp.taaProperties.blendFactor, 0.01f, 1.0f);
         }
-        else if (pp.msaaProperties.enable)
+        else if (pp.sampleMethod == SampleMethod::MSAA)
         {
-            SetSampleMethod(SampleMethod::MSAA);
             const int scVal = pp.msaaProperties.sampleCount;
             msaaProperties.sampleCount = (scVal <= 1) ? 1 : (scVal <= 2 ? 2 : (scVal <= 4 ? 4 : 8));
         }
-        else if (pp.enableFXAA)
+        else if (pp.sampleMethod == SampleMethod::FXAA)
         {
-            SetSampleMethod(SampleMethod::FXAA);
-        }
-        else
-        {
-            SetSampleMethod(SampleMethod::NONE);
+            fxaaProperties.subpixQuality = pp.fxaaProperties.subpixQuality;
+            fxaaProperties.edgeThreshold = pp.fxaaProperties.edgeThreshold;
+            fxaaProperties.edgeThresholdMin = pp.fxaaProperties.edgeThresholdMin;
         }
 
         const AOMode effectiveAO = pp.enableSSAO ? pp.aoMode : AOMode::Off;
@@ -777,7 +765,7 @@ namespace ignite
                 const int scVal = sr["MSAASampleCount"].as<int>();
                 msaaProperties.sampleCount = (scVal <= 2) ? 2 : (scVal <= 4 ? 4 : 8);
             }
-            if (sr["SampleMethod"]) SetSampleMethod(static_cast<SampleMethod>(std::clamp(sr["SampleMethod"].as<int>(), 0, 3)));
+            if (sr["SampleMethod"]) sampleMethod = static_cast<SampleMethod>(std::clamp(sr["SampleMethod"].as<int>(), 0, 3));
             if (sr["RenderScale"]) renderScale = std::clamp(sr["RenderScale"].as<float>(), 0.25f, 1.0f);
             if (sr["ShadowQuality"]) shadowQuality = static_cast<ShadowMapQuality>(std::clamp(sr["ShadowQuality"].as<int>(), 0, 4));
             if (sr["GIModeOverride"]) giModeOverride = std::clamp(sr["GIModeOverride"].as<int>(), -1, 2);
@@ -812,7 +800,7 @@ namespace ignite
             if (aa["FXAAEdgeThresholdMin"])
                 fxaaProperties.edgeThresholdMin = std::clamp(aa["FXAAEdgeThresholdMin"].as<float>(), 0.01f, 0.2f);
             if (aa["Method"])
-                SetSampleMethod(static_cast<SampleMethod>(std::clamp(aa["Method"].as<int>(), 0, 3)));
+                sampleMethod = static_cast<SampleMethod>(std::clamp(aa["Method"].as<int>(), 0, 3));
         }
         return true;
     }

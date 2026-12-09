@@ -65,7 +65,7 @@ namespace ignite
             bool gameplayViewportWindow = false;
             bool sceneRendererWindow = false;
             bool consoleWindow = true;
-            bool networkWindow = true;
+            bool networkWindow = false;
             bool giBakeModal = false;
 
             const int STABLE_RESIZE_FRAME = 6;

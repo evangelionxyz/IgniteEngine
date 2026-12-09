@@ -130,69 +130,59 @@ namespace ignite
                 if (ImGui::TreeNodeEx("Render Properties", ImGuiTreeNodeFlags_Framed | ImGuiTreeNodeFlags_DefaultOpen))
                 {
                     auto &pp = c.camera.postProcessing;
-
                     bool camGraphicsSynced = false;
-                    if (ImGui::TreeNodeEx("Anti aliasing"))
+                    if (ImGui::TreeNodeEx("Anti aliasing", ImGuiTreeNodeFlags_DefaultOpen))
                     {
-                        if (ImGui::TreeNodeEx("TAA", ImGuiTreeNodeFlags_DefaultOpen))
+                        static const char *sampleMethods[] = { "NONE", "TAA", "MSAA", "FXAA" };
+                        auto index = static_cast<int>(pp.sampleMethod);
+                        if (UI::DrawComboBox("Method", sampleMethods, IM_ARRAYSIZE(sampleMethods), &index))
                         {
-                            if (UI::DrawSwitch("Enable", &pp.taaProperties.enable))
+                            pp.sampleMethod = static_cast<SampleMethod>(index);
+                            c.dirty = true;
+                        }
+
+                        switch (pp.sampleMethod)
+                        {
+                        case SampleMethod::NONE:
+                        default: break;
+
+                        case SampleMethod::FXAA:
+                            if (UI::DrawFloatControl("Subpixel Quality", &pp.fxaaProperties.subpixQuality, 0.02f, 0.0f, 1.0f, 0.75f))
                             {
-                                if (pp.taaProperties.enable)
-                                {
-                                    pp.msaaProperties.enable = false;
-                                    pp.enableFXAA = false;
-                                }
                                 c.dirty = true;
                                 camGraphicsSynced = true;
                             }
+                            if (UI::DrawFloatControl("Edge Threshold", &pp.fxaaProperties.edgeThreshold, 0.01f, 0.063f, 0.333f, 0.125f))
+                            {
+                                c.dirty = true;
+                                camGraphicsSynced = true;
+                            }
+                            if (UI::DrawFloatControl("Min Threshold", &pp.fxaaProperties.edgeThresholdMin, 0.005f, 0.015f, 0.0833f, 0.0417f))
+                            {
+                                c.dirty = true;
+                                camGraphicsSynced = true;
+                            }
+                            break;
+                        case SampleMethod::TAA:
                             if (UI::DrawFloatControl("Blend Factor", &pp.taaProperties.blendFactor, 0.025f, 0.01f, 1.0f, 1.0f))
                             {
                                 c.dirty = true;
                                 camGraphicsSynced = true;
                             }
-                            ImGui::TreePop();
-                        }
-
-                        if (ImGui::TreeNodeEx("MSAA", ImGuiTreeNodeFlags_DefaultOpen))
-                        {
-                            if (UI::DrawSwitch("Enable", &pp.msaaProperties.enable))
-                            {
-                                if (pp.msaaProperties.enable)
-                                {
-                                    pp.taaProperties.enable = false;
-                                    pp.enableFXAA = false;
-                                }
-                                c.dirty = true;
-                                camGraphicsSynced = true;
-                            }
+                            break;
+                        case SampleMethod::MSAA:
                             if (UI::DrawIntControl("Samples", &pp.msaaProperties.sampleCount, 1, 1, 16))
                             {
                                 c.dirty = true;
                                 camGraphicsSynced = true;
                             }
-                            ImGui::TreePop();
-                        }
-
-                        if (ImGui::TreeNodeEx("FXAA", ImGuiTreeNodeFlags_DefaultOpen))
-                        {
-                            if (UI::DrawSwitch("Enable", &pp.enableFXAA))
-                            {
-                                if (pp.enableFXAA)
-                                {
-                                    pp.taaProperties.enable = false;
-                                    pp.msaaProperties.enable = false;
-                                }
-                                c.dirty = true;
-                                camGraphicsSynced = true;
-                            }
-                            ImGui::TreePop();
+                            break;
                         }
 
                         ImGui::TreePop();
                     }
 
-                    if (ImGui::TreeNodeEx("Render scale & Upscaling"))
+                    if (ImGui::TreeNodeEx("Render scale & Upscaling", ImGuiTreeNodeFlags_DefaultOpen))
                     {
                         static const char *upscaleModes[] = { "Off", "TAAU", "FSR 1.0 (EASU + RCAS)", "FSR 3 (FidelityFX SDK)" };
                         int upIdx = static_cast<int>(pp.upscalingMode);
@@ -220,7 +210,7 @@ namespace ignite
                         ImGui::TreePop();
                     }
 
-                    if (ImGui::TreeNodeEx("Post Processing"))
+                    if (ImGui::TreeNodeEx("Post Processing", ImGuiTreeNodeFlags_DefaultOpen))
                     {
                         // Tonemapping, Color Grading & Auto-Exposure
                         if (ImGui::TreeNodeEx("Color Grading & Exposure", ImGuiTreeNodeFlags_DefaultOpen))
