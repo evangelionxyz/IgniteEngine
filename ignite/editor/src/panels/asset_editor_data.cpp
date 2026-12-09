@@ -127,13 +127,20 @@ namespace ignite::UI
 	void AssetEditorData::UpdateCamera(float deltaTime)
 	{
 		sceneData.camera.UpdateMouseState();
-		sceneData.camera.mouse.scroll = { ImGui::GetIO().MouseWheelH, ImGui::GetIO().MouseWheel };
 
 		if (sceneData.viewportHovered)
 		{
+			sceneData.camera.mouse.scroll = {
+				static_cast<int>(std::round(ImGui::GetIO().MouseWheelH)),
+				static_cast<int>(std::round(ImGui::GetIO().MouseWheel))
+			};
 			sceneData.camera.HandleOrbit(deltaTime);
 			sceneData.camera.HandlePan(deltaTime);
 			sceneData.camera.HandleZoom(deltaTime);
+		}
+		else
+		{
+			sceneData.camera.mouse.scroll = { 0, 0 };
 		}
 
 		sceneData.camera.ApplyInertia(deltaTime);

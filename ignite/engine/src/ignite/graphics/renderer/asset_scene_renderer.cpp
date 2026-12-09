@@ -871,6 +871,7 @@ namespace ignite
         else
         {
             m_CompositeBindingLayout = BindingLayoutDesc{};
+            m_CompositeBindingLayout.SetRegisterSpace(0);
             m_CompositeBindingLayout.SetVisibility(nri::StageBits::ALL);
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::TextureSRV(0)); // scene
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::TextureSRV(1)); // ui
@@ -882,6 +883,7 @@ namespace ignite
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::TextureSRV(7)); // objectID
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::TextureSRV(8)); // TAA history
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::TextureSRV(9)); // gizmo
+            m_CompositeBindingLayout.AddItem(BindingLayoutItem::TextureSRV(10)); // auto exposure (white fallback)
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::VolatileConstantBuffer(0)); // post-process params
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::Sampler(0));
 
@@ -934,6 +936,7 @@ namespace ignite
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(7, Renderer::GetBlackUIntTexture()->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(8, Renderer::GetBlackTexture()->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(9, safeGizmo->GetShaderResourceView()));
+        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(10, Renderer::GetWhiteTexture()->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::ConstantBuffer(0, postProcessBuffer.GetDescriptor()));
         bindingSetDesc.AddItem(BindingSetItem::Sampler(0, m_CompositeSampler));
 

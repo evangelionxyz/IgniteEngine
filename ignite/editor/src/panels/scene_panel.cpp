@@ -353,6 +353,16 @@ namespace ignite
         {
             UpdateCameraInput(deltaTime);
         }
+        else
+        {
+            m_EditorCamera.mouse.scroll = { 0, 0 };
+            if (m_EditorCameraMouseLocked)
+            {
+                m_EditorCameraMouseLocked = false;
+                m_EditorCameraLockJustEngaged = false;
+                InputSystem::ResetCursorState();
+            }
+        }
     }
 
     void ScenePanel::RenderHierarchy()
@@ -1519,6 +1529,9 @@ namespace ignite
             windowFlags |= ImGuiWindowFlags_UnsavedDocument;
         }
 
+        m_IsFocused = false;
+        m_IsHovered = false;
+
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
         m_Data.sceneViewportEditorVisible = ImGui::Begin("Viewport", nullptr, windowFlags);
@@ -1567,10 +1580,6 @@ namespace ignite
                     if (!m_EditorCameraMouseLocked && (activeCursorMode != CursorMode::Normal || requestedCursorMode != CursorMode::Normal || InputSystem::IsCursorForceUnlocked()))
                     {
                         InputSystem::ResetCursorState();
-                    }
-                    else if (m_EditorCameraMouseLocked)
-                    {
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_None);
                     }
                 }
                 else
@@ -3612,7 +3621,13 @@ namespace ignite
 
     bool ScenePanel::OnMouseScrolledEvent(MouseScrolledEvent &event)
     {
-        m_EditorCamera.mouse.scroll = { event.GetXOffset(), event.GetYOffset() };
+        const bool isPlayOrSimulate = m_Scene && m_Scene->IsRunning();
+        if (!isPlayOrSimulate && m_Data.sceneViewportEditorVisible && !m_Gizmo.IsManipulating() && (m_IsHovered || m_EditorCameraMouseLocked))
+        {
+            m_EditorCamera.mouse.scroll.x += static_cast<int>(std::round(event.GetXOffset()));
+            m_EditorCamera.mouse.scroll.y += static_cast<int>(std::round(event.GetYOffset()));
+            return m_EditorCameraMouseLocked;
+        }
 
         return false;
     }
@@ -3663,7 +3678,9 @@ namespace ignite
         }
 
         const bool isPlayOrSimulate = m_Scene && m_Scene->IsRunning();
-        const bool rmbMmbDown = InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) || InputSystem::IsMouseButtonPressed(Mouse::ButtonMiddle);
+        const SDL_MouseButtonFlags sdlButtons = SDL_GetMouseState(nullptr, nullptr);
+        const bool sdlRmbMmbDown = (sdlButtons & (SDL_BUTTON_RMASK | SDL_BUTTON_MMASK)) != 0;
+        const bool rmbMmbDown = (InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) || InputSystem::IsMouseButtonPressed(Mouse::ButtonMiddle)) && sdlRmbMmbDown;
         if (!isPlayOrSimulate && m_Data.sceneViewportEditorVisible && !m_Gizmo.IsManipulating())
         {
             if (!m_EditorCameraMouseLocked && m_IsHovered && rmbMmbDown)
@@ -3714,6 +3731,7 @@ namespace ignite
                 break;
             }
         }
+        m_EditorCamera.mouse.scroll = { 0, 0 };
         m_EditorCamera.ApplyInertia(deltaTime);
         m_EditorCamera.UpdateCameraPosition(deltaTime);
         m_EditorCamera.UpdateView();

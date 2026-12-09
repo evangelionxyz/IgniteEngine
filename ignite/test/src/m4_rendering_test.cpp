@@ -10,6 +10,10 @@
 #include "ignite/graphics/auto_exposure.hpp"
 #include "ignite/graphics/fsr_upscaler.hpp"
 #include "ignite/graphics/renderer/scene_renderer.hpp"
+#include "ignite/graphics/renderer/asset_scene_renderer.hpp"
+#include "ignite/graphics/objects/mesh_builder.hpp"
+#include "ignite/graphics/renderer.hpp"
+#include "ignite/graphics/render_target.hpp"
 #include "ignite/graphics/bindless_system.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/core/device/device_manager.hpp"
@@ -297,4 +301,65 @@ TEST(M4FidelityFXTest, FSR3SupportedAndDispatchesCleanly)
     fsr.reset();
     inColor.reset();
     inDepth.reset();
+}
+
+TEST(M4AssetPreviewTest, StaticMeshPreviewCompositePipelineBuildsAndRendersCleanly)
+{
+    auto *dm = DeviceManager::GetInstance();
+    ASSERT_NE(dm, nullptr);
+    ASSERT_NE(dm->GetDevice(), nullptr);
+
+    MeshBuilder box = MeshBuilder::CreateCube(glm::vec3(1.0f));
+    Ref<StaticMesh> mesh = box.BuildStaticMesh("TestPreviewCube", AssetHandle(0), true);
+    ASSERT_NE(mesh, nullptr);
+
+    RenderTargetCreateInfo sceneRTInfo{};
+    sceneRTInfo.width = 64;
+    sceneRTInfo.height = 64;
+    sceneRTInfo.attachments = {
+        FramebufferAttachments{ "[Test] Preview Scene Color", nri::Format::RGBA16_SFLOAT, nri::Layout::COLOR_ATTACHMENT },
+        FramebufferAttachments{ "[Test] Preview Scene ObjectID", nri::Format::R32_UINT, nri::Layout::COLOR_ATTACHMENT },
+        FramebufferAttachments{ "[Test] Preview Scene Depth", nri::Format::D32_SFLOAT_S8_UINT, nri::Layout::DEPTH_STENCIL_ATTACHMENT },
+    };
+    Ref<RenderTarget> sceneRT = RenderTarget::Create(sceneRTInfo, "[Test] Preview Scene RT");
+
+    RenderTargetCreateInfo uiRTInfo{};
+    uiRTInfo.width = 64;
+    uiRTInfo.height = 64;
+    uiRTInfo.attachments = {
+        FramebufferAttachments{ "[Test] Preview UI Color", nri::Format::RGBA8_UNORM, nri::Layout::COLOR_ATTACHMENT },
+        FramebufferAttachments{ "[Test] Preview UI ObjectID", nri::Format::R32_UINT, nri::Layout::COLOR_ATTACHMENT },
+        FramebufferAttachments{ "[Test] Preview UI Depth", nri::Format::D32_SFLOAT_S8_UINT, nri::Layout::DEPTH_STENCIL_ATTACHMENT },
+    };
+    Ref<RenderTarget> uiRT = RenderTarget::Create(uiRTInfo, "[Test] Preview UI RT");
+
+    RenderTargetCreateInfo compRTInfo{};
+    compRTInfo.width = 64;
+    compRTInfo.height = 64;
+    compRTInfo.attachments = {
+        FramebufferAttachments{ "[Test] Preview Composite", nri::Format::RGBA8_UNORM, nri::Layout::COLOR_ATTACHMENT },
+    };
+    Ref<RenderTarget> compositeRT = RenderTarget::Create(compRTInfo, "[Test] Preview Composite RT");
+
+    ASSERT_NE(sceneRT, nullptr);
+    ASSERT_NE(uiRT, nullptr);
+    ASSERT_NE(compositeRT, nullptr);
+
+    FrameContext *frameContext = Renderer::GetCurrentFrameContext();
+    ASSERT_NE(frameContext, nullptr);
+
+    ICamera cam;
+    cam.position = glm::vec3(0.0f, 1.0f, 3.0f);
+    cam.UpdateProjection(64, 64);
+    cam.UpdateView();
+
+    AssetSceneRenderer previewRenderer;
+    previewRenderer.SetPreviewStaticMesh(mesh);
+    previewRenderer.BeginFrame();
+    previewRenderer.Render(&cam, frameContext, sceneRT, uiRT, compositeRT);
+    GPUUploadSync::DeviceWaitIdle(dm->GetDevice());
+
+    ASSERT_NE(compositeRT->GetColorAttachment(0), nullptr);
+    EXPECT_NE(compositeRT->GetColorAttachment(0)->GetHandle(), nullptr);
+    EXPECT_GT(previewRenderer.GetLastPreviewTriangleCount(), 0u);
 }

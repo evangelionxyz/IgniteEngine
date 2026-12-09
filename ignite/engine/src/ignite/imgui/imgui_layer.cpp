@@ -378,7 +378,17 @@ namespace ignite
             }
             else
             {
+                const bool wasNoMouse = (io.ConfigFlags & ImGuiConfigFlags_NoMouse) != 0;
                 io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+                if (wasNoMouse)
+                {
+                    if (ImGui::GetMouseCursor() == ImGuiMouseCursor_None)
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Arrow);
+
+                    float mx = 0.0f, my = 0.0f;
+                    SDL_GetMouseState(&mx, &my);
+                    io.AddMousePosEvent(mx, my);
+                }
             }
         }
 

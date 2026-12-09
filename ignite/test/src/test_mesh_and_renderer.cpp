@@ -403,6 +403,34 @@ TEST(RendererShadowAndCamera, EditorCameraInterpolationIsFrameRateIndependent)
     EXPECT_NEAR(focus60.GetDistance(), focus4.GetDistance(), 1e-2f);
 }
 
+TEST(RendererShadowAndCamera, EditorCameraFlyScrollAdjustsSpeedWithoutZoomVelocity)
+{
+    EditorCamera cam("FlyScrollCam");
+    cam.SetNavigationMode(EditorCamera::NavigationMode::Fly);
+    cam.position = glm::vec3(0.0f, 2.0f, 10.0f);
+    cam.SetDistance(10.0f);
+    cam.controls.enableInertia = true;
+    const float initialFlySpeed = cam.GetFlySpeed();
+    const glm::vec3 initialPos = cam.position;
+
+    cam.mouse.rightButtonDown = true;
+    cam.mouse.scroll = glm::ivec2(0, 2);
+    const float dt = 1.0f / 60.0f;
+    cam.HandleZoom(dt);
+
+    EXPECT_NEAR(cam.GetFlySpeed(), initialFlySpeed + 1.0f, 1e-4f);
+    EXPECT_EQ(cam.mouse.scroll.y, 0);
+
+    for (int i = 0; i < 10; ++i)
+    {
+        cam.ApplyInertia(dt);
+        cam.UpdateCameraPosition(dt);
+    }
+
+    EXPECT_NEAR(cam.GetDistance(), 10.0f, 1e-4f);
+    EXPECT_NEAR(glm::length(cam.position - initialPos), 0.0f, 1e-4f);
+}
+
 TEST(RendererShadowAndCamera, AsyncFontLoadingOnAssetWorker)
 {
     std::filesystem::path fontPath;

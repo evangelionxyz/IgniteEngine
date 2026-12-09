@@ -14,615 +14,625 @@
 
 namespace ignite
 {
-	InputSystem* InputSystem::s_ActiveSystem = nullptr;
-	Window* InputSystem::s_Window = nullptr;
-	static bool s_SyntheticMouseOverride = false;
-	static glm::vec2 s_SyntheticMousePos = { 0.0f, 0.0f };
+    InputSystem* InputSystem::s_ActiveSystem = nullptr;
+    Window* InputSystem::s_Window = nullptr;
+    static bool s_SyntheticMouseOverride = false;
+    static glm::vec2 s_SyntheticMousePos = { 0.0f, 0.0f };
 
-	void InputSystem::Init()
-	{
-		if (!s_ActiveSystem)
-		{
-			s_ActiveSystem = this;
-		}
-	}
+    void InputSystem::Init()
+    {
+        if (!s_ActiveSystem)
+        {
+            s_ActiveSystem = this;
+        }
+    }
 
-	void InputSystem::Shutdown()
-	{
-		if (s_ActiveSystem == this)
-		{
-			s_ActiveSystem = nullptr;
-		}
-	}
+    void InputSystem::Shutdown()
+    {
+        if (s_ActiveSystem == this)
+        {
+            s_ActiveSystem = nullptr;
+        }
+    }
 
-	bool InputSystem::IsKeyPressed(KeyCode keycode)
-	{
-		if (s_ActiveSystem)
-		{
-			return s_ActiveSystem->IsKeyPressedImpl(keycode);
-		}
-		return false;
-	}
+    bool InputSystem::IsKeyPressed(KeyCode keycode)
+    {
+        if (s_ActiveSystem)
+        {
+            return s_ActiveSystem->IsKeyPressedImpl(keycode);
+        }
+        return false;
+    }
 
-	bool InputSystem::IsModifierPressed(KeyModCode modcode)
-	{
-		if (s_ActiveSystem)
-		{
-			return s_ActiveSystem->IsModifierPressedImpl(modcode);
-		}
-		return false;
-	}
+    bool InputSystem::IsModifierPressed(KeyModCode modcode)
+    {
+        if (s_ActiveSystem)
+        {
+            return s_ActiveSystem->IsModifierPressedImpl(modcode);
+        }
+        return false;
+    }
 
-	bool InputSystem::IsMouseButtonPressed(MouseCode button)
-	{
-		if (s_ActiveSystem)
-		{
-			return s_ActiveSystem->IsMouseButtonPressedImpl(button);
-		}
-		return false;
-	}
+    bool InputSystem::IsMouseButtonPressed(MouseCode button)
+    {
+        if (s_ActiveSystem)
+        {
+            return s_ActiveSystem->IsMouseButtonPressedImpl(button);
+        }
+        return false;
+    }
 
-	glm::ivec2 InputSystem::GetMousePosition()
-	{
-		if (s_ActiveSystem)
-		{
-			return s_ActiveSystem->GetMousePositionImpl();
-		}
-		return glm::ivec2(0);
-	}
+    glm::ivec2 InputSystem::GetMousePosition()
+    {
+        if (s_ActiveSystem)
+        {
+            return s_ActiveSystem->GetMousePositionImpl();
+        }
+        return glm::ivec2(0);
+    }
 
-	glm::vec2 InputSystem::GetMouseDelta()
-	{
-		if (s_ActiveSystem)
-		{
-			return s_ActiveSystem->m_MouseDelta;
-		}
-		return glm::vec2(0.0f);
-	}
+    glm::vec2 InputSystem::GetMouseDelta()
+    {
+        if (s_ActiveSystem)
+        {
+            return s_ActiveSystem->m_MouseDelta;
+        }
+        return glm::vec2(0.0f);
+    }
 
-	bool InputSystem::IsActionPressed(const std::string &actionName)
-	{
-		if (s_ActiveSystem)
-		{
-			return s_ActiveSystem->IsActionPressedImpl(actionName);
-		}
-		return false;
-	}
+    bool InputSystem::IsActionPressed(const std::string &actionName)
+    {
+        if (s_ActiveSystem)
+        {
+            return s_ActiveSystem->IsActionPressedImpl(actionName);
+        }
+        return false;
+    }
 
-	void InputSystem::SetInputMapping(Ref<InputMapping> mapping)
-	{
-		if (s_ActiveSystem)
-		{
-			s_ActiveSystem->SetInputMappingImpl(mapping);
-		}
-	}
+    void InputSystem::SetInputMapping(Ref<InputMapping> mapping)
+    {
+        if (s_ActiveSystem)
+        {
+            s_ActiveSystem->SetInputMappingImpl(mapping);
+        }
+    }
 
-	glm::vec2 InputSystem::GetGameplayMousePosition()
-	{
-		if (s_SyntheticMouseOverride)
-		{
-			return s_SyntheticMousePos;
-		}
-		if (auto* gameSystem = dynamic_cast<GameInputSystem*>(s_ActiveSystem))
-		{
-			return gameSystem->GetGameplayMousePosition();
-		}
-		return glm::vec2(0.0f);
-	}
+    glm::vec2 InputSystem::GetGameplayMousePosition()
+    {
+        if (s_SyntheticMouseOverride)
+        {
+            return s_SyntheticMousePos;
+        }
+        if (auto* gameSystem = dynamic_cast<GameInputSystem*>(s_ActiveSystem))
+        {
+            return gameSystem->GetGameplayMousePosition();
+        }
+        return glm::vec2(0.0f);
+    }
 
-	void InputSystem::SetGameplayMousePosition(float x, float y, bool enabled)
-	{
-		if (auto* gameSystem = dynamic_cast<GameInputSystem*>(s_ActiveSystem))
-		{
-			gameSystem->SetGameplayMousePosition(x, y, enabled);
-		}
-	}
+    void InputSystem::SetGameplayMousePosition(float x, float y, bool enabled)
+    {
+        if (auto* gameSystem = dynamic_cast<GameInputSystem*>(s_ActiveSystem))
+        {
+            gameSystem->SetGameplayMousePosition(x, y, enabled);
+        }
+    }
 
-	bool InputSystem::IsGameplayMousePositionEnabled()
-	{
-		if (s_SyntheticMouseOverride)
-		{
-			return true;
-		}
-		if (auto* gameSystem = dynamic_cast<GameInputSystem*>(s_ActiveSystem))
-		{
-			return gameSystem->IsGameplayMousePositionEnabled();
-		}
-		return false;
-	}
+    bool InputSystem::IsGameplayMousePositionEnabled()
+    {
+        if (s_SyntheticMouseOverride)
+        {
+            return true;
+        }
+        if (auto* gameSystem = dynamic_cast<GameInputSystem*>(s_ActiveSystem))
+        {
+            return gameSystem->IsGameplayMousePositionEnabled();
+        }
+        return false;
+    }
 
-	void InputSystem::SetSyntheticMouseOverride(bool enabled, float x, float y)
-	{
-		s_SyntheticMouseOverride = enabled;
-		s_SyntheticMousePos = { x, y };
-		if (enabled)
-		{
-			SetGameplayMousePosition(x, y, true);
-			if (s_ActiveSystem)
-			{
-				s_ActiveSystem->SetMousePosition(static_cast<int>(x), static_cast<int>(y));
-			}
-		}
-	}
+    void InputSystem::SetSyntheticMouseOverride(bool enabled, float x, float y)
+    {
+        s_SyntheticMouseOverride = enabled;
+        s_SyntheticMousePos = { x, y };
+        if (enabled)
+        {
+            SetGameplayMousePosition(x, y, true);
+            if (s_ActiveSystem)
+            {
+                s_ActiveSystem->SetMousePosition(static_cast<int>(x), static_cast<int>(y));
+            }
+        }
+    }
 
-	bool InputSystem::IsSyntheticMouseOverrideActive()
-	{
-		return s_SyntheticMouseOverride;
-	}
+    bool InputSystem::IsSyntheticMouseOverrideActive()
+    {
+        return s_SyntheticMouseOverride;
+    }
 
-	void InputSystem::SetActiveSystem(InputSystem* system)
-	{
-		s_ActiveSystem = system;
-	}
+    void InputSystem::SetActiveSystem(InputSystem* system)
+    {
+        s_ActiveSystem = system;
+    }
 
-	void InputSystem::SetWindow(Window* win)
-	{
-		s_Window = win;
-	}
+    void InputSystem::SetWindow(Window* win)
+    {
+        s_Window = win;
+    }
 
-	Window* InputSystem::GetWindow()
-	{
-		return s_Window;
-	}
+    Window* InputSystem::GetWindow()
+    {
+        return s_Window;
+    }
 
-	void InputSystem::SetMouseToCenter()
-	{
-		if (s_Window)
-		{
-			const auto size = s_Window->GetSize();
-			SDL_WarpMouseInWindow(s_Window->GetWindowHandle(), size.x / 2.0f, size.y / 2.0f);
-			if (s_ActiveSystem)
-			{
-				s_ActiveSystem->SetMousePosition(size.x / 2, size.y / 2);
-			}
-		}
-	}
+    void InputSystem::SetMouseToCenter()
+    {
+        if (s_Window)
+        {
+            const auto size = s_Window->GetSize();
+            SDL_WarpMouseInWindow(s_Window->GetWindowHandle(), size.x / 2.0f, size.y / 2.0f);
+            if (s_ActiveSystem)
+            {
+                s_ActiveSystem->SetMousePosition(size.x / 2, size.y / 2);
+            }
+        }
+    }
 
-	void InputSystem::SetCursorMode(CursorMode mode)
-	{
-		if (s_ActiveSystem)
-		{
-			s_ActiveSystem->SetCursorModeImpl(mode);
-		}
-	}
+    void InputSystem::SetCursorMode(CursorMode mode)
+    {
+        if (s_ActiveSystem)
+        {
+            s_ActiveSystem->SetCursorModeImpl(mode);
+        }
+    }
 
-	CursorMode InputSystem::GetCursorMode()
-	{
-		if (s_ActiveSystem)
-		{
-			return s_ActiveSystem->m_CursorMode;
-		}
-		return CursorMode::Normal;
-	}
+    CursorMode InputSystem::GetCursorMode()
+    {
+        if (s_ActiveSystem)
+        {
+            return s_ActiveSystem->m_CursorMode;
+        }
+        return CursorMode::Normal;
+    }
 
-	CursorMode InputSystem::GetRequestedCursorMode()
-	{
-		if (s_ActiveSystem)
-		{
-			return s_ActiveSystem->m_RequestedCursorMode;
-		}
-		return CursorMode::Normal;
-	}
+    CursorMode InputSystem::GetRequestedCursorMode()
+    {
+        if (s_ActiveSystem)
+        {
+            return s_ActiveSystem->m_RequestedCursorMode;
+        }
+        return CursorMode::Normal;
+    }
 
-	void InputSystem::SetCursorForceUnlocked(bool forceUnlocked)
-	{
-		if (s_ActiveSystem)
-		{
-			s_ActiveSystem->SetCursorForceUnlockedImpl(forceUnlocked);
-		}
-	}
+    void InputSystem::SetCursorForceUnlocked(bool forceUnlocked)
+    {
+        if (s_ActiveSystem)
+        {
+            s_ActiveSystem->SetCursorForceUnlockedImpl(forceUnlocked);
+        }
+    }
 
-	bool InputSystem::IsCursorForceUnlocked()
-	{
-		if (s_ActiveSystem)
-		{
-			return s_ActiveSystem->m_CursorForceUnlocked;
-		}
-		return false;
-	}
+    bool InputSystem::IsCursorForceUnlocked()
+    {
+        if (s_ActiveSystem)
+        {
+            return s_ActiveSystem->m_CursorForceUnlocked;
+        }
+        return false;
+    }
 
-	void InputSystem::ResetCursorState()
-	{
-		if (s_ActiveSystem)
-		{
-			s_ActiveSystem->ResetCursorStateImpl();
-		}
-		else if (s_Window)
-		{
-			SDL_SetWindowRelativeMouseMode(s_Window->GetWindowHandle(), false);
-			SDL_CaptureMouse(false);
-			SDL_ShowCursor();
-		}
-	}
+    void InputSystem::ResetCursorState()
+    {
+        if (s_ActiveSystem)
+        {
+            s_ActiveSystem->ResetCursorStateImpl();
+        }
+        else if (s_Window)
+        {
+            SDL_SetWindowRelativeMouseMode(s_Window->GetWindowHandle(), false);
+            SDL_CaptureMouse(false);
+            SDL_ShowCursor();
+        }
+    }
 
-	bool InputSystem::IsKeyPressedImpl(KeyCode keycode) const
-	{
-		auto it = m_KeyState.find(keycode);
-		if (it != m_KeyState.end())
-		{
-			return it->second;
-		}
-		return false;
-	}
+    bool InputSystem::IsKeyPressedImpl(KeyCode keycode) const
+    {
+        auto it = m_KeyState.find(keycode);
+        if (it != m_KeyState.end())
+        {
+            return it->second;
+        }
+        return false;
+    }
 
-	bool InputSystem::IsModifierPressedImpl(KeyModCode modcode) const
-	{
-		auto it = m_ModifierState.find(modcode);
-		if (it != m_ModifierState.end())
-		{
-			return it->second;
-		}
-		return false;
-	}
+    bool InputSystem::IsModifierPressedImpl(KeyModCode modcode) const
+    {
+        auto it = m_ModifierState.find(modcode);
+        if (it != m_ModifierState.end())
+        {
+            return it->second;
+        }
+        return false;
+    }
 
-	bool InputSystem::IsMouseButtonPressedImpl(MouseCode button) const
-	{
-		auto it = m_MouseButtonState.find(button);
-		if (it != m_MouseButtonState.end())
-		{
-			return it->second;
-		}
-		return false;
-	}
+    bool InputSystem::IsMouseButtonPressedImpl(MouseCode button) const
+    {
+        auto it = m_MouseButtonState.find(button);
+        if (it != m_MouseButtonState.end())
+        {
+            return it->second;
+        }
+        return false;
+    }
 
-	bool InputSystem::IsActionPressedImpl(const std::string &actionName) const
-	{
-		auto it = m_ActionPressCounts.find(actionName);
-		if (it != m_ActionPressCounts.end())
-		{
-			return it->second > 0;
-		}
-		return false;
-	}
+    bool InputSystem::IsActionPressedImpl(const std::string &actionName) const
+    {
+        auto it = m_ActionPressCounts.find(actionName);
+        if (it != m_ActionPressCounts.end())
+        {
+            return it->second > 0;
+        }
+        return false;
+    }
 
-	void InputSystem::SetInputMappingImpl(Ref<InputMapping> mapping)
-	{
-		m_InputMapping = mapping;
-		m_ActionPressCounts.clear();
-		if (m_InputMapping)
-		{
-			for (const auto &[key, action] : m_InputMapping->m_KeyMappings)
-			{
-				if (IsKeyPressedImpl(key))
-				{
-					m_ActionPressCounts[action]++;
-				}
-			}
-			for (const auto &[button, action] : m_InputMapping->m_MouseMappings)
-			{
-				if (IsMouseButtonPressedImpl(button))
-				{
-					m_ActionPressCounts[action]++;
-				}
-			}
-			for (const auto &[button, action] : m_InputMapping->m_JoystickMappings)
-			{
-				auto it = m_JoystickButtonState.find(button);
-				if (it != m_JoystickButtonState.end() && it->second)
-				{
-					m_ActionPressCounts[action]++;
-				}
-			}
-		}
-	}
+    void InputSystem::SetInputMappingImpl(Ref<InputMapping> mapping)
+    {
+        m_InputMapping = mapping;
+        m_ActionPressCounts.clear();
+        if (m_InputMapping)
+        {
+            for (const auto &[key, action] : m_InputMapping->m_KeyMappings)
+            {
+                if (IsKeyPressedImpl(key))
+                {
+                    m_ActionPressCounts[action]++;
+                }
+            }
+            for (const auto &[button, action] : m_InputMapping->m_MouseMappings)
+            {
+                if (IsMouseButtonPressedImpl(button))
+                {
+                    m_ActionPressCounts[action]++;
+                }
+            }
+            for (const auto &[button, action] : m_InputMapping->m_JoystickMappings)
+            {
+                auto it = m_JoystickButtonState.find(button);
+                if (it != m_JoystickButtonState.end() && it->second)
+                {
+                    m_ActionPressCounts[action]++;
+                }
+            }
+        }
+    }
 
-	void InputSystem::UpdateActionStateOnKey(KeyCode key, bool pressed)
-	{
-		if (!m_InputMapping) return;
-		auto it = m_InputMapping->m_KeyMappings.find(key);
-		if (it != m_InputMapping->m_KeyMappings.end())
-		{
-			const std::string &action = it->second;
-			if (pressed)
-			{
-				m_ActionPressCounts[action]++;
-			}
-			else
-			{
-				m_ActionPressCounts[action] = std::max(0, m_ActionPressCounts[action] - 1);
-			}
-		}
-	}
+    void InputSystem::UpdateActionStateOnKey(KeyCode key, bool pressed)
+    {
+        if (!m_InputMapping) return;
+        auto it = m_InputMapping->m_KeyMappings.find(key);
+        if (it != m_InputMapping->m_KeyMappings.end())
+        {
+            const std::string &action = it->second;
+            if (pressed)
+            {
+                m_ActionPressCounts[action]++;
+            }
+            else
+            {
+                m_ActionPressCounts[action] = std::max(0, m_ActionPressCounts[action] - 1);
+            }
+        }
+    }
 
-	void InputSystem::UpdateActionStateOnMouseButton(MouseCode button, bool pressed)
-	{
-		if (!m_InputMapping) return;
-		auto it = m_InputMapping->m_MouseMappings.find(button);
-		if (it != m_InputMapping->m_MouseMappings.end())
-		{
-			const std::string &action = it->second;
-			if (pressed)
-			{
-				m_ActionPressCounts[action]++;
-			}
-			else
-			{
-				m_ActionPressCounts[action] = std::max(0, m_ActionPressCounts[action] - 1);
-			}
-		}
-	}
+    void InputSystem::UpdateActionStateOnMouseButton(MouseCode button, bool pressed)
+    {
+        if (!m_InputMapping) return;
+        auto it = m_InputMapping->m_MouseMappings.find(button);
+        if (it != m_InputMapping->m_MouseMappings.end())
+        {
+            const std::string &action = it->second;
+            if (pressed)
+            {
+                m_ActionPressCounts[action]++;
+            }
+            else
+            {
+                m_ActionPressCounts[action] = std::max(0, m_ActionPressCounts[action] - 1);
+            }
+        }
+    }
 
-	void InputSystem::UpdateActionStateOnJoystickButton(uint8_t button, bool pressed)
-	{
-		if (!m_InputMapping) return;
-		auto it = m_InputMapping->m_JoystickMappings.find(button);
-		if (it != m_InputMapping->m_JoystickMappings.end())
-		{
-			const std::string &action = it->second;
-			if (pressed)
-			{
-				m_ActionPressCounts[action]++;
-			}
-			else
-			{
-				m_ActionPressCounts[action] = std::max(0, m_ActionPressCounts[action] - 1);
-			}
-		}
-	}
+    void InputSystem::UpdateActionStateOnJoystickButton(uint8_t button, bool pressed)
+    {
+        if (!m_InputMapping) return;
+        auto it = m_InputMapping->m_JoystickMappings.find(button);
+        if (it != m_InputMapping->m_JoystickMappings.end())
+        {
+            const std::string &action = it->second;
+            if (pressed)
+            {
+                m_ActionPressCounts[action]++;
+            }
+            else
+            {
+                m_ActionPressCounts[action] = std::max(0, m_ActionPressCounts[action] - 1);
+            }
+        }
+    }
 
-	void InputSystem::SetJoystickButton(uint8_t button, bool pressed)
-	{
-		bool wasPressed = m_JoystickButtonState[button];
-		if (wasPressed != pressed)
-		{
-			m_JoystickButtonState[button] = pressed;
-			UpdateActionStateOnJoystickButton(button, pressed);
-		}
-	}
+    void InputSystem::SetJoystickButton(uint8_t button, bool pressed)
+    {
+        bool wasPressed = m_JoystickButtonState[button];
+        if (wasPressed != pressed)
+        {
+            m_JoystickButtonState[button] = pressed;
+            UpdateActionStateOnJoystickButton(button, pressed);
+        }
+    }
 
-	void InputSystem::SetKey(SDL_Keycode key, bool pressed)
-	{
-		bool wasPressed = m_KeyState[key];
-		if (wasPressed != pressed)
-		{
-			m_KeyState[key] = pressed;
-			UpdateActionStateOnKey(static_cast<KeyCode>(key), pressed);
-		}
-	}
+    void InputSystem::SetKey(SDL_Keycode key, bool pressed)
+    {
+        bool wasPressed = m_KeyState[key];
+        if (wasPressed != pressed)
+        {
+            m_KeyState[key] = pressed;
+            UpdateActionStateOnKey(static_cast<KeyCode>(key), pressed);
+        }
+    }
 
-	void InputSystem::SetModifier(SDL_Keymod mod, bool pressed)
-	{
-		m_ModifierState[mod] = pressed;
-	}
+    void InputSystem::SetModifier(SDL_Keymod mod, bool pressed)
+    {
+        m_ModifierState[mod] = pressed;
+    }
 
-	void InputSystem::SetMouseButton(MouseCode button, bool pressed)
-	{
-		bool wasPressed = m_MouseButtonState[button];
-		if (wasPressed != pressed)
-		{
-			m_MouseButtonState[button] = pressed;
-			UpdateActionStateOnMouseButton(button, pressed);
-		}
-	}
+    void InputSystem::SetMouseButton(MouseCode button, bool pressed)
+    {
+        bool wasPressed = m_MouseButtonState[button];
+        if (wasPressed != pressed)
+        {
+            m_MouseButtonState[button] = pressed;
+            UpdateActionStateOnMouseButton(button, pressed);
+        }
+    }
 
-	void InputSystem::SetMousePosition(int x, int y)
-	{
-		m_MousePosition = glm::ivec2(x, y);
-	}
+    void InputSystem::SetMousePosition(int x, int y)
+    {
+        m_MousePosition = glm::ivec2(x, y);
+    }
 
-	void InputSystem::AddMouseDelta(float dx, float dy)
-	{
-		m_MouseDelta.x += dx;
-		m_MouseDelta.y += dy;
-	}
+    void InputSystem::AddMouseDelta(float dx, float dy)
+    {
+        m_MouseDelta.x += dx;
+        m_MouseDelta.y += dy;
+    }
 
-	void InputSystem::ResetMouseDelta()
-	{
-		m_MouseDelta = glm::vec2(0.0f);
-	}
+    void InputSystem::ResetMouseDelta()
+    {
+        m_MouseDelta = glm::vec2(0.0f);
+    }
 
-	void InputSystem::ApplyCursorModeToWindow(CursorMode mode, bool forceApply)
-	{
-		if (!forceApply && m_CursorMode == mode)
-			return;
+    void InputSystem::ApplyCursorModeToWindow(CursorMode mode, bool forceApply)
+    {
+        if (!forceApply && m_CursorMode == mode)
+            return;
 
-		m_CursorMode = mode;
+        m_CursorMode = mode;
 
-		if (!s_Window)
-			return;
+        if (!s_Window)
+            return;
 
-		switch (mode)
-		{
-		case CursorMode::Normal:
-		{
-			SDL_SetWindowRelativeMouseMode(s_Window->GetWindowHandle(), false);
-			SDL_CaptureMouse(false);
-			SDL_ShowCursor();
-			break;
-		}
-		case CursorMode::Hidden:
-		{
-			SDL_SetWindowRelativeMouseMode(s_Window->GetWindowHandle(), false);
-			SDL_CaptureMouse(false);
-			SDL_HideCursor();
-			break;
-		}
-		case CursorMode::Disabled:
-		{
-			SDL_SetWindowRelativeMouseMode(s_Window->GetWindowHandle(), true);
-			SDL_HideCursor();
-			break;
-		}
-		case CursorMode::Captured:
-		{
-			SDL_SetWindowRelativeMouseMode(s_Window->GetWindowHandle(), false);
-			SDL_CaptureMouse(true);
-			SDL_ShowCursor();
-			break;
-		}
-		default:
-			break;
-		}
-	}
+        switch (mode)
+        {
+        case CursorMode::Normal:
+        {
+            SDL_SetWindowRelativeMouseMode(s_Window->GetWindowHandle(), false);
+            SDL_CaptureMouse(false);
+            SDL_ShowCursor();
+            break;
+        }
+        case CursorMode::Hidden:
+        {
+            SDL_SetWindowRelativeMouseMode(s_Window->GetWindowHandle(), false);
+            SDL_CaptureMouse(false);
+            SDL_HideCursor();
+            break;
+        }
+        case CursorMode::Disabled:
+        {
+            SDL_SetWindowRelativeMouseMode(s_Window->GetWindowHandle(), true);
+            SDL_HideCursor();
+            break;
+        }
+        case CursorMode::Captured:
+        {
+            SDL_SetWindowRelativeMouseMode(s_Window->GetWindowHandle(), false);
+            SDL_CaptureMouse(true);
+            SDL_ShowCursor();
+            break;
+        }
+        default:
+            break;
+        }
+    }
 
-	void InputSystem::SetCursorModeImpl(CursorMode mode)
-	{
-		m_RequestedCursorMode = mode;
+    void InputSystem::SetCursorModeImpl(CursorMode mode)
+    {
+        m_RequestedCursorMode = mode;
 
-		if (m_CursorForceUnlocked && mode != CursorMode::Normal)
-		{
-			ApplyCursorModeToWindow(CursorMode::Normal);
-			return;
-		}
+        if (m_CursorForceUnlocked && mode != CursorMode::Normal)
+        {
+            ApplyCursorModeToWindow(CursorMode::Normal);
+            return;
+        }
 
-		ApplyCursorModeToWindow(mode);
-	}
+        ApplyCursorModeToWindow(mode);
+    }
 
-	void InputSystem::SetCursorForceUnlockedImpl(bool forceUnlocked)
-	{
-		m_CursorForceUnlocked = forceUnlocked;
-		if (m_CursorForceUnlocked)
-		{
-			ApplyCursorModeToWindow(CursorMode::Normal, true);
-		}
-		else
-		{
-			ApplyCursorModeToWindow(m_RequestedCursorMode, true);
-			if (m_RequestedCursorMode == CursorMode::Disabled)
-			{
-				SetMouseToCenter();
-			}
-		}
-	}
+    void InputSystem::SetCursorForceUnlockedImpl(bool forceUnlocked)
+    {
+        m_CursorForceUnlocked = forceUnlocked;
+        if (m_CursorForceUnlocked)
+        {
+            ApplyCursorModeToWindow(CursorMode::Normal, true);
+        }
+        else
+        {
+            ApplyCursorModeToWindow(m_RequestedCursorMode, true);
+            if (m_RequestedCursorMode == CursorMode::Disabled)
+            {
+                SetMouseToCenter();
+            }
+        }
+    }
 
-	void InputSystem::ResetCursorStateImpl()
-	{
-		m_RequestedCursorMode = CursorMode::Normal;
-		m_CursorForceUnlocked = false;
-		ApplyCursorModeToWindow(CursorMode::Normal, true);
-	}
+    void InputSystem::ResetCursorStateImpl()
+    {
+        m_RequestedCursorMode = CursorMode::Normal;
+        m_CursorForceUnlocked = false;
+        ApplyCursorModeToWindow(CursorMode::Normal, true);
+    }
 
-	void EditorInputSystem::ProcessEvent(SDL_Event* event)
-	{
-		switch (event->type)
-		{
-		case SDL_EVENT_KEY_DOWN:
-			SetModifier(KeyMod::Shift, event->key.mod & SDL_KMOD_SHIFT);
-			SetModifier(KeyMod::Control, event->key.mod & SDL_KMOD_CTRL);
-			SetModifier(KeyMod::LeftAlt, event->key.mod & SDL_KMOD_LALT);
-			SetModifier(KeyMod::RightAlt, event->key.mod & SDL_KMOD_RALT);
-			SetModifier(KeyMod::LeftShift, event->key.mod & SDL_KMOD_LSHIFT);
-			SetModifier(KeyMod::RightShift, event->key.mod & SDL_KMOD_RSHIFT);
-			SetModifier(KeyMod::LeftControl, event->key.mod & SDL_KMOD_LCTRL);
-			SetModifier(KeyMod::RightControl, event->key.mod & SDL_KMOD_RCTRL);
-			// Reserve Shift+F1 for editor cursor force-unlock so game input never receives it.
-			if (!(event->key.key == SDLK_F1 && (event->key.mod & SDL_KMOD_SHIFT)))
-			{
-				SetKey(event->key.key, true);
-			}
-			break;
-		case SDL_EVENT_KEY_UP:
-			SetModifier(KeyMod::Shift, event->key.mod & SDL_KMOD_SHIFT);
-			SetModifier(KeyMod::Control, event->key.mod & SDL_KMOD_CTRL);
-			SetModifier(KeyMod::LeftAlt, event->key.mod & SDL_KMOD_LALT);
-			SetModifier(KeyMod::RightAlt, event->key.mod & SDL_KMOD_RALT);
-			SetModifier(KeyMod::LeftShift, event->key.mod & SDL_KMOD_LSHIFT);
-			SetModifier(KeyMod::RightShift, event->key.mod & SDL_KMOD_RSHIFT);
-			SetModifier(KeyMod::LeftControl, event->key.mod & SDL_KMOD_LCTRL);
-			SetModifier(KeyMod::RightControl, event->key.mod & SDL_KMOD_RCTRL);
-			SetKey(event->key.key, false);
-			break;
-		case SDL_EVENT_MOUSE_BUTTON_DOWN:
-			SetMousePosition((int)event->button.x, (int)event->button.y);
-			SetMouseButton(event->button.button, true);
-			break;
-		case SDL_EVENT_MOUSE_BUTTON_UP:
-			SetMouseButton(event->button.button, false);
-			break;
-		case SDL_EVENT_MOUSE_MOTION:
-			SetMousePosition((int)event->motion.x, (int)event->motion.y);
-			AddMouseDelta(event->motion.xrel, event->motion.yrel);
-			break;
-		case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-			SetJoystickButton(event->gbutton.button, true);
-			break;
-		case SDL_EVENT_GAMEPAD_BUTTON_UP:
-			SetJoystickButton(event->gbutton.button, false);
-			break;
-		}
-	}
+    void EditorInputSystem::ProcessEvent(SDL_Event* event)
+    {
+        switch (event->type)
+        {
+        case SDL_EVENT_KEY_DOWN:
+            SetModifier(KeyMod::Shift, event->key.mod & SDL_KMOD_SHIFT);
+            SetModifier(KeyMod::Control, event->key.mod & SDL_KMOD_CTRL);
+            SetModifier(KeyMod::LeftAlt, event->key.mod & SDL_KMOD_LALT);
+            SetModifier(KeyMod::RightAlt, event->key.mod & SDL_KMOD_RALT);
+            SetModifier(KeyMod::LeftShift, event->key.mod & SDL_KMOD_LSHIFT);
+            SetModifier(KeyMod::RightShift, event->key.mod & SDL_KMOD_RSHIFT);
+            SetModifier(KeyMod::LeftControl, event->key.mod & SDL_KMOD_LCTRL);
+            SetModifier(KeyMod::RightControl, event->key.mod & SDL_KMOD_RCTRL);
+            // Reserve Shift+F1 for editor cursor force-unlock so game input never receives it.
+            if (!(event->key.key == SDLK_F1 && (event->key.mod & SDL_KMOD_SHIFT)))
+            {
+                SetKey(event->key.key, true);
+            }
+            break;
+        case SDL_EVENT_KEY_UP:
+            SetModifier(KeyMod::Shift, event->key.mod & SDL_KMOD_SHIFT);
+            SetModifier(KeyMod::Control, event->key.mod & SDL_KMOD_CTRL);
+            SetModifier(KeyMod::LeftAlt, event->key.mod & SDL_KMOD_LALT);
+            SetModifier(KeyMod::RightAlt, event->key.mod & SDL_KMOD_RALT);
+            SetModifier(KeyMod::LeftShift, event->key.mod & SDL_KMOD_LSHIFT);
+            SetModifier(KeyMod::RightShift, event->key.mod & SDL_KMOD_RSHIFT);
+            SetModifier(KeyMod::LeftControl, event->key.mod & SDL_KMOD_LCTRL);
+            SetModifier(KeyMod::RightControl, event->key.mod & SDL_KMOD_RCTRL);
+            SetKey(event->key.key, false);
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            SetMousePosition((int)event->button.x, (int)event->button.y);
+            SetMouseButton(event->button.button, true);
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            SetMouseButton(event->button.button, false);
+            break;
+        case SDL_EVENT_MOUSE_MOTION:
+            SetMousePosition((int)event->motion.x, (int)event->motion.y);
+            AddMouseDelta(event->motion.xrel, event->motion.yrel);
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            SetMouseButton(Mouse::ButtonLeft, false);
+            SetMouseButton(Mouse::ButtonMiddle, false);
+            SetMouseButton(Mouse::ButtonRight, false);
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            SetJoystickButton(event->gbutton.button, true);
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+            SetJoystickButton(event->gbutton.button, false);
+            break;
+        }
+    }
 
-	void GameInputSystem::ProcessEvent(SDL_Event* event)
-	{
-		switch (event->type)
-		{
-		case SDL_EVENT_KEY_DOWN:
-			SetModifier(KeyMod::Shift, event->key.mod & SDL_KMOD_SHIFT);
-			SetModifier(KeyMod::Control, event->key.mod & SDL_KMOD_CTRL);
-			SetModifier(KeyMod::LeftAlt, event->key.mod & SDL_KMOD_LALT);
-			SetModifier(KeyMod::RightAlt, event->key.mod & SDL_KMOD_RALT);
-			SetModifier(KeyMod::LeftShift, event->key.mod & SDL_KMOD_LSHIFT);
-			SetModifier(KeyMod::RightShift, event->key.mod & SDL_KMOD_RSHIFT);
-			SetModifier(KeyMod::LeftControl, event->key.mod & SDL_KMOD_LCTRL);
-			SetModifier(KeyMod::RightControl, event->key.mod & SDL_KMOD_RCTRL);
-			// Reserve Shift+F1 for editor cursor force-unlock so game input never receives it.
-			if (!(event->key.key == SDLK_F1 && (event->key.mod & SDL_KMOD_SHIFT)))
-			{
-				SetKey(event->key.key, true);
-			}
-			break;
-		case SDL_EVENT_KEY_UP:
-			SetModifier(KeyMod::Shift, event->key.mod & SDL_KMOD_SHIFT);
-			SetModifier(KeyMod::Control, event->key.mod & SDL_KMOD_CTRL);
-			SetModifier(KeyMod::LeftAlt, event->key.mod & SDL_KMOD_LALT);
-			SetModifier(KeyMod::RightAlt, event->key.mod & SDL_KMOD_RALT);
-			SetModifier(KeyMod::LeftShift, event->key.mod & SDL_KMOD_LSHIFT);
-			SetModifier(KeyMod::RightShift, event->key.mod & SDL_KMOD_RSHIFT);
-			SetModifier(KeyMod::LeftControl, event->key.mod & SDL_KMOD_LCTRL);
-			SetModifier(KeyMod::RightControl, event->key.mod & SDL_KMOD_RCTRL);
-			SetKey(event->key.key, false);
-			break;
-		case SDL_EVENT_MOUSE_BUTTON_DOWN:
-			SetMousePosition((int)event->button.x, (int)event->button.y);
-			SetMouseButton(event->button.button, true);
-			break;
-		case SDL_EVENT_MOUSE_BUTTON_UP:
-			SetMouseButton(event->button.button, false);
-			break;
-		case SDL_EVENT_MOUSE_MOTION:
-			SetMousePosition((int)event->motion.x, (int)event->motion.y);
-			AddMouseDelta(event->motion.xrel, event->motion.yrel);
-			break;
-		case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-			SetJoystickButton(event->gbutton.button, true);
-			break;
-		case SDL_EVENT_GAMEPAD_BUTTON_UP:
-			SetJoystickButton(event->gbutton.button, false);
-			break;
-		}
+    void GameInputSystem::ProcessEvent(SDL_Event* event)
+    {
+        switch (event->type)
+        {
+        case SDL_EVENT_KEY_DOWN:
+            SetModifier(KeyMod::Shift, event->key.mod & SDL_KMOD_SHIFT);
+            SetModifier(KeyMod::Control, event->key.mod & SDL_KMOD_CTRL);
+            SetModifier(KeyMod::LeftAlt, event->key.mod & SDL_KMOD_LALT);
+            SetModifier(KeyMod::RightAlt, event->key.mod & SDL_KMOD_RALT);
+            SetModifier(KeyMod::LeftShift, event->key.mod & SDL_KMOD_LSHIFT);
+            SetModifier(KeyMod::RightShift, event->key.mod & SDL_KMOD_RSHIFT);
+            SetModifier(KeyMod::LeftControl, event->key.mod & SDL_KMOD_LCTRL);
+            SetModifier(KeyMod::RightControl, event->key.mod & SDL_KMOD_RCTRL);
+            // Reserve Shift+F1 for editor cursor force-unlock so game input never receives it.
+            if (!(event->key.key == SDLK_F1 && (event->key.mod & SDL_KMOD_SHIFT)))
+            {
+                SetKey(event->key.key, true);
+            }
+            break;
+        case SDL_EVENT_KEY_UP:
+            SetModifier(KeyMod::Shift, event->key.mod & SDL_KMOD_SHIFT);
+            SetModifier(KeyMod::Control, event->key.mod & SDL_KMOD_CTRL);
+            SetModifier(KeyMod::LeftAlt, event->key.mod & SDL_KMOD_LALT);
+            SetModifier(KeyMod::RightAlt, event->key.mod & SDL_KMOD_RALT);
+            SetModifier(KeyMod::LeftShift, event->key.mod & SDL_KMOD_LSHIFT);
+            SetModifier(KeyMod::RightShift, event->key.mod & SDL_KMOD_RSHIFT);
+            SetModifier(KeyMod::LeftControl, event->key.mod & SDL_KMOD_LCTRL);
+            SetModifier(KeyMod::RightControl, event->key.mod & SDL_KMOD_RCTRL);
+            SetKey(event->key.key, false);
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            SetMousePosition((int)event->button.x, (int)event->button.y);
+            SetMouseButton(event->button.button, true);
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            SetMouseButton(event->button.button, false);
+            break;
+        case SDL_EVENT_MOUSE_MOTION:
+            SetMousePosition((int)event->motion.x, (int)event->motion.y);
+            AddMouseDelta(event->motion.xrel, event->motion.yrel);
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            SetMouseButton(Mouse::ButtonLeft, false);
+            SetMouseButton(Mouse::ButtonMiddle, false);
+            SetMouseButton(Mouse::ButtonRight, false);
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            SetJoystickButton(event->gbutton.button, true);
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+            SetJoystickButton(event->gbutton.button, false);
+            break;
+        }
 
-		if (event->type == SDL_EVENT_MOUSE_MOTION)
-		{
-			float mouseX = event->motion.x;
-			float mouseY = event->motion.y;
+        if (event->type == SDL_EVENT_MOUSE_MOTION)
+        {
+            float mouseX = event->motion.x;
+            float mouseY = event->motion.y;
 
-			if (m_GameplayMousePositionEnabled)
-			{
-				mouseX = m_GameplayMousePosition.x;
-				mouseY = m_GameplayMousePosition.y;
-			}
+            if (m_GameplayMousePositionEnabled)
+            {
+                mouseX = m_GameplayMousePosition.x;
+                mouseY = m_GameplayMousePosition.y;
+            }
 
-			if (GameUISystem::IsMouseOverUI(mouseX, mouseY))
-			{
-				GameUISystem::HandleMouseMotion(mouseX, mouseY);
-				SceneInput::CancelWorldHover();
-			}
-			else
-			{
-				SceneInput::HandleMouseMotion(mouseX, mouseY);
-			}
-		}
-	}
+            if (GameUISystem::IsMouseOverUI(mouseX, mouseY))
+            {
+                GameUISystem::HandleMouseMotion(mouseX, mouseY);
+                SceneInput::CancelWorldHover();
+            }
+            else
+            {
+                SceneInput::HandleMouseMotion(mouseX, mouseY);
+            }
+        }
+    }
 
-	void SceneInput::SetSceneContext(Scene* scene)
-	{
-	}
+    void SceneInput::SetSceneContext(Scene* scene)
+    {
+    }
 
-	void SceneInput::HandleMouseMotion(float mouseX, float mouseY)
-	{
-	}
+    void SceneInput::HandleMouseMotion(float mouseX, float mouseY)
+    {
+    }
 
-	void SceneInput::CancelWorldHover()
-	{
-	}
+    void SceneInput::CancelWorldHover()
+    {
+    }
 }
