@@ -141,7 +141,9 @@ namespace ignite
         outputWidth = std::max(renderWidth, outputWidth);
         outputHeight = std::max(renderHeight, outputHeight);
 
-        const nri::UpscalerMode desiredMode = SelectUpscalerMode(renderScale);
+        // Use NATIVE so NRI configures maxRenderSize == outputResolution; with
+        // FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION enabled, any renderScale <= 1.0 fits.
+        const nri::UpscalerMode desiredMode = nri::UpscalerMode::NATIVE;
 
         if (!m_Upscaler || m_OutputWidth != outputWidth || m_OutputHeight != outputHeight || m_Mode != desiredMode)
         {
@@ -252,8 +254,8 @@ namespace ignite
         m_LastTimestamp = now;
         m_HasLastTimestamp = true;
 
-        const uint32_t renderW = static_cast<uint32_t>(std::max(1, static_cast<int>(inputColorTex->GetWidth())));
-        const uint32_t renderH = static_cast<uint32_t>(std::max(1, static_cast<int>(inputColorTex->GetHeight())));
+        const uint32_t renderW = std::min(m_OutputWidth, static_cast<uint32_t>(std::max(1, static_cast<int>(inputColorTex->GetWidth()))));
+        const uint32_t renderH = std::min(m_OutputHeight, static_cast<uint32_t>(std::max(1, static_cast<int>(inputColorTex->GetHeight()))));
         const bool historyValid = target.taaHistoryValid && !m_ResetHistory;
 
         MotionVectorParams mvParams{};

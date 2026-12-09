@@ -298,6 +298,51 @@ TEST(M4FidelityFXTest, FSR3SupportedAndDispatchesCleanly)
     EXPECT_EQ(fsr->GetOutputTexture()->GetWidth(), 640);
     EXPECT_EQ(fsr->GetOutputTexture()->GetHeight(), 360);
 
+    // Selecting FSR3 with a non-preset renderScale (or before Apply resizes the input RT)
+    // must dispatch cleanly without ffxDispatch() failing on renderSize > maxRenderSize.
+    ASSERT_TRUE(fsr->EnsureResources(640, 360, 640, 360, 0.75f));
+    TextureCreateInfo fullColorCI = colorCI;
+    fullColorCI.width = 640;
+    fullColorCI.height = 360;
+    Ref<Texture> fullInColor = Texture::Create(fullColorCI, "[Test] FSR3 Full Color");
+    std::vector<uint16_t> fullColorHalf(640 * 360 * 4, 0x3C00);
+    ASSERT_TRUE(fullInColor->UploadRawData(fullColorHalf.data(), 640 * 8, 640 * 360 * 8));
+
+    TextureCreateInfo fullDepthCI = depthCI;
+    fullDepthCI.width = 640;
+    fullDepthCI.height = 360;
+    Ref<Texture> fullInDepth = Texture::Create(fullDepthCI, "[Test] FSR3 Full Depth");
+    std::vector<float> fullDepthData(640 * 360, 0.5f);
+    ASSERT_TRUE(fullInDepth->UploadRawData(fullDepthData.data(), 640 * 4, 640 * 360 * 4));
+
+    pp.renderScale = 0.75f;
+    ASSERT_EQ(nri.CreateCommandAllocator(*dm->GetGraphicsQueue(), alloc), nri::Result::SUCCESS);
+    ASSERT_EQ(nri.CreateCommandBuffer(*alloc, cmd), nri::Result::SUCCESS);
+    ASSERT_EQ(nri.CreateFence(*dm->GetDevice(), fDesc, fence), nri::Result::SUCCESS);
+
+    ASSERT_EQ(nri.BeginCommandBuffer(*cmd, BindlessSystem::GetDescriptorPool()), nri::Result::SUCCESS);
+    EXPECT_TRUE(fsr->Build(cmd, fullInColor, fullInDepth, &cam, target, pp));
+    ASSERT_EQ(nri.EndCommandBuffer(*cmd), nri::Result::SUCCESS);
+
+    {
+        std::lock_guard<std::mutex> lock(GPUUploadSync::GetQueueMutex());
+        nri::FenceSubmitDesc signal = { fence, 1 };
+        nri::QueueSubmitDesc submit{};
+        submit.commandBuffers = &cmd;
+        submit.commandBufferNum = 1;
+        submit.signalFences = &signal;
+        submit.signalFenceNum = 1;
+        nri.QueueSubmit(*dm->GetGraphicsQueue(), submit);
+        nri.Wait(*fence, 1);
+    }
+
+    nri.DestroyCommandBuffer(cmd);
+    nri.DestroyCommandAllocator(alloc);
+    nri.DestroyFence(fence);
+    GPUUploadSync::DeviceWaitIdle(dm->GetDevice());
+
+    fullInColor.reset();
+    fullInDepth.reset();
     fsr.reset();
     inColor.reset();
     inDepth.reset();
