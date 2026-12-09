@@ -122,6 +122,9 @@ namespace ignite
             float timeSeconds = 0.0f;
             float animationTimelineHeight = 120.0f;
             int gizmoTarget = 0;
+            int32_t selectedJoint = 0;
+            int32_t selectedSocket = -1;
+            int32_t lastAutoScrolledJoint = -1;
             bool playing = false;
             bool loop = false;
             bool retryLoadMesh = true;
@@ -1130,9 +1133,14 @@ namespace ignite
         if (focusedThisFrame != AssetHandle(0))
         {
             m_FocusedAssetHandle = focusedThisFrame;
+            if (m_EditorLayer)
+            {
+                m_EditorLayer->SetActiveInspectorAsset(focusedThisFrame);
+            }
         }
         else if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)
-            && ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow))
+            && ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow)
+            && !(m_EditorLayer && m_EditorLayer->HasFocusedInspectorPanel()))
         {
             m_FocusedAssetHandle = AssetHandle(0);
         }
@@ -1148,14 +1156,24 @@ namespace ignite
             {
                 m_FocusedAssetHandle = AssetHandle(0);
             }
+            if (m_EditorLayer)
+            {
+                m_EditorLayer->ClearActiveInspectorTargetIfAsset(assetData.handle);
+            }
             if (auto *cmd = CommandManager::GetInstance())
             {
                 cmd->RemoveAssetHistory(static_cast<uint64_t>(assetData.handle));
             }
 
+            const uint64_t closedKey = static_cast<uint64_t>(assetData.handle);
+            s_MaterialEditorState.erase(closedKey);
+            s_MeshEditorState.erase(closedKey);
+            s_SpriteSheetEditorState.erase(closedKey);
+            s_Anim2DEditorState.erase(closedKey);
+            s_SkeletonPreviewEditorState.erase(closedKey);
+
             if (assetData.sceneData.sceneRenderer || assetData.sceneData.sceneRT || assetData.sceneData.uiRT || assetData.sceneData.compositeRT)
             {
-                s_MaterialEditorState.erase(static_cast<uint64_t>(assetData.handle));
 
                 auto sceneRenderer = std::move(assetData.sceneData.sceneRenderer);
                 auto sceneRT = std::move(assetData.sceneData.sceneRT);
@@ -1765,7 +1783,8 @@ namespace ignite
                         state.previewColumnWidth = std::clamp(state.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
 
                         // Sprite sheet - Preview
-                        ImGui::BeginChild("##sprite_sheet_preview_column", ImVec2(state.previewColumnWidth, 0.0f), ImGuiChildFlags_None);
+                        const bool showInline = !ShouldUseContextualInspector();
+                        ImGui::BeginChild("##sprite_sheet_preview_column", ImVec2(showInline ? state.previewColumnWidth : 0.0f, 0.0f), ImGuiChildFlags_None);
                         const float splitterH = 4.0f;
                         const float minViewportHeight = 120.0f;
                         const float minExtractedHeight = 90.0f;
@@ -2202,263 +2221,29 @@ namespace ignite
                         ImGui::EndChild();
                         ImGui::EndChild();
 
-                        ImGui::SameLine(0.0f, 0.0f);
-                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.20f, 0.20f, 1.0f));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.28f, 0.28f, 1.0f));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.32f, 0.32f, 0.32f, 1.0f));
-                        ImGui::BeginChild("##sprite_sheet_horizontal_splitter", ImVec2(horizontalSplitterWidth, 0.0f), ImGuiChildFlags_None);
-                        ImGui::Button("##sprite_sheet_horizontal_splitter_btn", ImVec2(-1.0f, -1.0f));
-
-                        if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+                        if (showInline)
                         {
-                            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-                        }
-
-                        if (ImGui::IsItemActive())
-                        {
-                            state.previewColumnWidth += ImGui::GetIO().MouseDelta.x;
-                            state.previewColumnWidth = std::clamp(state.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
-                        }
-
-                        ImGui::EndChild();
-                        ImGui::PopStyleColor(3);
-
-                        ImGui::SameLine(0.0f, 0.0f);
-                        ImGui::BeginChild("##sprite_sheet_tools_column", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
-
-                        ImGui::Spacing();
-                        std::string textureLabel = spriteSheet->GetTextureHandle() == AssetHandle(0) ? "Drop Texture Here" : "Texture Loaded";
-
-                        ImGui::Button(textureLabel.c_str(), ImVec2(220.0f, 0.0f));
-                        if (ImGui::BeginDragDropTarget())
-                        {
-                            if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload("content_browser_item"))
+                            ImGui::SameLine(0.0f, 0.0f);
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.20f, 0.20f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.28f, 0.28f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.32f, 0.32f, 0.32f, 1.0f));
+                            ImGui::BeginChild("##sprite_sheet_horizontal_splitter", ImVec2(horizontalSplitterWidth, 0.0f), ImGuiChildFlags_None);
+                            ImGui::Button("##sprite_sheet_horizontal_splitter_btn", ImVec2(-1.0f, -1.0f));
+                            if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                            if (ImGui::IsItemActive())
                             {
-                                if (payload->Data && payload->DataSize == sizeof(AssetHandle))
-                                {
-                                    const AssetHandle droppedHandle = *static_cast<const AssetHandle *>(payload->Data);
-                                    const AssetMetaData &droppedMetadata = assetManager->GetMetaData(droppedHandle);
-                                    if (droppedMetadata.type == AssetType::Texture)
-                                    {
-                                        spriteSheet->SetTextureHandle(droppedHandle);
-                                        spriteSheet->SetDirtyFlag(true);
-                                    }
-                                }
+                                state.previewColumnWidth += ImGui::GetIO().MouseDelta.x;
+                                state.previewColumnWidth = std::clamp(state.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
                             }
-                            ImGui::EndDragDropTarget();
+                            ImGui::EndChild();
+                            ImGui::PopStyleColor(3);
+
+                            ImGui::SameLine(0.0f, 0.0f);
+                            ImGui::BeginChild("##sprite_sheet_tools_column", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+                            DrawSpriteSheetInspector(assetData);
+                            ImGui::EndChild();
                         }
-
-                        ImGui::SameLine();
-                        if (ImGui::Button("Clear Texture"))
-                        {
-                            spriteSheet->SetTextureHandle(AssetHandle(0));
-                            spriteSheet->SetDirtyFlag(true);
-                        }
-
-                        ImGui::Text("Texture Handle: %llu", static_cast<unsigned long long>(static_cast<uint64_t>(spriteSheet->GetTextureHandle())));
-
-                        glm::vec2 atlasSize = spriteSheet->GetAtlasSize();
-                        if (ImGui::DragFloat2("Atlas Cell Size", &atlasSize.x, 1.0f, 1.0f, 8192.0f, "%.0f"))
-                        {
-                            spriteSheet->SetAtlasSize(atlasSize);
-                            spriteSheet->SetDirtyFlag(true);
-                        }
-
-                        const glm::vec2 uvMin = glm::min(state.selectionStartUV, state.selectionEndUV);
-                        const glm::vec2 uvMax = glm::max(state.selectionStartUV, state.selectionEndUV);
-
-                        ImGui::Text("Selected UV0: %.3f, %.3f", uvMin.x, uvMin.y);
-                        ImGui::Text("Selected UV1: %.3f, %.3f", uvMax.x, uvMax.y);
-
-                        const bool hasValidSelectionArea = uvMax.x > uvMin.x && uvMax.y > uvMin.y;
-                        const bool editingSelectedSprite = state.selectedSpriteIndex >= 0 && state.selectedSpriteIndex < static_cast<int>(sprites.size());
-                        if (editingSelectedSprite && ImGui::Button("Apply To Selected"))
-                        {
-                            if (hasValidSelectionArea)
-                            {
-                                auto &selectedSprite = sprites[static_cast<size_t>(state.selectedSpriteIndex)];
-                                selectedSprite.uv0 = uvMin;
-                                selectedSprite.uv1 = uvMax;
-                                spriteSheet->SetDirtyFlag(true);
-                            }
-                        }
-                        else if (!editingSelectedSprite)
-                        {
-                            ImGui::TextDisabled("Selection auto-adds on mouse release");
-                        }
-
-                        ImGui::SameLine();
-                        if (ImGui::Button("Remove Selected") && state.selectedSpriteIndex >= 0 && state.selectedSpriteIndex < static_cast<int>(sprites.size()))
-                        {
-                            sprites.erase(sprites.begin() + state.selectedSpriteIndex);
-                            state.spriteNames.erase(state.spriteNames.begin() + state.selectedSpriteIndex);
-                            state.selectedSpriteIndex = -1;
-                            state.renamingSpriteIndex = -1;
-                            spriteSheet->SetDirtyFlag(true);
-                        }
-
-                        ImGui::BeginChild("##sprite_sheet_sprite_list", ImVec2(0.0f, 130.0f), ImGuiChildFlags_Borders);
-                        for (size_t i = 0; i < sprites.size(); ++i)
-                        {
-                            const auto &sprite = sprites[i];
-                            const bool selected = state.selectedSpriteIndex == static_cast<int>(i);
-                            const std::string rowLabel = std::format("{}##sprite_row_{}", state.spriteNames[i], i);
-                            if (ImGui::Selectable(rowLabel.c_str(), selected))
-                            {
-                                state.selectedSpriteIndex = static_cast<int>(i);
-                                state.selectionStartUV = sprite.uv0;
-                                state.selectionEndUV = sprite.uv1;
-                                state.renamingSpriteIndex = state.selectedSpriteIndex;
-                                std::strncpy(state.renameBuffer, state.spriteNames[i].c_str(), sizeof(state.renameBuffer) - 1);
-                                state.renameBuffer[sizeof(state.renameBuffer) - 1] = '\0';
-                            }
-
-                            if (ImGui::BeginDragDropSource())
-                            {
-                                SpriteSheetSpritePayload payload;
-                                payload.spriteSheetHandle = spriteSheet->handle;
-                                payload.textureHandle = spriteSheet->GetTextureHandle();
-                                payload.spriteIndex = static_cast<uint32_t>(i);
-                                payload.uv0 = sprite.uv0;
-                                payload.uv1 = sprite.uv1;
-
-                                ImGui::SetDragDropPayload("sprite_sheet_item", &payload, sizeof(payload));
-                                ImGui::Text("Sprite %zu", i);
-                                ImGui::EndDragDropSource();
-                            }
-
-                            ImGui::SameLine();
-                            ImGui::TextDisabled("(%.3f, %.3f) -> (%.3f, %.3f)", sprite.uv0.x, sprite.uv0.y, sprite.uv1.x, sprite.uv1.y);
-                        }
-                        ImGui::EndChild();
-
-                        const bool canMoveUp = state.selectedSpriteIndex > 0 && state.selectedSpriteIndex < static_cast<int>(sprites.size());
-                        if (!canMoveUp)
-                        {
-                            ImGui::BeginDisabled();
-                        }
-
-                        if (ImGui::Button("Move Up"))
-                        {
-                            const int i = state.selectedSpriteIndex;
-                            std::swap(sprites[static_cast<size_t>(i)], sprites[static_cast<size_t>(i - 1)]);
-                            std::swap(state.spriteNames[static_cast<size_t>(i)], state.spriteNames[static_cast<size_t>(i - 1)]);
-                            state.selectedSpriteIndex = i - 1;
-                            spriteSheet->SetDirtyFlag(true);
-                        }
-
-                        if (!canMoveUp)
-                        {
-                            ImGui::EndDisabled();
-                        }
-
-                        ImGui::SameLine();
-                        const bool canMoveDown = state.selectedSpriteIndex >= 0 && state.selectedSpriteIndex < static_cast<int>(sprites.size()) - 1;
-                        if (!canMoveDown)
-                        {
-                            ImGui::BeginDisabled();
-                        }
-
-                        if (ImGui::Button("Move Down"))
-                        {
-                            const int i = state.selectedSpriteIndex;
-                            std::swap(sprites[static_cast<size_t>(i)], sprites[static_cast<size_t>(i + 1)]);
-                            std::swap(state.spriteNames[static_cast<size_t>(i)], state.spriteNames[static_cast<size_t>(i + 1)]);
-                            state.selectedSpriteIndex = i + 1;
-                            spriteSheet->SetDirtyFlag(true);
-                        }
-                        if (!canMoveDown)
-                        {
-                            ImGui::EndDisabled();
-                        }
-
-                        if (state.selectedSpriteIndex >= 0 && state.selectedSpriteIndex < static_cast<int>(sprites.size()))
-                        {
-                            if (state.renamingSpriteIndex != state.selectedSpriteIndex)
-                            {
-                                state.renamingSpriteIndex = state.selectedSpriteIndex;
-                                std::strncpy(state.renameBuffer, state.spriteNames[static_cast<size_t>(state.selectedSpriteIndex)].c_str(),
-                                    sizeof(state.renameBuffer) - 1);
-
-                                state.renameBuffer[sizeof(state.renameBuffer) - 1] = '\0';
-                            }
-
-                            if (ImGui::InputText("Sprite Name", state.renameBuffer, sizeof(state.renameBuffer)))
-                            {
-                                state.spriteNames[static_cast<size_t>(state.selectedSpriteIndex)] = state.renameBuffer;
-                            }
-
-                            auto &sprite = sprites[static_cast<size_t>(state.selectedSpriteIndex)];
-                            glm::vec2 selectedUv0 = sprite.uv0;
-                            glm::vec2 selectedUv1 = sprite.uv1;
-                            if (ImGui::DragFloat2("Sprite UV0", &selectedUv0.x, 0.001f, 0.0f, 1.0f, "%.3f")
-                                || ImGui::DragFloat2("Sprite UV1", &selectedUv1.x, 0.001f, 0.0f, 1.0f, "%.3f"))
-                            {
-                                sprite.uv0 = glm::clamp(glm::min(selectedUv0, selectedUv1), glm::vec2(0.0f), glm::vec2(1.0f));
-                                sprite.uv1 = glm::clamp(glm::max(selectedUv0, selectedUv1), glm::vec2(0.0f), glm::vec2(1.0f));
-                                state.selectionStartUV = sprite.uv0;
-                                state.selectionEndUV = sprite.uv1;
-                                spriteSheet->SetDirtyFlag(true);
-                            }
-                        }
-
-                        ImGui::Separator();
-                        ImGui::DragInt("Grid Columns", &state.gridColumns, 1.0f, 1, 512);
-                        ImGui::DragInt("Grid Rows", &state.gridRows, 1.0f, 1, 512);
-                        ImGui::Checkbox("Enable Snapping", &state.snappingEnabled);
-
-                        if (state.snappingEnabled)
-                        {
-                            ImGui::Checkbox("Snap To Grid", &state.snapToGrid);
-                            if (!state.snapToGrid)
-                            {
-                                ImGui::DragFloat("Snap Step U", &state.snapStepU, 0.001f, 0.001f, 1.0f, "%.3f");
-                                ImGui::DragFloat("Snap Step V", &state.snapStepV, 0.001f, 0.001f, 1.0f, "%.3f");
-                            }
-                        }
-
-                        if (ImGui::Button("Auto Slice Grid"))
-                        {
-                            sprites.clear();
-                            state.spriteNames.clear();
-                            state.selectedSpriteIndex = -1;
-
-                            const int cols = std::max(state.gridColumns, 1);
-                            const int rows = std::max(state.gridRows, 1);
-                            const float cellU = 1.0f / static_cast<float>(cols);
-                            const float cellV = 1.0f / static_cast<float>(rows);
-
-                            for (int y = 0; y < rows; ++y)
-                            {
-                                for (int x = 0; x < cols; ++x)
-                                {
-                                    const glm::vec2 blockUV0 = { x * cellU, y * cellV };
-                                    const glm::vec2 blockUV1 = { (x + 1) * cellU, (y + 1) * cellV };
-                                    sprites.push_back({ blockUV0, blockUV1 });
-                                    state.spriteNames.push_back(std::format("Sprite {}", sprites.size() - 1));
-                                }
-                            }
-
-                            if (texture && texture->GetWidth() > 0 && texture->GetHeight() > 0)
-                            {
-                                spriteSheet->SetAtlasSize({ static_cast<float>(texture->GetWidth()) / static_cast<float>(cols),
-                                     static_cast<float>(texture->GetHeight()) / static_cast<float>(rows) });
-                            }
-
-                            spriteSheet->SetDirtyFlag(true);
-                        }
-
-                        ImGui::SameLine();
-                        if (ImGui::Button("Clear Sprites"))
-                        {
-                            sprites.clear();
-                            state.spriteNames.clear();
-                            state.selectedSpriteIndex = -1;
-                            spriteSheet->SetDirtyFlag(true);
-                        }
-
-                        ImGui::Text("Total Sprites: %zu", sprites.size());
-                        ImGui::EndChild();
                     }
                     else
                     {
@@ -2486,7 +2271,7 @@ namespace ignite
         {
             if (DrawAssetEditorHeader(assetData))
             {
-                WidgetEditor::UIWidgetEditor(assetData, m_EditorLayer);
+                WidgetEditor::UIWidgetEditor(assetData, m_EditorLayer, !ShouldUseContextualInspector());
             }
         }
 
@@ -2634,7 +2419,8 @@ namespace ignite
                         const float leftW = available.x - st.toolsWidth - splitter;
 
                         // ----- LEFT: preview -----
-                        ImGui::BeginChild("##anim2d_preview_col", ImVec2(leftW, 0.0f), ImGuiChildFlags_None);
+                        const bool showInline = !ShouldUseContextualInspector();
+                        ImGui::BeginChild("##anim2d_preview_col", ImVec2(showInline ? leftW : 0.0f, 0.0f), ImGuiChildFlags_None);
                         {
                             // Timeline height reservation
                             const float timelineH = 80.0f;
@@ -2768,171 +2554,26 @@ namespace ignite
                         }
                         ImGui::EndChild();
 
-                        // ---- Splitter handle ----
-                        ImGui::SameLine(0.0f, 0.0f);
-                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.18f, 0.20f, 1));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.26f, 0.26f, 0.30f, 1));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.30f, 0.30f, 0.36f, 1));
-                        ImGui::BeginChild("##anim2d_splitter", ImVec2(splitter, 0.0f), ImGuiChildFlags_None);
-                        ImGui::Button("##anim2d_splitter_btn", ImVec2(-1.0f, -1.0f));
-                        if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+                        if (showInline)
                         {
-                            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-                        }
-                        if (ImGui::IsItemActive())
-                        {
-                            st.toolsWidth = std::clamp(st.toolsWidth - ImGui::GetIO().MouseDelta.x, minRight, available.x - minLeft - splitter);
-                        }
-
-                        ImGui::EndChild();
-                        ImGui::PopStyleColor(3);
-
-                        // ================================================================
-                        // RIGHT: tools
-                        // ================================================================
-                        ImGui::SameLine(0.0f, 0.0f);
-                        ImGui::BeginChild("##anim2d_tools_col", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
-                        {
-                            // Name
-                            {
-                                char nameBuf[256];
-                                std::strncpy(nameBuf, anim->name.c_str(), sizeof(nameBuf));
-                                ImGui::SetNextItemWidth(-1.0f);
-                                if (ImGui::InputText("##anim2d_name", nameBuf, sizeof(nameBuf)))
-                                {
-                                    anim->name = nameBuf;
-                                    anim->SetDirtyFlag(true);
-                                }
-                                ImGui::SameLine(0.0f, 4.0f);
-                                ImGui::TextDisabled("Name");
-                            }
-
-                            // FPS + Loop
-                            ImGui::Spacing();
-                            float fps2 = anim->fps;
-                            ImGui::SetNextItemWidth(-60.0f);
-                            if (ImGui::DragFloat("##anim2d_fps", &fps2, 0.5f, 0.1f, 240.0f, "FPS: %.1f"))
-                            {
-                                anim->fps = fps2;
-                                anim->SetDirtyFlag(true);
-                            }
-                            ImGui::SameLine();
-                            bool loop2 = anim->loop;
-                            if (ImGui::Checkbox("Loop##anim2d_loop", &loop2))
-                            {
-                                anim->loop = loop2;
-                                anim->SetDirtyFlag(true);
-                            }
-
-                            ImGui::Separator();
-
-                            // Texture drop zone
-                            ImGui::TextDisabled("Texture");
-                            const std::string texLabel = (anim->textureHandle != AssetHandle(0)) ? "Texture Loaded" : "Drop Texture Here";
-                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.18f, 0.24f, 1.0f));
-                            ImGui::Button(texLabel.c_str(), ImVec2(-1.0f, 28.0f));
-                            ImGui::PopStyleColor();
-                            if (ImGui::BeginDragDropTarget())
-                            {
-                                if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_CONTENT_BROWSER_ITEM))
-                                {
-                                    const AssetHandle handle = *static_cast<const AssetHandle *>(payload->Data);
-                                    const AssetMetaData &md = AssetManager::GetInstance()->GetMetaData(handle);
-                                    if (md.type == AssetType::Texture)
-                                    {
-                                        anim->textureHandle = handle;
-                                        anim->SetDirtyFlag(true);
-                                    }
-                                }
-                                ImGui::EndDragDropTarget();
-                            }
-                            ImGui::TextDisabled("Handle: %llu", static_cast<uint64_t>(anim->textureHandle));
-
-                            ImGui::Separator();
-
-                            // Frame drop zone
-                            ImGui::TextDisabled("Frames (%d)", frameCount);
-                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.14f, 0.28f, 1.0f));
-                            ImGui::Button("Drop Sprites / SpriteSheet##anim2d_drop", ImVec2(-1.0f, 32.0f));
-                            ImGui::PopStyleColor();
-                            if (ImGui::BeginDragDropTarget())
-                            {
-                                if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_SPRITE_SHEET_ITEM))
-                                {
-                                    if (payload->Data && payload->DataSize == sizeof(SpriteSheetSpritePayload))
-                                    {
-                                        const auto sp = *static_cast<const SpriteSheetSpritePayload *>(payload->Data);
-                                        Animation2D::Frame f; f.uv0 = sp.uv0; f.uv1 = sp.uv1;
-                                        std::swap(f.uv0.y, f.uv1.y);
-                                        anim->frames.push_back(f);
-                                        if (anim->textureHandle == AssetHandle(0)) anim->textureHandle = sp.textureHandle;
-                                        anim->SetDirtyFlag(true);
-                                    }
-                                }
-                                else if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_CONTENT_BROWSER_ITEM))
-                                {
-                                    if (payload->Data && payload->DataSize == sizeof(AssetHandle))
-                                    {
-                                        const AssetHandle handle = *static_cast<AssetHandle *>(payload->Data);
-                                        const auto &md = AssetManager::GetInstance()->GetMetaData(handle);
-                                        if (md.type == AssetType::SpriteSheet)
-                                        {
-                                            Ref<SpriteSheet> ss = assetManager->GetAsset<SpriteSheet>(handle);
-                                            if (ss)
-                                            {
-                                                for (const auto &sp : ss->GetSprites())
-                                                {
-                                                    Animation2D::Frame f; f.uv0 = sp.uv0; f.uv1 = sp.uv1;
-                                                    std::swap(f.uv0.y, f.uv1.y);
-                                                    anim->frames.push_back(f);
-                                                }
-                                                if (anim->textureHandle == AssetHandle(0)) anim->textureHandle = ss->GetTextureHandle();
-                                                anim->SetDirtyFlag(true);
-                                            }
-                                        }
-                                    }
-                                }
-                                ImGui::EndDragDropTarget();
-                            }
-
-                            // Frame list
-                            if (ImGui::BeginChild("##anim2d_frame_list", ImVec2(0.0f, -36.0f), ImGuiChildFlags_Borders))
-                            {
-                                for (int i = 0; i < frameCount; ++i)
-                                {
-                                    auto &f = anim->frames[static_cast<size_t>(i)];
-                                    ImGui::PushID(i);
-                                    const bool sel = (i == st.previewFrame);
-                                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.2f, 0.5f, 0.3f, 0.7f));
-                                    if (ImGui::Selectable(std::format("Frame {}##anim2d_fsel", i).c_str(), sel))
-                                    {
-                                        st.previewFrame = i;
-                                        st.playbackTime = i / fps;
-                                        st.playing = false;
-                                    }
-                                    ImGui::PopStyleColor();
-                                    ImGui::SameLine();
-                                    ImGui::TextDisabled("(%.2f,%.2f)→(%.2f,%.2f)", f.uv0.x, f.uv0.y, f.uv1.x, f.uv1.y);
-                                    ImGui::SameLine();
-                                    if (ImGui::SmallButton("X##anim2d_del"))
-                                    {
-                                        anim->frames.erase(anim->frames.begin() + i);
-                                        anim->SetDirtyFlag(true);
-                                        if (st.previewFrame >= static_cast<int>(anim->frames.size()))
-                                            st.previewFrame = std::max(0, static_cast<int>(anim->frames.size()) - 1);
-                                        ImGui::PopID();
-                                        break;
-                                    }
-                                    ImGui::PopID();
-                                }
-                            }
+                            ImGui::SameLine(0.0f, 0.0f);
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.18f, 0.20f, 1));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.26f, 0.26f, 0.30f, 1));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.30f, 0.30f, 0.36f, 1));
+                            ImGui::BeginChild("##anim2d_splitter", ImVec2(splitter, 0.0f), ImGuiChildFlags_None);
+                            ImGui::Button("##anim2d_splitter_btn", ImVec2(-1.0f, -1.0f));
+                            if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                            if (ImGui::IsItemActive())
+                                st.toolsWidth = std::clamp(st.toolsWidth - ImGui::GetIO().MouseDelta.x, minRight, available.x - minLeft - splitter);
                             ImGui::EndChild();
+                            ImGui::PopStyleColor(3);
 
-                            if (ImGui::Button("+ Empty##anim2d_add")) { anim->frames.push_back({}); anim->SetDirtyFlag(true); }
-                            ImGui::SameLine();
-                            if (ImGui::Button("Clear##anim2d_clear")) { anim->frames.clear(); anim->SetDirtyFlag(true); st.previewFrame = 0; st.playbackTime = 0.0f; st.playing = false; }
+                            ImGui::SameLine(0.0f, 0.0f);
+                            ImGui::BeginChild("##anim2d_tools_col", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+                            DrawAnimation2DInspector(assetData);
+                            ImGui::EndChild();
                         }
-                        ImGui::EndChild();
                     }
                     else
                     {
@@ -3316,7 +2957,8 @@ namespace ignite
                         }
                         editorState.previewColumnWidth = std::clamp(editorState.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
 
-                        ImGui::BeginChild("##material_preview_column", ImVec2(editorState.previewColumnWidth, 0.0f), ImGuiChildFlags_None);
+                        const bool showInline = !ShouldUseContextualInspector();
+                        ImGui::BeginChild("##material_preview_column", ImVec2(showInline ? editorState.previewColumnWidth : 0.0f, 0.0f), ImGuiChildFlags_None);
                         ImGui::BeginChild("##material_preview_viewport", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
                         {
                             const ImVec2 viewportSize = ImGui::GetContentRegionAvail();
@@ -3338,271 +2980,30 @@ namespace ignite
                         ImGui::EndChild();
                         ImGui::EndChild();
 
-						// Horizontal splitter
-                        ImGui::SameLine(0.0f, 0.0f);
-                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.20f, 0.20f, 1.0f));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.28f, 0.28f, 1.0f));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.32f, 0.32f, 0.32f, 1.0f));
-                        ImGui::BeginChild("##material_horizontal_splitter", ImVec2(splitterWidth, 0.0f), ImGuiChildFlags_None);
-                        ImGui::Button("##material_horizontal_splitter_btn", ImVec2(-1.0f, -1.0f));
-                        if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+                        if (showInline)
                         {
-                            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                            // Horizontal splitter
+                            ImGui::SameLine(0.0f, 0.0f);
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.20f, 0.20f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.28f, 0.28f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.32f, 0.32f, 0.32f, 1.0f));
+                            ImGui::BeginChild("##material_horizontal_splitter", ImVec2(splitterWidth, 0.0f), ImGuiChildFlags_None);
+                            ImGui::Button("##material_horizontal_splitter_btn", ImVec2(-1.0f, -1.0f));
+                            if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                            if (ImGui::IsItemActive())
+                            {
+                                editorState.previewColumnWidth += ImGui::GetIO().MouseDelta.x;
+                                editorState.previewColumnWidth = std::clamp(editorState.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
+                            }
+                            ImGui::EndChild();
+                            ImGui::PopStyleColor(3);
+
+                            ImGui::SameLine(0.0f, 0.0f);
+                            ImGui::BeginChild("##material_controls_column", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+                            DrawMaterialInspector(assetData);
+                            ImGui::EndChild();
                         }
-                        if (ImGui::IsItemActive())
-                        {
-                            editorState.previewColumnWidth += ImGui::GetIO().MouseDelta.x;
-                            editorState.previewColumnWidth = std::clamp(editorState.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
-                        }
-                        ImGui::EndChild();
-                        ImGui::PopStyleColor(3);
-
-                        ImGui::SameLine(0.0f, 0.0f);
-                        ImGui::BeginChild("##material_controls_column", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
-                        {
-							const char *meshNames[] = { "UV Sphere", "Cube", "Cylinder", "Torus", "Plane" };
-							const EMeshType meshTypes[] = { EMeshType::UV_SPHERE, EMeshType::CUBE, EMeshType::CYLINDER, EMeshType::TORUS, EMeshType::PLANE };
-							int meshSelection = std::clamp(editorState.selectedMeshType, 0, 4);
-							if (ImGui::Combo("Preview Mesh", &meshSelection, meshNames, IM_ARRAYSIZE(meshNames)))
-							{
-								editorState.selectedMeshType = meshSelection;
-								assetData.sceneData.sceneRenderer->SetPreviewStaticMesh(Renderer::GetDefaultMesh(meshTypes[meshSelection]));
-                                assetData.FocusCameraOnMesh(Renderer::GetDefaultMesh(meshTypes[meshSelection]));
-							}
-
-							ImGui::SameLine();
-							if (ImGui::Button("Reload Shaders"))
-							{
-								for (auto &[key, shader] : Shader::GetShaderCache())
-								{
-									if (shader)
-										shader->Recompile();
-								}
-							}
-
-							assetData.DrawSceneDetails();
-
-							if (ImGui::TreeNodeEx("Material Properties", ImGuiTreeNodeFlags_DefaultOpen))
-							{
-								if (UI::DrawColorVec4("Base Color", material->gpuData.baseColorFactor))
-								{
-									material->SetDirtyFlag(true);
-								}
-
-								if (UI::DrawColorVec4("Emissive Color", material->gpuData.emissiveFactor))
-								{
-									material->SetDirtyFlag(true);
-								}
-
-								if (UI::DrawFloatControl("Metallic Factor", &material->gpuData.metallicFactor, 0.025f, 0.0f, 1.0f))
-								{
-									material->SetDirtyFlag(true);
-								}
-
-								if (UI::DrawFloatControl("Roughness Factor", &material->gpuData.roughnessFactor, 0.025f, 0.0f, 1.0f))
-								{
-									material->SetDirtyFlag(true);
-								}
-
-                                if (ImGui::TreeNode("OpenPBR Surface"))
-                                {
-                                    bool changed = false;
-
-                                    if (ImGui::TreeNode("Base"))
-                                    {
-                                        changed |= UI::DrawFloatControl("Base Weight", &material->gpuData.baseWeight, 0.025f, 0.0f, 1.0f);
-                                        changed |= UI::DrawFloatControl("Specular Weight", &material->gpuData.specularWeight, 0.025f, 0.0f, 1.0f);
-                                        changed |= UI::DrawColorVec4("Specular Color", material->gpuData.specularColor);
-                                        changed |= UI::DrawFloatControl("Specular IOR", &material->gpuData.specularIOR, 0.01f, 1.0f, 3.0f);
-                                        changed |= UI::DrawFloatControl("Specular Anisotropy", &material->gpuData.specularAnisotropy, 0.025f, 0.0f, 1.0f);
-                                        changed |= UI::DrawFloatControl("Specular Rotation", &material->gpuData.specularRotation, 0.01f, 0.0f, 1.0f);
-                                        ImGui::TreePop();
-                                    }
-
-                                    if (ImGui::TreeNode("Coat"))
-                                    {
-                                        changed |= UI::DrawFloatControl("Coat Weight", &material->gpuData.coatWeight, 0.025f, 0.0f, 1.0f);
-                                        changed |= UI::DrawColorVec4("Coat Color", material->gpuData.coatColor);
-                                        changed |= UI::DrawFloatControl("Coat Roughness", &material->gpuData.coatRoughness, 0.025f, 0.0f, 1.0f);
-                                        changed |= UI::DrawFloatControl("Coat IOR", &material->gpuData.coatIOR, 0.01f, 1.0f, 3.0f);
-                                        changed |= UI::DrawFloatControl("Coat Darkening", &material->gpuData.coatDarkening, 0.025f, 0.0f, 1.0f);
-                                        ImGui::TreePop();
-                                    }
-
-                                    if (ImGui::TreeNode("Subsurface"))
-                                    {
-                                        changed |= UI::DrawFloatControl("Subsurface Weight", &material->gpuData.subsurfaceWeight, 0.025f, 0.0f, 1.0f);
-                                        changed |= UI::DrawColorVec4("Subsurface Color", material->gpuData.subsurfaceColor);
-                                        changed |= UI::DrawColorVec4("Subsurface Radius", material->gpuData.subsurfaceRadius);
-                                        changed |= UI::DrawFloatControl("Subsurface Scale", &material->gpuData.subsurfaceScale, 0.1f, 0.001f, 100.0f);
-                                        ImGui::TreePop();
-                                    }
-
-                                    if (ImGui::TreeNode("Transmission"))
-                                    {
-                                        changed |= UI::DrawFloatControl("Transmission Weight", &material->gpuData.transmissionWeight, 0.025f, 0.0f, 1.0f);
-                                        changed |= UI::DrawColorVec4("Transmission Color", material->gpuData.transmissionColor);
-                                        changed |= UI::DrawFloatControl("Transmission Depth", &material->gpuData.transmissionDepth, 0.1f, 0.0f, 100.0f);
-                                        changed |= UI::DrawFloatControl("Transmission Scatter", &material->gpuData.transmissionScatter, 0.025f, 0.0f, 1.0f);
-                                        ImGui::TreePop();
-                                    }
-
-                                    if (ImGui::TreeNode("Fuzz"))
-                                    {
-                                        changed |= UI::DrawFloatControl("Fuzz Weight", &material->gpuData.fuzzWeight, 0.025f, 0.0f, 1.0f);
-                                        changed |= UI::DrawColorVec4("Fuzz Color", material->gpuData.fuzzColor);
-                                        changed |= UI::DrawFloatControl("Fuzz Roughness", &material->gpuData.fuzzRoughness, 0.025f, 0.0f, 1.0f);
-                                        ImGui::TreePop();
-                                    }
-
-                                    if (ImGui::TreeNode("Advanced"))
-                                    {
-                                        changed |= UI::DrawFloatControl("Multi-Scatter", &material->gpuData.useMultiScatter, 0.025f, 0.0f, 1.0f);
-                                        changed |= UI::DrawFloatControl("Emission Luminance", &material->gpuData.emissionLuminance, 1.0f, 0.0f, 10000.0f);
-                                        changed |= UI::DrawFloatControl("Normal Scale", &material->gpuData.normalScale, 0.025f, 0.0f, 4.0f);
-                                        if (material->GetType() == MaterialType::Masked)
-                                        {
-                                            changed |= UI::DrawFloatControl("Alpha Cutoff", &material->gpuData.alphaCutoff, 0.025f, 0.0f, 1.0f);
-                                        }
-                                        ImGui::TreePop();
-                                    }
-
-                                    if (changed)
-                                        material->SetDirtyFlag(true);
-                                    ImGui::TreePop();
-                                }
-
-                                if (UI::DrawFloatControl("Occlusion Strength", &material->gpuData.occlusionStrength, 0.025f, 0.0f, 1.0f))
-                                {
-                                    material->SetDirtyFlag(true);
-                                }
-
-								// Blend Mode
-								{
-									const char *blendModeNames[] = { "Opaque", "Transparent", "Masked" };
-									int currentBlendMode = static_cast<int>(material->GetType());
-									if (currentBlendMode > 2) currentBlendMode = 0;
-									if (ImGui::Combo("Blend Mode", &currentBlendMode, blendModeNames, IM_ARRAYSIZE(blendModeNames)))
-									{
-										material->SetType(static_cast<MaterialType>(currentBlendMode));
-										material->SetDirtyFlag(true);
-										material->InvalidateBindingSet();
-									}
-								}
-
-								// Cull Mode
-								{
-									const char *cullModeNames[] = { "Front (Standard)", "None (Double-Sided)", "Back (Inverted)" };
-									int currentCull = 0;
-									if (material->GetCullMode() == nri::CullMode::NONE)
-										currentCull = 1;
-									else if (material->GetCullMode() == nri::CullMode::BACK)
-										currentCull = 2;
-									else
-										currentCull = 0;
-
-									if (ImGui::Combo("Cull Mode", &currentCull, cullModeNames, IM_ARRAYSIZE(cullModeNames)))
-									{
-										if (currentCull == 1)
-											material->SetCullMode(nri::CullMode::NONE);
-										else if (currentCull == 2)
-											material->SetCullMode(nri::CullMode::BACK);
-										else
-											material->SetCullMode(nri::CullMode::FRONT);
-
-										material->SetDirtyFlag(true);
-									}
-								}
-
-								// Tiling Factor
-								if (ImGui::DragFloat2("Tiling Factor", &material->gpuData.tilingFactor.x, 0.05f, 0.01f, 100.0f))
-								{
-									material->SetDirtyFlag(true);
-								}
-
-								ImGui::Separator();
-
-								if (ImGui::TreeNodeEx("Textures", ImGuiTreeNodeFlags_DefaultOpen))
-								{
-									auto onTextureChanged = [&]() { material->SetDirtyFlag(true); };
-									auto onRevealTexture = [this](AssetHandle handle)
-									{
-										if (m_EditorLayer)
-											m_EditorLayer->RevealAssetInContentBrowser(handle);
-									};
-
-									// Base texture
-									UI::DrawTexturePreviewDropTarget("Base Color Texture", material->baseColorTextureHandle, onTextureChanged, onRevealTexture);
-
-									// Normal texture
-									UI::DrawTexturePreviewDropTarget("Normal Texture", material->normalTextureHandle, onTextureChanged, onRevealTexture);
-
-									// Emissive texture
-									UI::DrawTexturePreviewDropTarget("Emissive Texture", material->emissiveTextureHandle, onTextureChanged, onRevealTexture);
-
-									// Occlussion texture
-									UI::DrawTexturePreviewDropTarget("Occlusion Texture", material->occlusionTextureHandle, onTextureChanged, onRevealTexture);
-
-									// Metallic Texture
-									UI::DrawTexturePreviewDropTarget("Metallic Texture", material->metallicTextureHandle, onTextureChanged, onRevealTexture);
-
-									// Metallic texture channel
-									ImGui::SameLine();
-									ImGui::SetNextItemWidth(70);
-									if (ImGui::BeginCombo("Metallic Channel", TextureChannelToString(material->gpuData.metallicChannel)))
-									{
-										for (int channel = 0; channel < 4; ++channel)
-										{
-											const bool selected = material->gpuData.metallicChannel == channel;
-											if (ImGui::Selectable(TextureChannelToString(channel), selected))
-											{
-												material->gpuData.metallicChannel = channel;
-												material->SetDirtyFlag(true);
-											}
-
-											if (selected)
-											{
-												ImGui::SetItemDefaultFocus();
-											}
-										}
-
-										ImGui::EndCombo();
-									}
-
-									// Roughness texture
-									UI::DrawTexturePreviewDropTarget("Roughness Texture", material->roughnessTextureHandle, onTextureChanged, onRevealTexture);
-
-									// Roughness texture channel
-									ImGui::SameLine();
-									ImGui::SetNextItemWidth(70);
-									if (ImGui::BeginCombo("Roughness Channel", TextureChannelToString(material->gpuData.roughnessChannel)))
-									{
-										for (int channel = 0; channel < 4; ++channel)
-										{
-											const bool selected = material->gpuData.roughnessChannel == channel;
-											if (ImGui::Selectable(TextureChannelToString(channel), selected))
-											{
-												material->gpuData.roughnessChannel = channel;
-												material->SetDirtyFlag(true);
-											}
-
-											if (selected)
-											{
-												ImGui::SetItemDefaultFocus();
-											}
-										}
-
-										ImGui::EndCombo();
-									}
-
-
-									ImGui::TreePop();
-								}
-
-								ImGui::TreePop();
-							}
-                        }
-                        ImGui::EndChild();
                     }
                     else
                     {
@@ -3697,105 +3098,10 @@ namespace ignite
                             ImGui::Image(textureId, previewSize);
                         }
 
-                        ImGui::Separator();
-
-                        auto mipLevels = static_cast<int>(createInfo.mipLevels);
-                        if (UI::DrawIntControl("Mip Levels", &mipLevels, 1.0f, 0, 16))
+                        if (!ShouldUseContextualInspector())
                         {
-                            createInfo.mipLevels = static_cast<uint32_t>(std::max(mipLevels, 1));
-                        }
-
-                        auto arraySize = static_cast<int>(createInfo.arraySize);
-                        if (UI::DrawIntControl("Array Size", &arraySize, 1.0f, 1, 64))
-                        {
-                            createInfo.arraySize = static_cast<uint32_t>(std::max(arraySize, 1));
-                        }
-
-                        auto sampleCount = static_cast<int>(createInfo.sampleCount);
-                        if (UI::DrawIntControl("Sample Count", &sampleCount, 1.0f, 1, 16))
-                        {
-                            createInfo.sampleCount = static_cast<uint32_t>(std::max(sampleCount, 1));
-                        }
-
-                        auto sampleQuality = static_cast<int>(createInfo.sampleQuality);
-                        if (UI::DrawIntControl("Sample Quality", &sampleQuality, 1.0f, 0, 16))
-                        {
-                            createInfo.sampleQuality = static_cast<uint32_t>(std::max(sampleQuality, 0));
-                        }
-
-                        const nri::Format formatOptions[] = { nri::Format::RGBA8_UNORM, nri::Format::RGBA32_SFLOAT };
-
-                        int currentFormatIndex = 0;
-                        for (int i = 0; i < static_cast<int>(std::size(formatOptions)); ++i)
-                        {
-                            if (createInfo.format == formatOptions[i])
-                            {
-                                currentFormatIndex = i;
-                                break;
-                            }
-                        }
-
-                        const char *formatOptionLabels[] =
-                        {
-                            TextureFormatToString(formatOptions[0]),
-                            TextureFormatToString(formatOptions[1])
-                        };
-
-                        if (UI::DrawComboBox("Import Format", formatOptionLabels, static_cast<int>(std::size(formatOptionLabels)), &currentFormatIndex))
-                        {
-                            createInfo.format = formatOptions[currentFormatIndex];
-                        }
-
-                        const std::array<nri::AddressMode, 3> addressModeOptions =
-                        {
-                            nri::AddressMode::REPEAT,
-                            nri::AddressMode::CLAMP_TO_EDGE,
-                            nri::AddressMode::CLAMP_TO_BORDER
-                        };
-
-                        std::array<const char *, 3> addressModeOptionsStr = { "Repeat", "Clamp To Edge" , "Clamp To Border" };
-
-                        // Wrap U
-                        auto drawAddressModeCombo = [&addressModeOptions, &addressModeOptionsStr](const char *label, nri::AddressMode &mode)
-                        {
-                            int currentIdx = 0;
-                            switch (mode)
-                            {
-                                case nri::AddressMode::REPEAT: currentIdx = 0; break;
-                                case nri::AddressMode::CLAMP_TO_EDGE: currentIdx = 1; break;
-                                case nri::AddressMode::CLAMP_TO_BORDER: currentIdx = 2; break;
-                            }
-
-                            if (UI::DrawComboBox(label, addressModeOptionsStr.data(), static_cast<int>(addressModeOptions.size()), &currentIdx))
-                            {
-                                mode = addressModeOptions[currentIdx];
-                            }
-                        };
-
-                        drawAddressModeCombo("Wrap U", createInfo.samplerAddressU);
-                        drawAddressModeCombo("Wrap V", createInfo.samplerAddressV);
-                        drawAddressModeCombo("Wrap W", createInfo.samplerAddressW);
-
-                        UI::DrawCheckbox("Linear Filtering", &createInfo.samplerLinearFiltering);
-                        UI::DrawCheckbox("Flip Vertically", &createInfo.flip);
-                        UI::DrawCheckbox("Keep CPU Data", &createInfo.keepCpuData);
-                        UI::DrawCheckbox("Keep Initial State", &createInfo.keepInitialState);
-
-                        ImGui::Separator();
-                        if (ImGui::Button("ReImport"))
-                        {
-                            Texture::SerializeMetaFile(BuildAssetMetaPath(project, assetData.metadata), assetData.handle, createInfo);
-
-                            AssetMetaData importMetadata = assetData.metadata;
-                            importMetadata.filepath = project->GetProjectFilepath(assetData.metadata.filepath);
-
-                            Ref<Texture> reimportedTexture = AssetImporter::ImportTexture(assetData.handle, importMetadata, createInfo, assetManager);
-                            if (reimportedTexture)
-                            {
-                                reimportedTexture->handle = assetData.handle;
-                                assetManager->AssignAsset(assetData.handle, reimportedTexture);
-                                SaveAsset(assetData);
-                            }
+                            ImGui::Separator();
+                            DrawTextureInspector(assetData);
                         }
                     }
                     else
@@ -3840,39 +3146,31 @@ namespace ignite
                         if (ui.selectedState >= static_cast<int>(animator->states.size())) ui.selectedState = animator->states.empty() ? -1 : static_cast<int>(animator->states.size()) - 1;
                         if (ui.selectedTransition >= static_cast<int>(animator->transitions.size())) ui.selectedTransition = animator->transitions.empty() ? -1 : static_cast<int>(animator->transitions.size()) - 1;
 
+                        const bool showInline = !ShouldUseContextualInspector();
                         const float totalWidth = ImGui::GetContentRegionAvail().x;
                         const float spacing = ImGui::GetStyle().ItemSpacing.x;
                         const float leftWidth = std::max(220.0f, totalWidth * 0.22f);
-                        const float rightWidth = std::max(360.0f, totalWidth * 0.30f);
-                        const float graphWidth = std::max(320.0f, totalWidth - leftWidth - rightWidth - spacing * 2.0f);
+                        const float rightWidth = showInline ? std::max(360.0f, totalWidth * 0.30f) : 0.0f;
+                        const float graphWidth = showInline ? std::max(320.0f, totalWidth - leftWidth - rightWidth - spacing * 2.0f) : 0.0f;
 
                         ImGui::BeginChild("##ac_left", ImVec2(leftWidth, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
                         AnimatorEditor::DrawAnimatorControllerLeftPanel(animator, assetManager, ui);
                         ImGui::EndChild();
 
                         ImGui::SameLine();
-                        ImGui::BeginChild("##ac_graph", ImVec2(graphWidth, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX, ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
+                        ImGui::BeginChild("##ac_graph", ImVec2(graphWidth, 0.0f),
+                            showInline ? (ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX) : ImGuiChildFlags_Borders,
+                            ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
                         AnimatorEditor::DrawAnimatorControllerGraph(animator, assetManager, ui);
                         ImGui::EndChild();
 
-                        ImGui::SameLine();
-                        ImGui::BeginChild("##ac_right", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
-                        if (ImGui::BeginTabBar("##ac_tabs"))
+                        if (showInline)
                         {
-                            if (ImGui::BeginTabItem("Inspector"))
-                            {
-                                AnimatorEditor::DrawAnimatorControllerInspectorTab(animator, assetManager, ui);
-                                AnimatorEditor::DrawAnimatorControllerConditions(animator, ui);
-                                ImGui::EndTabItem();
-                            }
-                            if (ImGui::BeginTabItem("Parameters"))
-                            {
-                                AnimatorEditor::DrawAnimatorControllerParamsTab(animator);
-                                ImGui::EndTabItem();
-                            }
-                            ImGui::EndTabBar();
+                            ImGui::SameLine();
+                            ImGui::BeginChild("##ac_right", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
+                            DrawAnimatorControllerInspector(assetData);
+                            ImGui::EndChild();
                         }
-                        ImGui::EndChild();
                     }
                     else
                     {
@@ -3905,7 +3203,7 @@ namespace ignite
                     {
                         auto assetManager = AssetManager::GetInstance();
                         BlendSpaceEditorState &state = s_BlendSpaceEditorState[static_cast<uint64_t>(blendSpace->handle)];
-                        BlendSpaceEditor::DrawBlendSpaceEditor(blendSpace, assetManager, state);
+                        BlendSpaceEditor::DrawBlendSpaceEditor(blendSpace, assetManager, state, !ShouldUseContextualInspector());
                     }
                     else
                     {
@@ -3938,7 +3236,7 @@ namespace ignite
                     {
                         auto assetManager = AssetManager::GetInstance();
                         AnimationEditorState &state = s_SkeletalAnimationEditorState[static_cast<uint64_t>(anim->handle)];
-                        AnimationEditor::Draw(anim, assetManager, assetData.sceneData, state, ImGui::GetIO().DeltaTime);
+                        AnimationEditor::Draw(anim, assetManager, assetData.sceneData, state, ImGui::GetIO().DeltaTime, !ShouldUseContextualInspector());
                     }
                     else
                     {
@@ -3971,7 +3269,7 @@ namespace ignite
                     {
                         auto assetManager = AssetManager::GetInstance();
                         AnimationMontageEditorState &state = s_AnimationMontageEditorState[static_cast<uint64_t>(montage->handle)];
-                        AnimationMontageEditor::Draw(montage, assetManager, assetData.sceneData, state, ImGui::GetIO().DeltaTime);
+                        AnimationMontageEditor::Draw(montage, assetManager, assetData.sceneData, state, ImGui::GetIO().DeltaTime, !ShouldUseContextualInspector());
                     }
                     else
                     {
@@ -4021,7 +3319,8 @@ namespace ignite
 						}
                         editorState.previewColumnWidth = std::clamp(editorState.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
 
-						ImGui::BeginChild("##mesh_preview_column", ImVec2(editorState.previewColumnWidth, 0.0f), ImGuiChildFlags_None);
+						const bool showInline = !ShouldUseContextualInspector();
+						ImGui::BeginChild("##mesh_preview_column", ImVec2(showInline ? editorState.previewColumnWidth : 0.0f, 0.0f), ImGuiChildFlags_None);
 						ImGui::BeginChild("##mesh_preview_viewport", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
 						{
 							const ImVec2 viewportMin = ImGui::GetCursorScreenPos();
@@ -4044,68 +3343,29 @@ namespace ignite
                         ImGui::EndChild();
                         ImGui::EndChild();
 
-						// Horizontal splitter
-						ImGui::SameLine(0.0f, 0.0f);
-						ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.20f, 0.20f, 1.0f));
-						ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.28f, 0.28f, 1.0f));
-						ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.32f, 0.32f, 0.32f, 1.0f));
-						ImGui::BeginChild("##material_horizontal_splitter", ImVec2(splitterWidth, 0.0f), ImGuiChildFlags_None);
-						ImGui::Button("##material_horizontal_splitter_btn", ImVec2(-1.0f, -1.0f));
-						if (ImGui::IsItemHovered() || ImGui::IsItemActive())
-						{
-							ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-						}
-						if (ImGui::IsItemActive())
-						{
-							editorState.previewColumnWidth += ImGui::GetIO().MouseDelta.x;
-							editorState.previewColumnWidth = std::clamp(editorState.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
-						}
-						ImGui::EndChild();
-						ImGui::PopStyleColor(3);
+                        if (showInline)
+                        {
+                            ImGui::SameLine(0.0f, 0.0f);
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.20f, 0.20f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.28f, 0.28f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.32f, 0.32f, 0.32f, 1.0f));
+                            ImGui::BeginChild("##static_mesh_horizontal_splitter", ImVec2(splitterWidth, 0.0f), ImGuiChildFlags_None);
+                            ImGui::Button("##static_mesh_horizontal_splitter_btn", ImVec2(-1.0f, -1.0f));
+                            if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                            if (ImGui::IsItemActive())
+                            {
+                                editorState.previewColumnWidth += ImGui::GetIO().MouseDelta.x;
+                                editorState.previewColumnWidth = std::clamp(editorState.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
+                            }
+                            ImGui::EndChild();
+                            ImGui::PopStyleColor(3);
 
-                        ImGui::SameLine(0.0f, 0.0f);
-                        ImGui::BeginChild("##mesh_controls_column", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
-						{
-                            assetData.DrawSceneDetails();
-                            DrawMeshOptimizerAndLODPanel(mesh, editorState, assetData);
-
-							// Asset details
-							if (ImGui::TreeNodeEx("Static Mesh Details", ImGuiTreeNodeFlags_DefaultOpen))
-							{
-								const auto &meshInstances = mesh->GetMeshInstances();
-								for (size_t i = 0; i < meshInstances.size(); ++i)
-								{
-									Ref<StaticMeshInstance> instance = meshInstances[i];
-									if (!instance)
-										continue;
-
-                                    ImGui::PushID(static_cast<int>(i));
-                                    const std::string &instName = instance->GetName();
-                                    const std::string meshInstanceName = !instName.empty()
-                                        ? instName
-                                        : std::format("Submesh {}", i);
-
-									std::string materialButtonLabel = "Drop Material Here";
-									AssetHandle materialHandle = instance->GetMaterialAssetHandle();
-									if (materialHandle != AssetHandle(0))
-										materialButtonLabel = AssetManager::GetInstance()->GetAssetDisplayName(materialHandle);
-
-                                    if (UI::DrawAssetDropTarget(meshInstanceName.c_str(), materialButtonLabel.c_str(),
-                                        { AssetType::Material }, &materialHandle, assetManager))
-                                    {
-                                        instance->SetMaterial(materialHandle);
-                                        mesh->SetDirtyFlag(true);
-                                    }
-
-                                    ImGui::Spacing();
-									ImGui::PopID();
-								}
-
-								ImGui::TreePop();
-							}
-
-						    ImGui::EndChild();
-						}
+                            ImGui::SameLine(0.0f, 0.0f);
+                            ImGui::BeginChild("##mesh_controls_column", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
+                            DrawStaticMeshInspector(assetData);
+                            ImGui::EndChild();
+                        }
 					}
 					else
 					{
@@ -4148,16 +3408,12 @@ namespace ignite
                             meshEditorState.cachedSkeleton.reset();
                         }
 
-                        static std::unordered_map<uint64_t, int32_t> s_SelectedJoint;
-                        static std::unordered_map<uint64_t, int32_t> s_SelectedSocket;
-                        static std::unordered_map<uint64_t, int32_t> s_LastAutoScrolledJoint;
-
                         const auto key = static_cast<uint64_t>(skeletonHandle);
                         SkeletonPreviewEditorState &previewState = s_SkeletonPreviewEditorState[key];
 
-                        int32_t &selectedJoint = s_SelectedJoint[key];
-                        int32_t &selectedSocket = s_SelectedSocket[key];
-                        int32_t &lastAutoScrolledJoint = s_LastAutoScrolledJoint[key];
+                        int32_t &selectedJoint = previewState.selectedJoint;
+                        int32_t &selectedSocket = previewState.selectedSocket;
+                        int32_t &lastAutoScrolledJoint = previewState.lastAutoScrolledJoint;
 
                         if (skeletonHandle != AssetHandle(0) && !meshEditorState.cachedSkeleton)
                         {
@@ -4225,7 +3481,8 @@ namespace ignite
                         meshEditorState.previewColumnWidth = std::clamp(meshEditorState.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
 
                         // Viewport Column
-                        ImGui::BeginChild("##mesh_preview_column", ImVec2(meshEditorState.previewColumnWidth, 0.0f), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
+                        const bool showInline = !ShouldUseContextualInspector();
+                        ImGui::BeginChild("##mesh_preview_column", ImVec2(showInline ? meshEditorState.previewColumnWidth : 0.0f, 0.0f), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
                         {
                             const float splitterThickness = 6.0f;
                             const float minViewportHeight = 120.0f;
@@ -4501,326 +3758,31 @@ namespace ignite
                         ImGui::EndChild(); // !mesh preview column
 
                         // Horizontal Splitter
-                        ImGui::SameLine(0.0f, 0.0f);
-                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.20f, 0.20f, 1.0f));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.28f, 0.28f, 1.0f));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.32f, 0.32f, 0.32f, 1.0f));
-                        ImGui::BeginChild("##mesh_horizontal_splitter", ImVec2(splitterWidth, 0.0f), ImGuiChildFlags_None);
-                        ImGui::Button("##mesh_horizontal_splitter_btn", ImVec2(-1.0f, -1.0f));
-                        if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+                        if (showInline)
                         {
-                            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-                        }
-                        if (ImGui::IsItemActive())
-                        {
-                            meshEditorState.previewColumnWidth += ImGui::GetIO().MouseDelta.x;
-                            meshEditorState.previewColumnWidth = std::clamp(meshEditorState.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
-                        }
-                        ImGui::EndChild();
-                        ImGui::PopStyleColor(3);
-
-                        ImGui::SameLine(0.0f, 0.0f);
-
-                        // Asset Details Column (Right Column)
-                        if (ImGui::BeginChild("##mesh_controls_column", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar))
-                        {
-                            if (ImGui::BeginTabBar("##tab_bar_right_details"))
+                            ImGui::SameLine(0.0f, 0.0f);
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.20f, 0.20f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.28f, 0.28f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.32f, 0.32f, 0.32f, 1.0f));
+                            ImGui::BeginChild("##mesh_horizontal_splitter", ImVec2(splitterWidth, 0.0f), ImGuiChildFlags_None);
+                            ImGui::Button("##mesh_horizontal_splitter_btn", ImVec2(-1.0f, -1.0f));
+                            if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                            if (ImGui::IsItemActive())
                             {
-                                if (ImGui::BeginTabItem("Asset Details"))
-                                {
-                                    if (ImGui::BeginChild("##asset_details", { 0.0f, 0.0f }, ImGuiChildFlags_None))
-                                    {
-                                        const std::string skeletonLabel = assetManager->GetAssetDisplayName(skeletonHandle);
-                                        if (UI::DrawAssetDropTarget("Skeleton", skeletonLabel.c_str(), { AssetType::Skeleton }, &skeletonHandle, assetManager))
-                                        {
-                                            mesh->SetSkeleton(skeletonHandle);
-                                            mesh->SetDirtyFlag(true);
-                                            meshEditorState.skeletonHandle = skeletonHandle;
-                                            meshEditorState.cachedSkeleton = (skeletonHandle != AssetHandle(0)) ? assetManager->GetAsset<Skeleton>(skeletonHandle) : nullptr;
-                                            skeleton = meshEditorState.cachedSkeleton;
-                                        }
-
-                                        ImGui::SeparatorText("LOD & Optimization");
-                                        DrawMeshOptimizerAndLODPanel(mesh, meshEditorState, assetData);
-
-                                        ImGui::SeparatorText("Details");
-                                        const auto &meshInstances = mesh->GetMeshInstances();
-                                        if (meshInstances.empty())
-                                        {
-                                            ImGui::TextDisabled("No mesh instances available.");
-                                        }
-                                        else
-                                        {
-                                            for (size_t i = 0; i < meshInstances.size(); ++i)
-                                            {
-                                                Ref<SkeletalMeshInstance> instance = meshInstances[i];
-                                                if (!instance)
-                                                    continue;
-
-                                                ImGui::PushID(static_cast<int>(i));
-                                                const std::string &instName = instance->GetName();
-                                                const std::string meshInstanceName = !instName.empty()
-                                                    ? instName
-                                                    : std::format("Submesh {}", i);
-
-												std::string materialButtonLabel = "Drop Material Here";
-												AssetHandle materialHandle = instance->GetMaterialAssetHandle();
-												if (materialHandle != AssetHandle(0))
-													materialButtonLabel = AssetManager::GetInstance()->GetAssetDisplayName(materialHandle);
-
-												if (UI::DrawAssetDropTarget(meshInstanceName.c_str(), materialButtonLabel.c_str(),
-													{ AssetType::Material }, &materialHandle, assetManager))
-												{
-													instance->SetMaterial(materialHandle);
-													mesh->SetDirtyFlag(true);
-												}
-
-                                                ImGui::Spacing();
-
-                                                ImGui::PopID();
-                                            }
-                                        }
-                                    }
-                                    ImGui::EndChild();
-                                    ImGui::EndTabItem();
-                                }
-
-                                if (skeleton && ImGui::BeginTabItem("Skeleton Preview"))
-                                {
-                                    if (ImGui::BeginChild("##skeleton_preview", { 0.0f, 0.0f }, ImGuiChildFlags_None))
-                                    {
-                                        ImGui::TextUnformatted("Skeleton Tree");
-                                        std::function<void(int32_t)> drawJointNode = [&](int32_t jointId)
-                                        {
-                                            if (jointId < 0 || jointId >= static_cast<int32_t>(jointCount))
-                                            {
-                                                return;
-                                            }
-
-                                            const Joint &joint = skeleton->joints[static_cast<size_t>(jointId)];
-                                            const bool isSelected = selectedJoint == jointId;
-                                            const bool hasChildren = !children[static_cast<size_t>(jointId)].empty();
-
-                                            ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen;
-                                            if (!hasChildren)
-                                            {
-                                                flags |= ImGuiTreeNodeFlags_Leaf;
-                                            }
-                                            if (isSelected)
-                                            {
-                                                flags |= ImGuiTreeNodeFlags_Selected;
-                                            }
-
-                                            const bool opened = ImGui::TreeNodeEx(reinterpret_cast<void *>(static_cast<intptr_t>(jointId + 1)), flags, "%s", joint.name.c_str());
-                                            if (ImGui::IsItemClicked())
-                                            {
-                                                selectedJoint = jointId;
-                                            }
-
-                                            if (selectedJoint == jointId && lastAutoScrolledJoint != selectedJoint)
-                                            {
-                                                if (!ImGui::IsItemVisible())
-                                                {
-                                                    ImGui::SetScrollHereY(0.5f);
-                                                }
-                                                lastAutoScrolledJoint = selectedJoint;
-                                            }
-
-                                            if (opened)
-                                            {
-                                                for (int32_t childJointId : children[static_cast<size_t>(jointId)])
-                                                {
-                                                    drawJointNode(childJointId);
-                                                }
-                                                ImGui::TreePop();
-                                            }
-                                        };
-
-                                        for (const Joint &joint : skeleton->joints)
-                                        {
-                                            if (joint.parentJointId == -1)
-                                            {
-                                                drawJointNode(joint.id);
-                                            }
-                                        }
-                                    }
-                                    ImGui::EndChild();
-                                    ImGui::EndTabItem();
-                                }
-
-                                if (skeleton && ImGui::BeginTabItem("Skeleton Details"))
-                                {
-                                    if (ImGui::BeginChild("##details_preview", { 0.0f, 0.0f }, ImGuiChildFlags_None))
-                                    {
-                                        ImGui::TextUnformatted("Joint / Socket Details");
-                                        ImGui::Separator();
-
-                                        const char *gizmoTargets[] = { "Joint", "Socket" };
-                                        if (ImGui::Combo("Gizmo Target", &previewState.gizmoTarget, gizmoTargets, IM_ARRAYSIZE(gizmoTargets)))
-                                        {
-                                            if (previewState.gizmoTarget == 1 && (selectedSocket < 0 || selectedSocket >= static_cast<int32_t>(skeleton->sockets.size())))
-                                            {
-                                                previewState.gizmoTarget = 0;
-                                            }
-                                        }
-
-                                        if (selectedJoint >= 0 && selectedJoint < static_cast<int32_t>(skeleton->joints.size()))
-                                        {
-                                            const Joint &joint = skeleton->joints[static_cast<size_t>(selectedJoint)];
-                                            ImGui::TextDisabled("Selected Joint: %s (id: %d)", joint.name.c_str(), joint.id);
-                                        }
-
-                                        if (previewState.gizmoTarget == 1)
-                                        {
-                                            if (selectedSocket >= 0 && selectedSocket < static_cast<int32_t>(skeleton->sockets.size()))
-                                            {
-                                                ImGui::TextDisabled("Selected Socket: %s", skeleton->sockets[static_cast<size_t>(selectedSocket)].name.c_str());
-                                            }
-                                            else
-                                            {
-                                                ImGui::TextDisabled("Selected Socket: <none>");
-                                            }
-                                        }
-
-                                        ImGui::SeparatorText("Joint Sockets");
-
-                                        if (ImGui::Button("Add Socket") && selectedJoint >= 0)
-                                        {
-                                            JointSocket socket;
-                                            socket.name = std::format("Socket_{}", skeleton->sockets.size());
-                                            socket.parentJointId = selectedJoint;
-                                            skeleton->sockets.push_back(std::move(socket));
-                                            skeleton->RebuildSocketMap();
-                                            selectedSocket = static_cast<int32_t>(skeleton->sockets.size()) - 1;
-                                            skeleton->SetDirtyFlag(true);
-                                        }
-
-                                        if (ImGui::BeginChild("##skeleton_socket_list", ImVec2(0.0f, 180.0f), ImGuiChildFlags_Borders))
-                                        {
-                                            for (int32_t i = 0; i < static_cast<int32_t>(skeleton->sockets.size()); ++i)
-                                            {
-                                                const JointSocket &socket = skeleton->sockets[static_cast<size_t>(i)];
-                                                std::string row = socket.name;
-                                                if (socket.parentJointId >= 0 && socket.parentJointId < static_cast<int32_t>(skeleton->joints.size()))
-                                                {
-                                                    row += std::format(" -> {}", skeleton->joints[static_cast<size_t>(socket.parentJointId)].name);
-                                                }
-
-                                                if (ImGui::Selectable(std::format("{}##socket_row_{}", row, i).c_str(), selectedSocket == i))
-                                                {
-                                                    selectedSocket = i;
-                                                    if (socket.parentJointId >= 0 && socket.parentJointId < static_cast<int32_t>(skeleton->joints.size()))
-                                                    {
-                                                        selectedJoint = socket.parentJointId;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        ImGui::EndChild();
-
-                                        if (selectedSocket >= 0 && selectedSocket < static_cast<int32_t>(skeleton->sockets.size()))
-                                        {
-                                            JointSocket &socket = skeleton->sockets[static_cast<size_t>(selectedSocket)];
-
-                                            char nameBuf[256] {};
-                                            std::strncpy(nameBuf, socket.name.c_str(), sizeof(nameBuf) - 1);
-                                            if (ImGui::InputText("Socket Name", nameBuf, sizeof(nameBuf)))
-                                            {
-                                                socket.name = nameBuf;
-                                                skeleton->RebuildSocketMap();
-                                                skeleton->SetDirtyFlag(true);
-                                            }
-
-                                            int parentJoint = socket.parentJointId;
-                                            std::string parentJointLabel = "None";
-                                            if (parentJoint >= 0 && parentJoint < static_cast<int32_t>(skeleton->joints.size()))
-                                            {
-                                                parentJointLabel = skeleton->joints[static_cast<size_t>(parentJoint)].name;
-                                            }
-
-                                            if (ImGui::BeginCombo("Parent Joint", parentJointLabel.c_str()))
-                                            {
-                                                for (const Joint &joint : skeleton->joints)
-                                                {
-                                                    const bool selected = parentJoint == joint.id;
-                                                    if (ImGui::Selectable(joint.name.c_str(), selected))
-                                                    {
-                                                        socket.parentJointId = joint.id;
-                                                        skeleton->SetDirtyFlag(true);
-                                                    }
-                                                }
-                                                ImGui::EndCombo();
-                                            }
-
-                                            if (ImGui::DragFloat3("Socket Translation", &socket.local.translation.x, 0.01f))
-                                            {
-                                                skeleton->SetDirtyFlag(true);
-                                            }
-
-                                            glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(socket.local.rotation));
-                                            if (ImGui::DragFloat3("Socket Rotation", &eulerDeg.x, 0.1f))
-                                            {
-                                                socket.local.rotation = glm::quat(glm::radians(eulerDeg));
-                                                skeleton->SetDirtyFlag(true);
-                                            }
-
-                                            if (ImGui::DragFloat3("Socket Scale", &socket.local.scale.x, 0.01f, 0.001f, 1000.0f))
-                                            {
-                                                skeleton->SetDirtyFlag(true);
-                                            }
-
-                                            if (ImGui::Button("Remove Socket"))
-                                            {
-                                                skeleton->sockets.erase(skeleton->sockets.begin() + selectedSocket);
-                                                skeleton->RebuildSocketMap();
-                                                selectedSocket = skeleton->sockets.empty() ? -1 : std::min(selectedSocket, static_cast<int32_t>(skeleton->sockets.size()) - 1);
-                                                skeleton->SetDirtyFlag(true);
-                                            }
-                                        }
-                                    }
-                                    ImGui::EndChild();
-                                    ImGui::EndTabItem();
-                                }
-
-                                if (ImGui::BeginTabItem("Scene Preview"))
-                                {
-                                    if (ImGui::BeginChild("##scene_details_preview", { 0.0f, 0.0f }, ImGuiChildFlags_None))
-                                    {
-                                        assetData.DrawSceneDetails();
-
-                                        if (skeleton)
-                                        {
-                                            std::string animLabel = isAnimLoaded ? assetManager->GetAssetDisplayName(previewState.previewAnimationHandle) : "Drag Here";
-                                            UI::DrawButtonWithColumn("Preview Anim", animLabel.c_str(), nullptr, [&previewState, &assetManager]()
-                                            {
-                                                if (ImGui::BeginDragDropTarget())
-                                                {
-                                                    if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_CONTENT_BROWSER_ITEM))
-                                                    {
-                                                        if (payload->Data && payload->DataSize == sizeof(AssetHandle))
-                                                        {
-                                                            const AssetHandle droppedHandle = *static_cast<const AssetHandle *>(payload->Data);
-                                                            const AssetMetaData &md = assetManager->GetMetaData(droppedHandle);
-                                                            if (md.type == AssetType::SkeletalAnimation)
-                                                            {
-                                                                previewState.previewAnimationHandle = droppedHandle;
-                                                                previewState.timeSeconds = 0.0f;
-                                                                previewState.playing = true;
-                                                            }
-                                                        }
-                                                    }
-                                                    ImGui::EndDragDropTarget();
-                                                }
-                                            });
-                                        }
-                                    }
-                                    ImGui::EndChild();
-                                    ImGui::EndTabItem();
-                                }
-                                ImGui::EndTabBar();
+                                meshEditorState.previewColumnWidth += ImGui::GetIO().MouseDelta.x;
+                                meshEditorState.previewColumnWidth = std::clamp(meshEditorState.previewColumnWidth, minPreviewColumnWidth, maxPreviewColumnWidth);
                             }
+                            ImGui::EndChild();
+                            ImGui::PopStyleColor(3);
+
+                            ImGui::SameLine(0.0f, 0.0f);
+                            if (ImGui::BeginChild("##mesh_controls_column", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar))
+                            {
+                                DrawSkeletalMeshInspector(assetData);
+                            }
+                            ImGui::EndChild();
                         }
-                        ImGui::EndChild();
                     }
                     else
                     {
@@ -4855,14 +3817,11 @@ namespace ignite
                         auto assetManager = AssetManager::GetInstance();
 
                         const auto key = static_cast<uint64_t>(skeleton->handle);
-                        static std::unordered_map<uint64_t, int32_t> s_SelectedJoint;
-                        static std::unordered_map<uint64_t, int32_t> s_SelectedSocket;
-                        static std::unordered_map<uint64_t, int32_t> s_LastAutoScrolledJoint;
                         SkeletonPreviewEditorState &previewState = s_SkeletonPreviewEditorState[key];
 
-                        int32_t &selectedJoint = s_SelectedJoint[key];
-                        int32_t &selectedSocket = s_SelectedSocket[key];
-                        int32_t &lastAutoScrolledJoint = s_LastAutoScrolledJoint[key];
+                        int32_t &selectedJoint = previewState.selectedJoint;
+                        int32_t &selectedSocket = previewState.selectedSocket;
+                        int32_t &lastAutoScrolledJoint = previewState.lastAutoScrolledJoint;
 
                         if (selectedJoint >= static_cast<int32_t>(skeleton->joints.size()))
                         {
@@ -4889,11 +3848,12 @@ namespace ignite
                             }
                         }
 
+                        const bool showInline = !ShouldUseContextualInspector();
                         const float totalWidth = ImGui::GetContentRegionAvail().x;
                         const float spacing = ImGui::GetStyle().ItemSpacing.x;
-                        const float listWidth = std::max(260.0f, totalWidth * 0.28f);
-                        const float detailsWidth = std::max(320.0f, totalWidth * 0.30f);
-                        const float viewportWidth = std::max(220.0f, totalWidth - listWidth - detailsWidth - spacing * 2.0f);
+                        const float listWidth = std::max(240.0f, totalWidth * (showInline ? 0.26f : 0.24f));
+                        const float detailsWidth = showInline ? std::max(320.0f, totalWidth * 0.30f) : 0.0f;
+                        const float viewportWidth = showInline ? std::max(220.0f, totalWidth - listWidth - detailsWidth - spacing * 2.0f) : 0.0f;
 
                         if (ImGui::BeginChild("##skeleton_left_list", ImVec2(listWidth, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX))
                         {
@@ -4974,7 +3934,7 @@ namespace ignite
 
                         ImGui::SameLine();
 
-                        if (ImGui::BeginChild("##skeleton_preview_view", ImVec2(viewportWidth, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
+                        if (ImGui::BeginChild("##skeleton_preview_view", ImVec2(viewportWidth, 0.0f), showInline ? (ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX) : ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
                         {
                             const ImVec2 centerRegion = ImGui::GetContentRegionAvail();
                             constexpr float minViewportH = 120.0f;
@@ -5058,152 +4018,15 @@ namespace ignite
                         }
                         ImGui::EndChild();
 
-                        ImGui::SameLine();
-
-                        if (ImGui::BeginChild("##skeleton_right_details", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders))
+                        if (showInline)
                         {
-                            ImGui::TextUnformatted("Joint / Socket Details");
-                            ImGui::Separator();
-
-                            const char *gizmoTargets[] = { "Joint", "Socket" };
-                            if (ImGui::Combo("Gizmo Target", &previewState.gizmoTarget, gizmoTargets, IM_ARRAYSIZE(gizmoTargets)))
+                            ImGui::SameLine();
+                            if (ImGui::BeginChild("##skeleton_right_details", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders))
                             {
-                                if (previewState.gizmoTarget == 1 && (selectedSocket < 0 || selectedSocket >= static_cast<int32_t>(skeleton->sockets.size())))
-                                {
-                                    previewState.gizmoTarget = 0;
-                                }
-                            }
-
-                            if (selectedJoint >= 0 && selectedJoint < static_cast<int32_t>(skeleton->joints.size()))
-                            {
-                                const Joint &joint = skeleton->joints[static_cast<size_t>(selectedJoint)];
-                                ImGui::TextDisabled("Selected Joint: %s (id: %d)", joint.name.c_str(), joint.id);
-                            }
-
-                            if (previewState.gizmoTarget == 1)
-                            {
-                                if (selectedSocket >= 0 && selectedSocket < static_cast<int32_t>(skeleton->sockets.size()))
-                                {
-                                    ImGui::TextDisabled("Selected Socket: %s", skeleton->sockets[static_cast<size_t>(selectedSocket)].name.c_str());
-                                }
-                                else
-                                {
-                                    ImGui::TextDisabled("Selected Socket: <none>");
-                                }
-                            }
-
-                            ImGui::SeparatorText("Joint Sockets");
-
-                            const std::string previewMeshLabel = assetManager->GetAssetDisplayName(previewState.previewMeshHandle);
-                            if (UI::DrawAssetDropTarget("Mesh", previewMeshLabel.c_str(), { AssetType::Mesh, AssetType::SkeletalMesh }, &previewState.previewMeshHandle, assetManager))
-                            {
-                                previewState.cachedPreviewMesh.reset();
-                            }
-
-                            ImGui::Separator();
-                            const std::string previewAnimLabel = assetManager->GetAssetDisplayName(previewState.previewAnimationHandle);
-                            if (UI::DrawAssetDropTarget("Animation", previewAnimLabel.c_str(), { AssetType::SkeletalAnimation }, &previewState.previewAnimationHandle, assetManager))
-                            {
-                                previewState.timeSeconds = 0.0f;
-                            }
-
-                            ImGui::Spacing();
-
-                            if (ImGui::Button("Add Socket") && selectedJoint >= 0)
-                            {
-                                JointSocket socket;
-                                socket.name = std::format("Socket_{}", skeleton->sockets.size());
-                                socket.parentJointId = selectedJoint;
-                                skeleton->sockets.push_back(std::move(socket));
-                                skeleton->RebuildSocketMap();
-                                selectedSocket = static_cast<int32_t>(skeleton->sockets.size()) - 1;
-                                skeleton->SetDirtyFlag(true);
-                            }
-
-                            if (ImGui::BeginChild("##skeleton_socket_list", ImVec2(0.0f, 180.0f), ImGuiChildFlags_Borders))
-                            {
-                                for (int32_t i = 0; i < static_cast<int32_t>(skeleton->sockets.size()); ++i)
-                                {
-                                    const JointSocket &socket = skeleton->sockets[static_cast<size_t>(i)];
-                                    std::string row = socket.name;
-                                    if (socket.parentJointId >= 0 && socket.parentJointId < static_cast<int32_t>(skeleton->joints.size()))
-                                    {
-                                        row += std::format(" -> {}", skeleton->joints[static_cast<size_t>(socket.parentJointId)].name);
-                                    }
-
-                                    if (ImGui::Selectable(std::format("{}##socket_row_{}", row, i).c_str(), selectedSocket == i))
-                                    {
-                                        selectedSocket = i;
-                                        if (socket.parentJointId >= 0 && socket.parentJointId < static_cast<int32_t>(skeleton->joints.size()))
-                                        {
-                                            selectedJoint = socket.parentJointId;
-                                        }
-                                    }
-                                }
+                                DrawSkeletonInspector(assetData);
                             }
                             ImGui::EndChild();
-
-                            if (selectedSocket >= 0 && selectedSocket < static_cast<int32_t>(skeleton->sockets.size()))
-                            {
-                                JointSocket &socket = skeleton->sockets[static_cast<size_t>(selectedSocket)];
-
-                                char nameBuf[256] {};
-                                std::strncpy(nameBuf, socket.name.c_str(), sizeof(nameBuf) - 1);
-                                if (ImGui::InputText("Socket Name", nameBuf, sizeof(nameBuf)))
-                                {
-                                    socket.name = nameBuf;
-                                    skeleton->RebuildSocketMap();
-                                    skeleton->SetDirtyFlag(true);
-                                }
-
-                                int parentJoint = socket.parentJointId;
-                                std::string parentJointLabel = "None";
-                                if (parentJoint >= 0 && parentJoint < static_cast<int32_t>(skeleton->joints.size()))
-                                {
-                                    parentJointLabel = skeleton->joints[static_cast<size_t>(parentJoint)].name;
-                                }
-
-                                if (ImGui::BeginCombo("Parent Joint", parentJointLabel.c_str()))
-                                {
-                                    for (const Joint &joint : skeleton->joints)
-                                    {
-                                        const bool selected = parentJoint == joint.id;
-                                        if (ImGui::Selectable(joint.name.c_str(), selected))
-                                        {
-                                            socket.parentJointId = joint.id;
-                                            skeleton->SetDirtyFlag(true);
-                                        }
-                                    }
-                                    ImGui::EndCombo();
-                                }
-
-                                if (ImGui::DragFloat3("Socket Translation", &socket.local.translation.x, 0.01f))
-                                {
-                                    skeleton->SetDirtyFlag(true);
-                                }
-
-                                glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(socket.local.rotation));
-                                if (ImGui::DragFloat3("Socket Rotation", &eulerDeg.x, 0.1f))
-                                {
-                                    socket.local.rotation = glm::quat(glm::radians(eulerDeg));
-                                    skeleton->SetDirtyFlag(true);
-                                }
-
-                                if (ImGui::DragFloat3("Socket Scale", &socket.local.scale.x, 0.01f, 0.001f, 1000.0f))
-                                {
-                                    skeleton->SetDirtyFlag(true);
-                                }
-
-                                if (ImGui::Button("Remove Socket"))
-                                {
-                                    skeleton->sockets.erase(skeleton->sockets.begin() + selectedSocket);
-                                    skeleton->RebuildSocketMap();
-                                    selectedSocket = skeleton->sockets.empty() ? -1 : std::min(selectedSocket, static_cast<int32_t>(skeleton->sockets.size()) - 1);
-                                    skeleton->SetDirtyFlag(true);
-                                }
-                            }
                         }
-                        ImGui::EndChild();
                     }
                     else
                     {
@@ -5743,7 +4566,9 @@ namespace ignite
             return;
         }
 
-        const bool isInteractingNow = assetData.isWindowFocused
+        const bool isInspectorInteracting = m_EditorLayer && m_EditorLayer->IsAnyInspectorInteractingWithAsset(assetData.handle);
+        const bool isTargetActive = assetData.isWindowFocused || isInspectorInteracting;
+        const bool isInteractingNow = isTargetActive
             && (ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left));
 
         if (isInteractingNow && !assetData.undoWasInteracting)
@@ -5752,7 +4577,7 @@ namespace ignite
         }
 
         const bool releasedMouse = ImGui::IsMouseReleased(ImGuiMouseButton_Left) || ImGui::IsMouseReleased(ImGuiMouseButton_Right);
-        const bool keyCommitted = assetData.isWindowFocused
+        const bool keyCommitted = isTargetActive
             && (ImGui::IsKeyPressed(ImGuiKey_Enter, false)
                 || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)
                 || ImGui::IsKeyPressed(ImGuiKey_Delete, false)
@@ -5815,6 +4640,7 @@ namespace ignite
         {
             it->isOpen = true;
             it->requestFocus = true;
+            m_EditorLayer->SetActiveInspectorAsset(handle);
             return true;
         }
 
@@ -5838,6 +4664,10 @@ namespace ignite
             InitializeSceneData(data);
 
             m_Assets.push_back(std::move(data));
+            if (m_EditorLayer)
+            {
+                m_EditorLayer->SetActiveInspectorAsset(handle);
+            }
         });
 
         return true;
@@ -5980,4 +4810,1926 @@ namespace ignite
         m_FocusedAssetHandle = AssetHandle(0);
         m_Assets.clear();
     }
+
+    bool AssetEditorPanel::ShouldUseContextualInspector() const
+    {
+        return m_EditorLayer && m_EditorLayer->GetOpenInspectorCount() > 0;
+    }
+
+    void AssetEditorPanel::DrawAssetInspector(UI::AssetEditorData &assetData, bool &outInteracted)
+    {
+        outInteracted = false;
+        if (!assetData.asset || !assetData.asset->IsReady())
+        {
+            ImGui::TextDisabled("Loading asset...");
+            return;
+        }
+
+        ImGui::PushID(static_cast<int>(static_cast<uint64_t>(assetData.handle)));
+
+        switch (assetData.metadata.type)
+        {
+            case AssetType::Material:             DrawMaterialInspector(assetData); break;
+            case AssetType::Material2D:           DrawMaterial2DInspector(assetData); break;
+            case AssetType::StaticMesh:           DrawStaticMeshInspector(assetData); break;
+            case AssetType::SkeletalMesh:         DrawSkeletalMeshInspector(assetData); break;
+            case AssetType::Skeleton:             DrawSkeletonInspector(assetData); break;
+            case AssetType::Texture:              DrawTextureInspector(assetData); break;
+            case AssetType::SpriteSheet:          DrawSpriteSheetInspector(assetData); break;
+            case AssetType::Animation2D:          DrawAnimation2DInspector(assetData); break;
+            case AssetType::AnimatorController2D: DrawAnimatorController2DInspector(assetData); break;
+            case AssetType::AnimatorController:   DrawAnimatorControllerInspector(assetData); break;
+            case AssetType::BlendSpace:
+            {
+                if (Ref<BlendSpace> bs = assetData.asset->As<BlendSpace>())
+                {
+                    BlendSpaceEditorState &state = s_BlendSpaceEditorState[static_cast<uint64_t>(bs->handle)];
+                    BlendSpaceEditor::DrawInspector(bs, AssetManager::GetInstance(), state);
+                }
+                break;
+            }
+            case AssetType::SkeletalAnimation:
+            {
+                if (Ref<SkeletalAnimation> anim = assetData.asset->As<SkeletalAnimation>())
+                {
+                    AnimationEditorState &state = s_SkeletalAnimationEditorState[static_cast<uint64_t>(anim->handle)];
+                    AnimationEditor::DrawInspector(anim, AssetManager::GetInstance(), state);
+                }
+                break;
+            }
+            case AssetType::AnimationMontage:
+            {
+                if (Ref<AnimationMontage> montage = assetData.asset->As<AnimationMontage>())
+                {
+                    AnimationMontageEditorState &state = s_AnimationMontageEditorState[static_cast<uint64_t>(montage->handle)];
+                    AnimationMontageEditor::DrawInspector(montage, AssetManager::GetInstance(), state);
+                }
+                break;
+            }
+            case AssetType::Widget:
+            {
+                WidgetEditor::DrawInspector(assetData, m_EditorLayer);
+                break;
+            }
+            case AssetType::ScriptableObject:
+            {
+                if (Ref<ScriptableObject> so = assetData.asset->As<ScriptableObject>())
+                {
+                    bool classAvails = ScriptableObjectEditor::DrawEditor(so, m_EditorLayer);
+                    if (!classAvails)
+                        ImGui::TextColored(ImVec4(0.9f, 0.2f, 0.2f, 1.0f), "C# Class '%s' not found!", so->GetClassName().c_str());
+                }
+                break;
+            }
+            case AssetType::Terrain:
+            {
+                DrawTerrainDataInspector(assetData);
+                break;
+            }
+            default:
+                ImGui::TextDisabled("No inspector properties for this asset type.");
+                break;
+        }
+
+        outInteracted = ImGui::IsAnyItemActive() || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        ImGui::PopID();
+    }
+
+    void AssetEditorPanel::DrawMaterialInspector(UI::AssetEditorData &assetData)
+    {
+        if (!assetData.asset || !assetData.asset->IsReady())
+            return;
+        Ref<Material> material = assetData.asset->As<Material>();
+        if (!material)
+            return;
+        auto project = m_EditorLayer ? m_EditorLayer->GetActiveProject().get() : nullptr;
+        auto assetManager = AssetManager::GetInstance();
+        (void)project; (void)assetManager;
+        const auto stateKey = static_cast<uint64_t>(assetData.handle);
+        MaterialEditorState &editorState = s_MaterialEditorState[stateKey];
+        if (!editorState.initialized)
+        {
+            editorState.selectedMeshType = static_cast<int>(EMeshType::UV_SPHERE);
+            editorState.initialized = true;
+        }
+
+							const char *meshNames[] = { "UV Sphere", "Cube", "Cylinder", "Torus", "Plane" };
+							const EMeshType meshTypes[] = { EMeshType::UV_SPHERE, EMeshType::CUBE, EMeshType::CYLINDER, EMeshType::TORUS, EMeshType::PLANE };
+							int meshSelection = std::clamp(editorState.selectedMeshType, 0, 4);
+							if (ImGui::Combo("Preview Mesh", &meshSelection, meshNames, IM_ARRAYSIZE(meshNames)))
+							{
+								editorState.selectedMeshType = meshSelection;
+								assetData.sceneData.sceneRenderer->SetPreviewStaticMesh(Renderer::GetDefaultMesh(meshTypes[meshSelection]));
+                                assetData.FocusCameraOnMesh(Renderer::GetDefaultMesh(meshTypes[meshSelection]));
+							}
+
+							ImGui::SameLine();
+							if (ImGui::Button("Reload Shaders"))
+							{
+								for (auto &[key, shader] : Shader::GetShaderCache())
+								{
+									if (shader)
+										shader->Recompile();
+								}
+							}
+
+							assetData.DrawSceneDetails();
+
+							if (ImGui::TreeNodeEx("Material Properties", ImGuiTreeNodeFlags_DefaultOpen))
+							{
+								if (UI::DrawColorVec4("Base Color", material->gpuData.baseColorFactor))
+								{
+									material->SetDirtyFlag(true);
+								}
+
+								if (UI::DrawColorVec4("Emissive Color", material->gpuData.emissiveFactor))
+								{
+									material->SetDirtyFlag(true);
+								}
+
+								if (UI::DrawFloatControl("Metallic Factor", &material->gpuData.metallicFactor, 0.025f, 0.0f, 1.0f))
+								{
+									material->SetDirtyFlag(true);
+								}
+
+								if (UI::DrawFloatControl("Roughness Factor", &material->gpuData.roughnessFactor, 0.025f, 0.0f, 1.0f))
+								{
+									material->SetDirtyFlag(true);
+								}
+
+                                if (ImGui::TreeNode("OpenPBR Surface"))
+                                {
+                                    bool changed = false;
+
+                                    if (ImGui::TreeNode("Base"))
+                                    {
+                                        changed |= UI::DrawFloatControl("Base Weight", &material->gpuData.baseWeight, 0.025f, 0.0f, 1.0f);
+                                        changed |= UI::DrawFloatControl("Specular Weight", &material->gpuData.specularWeight, 0.025f, 0.0f, 1.0f);
+                                        changed |= UI::DrawColorVec4("Specular Color", material->gpuData.specularColor);
+                                        changed |= UI::DrawFloatControl("Specular IOR", &material->gpuData.specularIOR, 0.01f, 1.0f, 3.0f);
+                                        changed |= UI::DrawFloatControl("Specular Anisotropy", &material->gpuData.specularAnisotropy, 0.025f, 0.0f, 1.0f);
+                                        changed |= UI::DrawFloatControl("Specular Rotation", &material->gpuData.specularRotation, 0.01f, 0.0f, 1.0f);
+                                        ImGui::TreePop();
+                                    }
+
+                                    if (ImGui::TreeNode("Coat"))
+                                    {
+                                        changed |= UI::DrawFloatControl("Coat Weight", &material->gpuData.coatWeight, 0.025f, 0.0f, 1.0f);
+                                        changed |= UI::DrawColorVec4("Coat Color", material->gpuData.coatColor);
+                                        changed |= UI::DrawFloatControl("Coat Roughness", &material->gpuData.coatRoughness, 0.025f, 0.0f, 1.0f);
+                                        changed |= UI::DrawFloatControl("Coat IOR", &material->gpuData.coatIOR, 0.01f, 1.0f, 3.0f);
+                                        changed |= UI::DrawFloatControl("Coat Darkening", &material->gpuData.coatDarkening, 0.025f, 0.0f, 1.0f);
+                                        ImGui::TreePop();
+                                    }
+
+                                    if (ImGui::TreeNode("Subsurface"))
+                                    {
+                                        changed |= UI::DrawFloatControl("Subsurface Weight", &material->gpuData.subsurfaceWeight, 0.025f, 0.0f, 1.0f);
+                                        changed |= UI::DrawColorVec4("Subsurface Color", material->gpuData.subsurfaceColor);
+                                        changed |= UI::DrawColorVec4("Subsurface Radius", material->gpuData.subsurfaceRadius);
+                                        changed |= UI::DrawFloatControl("Subsurface Scale", &material->gpuData.subsurfaceScale, 0.1f, 0.001f, 100.0f);
+                                        ImGui::TreePop();
+                                    }
+
+                                    if (ImGui::TreeNode("Transmission"))
+                                    {
+                                        changed |= UI::DrawFloatControl("Transmission Weight", &material->gpuData.transmissionWeight, 0.025f, 0.0f, 1.0f);
+                                        changed |= UI::DrawColorVec4("Transmission Color", material->gpuData.transmissionColor);
+                                        changed |= UI::DrawFloatControl("Transmission Depth", &material->gpuData.transmissionDepth, 0.1f, 0.0f, 100.0f);
+                                        changed |= UI::DrawFloatControl("Transmission Scatter", &material->gpuData.transmissionScatter, 0.025f, 0.0f, 1.0f);
+                                        ImGui::TreePop();
+                                    }
+
+                                    if (ImGui::TreeNode("Fuzz"))
+                                    {
+                                        changed |= UI::DrawFloatControl("Fuzz Weight", &material->gpuData.fuzzWeight, 0.025f, 0.0f, 1.0f);
+                                        changed |= UI::DrawColorVec4("Fuzz Color", material->gpuData.fuzzColor);
+                                        changed |= UI::DrawFloatControl("Fuzz Roughness", &material->gpuData.fuzzRoughness, 0.025f, 0.0f, 1.0f);
+                                        ImGui::TreePop();
+                                    }
+
+                                    if (ImGui::TreeNode("Advanced"))
+                                    {
+                                        changed |= UI::DrawFloatControl("Multi-Scatter", &material->gpuData.useMultiScatter, 0.025f, 0.0f, 1.0f);
+                                        changed |= UI::DrawFloatControl("Emission Luminance", &material->gpuData.emissionLuminance, 1.0f, 0.0f, 10000.0f);
+                                        changed |= UI::DrawFloatControl("Normal Scale", &material->gpuData.normalScale, 0.025f, 0.0f, 4.0f);
+                                        if (material->GetType() == MaterialType::Masked)
+                                        {
+                                            changed |= UI::DrawFloatControl("Alpha Cutoff", &material->gpuData.alphaCutoff, 0.025f, 0.0f, 1.0f);
+                                        }
+                                        ImGui::TreePop();
+                                    }
+
+                                    if (changed)
+                                        material->SetDirtyFlag(true);
+                                    ImGui::TreePop();
+                                }
+
+                                if (UI::DrawFloatControl("Occlusion Strength", &material->gpuData.occlusionStrength, 0.025f, 0.0f, 1.0f))
+                                {
+                                    material->SetDirtyFlag(true);
+                                }
+
+								// Blend Mode
+								{
+									const char *blendModeNames[] = { "Opaque", "Transparent", "Masked" };
+									int currentBlendMode = static_cast<int>(material->GetType());
+									if (currentBlendMode > 2) currentBlendMode = 0;
+									if (ImGui::Combo("Blend Mode", &currentBlendMode, blendModeNames, IM_ARRAYSIZE(blendModeNames)))
+									{
+										material->SetType(static_cast<MaterialType>(currentBlendMode));
+										material->SetDirtyFlag(true);
+										material->InvalidateBindingSet();
+									}
+								}
+
+								// Cull Mode
+								{
+									const char *cullModeNames[] = { "Front (Standard)", "None (Double-Sided)", "Back (Inverted)" };
+									int currentCull = 0;
+									if (material->GetCullMode() == nri::CullMode::NONE)
+										currentCull = 1;
+									else if (material->GetCullMode() == nri::CullMode::BACK)
+										currentCull = 2;
+									else
+										currentCull = 0;
+
+									if (ImGui::Combo("Cull Mode", &currentCull, cullModeNames, IM_ARRAYSIZE(cullModeNames)))
+									{
+										if (currentCull == 1)
+											material->SetCullMode(nri::CullMode::NONE);
+										else if (currentCull == 2)
+											material->SetCullMode(nri::CullMode::BACK);
+										else
+											material->SetCullMode(nri::CullMode::FRONT);
+
+										material->SetDirtyFlag(true);
+									}
+								}
+
+								// Tiling Factor
+								if (ImGui::DragFloat2("Tiling Factor", &material->gpuData.tilingFactor.x, 0.05f, 0.01f, 100.0f))
+								{
+									material->SetDirtyFlag(true);
+								}
+
+								ImGui::Separator();
+
+								if (ImGui::TreeNodeEx("Textures", ImGuiTreeNodeFlags_DefaultOpen))
+								{
+									auto onTextureChanged = [&]() { material->SetDirtyFlag(true); };
+									auto onRevealTexture = [this](AssetHandle handle)
+									{
+										if (m_EditorLayer)
+											m_EditorLayer->RevealAssetInContentBrowser(handle);
+									};
+
+									// Base texture
+									UI::DrawTexturePreviewDropTarget("Base Color Texture", material->baseColorTextureHandle, onTextureChanged, onRevealTexture);
+
+									// Normal texture
+									UI::DrawTexturePreviewDropTarget("Normal Texture", material->normalTextureHandle, onTextureChanged, onRevealTexture);
+
+									// Emissive texture
+									UI::DrawTexturePreviewDropTarget("Emissive Texture", material->emissiveTextureHandle, onTextureChanged, onRevealTexture);
+
+									// Occlussion texture
+									UI::DrawTexturePreviewDropTarget("Occlusion Texture", material->occlusionTextureHandle, onTextureChanged, onRevealTexture);
+
+									// Metallic Texture
+									UI::DrawTexturePreviewDropTarget("Metallic Texture", material->metallicTextureHandle, onTextureChanged, onRevealTexture);
+
+									// Metallic texture channel
+									ImGui::SameLine();
+									ImGui::SetNextItemWidth(70);
+									if (ImGui::BeginCombo("Metallic Channel", TextureChannelToString(material->gpuData.metallicChannel)))
+									{
+										for (int channel = 0; channel < 4; ++channel)
+										{
+											const bool selected = material->gpuData.metallicChannel == channel;
+											if (ImGui::Selectable(TextureChannelToString(channel), selected))
+											{
+												material->gpuData.metallicChannel = channel;
+												material->SetDirtyFlag(true);
+											}
+
+											if (selected)
+											{
+												ImGui::SetItemDefaultFocus();
+											}
+										}
+
+										ImGui::EndCombo();
+									}
+
+									// Roughness texture
+									UI::DrawTexturePreviewDropTarget("Roughness Texture", material->roughnessTextureHandle, onTextureChanged, onRevealTexture);
+
+									// Roughness texture channel
+									ImGui::SameLine();
+									ImGui::SetNextItemWidth(70);
+									if (ImGui::BeginCombo("Roughness Channel", TextureChannelToString(material->gpuData.roughnessChannel)))
+									{
+										for (int channel = 0; channel < 4; ++channel)
+										{
+											const bool selected = material->gpuData.roughnessChannel == channel;
+											if (ImGui::Selectable(TextureChannelToString(channel), selected))
+											{
+												material->gpuData.roughnessChannel = channel;
+												material->SetDirtyFlag(true);
+											}
+
+											if (selected)
+											{
+												ImGui::SetItemDefaultFocus();
+											}
+										}
+
+										ImGui::EndCombo();
+									}
+
+
+									ImGui::TreePop();
+								}
+
+								ImGui::TreePop();
+							}
+    }
+
+    void AssetEditorPanel::DrawStaticMeshInspector(UI::AssetEditorData &assetData)
+    {
+        if (!assetData.asset || !assetData.asset->IsReady())
+            return;
+        Ref<StaticMesh> mesh = assetData.asset->As<StaticMesh>();
+        if (!mesh)
+            return;
+        auto project = m_EditorLayer ? m_EditorLayer->GetActiveProject().get() : nullptr;
+        auto assetManager = AssetManager::GetInstance();
+        (void)project;
+        MeshEditorState &editorState = s_MeshEditorState[static_cast<uint64_t>(mesh->handle)];
+assetData.DrawSceneDetails();
+                            DrawMeshOptimizerAndLODPanel(mesh, editorState, assetData);
+
+							// Asset details
+							if (ImGui::TreeNodeEx("Static Mesh Details", ImGuiTreeNodeFlags_DefaultOpen))
+							{
+								const auto &meshInstances = mesh->GetMeshInstances();
+								for (size_t i = 0; i < meshInstances.size(); ++i)
+								{
+									Ref<StaticMeshInstance> instance = meshInstances[i];
+									if (!instance)
+										continue;
+
+                                    ImGui::PushID(static_cast<int>(i));
+                                    const std::string &instName = instance->GetName();
+                                    const std::string meshInstanceName = !instName.empty()
+                                        ? instName
+                                        : std::format("Submesh {}", i);
+
+									std::string materialButtonLabel = "Drop Material Here";
+									AssetHandle materialHandle = instance->GetMaterialAssetHandle();
+									if (materialHandle != AssetHandle(0))
+										materialButtonLabel = AssetManager::GetInstance()->GetAssetDisplayName(materialHandle);
+
+                                    if (UI::DrawAssetDropTarget(meshInstanceName.c_str(), materialButtonLabel.c_str(),
+                                        { AssetType::Material }, &materialHandle, assetManager))
+                                    {
+                                        instance->SetMaterial(materialHandle);
+                                        mesh->SetDirtyFlag(true);
+                                    }
+
+                                    ImGui::Spacing();
+									ImGui::PopID();
+								}
+
+								ImGui::TreePop();
+							}
+    }
+
+    void AssetEditorPanel::DrawSkeletalMeshInspector(UI::AssetEditorData &assetData)
+    {
+        if (!assetData.asset || !assetData.asset->IsReady())
+            return;
+        Ref<SkeletalMesh> mesh = assetData.asset->As<SkeletalMesh>();
+        if (!mesh)
+            return;
+        auto project = m_EditorLayer ? m_EditorLayer->GetActiveProject().get() : nullptr;
+        auto assetManager = AssetManager::GetInstance();
+        (void)project;
+        const auto meshKey = static_cast<uint64_t>(mesh->handle);
+        MeshEditorState &meshEditorState = s_MeshEditorState[meshKey];
+        AssetHandle skeletonHandle = mesh->GetSkeletonHandle();
+        if (meshEditorState.skeletonHandle != skeletonHandle)
+        {
+            meshEditorState.skeletonHandle = skeletonHandle;
+            meshEditorState.cachedSkeleton.reset();
+        }
+        if (skeletonHandle != AssetHandle(0) && !meshEditorState.cachedSkeleton)
+            meshEditorState.cachedSkeleton = assetManager->GetAsset<Skeleton>(skeletonHandle);
+        Ref<Skeleton> skeleton = meshEditorState.cachedSkeleton;
+        const auto key = static_cast<uint64_t>(skeletonHandle);
+        SkeletonPreviewEditorState &previewState = s_SkeletonPreviewEditorState[key];
+        int32_t &selectedJoint = previewState.selectedJoint;
+        int32_t &selectedSocket = previewState.selectedSocket;
+        int32_t &lastAutoScrolledJoint = previewState.lastAutoScrolledJoint;
+        Ref<SkeletalAnimation> previewAnimation = (previewState.previewAnimationHandle != AssetHandle(0))
+            ? assetManager->GetAsset<SkeletalAnimation>(previewState.previewAnimationHandle) : nullptr;
+        const bool isAnimLoaded = (previewAnimation != nullptr);
+        size_t jointCount = skeleton ? skeleton->joints.size() : 0;
+        std::vector<std::vector<int32_t>> children(jointCount);
+        if (skeleton)
+        {
+            for (const Joint &j : skeleton->joints)
+            {
+                if (j.parentJointId >= 0 && j.parentJointId < static_cast<int32_t>(jointCount))
+                {
+                    children[static_cast<size_t>(j.parentJointId)].push_back(j.id);
+                }
+            }
+        }
+        (void)jointCount; (void)previewAnimation; (void)isAnimLoaded;
+
+                            if (ImGui::BeginTabBar("##tab_bar_right_details"))
+                            {
+                                if (ImGui::BeginTabItem("Asset Details"))
+                                {
+                                    if (ImGui::BeginChild("##asset_details", { 0.0f, 0.0f }, ImGuiChildFlags_None))
+                                    {
+                                        const std::string skeletonLabel = assetManager->GetAssetDisplayName(skeletonHandle);
+                                        if (UI::DrawAssetDropTarget("Skeleton", skeletonLabel.c_str(), { AssetType::Skeleton }, &skeletonHandle, assetManager))
+                                        {
+                                            mesh->SetSkeleton(skeletonHandle);
+                                            mesh->SetDirtyFlag(true);
+                                            meshEditorState.skeletonHandle = skeletonHandle;
+                                            meshEditorState.cachedSkeleton = (skeletonHandle != AssetHandle(0)) ? assetManager->GetAsset<Skeleton>(skeletonHandle) : nullptr;
+                                            skeleton = meshEditorState.cachedSkeleton;
+                                        }
+
+                                        ImGui::SeparatorText("LOD & Optimization");
+                                        DrawMeshOptimizerAndLODPanel(mesh, meshEditorState, assetData);
+
+                                        ImGui::SeparatorText("Details");
+                                        const auto &meshInstances = mesh->GetMeshInstances();
+                                        if (meshInstances.empty())
+                                        {
+                                            ImGui::TextDisabled("No mesh instances available.");
+                                        }
+                                        else
+                                        {
+                                            for (size_t i = 0; i < meshInstances.size(); ++i)
+                                            {
+                                                Ref<SkeletalMeshInstance> instance = meshInstances[i];
+                                                if (!instance)
+                                                    continue;
+
+                                                ImGui::PushID(static_cast<int>(i));
+                                                const std::string &instName = instance->GetName();
+                                                const std::string meshInstanceName = !instName.empty()
+                                                    ? instName
+                                                    : std::format("Submesh {}", i);
+
+												std::string materialButtonLabel = "Drop Material Here";
+												AssetHandle materialHandle = instance->GetMaterialAssetHandle();
+												if (materialHandle != AssetHandle(0))
+													materialButtonLabel = AssetManager::GetInstance()->GetAssetDisplayName(materialHandle);
+
+												if (UI::DrawAssetDropTarget(meshInstanceName.c_str(), materialButtonLabel.c_str(),
+													{ AssetType::Material }, &materialHandle, assetManager))
+												{
+													instance->SetMaterial(materialHandle);
+													mesh->SetDirtyFlag(true);
+												}
+
+                                                ImGui::Spacing();
+
+                                                ImGui::PopID();
+                                            }
+                                        }
+                                    }
+                                    ImGui::EndChild();
+                                    ImGui::EndTabItem();
+                                }
+
+                                if (skeleton && ImGui::BeginTabItem("Skeleton Preview"))
+                                {
+                                    if (ImGui::BeginChild("##skeleton_preview", { 0.0f, 0.0f }, ImGuiChildFlags_None))
+                                    {
+                                        ImGui::TextUnformatted("Skeleton Tree");
+                                        std::function<void(int32_t)> drawJointNode = [&](int32_t jointId)
+                                        {
+                                            if (jointId < 0 || jointId >= static_cast<int32_t>(jointCount))
+                                            {
+                                                return;
+                                            }
+
+                                            const Joint &joint = skeleton->joints[static_cast<size_t>(jointId)];
+                                            const bool isSelected = selectedJoint == jointId;
+                                            const bool hasChildren = !children[static_cast<size_t>(jointId)].empty();
+
+                                            ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen;
+                                            if (!hasChildren)
+                                            {
+                                                flags |= ImGuiTreeNodeFlags_Leaf;
+                                            }
+                                            if (isSelected)
+                                            {
+                                                flags |= ImGuiTreeNodeFlags_Selected;
+                                            }
+
+                                            const bool opened = ImGui::TreeNodeEx(reinterpret_cast<void *>(static_cast<intptr_t>(jointId + 1)), flags, "%s", joint.name.c_str());
+                                            if (ImGui::IsItemClicked())
+                                            {
+                                                selectedJoint = jointId;
+                                            }
+
+                                            if (selectedJoint == jointId && lastAutoScrolledJoint != selectedJoint)
+                                            {
+                                                if (!ImGui::IsItemVisible())
+                                                {
+                                                    ImGui::SetScrollHereY(0.5f);
+                                                }
+                                                lastAutoScrolledJoint = selectedJoint;
+                                            }
+
+                                            if (opened)
+                                            {
+                                                for (int32_t childJointId : children[static_cast<size_t>(jointId)])
+                                                {
+                                                    drawJointNode(childJointId);
+                                                }
+                                                ImGui::TreePop();
+                                            }
+                                        };
+
+                                        for (const Joint &joint : skeleton->joints)
+                                        {
+                                            if (joint.parentJointId == -1)
+                                            {
+                                                drawJointNode(joint.id);
+                                            }
+                                        }
+                                    }
+                                    ImGui::EndChild();
+                                    ImGui::EndTabItem();
+                                }
+
+                                if (skeleton && ImGui::BeginTabItem("Skeleton Details"))
+                                {
+                                    if (ImGui::BeginChild("##details_preview", { 0.0f, 0.0f }, ImGuiChildFlags_None))
+                                    {
+                                        ImGui::TextUnformatted("Joint / Socket Details");
+                                        ImGui::Separator();
+
+                                        const char *gizmoTargets[] = { "Joint", "Socket" };
+                                        if (ImGui::Combo("Gizmo Target", &previewState.gizmoTarget, gizmoTargets, IM_ARRAYSIZE(gizmoTargets)))
+                                        {
+                                            if (previewState.gizmoTarget == 1 && (selectedSocket < 0 || selectedSocket >= static_cast<int32_t>(skeleton->sockets.size())))
+                                            {
+                                                previewState.gizmoTarget = 0;
+                                            }
+                                        }
+
+                                        if (selectedJoint >= 0 && selectedJoint < static_cast<int32_t>(skeleton->joints.size()))
+                                        {
+                                            const Joint &joint = skeleton->joints[static_cast<size_t>(selectedJoint)];
+                                            ImGui::TextDisabled("Selected Joint: %s (id: %d)", joint.name.c_str(), joint.id);
+                                        }
+
+                                        if (previewState.gizmoTarget == 1)
+                                        {
+                                            if (selectedSocket >= 0 && selectedSocket < static_cast<int32_t>(skeleton->sockets.size()))
+                                            {
+                                                ImGui::TextDisabled("Selected Socket: %s", skeleton->sockets[static_cast<size_t>(selectedSocket)].name.c_str());
+                                            }
+                                            else
+                                            {
+                                                ImGui::TextDisabled("Selected Socket: <none>");
+                                            }
+                                        }
+
+                                        ImGui::SeparatorText("Joint Sockets");
+
+                                        if (ImGui::Button("Add Socket") && selectedJoint >= 0)
+                                        {
+                                            JointSocket socket;
+                                            socket.name = std::format("Socket_{}", skeleton->sockets.size());
+                                            socket.parentJointId = selectedJoint;
+                                            skeleton->sockets.push_back(std::move(socket));
+                                            skeleton->RebuildSocketMap();
+                                            selectedSocket = static_cast<int32_t>(skeleton->sockets.size()) - 1;
+                                            skeleton->SetDirtyFlag(true);
+                                        }
+
+                                        if (ImGui::BeginChild("##skeleton_socket_list", ImVec2(0.0f, 180.0f), ImGuiChildFlags_Borders))
+                                        {
+                                            for (int32_t i = 0; i < static_cast<int32_t>(skeleton->sockets.size()); ++i)
+                                            {
+                                                const JointSocket &socket = skeleton->sockets[static_cast<size_t>(i)];
+                                                std::string row = socket.name;
+                                                if (socket.parentJointId >= 0 && socket.parentJointId < static_cast<int32_t>(skeleton->joints.size()))
+                                                {
+                                                    row += std::format(" -> {}", skeleton->joints[static_cast<size_t>(socket.parentJointId)].name);
+                                                }
+
+                                                if (ImGui::Selectable(std::format("{}##socket_row_{}", row, i).c_str(), selectedSocket == i))
+                                                {
+                                                    selectedSocket = i;
+                                                    if (socket.parentJointId >= 0 && socket.parentJointId < static_cast<int32_t>(skeleton->joints.size()))
+                                                    {
+                                                        selectedJoint = socket.parentJointId;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        ImGui::EndChild();
+
+                                        if (selectedSocket >= 0 && selectedSocket < static_cast<int32_t>(skeleton->sockets.size()))
+                                        {
+                                            JointSocket &socket = skeleton->sockets[static_cast<size_t>(selectedSocket)];
+
+                                            char nameBuf[256] {};
+                                            std::strncpy(nameBuf, socket.name.c_str(), sizeof(nameBuf) - 1);
+                                            if (ImGui::InputText("Socket Name", nameBuf, sizeof(nameBuf)))
+                                            {
+                                                socket.name = nameBuf;
+                                                skeleton->RebuildSocketMap();
+                                                skeleton->SetDirtyFlag(true);
+                                            }
+
+                                            int parentJoint = socket.parentJointId;
+                                            std::string parentJointLabel = "None";
+                                            if (parentJoint >= 0 && parentJoint < static_cast<int32_t>(skeleton->joints.size()))
+                                            {
+                                                parentJointLabel = skeleton->joints[static_cast<size_t>(parentJoint)].name;
+                                            }
+
+                                            if (ImGui::BeginCombo("Parent Joint", parentJointLabel.c_str()))
+                                            {
+                                                for (const Joint &joint : skeleton->joints)
+                                                {
+                                                    const bool selected = parentJoint == joint.id;
+                                                    if (ImGui::Selectable(joint.name.c_str(), selected))
+                                                    {
+                                                        socket.parentJointId = joint.id;
+                                                        skeleton->SetDirtyFlag(true);
+                                                    }
+                                                }
+                                                ImGui::EndCombo();
+                                            }
+
+                                            if (ImGui::DragFloat3("Socket Translation", &socket.local.translation.x, 0.01f))
+                                            {
+                                                skeleton->SetDirtyFlag(true);
+                                            }
+
+                                            glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(socket.local.rotation));
+                                            if (ImGui::DragFloat3("Socket Rotation", &eulerDeg.x, 0.1f))
+                                            {
+                                                socket.local.rotation = glm::quat(glm::radians(eulerDeg));
+                                                skeleton->SetDirtyFlag(true);
+                                            }
+
+                                            if (ImGui::DragFloat3("Socket Scale", &socket.local.scale.x, 0.01f, 0.001f, 1000.0f))
+                                            {
+                                                skeleton->SetDirtyFlag(true);
+                                            }
+
+                                            if (ImGui::Button("Remove Socket"))
+                                            {
+                                                skeleton->sockets.erase(skeleton->sockets.begin() + selectedSocket);
+                                                skeleton->RebuildSocketMap();
+                                                selectedSocket = skeleton->sockets.empty() ? -1 : std::min(selectedSocket, static_cast<int32_t>(skeleton->sockets.size()) - 1);
+                                                skeleton->SetDirtyFlag(true);
+                                            }
+                                        }
+                                    }
+                                    ImGui::EndChild();
+                                    ImGui::EndTabItem();
+                                }
+
+                                if (ImGui::BeginTabItem("Scene Preview"))
+                                {
+                                    if (ImGui::BeginChild("##scene_details_preview", { 0.0f, 0.0f }, ImGuiChildFlags_None))
+                                    {
+                                        assetData.DrawSceneDetails();
+
+                                        if (skeleton)
+                                        {
+                                            std::string animLabel = isAnimLoaded ? assetManager->GetAssetDisplayName(previewState.previewAnimationHandle) : "Drag Here";
+                                            UI::DrawButtonWithColumn("Preview Anim", animLabel.c_str(), nullptr, [&previewState, &assetManager]()
+                                            {
+                                                if (ImGui::BeginDragDropTarget())
+                                                {
+                                                    if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_CONTENT_BROWSER_ITEM))
+                                                    {
+                                                        if (payload->Data && payload->DataSize == sizeof(AssetHandle))
+                                                        {
+                                                            const AssetHandle droppedHandle = *static_cast<const AssetHandle *>(payload->Data);
+                                                            const AssetMetaData &md = assetManager->GetMetaData(droppedHandle);
+                                                            if (md.type == AssetType::SkeletalAnimation)
+                                                            {
+                                                                previewState.previewAnimationHandle = droppedHandle;
+                                                                previewState.timeSeconds = 0.0f;
+                                                                previewState.playing = true;
+                                                            }
+                                                        }
+                                                    }
+                                                    ImGui::EndDragDropTarget();
+                                                }
+                                            });
+                                        }
+                                    }
+                                    ImGui::EndChild();
+                                    ImGui::EndTabItem();
+                                }
+                                ImGui::EndTabBar();
+                            }
+    }
+
+    void AssetEditorPanel::DrawSkeletonInspector(UI::AssetEditorData &assetData)
+    {
+        if (!assetData.asset || !assetData.asset->IsReady())
+            return;
+        Ref<Skeleton> skeleton = assetData.asset->As<Skeleton>();
+        if (!skeleton)
+            return;
+        auto project = m_EditorLayer ? m_EditorLayer->GetActiveProject().get() : nullptr;
+        auto assetManager = AssetManager::GetInstance();
+        (void)project; (void)assetManager;
+        const auto key = static_cast<uint64_t>(skeleton->handle);
+        SkeletonPreviewEditorState &previewState = s_SkeletonPreviewEditorState[key];
+        int32_t &selectedJoint = previewState.selectedJoint;
+        int32_t &selectedSocket = previewState.selectedSocket;
+        int32_t &lastAutoScrolledJoint = previewState.lastAutoScrolledJoint;
+        (void)lastAutoScrolledJoint;
+
+                            ImGui::TextUnformatted("Joint / Socket Details");
+                            ImGui::Separator();
+
+                            const char *gizmoTargets[] = { "Joint", "Socket" };
+                            if (ImGui::Combo("Gizmo Target", &previewState.gizmoTarget, gizmoTargets, IM_ARRAYSIZE(gizmoTargets)))
+                            {
+                                if (previewState.gizmoTarget == 1 && (selectedSocket < 0 || selectedSocket >= static_cast<int32_t>(skeleton->sockets.size())))
+                                {
+                                    previewState.gizmoTarget = 0;
+                                }
+                            }
+
+                            if (selectedJoint >= 0 && selectedJoint < static_cast<int32_t>(skeleton->joints.size()))
+                            {
+                                const Joint &joint = skeleton->joints[static_cast<size_t>(selectedJoint)];
+                                ImGui::TextDisabled("Selected Joint: %s (id: %d)", joint.name.c_str(), joint.id);
+                            }
+
+                            if (previewState.gizmoTarget == 1)
+                            {
+                                if (selectedSocket >= 0 && selectedSocket < static_cast<int32_t>(skeleton->sockets.size()))
+                                {
+                                    ImGui::TextDisabled("Selected Socket: %s", skeleton->sockets[static_cast<size_t>(selectedSocket)].name.c_str());
+                                }
+                                else
+                                {
+                                    ImGui::TextDisabled("Selected Socket: <none>");
+                                }
+                            }
+
+                            ImGui::SeparatorText("Joint Sockets");
+
+                            const std::string previewMeshLabel = assetManager->GetAssetDisplayName(previewState.previewMeshHandle);
+                            if (UI::DrawAssetDropTarget("Mesh", previewMeshLabel.c_str(), { AssetType::Mesh, AssetType::SkeletalMesh }, &previewState.previewMeshHandle, assetManager))
+                            {
+                                previewState.cachedPreviewMesh.reset();
+                            }
+
+                            ImGui::Separator();
+                            const std::string previewAnimLabel = assetManager->GetAssetDisplayName(previewState.previewAnimationHandle);
+                            if (UI::DrawAssetDropTarget("Animation", previewAnimLabel.c_str(), { AssetType::SkeletalAnimation }, &previewState.previewAnimationHandle, assetManager))
+                            {
+                                previewState.timeSeconds = 0.0f;
+                            }
+
+                            ImGui::Spacing();
+
+                            if (ImGui::Button("Add Socket") && selectedJoint >= 0)
+                            {
+                                JointSocket socket;
+                                socket.name = std::format("Socket_{}", skeleton->sockets.size());
+                                socket.parentJointId = selectedJoint;
+                                skeleton->sockets.push_back(std::move(socket));
+                                skeleton->RebuildSocketMap();
+                                selectedSocket = static_cast<int32_t>(skeleton->sockets.size()) - 1;
+                                skeleton->SetDirtyFlag(true);
+                            }
+
+                            if (ImGui::BeginChild("##skeleton_socket_list", ImVec2(0.0f, 180.0f), ImGuiChildFlags_Borders))
+                            {
+                                for (int32_t i = 0; i < static_cast<int32_t>(skeleton->sockets.size()); ++i)
+                                {
+                                    const JointSocket &socket = skeleton->sockets[static_cast<size_t>(i)];
+                                    std::string row = socket.name;
+                                    if (socket.parentJointId >= 0 && socket.parentJointId < static_cast<int32_t>(skeleton->joints.size()))
+                                    {
+                                        row += std::format(" -> {}", skeleton->joints[static_cast<size_t>(socket.parentJointId)].name);
+                                    }
+
+                                    if (ImGui::Selectable(std::format("{}##socket_row_{}", row, i).c_str(), selectedSocket == i))
+                                    {
+                                        selectedSocket = i;
+                                        if (socket.parentJointId >= 0 && socket.parentJointId < static_cast<int32_t>(skeleton->joints.size()))
+                                        {
+                                            selectedJoint = socket.parentJointId;
+                                        }
+                                    }
+                                }
+                            }
+                            ImGui::EndChild();
+
+                            if (selectedSocket >= 0 && selectedSocket < static_cast<int32_t>(skeleton->sockets.size()))
+                            {
+                                JointSocket &socket = skeleton->sockets[static_cast<size_t>(selectedSocket)];
+
+                                char nameBuf[256] {};
+                                std::strncpy(nameBuf, socket.name.c_str(), sizeof(nameBuf) - 1);
+                                if (ImGui::InputText("Socket Name", nameBuf, sizeof(nameBuf)))
+                                {
+                                    socket.name = nameBuf;
+                                    skeleton->RebuildSocketMap();
+                                    skeleton->SetDirtyFlag(true);
+                                }
+
+                                int parentJoint = socket.parentJointId;
+                                std::string parentJointLabel = "None";
+                                if (parentJoint >= 0 && parentJoint < static_cast<int32_t>(skeleton->joints.size()))
+                                {
+                                    parentJointLabel = skeleton->joints[static_cast<size_t>(parentJoint)].name;
+                                }
+
+                                if (ImGui::BeginCombo("Parent Joint", parentJointLabel.c_str()))
+                                {
+                                    for (const Joint &joint : skeleton->joints)
+                                    {
+                                        const bool selected = parentJoint == joint.id;
+                                        if (ImGui::Selectable(joint.name.c_str(), selected))
+                                        {
+                                            socket.parentJointId = joint.id;
+                                            skeleton->SetDirtyFlag(true);
+                                        }
+                                    }
+                                    ImGui::EndCombo();
+                                }
+
+                                if (ImGui::DragFloat3("Socket Translation", &socket.local.translation.x, 0.01f))
+                                {
+                                    skeleton->SetDirtyFlag(true);
+                                }
+
+                                glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(socket.local.rotation));
+                                if (ImGui::DragFloat3("Socket Rotation", &eulerDeg.x, 0.1f))
+                                {
+                                    socket.local.rotation = glm::quat(glm::radians(eulerDeg));
+                                    skeleton->SetDirtyFlag(true);
+                                }
+
+                                if (ImGui::DragFloat3("Socket Scale", &socket.local.scale.x, 0.01f, 0.001f, 1000.0f))
+                                {
+                                    skeleton->SetDirtyFlag(true);
+                                }
+
+                                if (ImGui::Button("Remove Socket"))
+                                {
+                                    skeleton->sockets.erase(skeleton->sockets.begin() + selectedSocket);
+                                    skeleton->RebuildSocketMap();
+                                    selectedSocket = skeleton->sockets.empty() ? -1 : std::min(selectedSocket, static_cast<int32_t>(skeleton->sockets.size()) - 1);
+                                    skeleton->SetDirtyFlag(true);
+                                }
+                            }
+    }
+
+    void AssetEditorPanel::DrawTextureInspector(UI::AssetEditorData &assetData)
+    {
+        if (!assetData.asset || !assetData.asset->IsReady())
+            return;
+        Ref<Texture> texture = assetData.asset->As<Texture>();
+        if (!texture)
+            return;
+        auto project = m_EditorLayer ? m_EditorLayer->GetActiveProject().get() : nullptr;
+        auto assetManager = AssetManager::GetInstance();
+        (void)project; (void)assetManager;
+        if (!assetData.textureCreateInfoInitialized)
+        {
+            assetData.textureCreateInfo = texture->GetCreateInfo();
+            assetData.textureCreateInfoInitialized = true;
+        }
+        TextureCreateInfo &createInfo = assetData.textureCreateInfo;
+        ImGui::Text("Path: %s", assetData.metadata.filepath.generic_string().c_str());
+        ImGui::Text("Resolution: %d x %d", texture->GetWidth(), texture->GetHeight());
+        ImGui::Text("Channels: %d", texture->GetChannels());
+        ImGui::Text("Current Format: %s", TextureFormatToString(texture->GetFormat()));
+        ImGui::Separator();
+
+                        auto mipLevels = static_cast<int>(createInfo.mipLevels);
+                        if (UI::DrawIntControl("Mip Levels", &mipLevels, 1.0f, 0, 16))
+                        {
+                            createInfo.mipLevels = static_cast<uint32_t>(std::max(mipLevels, 1));
+                        }
+
+                        auto arraySize = static_cast<int>(createInfo.arraySize);
+                        if (UI::DrawIntControl("Array Size", &arraySize, 1.0f, 1, 64))
+                        {
+                            createInfo.arraySize = static_cast<uint32_t>(std::max(arraySize, 1));
+                        }
+
+                        auto sampleCount = static_cast<int>(createInfo.sampleCount);
+                        if (UI::DrawIntControl("Sample Count", &sampleCount, 1.0f, 1, 16))
+                        {
+                            createInfo.sampleCount = static_cast<uint32_t>(std::max(sampleCount, 1));
+                        }
+
+                        auto sampleQuality = static_cast<int>(createInfo.sampleQuality);
+                        if (UI::DrawIntControl("Sample Quality", &sampleQuality, 1.0f, 0, 16))
+                        {
+                            createInfo.sampleQuality = static_cast<uint32_t>(std::max(sampleQuality, 0));
+                        }
+
+                        const nri::Format formatOptions[] = { nri::Format::RGBA8_UNORM, nri::Format::RGBA32_SFLOAT };
+
+                        int currentFormatIndex = 0;
+                        for (int i = 0; i < static_cast<int>(std::size(formatOptions)); ++i)
+                        {
+                            if (createInfo.format == formatOptions[i])
+                            {
+                                currentFormatIndex = i;
+                                break;
+                            }
+                        }
+
+                        const char *formatOptionLabels[] =
+                        {
+                            TextureFormatToString(formatOptions[0]),
+                            TextureFormatToString(formatOptions[1])
+                        };
+
+                        if (UI::DrawComboBox("Import Format", formatOptionLabels, static_cast<int>(std::size(formatOptionLabels)), &currentFormatIndex))
+                        {
+                            createInfo.format = formatOptions[currentFormatIndex];
+                        }
+
+                        const std::array<nri::AddressMode, 3> addressModeOptions =
+                        {
+                            nri::AddressMode::REPEAT,
+                            nri::AddressMode::CLAMP_TO_EDGE,
+                            nri::AddressMode::CLAMP_TO_BORDER
+                        };
+
+                        std::array<const char *, 3> addressModeOptionsStr = { "Repeat", "Clamp To Edge" , "Clamp To Border" };
+
+                        // Wrap U
+                        auto drawAddressModeCombo = [&addressModeOptions, &addressModeOptionsStr](const char *label, nri::AddressMode &mode)
+                        {
+                            int currentIdx = 0;
+                            switch (mode)
+                            {
+                                case nri::AddressMode::REPEAT: currentIdx = 0; break;
+                                case nri::AddressMode::CLAMP_TO_EDGE: currentIdx = 1; break;
+                                case nri::AddressMode::CLAMP_TO_BORDER: currentIdx = 2; break;
+                            }
+
+                            if (UI::DrawComboBox(label, addressModeOptionsStr.data(), static_cast<int>(addressModeOptions.size()), &currentIdx))
+                            {
+                                mode = addressModeOptions[currentIdx];
+                            }
+                        };
+
+                        drawAddressModeCombo("Wrap U", createInfo.samplerAddressU);
+                        drawAddressModeCombo("Wrap V", createInfo.samplerAddressV);
+                        drawAddressModeCombo("Wrap W", createInfo.samplerAddressW);
+
+                        UI::DrawCheckbox("Linear Filtering", &createInfo.samplerLinearFiltering);
+                        UI::DrawCheckbox("Flip Vertically", &createInfo.flip);
+                        UI::DrawCheckbox("Keep CPU Data", &createInfo.keepCpuData);
+                        UI::DrawCheckbox("Keep Initial State", &createInfo.keepInitialState);
+
+                        ImGui::Separator();
+                        if (ImGui::Button("ReImport"))
+                        {
+                            Texture::SerializeMetaFile(BuildAssetMetaPath(project, assetData.metadata), assetData.handle, createInfo);
+
+                            AssetMetaData importMetadata = assetData.metadata;
+                            importMetadata.filepath = project->GetProjectFilepath(assetData.metadata.filepath);
+
+                            Ref<Texture> reimportedTexture = AssetImporter::ImportTexture(assetData.handle, importMetadata, createInfo, assetManager);
+                            if (reimportedTexture)
+                            {
+                                reimportedTexture->handle = assetData.handle;
+                                assetManager->AssignAsset(assetData.handle, reimportedTexture);
+                                SaveAsset(assetData);
+                            }
+                        }
+    }
+
+    void AssetEditorPanel::DrawSpriteSheetInspector(UI::AssetEditorData &assetData)
+    {
+        if (!assetData.asset || !assetData.asset->IsReady())
+            return;
+        Ref<SpriteSheet> spriteSheet = assetData.asset->As<SpriteSheet>();
+        if (!spriteSheet)
+            return;
+        auto assetManager = AssetManager::GetInstance();
+        const auto stateKey = static_cast<uint64_t>(spriteSheet->handle);
+        SpriteSheetEditorState &state = s_SpriteSheetEditorState[stateKey];
+        auto &sprites = spriteSheet->GetSprites();
+        if (state.spriteNames.size() < sprites.size())
+        {
+            for (size_t i = state.spriteNames.size(); i < sprites.size(); ++i)
+                state.spriteNames.push_back(std::format("Sprite {}", i));
+        }
+        else if (state.spriteNames.size() > sprites.size())
+        {
+            state.spriteNames.resize(sprites.size());
+        }
+        Ref<Texture> texture = (spriteSheet->GetTextureHandle() != AssetHandle(0))
+            ? assetManager->GetAsset<Texture>(spriteSheet->GetTextureHandle()) : nullptr;
+
+
+                        ImGui::Spacing();
+                        std::string textureLabel = spriteSheet->GetTextureHandle() == AssetHandle(0) ? "Drop Texture Here" : "Texture Loaded";
+
+                        ImGui::Button(textureLabel.c_str(), ImVec2(220.0f, 0.0f));
+                        if (ImGui::BeginDragDropTarget())
+                        {
+                            if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload("content_browser_item"))
+                            {
+                                if (payload->Data && payload->DataSize == sizeof(AssetHandle))
+                                {
+                                    const AssetHandle droppedHandle = *static_cast<const AssetHandle *>(payload->Data);
+                                    const AssetMetaData &droppedMetadata = assetManager->GetMetaData(droppedHandle);
+                                    if (droppedMetadata.type == AssetType::Texture)
+                                    {
+                                        spriteSheet->SetTextureHandle(droppedHandle);
+                                        spriteSheet->SetDirtyFlag(true);
+                                    }
+                                }
+                            }
+                            ImGui::EndDragDropTarget();
+                        }
+
+                        ImGui::SameLine();
+                        if (ImGui::Button("Clear Texture"))
+                        {
+                            spriteSheet->SetTextureHandle(AssetHandle(0));
+                            spriteSheet->SetDirtyFlag(true);
+                        }
+
+                        ImGui::Text("Texture Handle: %llu", static_cast<unsigned long long>(static_cast<uint64_t>(spriteSheet->GetTextureHandle())));
+
+                        glm::vec2 atlasSize = spriteSheet->GetAtlasSize();
+                        if (ImGui::DragFloat2("Atlas Cell Size", &atlasSize.x, 1.0f, 1.0f, 8192.0f, "%.0f"))
+                        {
+                            spriteSheet->SetAtlasSize(atlasSize);
+                            spriteSheet->SetDirtyFlag(true);
+                        }
+
+                        const glm::vec2 uvMin = glm::min(state.selectionStartUV, state.selectionEndUV);
+                        const glm::vec2 uvMax = glm::max(state.selectionStartUV, state.selectionEndUV);
+
+                        ImGui::Text("Selected UV0: %.3f, %.3f", uvMin.x, uvMin.y);
+                        ImGui::Text("Selected UV1: %.3f, %.3f", uvMax.x, uvMax.y);
+
+                        const bool hasValidSelectionArea = uvMax.x > uvMin.x && uvMax.y > uvMin.y;
+                        const bool editingSelectedSprite = state.selectedSpriteIndex >= 0 && state.selectedSpriteIndex < static_cast<int>(sprites.size());
+                        if (editingSelectedSprite && ImGui::Button("Apply To Selected"))
+                        {
+                            if (hasValidSelectionArea)
+                            {
+                                auto &selectedSprite = sprites[static_cast<size_t>(state.selectedSpriteIndex)];
+                                selectedSprite.uv0 = uvMin;
+                                selectedSprite.uv1 = uvMax;
+                                spriteSheet->SetDirtyFlag(true);
+                            }
+                        }
+                        else if (!editingSelectedSprite)
+                        {
+                            ImGui::TextDisabled("Selection auto-adds on mouse release");
+                        }
+
+                        ImGui::SameLine();
+                        if (ImGui::Button("Remove Selected") && state.selectedSpriteIndex >= 0 && state.selectedSpriteIndex < static_cast<int>(sprites.size()))
+                        {
+                            sprites.erase(sprites.begin() + state.selectedSpriteIndex);
+                            state.spriteNames.erase(state.spriteNames.begin() + state.selectedSpriteIndex);
+                            state.selectedSpriteIndex = -1;
+                            state.renamingSpriteIndex = -1;
+                            spriteSheet->SetDirtyFlag(true);
+                        }
+
+                        ImGui::BeginChild("##sprite_sheet_sprite_list", ImVec2(0.0f, 130.0f), ImGuiChildFlags_Borders);
+                        for (size_t i = 0; i < sprites.size(); ++i)
+                        {
+                            const auto &sprite = sprites[i];
+                            const bool selected = state.selectedSpriteIndex == static_cast<int>(i);
+                            const std::string rowLabel = std::format("{}##sprite_row_{}", state.spriteNames[i], i);
+                            if (ImGui::Selectable(rowLabel.c_str(), selected))
+                            {
+                                state.selectedSpriteIndex = static_cast<int>(i);
+                                state.selectionStartUV = sprite.uv0;
+                                state.selectionEndUV = sprite.uv1;
+                                state.renamingSpriteIndex = state.selectedSpriteIndex;
+                                std::strncpy(state.renameBuffer, state.spriteNames[i].c_str(), sizeof(state.renameBuffer) - 1);
+                                state.renameBuffer[sizeof(state.renameBuffer) - 1] = '\0';
+                            }
+
+                            if (ImGui::BeginDragDropSource())
+                            {
+                                SpriteSheetSpritePayload payload;
+                                payload.spriteSheetHandle = spriteSheet->handle;
+                                payload.textureHandle = spriteSheet->GetTextureHandle();
+                                payload.spriteIndex = static_cast<uint32_t>(i);
+                                payload.uv0 = sprite.uv0;
+                                payload.uv1 = sprite.uv1;
+
+                                ImGui::SetDragDropPayload("sprite_sheet_item", &payload, sizeof(payload));
+                                ImGui::Text("Sprite %zu", i);
+                                ImGui::EndDragDropSource();
+                            }
+
+                            ImGui::SameLine();
+                            ImGui::TextDisabled("(%.3f, %.3f) -> (%.3f, %.3f)", sprite.uv0.x, sprite.uv0.y, sprite.uv1.x, sprite.uv1.y);
+                        }
+                        ImGui::EndChild();
+
+                        const bool canMoveUp = state.selectedSpriteIndex > 0 && state.selectedSpriteIndex < static_cast<int>(sprites.size());
+                        if (!canMoveUp)
+                        {
+                            ImGui::BeginDisabled();
+                        }
+
+                        if (ImGui::Button("Move Up"))
+                        {
+                            const int i = state.selectedSpriteIndex;
+                            std::swap(sprites[static_cast<size_t>(i)], sprites[static_cast<size_t>(i - 1)]);
+                            std::swap(state.spriteNames[static_cast<size_t>(i)], state.spriteNames[static_cast<size_t>(i - 1)]);
+                            state.selectedSpriteIndex = i - 1;
+                            spriteSheet->SetDirtyFlag(true);
+                        }
+
+                        if (!canMoveUp)
+                        {
+                            ImGui::EndDisabled();
+                        }
+
+                        ImGui::SameLine();
+                        const bool canMoveDown = state.selectedSpriteIndex >= 0 && state.selectedSpriteIndex < static_cast<int>(sprites.size()) - 1;
+                        if (!canMoveDown)
+                        {
+                            ImGui::BeginDisabled();
+                        }
+
+                        if (ImGui::Button("Move Down"))
+                        {
+                            const int i = state.selectedSpriteIndex;
+                            std::swap(sprites[static_cast<size_t>(i)], sprites[static_cast<size_t>(i + 1)]);
+                            std::swap(state.spriteNames[static_cast<size_t>(i)], state.spriteNames[static_cast<size_t>(i + 1)]);
+                            state.selectedSpriteIndex = i + 1;
+                            spriteSheet->SetDirtyFlag(true);
+                        }
+                        if (!canMoveDown)
+                        {
+                            ImGui::EndDisabled();
+                        }
+
+                        if (state.selectedSpriteIndex >= 0 && state.selectedSpriteIndex < static_cast<int>(sprites.size()))
+                        {
+                            if (state.renamingSpriteIndex != state.selectedSpriteIndex)
+                            {
+                                state.renamingSpriteIndex = state.selectedSpriteIndex;
+                                std::strncpy(state.renameBuffer, state.spriteNames[static_cast<size_t>(state.selectedSpriteIndex)].c_str(),
+                                    sizeof(state.renameBuffer) - 1);
+
+                                state.renameBuffer[sizeof(state.renameBuffer) - 1] = '\0';
+                            }
+
+                            if (ImGui::InputText("Sprite Name", state.renameBuffer, sizeof(state.renameBuffer)))
+                            {
+                                state.spriteNames[static_cast<size_t>(state.selectedSpriteIndex)] = state.renameBuffer;
+                            }
+
+                            auto &sprite = sprites[static_cast<size_t>(state.selectedSpriteIndex)];
+                            glm::vec2 selectedUv0 = sprite.uv0;
+                            glm::vec2 selectedUv1 = sprite.uv1;
+                            if (ImGui::DragFloat2("Sprite UV0", &selectedUv0.x, 0.001f, 0.0f, 1.0f, "%.3f")
+                                || ImGui::DragFloat2("Sprite UV1", &selectedUv1.x, 0.001f, 0.0f, 1.0f, "%.3f"))
+                            {
+                                sprite.uv0 = glm::clamp(glm::min(selectedUv0, selectedUv1), glm::vec2(0.0f), glm::vec2(1.0f));
+                                sprite.uv1 = glm::clamp(glm::max(selectedUv0, selectedUv1), glm::vec2(0.0f), glm::vec2(1.0f));
+                                state.selectionStartUV = sprite.uv0;
+                                state.selectionEndUV = sprite.uv1;
+                                spriteSheet->SetDirtyFlag(true);
+                            }
+                        }
+
+                        ImGui::Separator();
+                        ImGui::DragInt("Grid Columns", &state.gridColumns, 1.0f, 1, 512);
+                        ImGui::DragInt("Grid Rows", &state.gridRows, 1.0f, 1, 512);
+                        ImGui::Checkbox("Enable Snapping", &state.snappingEnabled);
+
+                        if (state.snappingEnabled)
+                        {
+                            ImGui::Checkbox("Snap To Grid", &state.snapToGrid);
+                            if (!state.snapToGrid)
+                            {
+                                ImGui::DragFloat("Snap Step U", &state.snapStepU, 0.001f, 0.001f, 1.0f, "%.3f");
+                                ImGui::DragFloat("Snap Step V", &state.snapStepV, 0.001f, 0.001f, 1.0f, "%.3f");
+                            }
+                        }
+
+                        if (ImGui::Button("Auto Slice Grid"))
+                        {
+                            sprites.clear();
+                            state.spriteNames.clear();
+                            state.selectedSpriteIndex = -1;
+
+                            const int cols = std::max(state.gridColumns, 1);
+                            const int rows = std::max(state.gridRows, 1);
+                            const float cellU = 1.0f / static_cast<float>(cols);
+                            const float cellV = 1.0f / static_cast<float>(rows);
+
+                            for (int y = 0; y < rows; ++y)
+                            {
+                                for (int x = 0; x < cols; ++x)
+                                {
+                                    const glm::vec2 blockUV0 = { x * cellU, y * cellV };
+                                    const glm::vec2 blockUV1 = { (x + 1) * cellU, (y + 1) * cellV };
+                                    sprites.push_back({ blockUV0, blockUV1 });
+                                    state.spriteNames.push_back(std::format("Sprite {}", sprites.size() - 1));
+                                }
+                            }
+
+                            if (texture && texture->GetWidth() > 0 && texture->GetHeight() > 0)
+                            {
+                                spriteSheet->SetAtlasSize({ static_cast<float>(texture->GetWidth()) / static_cast<float>(cols),
+                                     static_cast<float>(texture->GetHeight()) / static_cast<float>(rows) });
+                            }
+
+                            spriteSheet->SetDirtyFlag(true);
+                        }
+
+                        ImGui::SameLine();
+                        if (ImGui::Button("Clear Sprites"))
+                        {
+                            sprites.clear();
+                            state.spriteNames.clear();
+                            state.selectedSpriteIndex = -1;
+                            spriteSheet->SetDirtyFlag(true);
+                        }
+
+                        ImGui::Text("Total Sprites: %zu", sprites.size());
+    }
+
+    void AssetEditorPanel::DrawAnimation2DInspector(UI::AssetEditorData &assetData)
+    {
+        if (!assetData.asset || !assetData.asset->IsReady())
+            return;
+        Ref<Animation2D> anim = assetData.asset->As<Animation2D>();
+        if (!anim)
+            return;
+        auto assetManager = AssetManager::GetInstance();
+        Animation2DEditorState &st = s_Anim2DEditorState[static_cast<uint64_t>(anim->handle)];
+        const int frameCount = static_cast<int>(anim->frames.size());
+        const float fps = std::max(anim->fps, 0.001f);
+        (void)frameCount; (void)fps;
+
+                            // Name
+                            {
+                                char nameBuf[256];
+                                std::strncpy(nameBuf, anim->name.c_str(), sizeof(nameBuf));
+                                ImGui::SetNextItemWidth(-1.0f);
+                                if (ImGui::InputText("##anim2d_name", nameBuf, sizeof(nameBuf)))
+                                {
+                                    anim->name = nameBuf;
+                                    anim->SetDirtyFlag(true);
+                                }
+                                ImGui::SameLine(0.0f, 4.0f);
+                                ImGui::TextDisabled("Name");
+                            }
+
+                            // FPS + Loop
+                            ImGui::Spacing();
+                            float fps2 = anim->fps;
+                            ImGui::SetNextItemWidth(-60.0f);
+                            if (ImGui::DragFloat("##anim2d_fps", &fps2, 0.5f, 0.1f, 240.0f, "FPS: %.1f"))
+                            {
+                                anim->fps = fps2;
+                                anim->SetDirtyFlag(true);
+                            }
+                            ImGui::SameLine();
+                            bool loop2 = anim->loop;
+                            if (ImGui::Checkbox("Loop##anim2d_loop", &loop2))
+                            {
+                                anim->loop = loop2;
+                                anim->SetDirtyFlag(true);
+                            }
+
+                            ImGui::Separator();
+
+                            // Texture drop zone
+                            ImGui::TextDisabled("Texture");
+                            const std::string texLabel = (anim->textureHandle != AssetHandle(0)) ? "Texture Loaded" : "Drop Texture Here";
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.18f, 0.24f, 1.0f));
+                            ImGui::Button(texLabel.c_str(), ImVec2(-1.0f, 28.0f));
+                            ImGui::PopStyleColor();
+                            if (ImGui::BeginDragDropTarget())
+                            {
+                                if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_CONTENT_BROWSER_ITEM))
+                                {
+                                    const AssetHandle handle = *static_cast<const AssetHandle *>(payload->Data);
+                                    const AssetMetaData &md = AssetManager::GetInstance()->GetMetaData(handle);
+                                    if (md.type == AssetType::Texture)
+                                    {
+                                        anim->textureHandle = handle;
+                                        anim->SetDirtyFlag(true);
+                                    }
+                                }
+                                ImGui::EndDragDropTarget();
+                            }
+                            ImGui::TextDisabled("Handle: %llu", static_cast<uint64_t>(anim->textureHandle));
+
+                            ImGui::Separator();
+
+                            // Frame drop zone
+                            ImGui::TextDisabled("Frames (%d)", frameCount);
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.14f, 0.28f, 1.0f));
+                            ImGui::Button("Drop Sprites / SpriteSheet##anim2d_drop", ImVec2(-1.0f, 32.0f));
+                            ImGui::PopStyleColor();
+                            if (ImGui::BeginDragDropTarget())
+                            {
+                                if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_SPRITE_SHEET_ITEM))
+                                {
+                                    if (payload->Data && payload->DataSize == sizeof(SpriteSheetSpritePayload))
+                                    {
+                                        const auto sp = *static_cast<const SpriteSheetSpritePayload *>(payload->Data);
+                                        Animation2D::Frame f; f.uv0 = sp.uv0; f.uv1 = sp.uv1;
+                                        std::swap(f.uv0.y, f.uv1.y);
+                                        anim->frames.push_back(f);
+                                        if (anim->textureHandle == AssetHandle(0)) anim->textureHandle = sp.textureHandle;
+                                        anim->SetDirtyFlag(true);
+                                    }
+                                }
+                                else if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_CONTENT_BROWSER_ITEM))
+                                {
+                                    if (payload->Data && payload->DataSize == sizeof(AssetHandle))
+                                    {
+                                        const AssetHandle handle = *static_cast<AssetHandle *>(payload->Data);
+                                        const auto &md = AssetManager::GetInstance()->GetMetaData(handle);
+                                        if (md.type == AssetType::SpriteSheet)
+                                        {
+                                            Ref<SpriteSheet> ss = assetManager->GetAsset<SpriteSheet>(handle);
+                                            if (ss)
+                                            {
+                                                for (const auto &sp : ss->GetSprites())
+                                                {
+                                                    Animation2D::Frame f; f.uv0 = sp.uv0; f.uv1 = sp.uv1;
+                                                    std::swap(f.uv0.y, f.uv1.y);
+                                                    anim->frames.push_back(f);
+                                                }
+                                                if (anim->textureHandle == AssetHandle(0)) anim->textureHandle = ss->GetTextureHandle();
+                                                anim->SetDirtyFlag(true);
+                                            }
+                                        }
+                                    }
+                                }
+                                ImGui::EndDragDropTarget();
+                            }
+
+                            // Frame list
+                            if (ImGui::BeginChild("##anim2d_frame_list", ImVec2(0.0f, -36.0f), ImGuiChildFlags_Borders))
+                            {
+                                for (int i = 0; i < frameCount; ++i)
+                                {
+                                    auto &f = anim->frames[static_cast<size_t>(i)];
+                                    ImGui::PushID(i);
+                                    const bool sel = (i == st.previewFrame);
+                                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.2f, 0.5f, 0.3f, 0.7f));
+                                    if (ImGui::Selectable(std::format("Frame {}##anim2d_fsel", i).c_str(), sel))
+                                    {
+                                        st.previewFrame = i;
+                                        st.playbackTime = i / fps;
+                                        st.playing = false;
+                                    }
+                                    ImGui::PopStyleColor();
+                                    ImGui::SameLine();
+                                    ImGui::TextDisabled("(%.2f,%.2f)→(%.2f,%.2f)", f.uv0.x, f.uv0.y, f.uv1.x, f.uv1.y);
+                                    ImGui::SameLine();
+                                    if (ImGui::SmallButton("X##anim2d_del"))
+                                    {
+                                        anim->frames.erase(anim->frames.begin() + i);
+                                        anim->SetDirtyFlag(true);
+                                        if (st.previewFrame >= static_cast<int>(anim->frames.size()))
+                                            st.previewFrame = std::max(0, static_cast<int>(anim->frames.size()) - 1);
+                                        ImGui::PopID();
+                                        break;
+                                    }
+                                    ImGui::PopID();
+                                }
+                            }
+                            ImGui::EndChild();
+
+                            if (ImGui::Button("+ Empty##anim2d_add")) { anim->frames.push_back({}); anim->SetDirtyFlag(true); }
+                            ImGui::SameLine();
+                            if (ImGui::Button("Clear##anim2d_clear")) { anim->frames.clear(); anim->SetDirtyFlag(true); st.previewFrame = 0; st.playbackTime = 0.0f; st.playing = false; }
+    }
+
+    void AssetEditorPanel::DrawAnimatorControllerInspector(UI::AssetEditorData &assetData)
+    {
+        if (!assetData.asset || !assetData.asset->IsReady())
+            return;
+        Ref<AnimatorController> animator = assetData.asset->As<AnimatorController>();
+        if (!animator)
+            return;
+        auto assetManager = AssetManager::GetInstance();
+        AnimatorControllerEditorState &ui = s_AnimatorControllerEditorState[static_cast<uint64_t>(animator->handle)];
+        if (ImGui::BeginTabBar("##ac_tabs"))
+        {
+            if (ImGui::BeginTabItem("Inspector"))
+            {
+                AnimatorEditor::DrawAnimatorControllerInspectorTab(animator, assetManager, ui);
+                AnimatorEditor::DrawAnimatorControllerConditions(animator, ui);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Parameters"))
+            {
+                AnimatorEditor::DrawAnimatorControllerParamsTab(animator);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Layers"))
+            {
+                AnimatorEditor::DrawAnimatorControllerLayersTab(animator, assetManager);
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
+    }
+
+    void AssetEditorPanel::DrawMaterial2DInspector(UI::AssetEditorData &assetData)
+    {
+        if (!assetData.asset || !assetData.asset->IsReady())
+            return;
+        Ref<Material2D> material2D = assetData.asset->As<Material2D>();
+        if (!material2D)
+            return;
+        auto assetManager = AssetManager::GetInstance();
+        (void)assetManager;
+
+        if (!m_EditorLayer || !m_EditorLayer->GetActiveProject())
+        {
+            return;
+        }
+
+                        const char *materialTypeLabel = material2D->data.type == MATERIAL_2D_TYPE_LIT ? "Lit" : "Unlit";
+                        if (ImGui::BeginCombo("Material Type", materialTypeLabel))
+                        {
+                            if (ImGui::Selectable("Unlit", material2D->data.type == MATERIAL_2D_TYPE_UNLIT))
+                            {
+                                material2D->data.type = MATERIAL_2D_TYPE_UNLIT;
+                                material2D->SetDirtyFlag(true);
+                            }
+
+                            if (ImGui::Selectable("Lit",
+                                material2D->data.type == MATERIAL_2D_TYPE_LIT))
+                            {
+                                material2D->data.type = MATERIAL_2D_TYPE_LIT;
+                                material2D->SetDirtyFlag(true);
+                            }
+
+                            ImGui::EndCombo();
+                        }
+
+                        if (ImGui::ColorEdit4("Base Color", &material2D->data.baseColor.x))
+                        {
+                            material2D->SetDirtyFlag(true);
+                        }
+
+                        if (ImGui::ColorEdit4("Additive Color", &material2D->data.additiveColor.x))
+                        {
+                            material2D->SetDirtyFlag(true);
+                        }
+
+                        if (ImGui::DragFloat2("Tiling", &material2D->data.tilingFactor.x, 0.025f))
+                        {
+                            material2D->SetDirtyFlag(true);
+                        }
+
+                        UI::DrawTexturePreviewDropTarget("Texture Preview", material2D->textureHandle, [&]()
+                        {
+                            material2D->SetDirtyFlag(true);
+                        }, [this](AssetHandle handle)
+                        {
+                            if (m_EditorLayer)
+                                m_EditorLayer->RevealAssetInContentBrowser(handle);
+                        });
+    }
+
+    void AssetEditorPanel::DrawAnimatorController2DInspector(UI::AssetEditorData &assetData)
+    {
+        if (!assetData.asset || !assetData.asset->IsReady())
+            return;
+        Ref<AnimatorController2D> ctrl = assetData.asset->As<AnimatorController2D>();
+        if (!ctrl)
+            return;
+
+        auto project = m_EditorLayer->GetActiveProject();
+                        auto assetManager = AssetManager::GetInstance();
+
+                        ImGui::Text("Animator Controller 2D");
+                        ImGui::Separator();
+
+                        // Default State
+                        {
+                            char defBuf[256];
+                            std::strncpy(defBuf, ctrl->defaultState.c_str(), sizeof(defBuf));
+                            if (ImGui::InputText("Default State##ac2d_default", defBuf, sizeof(defBuf)))
+                            {
+                                ctrl->defaultState = defBuf;
+                                ctrl->SetDirtyFlag(true);
+                            }
+                        }
+
+                        // ==== States ====
+                        if (ImGui::CollapsingHeader("States##ac2d_states", ImGuiTreeNodeFlags_DefaultOpen))
+                        {
+                            for (int i = 0; i < static_cast<int>(ctrl->states.size()); ++i)
+                            {
+                                auto &state = ctrl->states[static_cast<size_t>(i)];
+                                ImGui::PushID(i);
+
+                                ImGui::SetNextItemWidth(150);
+                                char nameBuf[256];
+                                std::strncpy(nameBuf, state.name.c_str(), sizeof(nameBuf));
+                                if (ImGui::InputText("Name##s_name", nameBuf, sizeof(nameBuf)))
+                                {
+                                    state.name = nameBuf;
+                                    ctrl->SetDirtyFlag(true);
+                                }
+                                ImGui::SameLine();
+
+                                AssetHandle anim2dHandle = state.GetAnimationAssetHandle();
+                                std::string anim2dLabel = assetManager->GetAssetDisplayName(anim2dHandle);
+                                if (UI::DrawAssetDropTarget("Anim2D", anim2dLabel.c_str(), { AssetType::Animation2D }, &anim2dHandle, assetManager))
+                                {
+                                    state.SetAnimationHandle(anim2dHandle);
+                                    ctrl->SetDirtyFlag(true);
+                                }
+
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton("Remove##s_rem"))
+                                {
+                                    ctrl->states.erase(ctrl->states.begin() + i);
+                                    ctrl->SetDirtyFlag(true);
+                                    ImGui::PopID();
+                                    break;
+                                }
+
+                                ImGui::PopID();
+                            }
+
+                            if (ImGui::Button("+ Add State##ac2d_add_state"))
+                            {
+                                AnimState2D s;
+                                s.name = "NewState";
+                                s.editorPos = { 100.0f + 120.0f * static_cast<float>(ctrl->states.size()), 100.0f };
+                                ctrl->states.push_back(s);
+                                ctrl->SetDirtyFlag(true);
+                            }
+                        }
+
+                        // ==== Parameters ====
+                        if (ImGui::CollapsingHeader("Parameters##ac2d_params", ImGuiTreeNodeFlags_DefaultOpen))
+                        {
+                            for (auto it = ctrl->params.begin(); it != ctrl->params.end(); ++it)
+                            {
+                                auto &p = it->second;
+                                ImGui::PushID(it->first.c_str());
+
+                                ImGui::SetNextItemWidth(120);
+                                char pNameBuf[256];
+                                std::strncpy(pNameBuf, p.name.c_str(), sizeof(pNameBuf));
+                                if (ImGui::InputText("##p_name", pNameBuf, sizeof(pNameBuf)))
+                                {
+                                    p.name = pNameBuf;
+                                    ctrl->SetDirtyFlag(true);
+                                }
+                                ImGui::SameLine();
+
+                                // Type selector
+                                int typeIdx = static_cast<int>(p.type);
+                                ImGui::SetNextItemWidth(70);
+                                if (ImGui::Combo("##p_type", &typeIdx, s_ParamTypeNames, 4))
+                                {
+                                    p.type = static_cast<AnimParam::Type>(typeIdx);
+                                    ctrl->SetDirtyFlag(true);
+                                }
+                                ImGui::SameLine();
+
+                                // Value
+                                switch (p.type)
+                                {
+                                    case AnimParam::Type::Float:
+                                    ImGui::SetNextItemWidth(80);
+                                    if (ImGui::DragFloat("##p_float", &p.floatVal, 0.01f)) ctrl->SetDirtyFlag(true);
+                                    break;
+                                    case AnimParam::Type::Int:
+                                    ImGui::SetNextItemWidth(80);
+                                    if (ImGui::DragInt("##p_int", &p.intVal)) ctrl->SetDirtyFlag(true);
+                                    break;
+                                    case AnimParam::Type::Bool:
+                                    if (ImGui::Checkbox("##p_bool", &p.boolVal)) ctrl->SetDirtyFlag(true);
+                                    break;
+                                    case AnimParam::Type::String:
+                                    {
+                                        char strbuf[256];
+                                        std::strncpy(strbuf, p.strVal.c_str(), sizeof(strbuf));
+                                        ImGui::SetNextItemWidth(100);
+                                        if (ImGui::InputText("##p_str", strbuf, sizeof(strbuf)))
+                                        {
+                                            p.strVal = strbuf;
+                                            ctrl->SetDirtyFlag(true);
+                                        }
+                                    }
+                                    break;
+                                    default: break;
+                                }
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton("X##p_del"))
+                                {
+                                    it = ctrl->params.erase(it);
+                                    ctrl->SetDirtyFlag(true);
+                                    ImGui::PopID();
+                                    break;
+                                }
+
+                                ImGui::PopID();
+                            }
+
+                            if (ImGui::Button("+ Float##p_addf"))
+                            {
+                                ctrl->params["NewFloat"] = {.name = "NewFloat", .type = AnimParam::Type::Float}; ctrl->SetDirtyFlag(true);
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("+ Bool##p_addb"))
+                            {
+                                ctrl->params["NewBool"] = {.name = "NewBool", .type = AnimParam::Type::Bool}; ctrl->SetDirtyFlag(true);
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("+ Int##p_addi"))
+                            {
+                                ctrl->params["NewInt"] = {.name = "NewInt", .type = AnimParam::Type::Int}; ctrl->SetDirtyFlag(true);
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("+ String##p_adds"))
+                            {
+                                ctrl->params["NewString"] = {.name = "NewString", .type = AnimParam::Type::String}; ctrl->SetDirtyFlag(true);
+                            }
+                        }
+
+                        // ==== Transitions ====
+                        if (ImGui::CollapsingHeader("Transitions##ac2d_trans"))
+                        {
+                            for (int i = 0; i < static_cast<int>(ctrl->transitions.size()); ++i)
+                            {
+                                auto &tr = ctrl->transitions[static_cast<size_t>(i)];
+                                ImGui::PushID(i);
+
+                                char fromBuf[256], toBuf[256];
+                                std::strncpy(fromBuf, tr.fromState.c_str(), sizeof(fromBuf));
+                                std::strncpy(toBuf, tr.toState.c_str(), sizeof(toBuf));
+                                ImGui::SetNextItemWidth(110);
+                                if (ImGui::InputText("From##tr_from", fromBuf, sizeof(fromBuf)))
+                                {
+                                    tr.fromState = fromBuf; ctrl->SetDirtyFlag(true);
+                                }
+
+                                ImGui::SameLine();
+                                ImGui::TextUnformatted("->");
+                                ImGui::SameLine();
+                                ImGui::SetNextItemWidth(110);
+
+                                if (ImGui::InputText("To##tr_to", toBuf, sizeof(toBuf)))
+                                {
+                                    tr.toState = toBuf; ctrl->SetDirtyFlag(true);
+                                }
+
+                                ImGui::SameLine();
+                                if (ImGui::Checkbox("Exit Time##tr_et", &tr.hasExitTime)) ctrl->SetDirtyFlag(true);
+                                if (tr.hasExitTime)
+                                {
+                                    ImGui::SameLine();
+                                    ImGui::SetNextItemWidth(60);
+                                    if (ImGui::DragFloat("##tr_etv", &tr.exitTime, 0.01f, 0.0f, 1.0f))
+                                    {
+                                        ctrl->SetDirtyFlag(true);
+                                    }
+                                }
+
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton("X##tr_del"))
+                                {
+                                    ctrl->transitions.erase(ctrl->transitions.begin() + i);
+                                    ctrl->SetDirtyFlag(true);
+                                    ImGui::PopID();
+                                    break;
+                                }
+
+                                // Conditions
+                                ImGui::Indent(16.0f);
+                                for (int ci = 0; ci < static_cast<int>(tr.conditions.size()); ++ci)
+                                {
+                                    auto &cond = tr.conditions[static_cast<size_t>(ci)];
+                                    ImGui::PushID(ci);
+
+                                    char cParamBuf[256];
+                                    std::strncpy(cParamBuf, cond.paramName.c_str(), sizeof(cParamBuf));
+                                    ImGui::SetNextItemWidth(110);
+                                    if (ImGui::InputText("Param##cond_p", cParamBuf, sizeof(cParamBuf)))
+                                    {
+                                        cond.paramName = cParamBuf; ctrl->SetDirtyFlag(true);
+                                    }
+                                    ImGui::SameLine();
+                                    int  opIdx = static_cast<int>(cond.op);
+                                    ImGui::SetNextItemWidth(50);
+                                    if (ImGui::Combo("##cond_op", &opIdx, s_ConditionOpNames, 6))
+                                    {
+                                        cond.op = static_cast<AnimCondition::Op>(opIdx);
+                                        ctrl->SetDirtyFlag(true);
+                                    }
+                                    ImGui::SameLine();
+
+                                    const AnimParam *param = ctrl->GetParam(cond.paramName);
+                                    if (param)
+                                    {
+                                        switch (param->type)
+                                        {
+                                            case AnimParam::Type::Float:
+                                            ImGui::SetNextItemWidth(70);
+                                            if (ImGui::DragFloat("##cond_fval", &cond.floatThreshold, 0.01f)) ctrl->SetDirtyFlag(true);
+                                            break;
+                                            case AnimParam::Type::Int:
+                                            ImGui::SetNextItemWidth(70);
+                                            if (ImGui::DragInt("##cond_ival", &cond.intThreshold)) ctrl->SetDirtyFlag(true);
+                                            break;
+                                            case AnimParam::Type::Bool:
+                                            if (ImGui::Checkbox("##cond_bval", &cond.boolThreshold)) ctrl->SetDirtyFlag(true);
+                                            break;
+                                            case AnimParam::Type::String:
+                                            {
+                                                char sbuf[256];
+                                                std::strncpy(sbuf, cond.strThreshold.c_str(), sizeof(sbuf));
+                                                ImGui::SetNextItemWidth(90);
+                                                if (ImGui::InputText("##cond_sval", sbuf, sizeof(sbuf)))
+                                                {
+                                                    cond.strThreshold = sbuf; ctrl->SetDirtyFlag(true);
+                                                }
+                                            }
+                                            break;
+                                            default: break;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        ImGui::SetNextItemWidth(70);
+                                        if (ImGui::DragFloat("##cond_fval2", &cond.floatThreshold, 0.01f))
+                                        {
+                                            ctrl->SetDirtyFlag(true);
+                                        }
+                                    }
+
+                                    ImGui::SameLine();
+                                    if (ImGui::SmallButton("X##cond_del"))
+                                    {
+                                        tr.conditions.erase(tr.conditions.begin() + ci);
+                                        ctrl->SetDirtyFlag(true);
+                                        ImGui::PopID();
+                                        break;
+                                    }
+                                    ImGui::PopID();
+                                }
+                                if (ImGui::SmallButton("+ Condition##cond_add"))
+                                {
+                                    tr.conditions.push_back({});
+                                    ctrl->SetDirtyFlag(true);
+                                }
+                                ImGui::Unindent(16.0f);
+
+                                ImGui::PopID();
+                                ImGui::Separator();
+                            }
+
+                            if (ImGui::Button("+ Add Transition##tr_add"))
+                            {
+                                AnimTransition tr;
+                                if (!ctrl->states.empty())
+                                {
+                                    tr.fromState = ctrl->states[0].name;
+                                    tr.toState = ctrl->states.size() > 1 ? ctrl->states[1].name : "";
+                                }
+                                ctrl->transitions.push_back(tr);
+                                ctrl->SetDirtyFlag(true);
+                            }
+                        }
+    }
+
+    void AssetEditorPanel::DrawTerrainDataInspector(UI::AssetEditorData &assetData)
+    {
+        if (!assetData.asset || !assetData.asset->IsReady())
+            return;
+        Ref<TerrainData> terrain = assetData.asset->As<TerrainData>();
+        if (!terrain)
+            return;
+
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 4.0f));
+
+                    if (ImGui::TreeNodeEx("Terrain Data Properties", ImGuiTreeNodeFlags_DefaultOpen))
+                    {
+                        int res = static_cast<int>(terrain->resolution);
+                        if (UI::DrawIntControl("Resolution", &res, 1, 16, 2048))
+                        {
+                            terrain->resolution = static_cast<uint32_t>(std::max(16, res));
+                            terrain->InitFlat(terrain->resolution, terrain->worldSize, terrain->maxHeight);
+                            terrain->SetDirtyFlag(true);
+                            terrain->NotifyChange();
+                        }
+
+                        if (UI::DrawFloatControl("World Size", &terrain->worldSize, 1.0f, 1.0f, 10000.0f))
+                        {
+                            terrain->SetDirtyFlag(true);
+                            terrain->NotifyChange();
+                        }
+
+                        if (UI::DrawFloatControl("Max Height", &terrain->maxHeight, 1.0f, 0.0f, 5000.0f))
+                        {
+                            terrain->SetDirtyFlag(true);
+                            terrain->NotifyChange();
+                        }
+
+                        auto assetManager = AssetManager::GetInstance();
+                        std::string label = assetManager ? assetManager->GetAssetDisplayName(terrain->heightmapTextureHandle) : "";
+                        if (label.empty())
+                        {
+                            label = "None";
+                        }
+
+                        UI::DrawButtonWithColumn("Heightmap Texture", label.c_str(), nullptr, [&, this]()
+                        {
+                            if (ImGui::BeginDragDropTarget())
+                            {
+                                if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(DND_PAYLOAD_CONTENT_BROWSER_ITEM))
+                                {
+                                    LOG_ASSERT(payload->DataSize == sizeof(AssetHandle), "WRONG ITEM, that should be an asset handle");
+                                    AssetHandle handle = *static_cast<AssetHandle *>(payload->Data);
+                                    AssetMetaData metadata = assetManager->GetMetaData(handle);
+                                    if (metadata.type == AssetType::Texture)
+                                    {
+                                        terrain->LoadFromTexture(handle);
+                                        terrain->SetDirtyFlag(true);
+                                        terrain->NotifyChange();
+                                    }
+                                }
+                                ImGui::EndDragDropTarget();
+                            }
+
+                            if (terrain->heightmapTextureHandle != AssetHandle(0))
+                            {
+                                ImGui::SameLine();
+                                if (ImGui::Button("X##ClearTex"))
+                                {
+                                    terrain->heightmapTextureHandle = AssetHandle(0);
+                                    terrain->SetDirtyFlag(true);
+                                    terrain->NotifyChange();
+                                }
+                            }
+                        });
+
+                        if (ImGui::Button("Rebuild Flat Terrain", ImVec2(-1.0f, 0.0f)))
+                        {
+                            terrain->InitFlat(terrain->resolution, terrain->worldSize, terrain->maxHeight);
+                            terrain->SetDirtyFlag(true);
+                            terrain->NotifyChange();
+                        }
+
+                        static float noiseFreq = 0.05f;
+                        static int noiseSeed = 1337;
+                        UI::DrawFloatControl("Noise Frequency", &noiseFreq, 0.05f, 0.001f, 5.0f);
+                        UI::DrawIntControl("Noise Seed", &noiseSeed, 1, 0, 99999);
+
+                        if (ImGui::Button("Generate Noise Terrain", ImVec2(-1.0f, 0.0f)))
+                        {
+                            TerrainBuilder::GenerateProcedural(*terrain, noiseFreq, noiseSeed);
+                            terrain->SetDirtyFlag(true);
+                            terrain->NotifyChange();
+                        }
+
+                        ImGui::TreePop();
+                    }
+
+                    ImGui::PopStyleVar();
+    }
+
 }

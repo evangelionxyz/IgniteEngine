@@ -8,7 +8,7 @@ namespace ignite
     void SceneRenderer::CompositePass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext,
         Ref<CameraRenderTarget> target, const CameraLens &lens, const PostProcessing &postProcessing,
         Ref<Texture> edgeTexture, Ref<Texture> bloomTexture, Ref<Texture> ssaoTexture, Ref<Texture> gizmoTexture, bool msaaResolved,
-        RenderTarget *targetFramebuffer, bool enableOutline, bool hasUI, bool hasDebug, Ref<Texture> sceneColorOverride)
+        RenderTarget *targetFramebuffer, bool enableOutline, bool hasUI, bool hasDebug, Ref<Texture> sceneColorOverride, Ref<Texture> autoExposureTexture)
     {
         IGN_PROFILE_FUNCTION();
 
@@ -55,20 +55,39 @@ namespace ignite
 
             if (m_WorldEnvironment)
             {
-                m_PostProcessingData.exposure = m_WorldEnvironment->exposure;
-                m_PostProcessingData.gamma = m_WorldEnvironment->gamma;
+                m_PostProcessingData.exposure = m_WorldEnvironment->exposure * postProcessing.colorGrading.exposure;
+                m_PostProcessingData.gamma = postProcessing.colorGrading.gamma;
 
                 m_PostProcessingData.fogColor = m_WorldEnvironment->fogColor;
                 m_PostProcessingData.fogDensity = m_WorldEnvironment->fogDensity;
                 m_PostProcessingData.fogStart = m_WorldEnvironment->fogStart;
                 m_PostProcessingData.fogEnd = m_WorldEnvironment->fogEnd;
+
+                m_PostProcessingData.volumetricFogParams = glm::vec4(
+                    m_WorldEnvironment->volumetricFog.enabled ? 1.0f : 0.0f,
+                    m_WorldEnvironment->volumetricFog.maxDistance,
+                    0.0f,
+                    m_WorldEnvironment->volumetricFog.lightShaftIntensity);
             }
             else
             {
-                m_PostProcessingData.exposure = 1.0f;
-                m_PostProcessingData.gamma = 2.2f;
+                m_PostProcessingData.exposure = postProcessing.colorGrading.exposure;
+                m_PostProcessingData.gamma = postProcessing.colorGrading.gamma;
                 m_PostProcessingData.fogDensity = 0.0f;
+                m_PostProcessingData.volumetricFogParams = glm::vec4(0.0f);
             }
+
+            if (postProcessing.autoExposure.enabled && !autoExposureTexture)
+            {
+                const float evBias = std::pow(2.0f, postProcessing.autoExposure.exposureCompensation);
+                m_PostProcessingData.exposure *= evBias;
+            }
+
+            const auto &cg = postProcessing.colorGrading;
+            m_PostProcessingData.colorGradingParams0 = glm::vec4(cg.temperature, cg.tint, cg.contrast, cg.saturation);
+            m_PostProcessingData.colorGradingLift = glm::vec4(cg.lift, cg.vibrance);
+            m_PostProcessingData.colorGradingGamma = glm::vec4(cg.gammaColor, cg.lutIntensity);
+            m_PostProcessingData.colorGradingGain = glm::vec4(cg.gain, cg.enabled ? 1.0f : 0.0f);
 
             // Pack active overlay presence bits into padding_fog (bit3=mask enabled, bit0=UI, bit1=Debug, bit2=Gizmo)
             // so composite.pixel.hlsl skips full-screen texture fetches for inactive overlay passes.
@@ -100,7 +119,7 @@ namespace ignite
             return;
 
         Ref<BindingSet> bindingSet = GetOrCreateCompositeBindingSet(compositePipeline->GetPipelineLayout(), target,
-            edgeTexture, bloomTexture, ssaoTexture, taaHistoryTexture, gizmoTexture, m_CompositePostProcessBuffer, m_CompositeSampler, msaaResolved, sceneColorOverride);
+            edgeTexture, bloomTexture, ssaoTexture, taaHistoryTexture, gizmoTexture, m_CompositePostProcessBuffer, m_CompositeSampler, msaaResolved, sceneColorOverride, autoExposureTexture);
         if (!bindingSet || !bindingSet->GetHandle())
             return;
 
@@ -240,6 +259,7 @@ namespace ignite
         layoutDesc.AddItem(BindingLayoutItem::TextureSRV(7)); // objectID
         layoutDesc.AddItem(BindingLayoutItem::TextureSRV(8)); // TAA history
         layoutDesc.AddItem(BindingLayoutItem::TextureSRV(9)); // gizmo
+        layoutDesc.AddItem(BindingLayoutItem::TextureSRV(10)); // auto exposure (1x1 R32F or white)
         layoutDesc.AddItem(BindingLayoutItem::VolatileConstantBuffer(0)); // post-process params
         layoutDesc.AddItem(BindingLayoutItem::Sampler(0)); // sampler
 
@@ -399,7 +419,7 @@ namespace ignite
     }
 
     Ref<BindingSet> SceneRenderer::GetOrCreateCompositeBindingSet(nri::PipelineLayout *pipelineLayout, Ref<CameraRenderTarget> target, Ref<Texture> edgeTexture,
-            Ref<Texture> bloomTexture, Ref<Texture> ssaoTexture, Ref<Texture> taaHistoryTexture, Ref<Texture> gizmoTexture, const ConstantBuffer &postProcessBuffer, nri::Descriptor *sampler, bool useResolvedScene, Ref<Texture> sceneColorOverride)
+            Ref<Texture> bloomTexture, Ref<Texture> ssaoTexture, Ref<Texture> taaHistoryTexture, Ref<Texture> gizmoTexture, const ConstantBuffer &postProcessBuffer, nri::Descriptor *sampler, bool useResolvedScene, Ref<Texture> sceneColorOverride, Ref<Texture> autoExposureTexture)
     {
         auto isTextureReady = [](const Ref<Texture> &tex) -> bool
         {
@@ -411,6 +431,7 @@ namespace ignite
         Ref<Texture> ssao = isTextureReady(ssaoTexture) ? ssaoTexture : Renderer::GetWhiteTexture();
         Ref<Texture> taaHistory = isTextureReady(taaHistoryTexture) ? taaHistoryTexture : Renderer::GetBlackTexture();
         Ref<Texture> gizmo = isTextureReady(gizmoTexture) ? gizmoTexture : Renderer::GetBlackTexture();
+        Ref<Texture> autoExp = isTextureReady(autoExposureTexture) ? autoExposureTexture : Renderer::GetWhiteTexture();
         Ref<Texture> rawDebug = target->debugRT ? target->debugRT->GetColorAttachment(0) : nullptr;
         Ref<Texture> debug = isTextureReady(rawDebug) ? rawDebug : Renderer::GetBlackTexture();
         Ref<Texture> rawWidget = target->widgetRT ? target->widgetRT->GetColorAttachment(0) : nullptr;
@@ -446,6 +467,7 @@ namespace ignite
             objectIDTex->GetShaderResourceView(),
             taaHistory->GetShaderResourceView(),
             gizmo->GetShaderResourceView(),
+            autoExp->GetShaderResourceView(),
             postProcessBuffer.GetDescriptor(),
             sampler
         };
@@ -468,6 +490,7 @@ namespace ignite
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(7, objectIDTex->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(8, taaHistory->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(9, gizmo->GetShaderResourceView()));
+        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(10, autoExp->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::ConstantBuffer(0, postProcessBuffer.GetDescriptor()));
         bindingSetDesc.AddItem(BindingSetItem::Sampler(0, sampler));
 

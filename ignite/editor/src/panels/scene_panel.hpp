@@ -77,7 +77,6 @@ namespace ignite
         void SortHierarchy(std::vector<Entity>& entities);
         int GetMaxParentDepth(Entity entity);
 
-        void RenderInspector();
         void UpdateCameraInput(float deltaTime);
         void DestroyEntity(Entity entity);
         void DuplicateSelectedEntity();
@@ -92,8 +91,16 @@ namespace ignite
 
         const std::unordered_map<UUID, Entity> &GetSelectedEntities() { return m_SelectedEntities; }
 
-        template<typename T, typename UIFunction>
-        void RenderComponent(const std::string &name, Entity entity, UIFunction uiFunction, bool allowedToRemove = true);
+        TerrainEditor &GetTerrainEditor() { return m_TerrainEditor; }
+        bool IsGameplayViewportVisible() const { return m_Data.sceneViewportGameplayVisible; }
+        void RequestUngroupFolder(UUID folderUUID) { m_PendingUngroupFolderUUID = folderUUID; }
+
+        // Interactive viewport collider bounds editing (Box / Sphere / Capsule / Plane)
+        void SetColliderEditMode(UUID entityUUID, CompType colliderType);
+        void ClearColliderEditMode();
+        bool IsEditingCollider(UUID entityUUID, CompType colliderType) const;
+        UUID GetColliderEditEntity() const { return m_ColliderEditEntityUUID; }
+        CompType GetColliderEditType() const { return m_ColliderEditType; }
 
         AABB ComputeEntityLocalBounds(Entity entity) const;
 
@@ -115,6 +122,9 @@ namespace ignite
         std::vector<UUID> m_PendingDeleteUUIDs;
         bool m_PendingGroupSelectionInFolder = false;
         UUID m_PendingUngroupFolderUUID = UUID(0);
+
+        UUID m_ColliderEditEntityUUID = UUID(0);
+        CompType m_ColliderEditType = CompType_Invalid;
 
         UUID m_RenamingEntityUUID = UUID(0);
         char m_RenameBuffer[256] = {};

@@ -217,7 +217,12 @@ namespace ignite
         return { u * canvasW, v * canvasH };
     }
 
-    void WidgetEditor::UIWidgetEditor(UI::AssetEditorData &assetData, EditorLayer *editorLayer)
+    namespace
+    {
+        std::unordered_map<uint64_t, WidgetPreviewState> s_WidgetEditorState;
+    }
+
+    void WidgetEditor::UIWidgetEditor(UI::AssetEditorData &assetData, EditorLayer *editorLayer, bool showInspectorInline)
     {
         (void)editorLayer;
 
@@ -242,9 +247,8 @@ namespace ignite
         auto assetManager = AssetManager::GetInstance();
         UI::EditorSceneData &sceneData = assetData.sceneData;
 
-        static std::unordered_map<uint64_t, WidgetPreviewState> s_EditorState;
         const auto stateKey = static_cast<uint64_t>(assetData.handle);
-        WidgetPreviewState &state = s_EditorState[stateKey];
+        WidgetPreviewState &state = s_WidgetEditorState[stateKey];
 
         if (!state.initializedView)
         {
@@ -337,7 +341,9 @@ namespace ignite
         ImGui::SameLine();
 
         // MIDDLE PANEL — Live RmlUi Preview
-        ImGui::BeginChild("##widget_scene_preview", { -420.0f, 0.0f }, ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        const float previewWidth = showInspectorInline ? -420.0f : 0.0f;
+        const ImGuiChildFlags previewFlags = showInspectorInline ? (ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX) : ImGuiChildFlags_Borders;
+        ImGui::BeginChild("##widget_scene_preview", { previewWidth, 0.0f }, previewFlags, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         {
             static const char *aspectRatioLabels[] = { "Free", "16:9", "16:10", "4:3", "21:9", "1:1" };
             static const float aspectRatioValues[] = { 0.0f, 16.0f / 9.0f, 16.0f / 10.0f, 4.0f / 3.0f, 21.0f / 9.0f, 1.0f };
@@ -580,12 +586,36 @@ namespace ignite
         }
         ImGui::EndChild();
 
+        if (!showInspectorInline)
+            return;
+
         ImGui::SameLine();
 
         // RIGHT PANEL — RmlUi Document & Source Editors
         if (ImGui::BeginChild("##widget_details", { 0.0f, 0.0f }, ImGuiChildFlags_Borders))
         {
-            if (ImGui::BeginTabBar("##widget_details_tab_bar"))
+            DrawInspector(assetData, editorLayer);
+        }
+        ImGui::EndChild();
+    }
+
+    void WidgetEditor::DrawInspector(UI::AssetEditorData &assetData, EditorLayer *editorLayer)
+    {
+        (void)editorLayer;
+        if (!assetData.asset || !assetData.asset->IsReady())
+        {
+            ImGui::TextDisabled("Loading widget...");
+            return;
+        }
+        Ref<WidgetCanvas> widget = assetData.asset->As<WidgetCanvas>();
+        if (!widget)
+            return;
+
+        auto assetManager = AssetManager::GetInstance();
+        UI::EditorSceneData &sceneData = assetData.sceneData;
+        WidgetPreviewState &state = s_WidgetEditorState[static_cast<uint64_t>(assetData.handle)];
+
+        if (ImGui::BeginTabBar("##widget_details_tab_bar"))
             {
                 if (ImGui::BeginTabItem("RmlUi Document"))
                 {
@@ -714,7 +744,5 @@ namespace ignite
                 }
                 ImGui::EndTabBar();
             }
-        }
-        ImGui::EndChild();
     }
 }

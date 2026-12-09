@@ -6,6 +6,7 @@
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/profiler/profiler.hpp"
 #include "ignite/graphics/shader.hpp"
+#include "ignite/graphics/binding_set.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/graphics/renderer/batch_builder.hpp"
 
@@ -72,11 +73,11 @@ namespace ignite
             const auto &nri = dm->GetCoreInterface();
 
             if (m_HiZPipeline) { nri.DestroyPipeline(m_HiZPipeline); m_HiZPipeline = nullptr; }
-            if (m_HiZPipelineLayout) { nri.DestroyPipelineLayout(m_HiZPipelineLayout); m_HiZPipelineLayout = nullptr; }
+            if (m_HiZPipelineLayout) { BindingSet::OnPipelineLayoutDestroyed(m_HiZPipelineLayout); nri.DestroyPipelineLayout(m_HiZPipelineLayout); m_HiZPipelineLayout = nullptr; }
             if (m_MeshCullPipeline) { nri.DestroyPipeline(m_MeshCullPipeline); m_MeshCullPipeline = nullptr; }
-            if (m_MeshCullPipelineLayout) { nri.DestroyPipelineLayout(m_MeshCullPipelineLayout); m_MeshCullPipelineLayout = nullptr; }
+            if (m_MeshCullPipelineLayout) { BindingSet::OnPipelineLayoutDestroyed(m_MeshCullPipelineLayout); nri.DestroyPipelineLayout(m_MeshCullPipelineLayout); m_MeshCullPipelineLayout = nullptr; }
             if (m_TerrainCullPipeline) { nri.DestroyPipeline(m_TerrainCullPipeline); m_TerrainCullPipeline = nullptr; }
-            if (m_TerrainCullPipelineLayout) { nri.DestroyPipelineLayout(m_TerrainCullPipelineLayout); m_TerrainCullPipelineLayout = nullptr; }
+            if (m_TerrainCullPipelineLayout) { BindingSet::OnPipelineLayoutDestroyed(m_TerrainCullPipelineLayout); nri.DestroyPipelineLayout(m_TerrainCullPipelineLayout); m_TerrainCullPipelineLayout = nullptr; }
 
             for (auto &fb : m_FrameBuffers)
             {
@@ -98,12 +99,14 @@ namespace ignite
                 if (fb.visibleIndicesSRV) { nri.DestroyDescriptor(fb.visibleIndicesSRV); fb.visibleIndicesSRV = nullptr; }
                 if (fb.visibleIndicesUAV) { nri.DestroyDescriptor(fb.visibleIndicesUAV); fb.visibleIndicesUAV = nullptr; }
                 if (fb.visibleIndicesBuffer) { nri.DestroyBuffer(fb.visibleIndicesBuffer); fb.visibleIndicesBuffer = nullptr; }
+                fb.meshCullBindingSets.clear();
                 fb.instanceCapacity = 0;
                 fb.batchCapacity = 0;
                 fb.visibleIndexCapacity = 0;
             }
         }
 
+        m_HiZBindingSets.clear();
         m_HiZMaxTexture.reset();
         for (auto &cb : m_HiZCBs)
             cb.reset();
@@ -123,6 +126,14 @@ namespace ignite
         const uint32_t targetH = std::max(1u, depthHeight);
         if (m_HiZMaxTexture && m_HiZWidth == targetW && m_HiZHeight == targetH)
             return true;
+
+        if (m_HiZMaxTexture)
+        {
+            GPUUploadSync::DeviceWaitIdle(device);
+        }
+        m_HiZBindingSets.clear();
+        for (auto &fb : m_FrameBuffers)
+            fb.meshCullBindingSets.clear();
 
         m_HiZWidth = targetW;
         m_HiZHeight = targetH;
@@ -244,6 +255,7 @@ namespace ignite
             if (fb.visibleIndicesSRV) { nri.DestroyDescriptor(fb.visibleIndicesSRV); fb.visibleIndicesSRV = nullptr; }
             if (fb.visibleIndicesUAV) { nri.DestroyDescriptor(fb.visibleIndicesUAV); fb.visibleIndicesUAV = nullptr; }
             if (fb.visibleIndicesBuffer) { nri.DestroyBuffer(fb.visibleIndicesBuffer); fb.visibleIndicesBuffer = nullptr; }
+            fb.meshCullBindingSets.clear();
 
             fb.instanceCapacity = reqInstances * 2;
             fb.visibleIndexCapacity = fb.instanceCapacity;
@@ -365,6 +377,9 @@ namespace ignite
         uint32_t dstW = m_HiZWidth;
         uint32_t dstH = m_HiZHeight;
 
+        nri::Descriptor *baseDepthSRV = depthTexture->GetShaderResourceView();
+        auto &mipBindings = m_HiZBindingSets[baseDepthSRV];
+
         for (uint32_t mip = 0; mip < m_HiZMipCount; ++mip)
         {
             HiZMaxCB cb{};
@@ -374,17 +389,21 @@ namespace ignite
             m_HiZCBs[mip]->SetData(&cb, sizeof(cb));
 
             nri::Descriptor *srcSRV = (mip == 0u)
-                ? depthTexture->GetShaderResourceView()
+                ? baseDepthSRV
                 : m_HiZMaxTexture->GetMipShaderResourceView(mip - 1u);
             nri::Descriptor *dstUAV = m_HiZMaxTexture->GetStorageView(mip);
             if (!srcSRV || !dstUAV)
                 break;
 
-            BindingSetDesc bsDesc;
-            bsDesc.AddItem(BindingSetItem::ConstantBuffer(0, m_HiZCBs[mip]->GetDescriptor()));
-            bsDesc.AddItem(BindingSetItem::TextureSRV(0, srcSRV));
-            bsDesc.AddItem(BindingSetItem::TextureUAV(0, dstUAV));
-            Ref<BindingSet> bs = BindingCache::GetOrCreateBindingSet(bsDesc, m_HiZPipelineLayout, 0, "GPUCuller HiZ");
+            Ref<BindingSet> &bs = mipBindings[mip];
+            if (!bs || !bs->GetHandle())
+            {
+                BindingSetDesc bsDesc;
+                bsDesc.AddItem(BindingSetItem::ConstantBuffer(0, m_HiZCBs[mip]->GetDescriptor()));
+                bsDesc.AddItem(BindingSetItem::TextureSRV(0, srcSRV));
+                bsDesc.AddItem(BindingSetItem::TextureUAV(0, dstUAV));
+                bs = BindingSet::Create("GPUCuller HiZ", m_HiZPipelineLayout, 0, bsDesc);
+            }
             if (!bs || !bs->GetHandle())
                 return false;
 
@@ -508,13 +527,17 @@ namespace ignite
         if (!hizSRV)
             return false;
 
-        BindingSetDesc bsDesc;
-        bsDesc.AddItem(BindingSetItem::ConstantBuffer(0, fb.cullCB.GetDescriptor()));
-        bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(0, fb.instanceSRV));
-        bsDesc.AddItem(BindingSetItem::TextureSRV(1, hizSRV));
-        bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(0, fb.visibleIndicesUAV));
-        bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(1, fb.drawArgsUAV));
-        Ref<BindingSet> bs = BindingCache::GetOrCreateBindingSet(bsDesc, m_MeshCullPipelineLayout, 0, "GPUCuller MeshCull");
+        Ref<BindingSet> &bs = fb.meshCullBindingSets[hizSRV];
+        if (!bs || !bs->GetHandle())
+        {
+            BindingSetDesc bsDesc;
+            bsDesc.AddItem(BindingSetItem::ConstantBuffer(0, fb.cullCB.GetDescriptor()));
+            bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(0, fb.instanceSRV));
+            bsDesc.AddItem(BindingSetItem::TextureSRV(1, hizSRV));
+            bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(0, fb.visibleIndicesUAV));
+            bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(1, fb.drawArgsUAV));
+            bs = BindingSet::Create("GPUCuller MeshCull", m_MeshCullPipelineLayout, 0, bsDesc);
+        }
         if (!bs || !bs->GetHandle())
             return false;
 

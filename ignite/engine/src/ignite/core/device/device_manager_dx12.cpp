@@ -390,6 +390,18 @@ namespace ignite
             return false;
         }
 
+        if (nriGetInterface(*m_Device, NRI_INTERFACE(nri::UpscalerInterface), &m_UpscalerNRI) == nri::Result::SUCCESS)
+        {
+            m_HasUpscalerInterface = true;
+            LOG_INFO("[D3D12 Device] NRI UpscalerInterface ready (FSR supported: {})",
+                m_UpscalerNRI.IsUpscalerSupported(*m_Device, nri::UpscalerType::FSR));
+        }
+        else
+        {
+            m_HasUpscalerInterface = false;
+            LOG_WARN("[D3D12 Device] NRI UpscalerInterface unavailable");
+        }
+
         if (m_NRI.GetQueue(*m_Device, nri::QueueType::GRAPHICS, 0, m_NriGraphicsQueue) != nri::Result::SUCCESS)
         {
             LOG_ERROR("Failed to get NRI graphics queue");

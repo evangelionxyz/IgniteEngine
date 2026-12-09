@@ -70,6 +70,12 @@ namespace ignite
         ParticleSystemComponent,
         PrefabComponent,
         PhysicsJointComponent,
-        NetworkIdentityComponent
+        NetworkIdentityComponent,
+        VehicleComponent,
+        RagdollComponent,
+        NavMeshComponent,
+        NavAgentComponent,
+        BehaviorTreeComponent,
+        DecalComponent
     >; 
 }

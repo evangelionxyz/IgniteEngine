@@ -16,6 +16,7 @@ Texture2D debugTexture : register(t6);
 Texture2D<uint> objectIDTexture : register(t7);
 Texture2D taaHistoryTexture : register(t8);
 Texture2D gizmoTexture : register(t9);
+Texture2D autoExposureTexture : register(t10);
 
 SamplerState linearSampler : register(s0);
 
@@ -50,6 +51,12 @@ cbuffer CompositePostProcess : register(b0)
 
     float4x4 projectionInv;
     float4x4 taaReprojection;
+
+    float4 colorGradingParams0; // x=temp, y=tint, z=contrast, w=saturation
+    float4 colorGradingLift;    // xyz=lift, w=vibrance
+    float4 colorGradingGamma;   // xyz=gammaColor, w=lutIntensity
+    float4 colorGradingGain;    // xyz=gain, w=enabled
+    float4 volumetricFogParams; // x=enabled, y=maxDist, z=volumeBindlessIdx, w=lightShaftIntensity
 }
 
 float3 SampleSceneWithChromAb(float2 uv)
@@ -262,8 +269,10 @@ float4 main(VSOutput input) : SV_Target
         sceneColor = lerp(sceneColor, vignetteColor.rgb, vignetteAmount);
     }
 
-    // Apply tonemapping
-    float3 tonemappedScene = ApplyTonemap(sceneColor, tonemapMode, exposure, gamma);
+    // Apply Color Grading & Tonemapping
+    float adaptedExposure = autoExposureTexture.Load(int3(0, 0, 0)).r;
+    sceneColor = ApplyColorGrading(sceneColor, colorGradingParams0, colorGradingLift, colorGradingGamma, colorGradingGain);
+    float3 tonemappedScene = ApplyTonemap(sceneColor, tonemapMode, exposure * adaptedExposure, gamma);
 
     // padding_fog carries packed overlay presence bits (bit0=UI, bit1=Debug, bit2=Gizmo).
     // When 0, fall back to legacy always-sample behavior (backwards compatible); when > 0, bit3 (8) marks bitmask active.

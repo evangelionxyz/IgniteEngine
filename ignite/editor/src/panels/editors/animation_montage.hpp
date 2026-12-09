@@ -30,7 +30,9 @@ namespace ignite
     {
     public:
         static void Draw(const Ref<AnimationMontage> &montage, AssetManager *assetManager,
-            UI::EditorSceneData &sceneData, AnimationMontageEditorState &state, float deltaTime);
+            UI::EditorSceneData &sceneData, AnimationMontageEditorState &state, float deltaTime, bool showInspectorInline = true);
+        static void DrawInspector(const Ref<AnimationMontage> &montage, AssetManager *assetManager,
+            AnimationMontageEditorState &state);
     };
 }
 

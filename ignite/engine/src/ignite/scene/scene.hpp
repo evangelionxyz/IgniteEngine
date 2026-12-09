@@ -12,6 +12,8 @@
 #include "ignite/animation/animator/animator_controller.hpp"
 #include "ignite/core/signal_bus.hpp"
 #include "ignite/core/signals/asset_signal.hpp"
+#include "ignite/scripting/script_scheduler.hpp"
+#include "ignite/ai/nav_crowd.hpp"
 #include "ignite/asset/asset.hpp"
 
 #include <unordered_map>
@@ -165,8 +167,13 @@ namespace ignite
         SceneRenderer *GetSceneRenderer() { return m_SceneRenderer; }
         Environment *GetEnvironment() const;
         WorldEnvironment *GetActiveWorldEnvironment() const;
-		physics::Physics2D *GetPhysics2D() { return m_Physics2D; }
+        physics::Physics2D *GetPhysics2D() { return m_Physics2D; }
         physics::Physics3D *GetPhysics3D() { return m_Physics3D; }
+
+        ScriptScheduler &GetScriptScheduler() { return m_ScriptScheduler; }
+        NavCrowd &GetNavCrowd() { return m_NavCrowd; }
+        bool BakeNavMesh(Entity navMeshEntity);
+        void UpdateGameplaySystems(float deltaTime);
 
         void CreatePhysics2DBody(Entity entity) const;
         void DestroyPhysics2DBody(Entity entity) const;
@@ -230,6 +237,9 @@ namespace ignite
         std::vector<DebugTextWorldItem> m_DebugWorldTexts;
         std::vector<DebugTextScreenItem> m_DebugScreenTexts;
         std::vector<DebugLineItem> m_DebugLines;
+
+        ScriptScheduler m_ScriptScheduler;
+        NavCrowd m_NavCrowd;
 
         friend class SceneManager;
     };

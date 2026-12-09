@@ -93,7 +93,8 @@ float3 SampleHistoryCatmullRom(float2 uv, float2 texSize)
 
 float4 main(VSOutput input) : SV_Target
 {
-    float4 currSample = sceneColorTexture.SampleLevel(linearSampler, input.uv, 0.0f);
+    float2 unjitteredUV = saturate(input.uv - taaJitter.xy);
+    float4 currSample = sceneColorTexture.SampleLevel(linearSampler, unjitteredUV, 0.0f);
     float3 currHDR = max(currSample.rgb, 0.0f);
 
     if (taaParams.x < 0.5f || taaParams.z < 0.5f)
@@ -191,6 +192,24 @@ float4 main(VSOutput input) : SV_Target
     float wCurr = alpha / (1.0f + currLuma);
     float wHist = (1.0f - alpha) / (1.0f + histLuma);
     float3 resolvedComp = (centerComp * wCurr + clampedHistory * wHist) / max(wCurr + wHist, 1e-5f);
+    float3 resolvedHDR = DecompressHDR(resolvedComp);
 
-    return float4(DecompressHDR(resolvedComp), 1.0f);
+    // Optional RCAS sharpening when upscaling (taaParams.w = sharpness in [0, 1])
+    float sharpness = saturate(taaParams.w);
+    if (sharpness > 0.001f)
+    {
+        float3 n = max(sceneColorTexture.SampleLevel(linearSampler, saturate(unjitteredUV + float2(0.0f, -sceneTexelSize.y)), 0.0f).rgb, 0.0f);
+        float3 s = max(sceneColorTexture.SampleLevel(linearSampler, saturate(unjitteredUV + float2(0.0f,  sceneTexelSize.y)), 0.0f).rgb, 0.0f);
+        float3 e = max(sceneColorTexture.SampleLevel(linearSampler, saturate(unjitteredUV + float2( sceneTexelSize.x, 0.0f)), 0.0f).rgb, 0.0f);
+        float3 w = max(sceneColorTexture.SampleLevel(linearSampler, saturate(unjitteredUV + float2(-sceneTexelSize.x, 0.0f)), 0.0f).rgb, 0.0f);
+        float3 blur = 0.25f * (n + s + e + w);
+        float3 detail = resolvedHDR - blur;
+        float maxNeighbor = max(max(Luma(n), Luma(s)), max(Luma(e), Luma(w)));
+        float minNeighbor = min(min(Luma(n), Luma(s)), min(Luma(e), Luma(w)));
+        float contrast = saturate(maxNeighbor - minNeighbor);
+        float rcasWeight = sharpness * 0.65f * (1.0f - contrast * 0.5f);
+        resolvedHDR = max(resolvedHDR + detail * rcasWeight, 0.0f);
+    }
+
+    return float4(resolvedHDR, 1.0f);
 }

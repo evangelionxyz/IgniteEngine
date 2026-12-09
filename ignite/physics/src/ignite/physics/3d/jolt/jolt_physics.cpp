@@ -4,9 +4,16 @@
 
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Body/BodyLock.h>
+
+#include <algorithm>
+#include <unordered_set>
 
 #include "ignite/core/types.hpp"
 #include "ignite/core/logger.hpp"
@@ -70,6 +77,10 @@ namespace ignite::physics
 
 	void JoltPhysics::SimulationStop()
 	{
+		for (auto &v : m_Vehicles)
+			if (v) v->DestroyVehicle();
+		m_Vehicles.clear();
+
 		for (auto &j : m_Joints)
 			if (j) j->DestroyJoint();
 		m_Joints.clear();
@@ -138,6 +149,9 @@ namespace ignite::physics
 		);
 
 		bodySettings.mUserData = userData;
+		bodySettings.mMotionQuality = (desc.motionQuality == MotionQuality::LinearCast)
+			? JPH::EMotionQuality::LinearCast
+			: JPH::EMotionQuality::Discrete;
 		bodySettings.mFriction = desc.friction;
 		bodySettings.mRestitution = desc.restitution;
 		bodySettings.mLinearDamping = desc.linearDamping;
@@ -189,6 +203,7 @@ namespace ignite::physics
 		bodySettings.mUserData = userData;
 		bodySettings.mFriction = desc.friction;
 		bodySettings.mRestitution = desc.restitution;
+		bodySettings.mIsSensor = desc.isSensor;
 
         bodySettings.mMassPropertiesOverride.mMass = desc.mass;
         bodySettings.mOverrideMassProperties = JPH::EOverrideMassProperties::MassAndInertiaProvided;
@@ -241,6 +256,24 @@ namespace ignite::physics
 		auto ccRef = CreateRef<JoltCharacterController>(desc, userData, &m_PhysicsSystem, m_TempAllocator.get());
 		m_CharacterControllers.push_back(ccRef);
 		return ccRef;
+	}
+
+	Ref<PhysicsVehicle> JoltPhysics::CreateVehicle(const VehicleDesc &desc, const Ref<PhysicsDynamicActor> &chassisBody)
+	{
+		if (!chassisBody)
+			return nullptr;
+		const JPH::BodyID chassisID(std::static_pointer_cast<JoltDynamicPhysicsBody>(chassisBody)->GetJoltBodyID());
+		JPH::BodyLockWrite lock(m_PhysicsSystem.GetBodyLockInterface(), chassisID);
+		if (!lock.Succeeded())
+			return nullptr;
+		JPH::Body *bodyPtr = &lock.GetBody();
+		lock.ReleaseLock();
+
+		auto vehicleRef = CreateRef<JoltVehicle>(desc, bodyPtr, &m_PhysicsSystem);
+		if (!vehicleRef->IsValid())
+			return nullptr;
+		m_Vehicles.push_back(vehicleRef);
+		return vehicleRef;
 	}
 
 	static JPH::BodyID ResolveJoltBodyID(const Ref<PhysicsDynamicActor> &dynamicBody, const Ref<PhysicsStaticActor> &staticBody)
@@ -355,6 +388,15 @@ namespace ignite::physics
 		}
 	}
 
+	void JoltPhysics::DestroyVehicle(Ref<PhysicsVehicle> vehicle)
+	{
+		if (vehicle)
+		{
+			vehicle->DestroyVehicle();
+			std::erase(m_Vehicles, vehicle);
+		}
+	}
+
 	class JoltRaycastLayerFilter : public JPH::ObjectLayerFilter
 	{
 	public:
@@ -404,6 +446,121 @@ namespace ignite::physics
 		}
 
 		return false;
+	}
+
+	bool JoltPhysics::RaycastAll(const Ray &ray, std::vector<RaycastHit> &outHits, float maxDistance, uint32_t layerMask)
+	{
+		outHits.clear();
+		JPH::RRayCast rayCast(
+			JPH::RVec3(ray.origin.x, ray.origin.y, ray.origin.z),
+			JPH::Vec3(ray.direction.x * maxDistance, ray.direction.y * maxDistance, ray.direction.z * maxDistance)
+		);
+
+		JPH::RayCastSettings rcSettings;
+		JPH::AllHitCollisionCollector<JPH::CastRayCollector> collector;
+		JoltRaycastLayerFilter layerFilter;
+		layerFilter.mask = layerMask;
+
+		m_PhysicsSystem.GetNarrowPhaseQuery().CastRay(rayCast, rcSettings, collector, JPH::BroadPhaseLayerFilter{}, layerFilter);
+		collector.Sort();
+
+		outHits.reserve(collector.mHits.size());
+		for (const JPH::RayCastResult &hit : collector.mHits)
+		{
+			RaycastHit rh;
+			rh.fraction = hit.mFraction;
+			const JPH::RVec3 hitPos = rayCast.GetPointOnRay(hit.mFraction);
+			rh.hitPoint = { static_cast<float>(hitPos.GetX()), static_cast<float>(hitPos.GetY()), static_cast<float>(hitPos.GetZ()) };
+			rh.hitNormal = { 0.0f, 1.0f, 0.0f };
+
+			JPH::BodyLockRead lock(m_PhysicsSystem.GetBodyLockInterface(), hit.mBodyID);
+			if (lock.Succeeded())
+			{
+				const JPH::Body &body = lock.GetBody();
+				rh.userData = body.GetUserData();
+				const JPH::Vec3 normal = body.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, hitPos);
+				rh.hitNormal = { normal.GetX(), normal.GetY(), normal.GetZ() };
+			}
+			else
+			{
+				rh.userData = m_BodyInterface->GetUserData(hit.mBodyID);
+			}
+			outHits.push_back(rh);
+		}
+		return !outHits.empty();
+	}
+
+	bool JoltPhysics::SphereCast(const glm::vec3 &origin, float radius, const glm::vec3 &direction, RaycastHit &outHit, float maxDistance, uint32_t layerMask)
+	{
+		JPH::ShapeRefC sphere = new JPH::SphereShape(std::max(0.01f, radius));
+		const JPH::RMat44 startTransform = JPH::RMat44::sTranslation(JPH::RVec3(origin.x, origin.y, origin.z));
+		const JPH::Vec3 dir(direction.x * maxDistance, direction.y * maxDistance, direction.z * maxDistance);
+		JPH::RShapeCast shapeCast(sphere, JPH::Vec3::sReplicate(1.0f), startTransform, dir);
+
+		JPH::ShapeCastSettings scSettings;
+		JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
+		JoltRaycastLayerFilter layerFilter;
+		layerFilter.mask = layerMask;
+
+		m_PhysicsSystem.GetNarrowPhaseQuery().CastShape(shapeCast, scSettings, JPH::RVec3::sZero(), collector, JPH::BroadPhaseLayerFilter{}, layerFilter);
+		if (!collector.HadHit())
+			return false;
+
+		const JPH::ShapeCastResult &hit = collector.mHit;
+		outHit.fraction = hit.mFraction;
+		outHit.hitPoint = { static_cast<float>(hit.mContactPointOn2.GetX()), static_cast<float>(hit.mContactPointOn2.GetY()), static_cast<float>(hit.mContactPointOn2.GetZ()) };
+		const JPH::Vec3 n = -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sAxisY());
+		outHit.hitNormal = { n.GetX(), n.GetY(), n.GetZ() };
+		outHit.userData = m_BodyInterface->GetUserData(hit.mBodyID2);
+		return true;
+	}
+
+	bool JoltPhysics::OverlapSphere(const glm::vec3 &center, float radius, std::vector<uint64_t> &outUserData, uint32_t layerMask)
+	{
+		outUserData.clear();
+		JPH::ShapeRefC sphere = new JPH::SphereShape(std::max(0.01f, radius));
+		const JPH::RMat44 transform = JPH::RMat44::sTranslation(JPH::RVec3(center.x, center.y, center.z));
+
+		JPH::CollideShapeSettings settings;
+		JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
+		JoltRaycastLayerFilter layerFilter;
+		layerFilter.mask = layerMask;
+
+		m_PhysicsSystem.GetNarrowPhaseQuery().CollideShape(sphere, JPH::Vec3::sReplicate(1.0f), transform, settings, JPH::RVec3::sZero(), collector, JPH::BroadPhaseLayerFilter{}, layerFilter);
+
+		std::unordered_set<uint64_t> seen;
+		for (const JPH::CollideShapeResult &hit : collector.mHits)
+		{
+			const uint64_t ud = m_BodyInterface->GetUserData(hit.mBodyID2);
+			if (seen.insert(ud).second)
+				outUserData.push_back(ud);
+		}
+		return !outUserData.empty();
+	}
+
+	bool JoltPhysics::OverlapBox(const glm::vec3 &center, const glm::vec3 &halfExtents, const glm::quat &rotation, std::vector<uint64_t> &outUserData, uint32_t layerMask)
+	{
+		outUserData.clear();
+		JPH::ShapeRefC box = new JPH::BoxShape(JPH::Vec3(std::max(0.01f, halfExtents.x), std::max(0.01f, halfExtents.y), std::max(0.01f, halfExtents.z)));
+		const JPH::RMat44 transform = JPH::RMat44::sRotationTranslation(
+			JPH::Quat(rotation.x, rotation.y, rotation.z, rotation.w).Normalized(),
+			JPH::RVec3(center.x, center.y, center.z));
+
+		JPH::CollideShapeSettings settings;
+		JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
+		JoltRaycastLayerFilter layerFilter;
+		layerFilter.mask = layerMask;
+
+		m_PhysicsSystem.GetNarrowPhaseQuery().CollideShape(box, JPH::Vec3::sReplicate(1.0f), transform, settings, JPH::RVec3::sZero(), collector, JPH::BroadPhaseLayerFilter{}, layerFilter);
+
+		std::unordered_set<uint64_t> seen;
+		for (const JPH::CollideShapeResult &hit : collector.mHits)
+		{
+			const uint64_t ud = m_BodyInterface->GetUserData(hit.mBodyID2);
+			if (seen.insert(ud).second)
+				outUserData.push_back(ud);
+		}
+		return !outUserData.empty();
 	}
 
 	std::vector<CollisionEvent> JoltPhysics::DrainCollisionEvents()

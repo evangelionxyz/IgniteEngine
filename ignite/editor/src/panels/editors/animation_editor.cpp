@@ -21,7 +21,7 @@
 namespace ignite
 {
     void AnimationEditor::Draw(const Ref<SkeletalAnimation> &animation, AssetManager *assetManager,
-        UI::EditorSceneData &sceneData, AnimationEditorState &state, float deltaTime)
+        UI::EditorSceneData &sceneData, AnimationEditorState &state, float deltaTime, bool showInspectorInline)
     {
         if (!animation || !assetManager)
             return;
@@ -43,16 +43,18 @@ namespace ignite
         const float splitterWidth = 6.0f;
         const float minLeftWidth = 200.0f;
         const float minCenterWidth = 300.0f;
-        const float minRightWidth = 260.0f;
+        const float minRightWidth = showInspectorInline ? 260.0f : 0.0f;
 
         if (state.previewColumnWidth <= 0.0f)
         {
-            state.previewColumnWidth = std::max(minCenterWidth, contentSize.x * 0.50f);
+            state.previewColumnWidth = std::max(minCenterWidth, contentSize.x * (showInspectorInline ? 0.50f : 0.75f));
         }
 
         const float maxCenterWidth = std::max(minCenterWidth, contentSize.x - minLeftWidth - minRightWidth - splitterWidth * 2.0f);
         state.previewColumnWidth = std::clamp(state.previewColumnWidth, minCenterWidth, maxCenterWidth);
-        const float leftWidth = std::max(minLeftWidth, (contentSize.x - state.previewColumnWidth - splitterWidth * 2.0f) * 0.4f);
+        const float leftWidth = showInspectorInline
+            ? std::max(minLeftWidth, (contentSize.x - state.previewColumnWidth - splitterWidth * 2.0f) * 0.4f)
+            : std::clamp(contentSize.x * 0.22f, minLeftWidth, 280.0f);
 
         // ==== Left Column: Joint Tree ====
         ImGui::BeginChild("##anim_left", ImVec2(leftWidth, 0.0f), ImGuiChildFlags_ResizeX);
@@ -151,7 +153,9 @@ namespace ignite
         ImGui::SameLine();
 
         // ==== Center Column: Viewport + Timeline ====
-        ImGui::BeginChild("##anim_center", ImVec2(state.previewColumnWidth, 0.0f), ImGuiChildFlags_ResizeX, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        const float centerWidth = showInspectorInline ? state.previewColumnWidth : 0.0f;
+        const ImGuiChildFlags centerFlags = showInspectorInline ? ImGuiChildFlags_ResizeX : ImGuiChildFlags_None;
+        ImGui::BeginChild("##anim_center", ImVec2(centerWidth, 0.0f), centerFlags, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         {
             constexpr float minViewportH = 120.0f;
             constexpr float minTimelineH = 100.0f;
@@ -282,10 +286,34 @@ namespace ignite
         }
         ImGui::EndChild();
 
+        if (!showInspectorInline)
+            return;
+
         ImGui::SameLine();
 
         // ==== Right Column: Keyframe & Event Inspector ====
         ImGui::BeginChild("##anim_right", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
+        {
+            DrawInspector(animation, assetManager, state);
+        }
+        ImGui::EndChild();
+    }
+
+    void AnimationEditor::DrawInspector(const Ref<SkeletalAnimation> &animation, AssetManager *assetManager,
+        AnimationEditorState &state)
+    {
+        if (!animation || !assetManager)
+            return;
+
+        Ref<Skeleton> skeleton = nullptr;
+        AssetHandle skeletonHandle = animation->GetSkeletonHandle();
+        if (assetManager->IsAssetHandleValid(skeletonHandle))
+            skeleton = assetManager->GetAsset<Skeleton>(skeletonHandle);
+
+        const float totalDuration = (animation->duration > 0.0f)
+            ? animation->duration / std::max(animation->ticksPerSeconds, 0.0001f)
+            : 0.0f;
+
         {
             ImGui::TextUnformatted("Inspector");
             ImGui::Separator();
@@ -487,6 +515,5 @@ namespace ignite
             ImGui::Text("Channels: %zu", animation->channels.size());
             ImGui::Text("Events: %zu", animation->timelineEvents.size());
         }
-        ImGui::EndChild();
     }
 }

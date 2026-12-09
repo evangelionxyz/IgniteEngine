@@ -70,6 +70,95 @@ static float3 FilmicTonemap(float3 color, float exposure, float gamma)
     return gammaCorrected.rgb;
 }
 
+static float3 AgXDefaultContrastApprox(float3 x)
+{
+    float3 x2 = x * x;
+    float3 x4 = x2 * x2;
+    return + 15.5     * x4 * x2
+           - 40.14    * x4 * x
+           + 31.96    * x4
+           - 6.868    * x2 * x
+           + 0.4298   * x2
+           + 0.1191   * x
+           - 0.00232;
+}
+
+static float3 AgXTonemap(float3 color, float exposure, float gamma)
+{
+    float3 val = max(color * exposure, 0.0f);
+    static const float3x3 agxMat = float3x3(
+        0.842479062253094f, 0.0784335999999992f, 0.0792237451477643f,
+        0.0423282422610123f, 0.878468636469772f, 0.0791661274605434f,
+        0.0423756549057051f, 0.0784336f, 0.879142973793104f);
+    static const float3x3 agxMatInv = float3x3(
+        1.19687900512017f, -0.0980208811401368f, -0.0990297440797205f,
+        -0.0528968517574562f, 1.15190312990417f, -0.0989611768448433f,
+        -0.0529716355144438f, -0.0980434501171241f, 1.15107367264116f);
+
+    val = mul(agxMat, val);
+    val = clamp(log2(max(val, 1e-10f)), -12.47393f, 4.026069f);
+    val = (val - (-12.47393f)) / (4.026069f - (-12.47393f));
+    val = AgXDefaultContrastApprox(val);
+    val = mul(agxMatInv, val);
+    val = saturate(val);
+    return pow(max(val, 0.0f), 2.2f / max(gamma, 0.001f));
+}
+
+static float3 PBRNeutralTonemap(float3 color, float exposure, float gamma)
+{
+    float3 c = max(color * exposure, 0.0f);
+    const float startCompression = 0.8f - 0.04f;
+    const float desaturation = 0.15f;
+    float x = min(c.r, min(c.g, c.b));
+    float offset = x < 0.08f ? x - 6.25f * x * x : 0.04f;
+    c -= offset;
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak >= startCompression)
+    {
+        const float d = 1.0f - startCompression;
+        float newPeak = 1.0f - d * d / (peak + d - startCompression);
+        c *= newPeak / max(peak, 1e-5f);
+        float g = 1.0f - 1.0f / (desaturation * (peak - newPeak) + 1.0f);
+        c = lerp(c, newPeak.xxx, g);
+    }
+    return pow(saturate(c), 1.0f / max(gamma, 0.001f));
+}
+
+static float3 ApplyColorGrading(float3 color, float4 cgParams0, float4 cgLift, float4 cgGamma, float4 cgGain)
+{
+    // cgParams0: x=temperature, y=tint, z=contrast, w=saturation
+    // cgLift.w = vibrance, cgGain.w = enabled (>0.5)
+    if (cgGain.w < 0.5f)
+        return color;
+
+    float3 c = max(color, 0.0f);
+
+    // White balance (temperature & tint)
+    float temp = cgParams0.x;
+    float tint = cgParams0.y;
+    float3 wb = float3(1.0f + temp * 0.18f + tint * 0.06f, 1.0f - tint * 0.12f, 1.0f - temp * 0.18f + tint * 0.06f);
+    c *= max(wb, 0.1f);
+
+    // Lift / Gamma / Gain (Shadows / Midtones / Highlights)
+    c = c * cgGain.rgb + (cgLift.rgb - 1.0f) * 0.25f;
+    c = max(c, 0.0f);
+    c = pow(c, 1.0f / max(cgGamma.rgb, float3(0.05f, 0.05f, 0.05f)));
+
+    // Contrast around 0.18 middle gray
+    const float pivot = 0.18f;
+    c = max(pivot * pow(max(c / pivot, 0.0f), cgParams0.z), 0.0f);
+
+    // Saturation + Vibrance
+    float luma = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+    float maxC = max(c.r, max(c.g, c.b));
+    float minC = min(c.r, min(c.g, c.b));
+    float satAmt = maxC - minC;
+    float effSat = max(0.0f, cgParams0.w + cgLift.w * (1.0f - saturate(satAmt)));
+    c = max(lerp(luma.xxx, c, effSat), 0.0f);
+
+    return c;
+}
+
 static float3 ApplyTonemap(float3 color, int tonemapMode, float exposure, float gamma)
 {
     if (tonemapMode == 1)
@@ -80,6 +169,16 @@ static float3 ApplyTonemap(float3 color, int tonemapMode, float exposure, float 
     if (tonemapMode == 2)
     {
         return FilmicTonemap(color, exposure, gamma);
+    }
+
+    if (tonemapMode == 3)
+    {
+        return AgXTonemap(color, exposure, gamma);
+    }
+
+    if (tonemapMode == 4)
+    {
+        return PBRNeutralTonemap(color, exposure, gamma);
     }
 
     return Reinhard2Tonemap(color, exposure, gamma);

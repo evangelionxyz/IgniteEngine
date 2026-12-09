@@ -52,6 +52,16 @@ project "NRI"
         "%{IncludeDir.VULKAN_MEMORY_ALLOCATOR}/src",
     }
 
+    if IncludeDir["FIDELITYFX_API"] then
+        includedirs {
+            "%{IncludeDir.FIDELITYFX_API}",
+            "%{IncludeDir.FIDELITYFX_UPSCALERS}",
+        }
+        defines {
+            "NRI_ENABLE_FFX_SDK=1",
+        }
+    end
+
     defines {
         "NRI_ENABLE_NONE_SUPPORT",
         "NRI_ENABLE_VK_SUPPORT",
@@ -124,6 +134,15 @@ project "NRI"
             "NOMINMAX",
             'NRI_API=extern "C" __declspec(dllexport)',
         }
+
+        if FIDELITYFX_SDK_PATH and os.isdir(FIDELITYFX_SDK_PATH .. "/Kits/FidelityFX/signedbin") then
+            postbuildcommands {
+                '{COPYFILE} "%{FIDELITYFX_SDK_PATH}/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_vk.dll" "%{cfg.targetdir}"',
+                '{COPYFILE} "%{FIDELITYFX_SDK_PATH}/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_vk.dll" "%{cfg.targetdir}"',
+                '{COPYFILE} "%{FIDELITYFX_SDK_PATH}/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll" "%{cfg.targetdir}"',
+                '{COPYFILE} "%{FIDELITYFX_SDK_PATH}/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll" "%{cfg.targetdir}"',
+            }
+        end
 
     -- Linux
     filter "system:linux"

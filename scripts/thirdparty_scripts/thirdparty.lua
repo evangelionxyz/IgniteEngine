@@ -125,6 +125,30 @@ IncludeDir["RMLUI"]                 = "%{THIRDPARTY_DIR}/RmlUi/Include"
 IncludeDir["RMLUI_BACKENDS"]        = "%{THIRDPARTY_DIR}/RmlUi/Backends"
 IncludeDir["MESHOPTIMIZER"]         = "%{THIRDPARTY_DIR}/meshoptimizer/src"
 
+FIDELITYFX_SDK_PATH = os.getenv("AMD_FIDELITY_FX_SDK")
+if not FIDELITYFX_SDK_PATH or not os.isdir(FIDELITYFX_SDK_PATH .. "/Kits/FidelityFX/api/include") then
+    local candidates = {
+        "C:/FidelityFX-SDK-2.4.0",
+        "C:/Program Files/AMD/FidelityFX SDK/2.4.0",
+        THIRDPARTY_DIR .. "/../downloads/FidelityFX-SDK-2.4.0",
+    }
+    for _, candidate in ipairs(candidates) do
+        if os.isdir(candidate .. "/Kits/FidelityFX/api/include") then
+            FIDELITYFX_SDK_PATH = candidate
+            break
+        end
+    end
+end
+if FIDELITYFX_SDK_PATH and os.isdir(FIDELITYFX_SDK_PATH .. "/Kits/FidelityFX/api/include") then
+    FIDELITYFX_SDK_PATH = string.gsub(FIDELITYFX_SDK_PATH, "\\", "/")
+    print("FidelityFX SDK path: " .. FIDELITYFX_SDK_PATH)
+    IncludeDir["FIDELITYFX_API"]       = FIDELITYFX_SDK_PATH .. "/Kits/FidelityFX/api/include"
+    IncludeDir["FIDELITYFX_UPSCALERS"] = FIDELITYFX_SDK_PATH .. "/Kits/FidelityFX/upscalers/include"
+else
+    FIDELITYFX_SDK_PATH = nil
+    print("Warning: AMD FidelityFX SDK not found (NRI FSR upscaler disabled)")
+end
+
 
 
 -- =============== LINUX SYSTEM PATHS ===============

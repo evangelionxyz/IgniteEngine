@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 namespace ignite
@@ -94,6 +95,7 @@ namespace ignite
             size_t visibleIndexCapacity = 0;
 
             ConstantBuffer cullCB{ 256, true, 16, "GPUCuller Params CB" };
+            std::unordered_map<nri::Descriptor *, Ref<BindingSet>> meshCullBindingSets;
         };
 
         // Max-Z Hi-Z pyramid
@@ -104,6 +106,7 @@ namespace ignite
         nri::PipelineLayout *m_HiZPipelineLayout = nullptr;
         nri::Pipeline *m_HiZPipeline = nullptr;
         std::array<Ref<ConstantBuffer>, kMaxHiZMips> m_HiZCBs;
+        std::unordered_map<nri::Descriptor *, std::array<Ref<BindingSet>, kMaxHiZMips>> m_HiZBindingSets;
 
         // Mesh & Terrain Culling pipelines
         nri::PipelineLayout *m_MeshCullPipelineLayout = nullptr;

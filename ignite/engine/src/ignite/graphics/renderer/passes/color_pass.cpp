@@ -296,7 +296,7 @@ namespace ignite
             }
 
             // Flush all opaque static mesh batches (GPU indirect culling when enabled, CPU fallback otherwise)
-            const bool flushedOpaque = (sceneRenderSettings.enableGPUCulling && m_GPUCuller.IsSupported() && !framebuffer->IsRendering())
+            const bool flushedOpaque = (sceneRenderSettings.enableGPUCulling && m_ActiveGPUCuller && m_ActiveGPUCuller->IsSupported() && !framebuffer->IsRendering())
                 ? FlushOpaqueBatchesIndirect(cmd, camera, frameContext, framebuffer, !sceneColorCleared, !sceneDepthCleared, !m_ColorPassDepthReadOnly)
                 : FlushOpaqueBatches(cmd, frameContext, framebuffer, !sceneColorCleared, !sceneDepthCleared, !m_ColorPassDepthReadOnly);
             if (flushedOpaque)
@@ -897,7 +897,7 @@ namespace ignite
     bool SceneRenderer::FlushOpaqueBatchesIndirect(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack)
     {
         IGN_PROFILE_SCOPE("SceneRenderer::FlushOpaqueBatchesIndirect");
-        if (m_OpaqueBatchBuilder.IsEmpty() || !cmd || !camera || !frameContext || !framebuffer || framebuffer->IsRendering() || !m_GPUCuller.IsSupported())
+        if (m_OpaqueBatchBuilder.IsEmpty() || !cmd || !camera || !frameContext || !framebuffer || framebuffer->IsRendering() || !m_ActiveGPUCuller || !m_ActiveGPUCuller->IsSupported())
         {
             return FlushOpaqueBatches(cmd, frameContext, framebuffer, clearColor, clearDepth, sortFrontToBack);
         }
@@ -940,15 +940,15 @@ namespace ignite
         const Frustum frustum(camera);
         const glm::mat4 viewProj = camera->GetProjection() * camera->GetView();
         std::vector<uint32_t> batchBaseOffsets;
-        const bool enableHiZ = (m_GPUCuller.GetHiZTexture() != nullptr);
+        const bool enableHiZ = (m_ActiveGPUCuller->GetHiZTexture() != nullptr);
 
-        if (!m_GPUCuller.CullBatches(cmd, frameSlot, frustum, viewProj, batches, instances, enableHiZ, batchBaseOffsets))
+        if (!m_ActiveGPUCuller->CullBatches(cmd, frameSlot, frustum, viewProj, batches, instances, enableHiZ, batchBaseOffsets))
         {
             return FlushOpaqueBatches(cmd, frameContext, framebuffer, clearColor, clearDepth, sortFrontToBack);
         }
 
-        nri::Buffer *drawArgsBuffer = m_GPUCuller.GetDrawArgsBuffer(frameSlot);
-        nri::Descriptor *culledIndicesSRV = m_GPUCuller.GetVisibleObjectIndicesSRV(frameSlot);
+        nri::Buffer *drawArgsBuffer = m_ActiveGPUCuller->GetDrawArgsBuffer(frameSlot);
+        nri::Descriptor *culledIndicesSRV = m_ActiveGPUCuller->GetVisibleObjectIndicesSRV(frameSlot);
         if (!drawArgsBuffer || !culledIndicesSRV)
         {
             return FlushOpaqueBatches(cmd, frameContext, framebuffer, clearColor, clearDepth, sortFrontToBack);

@@ -8,6 +8,7 @@
 #include "ignite/animation/skeleton.hpp"
 #include "ignite/animation/skeletal_animation.hpp"
 #include "ignite/animation/blend_space.hpp"
+#include "ignite/animation/animation_montage.hpp"
 #include "ignite/audio/fmod_sound.hpp"
 #include "ignite/core/logger.hpp"
 
@@ -750,12 +751,14 @@ namespace ignite
             const float currNorm = runtime.stateNormalized;
 
             glm::vec3 rawDelta(0.0f);
+            glm::quat rotDelta(1.0f, 0.0f, 0.0f, 0.0f);
             if (currNorm >= prevNorm)
             {
                 // Normal frame step within same loop cycle
                 Transform prevRoot = getBlendedRootPose(prevNorm);
                 Transform currRoot = getBlendedRootPose(currNorm);
                 rawDelta = currRoot.translation - prevRoot.translation;
+                rotDelta = currRoot.rotation * glm::inverse(prevRoot.rotation);
             }
             else
             {
@@ -765,10 +768,13 @@ namespace ignite
                 Transform startRoot = getBlendedRootPose(0.0f);
                 Transform currRoot = getBlendedRootPose(currNorm);
                 rawDelta = (endRoot.translation - prevRoot.translation) + (currRoot.translation - startRoot.translation);
+                rotDelta = (endRoot.rotation * glm::inverse(prevRoot.rotation)) * (currRoot.rotation * glm::inverse(startRoot.rotation));
             }
 
-            // Extract horizontal ground movement (X and Z) to move entity transform in world space
+            // Extract horizontal ground movement (X and Z) and yaw rotation delta
             runtime.rootMotionDelta = glm::vec3(rawDelta.x, 0.0f, rawDelta.z);
+            const glm::vec3 eulerDelta = glm::eulerAngles(rotDelta);
+            runtime.rootMotionRotationDelta = glm::angleAxis(eulerDelta.y, glm::vec3(0.0f, 1.0f, 0.0f));
 
             Transform startRoot = getBlendedRootPose(0.0f);
             Transform currRoot = getBlendedRootPose(currNorm);
@@ -785,6 +791,130 @@ namespace ignite
             // Root joint moves strictly as baked in keyframes; entity transform remains unaffected.
             runtime.hasRootMotion = false;
             runtime.rootMotionDelta = glm::vec3(0.0f);
+            runtime.rootMotionRotationDelta = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+
+        // --- Evaluate Additive & Override Animation Layers ---
+        if (!layers.empty() && assetManager)
+        {
+            if (runtime.layerElapsedTimes.size() != layers.size())
+                runtime.layerElapsedTimes.resize(layers.size(), 0.0f);
+
+            for (size_t li = 0; li < layers.size(); ++li)
+            {
+                const AnimLayer &layer = layers[li];
+                if (!layer.enabled || layer.weight <= 0.0001f || layer.clipHandle == AssetHandle(0))
+                    continue;
+
+                Ref<SkeletalAnimation> layerAnim = assetManager->GetAsset<SkeletalAnimation>(layer.clipHandle);
+                if (!layerAnim || layerAnim->duration <= 0.0f)
+                    continue;
+
+                const float ticksPerSec = layerAnim->ticksPerSeconds > 0.0f ? layerAnim->ticksPerSeconds : 25.0f;
+                const float durSec = layerAnim->duration / ticksPerSec;
+                runtime.layerElapsedTimes[li] += deltaTime;
+                if (layer.loop && durSec > 0.0f)
+                    runtime.layerElapsedTimes[li] = std::fmod(runtime.layerElapsedTimes[li], durSec);
+                else
+                    runtime.layerElapsedTimes[li] = std::min(runtime.layerElapsedTimes[li], durSec);
+
+                const float animTimeTicks = runtime.layerElapsedTimes[li] * ticksPerSec;
+                const float w = glm::clamp(layer.weight, 0.0f, 1.0f);
+
+                for (size_t j = 0; j < jointCount; ++j)
+                {
+                    if (!layer.maskedJoints.empty() &&
+                        std::find(layer.maskedJoints.begin(), layer.maskedJoints.end(), static_cast<int32_t>(j)) == layer.maskedJoints.end())
+                    {
+                        continue;
+                    }
+
+                    auto chIt = layerAnim->channels.find(static_cast<int>(j));
+                    if (chIt == layerAnim->channels.end())
+                        continue;
+
+                    const Transform &bindPose = skeleton->joints[j].defaultTransform;
+                    const Transform sampled = chIt->second.Calculate(animTimeTicks, bindPose);
+
+                    if (layer.blendMode == AnimLayerBlendMode::Additive)
+                    {
+                        const glm::vec3 deltaT = sampled.translation - bindPose.translation;
+                        const glm::quat deltaR = sampled.rotation * glm::inverse(bindPose.rotation);
+                        const glm::vec3 deltaS = sampled.scale - bindPose.scale;
+                        runtime.localPoses[j].translation += deltaT * w;
+                        runtime.localPoses[j].rotation = glm::normalize(glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), deltaR, w) * runtime.localPoses[j].rotation);
+                        runtime.localPoses[j].scale += deltaS * w;
+                    }
+                    else
+                    {
+                        runtime.localPoses[j].translation = glm::mix(runtime.localPoses[j].translation, sampled.translation, w);
+                        runtime.localPoses[j].rotation = glm::normalize(glm::slerp(runtime.localPoses[j].rotation, glm::normalize(sampled.rotation), w));
+                        runtime.localPoses[j].scale = glm::mix(runtime.localPoses[j].scale, sampled.scale, w);
+                    }
+                }
+            }
+        }
+
+        // --- Evaluate Runtime AnimationMontage ---
+        runtime.triggeredMontageNotifies.clear();
+        if (runtime.activeMontageHandle != AssetHandle(0) && assetManager)
+        {
+            if (Ref<AnimationMontage> montage = assetManager->GetAsset<AnimationMontage>(runtime.activeMontageHandle))
+            {
+                if (Ref<SkeletalAnimation> mAnim = assetManager->GetAsset<SkeletalAnimation>(montage->GetAnimationHandle()))
+                {
+                    if (mAnim->duration > 0.0f)
+                    {
+                        const float tps = mAnim->ticksPerSeconds > 0.0f ? mAnim->ticksPerSeconds : 25.0f;
+                        const float durSec = mAnim->duration / tps;
+                        const float prevTime = runtime.montageElapsed;
+                        runtime.montageElapsed += deltaTime;
+
+                        const float prevNorm = durSec > 0.0f ? (prevTime / durSec) : 0.0f;
+                        const float curNorm = durSec > 0.0f ? (runtime.montageElapsed / durSec) : 0.0f;
+                        for (const auto &cb : montage->GetNotifyCallbacks())
+                        {
+                            if (cb.timestep >= prevNorm && cb.timestep < curNorm)
+                            {
+                                runtime.triggeredMontageNotifies.push_back(cb.callbackName);
+                            }
+                        }
+
+                        if (runtime.montageElapsed >= durSec)
+                        {
+                            if (runtime.montageLoop)
+                                runtime.montageElapsed = std::fmod(runtime.montageElapsed, durSec);
+                            else
+                                runtime.StopMontage();
+                        }
+
+                        if (runtime.activeMontageHandle != AssetHandle(0))
+                        {
+                            float fadeW = runtime.montageWeight;
+                            if (runtime.montageBlendIn > 0.001f && runtime.montageElapsed < runtime.montageBlendIn)
+                                fadeW *= glm::clamp(runtime.montageElapsed / runtime.montageBlendIn, 0.0f, 1.0f);
+                            if (!runtime.montageLoop && runtime.montageBlendOut > 0.001f && (durSec - runtime.montageElapsed) < runtime.montageBlendOut)
+                                fadeW *= glm::clamp((durSec - runtime.montageElapsed) / runtime.montageBlendOut, 0.0f, 1.0f);
+
+                            const float mTicks = runtime.montageElapsed * tps;
+                            const auto &masked = montage->GetMaskedJoints();
+                            for (size_t j = 0; j < jointCount; ++j)
+                            {
+                                if (!masked.empty() && std::find(masked.begin(), masked.end(), static_cast<int32_t>(j)) == masked.end())
+                                    continue;
+                                auto chIt = mAnim->channels.find(static_cast<int>(j));
+                                if (chIt == mAnim->channels.end())
+                                    continue;
+                                const Transform &bindPose = skeleton->joints[j].defaultTransform;
+                                const Transform sampled = chIt->second.Calculate(mTicks, bindPose);
+                                runtime.localPoses[j].translation = glm::mix(runtime.localPoses[j].translation, sampled.translation, fadeW);
+                                runtime.localPoses[j].rotation = glm::normalize(glm::slerp(runtime.localPoses[j].rotation, glm::normalize(sampled.rotation), fadeW));
+                                runtime.localPoses[j].scale = glm::mix(runtime.localPoses[j].scale, sampled.scale, fadeW);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         {

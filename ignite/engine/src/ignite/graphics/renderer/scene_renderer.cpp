@@ -57,12 +57,14 @@ namespace ignite
         return result;
     }
 
-    static glm::vec2 GetTAAJitter(uint64_t frameIndex, uint32_t width, uint32_t height)
+    static glm::vec2 GetTAAJitter(uint64_t frameIndex, uint32_t width, uint32_t height, float renderScale = 1.0f)
     {
         if (width == 0 || height == 0)
             return { 0.0f, 0.0f };
 
-        const auto haltonIndex = static_cast<uint32_t>(frameIndex % 8u) + 1u;
+        const float clampedScale = std::clamp(renderScale, 0.25f, 1.0f);
+        const uint32_t phaseCount = std::clamp(static_cast<uint32_t>(std::ceil(8.0f / (clampedScale * clampedScale))), 8u, 32u);
+        const auto haltonIndex = static_cast<uint32_t>(frameIndex % phaseCount) + 1u;
         const glm::vec2 halton = glm::vec2(Halton(haltonIndex, 2), Halton(haltonIndex, 3));
         return (halton * 2.0f - 1.0f) / glm::vec2(static_cast<float>(width), static_cast<float>(height));
     }
@@ -265,7 +267,10 @@ namespace ignite
         m_SSAOs.clear();
         m_GTAOs.clear();
         m_SSRs.clear();
-        m_GPUCuller.Shutdown();
+        m_ActiveGPUCuller = nullptr;
+        m_CompositeBindingSetCache.clear();
+        m_FXAABindingSetCache.clear();
+        m_DebugGridBindingSetCache.clear();
 
         m_StaticDepthPrepassPSOCache.clear();
         m_StaticMaskedDepthPrepassPSOCache.clear();
@@ -541,6 +546,10 @@ namespace ignite
         if (!target)
             return;
 
+        if (!target->gpuCuller)
+            target->gpuCuller = CreateRef<GPUCuller>();
+        m_ActiveGPUCuller = target->gpuCuller.get();
+
         EnsureSceneEnvironmentMap();
 
         // Scene post processing
@@ -758,9 +767,9 @@ namespace ignite
             target->taaCurrJitterUV = glm::vec2(0.0f);
 
             glm::mat4 projection = unjitteredProj;
-            if (postProcessing.taaProperties.enable && target->sceneRT)
+            if ((postProcessing.taaProperties.enable || postProcessing.upscalingMode == UpscalingMode::TAAU || postProcessing.upscalingMode == UpscalingMode::FSR3) && target->sceneRT)
             {
-                const glm::vec2 jitter = GetTAAJitter(m_TAAFrameIndex, target->sceneRT->GetWidth(), target->sceneRT->GetHeight());
+                const glm::vec2 jitter = GetTAAJitter(m_TAAFrameIndex, target->sceneRT->GetWidth(), target->sceneRT->GetHeight(), postProcessing.renderScale);
                 if (camera->projectionType == ProjectionType::Orthographic)
                 {
                     projection[3][0] += jitter.x;
@@ -913,6 +922,7 @@ namespace ignite
                 Ref<Texture> bloomTexture;
                 Ref<Texture> ssaoTexture;
                 Ref<Texture> gizmoTexture;
+                Ref<Texture> autoExposureTexture;
             } rgState;
 
             auto importIfValid = [&](const std::string &name, const Ref<Texture> &tex) -> RGTextureHandle
@@ -1084,7 +1094,7 @@ namespace ignite
                         DepthPrepass(c, camera, frameContext, target->depthPrepassRT->GetFramebuffer());
                     });
 
-                if (sceneRenderSettings.enableGPUCulling && m_GPUCuller.IsSupported() && prepassDepthH.IsValid())
+                if (sceneRenderSettings.enableGPUCulling && m_ActiveGPUCuller && m_ActiveGPUCuller->IsSupported() && prepassDepthH.IsValid())
                 {
                     m_RenderGraph.AddPass("HiZMaxPyramid", RGPassType::Compute,
                         [&](RGPassBuilder &b)
@@ -1096,7 +1106,8 @@ namespace ignite
                         [&](nri::CommandBuffer *c, const RGPassResources &)
                         {
                             IGN_PROFILE_SCOPE("SceneRenderer::HiZMaxPyramid");
-                            m_GPUCuller.BuildHiZMaxPyramid(c, target->depthPrepassRT->GetDepthAttachment());
+                            if (m_ActiveGPUCuller)
+                                m_ActiveGPUCuller->BuildHiZMaxPyramid(c, target->depthPrepassRT->GetDepthAttachment());
                         });
                 }
 
@@ -1394,9 +1405,50 @@ namespace ignite
                     });
             }
 
-            // 13a. Standalone TAA Resolve Pass (HDR -> RGBA16F history RT, before Bloom & Composite)
+            // 13a. Standalone Upscaler / TAA Resolve Pass (HDR -> RGBA16F history or FSR3 output, before AutoExposure, Bloom & Composite)
             RGTextureHandle resolvedSceneColorH = singleSampleSceneColorH;
-            if (taaUsesHistoryRT)
+            bool sceneColorOverridden = taaUsesHistoryRT;
+
+            bool fsr3Active = false;
+            const bool wantsFSR3 = (postProcessing.upscalingMode == UpscalingMode::FSR3)
+                && !msaaActive
+                && sceneDepthH.IsValid()
+                && DeviceManager::GetInstance()->IsUpscalerSupported(nri::UpscalerType::FSR);
+            if (wantsFSR3)
+            {
+                if (!target->fsrUpscaler)
+                    target->fsrUpscaler = FSRUpscaler::Create();
+
+                if (target->fsrUpscaler && target->fsrUpscaler->EnsureResources(renderWidth, renderHeight, width, height, postProcessing.renderScale))
+                {
+                    RGTextureHandle fsrOutH = importIfValid("FSR3.Output", target->fsrUpscaler->GetOutputTexture());
+                    Ref<FSRUpscaler> fsrInstance = target->fsrUpscaler;
+                    if (fsrOutH.IsValid())
+                    {
+                        m_RenderGraph.AddPass("FSR3Upscale", RGPassType::Compute,
+                            [&](RGPassBuilder &b)
+                            {
+                                b.SetGPUTimerZone("FSR3Upscale");
+                                b.ReadTexture(singleSampleSceneColorH, nri::StageBits::COMPUTE_SHADER);
+                                b.ReadDepthTexture(sceneDepthH, nri::StageBits::COMPUTE_SHADER);
+                                b.ProduceExternalTexture(fsrOutH);
+                            },
+                            [&, fsrInstance, singleSampleSceneColorH, sceneDepthH, postProcessing](nri::CommandBuffer *c, const RGPassResources &res)
+                            {
+                                IGN_PROFILE_SCOPE("SceneRenderer::FSR3UpscalePass");
+                                Ref<Texture> colorTex = res.GetTexture(singleSampleSceneColorH);
+                                Ref<Texture> depthTex = res.GetTexture(sceneDepthH);
+                                fsrInstance->Build(c, colorTex, depthTex, camera, *target, postProcessing);
+                            });
+
+                        resolvedSceneColorH = fsrOutH;
+                        sceneColorOverridden = true;
+                        fsr3Active = true;
+                    }
+                }
+            }
+
+            if (!sceneColorOverridden && taaUsesHistoryRT)
             {
                 Ref<RenderTarget> currHistoryRT = target->taaHistoryRT[currHistoryIndex];
                 const bool taaHistoryValid = target->taaHistoryValid;
@@ -1454,6 +1506,35 @@ namespace ignite
                             Ref<Texture> bloomSrc = res.GetTexture(resolvedSceneColorH);
                             bloomInstance->Build(c, bloomSrc, m_CompositeVertexBuffer);
                             rgState.bloomTexture = bloomInstance->GetBloomTexture();
+                        });
+                }
+            }
+
+            // 13b. Auto-Exposure (256-bin log2 luminance histogram + temporal eye adaptation)
+            RGTextureHandle autoExpOutH{};
+            if (postProcessing.autoExposure.enabled && resolvedSceneColorH.IsValid())
+            {
+                if (!target->autoExposure)
+                    target->autoExposure = AutoExposure::Create();
+
+                target->autoExposure->EnsureResources();
+                autoExpOutH = importIfValid("Post.AutoExposure", target->autoExposure->GetExposureTexture());
+                Ref<AutoExposure> aeInstance = target->autoExposure;
+                if (aeInstance && autoExpOutH.IsValid())
+                {
+                    m_RenderGraph.AddPass("AutoExposure", RGPassType::Compute,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.SetGPUTimerZone("AutoExposure");
+                            b.ReadTexture(resolvedSceneColorH, nri::StageBits::COMPUTE_SHADER);
+                            b.ProduceExternalTexture(autoExpOutH);
+                        },
+                        [&, aeInstance, postProcessing, resolvedSceneColorH](nri::CommandBuffer *c, const RGPassResources &res)
+                        {
+                            IGN_PROFILE_SCOPE("SceneRenderer::AutoExposurePass");
+                            Ref<Texture> hdrSrc = res.GetTexture(resolvedSceneColorH);
+                            aeInstance->Build(c, hdrSrc, postProcessing.autoExposure);
+                            rgState.autoExposureTexture = aeInstance->GetExposureTexture();
                         });
                 }
             }
@@ -1537,11 +1618,13 @@ namespace ignite
                     b.ReadTexture(resolvedOrSceneObjectIdH, nri::StageBits::FRAGMENT_SHADER);
                 if (plan.requiresGizmo && gizmoColorH.IsValid())
                     b.ReadTexture(gizmoColorH, nri::StageBits::FRAGMENT_SHADER);
+                if (autoExpOutH.IsValid())
+                    b.ReadTexture(autoExpOutH, nri::StageBits::FRAGMENT_SHADER);
             };
 
             const bool enableOutline = !isGameCamera && edgeOutH.IsValid();
 
-            if (sceneRenderSettings.enableFXAA)
+            if (sceneRenderSettings.enableFXAA && !fsr3Active)
             {
                 RGTextureDesc fxaaLdrDesc;
                 fxaaLdrDesc.width = std::max(1u, width);
@@ -1558,12 +1641,12 @@ namespace ignite
                         addCompositeInputReads(b);
                         b.WriteColor(fxaaLdrH);
                     },
-                    [&, cameraLens, postProcessing, msaaActive, enableOutline, hasUI, hasDebug, taaUsesHistoryRT, resolvedSceneColorH](nri::CommandBuffer *c, const RGPassResources &res)
+                    [&, cameraLens, postProcessing, msaaActive, enableOutline, hasUI, hasDebug, sceneColorOverridden, resolvedSceneColorH](nri::CommandBuffer *c, const RGPassResources &res)
                     {
                         IGN_PROFILE_SCOPE("SceneRenderer::CompositePass");
                         Ref<RenderTarget> transientLdrRT = m_RenderGraphPool.AcquireTransientRenderTarget(res.GetTexture(fxaaLdrH), nullptr, "[RG] FXAA PostProcess RT");
-                        Ref<Texture> sceneOverride = taaUsesHistoryRT ? res.GetTexture(resolvedSceneColorH) : nullptr;
-                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, transientLdrRT.get(), enableOutline, hasUI, hasDebug, sceneOverride);
+                        Ref<Texture> sceneOverride = sceneColorOverridden ? res.GetTexture(resolvedSceneColorH) : nullptr;
+                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, transientLdrRT.get(), enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture);
                     });
 
                 m_RenderGraph.AddPass("FXAAPass", RGPassType::Graphics,
@@ -1600,14 +1683,14 @@ namespace ignite
                             b.WriteColor(mirrorOutH);
                         b.HasSideEffects();
                     },
-                    [&, finalCompositeFB, mirrorOutH, cameraLens, postProcessing, msaaActive, enableOutline, hasUI, hasDebug, taaUsesHistoryRT, resolvedSceneColorH](nri::CommandBuffer *c, const RGPassResources &res)
+                    [&, finalCompositeFB, mirrorOutH, cameraLens, postProcessing, msaaActive, enableOutline, hasUI, hasDebug, sceneColorOverridden, resolvedSceneColorH](nri::CommandBuffer *c, const RGPassResources &res)
                     {
                         IGN_PROFILE_SCOPE("SceneRenderer::CompositePass");
-                        Ref<Texture> sceneOverride = taaUsesHistoryRT ? res.GetTexture(resolvedSceneColorH) : nullptr;
-                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, finalCompositeFB, enableOutline, hasUI, hasDebug, sceneOverride);
+                        Ref<Texture> sceneOverride = sceneColorOverridden ? res.GetTexture(resolvedSceneColorH) : nullptr;
+                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, finalCompositeFB, enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture);
                         if (mirrorOutH.IsValid())
                         {
-                            CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, target->compositeRT->GetFramebuffer(), enableOutline, hasUI, hasDebug, sceneOverride);
+                            CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, target->compositeRT->GetFramebuffer(), enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture);
                         }
                     });
             }
@@ -1620,13 +1703,13 @@ namespace ignite
             m_RenderGraph.Compile(&m_RenderGraphPool);
             m_RenderGraph.Execute(cmd, &gpuTimer);
 
-            if (postProcessing.taaProperties.enable && target->taaHistoryRT[currHistoryIndex])
+            if ((postProcessing.taaProperties.enable || postProcessing.upscalingMode == UpscalingMode::TAAU || postProcessing.upscalingMode == UpscalingMode::FSR3) && (target->taaHistoryRT[currHistoryIndex] || target->fsrUpscaler))
             {
                 target->taaHistoryValid = true;
                 target->taaPrevUnjitteredViewProj = target->currUnjitteredViewProj;
                 target->taaPrevJitterUV = target->taaCurrJitterUV;
             }
-            else if (!postProcessing.taaProperties.enable)
+            else if (!postProcessing.taaProperties.enable && postProcessing.upscalingMode != UpscalingMode::TAAU && postProcessing.upscalingMode != UpscalingMode::FSR3)
             {
                 target->taaHistoryValid = false;
             }

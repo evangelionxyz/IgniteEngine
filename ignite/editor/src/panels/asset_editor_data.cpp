@@ -48,18 +48,22 @@ namespace ignite::UI
                     ImGui::TreePop();
                 }
 
-                // Tonemapping & Color correction
-                if (ImGui::TreeNodeEx("Color Correction"))
+                // Tonemapping & Color Grading
+                if (ImGui::TreeNodeEx("Color Grading"))
                 {
-                    const char *tonemapModes[] = { "Reinhard", "Uncharted 2", "Filmic" };
+                    const char *tonemapModes[] = { "Reinhard", "Uncharted 2", "ACES Filmic", "AgX", "PBR Neutral" };
                     int currentTonemap = static_cast<int>(pp.tonemapMode);
                     if (UI::DrawComboBox("Tonemap Mode", tonemapModes, std::size(tonemapModes), &currentTonemap))
                     {
                         pp.tonemapMode = static_cast<TonemapMode>(currentTonemap);
                     }
-                    // TODO: Add these controls back in when we have a proper color grading system
-                    // UI::DrawFloatControl("Exposure", &pp.exposure, 0.025f, 0.0f, 10.0f, 1.0f);
-                    // UI::DrawFloatControl("Gamma", &pp.gamma, 0.025f, 0.1f, 5.0f, 2.2f);
+                    UI::DrawSwitch("Enable Color Grading", &pp.colorGrading.enabled);
+                    UI::DrawFloatControl("Exposure", &pp.colorGrading.exposure, 0.025f, 0.05f, 10.0f, 1.0f);
+                    UI::DrawFloatControl("Gamma", &pp.colorGrading.gamma, 0.025f, 0.1f, 5.0f, 2.2f);
+                    UI::DrawFloatControl("Contrast", &pp.colorGrading.contrast, 0.01f, 0.0f, 2.0f, 1.0f);
+                    UI::DrawFloatControl("Saturation", &pp.colorGrading.saturation, 0.01f, 0.0f, 2.0f, 1.0f);
+                    UI::DrawFloatControl("Temperature", &pp.colorGrading.temperature, 0.01f, -1.0f, 1.0f, 0.0f);
+                    UI::DrawFloatControl("Tint", &pp.colorGrading.tint, 0.01f, -1.0f, 1.0f, 0.0f);
                     ImGui::TreePop();
                 }
 

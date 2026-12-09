@@ -5,6 +5,11 @@
 
 #include "ignite/audio/fmod_sound.hpp"
 #include "ignite/audio/fmod_audio.hpp"
+#include "ignite/audio/audio_mixer.hpp"
+#include "ignite/animation/ik_solver.hpp"
+#include "ignite/animation/ragdoll_system.hpp"
+#include "ignite/graphics/renderer/debug/debug_renderer.hpp"
+#include "ignite/graphics/renderer/scene_renderer.hpp"
 #include "ignite/graphics/renderer/renderer_2d.hpp"
 #include "ignite/graphics/objects/environment.hpp"
 #include "ignite/physics/2d/physics_2d.hpp"
@@ -731,6 +736,26 @@ namespace ignite
         m_StepFrame = 0;
         timeInSeconds = 0.0f;
 
+        m_ScriptScheduler.Clear();
+        m_NavCrowd.Clear();
+        registry->view<VehicleComponent>().each([](entt::entity, VehicleComponent &vc)
+        {
+            if (vc.runtimeVehicle)
+            {
+                vc.runtimeVehicle->DestroyVehicle();
+                vc.runtimeVehicle.reset();
+            }
+        });
+        registry->view<RagdollComponent>().each([](entt::entity, RagdollComponent &rc)
+        {
+            if (rc.runtimeRagdoll)
+            {
+                rc.runtimeRagdoll->Destroy();
+                rc.runtimeRagdoll.reset();
+            }
+            rc.runtimeWasActive = false;
+        });
+
         m_LuaScriptRuntime.reset();
 
         registry->view<AudioSourceComponent>().each([this](entt::entity e, AudioSourceComponent &as)
@@ -1023,24 +1048,29 @@ namespace ignite
         if (!registry)
             return;
 
+        AudioMixer::Get().Update(deltaTime);
+
+        glm::vec3 listenerPos(0.0f);
+        bool hasListener = false;
         if (Entity listener = GetPrimaryAudioListener())
         {
             const auto &tr = listener.GetComponent<TransformComponent>();
             auto &al = listener.GetComponent<AudioListenerComponent>();
 
-            const glm::vec3 pos = tr.world.translation;
+            listenerPos = tr.world.translation;
+            hasListener = true;
             const glm::vec3 fwd = tr.world.rotation * glm::vec3(0.0f, 0.0f, -1.0f);
             const glm::vec3 up = tr.world.rotation * glm::vec3(0.0f, 1.0f, 0.0f);
             glm::vec3 vel(0.0f);
             if (al.runtimeHasPrevPos && deltaTime > 1e-5f)
             {
-                vel = (pos - al.runtimePrevPos) / deltaTime;
+                vel = (listenerPos - al.runtimePrevPos) / deltaTime;
             }
-            al.runtimePrevPos = pos;
+            al.runtimePrevPos = listenerPos;
             al.runtimeHasPrevPos = true;
 
             FmodAudio::Set3DSettings(al.dopplerScale, al.distanceFactor, al.rolloffScale);
-            FmodAudio::SetListenerAttributes(pos, vel, fwd, up);
+            FmodAudio::SetListenerAttributes(listenerPos, vel, fwd, up);
         }
 
         auto srcView = registry->view<TransformComponent, AudioSourceComponent>();
@@ -1068,11 +1098,63 @@ namespace ignite
             if (!sound)
                 continue;
 
+            if (!as.mixerBus.empty())
+            {
+                if (FMOD::ChannelGroup *busGroup = AudioMixer::Get().GetBusChannelGroup(as.mixerBus))
+                {
+                    sound->AddToChannelGroup(busGroup);
+                }
+            }
+
             sound->SetSpatial(as.spatial);
             if (as.spatial)
             {
                 sound->Set3DMinMaxDistance(as.minDistance, as.maxDistance);
                 sound->Set3DAttributes(tr.world.translation, srcVel);
+
+                if (FMOD::Channel *ch = sound->GetFmodChannel())
+                {
+                    FMOD_MODE mode = 0;
+                    if (ch->getMode(&mode) == FMOD_OK)
+                    {
+                        mode &= ~(FMOD_3D_INVERSEROLLOFF | FMOD_3D_LINEARROLLOFF | FMOD_3D_LINEARSQUAREROLLOFF | FMOD_3D_INVERSETAPEREDROLLOFF);
+                        switch (as.rolloffMode)
+                        {
+                            case AudioSourceComponent::AudioRolloffMode::Linear:         mode |= FMOD_3D_LINEARROLLOFF; break;
+                            case AudioSourceComponent::AudioRolloffMode::LinearSquare:   mode |= FMOD_3D_LINEARSQUAREROLLOFF; break;
+                            case AudioSourceComponent::AudioRolloffMode::InverseTapered: mode |= FMOD_3D_INVERSETAPEREDROLLOFF; break;
+                            case AudioSourceComponent::AudioRolloffMode::Inverse:
+                            default:                                                     mode |= FMOD_3D_INVERSEROLLOFF; break;
+                        }
+                        ch->setMode(mode);
+                    }
+
+                    // Jolt occlusion raycast between listener and spatial audio source
+                    float targetOcclusion = 0.0f;
+                    if (as.enableOcclusion && hasListener && m_Physics3D)
+                    {
+                        const glm::vec3 toSrc = tr.world.translation - listenerPos;
+                        const float dist = glm::length(toSrc);
+                        if (dist > 0.1f)
+                        {
+                            Ray ray(listenerPos, toSrc / dist);
+                            RaycastHit hit;
+                            if (m_Physics3D->Raycast(ray, hit, dist - 0.05f))
+                            {
+                                const uint64_t selfUUID = registry->any_of<IDComponent>(e)
+                                    ? static_cast<uint64_t>(registry->get<IDComponent>(e).uuid) : 0ULL;
+                                if (hit.userData != selfUUID)
+                                {
+                                    targetOcclusion = glm::clamp(as.occlusionStrength, 0.0f, 1.0f);
+                                }
+                            }
+                        }
+                    }
+
+                    const float smooth = glm::clamp(deltaTime * std::max(0.5f, as.occlusionSmoothSpeed), 0.0f, 1.0f);
+                    as.runtimeOcclusion = as.runtimeOcclusion + (targetOcclusion - as.runtimeOcclusion) * smooth;
+                    ch->set3DOcclusion(as.runtimeOcclusion, as.runtimeOcclusion * 0.5f);
+                }
             }
 
             if (deltaTime > 0.0f)
@@ -1677,11 +1759,23 @@ namespace ignite
                         if (m_LuaScriptRuntime)
                         {
                             const char *luaCallback = nullptr;
-                            switch (ev.type)
+                            if (ev.isTrigger)
                             {
-                                case physics::CollisionEventType::Enter: luaCallback = "on_collision_enter"; break;
-                                case physics::CollisionEventType::Stay:  luaCallback = "on_collision_stay";  break;
-                                case physics::CollisionEventType::Exit:  luaCallback = "on_collision_exit";  break;
+                                switch (ev.type)
+                                {
+                                    case physics::CollisionEventType::Enter: luaCallback = "on_trigger_enter"; break;
+                                    case physics::CollisionEventType::Stay:  luaCallback = "on_trigger_stay";  break;
+                                    case physics::CollisionEventType::Exit:  luaCallback = "on_trigger_exit";  break;
+                                }
+                            }
+                            else
+                            {
+                                switch (ev.type)
+                                {
+                                    case physics::CollisionEventType::Enter: luaCallback = "on_collision_enter"; break;
+                                    case physics::CollisionEventType::Stay:  luaCallback = "on_collision_stay";  break;
+                                    case physics::CollisionEventType::Exit:  luaCallback = "on_collision_exit";  break;
+                                }
                             }
                             if (luaCallback)
                             {
@@ -1717,6 +1811,243 @@ namespace ignite
                 {
                     se->HotReloadAssembly();
                 }
+            }
+
+            m_ScriptScheduler.Update(deltaTime);
+            UpdateGameplaySystems(deltaTime);
+        }
+    }
+
+    bool Scene::BakeNavMesh(Entity navMeshEntity)
+    {
+        if (!registry || !navMeshEntity.IsValid() || !navMeshEntity.HasComponent<NavMeshComponent>())
+            return false;
+
+        auto &nmc = navMeshEntity.GetComponent<NavMeshComponent>();
+        if (!nmc.navMesh)
+            nmc.navMesh = CreateRef<NavMesh>();
+
+        // Prefer active Terrain if present; otherwise collect static mesh world geometry
+        auto terrainView = registry->view<TransformComponent, TerrainComponent>();
+        for (entt::entity te : terrainView)
+        {
+            const auto &ttr = terrainView.get<TransformComponent>(te);
+            const auto &tc = terrainView.get<TerrainComponent>(te);
+            if (tc.data && !tc.data->heightmap.empty())
+            {
+                return nmc.navMesh->BuildFromTerrain(*tc.data, ttr.world.GetMatrix(), nmc.settings);
+            }
+        }
+
+        std::vector<glm::vec3> worldVerts;
+        std::vector<uint32_t> worldIndices;
+        AssetManager *am = m_AssetManager ? m_AssetManager : AssetManager::GetInstance();
+        if (am)
+        {
+            auto meshView = registry->view<TransformComponent, StaticMeshComponent>();
+            for (entt::entity me : meshView)
+            {
+                const auto &mtr = meshView.get<TransformComponent>(me);
+                const auto &smc = meshView.get<StaticMeshComponent>(me);
+                if (smc.handle == AssetHandle(0))
+                    continue;
+                Ref<StaticMesh> sm = am->GetAsset<StaticMesh>(smc.handle);
+                if (!sm)
+                    continue;
+                std::vector<glm::vec3> localV;
+                std::vector<uint32_t> localI;
+                sm->ExtractMeshData(localV, localI);
+                const uint32_t base = static_cast<uint32_t>(worldVerts.size());
+                const glm::mat4 worldMat = mtr.world.GetMatrix();
+                worldVerts.reserve(worldVerts.size() + localV.size());
+                for (const glm::vec3 &v : localV)
+                {
+                    worldVerts.push_back(glm::vec3(worldMat * glm::vec4(v, 1.0f)));
+                }
+                worldIndices.reserve(worldIndices.size() + localI.size());
+                for (uint32_t idx : localI)
+                {
+                    worldIndices.push_back(base + idx);
+                }
+            }
+        }
+
+        return nmc.navMesh->BuildFromGeometry(worldVerts, worldIndices, nmc.settings);
+    }
+
+    void Scene::UpdateGameplaySystems(float deltaTime)
+    {
+        if (!registry)
+            return;
+
+        // 1. Vehicles
+        if (m_Physics3D)
+        {
+            auto vehView = registry->view<RigidbodyComponent, VehicleComponent>();
+            for (entt::entity e : vehView)
+            {
+                auto &rb = vehView.get<RigidbodyComponent>(e);
+                auto &vc = vehView.get<VehicleComponent>(e);
+                if (!vc.enabled)
+                    continue;
+                if (!vc.runtimeVehicle)
+                {
+                    if (auto dynBody = rb.dynamicActor.lock())
+                    {
+                        vc.runtimeVehicle = m_Physics3D->CreateVehicle(vc.desc, dynBody);
+                    }
+                }
+                if (vc.runtimeVehicle)
+                {
+                    vc.runtimeVehicle->SetInput(vc.input);
+                    vc.runtimeSpeedKmh = vc.runtimeVehicle->GetSpeedKmh();
+                    vc.runtimeEngineRPM = vc.runtimeVehicle->GetEngineRPM();
+                    vc.runtimeGear = vc.runtimeVehicle->GetCurrentGear();
+                }
+            }
+        }
+
+        // 2. Ragdolls
+        if (m_Physics3D)
+        {
+            auto ragView = registry->view<TransformComponent, SkeletalMeshComponent, RagdollComponent>();
+            for (entt::entity e : ragView)
+            {
+                const auto &tr = ragView.get<TransformComponent>(e);
+                auto &smc = ragView.get<SkeletalMeshComponent>(e);
+                auto &rc = ragView.get<RagdollComponent>(e);
+
+                if (rc.active && !rc.runtimeWasActive)
+                {
+                    if (smc.handle != AssetHandle(0) && m_AssetManager)
+                    {
+                        if (Ref<SkeletalMesh> skm = m_AssetManager->GetAsset<SkeletalMesh>(smc.handle))
+                        {
+                            if (Ref<Skeleton> skel = m_AssetManager->GetAsset<Skeleton>(skm->GetSkeletonHandle()))
+                            {
+                                if (!rc.runtimeRagdoll)
+                                    rc.runtimeRagdoll = CreateRef<RagdollInstance>();
+                                const uint64_t uuid = registry->any_of<IDComponent>(e)
+                                    ? static_cast<uint64_t>(registry->get<IDComponent>(e).uuid) : 0ULL;
+                                rc.runtimeRagdoll->Build(m_Physics3D, *skel, rc.boneConfigs, tr.world.GetMatrix(), smc.globalJointTransforms, uuid, rc.physicsLayer);
+                            }
+                        }
+                    }
+                    rc.runtimeWasActive = true;
+                }
+                else if (!rc.active && rc.runtimeWasActive)
+                {
+                    if (rc.runtimeRagdoll)
+                        rc.runtimeRagdoll->Destroy();
+                    rc.runtimeWasActive = false;
+                }
+
+                if (rc.active && rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive() && smc.handle != AssetHandle(0) && m_AssetManager)
+                {
+                    if (Ref<SkeletalMesh> skm = m_AssetManager->GetAsset<SkeletalMesh>(smc.handle))
+                    {
+                        if (Ref<Skeleton> skel = m_AssetManager->GetAsset<Skeleton>(skm->GetSkeletonHandle()))
+                        {
+                            rc.runtimeRagdoll->SyncToSkeleton(*skel, tr.world.GetMatrix(), smc.globalJointTransforms, smc.finalBoneTransforms, rc.blendWeight);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. NavMesh & NavAgents
+        const NavMesh *activeNavMesh = nullptr;
+        auto nmView = registry->view<NavMeshComponent>();
+        for (entt::entity e : nmView)
+        {
+            auto &nmc = nmView.get<NavMeshComponent>(e);
+            if (nmc.autoBakeOnStart && (!nmc.navMesh || !nmc.navMesh->IsBuilt()))
+            {
+                BakeNavMesh(Entity{ e, this });
+            }
+            if (nmc.navMesh && nmc.navMesh->IsBuilt())
+            {
+                if (!activeNavMesh)
+                    activeNavMesh = nmc.navMesh.get();
+                if (nmc.drawDebug && m_SceneRenderer)
+                {
+                    nmc.navMesh->DrawDebug(m_SceneRenderer->GetDebugRenderer());
+                }
+            }
+        }
+
+        auto agentView = registry->view<IDComponent, TransformComponent, NavAgentComponent>();
+        for (entt::entity e : agentView)
+        {
+            const auto &idComp = agentView.get<IDComponent>(e);
+            auto &tr = agentView.get<TransformComponent>(e);
+            auto &ag = agentView.get<NavAgentComponent>(e);
+            const uint64_t agentId = static_cast<uint64_t>(idComp.uuid);
+
+            NavCrowdAgent desc;
+            desc.id = agentId;
+            desc.position = tr.local.translation;
+            desc.radius = ag.radius;
+            desc.maxSpeed = ag.maxSpeed;
+            desc.acceleration = ag.acceleration;
+            desc.stoppingDistance = ag.stoppingDistance;
+            desc.avoidanceWeight = ag.avoidanceWeight;
+            desc.active = true;
+
+            NavCrowdAgent *crowdAgent = m_NavCrowd.AddOrUpdateAgent(desc);
+            if (ag.hasTarget && crowdAgent && (!crowdAgent->hasTarget || glm::distance(crowdAgent->target, ag.targetPosition) > 0.05f))
+            {
+                m_NavCrowd.SetAgentTarget(agentId, ag.targetPosition, activeNavMesh);
+            }
+        }
+
+        m_NavCrowd.Update(deltaTime, activeNavMesh);
+
+        for (entt::entity e : agentView)
+        {
+            const auto &idComp = agentView.get<IDComponent>(e);
+            auto &tr = agentView.get<TransformComponent>(e);
+            auto &ag = agentView.get<NavAgentComponent>(e);
+            if (NavCrowdAgent *crowdAgent = m_NavCrowd.FindAgent(static_cast<uint64_t>(idComp.uuid)))
+            {
+                tr.local.translation = crowdAgent->position;
+                ag.runtimeVelocity = crowdAgent->velocity;
+                ag.currentPath = crowdAgent->path;
+                ag.pathCursor = crowdAgent->pathCursor;
+                ag.hasTarget = crowdAgent->hasTarget;
+
+                if (ag.autoRotate)
+                {
+                    glm::vec3 flatVel(crowdAgent->velocity.x, 0.0f, crowdAgent->velocity.z);
+                    if (glm::length(flatVel) > 0.05f)
+                    {
+                        const float yaw = std::atan2(flatVel.x, flatVel.z);
+                        tr.local.rotation = glm::angleAxis(yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+                    }
+                }
+                tr.dirty = true;
+            }
+        }
+
+        // 4. Behavior Trees
+        auto btView = registry->view<IDComponent, BehaviorTreeComponent>();
+        for (entt::entity e : btView)
+        {
+            const auto &idComp = btView.get<IDComponent>(e);
+            auto &btc = btView.get<BehaviorTreeComponent>(e);
+            if (!btc.enabled || !btc.runner)
+                continue;
+            if (btc.tickInterval > 0.0f)
+            {
+                btc.runtimeTimer += deltaTime;
+                if (btc.runtimeTimer < btc.tickInterval)
+                    continue;
+                btc.runner->Tick(btc.runtimeTimer, static_cast<uint64_t>(idComp.uuid));
+                btc.runtimeTimer = 0.0f;
+            }
+            else
+            {
+                btc.runner->Tick(deltaTime, static_cast<uint64_t>(idComp.uuid));
             }
         }
     }
@@ -2645,7 +2976,59 @@ namespace ignite
 
                     if (runtime.hasRootMotion)
                     {
-                        tr.local.translation += tr.local.rotation * runtime.rootMotionDelta;
+                        const glm::vec3 worldDelta = tr.local.rotation * runtime.rootMotionDelta;
+                        if (smc.usePhysicsRootMotion && registry->any_of<CharacterControllerComponent>(ent) && deltaTime > 1e-5f)
+                        {
+                            auto &cc = registry->get<CharacterControllerComponent>(ent);
+                            cc.linearVelocity.x = worldDelta.x / deltaTime;
+                            cc.linearVelocity.z = worldDelta.z / deltaTime;
+                        }
+                        else
+                        {
+                            tr.local.translation += worldDelta;
+                        }
+                        tr.local.rotation = glm::normalize(tr.local.rotation * runtime.rootMotionRotationDelta);
+                        tr.dirty = true;
+                    }
+
+                    // Terrain / Physics Foot Placement Two-Bone IK
+                    if (smc.footIK.enabled && m_Physics3D && smc.footIK.weight > 0.001f && !smc.globalJointTransforms.empty())
+                    {
+                        if (Ref<SkeletalMesh> skm = m_AssetManager->GetAsset<SkeletalMesh>(smc.handle))
+                        {
+                            if (Ref<Skeleton> skel = m_AssetManager->GetAsset<Skeleton>(skm->GetSkeletonHandle()))
+                            {
+                                const glm::mat4 worldMat = tr.world.GetMatrix();
+                                const glm::mat4 invWorldMat = glm::inverse(worldMat);
+
+                                auto solveFoot = [&](int32_t hipIdx, int32_t kneeIdx, int32_t footIdx)
+                                {
+                                    if (hipIdx < 0 || kneeIdx < 0 || footIdx < 0 || footIdx >= static_cast<int32_t>(smc.globalJointTransforms.size()))
+                                        return;
+                                    const glm::vec3 footModelPos = glm::vec3(smc.globalJointTransforms[footIdx][3]);
+                                    const glm::vec3 footWorldPos = glm::vec3(worldMat * glm::vec4(footModelPos, 1.0f));
+                                    Ray ray(footWorldPos + glm::vec3(0.0f, smc.footIK.raycastUpOffset, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f));
+                                    RaycastHit hit;
+                                    if (m_Physics3D->Raycast(ray, hit, smc.footIK.raycastDistance))
+                                    {
+                                        const glm::vec3 targetWorld = hit.hitPoint + glm::vec3(0.0f, smc.footIK.footHeightOffset, 0.0f);
+                                        const glm::vec3 targetModel = glm::vec3(invWorldMat * glm::vec4(targetWorld, 1.0f));
+                                        const glm::vec3 kneeModel = glm::vec3(smc.globalJointTransforms[kneeIdx][3]);
+                                        const glm::vec3 poleModel = kneeModel + glm::vec3(0.0f, 0.0f, 0.5f);
+                                        IKSolver::ApplyTwoBoneIKToPose(smc.globalJointTransforms, hipIdx, kneeIdx, footIdx, targetModel, poleModel, smc.footIK.weight);
+                                    }
+                                };
+
+                                solveFoot(smc.footIK.leftHipJoint, smc.footIK.leftKneeJoint, smc.footIK.leftFootJoint);
+                                solveFoot(smc.footIK.rightHipJoint, smc.footIK.rightKneeJoint, smc.footIK.rightFootJoint);
+
+                                smc.finalBoneTransforms.resize(skel->joints.size());
+                                for (size_t i = 0; i < skel->joints.size() && i < smc.globalJointTransforms.size(); ++i)
+                                {
+                                    smc.finalBoneTransforms[i] = smc.globalJointTransforms[i] * skel->joints[i].inverseBindPose;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3114,6 +3497,36 @@ namespace ignite
     {
         auto &id = entity.GetComponent<IDComponent>();
         id.type = id.type | EntityType_Joint;
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<VehicleComponent>(Entity entity, VehicleComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<RagdollComponent>(Entity entity, RagdollComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<NavMeshComponent>(Entity entity, NavMeshComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<NavAgentComponent>(Entity entity, NavAgentComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<BehaviorTreeComponent>(Entity entity, BehaviorTreeComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<DecalComponent>(Entity entity, DecalComponent &comp)
+    {
     }
 
     std::vector<UUID> Scene::MergeSubScene(const Ref<Scene> &subScene, UUID cellId)

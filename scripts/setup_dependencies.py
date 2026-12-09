@@ -179,22 +179,35 @@ def install_fidelity_fx(target_directory):
     target_directory.mkdir(parents=True, exist_ok=True)
 
     def is_valid_fidelity_fx_root(path: str | Path) -> bool:
-        if not (Path(path) / "Kits" / "FidelityFX").exists():
+        root = Path(path)
+        if not root.exists():
             return False
-        return (Path(path) / "Kits" / "FidelityFX" / "api" / "internal" / "ffx_api.cpp").exists()
+        ffx_root = root / "Kits" / "FidelityFX"
+        return (ffx_root / "api" / "include" / "ffx_api.h").exists() and (ffx_root / "upscalers" / "include" / "ffx_upscale.h").exists()
+
+    def ensure_fidelity_fx_env(sdk_root: str | Path):
+        sdk_str = str(sdk_root)
+        os.environ["AMD_FIDELITY_FX_SDK"] = sdk_str
+        existing_env = utils.get_env_variable("AMD_FIDELITY_FX_SDK")
+        if not existing_env or not is_valid_fidelity_fx_root(existing_env):
+            utils.set_env_variable("AMD_FIDELITY_FX_SDK", sdk_str)
+            print(f"AMD_FIDELITY_FX_SDK set to {sdk_str}")
 
     def find_existing_fidelity_fx():
-        candidates = [
-            f"C:\\FidelityFX-SDK-{fidelity_fx_version}",
-            f"C:\\Program Files\\AMD\\FidelityFX SDK\\{fidelity_fx_version}",
-        ]
+        candidates = []
         env_path = utils.get_env_variable("AMD_FIDELITY_FX_SDK")
         if env_path:
             candidates.append(env_path)
+        candidates.extend([
+            f"C:\\FidelityFX-SDK-{fidelity_fx_version}",
+            f"C:\\Program Files\\AMD\\FidelityFX SDK\\{fidelity_fx_version}",
+            str(target_directory / f"FidelityFX-SDK-{fidelity_fx_version}"),
+        ])
 
         for candidate in candidates:
             if is_valid_fidelity_fx_root(candidate):
                 print(f"AMD Fidelity FX SDK Installed: \"{candidate}\"")
+                ensure_fidelity_fx_env(candidate)
                 return candidate
 
         print("AMD Fidelity FX SDK not found")
@@ -205,16 +218,20 @@ def install_fidelity_fx(target_directory):
         return fidelity_fx_path
 
     # Download and extract the AMD Fidelity FX SDK
-    utils.download_file(download_url, str(target_directory / f"Fidelity-FX-SDK-{fidelity_fx_version}.zip"))
-    utils.extract_archive(str(target_directory / f"Fidelity-FX-SDK-{fidelity_fx_version}.zip"), delete_after_extraction=True)
+    archive_path = target_directory / f"FidelityFX-SDK-{fidelity_fx_version}.zip"
+    utils.download_file(download_url, str(archive_path))
+    utils.extract_archive(str(archive_path), delete_after_extraction=True)
 
-    if not utils.get_env_variable("AMD_FIDELITY_FX_SDK"):
-        utils.set_env_variable("AMD_FIDELITY_FX_SDK", str(target_directory / f"FidelityFX-SDK-{fidelity_fx_version}"))
-        env_path = os.environ.get("AMD_FIDELITY_FX_SDK", "")
-        print(f"AMD_FIDELITY_FX_SDK set to {str(env_path)}")
+    extracted_path = target_directory / f"FidelityFX-SDK-{fidelity_fx_version}"
+    if is_valid_fidelity_fx_root(extracted_path):
+        ensure_fidelity_fx_env(extracted_path)
+    else:
+        found_after = find_existing_fidelity_fx()
+        if found_after:
+            return found_after
 
     print("AMD Fidelity FX Installed")
-    return target_directory
+    return str(extracted_path)
 
 
 # ---------------------------------------------------------------------------

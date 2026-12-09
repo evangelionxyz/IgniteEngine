@@ -232,7 +232,6 @@ namespace ignite
         static Ref<BindingSet> Create(const BindingSetDesc &desc, nri::PipelineLayout *pipelineLayout, uint32_t setIndex = 0, const std::string &name = "[BindingSet]") { return Create(name, pipelineLayout, setIndex, desc); }
         static Ref<BindingSet> CreateOrUpdate(Ref<BindingSet> &bindingSet, const std::string &name, nri::PipelineLayout *pipelineLayout, uint32_t setIndex, const BindingSetDesc &desc);
         static nri::DescriptorSet *AllocateAndUpdate(nri::PipelineLayout *pipelineLayout, uint32_t setIndex, const BindingSetDesc &desc);
-        static nri::DescriptorSet *AllocateAndUpdate(const BindingSetDesc &desc, nri::PipelineLayout *pipelineLayout, uint32_t setIndex = 0);
         static void Update(nri::DescriptorSet *descriptorSet, const BindingSetDesc &desc);
 
         static void AdvanceFrame(uint64_t frameCounter);

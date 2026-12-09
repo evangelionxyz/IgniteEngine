@@ -22,6 +22,7 @@
 
 #include "ignite/graphics/renderer/scene_renderer.hpp"
 #include "ignite/graphics/renderer/asset_scene_renderer.hpp"
+#include "panels/inspector/inspector_context.hpp"
 
 
 #include <atomic>
@@ -39,11 +40,13 @@ namespace ignite
     class AssetImporterPanel;
     class AssetEditorPanel;
     class ContentBrowserPanel;
+    class InspectorPanel;
 
     class EditorLayer final : public Layer
     {
         friend class ScenePanel;
         friend class AssetImporterPanel;
+        friend class InspectorPanel;
         friend class AssetEditorPanel;
         friend class ContentBrowserPanel;
 
@@ -131,8 +134,24 @@ namespace ignite
         [[nodiscard]] Ref<Project> GetActiveProject() const { return m_ActiveProject; }
 
         SceneRenderer *GetSceneRenderer() { return m_SceneRenderer.get(); }
+        ScenePanel *GetScenePanel() { return m_ScenePanel; }
+        AssetEditorPanel *GetAssetEditorPanel() { return m_AssetEditorPanel; }
         ICamera *GetEditorPlayCamera() { return &m_EditorPlayCamera; }
         uint32_t GetActiveDockspaceID() const { return m_ActiveEditorDockspaceId; }
+
+        // Contextual Multi-Inspector (up to 10 instances)
+        void QueueAddInspectorPanel();
+        void UnregisterInspectorPanel(InspectorPanel *panel);
+        uint32_t GetOpenInspectorCount() const;
+        bool HasFocusedInspectorPanel() const;
+        bool IsAnyInspectorInteractingWithAsset(AssetHandle handle) const;
+        bool IsAnyInspectorShowingAsset(AssetHandle handle) const;
+        void SetActiveInspectorEntity(UUID entityUUID);
+        void SetActiveInspectorAsset(AssetHandle assetHandle);
+        void ClearActiveInspectorTargetIfAsset(AssetHandle assetHandle);
+        const InspectorTarget &GetActiveInspectorTarget() const { return m_ActiveInspectorTarget; }
+
+        void RevealAssetInContentBrowser(AssetHandle handle);
 
         EditorState &GetState() { return m_State; }
 
@@ -172,9 +191,9 @@ namespace ignite
 
         void OnFileImport(const FileImportPayload &payload);
         void AddContentBrowserPanel();
+        void AddInspectorPanel();
         void ReloadContentBrowserPanels() const;
         uint32_t GetOpenContentBrowserCount() const;
-        void RevealAssetInContentBrowser(AssetHandle handle);
 
         void UIProjectCreation();
         void UISettings();
@@ -187,6 +206,7 @@ namespace ignite
         ContentBrowserPanel *m_ContentBrowserPanel;
         AssetEditorPanel *m_AssetEditorPanel;
         std::vector<ContentBrowserPanel *> m_ContentBrowserPanels;
+        std::vector<InspectorPanel *> m_InspectorPanels;
 
         Ref<SceneRenderer> m_SceneRenderer;
         Scope<GIBaker> m_GIBaker;
@@ -214,6 +234,12 @@ namespace ignite
         uint32_t m_PendingContentBrowserPanelsToAdd = 0;
         std::unordered_set<ContentBrowserPanel *> m_ContentBrowserPanelsPendingRemoval;
         uint32_t m_NextContentBrowserPanelId = 1;
+
+        uint32_t m_PendingInspectorPanelsToAdd = 0;
+        std::unordered_set<InspectorPanel *> m_InspectorPanelsPendingRemoval;
+        uint32_t m_NextInspectorPanelId = 1;
+        InspectorTarget m_ActiveInspectorTarget;
+
         uint32_t m_ActiveEditorDockspaceId = 0;
 
         SignalToken m_FileImportSignalToken = kInvalidSignalToken;
@@ -234,6 +260,7 @@ namespace ignite
 
         friend class ScenePanel;
         friend class AssetImporterPanel;
+        friend class InspectorPanel;
     };
 }
 

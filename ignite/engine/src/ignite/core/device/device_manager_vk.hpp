@@ -97,6 +97,13 @@ namespace ignite
         nri::GraphicsAPI GetGraphicsAPI() const override { return nri::GraphicsAPI::VK; }
         const nri::CoreInterface &GetCoreInterface() const override { return m_NRI; }
         const nri::HelperInterface &GetHelperInterface() const override { return m_HelperNRI; }
+        const nri::UpscalerInterface &GetUpscalerInterface() const override { return m_UpscalerNRI; }
+        bool HasUpscalerInterface() const override { return m_HasUpscalerInterface; }
+        bool IsUpscalerSupported(nri::UpscalerType type) const override
+        {
+            return m_HasUpscalerInterface && m_Device && m_UpscalerNRI.IsUpscalerSupported
+                && m_UpscalerNRI.IsUpscalerSupported(*m_Device, type);
+        }
         nri::Queue *GetGraphicsQueue() const override { return m_NriGraphicsQueue; }
         nri::Queue *GetComputeQueue() const override { return m_NriComputeQueue ? m_NriComputeQueue : m_NriGraphicsQueue; }
         nri::Queue *GetCopyQueue() const override { return m_NriCopyQueue ? m_NriCopyQueue : m_NriGraphicsQueue; }
@@ -198,6 +205,8 @@ namespace ignite
         nri::Device *m_Device = nullptr;
         nri::CoreInterface m_NRI{};
         nri::HelperInterface m_HelperNRI{};
+        nri::UpscalerInterface m_UpscalerNRI{};
+        bool m_HasUpscalerInterface = false;
         nri::WrapperVKInterface m_WrapperVK{};
         nri::Queue *m_NriGraphicsQueue = nullptr;
         nri::Queue *m_NriComputeQueue = nullptr;

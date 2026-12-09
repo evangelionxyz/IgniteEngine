@@ -758,6 +758,7 @@ namespace ignite
         auto *deviceManager = DeviceManager::GetInstance();
         if (deviceManager && deviceManager->GetDevice() && m_PipelineLayout)
         {
+            BindingSet::OnPipelineLayoutDestroyed(m_PipelineLayout);
             deviceManager->GetCoreInterface().DestroyPipelineLayout(m_PipelineLayout);
             m_PipelineLayout = nullptr;
         }

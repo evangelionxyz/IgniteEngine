@@ -33,7 +33,7 @@ namespace ignite
             info.format = format;
             info.isCubeMap = false;
             info.isRenderTarget = false;
-            info.isUAV = false;
+            info.isUAV = true; // Enable GPU RWTexture3D<float4> writes for DDGI-style dynamic probe relighting
             info.bindless = true;
             info.forceBindless = true;
             info.samplerLinearFiltering = true;

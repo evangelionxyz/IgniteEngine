@@ -15,6 +15,11 @@
 #include "ignite/animation/animation_2d.hpp"
 #include "ignite/animation/animator/animator.hpp"
 #include "ignite/animation/animator/animator_controller_2d.hpp"
+#include "ignite/animation/ik_solver.hpp"
+#include "ignite/animation/ragdoll_system.hpp"
+#include "ignite/ai/nav_mesh.hpp"
+#include "ignite/ai/nav_crowd.hpp"
+#include "ignite/ai/behavior_tree.hpp"
 #include "ignite/core/uuid.hpp"
 #include "ignite/graphics/objects/material.hpp"
 #include "ignite/graphics/objects/material_2d.hpp"
@@ -90,6 +95,12 @@ namespace ignite
         { "Joint", CompType_PhysicsJoint },
         { "Irradiance Volume", CompType_IrradianceVolume },
         { "Reflection Probe", CompType_ReflectionProbe },
+        { "Vehicle", CompType_Vehicle },
+        { "Ragdoll", CompType_Ragdoll },
+        { "NavMesh", CompType_NavMesh },
+        { "Nav Agent", CompType_NavAgent },
+        { "Behavior Tree", CompType_BehaviorTree },
+        { "Decal", CompType_Decal },
     };
 
     enum EntityType : uint8_t
@@ -190,7 +201,7 @@ namespace ignite
             case CompType_Rigidbody2D: return "CompType_Rigidbody2D";
             case CompType_BoxCollider2D: return "CompType_BoxCollider2D";
             case CompType_CircleCollider2D: return "CompType_CircleCollider2D";
-            case CompType_DirectionalLight: return "CompType_CircleCollider2D";
+            case CompType_DirectionalLight: return "CompType_DirectionalLight";
             case CompType_Sprite2D: return "CompType_Sprite2D";
             case CompType_Circle2D: return "CompType_Circle2D";
             case CompType_PointLight2D: return "CompType_PointLight2D";
@@ -218,6 +229,13 @@ namespace ignite
             case CompType_PhysicsJoint: return "CompType_PhysicsJoint";
             case CompType_IrradianceVolume: return "CompType_IrradianceVolume";
             case CompType_ReflectionProbe: return "CompType_ReflectionProbe";
+            case CompType_AudioListener: return "CompType_AudioListener";
+            case CompType_Vehicle: return "CompType_Vehicle";
+            case CompType_Ragdoll: return "CompType_Ragdoll";
+            case CompType_NavMesh: return "CompType_NavMesh";
+            case CompType_NavAgent: return "CompType_NavAgent";
+            case CompType_BehaviorTree: return "CompType_BehaviorTree";
+            case CompType_Decal: return "CompType_Decal";
             case CompType_Invalid:
             default: return "Invalid Component";
         }
@@ -423,6 +441,23 @@ namespace ignite
         float fogStart = 10.0f;
         float fogEnd = 100.0f;
 
+        // Volumetric Fog & Light Shafts (Froxel 3D)
+        struct VolumetricFogSettings
+        {
+            bool enabled = false;
+            float density = 0.02f;
+            float scattering = 0.75f;
+            float absorption = 0.15f;
+            float anisotropy = 0.55f;       // Henyey-Greenstein g in [-0.9, 0.9]
+            float heightFalloff = 0.15f;
+            float heightOffset = 0.0f;
+            float maxDistance = 120.0f;
+            float lightShaftIntensity = 1.0f;
+            float temporalBlend = 0.85f;
+            glm::vec3 albedo = glm::vec3(0.85f, 0.90f, 1.0f);
+        };
+        VolumetricFogSettings volumetricFog;
+
         bool gpuInitialized = false;
         bool dirtyEnvironment = true;
 
@@ -444,6 +479,12 @@ namespace ignite
         float edgeFade = 1.0f;
         float intensity = 1.0f;
         int priority = 0;
+
+        // Real-Time GI (DDGI-style time-sliced GPU probe relighting)
+        bool dynamicRelight = false;
+        uint32_t relightProbesPerFrame = 4;
+        float relightHysteresis = 0.92f;
+        uint32_t runtimeRelightCursor = 0;
 
         AssetHandle bakedAsset = AssetHandle(0);
         std::string bakedAssetPath;
@@ -696,6 +737,9 @@ namespace ignite
 
             return meshWorldMatrix * socketLocal;
         }
+
+        FootIKConfig footIK;
+        bool usePhysicsRootMotion = true;
 
         SkeletalMeshComponent() = default;
         COMPONENT_CLASS_TYPE(CompType_SkeletalMesh)
@@ -1019,6 +1063,14 @@ namespace ignite
             float delayFeedback = 20.0f;
         };
 
+        enum class AudioRolloffMode : uint8_t
+        {
+            Inverse = 0,
+            Linear = 1,
+            LinearSquare = 2,
+            InverseTapered = 3
+        };
+
         AssetHandle handle = AssetHandle(0);
 
         float volume = 1.0f;
@@ -1029,12 +1081,20 @@ namespace ignite
         bool spatial = false;
         float minDistance = 1.0f;
         float maxDistance = 50.0f;
+        AudioRolloffMode rolloffMode = AudioRolloffMode::Inverse;
+        std::string mixerBus = "SFX";
+
+        // Jolt physics occlusion raycast
+        bool enableOcclusion = false;
+        float occlusionStrength = 0.65f;
+        float occlusionSmoothSpeed = 8.0f;
 
         std::vector<DspSettings> dsps;
 
         // Runtime transient state (not serialized)
         glm::vec3 runtimePrevPos = glm::vec3(0.0f);
         bool runtimeHasPrevPos = false;
+        float runtimeOcclusion = 0.0f;
 
         AudioSourceComponent() = default;
 
@@ -1242,6 +1302,111 @@ namespace ignite
             : netId(id), ownerClient(owner), isLocalPlayer(local), prefab(prefabName) {}
 
         COMPONENT_CLASS_TYPE(CompType_NetworkIdentity)
+    };
+
+    class VehicleComponent : public IComponent
+    {
+    public:
+        physics::VehicleDesc desc = physics::VehicleDesc::DefaultFourWheel();
+        physics::VehicleInput input;
+        bool enabled = true;
+
+        // Runtime transient state
+        Ref<physics::PhysicsVehicle> runtimeVehicle;
+        float runtimeSpeedKmh = 0.0f;
+        float runtimeEngineRPM = 0.0f;
+        int runtimeGear = 0;
+
+        VehicleComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_Vehicle)
+    };
+
+    class RagdollComponent : public IComponent
+    {
+    public:
+        bool active = false;
+        float totalMass = 70.0f;
+        float blendWeight = 1.0f;
+        uint32_t physicsLayer = 0;
+        std::vector<RagdollBoneConfig> boneConfigs;
+
+        // Runtime transient state
+        Ref<RagdollInstance> runtimeRagdoll;
+        bool runtimeWasActive = false;
+
+        RagdollComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_Ragdoll)
+    };
+
+    class NavMeshComponent : public IComponent
+    {
+    public:
+        NavBuildSettings settings;
+        bool drawDebug = false;
+        bool autoBakeOnStart = false;
+
+        // Runtime/baked navigation mesh
+        Ref<NavMesh> navMesh = CreateRef<NavMesh>();
+
+        NavMeshComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_NavMesh)
+    };
+
+    class NavAgentComponent : public IComponent
+    {
+    public:
+        float radius = 0.4f;
+        float height = 2.0f;
+        float maxSpeed = 4.0f;
+        float acceleration = 12.0f;
+        float stoppingDistance = 0.25f;
+        float avoidanceWeight = 1.0f;
+        bool autoRotate = true;
+        glm::vec3 targetPosition = glm::vec3(0.0f);
+        bool hasTarget = false;
+
+        // Runtime path state
+        std::vector<glm::vec3> currentPath;
+        size_t pathCursor = 0;
+        glm::vec3 runtimeVelocity = glm::vec3(0.0f);
+
+        NavAgentComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_NavAgent)
+    };
+
+    class BehaviorTreeComponent : public IComponent
+    {
+    public:
+        bool enabled = true;
+        float tickInterval = 0.0f; // 0 = every frame
+        std::string treeName = "DefaultAI";
+
+        // Runtime transient state
+        Ref<BehaviorTreeRunner> runner = CreateRef<BehaviorTreeRunner>();
+        float runtimeTimer = 0.0f;
+
+        BehaviorTreeComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_BehaviorTree)
+    };
+
+    class DecalComponent : public IComponent
+    {
+    public:
+        AssetHandle albedoTexture = AssetHandle(0);
+        AssetHandle normalTexture = AssetHandle(0);
+        AssetHandle roughnessTexture = AssetHandle(0);
+
+        glm::vec4 tint = glm::vec4(1.0f);
+        glm::vec3 boxExtents = glm::vec3(1.0f, 1.0f, 1.0f);
+        float opacity = 1.0f;
+        float roughnessOverride = -1.0f; // < 0 keeps base roughness
+        float metallicOverride = -1.0f;  // < 0 keeps base metallic
+        float angleFadeThreshold = 0.25f;
+        int32_t sortPriority = 0;
+        bool visible = true;
+
+        DecalComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_Decal)
     };
 
 }

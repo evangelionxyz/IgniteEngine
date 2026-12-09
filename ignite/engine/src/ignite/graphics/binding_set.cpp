@@ -258,11 +258,39 @@ namespace ignite
             else
             {
                 nri::Result res = nri.AllocateDescriptorSets(*pool, *pipelineLayout, setIndex, &descriptorSet, 1, 0);
+                if (res != nri::Result::SUCCESS || !descriptorSet)
+                {
+                    size_t freeCount = 0;
+                    for (const auto &[k, vec] : g_DescriptorSetPool.freeSets)
+                        freeCount += vec.size();
+                    LOG_ERROR("[BindingSet] AllocateDescriptorSets failed (res={}, allocated={}, inUse={}, retired={}, free={}, uniqueFreeKeys={}, frame={})",
+                        static_cast<int>(res),
+                        g_DescriptorSetPool.allocatedMeta.size(),
+                        g_DescriptorSetPool.inUseSets.size(),
+                        g_DescriptorSetPool.retiredSets.size(),
+                        freeCount,
+                        g_DescriptorSetPool.freeSets.size(),
+                        g_DescriptorSetPool.currentFrame);
+                }
                 LOG_ASSERT(res == nri::Result::SUCCESS && descriptorSet, "[BindingSet] Failed to allocate descriptor set!");
                 if (res == nri::Result::SUCCESS && descriptorSet)
                 {
                     g_DescriptorSetPool.allocatedMeta[descriptorSet] = key;
                     g_DescriptorSetPool.inUseSets.insert(descriptorSet);
+                    const size_t totalAlloc = g_DescriptorSetPool.allocatedMeta.size();
+                    if (totalAlloc >= 3500 && (totalAlloc % 500) == 0)
+                    {
+                        size_t freeCount = 0;
+                        for (const auto &[k, vec] : g_DescriptorSetPool.freeSets)
+                            freeCount += vec.size();
+                        LOG_WARN("[BindingSet] Descriptor allocations reached {} (inUse={}, retired={}, free={}, frame={})",
+                            totalAlloc, g_DescriptorSetPool.inUseSets.size(), g_DescriptorSetPool.retiredSets.size(), freeCount, g_DescriptorSetPool.currentFrame);
+                        for (const auto &[bName, bCount] : Renderer::Stats.bindingSetCounts)
+                        {
+                            if (bCount >= 10)
+                                LOG_WARN("[BindingSet]   live[{}] = {}", bName, bCount);
+                        }
+                    }
                 }
                 else
                 {
@@ -311,11 +339,6 @@ namespace ignite
         {
             nri.UpdateDescriptorRanges(updates.data(), static_cast<uint32_t>(updates.size()));
         }
-    }
-
-    nri::DescriptorSet *BindingSet::AllocateAndUpdate(const BindingSetDesc &desc, nri::PipelineLayout *pipelineLayout, uint32_t setIndex)
-    {
-        return AllocateAndUpdate(pipelineLayout, setIndex, desc);
     }
 
     void BindingSet::AdvanceFrame(uint64_t frameCounter)

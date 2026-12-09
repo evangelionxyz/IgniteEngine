@@ -32,16 +32,10 @@ namespace ignite
         }
     }
 
-    void BlendSpaceEditor::DrawBlendSpaceEditor(const Ref<BlendSpace> &blendSpace, AssetManager *assetManager, BlendSpaceEditorState &state)
+    void BlendSpaceEditor::DrawInspector(const Ref<BlendSpace> &blendSpace, AssetManager *assetManager, BlendSpaceEditorState &state)
     {
         if (!blendSpace || !assetManager)
             return;
-
-        const float totalWidth = ImGui::GetContentRegionAvail().x;
-        const float leftWidth = std::max(300.0f, totalWidth * 0.30f);
-
-        // Left Panel - Settings & Samples List
-        ImGui::BeginChild("##bs_left", ImVec2(leftWidth, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
 
         ImGui::TextUnformatted("BlendSpace Settings");
         ImGui::Separator();
@@ -287,11 +281,26 @@ namespace ignite
         {
             ImGui::TextDisabled("Select a sample point to edit properties.");
         }
+    }
 
-        ImGui::EndChild();
+    void BlendSpaceEditor::DrawBlendSpaceEditor(const Ref<BlendSpace> &blendSpace, AssetManager *assetManager, BlendSpaceEditorState &state, bool showInspectorInline)
+    {
+        if (!blendSpace || !assetManager)
+            return;
+
+        if (showInspectorInline)
+        {
+            const float totalWidth = ImGui::GetContentRegionAvail().x;
+            const float leftWidth = std::max(300.0f, totalWidth * 0.30f);
+
+            ImGui::BeginChild("##bs_left", ImVec2(leftWidth, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
+            DrawInspector(blendSpace, assetManager, state);
+            ImGui::EndChild();
+
+            ImGui::SameLine();
+        }
 
         // Right Panel - Interactive 2D Grid Canvas
-        ImGui::SameLine();
         ImGui::BeginChild("##bs_canvas", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
         ImDrawList *drawList = ImGui::GetWindowDrawList();

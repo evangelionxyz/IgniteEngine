@@ -218,6 +218,13 @@ namespace ignite
 
         glm::mat4 projectionInv = glm::mat4(1.0f);
         glm::mat4 taaReprojection = glm::mat4(1.0f); // prevUnjitteredViewProj * inv(currUnjitteredViewProj)
+
+        // Color Grading & Volumetric Fog
+        glm::vec4 colorGradingParams0 = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f); // x=temp, y=tint, z=contrast, w=saturation
+        glm::vec4 colorGradingLift = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);    // xyz=lift, w=vibrance
+        glm::vec4 colorGradingGamma = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);   // xyz=gammaColor, w=lutIntensity
+        glm::vec4 colorGradingGain = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);    // xyz=gain, w=enabled
+        glm::vec4 volumetricFogParams = glm::vec4(0.0f, 120.0f, 0.0f, 0.0f); // x=enabled, y=maxDist, z=volumeBindlessIdx, w=lightShaftIntensity
     };
 
     struct TAAResolve_GPUData

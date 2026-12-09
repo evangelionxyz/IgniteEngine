@@ -1986,9 +1986,11 @@ namespace ignite
                     ctx.sceneRenderer->sceneRenderSettings.SerializeToFile(ctx.project->GetDirectory() / "GameSettings.ign");
                 }
             }
-            if (ctx.camera)
+            auto applyCameraPP = [&](ICamera *cam)
             {
-                auto &pp = ctx.camera->postProcessing;
+                if (!cam)
+                    return;
+                auto &pp = cam->postProcessing;
                 if (cmd.contains("bloom")) pp.enableBloom = cmd["bloom"].get<bool>();
                 if (cmd.contains("bloom_intensity")) pp.bloomIntensity = cmd["bloom_intensity"].get<float>();
                 if (cmd.contains("ssao")) pp.enableSSAO = cmd["ssao"].get<bool>();
@@ -1997,15 +1999,42 @@ namespace ignite
                 if (cmd.contains("ao_intensity")) pp.aoIntensity = cmd["ao_intensity"].get<float>();
                 if (cmd.contains("ao_bias")) pp.aoBias = cmd["ao_bias"].get<float>();
                 if (cmd.contains("ao_power")) pp.aoPower = cmd["ao_power"].get<float>();
-                if (cmd.contains("dof")) ctx.camera->lens.enabledDOF = cmd["dof"].get<bool>();
-                if (cmd.contains("exposure")) ctx.camera->lens.exposure = cmd["exposure"].get<float>();
-                if (cmd.contains("gamma")) ctx.camera->lens.gamma = cmd["gamma"].get<float>();
+                if (cmd.contains("dof")) cam->lens.enabledDOF = cmd["dof"].get<bool>();
+                if (cmd.contains("exposure")) cam->lens.exposure = cmd["exposure"].get<float>();
+                if (cmd.contains("gamma")) cam->lens.gamma = cmd["gamma"].get<float>();
+                if (cmd.contains("auto_exposure")) pp.autoExposure.enabled = cmd["auto_exposure"].get<bool>();
+                if (cmd.contains("auto_exposure_min_ev")) pp.autoExposure.minEV = cmd["auto_exposure_min_ev"].get<float>();
+                if (cmd.contains("auto_exposure_max_ev")) pp.autoExposure.maxEV = cmd["auto_exposure_max_ev"].get<float>();
+                if (cmd.contains("auto_exposure_speed_up")) pp.autoExposure.adaptSpeedUp = cmd["auto_exposure_speed_up"].get<float>();
+                if (cmd.contains("auto_exposure_speed_down")) pp.autoExposure.adaptSpeedDown = cmd["auto_exposure_speed_down"].get<float>();
+                if (cmd.contains("auto_exposure_compensation")) pp.autoExposure.exposureCompensation = cmd["auto_exposure_compensation"].get<float>();
+                if (cmd.contains("upscaling_mode") && cmd["upscaling_mode"].is_string())
+                {
+                    const std::string um = cmd["upscaling_mode"].get<std::string>();
+                    if (um == "taau") pp.upscalingMode = UpscalingMode::TAAU;
+                    else if (um == "fsr1") pp.upscalingMode = UpscalingMode::FSR1;
+                    else if (um == "fsr3" || um == "fsr") pp.upscalingMode = UpscalingMode::FSR3;
+                    else pp.upscalingMode = UpscalingMode::Off;
+                }
+                if (cmd.contains("upscale_sharpness")) pp.upscaleSharpness = cmd["upscale_sharpness"].get<float>();
                 if (cmd.contains("tonemap_mode") && cmd["tonemap_mode"].is_string())
                 {
                     const std::string tm = cmd["tonemap_mode"].get<std::string>();
                     if (tm == "uncharted2") pp.tonemapMode = TonemapMode::Uncharted2;
                     else if (tm == "filmic" || tm == "aces" || tm == "aces_filmic") pp.tonemapMode = TonemapMode::Filmic;
+                    else if (tm == "agx") pp.tonemapMode = TonemapMode::AgX;
+                    else if (tm == "pbr_neutral") pp.tonemapMode = TonemapMode::PBRNeutral;
                     else pp.tonemapMode = TonemapMode::Reinhard;
+                }
+            };
+            applyCameraPP(ctx.camera);
+            if (ctx.scene)
+            {
+                if (Entity primaryCam = ctx.scene->GetPrimaryCamera(); primaryCam && primaryCam.HasComponent<CameraComponent>())
+                {
+                    ICamera *primaryPtr = &primaryCam.GetComponent<CameraComponent>().camera;
+                    if (primaryPtr != ctx.camera)
+                        applyCameraPP(primaryPtr);
                 }
             }
             if (ctx.scene && ctx.scene->registry)

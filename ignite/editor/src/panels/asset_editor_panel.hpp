@@ -84,6 +84,9 @@ namespace ignite
 
         void UIScriptableObjectEditor(UI::AssetEditorData &assetData);
 
+        // Contextual Inspector dispatch (called by InspectorPanel when targeting an open asset editor)
+        void DrawAssetInspector(UI::AssetEditorData &assetData, bool &outInteracted);
+
         bool SaveAsset(UI::AssetEditorData &assetData);
         void UICreateAssetPopup();
         void InitializeSceneData(UI::AssetEditorData &assetData);
@@ -103,6 +106,19 @@ namespace ignite
         SignalToken m_CreateSignalToken = kInvalidSignalToken;
 
     private:
+        bool ShouldUseContextualInspector() const;
+        void DrawMaterialInspector(UI::AssetEditorData &assetData);
+        void DrawStaticMeshInspector(UI::AssetEditorData &assetData);
+        void DrawSkeletalMeshInspector(UI::AssetEditorData &assetData);
+        void DrawSkeletonInspector(UI::AssetEditorData &assetData);
+        void DrawTextureInspector(UI::AssetEditorData &assetData);
+        void DrawSpriteSheetInspector(UI::AssetEditorData &assetData);
+        void DrawAnimation2DInspector(UI::AssetEditorData &assetData);
+        void DrawAnimatorControllerInspector(UI::AssetEditorData &assetData);
+        void DrawMaterial2DInspector(UI::AssetEditorData &assetData);
+        void DrawAnimatorController2DInspector(UI::AssetEditorData &assetData);
+        void DrawTerrainDataInspector(UI::AssetEditorData &assetData);
+
         void UpdateAssetUndoTracking(UI::AssetEditorData &assetData);
         AssetHandle m_FocusedAssetHandle = AssetHandle(0);
     };

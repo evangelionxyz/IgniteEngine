@@ -509,6 +509,37 @@ namespace ignite
                         sr.AddKeyValue("MSAA", pp.msaaProperties.enable);
                         sr.AddKeyValue("MSAASampleCount", pp.msaaProperties.sampleCount);
                         sr.AddKeyValue("TonemapMode", static_cast<int>(pp.tonemapMode));
+
+                        sr.AddKeyValue("UpscalingMode", static_cast<int>(pp.upscalingMode));
+                        sr.AddKeyValue("UpscaleSharpness", pp.upscaleSharpness);
+                        sr.AddKeyValue("RenderScale", pp.renderScale);
+
+                        sr.BeginMap("ColorGrading");
+                        {
+                            sr.AddKeyValue("Enabled", pp.colorGrading.enabled);
+                            sr.AddKeyValue("Exposure", pp.colorGrading.exposure);
+                            sr.AddKeyValue("Gamma", pp.colorGrading.gamma);
+                            sr.AddKeyValue("Temperature", pp.colorGrading.temperature);
+                            sr.AddKeyValue("Tint", pp.colorGrading.tint);
+                            sr.AddKeyValue("Contrast", pp.colorGrading.contrast);
+                            sr.AddKeyValue("Saturation", pp.colorGrading.saturation);
+                            sr.AddKeyValue("Vibrance", pp.colorGrading.vibrance);
+                            sr.AddKeyValue("Lift", pp.colorGrading.lift);
+                            sr.AddKeyValue("GammaColor", pp.colorGrading.gammaColor);
+                            sr.AddKeyValue("Gain", pp.colorGrading.gain);
+                        }
+                        sr.EndMap();
+
+                        sr.BeginMap("AutoExposure");
+                        {
+                            sr.AddKeyValue("Enabled", pp.autoExposure.enabled);
+                            sr.AddKeyValue("MinEV", pp.autoExposure.minEV);
+                            sr.AddKeyValue("MaxEV", pp.autoExposure.maxEV);
+                            sr.AddKeyValue("AdaptSpeedUp", pp.autoExposure.adaptSpeedUp);
+                            sr.AddKeyValue("AdaptSpeedDown", pp.autoExposure.adaptSpeedDown);
+                            sr.AddKeyValue("ExposureCompensation", pp.autoExposure.exposureCompensation);
+                        }
+                        sr.EndMap();
                     }
                     sr.EndMap();
                 }
@@ -1251,6 +1282,35 @@ namespace ignite
                 if (auto n = ppNode["MSAA"]) pp.msaaProperties.enable = n.as<bool>();
                 if (auto n = ppNode["MSAASampleCount"]) pp.msaaProperties.sampleCount = n.as<int>();
                 if (auto n = ppNode["TonemapMode"]) pp.tonemapMode = static_cast<TonemapMode>(n.as<int>());
+
+                if (auto n = ppNode["UpscalingMode"]) pp.upscalingMode = static_cast<UpscalingMode>(std::clamp(n.as<int>(), 0, 3));
+                if (auto n = ppNode["UpscaleSharpness"]) pp.upscaleSharpness = n.as<float>();
+                if (auto n = ppNode["RenderScale"]) pp.renderScale = n.as<float>();
+
+                if (JsonNode cgNode = ppNode["ColorGrading"])
+                {
+                    if (auto n = cgNode["Enabled"]) pp.colorGrading.enabled = n.as<bool>();
+                    if (auto n = cgNode["Exposure"]) pp.colorGrading.exposure = n.as<float>();
+                    if (auto n = cgNode["Gamma"]) pp.colorGrading.gamma = n.as<float>();
+                    if (auto n = cgNode["Temperature"]) pp.colorGrading.temperature = n.as<float>();
+                    if (auto n = cgNode["Tint"]) pp.colorGrading.tint = n.as<float>();
+                    if (auto n = cgNode["Contrast"]) pp.colorGrading.contrast = n.as<float>();
+                    if (auto n = cgNode["Saturation"]) pp.colorGrading.saturation = n.as<float>();
+                    if (auto n = cgNode["Vibrance"]) pp.colorGrading.vibrance = n.as<float>();
+                    if (auto n = cgNode["Lift"]) pp.colorGrading.lift = n.as<glm::vec3>();
+                    if (auto n = cgNode["GammaColor"]) pp.colorGrading.gammaColor = n.as<glm::vec3>();
+                    if (auto n = cgNode["Gain"]) pp.colorGrading.gain = n.as<glm::vec3>();
+                }
+
+                if (JsonNode aeNode = ppNode["AutoExposure"])
+                {
+                    if (auto n = aeNode["Enabled"]) pp.autoExposure.enabled = n.as<bool>();
+                    if (auto n = aeNode["MinEV"]) pp.autoExposure.minEV = n.as<float>();
+                    if (auto n = aeNode["MaxEV"]) pp.autoExposure.maxEV = n.as<float>();
+                    if (auto n = aeNode["AdaptSpeedUp"]) pp.autoExposure.adaptSpeedUp = n.as<float>();
+                    if (auto n = aeNode["AdaptSpeedDown"]) pp.autoExposure.adaptSpeedDown = n.as<float>();
+                    if (auto n = aeNode["ExposureCompensation"]) pp.autoExposure.exposureCompensation = n.as<float>();
+                }
             }
         }
 

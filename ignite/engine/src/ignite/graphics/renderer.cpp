@@ -8,6 +8,7 @@
 #include "font.hpp"
 #include "shader.hpp"
 #include "binding_cache.hpp"
+#include "binding_set.hpp"
 #include "bindless_system.hpp"
 
 #include "ignite/graphics/buffers/constant_buffer.hpp"
@@ -145,7 +146,10 @@ namespace ignite
             for (auto &[type, layout] : m_PipelineLayouts)
             {
                 if (layout)
+                {
+                    BindingSet::OnPipelineLayoutDestroyed(layout);
                     nri.DestroyPipelineLayout(layout);
+                }
             }
         }
         m_PipelineLayouts.clear();

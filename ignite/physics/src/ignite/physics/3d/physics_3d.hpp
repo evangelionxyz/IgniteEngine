@@ -9,6 +9,7 @@
 #include "physics_collider.hpp"
 #include "physics_character_controller.hpp"
 #include "physics_joint.hpp"
+#include "physics_vehicle.hpp"
 #include <functional>
 
 namespace ignite::physics
@@ -43,6 +44,8 @@ namespace ignite::physics
 
 		virtual Ref<PhysicsCharacterController> CreateCharacterController(const CharacterControllerDesc &desc, uint64_t userData) = 0;
 
+		virtual Ref<PhysicsVehicle> CreateVehicle(const VehicleDesc &desc, const Ref<PhysicsDynamicActor> &chassisBody) = 0;
+
 		virtual Ref<PhysicsJoint> CreateJoint(
 			const JointDesc &desc,
 			uint64_t userData,
@@ -59,8 +62,13 @@ namespace ignite::physics
 		virtual void DestroyCollider(Ref<PhysicsCollider> collider) = 0;
 		virtual void DestroyCharacterController(Ref<PhysicsCharacterController> character) = 0;
 		virtual void DestroyJoint(Ref<PhysicsJoint> joint) = 0;
+		virtual void DestroyVehicle(Ref<PhysicsVehicle> vehicle) = 0;
 
 		virtual bool Raycast(const Ray &ray, RaycastHit &outHit, float maxDistance = 1000.0f, uint32_t layerMask = 0xFFFFFFFF) = 0;
+		virtual bool RaycastAll(const Ray &ray, std::vector<RaycastHit> &outHits, float maxDistance = 1000.0f, uint32_t layerMask = 0xFFFFFFFF) = 0;
+		virtual bool SphereCast(const glm::vec3 &origin, float radius, const glm::vec3 &direction, RaycastHit &outHit, float maxDistance = 1000.0f, uint32_t layerMask = 0xFFFFFFFF) = 0;
+		virtual bool OverlapSphere(const glm::vec3 &center, float radius, std::vector<uint64_t> &outUserData, uint32_t layerMask = 0xFFFFFFFF) = 0;
+		virtual bool OverlapBox(const glm::vec3 &center, const glm::vec3 &halfExtents, const glm::quat &rotation, std::vector<uint64_t> &outUserData, uint32_t layerMask = 0xFFFFFFFF) = 0;
 
 		virtual std::vector<CollisionEvent> DrainCollisionEvents() = 0;
 		virtual std::vector<BodyActivationEvent> DrainActivationEvents() = 0;

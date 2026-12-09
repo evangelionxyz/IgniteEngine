@@ -23,6 +23,43 @@ namespace ignite
         Reinhard = 0,
         Uncharted2 = 1,
         Filmic = 2,
+        AgX = 3,
+        PBRNeutral = 4,
+    };
+
+    enum class UpscalingMode : int
+    {
+        Off = 0,
+        TAAU = 1,
+        FSR1 = 2,
+        FSR3 = 3,
+    };
+
+    struct ColorGradingSettings
+    {
+        bool enabled = true;
+        float exposure = 1.0f;
+        float gamma = 2.2f;
+        float temperature = 0.0f; // [-1, 1] cool .. warm
+        float tint = 0.0f;        // [-1, 1] green .. magenta
+        float contrast = 1.0f;    // [0, 2]
+        float saturation = 1.0f;  // [0, 2]
+        float vibrance = 0.0f;    // [-1, 1]
+        glm::vec3 lift = glm::vec3(1.0f);       // Shadows multiplier
+        glm::vec3 gammaColor = glm::vec3(1.0f); // Midtones power
+        glm::vec3 gain = glm::vec3(1.0f);       // Highlights multiplier
+        uint64_t lutTextureHandle = 0;
+        float lutIntensity = 0.0f;
+    };
+
+    struct AutoExposureSettings
+    {
+        bool enabled = false;
+        float minEV = -4.0f;
+        float maxEV = 8.0f;
+        float adaptSpeedUp = 3.0f;
+        float adaptSpeedDown = 1.5f;
+        float exposureCompensation = 0.0f; // EV bias
     };
 
     enum class AOMode : int
@@ -104,13 +141,17 @@ namespace ignite
         float aoIntensity = 1.35f;  // blend strength when applied in post
         float aoPower = 1.0f;       // curve/power for contrast
 
-		// Anti-aliasing
+		// Anti-aliasing & Upscaling
 		TAAProperties taaProperties;   // Current-frame weight; lower is smoother, higher is more responsive
 		MSAAProperties msaaProperties; // Requested MSAA sample count for compatible render paths
 		float renderScale = 1.0f;      // Internal scene resolution scale, composite remains native size
+		UpscalingMode upscalingMode = UpscalingMode::Off;
+		float upscaleSharpness = 0.25f;
 
-		// Tonemapping
+		// Tonemapping, Color Grading & Auto-Exposure
 		TonemapMode tonemapMode = TonemapMode::Filmic;
+		ColorGradingSettings colorGrading;
+		AutoExposureSettings autoExposure;
     };
 
     struct CameraLens

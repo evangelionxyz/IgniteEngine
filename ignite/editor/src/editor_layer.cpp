@@ -9,6 +9,7 @@
 #include "panels/content_browser_panel.hpp"
 #include "panels/asset_importer_panel.hpp"
 #include "panels/asset_editor_panel.hpp"
+#include "panels/inspector/inspector_panel.hpp"
 #include "ignite/asset/asset_worker.hpp"
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/asset_importer.hpp"
@@ -140,6 +141,7 @@ namespace ignite
         app->PushLayer(m_AssetEditorPanel);
 
         AddContentBrowserPanel();
+        AddInspectorPanel();
 
         AssetWorker::SetStatusCallback([this](std::string_view status, float progress)
         {
@@ -240,6 +242,128 @@ namespace ignite
         if (m_ActiveProject)
         {
             panel->LoadProjectFiles();
+        }
+    }
+
+    void EditorLayer::AddInspectorPanel()
+    {
+        if (GetOpenInspectorCount() >= InspectorPanel::kMaxInspectorPanels)
+        {
+            return;
+        }
+
+        const uint32_t panelId = m_NextInspectorPanelId++;
+        const uint32_t panelNumber = GetOpenInspectorCount() + 1;
+        const std::string panelTitle = panelNumber == 1
+            ? std::format("Inspector###Inspector_{}", panelId)
+            : std::format("Inspector {}###Inspector_{}", panelNumber, panelId);
+
+        auto panel = new InspectorPanel(panelTitle.c_str(), this);
+        panel->SetTarget(m_ActiveInspectorTarget);
+        Application::GetInstance()->PushLayer(panel);
+
+        m_InspectorPanels.push_back(panel);
+    }
+
+    void EditorLayer::QueueAddInspectorPanel()
+    {
+        if ((GetOpenInspectorCount() + m_PendingInspectorPanelsToAdd) < InspectorPanel::kMaxInspectorPanels)
+        {
+            ++m_PendingInspectorPanelsToAdd;
+        }
+    }
+
+    void EditorLayer::UnregisterInspectorPanel(InspectorPanel *panel)
+    {
+        if (!panel)
+            return;
+        auto it = std::ranges::find(m_InspectorPanels, panel);
+        if (it != m_InspectorPanels.end())
+        {
+            m_InspectorPanels.erase(it);
+        }
+        m_InspectorPanelsPendingRemoval.erase(panel);
+    }
+
+    uint32_t EditorLayer::GetOpenInspectorCount() const
+    {
+        uint32_t openCount = 0;
+        for (InspectorPanel *panel : m_InspectorPanels)
+        {
+            if (panel && panel->IsOpen())
+            {
+                ++openCount;
+            }
+        }
+        return openCount;
+    }
+
+    bool EditorLayer::HasFocusedInspectorPanel() const
+    {
+        for (InspectorPanel *panel : m_InspectorPanels)
+        {
+            if (panel && panel->IsOpen() && panel->IsFocused())
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool EditorLayer::IsAnyInspectorInteractingWithAsset(AssetHandle handle) const
+    {
+        if (handle == AssetHandle(0))
+            return false;
+        for (InspectorPanel *panel : m_InspectorPanels)
+        {
+            if (panel && panel->IsOpen() && panel->WasInteractingWithAsset(handle))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool EditorLayer::IsAnyInspectorShowingAsset(AssetHandle handle) const
+    {
+        if (handle == AssetHandle(0))
+            return false;
+        for (const InspectorPanel *panel : m_InspectorPanels)
+        {
+            if (panel && panel->IsInspectingAsset(handle))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void EditorLayer::SetActiveInspectorEntity(UUID entityUUID)
+    {
+        m_ActiveInspectorTarget = InspectorTarget::ForEntity(entityUUID);
+    }
+
+    void EditorLayer::SetActiveInspectorAsset(AssetHandle assetHandle)
+    {
+        if (assetHandle != AssetHandle(0))
+        {
+            m_ActiveInspectorTarget = InspectorTarget::ForAsset(assetHandle);
+        }
+    }
+
+    void EditorLayer::ClearActiveInspectorTargetIfAsset(AssetHandle assetHandle)
+    {
+        if (m_ActiveInspectorTarget.kind == InspectorTargetKind::AssetEditor && m_ActiveInspectorTarget.assetHandle == assetHandle)
+        {
+            if (m_ScenePanel)
+            {
+                Entity sel = m_ScenePanel->GetSelectedEntity();
+                m_ActiveInspectorTarget = sel.IsValid() ? InspectorTarget::ForEntity(sel.GetUUID()) : InspectorTarget{};
+            }
+            else
+            {
+                m_ActiveInspectorTarget = {};
+            }
         }
     }
 
@@ -348,6 +472,37 @@ namespace ignite
                 AddContentBrowserPanel();
                 --m_PendingContentBrowserPanelsToAdd;
             }
+        }
+
+        // Manage multi-instance Inspector panels (up to InspectorPanel::kMaxInspectorPanels = 10)
+        for (int i = static_cast<int>(m_InspectorPanels.size()) - 1; i >= 0; --i)
+        {
+            InspectorPanel *panel = m_InspectorPanels[static_cast<size_t>(i)];
+            if (panel == nullptr)
+            {
+                m_InspectorPanels.erase(m_InspectorPanels.begin() + i);
+                continue;
+            }
+
+            if (!panel->IsOpen())
+            {
+                if (m_InspectorPanelsPendingRemoval.insert(panel).second)
+                {
+                    if (auto it = std::ranges::find(m_InspectorPanels, panel);
+                        it != m_InspectorPanels.end())
+                    {
+                        m_InspectorPanels.erase(it);
+                        Application::GetInstance()->PopLayer(panel);
+                    }
+                    m_InspectorPanelsPendingRemoval.erase(panel);
+                }
+            }
+        }
+
+        while (m_PendingInspectorPanelsToAdd > 0 && GetOpenInspectorCount() < InspectorPanel::kMaxInspectorPanels)
+        {
+            AddInspectorPanel();
+            --m_PendingInspectorPanelsToAdd;
         }
 
         AssetManager::GetInstance()->OnUpdate(deltaTime);
@@ -1319,6 +1474,12 @@ namespace ignite
                     ++m_PendingContentBrowserPanelsToAdd;
                 }
 
+                const bool canAddInspector = (GetOpenInspectorCount() + m_PendingInspectorPanelsToAdd) < InspectorPanel::kMaxInspectorPanels;
+                if (ImGui::MenuItem("Add Inspector", nullptr, false, canAddInspector))
+                {
+                    ++m_PendingInspectorPanelsToAdd;
+                }
+
                 ImGui::MenuItem("UI Showcase", nullptr, &m_State.uiShowcaseWindow);
                 ImGui::MenuItem("ImGui Demo", nullptr, &m_State.imguiDemoWindow);
 
@@ -1532,6 +1693,14 @@ namespace ignite
             if (UI::Button("Content Browser", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(0.0f, 24.0f), ICON_LC_PLUS))
             {
                 ++m_PendingContentBrowserPanelsToAdd;
+            }
+            ImGui::EndDisabled();
+
+            ImGui::SameLine();
+            ImGui::BeginDisabled((GetOpenInspectorCount() + m_PendingInspectorPanelsToAdd) >= InspectorPanel::kMaxInspectorPanels);
+            if (UI::Button("Inspector", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(0.0f, 24.0f), ICON_LC_PLUS))
+            {
+                ++m_PendingInspectorPanelsToAdd;
             }
             ImGui::EndDisabled();
 

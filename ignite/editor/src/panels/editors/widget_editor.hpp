@@ -26,7 +26,10 @@ namespace ignite
         static ImVec2 ScreenToCanvas(const ImVec2 &screenPos, const ImVec2 &imagePos, const ImVec2 &imageSize, float canvasW, float canvasH);
 
         // Full RmlUi widget editor window for AssetEditorPanel
-        static void UIWidgetEditor(UI::AssetEditorData &assetData, EditorLayer *editorLayer);
+        static void UIWidgetEditor(UI::AssetEditorData &assetData, EditorLayer *editorLayer, bool showInspectorInline = true);
+
+        // Inspector details for Contextual InspectorPanel
+        static void DrawInspector(UI::AssetEditorData &assetData, EditorLayer *editorLayer);
     };
 }
 

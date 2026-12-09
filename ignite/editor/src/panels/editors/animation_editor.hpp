@@ -31,8 +31,10 @@ namespace ignite
     class AnimationEditor
     {
     public:
-        static void Draw( const Ref<SkeletalAnimation> &animation, AssetManager *assetManager,
-            UI::EditorSceneData &sceneData, AnimationEditorState &state, float deltaTime);
+        static void Draw(const Ref<SkeletalAnimation> &animation, AssetManager *assetManager,
+            UI::EditorSceneData &sceneData, AnimationEditorState &state, float deltaTime, bool showInspectorInline = true);
+        static void DrawInspector(const Ref<SkeletalAnimation> &animation, AssetManager *assetManager,
+            AnimationEditorState &state);
     };
 }
 

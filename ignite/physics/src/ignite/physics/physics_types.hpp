@@ -121,6 +121,35 @@ namespace ignite::physics
 		}
 	};
 
+	enum class PhysicsMaterialCombineMode : uint8_t
+	{
+		Average = 0,
+		Minimum = 1,
+		Multiply = 2,
+		Maximum = 3
+	};
+
+	struct PhysicsMaterialDesc
+	{
+		float friction = 0.2f;
+		float restitution = 0.0f;
+		PhysicsMaterialCombineMode frictionCombine = PhysicsMaterialCombineMode::Average;
+		PhysicsMaterialCombineMode restitutionCombine = PhysicsMaterialCombineMode::Average;
+		std::string surfaceTag = "Default";
+
+		static float Combine(float a, float b, PhysicsMaterialCombineMode mode)
+		{
+			switch (mode)
+			{
+				case PhysicsMaterialCombineMode::Minimum:  return a < b ? a : b;
+				case PhysicsMaterialCombineMode::Multiply: return a * b;
+				case PhysicsMaterialCombineMode::Maximum:  return a > b ? a : b;
+				case PhysicsMaterialCombineMode::Average:
+				default:                                   return 0.5f * (a + b);
+			}
+		}
+	};
+
 	struct CollisionEvent
 	{
 		CollisionEventType type = CollisionEventType::Enter;
@@ -128,6 +157,7 @@ namespace ignite::physics
 		uint64_t userDataB = 0;
 		glm::vec3 contactPoint = { 0.0f, 0.0f, 0.0f };
 		glm::vec3 contactNormal = { 0.0f, 1.0f, 0.0f };
+		bool isTrigger = false;
 	};
 
 	struct BodyActivationEvent
@@ -230,7 +260,9 @@ namespace ignite::physics
 		Point,
 		Hinge,
 		Slider,
-		Cone
+		Cone,
+		SwingTwist,
+		SixDOF
 	};
 
 	enum class JointSpace : uint8_t
@@ -254,20 +286,24 @@ namespace ignite::physics
 			case JointType::Distance: return "Distance";
 			case JointType::Point:    return "Point";
 			case JointType::Hinge:    return "Hinge";
-			case JointType::Slider:   return "Slider";
-			case JointType::Cone:     return "Cone";
+			case JointType::Slider:     return "Slider";
+			case JointType::Cone:       return "Cone";
+			case JointType::SwingTwist: return "SwingTwist";
+			case JointType::SixDOF:     return "SixDOF";
 		}
 		return "Fixed";
 	}
 
 	static JointType JointTypeFromString(const std::string &str)
 	{
-		if (str == "Fixed")    return JointType::Fixed;
-		if (str == "Distance") return JointType::Distance;
-		if (str == "Point")    return JointType::Point;
-		if (str == "Hinge")    return JointType::Hinge;
-		if (str == "Slider")   return JointType::Slider;
-		if (str == "Cone")     return JointType::Cone;
+		if (str == "Fixed")      return JointType::Fixed;
+		if (str == "Distance")   return JointType::Distance;
+		if (str == "Point")      return JointType::Point;
+		if (str == "Hinge")      return JointType::Hinge;
+		if (str == "Slider")     return JointType::Slider;
+		if (str == "Cone")       return JointType::Cone;
+		if (str == "SwingTwist") return JointType::SwingTwist;
+		if (str == "SixDOF")     return JointType::SixDOF;
 		return JointType::Fixed;
 	}
 
@@ -337,8 +373,84 @@ namespace ignite::physics
 		float motorFrequency = 2.0f;
 		float motorDamping = 1.0f;
 
-		// Cone joint settings
-		float halfConeAngle = 45.0f; // degrees in [0, 180]
+		// Cone / SwingTwist / SixDOF settings
+		float halfConeAngle = 45.0f;       // degrees in [0, 180]
+		float planeHalfConeAngle = 45.0f;  // SwingTwist plane cone (deg)
+		float twistMinAngle = -45.0f;      // SwingTwist / SixDOF twist min (deg)
+		float twistMaxAngle = 45.0f;       // SwingTwist / SixDOF twist max (deg)
+	};
+
+	// ---------------------------------------------------------
+	// Wheeled Vehicle Descriptors (Jolt VehicleConstraint)
+	// ---------------------------------------------------------
+	struct WheelDesc
+	{
+		glm::vec3 attachmentPoint = { 0.0f, -0.3f, 0.0f };
+		glm::vec3 suspensionDirection = { 0.0f, -1.0f, 0.0f };
+		glm::vec3 steeringAxis = { 0.0f, 1.0f, 0.0f };
+		glm::vec3 wheelUp = { 0.0f, 1.0f, 0.0f };
+		glm::vec3 wheelForward = { 0.0f, 0.0f, 1.0f };
+		float suspensionMinLength = 0.25f;
+		float suspensionMaxLength = 0.55f;
+		float suspensionFrequency = 1.5f;
+		float suspensionDamping = 0.5f;
+		float radius = 0.35f;
+		float width = 0.22f;
+		float maxSteerAngle = 30.0f; // degrees (0 for rear wheels)
+		float maxBrakeTorque = 1500.0f;
+		float maxHandBrakeTorque = 4000.0f;
+		bool driven = true;
+	};
+
+	struct VehicleDesc
+	{
+		glm::vec3 up = { 0.0f, 1.0f, 0.0f };
+		glm::vec3 forward = { 0.0f, 0.0f, 1.0f };
+		float maxPitchRollAngle = 60.0f; // degrees
+		float maxEngineTorque = 500.0f;
+		float minRPM = 1000.0f;
+		float maxRPM = 6000.0f;
+		float differentialRatio = 3.42f;
+		std::vector<WheelDesc> wheels;
+
+		static VehicleDesc DefaultFourWheel()
+		{
+			VehicleDesc d;
+			auto makeWheel = [](glm::vec3 pos, bool steer, bool handbrake)
+			{
+				WheelDesc w;
+				w.attachmentPoint = pos;
+				w.maxSteerAngle = steer ? 32.0f : 0.0f;
+				w.maxHandBrakeTorque = handbrake ? 4000.0f : 0.0f;
+				w.driven = true;
+				return w;
+			};
+			d.wheels = {
+				makeWheel({ -0.85f, -0.25f,  1.35f }, true,  false), // FL
+				makeWheel({  0.85f, -0.25f,  1.35f }, true,  false), // FR
+				makeWheel({ -0.85f, -0.25f, -1.35f }, false, true),  // RL
+				makeWheel({  0.85f, -0.25f, -1.35f }, false, true),  // RR
+			};
+			return d;
+		}
+	};
+
+	struct VehicleInput
+	{
+		float forward = 0.0f;    // [-1, 1] throttle / reverse
+		float right = 0.0f;      // [-1, 1] steer left / right
+		float brake = 0.0f;      // [0, 1]
+		float handbrake = 0.0f;  // [0, 1]
+	};
+
+	struct VehicleWheelState
+	{
+		glm::vec3 worldPosition = { 0.0f, 0.0f, 0.0f };
+		glm::quat worldRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+		float suspensionLength = 0.0f;
+		float steerAngle = 0.0f;
+		float rotationAngle = 0.0f;
+		bool isGrounded = false;
 	};
 }
 
