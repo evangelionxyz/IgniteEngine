@@ -1713,7 +1713,7 @@ namespace ignite
                 }
                 ImGui::EndChild();
                 ImGui::PopStyleVar(2);
-                
+
 
                 ImGui::Separator();
                 if (ImGui::BeginChild("ScrollingRegion", ImVec2(0, 0), false, ImGuiWindowFlags_HorizontalScrollbar))
@@ -2885,127 +2885,121 @@ namespace ignite
     void EditorLayer::UIProjectCreation()
     {
         ImGui::SetNextWindowSizeConstraints({ 640.0f, 320.0f }, { 640.0f, 320.0f });
-        if (!ImGui::BeginPopupModal("New Project", nullptr, ImGuiWindowFlags_NoResize))
+        if (ImGui::BeginPopupModal("New Project", nullptr, ImGuiWindowFlags_NoResize))
         {
-            return;
-        }
+            ImGui::Text("Create a brand new project");
+            ImGui::Separator();
 
-        ImGui::Text("Create a brand new project");
-        ImGui::Separator();
+            static char nameBuffer[128] = { };
 
-        static char nameBuffer[128] = {};
-
-        // Use a simple two-column table for labels and controls
-        if (ImGui::BeginTable("proj_create_table", 2, ImGuiTableFlags_SizingStretchProp))
-        {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text("Project Name");
-            ImGui::TableNextColumn();
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::InputText("##ProjectName", nameBuffer, sizeof(nameBuffer)))
+            // Use a simple two-column table for labels and controls
+            if (ImGui::BeginTable("proj_create_table", 2, ImGuiTableFlags_SizingStretchProp))
             {
-                m_State.projectCreateInfo.name = std::string(nameBuffer);
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("Project Name");
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-1);
+                if (ImGui::InputText("##ProjectName", nameBuffer, sizeof(nameBuffer)))
+                {
+                    m_State.projectCreateInfo.name = std::string(nameBuffer);
+                }
+
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("Location");
+                ImGui::TableNextColumn();
+
+                // Path input with Browse button
+                ImGui::PushItemWidth(-120);
+                std::string pathStr = m_State.projectCreateInfo.filepath.generic_string();
+
+                std::array<char, 1024> pathBuf = { };
+                if (!pathStr.empty())
+                {
+                    strncpy(pathBuf.data(), pathStr.c_str(), sizeof(pathBuf) - 1);
+                }
+
+                if (ImGui::InputText("##ProjectLocation", pathBuf.data(), sizeof(pathBuf)))
+                {
+                    m_State.projectCreateInfo.filepath = pathBuf.data();
+                }
+
+                ImGui::PopItemWidth();
+                ImGui::SameLine();
+                if (ImGui::Button("Browse"))
+                {
+                    std::string filepath = FileDialogs::SelectFolder();
+                    if (!filepath.empty())
+                    {
+                        m_State.projectCreateInfo.filepath = std::filesystem::path(filepath) / m_State.projectCreateInfo.name;
+                    }
+                }
+
+                ImGui::EndTable();
             }
 
             ImGui::Spacing();
+            ImGui::TextWrapped("Note: A sample `Game.cs` will only be created when no scripts exist for the project. Existing user scripts will not be overwritten.");
 
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text("Location");
-            ImGui::TableNextColumn();
+            // Actions
+            const bool isProjectPathValid = !m_State.projectCreateInfo.filepath.empty() && !m_State.projectCreateInfo.name.empty();
 
-            // Path input with Browse button
-            ImGui::PushItemWidth(-120);
-            std::string pathStr = m_State.projectCreateInfo.filepath.generic_string();
+            ImGui::Separator();
 
-            std::array<char, 1024> pathBuf = {};
-            if (!pathStr.empty())
+            ImGui::Spacing();
+
+            ImGui::BeginDisabled(!isProjectPathValid);
+            ImGui::SameLine(ImGui::GetWindowWidth() - 220);
+            if (ImGui::Button("Create", ImVec2(100, 0)))
             {
-                strncpy(pathBuf.data(), pathStr.c_str(), sizeof(pathBuf) - 1);
-            }
-
-            if (ImGui::InputText("##ProjectLocation", pathBuf.data(), sizeof(pathBuf)))
-            {
-                m_State.projectCreateInfo.filepath = pathBuf.data();
-            }
-
-            ImGui::PopItemWidth();
-            ImGui::SameLine();
-            if (ImGui::Button("Browse"))
-            {
-                std::string filepath = FileDialogs::SelectFolder();
-                if (!filepath.empty())
+                // Close current project before creating new one
+                if (m_ActiveProject)
                 {
-                    m_State.projectCreateInfo.filepath = std::filesystem::path(filepath) / m_State.projectCreateInfo.name;
+                    CloseProject();
                 }
-            }
 
-            ImGui::EndTable();
-        }
+                const std::string projName = m_State.projectCreateInfo.name;
+                const std::filesystem::path parentDir = m_State.projectCreateInfo.filepath.parent_path();
 
-        ImGui::Spacing();
-        ImGui::TextWrapped("Note: A sample `Game.cs` will only be created when no scripts exist for the project. Existing user scripts will not be overwritten.");
-
-        ImGui::Spacing();
-
-        // Actions
-        const bool isProjectPathValid = !m_State.projectCreateInfo.filepath.empty() && !m_State.projectCreateInfo.name.empty();
-
-        ImGui::Separator();
-
-        ImGui::Spacing();
-
-        ImGui::BeginDisabled(!isProjectPathValid);
-        ImGui::SameLine(ImGui::GetWindowWidth() - 220);
-        if (ImGui::Button("Create", ImVec2(100, 0)))
-        {
-            // Close current project before creating new one
-            if (m_ActiveProject)
-            {
-                CloseProject();
-            }
-
-            const std::string projName = m_State.projectCreateInfo.name;
-            const std::filesystem::path parentDir = m_State.projectCreateInfo.filepath.parent_path();
-
-            AssetWorker::SubmitJob([this, projName, parentDir]()
-            {
-                if (Ref<Project> newProject = Project::New(projName, parentDir))
+                AssetWorker::SubmitJob([ this, projName, parentDir ]()
                 {
-                    // Submit to main thread to sync
-                    Application::SubmitToMainThread([this, newProject]()
+                    if (Ref<Project> newProject = Project::New(projName, parentDir))
                     {
-                        m_ActiveProject = newProject;
-                        m_CurrentProjectFilepath = newProject->GetFilepath();
+                        // Submit to main thread to sync
+                        Application::SubmitToMainThread([ this, newProject ]()
+                        {
+                            m_ActiveProject = newProject;
+                            m_CurrentProjectFilepath = newProject->GetFilepath();
 
-                        // clear modal inputs
-                        m_State.projectCreateInfo.filepath.clear();
-                        m_State.projectCreateInfo.name.clear();
-                        memset(nameBuffer, 0, sizeof(nameBuffer));
+                            // clear modal inputs
+                            m_State.projectCreateInfo.filepath.clear();
+                            m_State.projectCreateInfo.name.clear();
+                            memset(nameBuffer, 0, sizeof(nameBuffer));
 
-                        OnOpenProject();
-                    });
-                }
-            });
+                            OnOpenProject();
+                        });
+                    }
+                });
 
-            ImGui::CloseCurrentPopup();
+                ImGui::CloseCurrentPopup();
+            }
+
+            ImGui::EndDisabled();
+
+            ImGui::SameLine(ImGui::GetWindowWidth() - 110);
+            if (ImGui::Button("Cancel", ImVec2(100, 0)))
+            {
+                m_State.projectCreateInfo.filepath.clear();
+                m_State.projectCreateInfo.name.clear();
+                memset(nameBuffer, 0, sizeof(nameBuffer));
+                ImGui::CloseCurrentPopup();
+            }
+
+            ImGui::EndPopup();
         }
-
-        ImGui::EndDisabled();
-
-        ImGui::SameLine(ImGui::GetWindowWidth() - 110);
-        if (ImGui::Button("Cancel", ImVec2(100, 0)))
-        {
-            m_State.projectCreateInfo.filepath.clear();
-            m_State.projectCreateInfo.name.clear();
-            memset(nameBuffer, 0, sizeof(nameBuffer));
-            ImGui::CloseCurrentPopup();
-        }
-
-        ImGui::EndPopup();
     }
 
     void EditorLayer::UISettings()

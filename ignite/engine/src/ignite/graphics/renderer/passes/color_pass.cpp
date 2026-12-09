@@ -70,7 +70,7 @@ namespace ignite
                         const uint32_t objectIndex = m_FramePacket.staticMeshObjectIndices[item.firstObjectIndexOffset + idx];
 
                         const AssetHandle matHandle = item.component->ResolveMaterialHandle(idx, meshInstance->GetMaterialAssetHandle());
-                    Ref<Material> material = ResolveMeshMaterial(matHandle);
+                        Ref<Material> material = ResolveMeshMaterial(matHandle);
                         if (material)
                         {
                             if (uploadedMaterialsThisPass.insert(material.get()).second)
@@ -630,7 +630,7 @@ namespace ignite
                     Ref<Texture> fontAtlas = font->GetAtlasTexture();
                     if (!fontAtlas || !fontAtlas->IsReady())
                         continue;
-
+                     
                     glm::vec4 textColor = text.color;
                     if (text.material2dHandle != AssetHandle(0))
                     {

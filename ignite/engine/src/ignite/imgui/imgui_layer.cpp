@@ -31,6 +31,8 @@
 
 namespace ignite
 {
+    ImGuiLayer *ImGuiLayer::s_ImeInstance = nullptr;
+
     GuiFont::GuiFont()
         : m_IsDefault(false)
         , m_IsCompressed(false)
@@ -150,6 +152,63 @@ namespace ignite
                 break;
 #endif
             }
+        }
+
+        s_ImeInstance = this;
+        ImGui::GetPlatformIO().Platform_SetImeDataFn = &ImGuiLayer::PlatformSetImeData;
+    }
+
+    void ImGuiLayer::PlatformSetImeData(ImGuiContext *, ImGuiViewport *, ImGuiPlatformImeData *data)
+    {
+        if (!s_ImeInstance || !data)
+            return;
+
+        std::lock_guard<std::mutex> lock(s_ImeInstance->m_ImeMutex);
+        s_ImeInstance->m_PendingImeData = *data;
+        s_ImeInstance->m_PendingImeDirty = true;
+    }
+
+    void ImGuiLayer::SyncImeOnMainThread()
+    {
+        ImGuiPlatformImeData data = {};
+        bool dirty = false;
+        {
+            std::lock_guard<std::mutex> lock(m_ImeMutex);
+            data = m_PendingImeData;
+            dirty = m_PendingImeDirty;
+            m_PendingImeDirty = false;
+        }
+
+        SDL_Window *window = SDL_GetKeyboardFocus();
+
+        // Stop previous input
+        if ((!(data.WantVisible || data.WantTextInput) || m_ImeWindow != window) && m_ImeWindow != nullptr)
+        {
+            SDL_StopTextInput(m_ImeWindow);
+            m_ImeWindow = nullptr;
+        }
+        if ((!dirty && m_ImeWindow == window) || (window == nullptr))
+            return;
+
+        // Start/update current input
+        if (data.WantVisible)
+        {
+            ImVec2 viewportPos(0.0f, 0.0f);
+            if (ImGuiViewport *viewport = ImGui::FindViewportByPlatformHandle((void *)(intptr_t)SDL_GetWindowID(window)))
+                viewportPos = viewport->Pos;
+
+            SDL_Rect r;
+            r.x = (int)(data.InputPos.x - viewportPos.x);
+            r.y = (int)(data.InputPos.y - viewportPos.y);
+            r.w = 1;
+            r.h = (int)data.InputLineHeight;
+            SDL_SetTextInputArea(window, &r, 0);
+            m_ImeWindow = window;
+        }
+        if (!SDL_TextInputActive(window) && (data.WantVisible || data.WantTextInput))
+        {
+            SDL_StartTextInput(window);
+            m_ImeWindow = window;
         }
     }
 
@@ -417,6 +476,16 @@ namespace ignite
 
     void ImGuiLayer::OnDetach()
     {
+        if (m_ImeWindow != nullptr)
+        {
+            SDL_StopTextInput(m_ImeWindow);
+            m_ImeWindow = nullptr;
+        }
+        if (s_ImeInstance == this)
+        {
+            s_ImeInstance = nullptr;
+        }
+
         UI::ClearAnimationState();
         UI::FontRegistry::Get().Shutdown();
 

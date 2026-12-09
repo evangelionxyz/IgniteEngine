@@ -812,6 +812,11 @@ namespace ignite
                         m_RenderComplete = false;
                     }
 
+                    if (m_CreateInfo.useGui && m_ImGuiLayer)
+                    {
+                        m_ImGuiLayer->SyncImeOnMainThread();
+                    }
+
                     bool presented = false;
                     {
                         IGN_PROFILE_SCOPE("MainThread::Present");
