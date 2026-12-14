@@ -28,6 +28,7 @@ scripts/premake
 scripts/downloads
 scriptengine/obj
 scriptengine/bin
+thirdparty/FidelityFX-SDK-*
 scripts/bin
 scripts/obj
 openspec

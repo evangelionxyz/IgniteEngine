@@ -2,7 +2,7 @@ import os
 import urllib.request
 import urllib.error
 import tarfile
-from zipfile import ZipFile
+from zipfile import ZipFile, is_zipfile
 import platform
 import time
 
@@ -181,28 +181,26 @@ def download_file(url, filepath):
             if has_output:
                 print()
 
-def extract_archive(filepath, delete_after_extraction=True):
+def extract_archive(filepath, delete_after_extraction=True, extract_directory=None):
     arch_filepath = os.path.abspath(filepath)
     arch_file_location = os.path.dirname(arch_filepath)
+    extract_directory = os.path.abspath(extract_directory or arch_file_location)
 
-    if platform.system() == "Windows":
-        zip_file = dict()
+    if is_zipfile(arch_filepath):
         with ZipFile(arch_filepath, 'r') as zip_file_folder:
-            for name in zip_file_folder.namelist():
-                zip_file[name] = zip_file_folder.getinfo(name).file_size
-
-            for zipped_filename, _ in zip_file.items():
-                unzipped_filepath = os.path.abspath(f"{arch_file_location}/{zipped_filename}")
+            for zipped_filename in zip_file_folder.namelist():
+                unzipped_filepath = os.path.abspath(os.path.join(extract_directory, zipped_filename))
                 os.makedirs(os.path.dirname(unzipped_filepath), exist_ok=True)
 
                 # Check if the file already exists
                 if not os.path.isfile(unzipped_filepath):
-                    zip_file_folder.extract(zipped_filename, path = arch_file_location, pwd = None)
+                    zip_file_folder.extract(zipped_filename, path=extract_directory, pwd=None)
 
     elif platform.system() == "Linux":
-        file = tarfile.open(arch_filepath)
-        file.extractall(arch_file_location)
-        file.close()
+        with tarfile.open(arch_filepath) as archive:
+            archive.extractall(extract_directory)
+    else:
+        raise ValueError(f"Unsupported archive format: {arch_filepath}")
 
     if delete_after_extraction:
         os.remove(arch_filepath)

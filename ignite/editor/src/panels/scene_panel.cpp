@@ -2269,7 +2269,7 @@ namespace ignite
 
                                 tr.dirty = true;
 
-                                if (isPlayOrSimulate)
+                                if (m_Scene->IsRunning())
                                 {
                                     Application::SubmitToMainThread([scene = m_Scene, entity, translation = tr.local.translation, rotation = tr.local.rotation]() mutable {
                                         if (entity.IsValid())

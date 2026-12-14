@@ -130,6 +130,7 @@ if not FIDELITYFX_SDK_PATH or not os.isdir(FIDELITYFX_SDK_PATH .. "/Kits/Fidelit
     local candidates = {
         "C:/FidelityFX-SDK-2.4.0",
         "C:/Program Files/AMD/FidelityFX SDK/2.4.0",
+        THIRDPARTY_DIR .. "/FidelityFX-SDK-2.4.0",
         THIRDPARTY_DIR .. "/../downloads/FidelityFX-SDK-2.4.0",
     }
     for _, candidate in ipairs(candidates) do

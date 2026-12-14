@@ -177,6 +177,7 @@ def install_fidelity_fx(target_directory):
     download_url = f"https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/archive/refs/tags/v{fidelity_fx_version}.zip"
     target_directory = Path(target_directory)
     target_directory.mkdir(parents=True, exist_ok=True)
+    extracted_path = Path(__file__).resolve().parent.parent / "thirdparty" / f"FidelityFX-SDK-{fidelity_fx_version}"
 
     def is_valid_fidelity_fx_root(path: str | Path) -> bool:
         root = Path(path)
@@ -201,7 +202,7 @@ def install_fidelity_fx(target_directory):
         candidates.extend([
             f"C:\\FidelityFX-SDK-{fidelity_fx_version}",
             f"C:\\Program Files\\AMD\\FidelityFX SDK\\{fidelity_fx_version}",
-            str(target_directory / f"FidelityFX-SDK-{fidelity_fx_version}"),
+            str(extracted_path),
         ])
 
         for candidate in candidates:
@@ -220,15 +221,20 @@ def install_fidelity_fx(target_directory):
     # Download and extract the AMD Fidelity FX SDK
     archive_path = target_directory / f"FidelityFX-SDK-{fidelity_fx_version}.zip"
     utils.download_file(download_url, str(archive_path))
-    utils.extract_archive(str(archive_path), delete_after_extraction=True)
+    extracted_path.parent.mkdir(parents=True, exist_ok=True)
+    utils.extract_archive(
+        str(archive_path),
+        delete_after_extraction=True,
+        extract_directory=extracted_path.parent,
+    )
 
-    extracted_path = target_directory / f"FidelityFX-SDK-{fidelity_fx_version}"
     if is_valid_fidelity_fx_root(extracted_path):
         ensure_fidelity_fx_env(extracted_path)
     else:
         found_after = find_existing_fidelity_fx()
         if found_after:
             return found_after
+        raise FileNotFoundError(f"AMD Fidelity FX SDK extraction is incomplete at {extracted_path}")
 
     print("AMD Fidelity FX Installed")
     return str(extracted_path)
