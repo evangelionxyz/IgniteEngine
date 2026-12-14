@@ -5,19 +5,21 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Styled, Window, div, prelude::*, px,
+    MouseDownEvent, ParentElement, Styled, UniformListScrollHandle, Window, div, prelude::*, px,
+    uniform_list,
 };
 
 use crate::engine::{EngineBridge, LogEntry};
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
-use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::icons::Icon;
 use crate::ui::overlay::OverlayState;
+use crate::ui::scrollbar::uniform_list_scrollbar;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_MONO, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM,
-    RADIUS_XS, STATUS_ERROR, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT,
-    TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_sm, font_xs,
+    RADIUS_XS, STATUS_ERROR, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT_MUTED,
+    TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 
 pub struct ConsolePanel {
@@ -29,6 +31,8 @@ pub struct ConsolePanel {
     show_warn: bool,
     show_error: bool,
     auto_scroll: bool,
+    collapse_duplicates: bool,
+    scroll_handle: UniformListScrollHandle,
 }
 
 impl ConsolePanel {
@@ -42,6 +46,8 @@ impl ConsolePanel {
             show_warn: true,
             show_error: true,
             auto_scroll: true,
+            collapse_duplicates: false,
+            scroll_handle: UniformListScrollHandle::new(),
         }
     }
 
@@ -76,7 +82,7 @@ impl ConsolePanel {
         let search_el = search_ent.update(cx, |ti, cx| ti.render_input(window, cx));
 
         let (filtered, count_trace, count_info, count_warn, count_error): (
-            Vec<LogEntry>,
+            Vec<(LogEntry, usize)>,
             usize,
             usize,
             usize,
@@ -87,7 +93,9 @@ impl ConsolePanel {
             let mut count_info = 0usize;
             let mut count_warn = 0usize;
             let mut count_error = 0usize;
-            let mut out = Vec::new();
+            let mut out: Vec<(LogEntry, usize)> = Vec::new();
+            let mut seen_idx: std::collections::HashMap<(i32, String), usize> =
+                std::collections::HashMap::new();
             for entry in &eng.logs {
                 match entry.level {
                     0 | 1 => count_trace += 1,
@@ -109,11 +117,43 @@ impl ConsolePanel {
                 {
                     continue;
                 }
-                out.push(entry.clone());
+                if self.collapse_duplicates {
+                    let key = (entry.level, entry.message.clone());
+                    if let Some(&idx) = seen_idx.get(&key) {
+                        out[idx].1 += 1;
+                    } else {
+                        seen_idx.insert(key, out.len());
+                        out.push((entry.clone(), 1));
+                    }
+                } else {
+                    out.push((entry.clone(), 1));
+                }
             }
             (out, count_trace, count_info, count_warn, count_error)
         };
 
+        let all_copy_text: String = filtered
+            .iter()
+            .map(|(e, count)| {
+                let lbl = match e.level {
+                    0 => "TRC",
+                    1 => "DBG",
+                    3 => "WARN",
+                    4 => "ERR",
+                    5 => "CRIT",
+                    _ => "INFO",
+                };
+                if *count > 1 {
+                    format!("[{lbl} x{count}] {}", e.message)
+                } else {
+                    format!("[{lbl}] {}", e.message)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let rows_rc = Rc::new(filtered);
+        let row_count = rows_rc.len();
         let eng_clear = self.engine.clone();
         let ov_base = self.overlay.clone();
 
@@ -140,14 +180,6 @@ impl ConsolePanel {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .child(lucide_icon(Icon::Terminal, 13.0, TEXT_SECONDARY))
-                            .child(
-                                div()
-                                    .text_size(font_sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT))
-                                    .child("Console"),
-                            )
                             .child(div().w(px(160.0)).child(search_el)),
                     )
                     .child(
@@ -181,12 +213,26 @@ impl ConsolePanel {
                             ))
                             .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
                             .child(
+                                icon_button("con-collapse", Icon::Layers, self.collapse_duplicates, 22.0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.collapse_duplicates = !this.collapse_duplicates;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
                                 icon_button("con-autoscroll", Icon::ArrowUp, self.auto_scroll, 22.0)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.auto_scroll = !this.auto_scroll;
                                         cx.notify();
                                     })),
                             )
+                            .child({
+                                let copy_txt = all_copy_text.clone();
+                                ui_button("console-copy-all", "Copy", ButtonVariant::Ghost, ButtonSize::Xs, Some(Icon::Copy))
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(copy_txt.clone()));
+                                    })
+                            })
                             .child(
                                 ui_button("console-clear", "Clear", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::Trash2))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -196,44 +242,60 @@ impl ConsolePanel {
                             ),
                     ),
             )
-            // Log body
-            .child(
+            // Virtualized log body
+            .child(div().relative().flex_1().min_h_0().p_1().child(if row_count == 0 {
                 div()
-                    .id("console-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_1()
+                    .size_full()
                     .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .when(filtered.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .p_3()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT_MUTED))
-                                .child("No matching console messages."),
-                        )
+                    .items_center()
+                    .justify_center()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child("No matching console messages.")
+                    .into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        uniform_list("console-ulist", row_count, move |range, _, _| {
+                            range
+                                .map(|vis_idx| {
+                                    let idx = row_count - 1 - vis_idx;
+                                    let (entry, dup_count) = &rows_rc[idx];
+                                    let (short_lvl, badge_hex, msg_col) = match entry.level {
+                                        0 => ("TRC", TEXT_MUTED, TEXT_MUTED),
+                                        1 => ("DBG", TEXT_MUTED, TEXT_MUTED),
+                                        3 => ("WARN", STATUS_WARNING, STATUS_WARNING),
+                                        4 => ("ERR", STATUS_ERROR, STATUS_ERROR),
+                                        5 => ("CRIT", STATUS_ERROR, STATUS_ERROR),
+                                        _ => ("INFO", STATUS_SUCCESS, TEXT_SECONDARY),
+                                    };
+                                    let full_line = format!("[{short_lvl}] {}", entry.message);
+                                    let ov_ctx = ov_base.clone();
+                                    let eng_ctx = eng_clear.clone();
+                                    render_log_row(
+                                        vis_idx,
+                                        short_lvl,
+                                        &entry.message,
+                                        *dup_count,
+                                        badge_hex,
+                                        msg_col,
+                                        full_line,
+                                        ov_ctx,
+                                        eng_ctx,
+                                    )
+                                })
+                                .collect()
+                        })
+                        .size_full()
+                        .track_scroll(&self.scroll_handle),
+                    )
+                    .when_some(uniform_list_scrollbar("con-sb", &self.scroll_handle), |d, sb| {
+                        d.child(sb)
                     })
-                    .children(filtered.iter().rev().enumerate().map(|(idx, entry)| {
-                        let (short_lvl, badge_hex, msg_col) = match entry.level {
-                            0 => ("TRC", TEXT_MUTED, TEXT_MUTED),
-                            1 => ("DBG", TEXT_MUTED, TEXT_MUTED),
-                            3 => ("WARN", STATUS_WARNING, STATUS_WARNING),
-                            4 => ("ERR", STATUS_ERROR, STATUS_ERROR),
-                            5 => ("CRIT", STATUS_ERROR, STATUS_ERROR),
-                            _ => ("INFO", STATUS_SUCCESS, TEXT_SECONDARY),
-                        };
-                        let full_line = format!("[{short_lvl}] {}", entry.message);
-                        let ov_ctx = ov_base.clone();
-                        let eng_ctx = eng_clear.clone();
-                        render_log_row(idx, short_lvl, &entry.message, badge_hex, msg_col, full_line, ov_ctx, eng_ctx)
-                    })),
-            )
+                    .into_any_element()
+            }))
     }
 }
 
@@ -268,6 +330,7 @@ fn render_log_row(
     idx: usize,
     level: &'static str,
     message: &str,
+    dup_count: usize,
     badge_hex: u32,
     msg_col: u32,
     full_line: String,
@@ -278,11 +341,11 @@ fn render_log_row(
 
     div()
         .id(("con-row", idx))
+        .h(px(20.0))
         .px_1p5()
-        .py(px(2.0))
         .rounded(px(RADIUS_XS))
         .flex()
-        .items_start()
+        .items_center()
         .gap_1p5()
         .hover(|s| s.bg(c(SURFACE)))
         .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
@@ -311,7 +374,6 @@ fn render_log_row(
         })
         .child(
             div()
-                .mt(px(1.0))
                 .px_1()
                 .rounded(px(RADIUS_XS))
                 .bg(c_alpha(badge_hex, 0x20))
@@ -321,6 +383,19 @@ fn render_log_row(
                 .flex_shrink_0()
                 .child(level.to_string()),
         )
+        .when(dup_count > 1, |d| {
+            d.child(
+                div()
+                    .px_1()
+                    .rounded(px(RADIUS_XS))
+                    .bg(c(BTN_BG))
+                    .font_family(FONT_MONO)
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .flex_shrink_0()
+                    .child(format!("x{dup_count}")),
+            )
+        })
         .child(
             div()
                 .flex_1()
@@ -328,6 +403,7 @@ fn render_log_row(
                 .font_family(FONT_MONO)
                 .text_size(font_xs())
                 .text_color(c(msg_col))
+                .truncate()
                 .child(message.to_string()),
         )
         .into_any_element()

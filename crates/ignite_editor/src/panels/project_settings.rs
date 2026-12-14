@@ -1,0 +1,652 @@
+#![allow(dead_code)]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ElementId, MouseButton, ParentElement, ScrollHandle, Styled, Window, div,
+    prelude::*, px,
+};
+
+use crate::engine::EngineBridge;
+use crate::ui::controls::{
+    ButtonSize, ButtonVariant, icon_button, segmented_pill, ui_badge, ui_button, ui_switch,
+};
+use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::modal::ModalState;
+use crate::ui::overlay::OverlayState;
+use crate::ui::scrollbar::{AxisMode, scroll_area};
+use crate::ui::theme::{
+    ACCENT_PHYSICS, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
+    PRIMARY_BG, PRIMARY_FG, RADIUS_LG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, SURFACE, TEXT,
+    TEXT_MUTED, TEXT_SECONDARY, c, font_md, font_xs, shadow_modal,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectSettingsTab {
+    Physics,
+    Server,
+    Editor,
+}
+
+#[derive(Default)]
+pub struct ProjectSettingsState {
+    pub is_open: bool,
+    pub tab: ProjectSettingsTab,
+    pub scroll_handle: ScrollHandle,
+}
+
+impl Default for ProjectSettingsTab {
+    fn default() -> Self {
+        Self::Physics
+    }
+}
+
+pub fn render_project_settings_modal(
+    engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<OverlayState>>,
+    state: &Rc<RefCell<ProjectSettingsState>>,
+    _window: &mut Window,
+    _cx: &mut App,
+) -> Option<AnyElement> {
+    let (is_open, tab, scroll_handle) = {
+        let st = state.borrow();
+        (st.is_open, st.tab, st.scroll_handle.clone())
+    };
+    if !is_open {
+        return None;
+    }
+
+    let settings = engine.borrow().project_settings_json();
+    let proj_name = settings
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Project");
+
+    let st_close = state.clone();
+    let st_bg = state.clone();
+    let eng_save = engine.clone();
+    let st_t0 = state.clone();
+    let st_t1 = state.clone();
+    let st_t2 = state.clone();
+
+    let body: AnyElement = match tab {
+        ProjectSettingsTab::Physics => render_physics_tab(engine, overlay, &settings),
+        ProjectSettingsTab::Server => render_server_tab(engine, &settings),
+        ProjectSettingsTab::Editor => render_editor_tab(engine, &settings),
+    };
+
+    Some(
+        div()
+            .id("project-settings-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(gpui::rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                st_bg.borrow_mut().is_open = false;
+                cx.refresh_windows();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("project-settings-modal")
+                    .occlude()
+                    .w(px(720.0))
+                    .h(px(520.0))
+                    .rounded(px(RADIUS_LG))
+                    .bg(c(PANEL_BG))
+                    .border_1()
+                    .border_color(c(BORDER))
+                    .shadow(shadow_modal())
+                    .font_family(FONT_UI)
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // Header
+                    .child(
+                        div()
+                            .h(px(36.0))
+                            .px_3()
+                            .bg(c(HEADER_BG))
+                            .border_b_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(lucide_icon(Icon::Settings, 14.0, ACCENT_PHYSICS))
+                                    .child(
+                                        div()
+                                            .text_size(font_md())
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(c(TEXT))
+                                            .child(format!("Project Settings — {proj_name}")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        ui_button(
+                                            "ps-save-btn",
+                                            "Save Project",
+                                            ButtonVariant::Primary,
+                                            ButtonSize::Xs,
+                                            Some(Icon::Save),
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            eng_save.borrow().project_save();
+                                            cx.refresh_windows();
+                                        }),
+                                    )
+                                    .child(
+                                        icon_button("ps-close", Icon::X, false, 22.0).on_click(
+                                            move |_, _, cx| {
+                                                st_close.borrow_mut().is_open = false;
+                                                cx.refresh_windows();
+                                            },
+                                        ),
+                                    ),
+                            ),
+                    )
+                    // Tab bar
+                    .child(
+                        div()
+                            .h(px(30.0))
+                            .px_3()
+                            .bg(c(SURFACE))
+                            .border_b_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                segmented_pill(
+                                    "ps-tab-phys",
+                                    "Physics & Layers",
+                                    Some(Icon::Shield),
+                                    tab == ProjectSettingsTab::Physics,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    st_t0.borrow_mut().tab = ProjectSettingsTab::Physics;
+                                    cx.refresh_windows();
+                                }),
+                            )
+                            .child(
+                                segmented_pill(
+                                    "ps-tab-srv",
+                                    "Network Server",
+                                    Some(Icon::Radio),
+                                    tab == ProjectSettingsTab::Server,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    st_t1.borrow_mut().tab = ProjectSettingsTab::Server;
+                                    cx.refresh_windows();
+                                }),
+                            )
+                            .child(
+                                segmented_pill(
+                                    "ps-tab-ed",
+                                    "Editor & Undo",
+                                    Some(Icon::SlidersHorizontal),
+                                    tab == ProjectSettingsTab::Editor,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    st_t2.borrow_mut().tab = ProjectSettingsTab::Editor;
+                                    cx.refresh_windows();
+                                }),
+                            ),
+                    )
+                    // Body
+                    .child(scroll_area(
+                        "ps-body-scroll",
+                        &scroll_handle,
+                        AxisMode::Both,
+                        div().p_3().child(body),
+                    )),
+            )
+            .into_any_element(),
+    )
+}
+
+fn render_physics_tab(
+    engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<OverlayState>>,
+    settings: &serde_json::Value,
+) -> AnyElement {
+    let phys = settings.get("physics").cloned().unwrap_or_default();
+    let gravity = phys
+        .get("gravity")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            [
+                a.first().and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                a.get(1).and_then(|x| x.as_f64()).unwrap_or(-9.81) as f32,
+                a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+            ]
+        })
+        .unwrap_or([0.0, -9.81, 0.0]);
+    let layer_count = phys.get("layerCount").and_then(|v| v.as_u64()).unwrap_or(16) as usize;
+    let layer_names: Vec<String> = phys
+        .get("layerNames")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|x| x.as_str().unwrap_or("Layer").to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut masks: Vec<u32> = phys
+        .get("collisionMasks")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0xFFFF_FFFF) as u32).collect())
+        .unwrap_or_else(|| vec![0xFFFF_FFFF; 32]);
+    masks.resize(32, 0xFFFF_FFFF);
+
+    let shown_layers = layer_count.clamp(1, 16);
+    let e_dec_l = engine.clone();
+    let e_inc_l = engine.clone();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        // Gravity & Layer slots
+        .child(
+            div()
+                .p_2()
+                .rounded(px(RADIUS_SM))
+                .bg(c(SURFACE))
+                .border_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_SECONDARY))
+                        .child("Gravity:")
+                        .children(["X", "Y", "Z"].iter().enumerate().map(|(axis, lbl)| {
+                            let val = gravity[axis];
+                            let mut g_dec = gravity;
+                            g_dec[axis] -= 1.0;
+                            let mut g_inc = gravity;
+                            g_inc[axis] += 1.0;
+                            let e0 = engine.clone();
+                            let e1 = engine.clone();
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().text_color(c(TEXT_MUTED)).child(*lbl))
+                                .child(small_step(
+                                    ElementId::Name(format!("ps-g-dec-{axis}").into()),
+                                    "-",
+                                    move |_, cx| {
+                                        e0.borrow().set_project_settings_json(
+                                            &serde_json::json!({ "physics": { "gravity": g_dec } }),
+                                        );
+                                        cx.refresh_windows();
+                                    },
+                                ))
+                                .child(div().text_color(c(TEXT)).child(format!("{val:.2}")))
+                                .child(small_step(
+                                    ElementId::Name(format!("ps-g-inc-{axis}").into()),
+                                    "+",
+                                    move |_, cx| {
+                                        e1.borrow().set_project_settings_json(
+                                            &serde_json::json!({ "physics": { "gravity": g_inc } }),
+                                        );
+                                        cx.refresh_windows();
+                                    },
+                                ))
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(format!("Layers: {layer_count}/32"))
+                        .child(small_step("ps-l-dec", "-", move |_, cx| {
+                            e_dec_l.borrow().set_project_settings_json(
+                                &serde_json::json!({ "physics": { "layerCount": layer_count.saturating_sub(1).max(1) } }),
+                            );
+                            cx.refresh_windows();
+                        }))
+                        .child(small_step("ps-l-inc", "+", move |_, cx| {
+                            e_inc_l.borrow().set_project_settings_json(
+                                &serde_json::json!({ "physics": { "layerCount": (layer_count + 1).min(32) } }),
+                            );
+                            cx.refresh_windows();
+                        })),
+                ),
+        )
+        // Layer Names
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_size(font_xs()).font_weight(gpui::FontWeight::SEMIBOLD).text_color(c(TEXT)).child("Layer Names (click to rename)"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children((0..shown_layers).map(|i| {
+                            let name = layer_names.get(i).cloned().unwrap_or_else(|| format!("Layer {i}"));
+                            let mut all_names = layer_names.clone();
+                            all_names.resize(32, "Layer".to_string());
+                            let ov = overlay.clone();
+                            let eng = engine.clone();
+                            let cur = name.clone();
+                            div()
+                                .id(("ps-lname", i))
+                                .h(px(22.0))
+                                .px_2()
+                                .rounded(px(RADIUS_SM))
+                                .bg(c(BTN_BG))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .hover(|s| s.bg(c(BTN_HOVER)))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .cursor_pointer()
+                                .text_size(font_xs())
+                                .on_click(move |_, win, cx| {
+                                    let eng_m = eng.clone();
+                                    let names_m = all_names.clone();
+                                    let modal = ModalState::prompt(
+                                        &format!("Rename Layer {i}"),
+                                        "Enter physics layer name:",
+                                        "Layer name",
+                                        cur.clone(),
+                                        "Apply",
+                                        move |val, _, cx| {
+                                            let trimmed = val.trim();
+                                            if !trimmed.is_empty() {
+                                                let mut updated = names_m.clone();
+                                                updated[i] = trimmed.to_string();
+                                                eng_m.borrow().set_project_settings_json(
+                                                    &serde_json::json!({ "physics": { "layerNames": updated } }),
+                                                );
+                                                cx.refresh_windows();
+                                            }
+                                        },
+                                        win,
+                                        cx,
+                                    );
+                                    ov.borrow_mut().open_modal(modal);
+                                    cx.refresh_windows();
+                                })
+                                .child(div().text_color(c(TEXT_MUTED)).child(format!("{i}:")))
+                                .child(div().text_color(c(TEXT)).child(name))
+                        })),
+                ),
+        )
+        // Collision Matrix
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_size(font_xs()).font_weight(gpui::FontWeight::SEMIBOLD).text_color(c(TEXT)).child("Collision Matrix"))
+                .children((0..shown_layers).map(|r| {
+                    let row_lbl = layer_names.get(r).cloned().unwrap_or_else(|| format!("L{r}"));
+                    div()
+                        .h(px(20.0))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .w(px(90.0))
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_SECONDARY))
+                                .truncate()
+                                .child(format!("{r}: {row_lbl}")),
+                        )
+                        .children((0..=r).map(|col| {
+                            let active = (masks[r] & (1u32 << col)) != 0;
+                            let mut next_masks = masks.clone();
+                            if active {
+                                next_masks[r] &= !(1u32 << col);
+                                next_masks[col] &= !(1u32 << r);
+                            } else {
+                                next_masks[r] |= 1u32 << col;
+                                next_masks[col] |= 1u32 << r;
+                            }
+                            let eng = engine.clone();
+                            div()
+                                .id(ElementId::Name(format!("ps-cm-{r}-{col}").into()))
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded(px(3.0))
+                                .bg(c(if active { PRIMARY_BG } else { BTN_BG }))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .hover(|s| s.border_color(c(TEXT_SECONDARY)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    eng.borrow().set_project_settings_json(
+                                        &serde_json::json!({ "physics": { "collisionMasks": next_masks } }),
+                                    );
+                                    cx.refresh_windows();
+                                })
+                                .when(active, |d| d.child(lucide_icon(Icon::Check, 10.0, PRIMARY_FG)))
+                        }))
+                })),
+        )
+        .into_any_element()
+}
+
+fn render_server_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::Value) -> AnyElement {
+    let srv = settings.get("server").cloned().unwrap_or_default();
+    let port = srv.get("port").and_then(|v| v.as_i64()).unwrap_or(8192);
+    let tick = srv.get("tickRate").and_then(|v| v.as_i64()).unwrap_or(60);
+    let snap = srv.get("snapshotRate").and_then(|v| v.as_i64()).unwrap_or(20);
+    let max_c = srv.get("maxClients").and_then(|v| v.as_i64()).unwrap_or(32);
+    let auto_start = srv.get("autoStart").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    let int_row = |id: &'static str, lbl: &'static str, key: &'static str, val: i64, step: i64, min: i64, max: i64| {
+        let e0 = engine.clone();
+        let e1 = engine.clone();
+        div()
+            .h(px(26.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(font_xs())
+            .child(div().text_color(c(TEXT_SECONDARY)).child(lbl))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(small_step(ElementId::Name(format!("{id}-d").into()), "-", move |_, cx| {
+                        let next = (val - step).clamp(min, max);
+                        e0.borrow().set_project_settings_json(&serde_json::json!({ "server": { key: next } }));
+                        cx.refresh_windows();
+                    }))
+                    .child(div().w(px(64.0)).text_color(c(TEXT)).child(format!("{val}")))
+                    .child(small_step(ElementId::Name(format!("{id}-i").into()), "+", move |_, cx| {
+                        let next = (val + step).clamp(min, max);
+                        e1.borrow().set_project_settings_json(&serde_json::json!({ "server": { key: next } }));
+                        cx.refresh_windows();
+                    })),
+            )
+    };
+
+    let e_auto = engine.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(int_row("ps-srv-port", "Listen Port", "port", port, 1, 1024, 65535))
+        .child(int_row("ps-srv-tick", "Tick Rate (Hz)", "tickRate", tick, 10, 10, 240))
+        .child(int_row("ps-srv-snap", "Snapshot Rate (Hz)", "snapshotRate", snap, 5, 5, 120))
+        .child(int_row("ps-srv-maxc", "Max Clients", "maxClients", max_c, 4, 1, 256))
+        .child(
+            div()
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child("Auto-Start Server on Play")
+                .child(ui_switch("ps-srv-auto", auto_start, move |_, cx| {
+                    e_auto.borrow().set_project_settings_json(
+                        &serde_json::json!({ "server": { "autoStart": !auto_start } }),
+                    );
+                    cx.refresh_windows();
+                })),
+        )
+        .into_any_element()
+}
+
+fn render_editor_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::Value) -> AnyElement {
+    let ed = settings.get("editor").cloned().unwrap_or_default();
+    let limit = ed.get("undoHistoryLimit").and_then(|v| v.as_i64()).unwrap_or(200);
+    let rec_sel = ed.get("recordSelectionUndo").and_then(|v| v.as_bool()).unwrap_or(true);
+    let telemetry = engine.borrow().undo_history_json();
+    let undo_cnt = telemetry.get("undoCount").and_then(|v| v.as_u64()).unwrap_or(0);
+    let redo_cnt = telemetry.get("redoCount").and_then(|v| v.as_u64()).unwrap_or(0);
+    let mem_kb = telemetry.get("memoryBytes").and_then(|v| v.as_u64()).unwrap_or(0) as f64 / 1024.0;
+    let undo_stack: Vec<String> = telemetry
+        .get("undoStack")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+
+    let e0 = engine.clone();
+    let e1 = engine.clone();
+    let e_sel = engine.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .child(div().text_color(c(TEXT_SECONDARY)).child("Undo History Limit"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(small_step("ps-ulim-d", "-", move |_, cx| {
+                            e0.borrow().set_project_settings_json(
+                                &serde_json::json!({ "editor": { "undoHistoryLimit": (limit - 25).max(25) } }),
+                            );
+                            cx.refresh_windows();
+                        }))
+                        .child(div().w(px(48.0)).text_color(c(TEXT)).child(format!("{limit}")))
+                        .child(small_step("ps-ulim-i", "+", move |_, cx| {
+                            e1.borrow().set_project_settings_json(
+                                &serde_json::json!({ "editor": { "undoHistoryLimit": (limit + 25).min(2000) } }),
+                            );
+                            cx.refresh_windows();
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child("Record Entity Selection in Undo Stack")
+                .child(ui_switch("ps-rec-sel", rec_sel, move |_, cx| {
+                    e_sel.borrow().set_project_settings_json(
+                        &serde_json::json!({ "editor": { "recordSelectionUndo": !rec_sel } }),
+                    );
+                    cx.refresh_windows();
+                })),
+        )
+        .child(
+            div()
+                .p_2()
+                .rounded(px(RADIUS_SM))
+                .bg(c(SURFACE))
+                .border_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(ui_badge(format!("Undo: {undo_cnt}"), Some(STATUS_INFO)))
+                        .child(ui_badge(format!("Redo: {redo_cnt}"), Some(STATUS_SUCCESS)))
+                        .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(format!("Memory: {mem_kb:.1} KB"))),
+                )
+                .children(undo_stack.iter().rev().take(10).enumerate().map(|(i, cmd)| {
+                    div()
+                        .id(ElementId::Name(format!("ps-undo-{i}").into()))
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(format!("• {cmd}"))
+                })),
+        )
+        .into_any_element()
+}
+
+fn small_step(
+    id: impl Into<ElementId>,
+    lbl: &'static str,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(18.0))
+        .h(px(18.0))
+        .rounded(px(RADIUS_SM))
+        .bg(c(BTN_BG))
+        .hover(|s| s.bg(c(BTN_HOVER)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(font_xs())
+        .text_color(c(TEXT))
+        .cursor_pointer()
+        .on_click(move |_, win, cx| on_click(win, cx))
+        .child(lbl)
+}

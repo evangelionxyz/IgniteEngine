@@ -21,6 +21,7 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", cfg_dir.display());
     println!("cargo:rustc-link-lib=dylib=Ignite.Engine");
+    println!("cargo:rerun-if-changed=src/lib.rs");
     println!(
         "cargo:rerun-if-changed={}",
         wks_root

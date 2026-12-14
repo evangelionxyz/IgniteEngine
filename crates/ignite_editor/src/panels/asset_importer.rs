@@ -1,0 +1,513 @@
+#![allow(dead_code)]
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, MouseButton, ParentElement, PathPromptOptions, Styled, Window, div,
+    prelude::*, px,
+};
+
+use crate::engine::EngineBridge;
+use crate::ui::controls::{
+    ButtonSize, ButtonVariant, icon_button, ui_badge, ui_button, ui_switch,
+};
+use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::theme::{
+    ACCENT_MESH, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
+    RADIUS_LG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
+    TEXT_SECONDARY, c, font_md, font_xs, shadow_modal,
+};
+
+#[derive(Clone, Debug)]
+pub struct MeshImportOptionsState {
+    pub as_skeletal: bool,
+    pub import_scale: f32,
+    pub convert_scene_units: bool,
+    pub flip_uvs: bool,
+    pub compute_normals_if_missing: bool,
+    pub compute_tangents: bool,
+    pub combine_meshes: bool,
+    pub generate_prefab: bool,
+    pub import_materials: bool,
+    pub import_textures: bool,
+    pub bake_node_transforms: bool,
+    pub optimize_mesh: bool,
+    pub generate_lods: bool,
+    pub lod_count: u32,
+}
+
+impl Default for MeshImportOptionsState {
+    fn default() -> Self {
+        Self {
+            as_skeletal: false,
+            import_scale: 1.0,
+            convert_scene_units: true,
+            flip_uvs: false,
+            compute_normals_if_missing: true,
+            compute_tangents: true,
+            combine_meshes: false,
+            generate_prefab: true,
+            import_materials: true,
+            import_textures: true,
+            bake_node_transforms: true,
+            optimize_mesh: true,
+            generate_lods: true,
+            lod_count: 4,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct AssetImporterState {
+    pub is_open: bool,
+    pub source_path: Option<PathBuf>,
+    pub dest_dir: Option<PathBuf>,
+    pub inspection: Option<serde_json::Value>,
+    pub options: MeshImportOptionsState,
+    pub status_message: Option<(bool, String)>,
+}
+
+impl AssetImporterState {
+    pub fn open(&mut self, dest_dir: Option<PathBuf>, engine: &EngineBridge) {
+        self.is_open = true;
+        if dest_dir.is_some() {
+            self.dest_dir = dest_dir;
+        } else if self.dest_dir.is_none() {
+            self.dest_dir = engine.project_asset_directory().map(PathBuf::from);
+        }
+        self.status_message = None;
+    }
+
+    pub fn set_source(&mut self, path: PathBuf, engine: &EngineBridge) {
+        let info = engine.inspect_mesh_file(&path.to_string_lossy());
+        if let Some(skel) = info.get("isSkinned").and_then(|v| v.as_bool()) {
+            self.options.as_skeletal = skel;
+        }
+        self.source_path = Some(path);
+        self.inspection = Some(info);
+        self.status_message = None;
+    }
+}
+
+pub fn render_asset_importer_modal(
+    engine: &Rc<RefCell<EngineBridge>>,
+    state: &Rc<RefCell<AssetImporterState>>,
+    on_imported: Rc<dyn Fn(&mut App)>,
+    _window: &mut Window,
+    _cx: &mut App,
+) -> Option<AnyElement> {
+    let (is_open, source_path, dest_dir, inspection, opts, status) = {
+        let st = state.borrow();
+        (
+            st.is_open,
+            st.source_path.clone(),
+            st.dest_dir.clone(),
+            st.inspection.clone(),
+            st.options.clone(),
+            st.status_message.clone(),
+        )
+    };
+    if !is_open {
+        return None;
+    }
+
+    let st_bg = state.clone();
+    let st_cls = state.clone();
+    let st_pick = state.clone();
+    let eng_pick = engine.clone();
+    let st_imp = state.clone();
+    let eng_imp = engine.clone();
+
+    let src_label = source_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Select .fbx / .gltf / .glb / .obj source file...".to_string());
+    let dst_label = dest_dir
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Assets".to_string());
+
+    let can_import = source_path.is_some();
+
+    let make_opt_switch = |id: &'static str,
+                           lbl: &'static str,
+                           checked: bool,
+                           apply: fn(&mut MeshImportOptionsState, bool)| {
+        let st = state.clone();
+        div()
+            .h(px(22.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(font_xs())
+            .text_color(c(TEXT_SECONDARY))
+            .child(lbl)
+            .child(ui_switch(id, checked, move |_, cx| {
+                apply(&mut st.borrow_mut().options, !checked);
+                cx.refresh_windows();
+            }))
+    };
+
+    let st_s0 = state.clone();
+    let st_s1 = state.clone();
+    let st_l0 = state.clone();
+    let st_l1 = state.clone();
+
+    Some(
+        div()
+            .id("asset-importer-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(gpui::rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                st_bg.borrow_mut().is_open = false;
+                cx.refresh_windows();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("asset-importer-modal")
+                    .occlude()
+                    .w(px(580.0))
+                    .rounded(px(RADIUS_LG))
+                    .bg(c(PANEL_BG))
+                    .border_1()
+                    .border_color(c(BORDER))
+                    .shadow(shadow_modal())
+                    .font_family(FONT_UI)
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // Header
+                    .child(
+                        div()
+                            .h(px(36.0))
+                            .px_3()
+                            .bg(c(HEADER_BG))
+                            .border_b_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(lucide_icon(Icon::Box, 14.0, ACCENT_MESH))
+                                    .child(
+                                        div()
+                                            .text_size(font_md())
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(c(TEXT))
+                                            .child("Asset Importer"),
+                                    ),
+                            )
+                            .child(icon_button("imp-close", Icon::X, false, 22.0).on_click(
+                                move |_, _, cx| {
+                                    st_cls.borrow_mut().is_open = false;
+                                    cx.refresh_windows();
+                                },
+                            )),
+                    )
+                    // Body
+                    .child(
+                        div()
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2p5()
+                            // File selector row
+                            .child(
+                                div()
+                                    .p_2()
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(c(SURFACE))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(font_xs())
+                                                    .text_color(c(if source_path.is_some() {
+                                                        TEXT
+                                                    } else {
+                                                        TEXT_MUTED
+                                                    }))
+                                                    .truncate()
+                                                    .child(src_label),
+                                            )
+                                            .child(
+                                                ui_button(
+                                                    "imp-browse",
+                                                    "Browse...",
+                                                    ButtonVariant::Secondary,
+                                                    ButtonSize::Xs,
+                                                    Some(Icon::FolderOpen),
+                                                )
+                                                .on_click(move |_, _, cx| {
+                                                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                                                        files: true,
+                                                        directories: false,
+                                                        multiple: false,
+                                                        prompt: Some("Select Mesh File (.fbx, .gltf, .glb, .obj)".into()),
+                                                    });
+                                                    let st_async = st_pick.clone();
+                                                    let eng_async = eng_pick.clone();
+                                                    cx.spawn(async move |cx| {
+                                                        if let Ok(Ok(Some(paths))) = rx.await {
+                                                            if let Some(p) = paths.into_iter().next() {
+                                                                st_async.borrow_mut().set_source(p, &eng_async.borrow());
+                                                                let _ = cx.refresh();
+                                                            }
+                                                        }
+                                                    })
+                                                    .detach();
+                                                }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(font_xs())
+                                            .text_color(c(TEXT_MUTED))
+                                            .truncate()
+                                            .child(format!("Target Folder: {dst_label}")),
+                                    ),
+                            )
+                            // Inspection summary
+                            .when_some(inspection, |this, insp| {
+                                let valid = insp.get("valid").and_then(|v| v.as_bool()).unwrap_or(false);
+                                let fmt = insp.get("sourceFormat").and_then(|v| v.as_str()).unwrap_or("Unknown");
+                                let meshes = insp.get("meshCount").and_then(|v| v.as_i64()).unwrap_or(0);
+                                let mats = insp.get("materialCount").and_then(|v| v.as_i64()).unwrap_or(0);
+                                let bones = insp.get("boneCount").and_then(|v| v.as_i64()).unwrap_or(0);
+                                let anims = insp
+                                    .get("animations")
+                                    .and_then(|v| v.as_array())
+                                    .map(|a| a.len())
+                                    .unwrap_or(0);
+                                this.child(
+                                    div()
+                                        .p_2()
+                                        .rounded(px(RADIUS_SM))
+                                        .bg(c(SURFACE))
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(ui_badge(
+                                                    if valid { fmt.to_string() } else { "Uninspected".to_string() },
+                                                    Some(if valid { STATUS_SUCCESS } else { STATUS_WARNING }),
+                                                ))
+                                                .child(ui_badge(format!("{meshes} Meshes"), Some(STATUS_INFO)))
+                                                .child(ui_badge(format!("{mats} Materials"), None))
+                                                .child(ui_badge(format!("{bones} Bones"), None))
+                                                .child(ui_badge(format!("{anims} Anims"), None)),
+                                        ),
+                                )
+                            })
+                            // Options
+                            .child(
+                                div()
+                                    .p_2()
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(c(SURFACE))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(make_opt_switch("imp-skel", "Import as Skeletal Mesh", opts.as_skeletal, |o, v| o.as_skeletal = v))
+                                    .child(
+                                        div()
+                                            .h(px(22.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .text_size(font_xs())
+                                            .child(div().text_color(c(TEXT_SECONDARY)).child("Import Scale"))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .child(imp_step("imp-sc-d", "-", move |_, cx| {
+                                                        let mut st = st_s0.borrow_mut();
+                                                        st.options.import_scale = (st.options.import_scale * 0.5).max(0.01);
+                                                        cx.refresh_windows();
+                                                    }))
+                                                    .child(div().w(px(46.0)).text_color(c(TEXT)).child(format!("{:.2}", opts.import_scale)))
+                                                    .child(imp_step("imp-sc-i", "+", move |_, cx| {
+                                                        let mut st = st_s1.borrow_mut();
+                                                        st.options.import_scale = (st.options.import_scale * 2.0).min(100.0);
+                                                        cx.refresh_windows();
+                                                    })),
+                                            ),
+                                    )
+                                    .child(make_opt_switch("imp-units", "Convert Scene Units", opts.convert_scene_units, |o, v| o.convert_scene_units = v))
+                                    .child(make_opt_switch("imp-uv", "Flip UVs", opts.flip_uvs, |o, v| o.flip_uvs = v))
+                                    .child(make_opt_switch("imp-norm", "Compute Normals if Missing", opts.compute_normals_if_missing, |o, v| o.compute_normals_if_missing = v))
+                                    .child(make_opt_switch("imp-tan", "Compute Tangents", opts.compute_tangents, |o, v| o.compute_tangents = v))
+                                    .child(make_opt_switch("imp-comb", "Combine Meshes", opts.combine_meshes, |o, v| o.combine_meshes = v))
+                                    .child(make_opt_switch("imp-pref", "Generate Prefab", opts.generate_prefab, |o, v| o.generate_prefab = v))
+                                    .child(make_opt_switch("imp-mat", "Import Materials", opts.import_materials, |o, v| o.import_materials = v))
+                                    .child(make_opt_switch("imp-tex", "Import Textures", opts.import_textures, |o, v| o.import_textures = v))
+                                    .child(make_opt_switch("imp-opt", "Optimize Mesh", opts.optimize_mesh, |o, v| o.optimize_mesh = v))
+                                    .child(make_opt_switch("imp-lod", "Generate LODs", opts.generate_lods, |o, v| o.generate_lods = v))
+                                    .when(opts.generate_lods, |d| {
+                                        d.child(
+                                            div()
+                                                .h(px(22.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .text_size(font_xs())
+                                                .child(div().text_color(c(TEXT_SECONDARY)).child("LOD Count"))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(imp_step("imp-ld-d", "-", move |_, cx| {
+                                                            let mut st = st_l0.borrow_mut();
+                                                            st.options.lod_count = st.options.lod_count.saturating_sub(1).max(1);
+                                                            cx.refresh_windows();
+                                                        }))
+                                                        .child(div().w(px(32.0)).text_color(c(TEXT)).child(format!("{}", opts.lod_count)))
+                                                        .child(imp_step("imp-ld-i", "+", move |_, cx| {
+                                                            let mut st = st_l1.borrow_mut();
+                                                            st.options.lod_count = (st.options.lod_count + 1).min(8);
+                                                            cx.refresh_windows();
+                                                        })),
+                                                ),
+                                        )
+                                    }),
+                            )
+                            .when_some(status, |this, (ok, msg)| {
+                                this.child(
+                                    div()
+                                        .text_size(font_xs())
+                                        .text_color(c(if ok { STATUS_SUCCESS } else { STATUS_WARNING }))
+                                        .child(msg),
+                                )
+                            }),
+                    )
+                    // Footer
+                    .child(
+                        div()
+                            .h(px(40.0))
+                            .px_3()
+                            .bg(c(HEADER_BG))
+                            .border_t_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                ui_button(
+                                    "imp-run",
+                                    "Import Asset",
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Sm,
+                                    Some(Icon::Check),
+                                )
+                                .when(!can_import, |b| b.opacity(0.45))
+                                .on_click(move |_, _, cx| {
+                                    let (src, dst, o) = {
+                                        let st = st_imp.borrow();
+                                        (st.source_path.clone(), st.dest_dir.clone(), st.options.clone())
+                                    };
+                                    if let Some(src_p) = src {
+                                        let dst_str = dst
+                                            .map(|d| d.to_string_lossy().into_owned())
+                                            .unwrap_or_default();
+                                        let payload = serde_json::json!({
+                                            "asSkeletal": o.as_skeletal,
+                                            "importScale": o.import_scale,
+                                            "convertSceneUnits": o.convert_scene_units,
+                                            "flipUVs": o.flip_uvs,
+                                            "computeNormalsIfMissing": o.compute_normals_if_missing,
+                                            "computeTangents": o.compute_tangents,
+                                            "combineMeshes": o.combine_meshes,
+                                            "generatePrefab": o.generate_prefab,
+                                            "importMaterials": o.import_materials,
+                                            "importTextures": o.import_textures,
+                                            "bakeNodeTransforms": o.bake_node_transforms,
+                                            "optimizeMesh": o.optimize_mesh,
+                                            "generateLODs": o.generate_lods,
+                                            "lodCount": o.lod_count,
+                                        });
+                                        let ok = eng_imp.borrow().import_mesh_file(
+                                            &src_p.to_string_lossy(),
+                                            &dst_str,
+                                            &payload,
+                                        );
+                                        if ok {
+                                            eng_imp.borrow().asset_manager_refresh();
+                                            st_imp.borrow_mut().is_open = false;
+                                            on_imported(cx);
+                                        } else {
+                                            st_imp.borrow_mut().status_message = Some((false, "Import failed — check Console log.".into()));
+                                        }
+                                        cx.refresh_windows();
+                                    }
+                                }),
+                            ),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+fn imp_step(
+    id: &'static str,
+    lbl: &'static str,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(18.0))
+        .h(px(18.0))
+        .rounded(px(RADIUS_SM))
+        .bg(c(BTN_BG))
+        .hover(|s| s.bg(c(BTN_HOVER)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(font_xs())
+        .text_color(c(TEXT))
+        .cursor_pointer()
+        .on_click(move |_, w, cx| on_click(w, cx))
+        .child(lbl)
+}

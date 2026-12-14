@@ -20,6 +20,29 @@
 #include "ignite/core/input/mouse_event.hpp"
 #include "ignite/core/input/input_system.hpp"
 #include "ignite/serializer/scene_serializer.hpp"
+#include "ignite/scene/prefab.hpp"
+#include "ignite/scene/entity_reparent_command.hpp"
+#include "ignite/scene/entity_destroy_command.hpp"
+#include "ignite/scene/entity_rename_command.hpp"
+#include "ignite/scene/entity_command_manager.hpp"
+#include "ignite/asset/asset_importer.hpp"
+#include "ignite/graphics/thumbnail_generator.hpp"
+#include "ignite/serializer/binary_serializer.hpp"
+#include "ignite/net/network_manager.hpp"
+#include "ignite/graphics/shader.hpp"
+#include "ignite/physics/2d/physics_2d_component.hpp"
+#include "ignite/graphics/objects/material.hpp"
+#include "ignite/graphics/objects/material_2d.hpp"
+#include "ignite/scene/sprite_sheet.hpp"
+#include "ignite/animation/animation_2d.hpp"
+#include "ignite/animation/animator/animator_controller.hpp"
+#include "ignite/animation/animator/animator_controller_2d.hpp"
+#include "ignite/animation/blend_space.hpp"
+#include "ignite/animation/animation_montage.hpp"
+#include "ignite/animation/locomotion.hpp"
+#include "ignite/graphics/ui/widget_canvas.hpp"
+#include "ignite/terrain/terrain.hpp"
+#include <nlohmann/json.hpp>
 
 #include "native_embedded_app.h"
 #include "editor_host_layer.h"
@@ -43,6 +66,8 @@ static std::string s_SceneHierarchyBuffer;
 static std::string s_SceneFilePathBuffer;
 static std::string s_UndoNameBuffer;
 static std::string s_RedoNameBuffer;
+static std::string s_JsonResultBuffer;
+static std::string s_PrefabPathBuffer;
 
 namespace helper
 {
@@ -55,9 +80,12 @@ namespace helper
             sc = s_EmbeddedApp->GetEditorHostLayer()->GetActiveScene();
         }
 
-        if (Ref<ignite::Project> activeProject = ignite::Project::GetActive(); !sc)
+        if (!sc)
         {
-            return activeProject->LockActiveScene();
+            if (Ref<ignite::Project> activeProject = ignite::Project::GetActive())
+            {
+                return activeProject->LockActiveScene();
+            }
         }
 
         return sc;
@@ -919,9 +947,17 @@ IGN_API bool Ignite_Entity_AddComponent(uint64_t uuid, int componentType)
 
     switch (componentType)
     {
+    case ignite::CompType_Rendering:
+        if (!entity.HasComponent<ignite::RenderingComponent>())
+            entity.AddComponent<ignite::RenderingComponent>();
+        break;
     case ignite::CompType_Camera:
         if (!entity.HasComponent<ignite::CameraComponent>())
             entity.AddComponent<ignite::CameraComponent>();
+        break;
+    case ignite::CompType_Widget:
+        if (!entity.HasComponent<ignite::WidgetComponent>())
+            entity.AddComponent<ignite::WidgetComponent>();
         break;
     case ignite::CompType_Sprite2D:
         if (!entity.HasComponent<ignite::Sprite2DComponent>())
@@ -935,41 +971,45 @@ IGN_API bool Ignite_Entity_AddComponent(uint64_t uuid, int componentType)
         if (!entity.HasComponent<ignite::PointLight2DComponent>())
             entity.AddComponent<ignite::PointLight2DComponent>();
         break;
-    case ignite::CompType_DirectionalLight:
-        if (!entity.HasComponent<ignite::DirectionalLightComponent>())
-            entity.AddComponent<ignite::DirectionalLightComponent>();
-        break;
-    case ignite::CompType_PointLight:
-        if (!entity.HasComponent<ignite::PointLightComponent>())
-            entity.AddComponent<ignite::PointLightComponent>();
-        break;
-    case ignite::CompType_SpotLight:
-        if (!entity.HasComponent<ignite::SpotLightComponent>())
-            entity.AddComponent<ignite::SpotLightComponent>();
-        break;
-    case ignite::CompType_StaticMesh:
-        if (!entity.HasComponent<ignite::StaticMeshComponent>())
-            entity.AddComponent<ignite::StaticMeshComponent>();
+    case ignite::CompType_Text:
+        if (!entity.HasComponent<ignite::TextComponent>())
+            entity.AddComponent<ignite::TextComponent>();
         break;
     case ignite::CompType_SkeletalMesh:
         if (!entity.HasComponent<ignite::SkeletalMeshComponent>())
             entity.AddComponent<ignite::SkeletalMeshComponent>();
         break;
-    case ignite::CompType_Rigidbody:
-        if (!entity.HasComponent<ignite::RigidbodyComponent>())
-            entity.AddComponent<ignite::RigidbodyComponent>();
+    case ignite::CompType_StaticMesh:
+        if (!entity.HasComponent<ignite::StaticMeshComponent>())
+            entity.AddComponent<ignite::StaticMeshComponent>();
+        break;
+    case ignite::CompType_DirectionalLight:
+        if (!entity.HasComponent<ignite::DirectionalLightComponent>())
+            entity.AddComponent<ignite::DirectionalLightComponent>();
+        break;
+    case ignite::CompType_BoxCollider2D:
+        if (!entity.HasComponent<ignite::BoxCollider2DComponent>())
+            entity.AddComponent<ignite::BoxCollider2DComponent>();
+        break;
+    case ignite::CompType_CircleCollider2D:
+        if (!entity.HasComponent<ignite::CircleCollider2DComponent>())
+            entity.AddComponent<ignite::CircleCollider2DComponent>();
         break;
     case ignite::CompType_Rigidbody2D:
         if (!entity.HasComponent<ignite::Rigidbody2DComponent>())
             entity.AddComponent<ignite::Rigidbody2DComponent>();
         break;
+    case ignite::CompType_Rigidbody:
+        if (!entity.HasComponent<ignite::RigidbodyComponent>())
+            entity.AddComponent<ignite::RigidbodyComponent>();
+        break;
+    case ignite::CompType_PlaneCollider:
+        if (!entity.HasComponent<ignite::PlaneColliderComponent>())
+            entity.AddComponent<ignite::PlaneColliderComponent>();
+        break;
     case ignite::CompType_BoxCollider:
         if (!entity.HasComponent<ignite::BoxColliderComponent>())
             entity.AddComponent<ignite::BoxColliderComponent>();
-        break;
-    case ignite::CompType_BoxCollider2D:
-        if (!entity.HasComponent<ignite::BoxCollider2DComponent>())
-            entity.AddComponent<ignite::BoxCollider2DComponent>();
         break;
     case ignite::CompType_SphereCollider:
         if (!entity.HasComponent<ignite::SphereColliderComponent>())
@@ -979,10 +1019,6 @@ IGN_API bool Ignite_Entity_AddComponent(uint64_t uuid, int componentType)
         if (!entity.HasComponent<ignite::CapsuleColliderComponent>())
             entity.AddComponent<ignite::CapsuleColliderComponent>();
         break;
-    case ignite::CompType_CircleCollider2D:
-        if (!entity.HasComponent<ignite::CircleCollider2DComponent>())
-            entity.AddComponent<ignite::CircleCollider2DComponent>();
-        break;
     case ignite::CompType_MeshCollider:
         if (!entity.HasComponent<ignite::MeshColliderComponent>())
             entity.AddComponent<ignite::MeshColliderComponent>();
@@ -991,17 +1027,93 @@ IGN_API bool Ignite_Entity_AddComponent(uint64_t uuid, int componentType)
         if (!entity.HasComponent<ignite::AudioSourceComponent>())
             entity.AddComponent<ignite::AudioSourceComponent>();
         break;
+    case ignite::CompType_Script:
+        if (!entity.HasComponent<ignite::ScriptComponent>())
+            entity.AddComponent<ignite::ScriptComponent>();
+        break;
     case ignite::CompType_WorldEnvironment:
         if (!entity.HasComponent<ignite::WorldEnvironment>())
             entity.AddComponent<ignite::WorldEnvironment>();
+        break;
+    case ignite::CompType_Animator2D:
+        if (!entity.HasComponent<ignite::Animator2DComponent>())
+            entity.AddComponent<ignite::Animator2DComponent>();
+        break;
+    case ignite::CompType_PointLight:
+        if (!entity.HasComponent<ignite::PointLightComponent>())
+            entity.AddComponent<ignite::PointLightComponent>();
+        break;
+    case ignite::CompType_SpotLight:
+        if (!entity.HasComponent<ignite::SpotLightComponent>())
+            entity.AddComponent<ignite::SpotLightComponent>();
         break;
     case ignite::CompType_CharacterController:
         if (!entity.HasComponent<ignite::CharacterControllerComponent>())
             entity.AddComponent<ignite::CharacterControllerComponent>();
         break;
-    case ignite::CompType_Text:
-        if (!entity.HasComponent<ignite::TextComponent>())
-            entity.AddComponent<ignite::TextComponent>();
+    case ignite::CompType_Terrain:
+        if (!entity.HasComponent<ignite::TerrainComponent>())
+            entity.AddComponent<ignite::TerrainComponent>();
+        break;
+    case ignite::CompType_HeightFieldCollider:
+        if (!entity.HasComponent<ignite::HeightFieldColliderComponent>())
+            entity.AddComponent<ignite::HeightFieldColliderComponent>();
+        break;
+    case ignite::CompType_Prefab:
+        if (!entity.HasComponent<ignite::PrefabComponent>())
+            entity.AddComponent<ignite::PrefabComponent>();
+        break;
+    case ignite::CompType_ParticleSystem:
+        if (!entity.HasComponent<ignite::ParticleSystemComponent>())
+            entity.AddComponent<ignite::ParticleSystemComponent>();
+        break;
+    case ignite::CompType_PhysicsJoint:
+        if (!entity.HasComponent<ignite::PhysicsJointComponent>())
+            entity.AddComponent<ignite::PhysicsJointComponent>();
+        break;
+    case ignite::CompType_NetworkIdentity:
+        if (!entity.HasComponent<ignite::NetworkIdentityComponent>())
+            entity.AddComponent<ignite::NetworkIdentityComponent>();
+        break;
+    case ignite::CompType_LuaScript:
+        if (!entity.HasComponent<ignite::LuaScriptComponent>())
+            entity.AddComponent<ignite::LuaScriptComponent>();
+        break;
+    case ignite::CompType_IrradianceVolume:
+        if (!entity.HasComponent<ignite::IrradianceVolumeComponent>())
+            entity.AddComponent<ignite::IrradianceVolumeComponent>();
+        break;
+    case ignite::CompType_ReflectionProbe:
+        if (!entity.HasComponent<ignite::ReflectionProbeComponent>())
+            entity.AddComponent<ignite::ReflectionProbeComponent>();
+        break;
+    case ignite::CompType_AudioListener:
+        if (!entity.HasComponent<ignite::AudioListenerComponent>())
+            entity.AddComponent<ignite::AudioListenerComponent>();
+        break;
+    case ignite::CompType_Vehicle:
+        if (!entity.HasComponent<ignite::VehicleComponent>())
+            entity.AddComponent<ignite::VehicleComponent>();
+        break;
+    case ignite::CompType_Ragdoll:
+        if (!entity.HasComponent<ignite::RagdollComponent>())
+            entity.AddComponent<ignite::RagdollComponent>();
+        break;
+    case ignite::CompType_NavMesh:
+        if (!entity.HasComponent<ignite::NavMeshComponent>())
+            entity.AddComponent<ignite::NavMeshComponent>();
+        break;
+    case ignite::CompType_NavAgent:
+        if (!entity.HasComponent<ignite::NavAgentComponent>())
+            entity.AddComponent<ignite::NavAgentComponent>();
+        break;
+    case ignite::CompType_BehaviorTree:
+        if (!entity.HasComponent<ignite::BehaviorTreeComponent>())
+            entity.AddComponent<ignite::BehaviorTreeComponent>();
+        break;
+    case ignite::CompType_Decal:
+        if (!entity.HasComponent<ignite::DecalComponent>())
+            entity.AddComponent<ignite::DecalComponent>();
         break;
     default:
         return false;
@@ -1028,9 +1140,17 @@ IGN_API bool Ignite_Entity_RemoveComponent(uint64_t uuid, int componentType)
 
     switch (componentType)
     {
+    case ignite::CompType_Rendering:
+        if (entity.HasComponent<ignite::RenderingComponent>())
+            entity.RemoveComponent<ignite::RenderingComponent>();
+        break;
     case ignite::CompType_Camera:
         if (entity.HasComponent<ignite::CameraComponent>())
             entity.RemoveComponent<ignite::CameraComponent>();
+        break;
+    case ignite::CompType_Widget:
+        if (entity.HasComponent<ignite::WidgetComponent>())
+            entity.RemoveComponent<ignite::WidgetComponent>();
         break;
     case ignite::CompType_Sprite2D:
         if (entity.HasComponent<ignite::Sprite2DComponent>())
@@ -1044,41 +1164,45 @@ IGN_API bool Ignite_Entity_RemoveComponent(uint64_t uuid, int componentType)
         if (entity.HasComponent<ignite::PointLight2DComponent>())
             entity.RemoveComponent<ignite::PointLight2DComponent>();
         break;
-    case ignite::CompType_DirectionalLight:
-        if (entity.HasComponent<ignite::DirectionalLightComponent>())
-            entity.RemoveComponent<ignite::DirectionalLightComponent>();
-        break;
-    case ignite::CompType_PointLight:
-        if (entity.HasComponent<ignite::PointLightComponent>())
-            entity.RemoveComponent<ignite::PointLightComponent>();
-        break;
-    case ignite::CompType_SpotLight:
-        if (entity.HasComponent<ignite::SpotLightComponent>())
-            entity.RemoveComponent<ignite::SpotLightComponent>();
-        break;
-    case ignite::CompType_StaticMesh:
-        if (entity.HasComponent<ignite::StaticMeshComponent>())
-            entity.RemoveComponent<ignite::StaticMeshComponent>();
+    case ignite::CompType_Text:
+        if (entity.HasComponent<ignite::TextComponent>())
+            entity.RemoveComponent<ignite::TextComponent>();
         break;
     case ignite::CompType_SkeletalMesh:
         if (entity.HasComponent<ignite::SkeletalMeshComponent>())
             entity.RemoveComponent<ignite::SkeletalMeshComponent>();
         break;
-    case ignite::CompType_Rigidbody:
-        if (entity.HasComponent<ignite::RigidbodyComponent>())
-            entity.RemoveComponent<ignite::RigidbodyComponent>();
+    case ignite::CompType_StaticMesh:
+        if (entity.HasComponent<ignite::StaticMeshComponent>())
+            entity.RemoveComponent<ignite::StaticMeshComponent>();
+        break;
+    case ignite::CompType_DirectionalLight:
+        if (entity.HasComponent<ignite::DirectionalLightComponent>())
+            entity.RemoveComponent<ignite::DirectionalLightComponent>();
+        break;
+    case ignite::CompType_BoxCollider2D:
+        if (entity.HasComponent<ignite::BoxCollider2DComponent>())
+            entity.RemoveComponent<ignite::BoxCollider2DComponent>();
+        break;
+    case ignite::CompType_CircleCollider2D:
+        if (entity.HasComponent<ignite::CircleCollider2DComponent>())
+            entity.RemoveComponent<ignite::CircleCollider2DComponent>();
         break;
     case ignite::CompType_Rigidbody2D:
         if (entity.HasComponent<ignite::Rigidbody2DComponent>())
             entity.RemoveComponent<ignite::Rigidbody2DComponent>();
         break;
+    case ignite::CompType_Rigidbody:
+        if (entity.HasComponent<ignite::RigidbodyComponent>())
+            entity.RemoveComponent<ignite::RigidbodyComponent>();
+        break;
+    case ignite::CompType_PlaneCollider:
+        if (entity.HasComponent<ignite::PlaneColliderComponent>())
+            entity.RemoveComponent<ignite::PlaneColliderComponent>();
+        break;
     case ignite::CompType_BoxCollider:
         if (entity.HasComponent<ignite::BoxColliderComponent>())
             entity.RemoveComponent<ignite::BoxColliderComponent>();
-        break;
-    case ignite::CompType_BoxCollider2D:
-        if (entity.HasComponent<ignite::BoxCollider2DComponent>())
-            entity.RemoveComponent<ignite::BoxCollider2DComponent>();
         break;
     case ignite::CompType_SphereCollider:
         if (entity.HasComponent<ignite::SphereColliderComponent>())
@@ -1088,10 +1212,6 @@ IGN_API bool Ignite_Entity_RemoveComponent(uint64_t uuid, int componentType)
         if (entity.HasComponent<ignite::CapsuleColliderComponent>())
             entity.RemoveComponent<ignite::CapsuleColliderComponent>();
         break;
-    case ignite::CompType_CircleCollider2D:
-        if (entity.HasComponent<ignite::CircleCollider2DComponent>())
-            entity.RemoveComponent<ignite::CircleCollider2DComponent>();
-        break;
     case ignite::CompType_MeshCollider:
         if (entity.HasComponent<ignite::MeshColliderComponent>())
             entity.RemoveComponent<ignite::MeshColliderComponent>();
@@ -1100,17 +1220,93 @@ IGN_API bool Ignite_Entity_RemoveComponent(uint64_t uuid, int componentType)
         if (entity.HasComponent<ignite::AudioSourceComponent>())
             entity.RemoveComponent<ignite::AudioSourceComponent>();
         break;
+    case ignite::CompType_Script:
+        if (entity.HasComponent<ignite::ScriptComponent>())
+            entity.RemoveComponent<ignite::ScriptComponent>();
+        break;
     case ignite::CompType_WorldEnvironment:
         if (entity.HasComponent<ignite::WorldEnvironment>())
             entity.RemoveComponent<ignite::WorldEnvironment>();
+        break;
+    case ignite::CompType_Animator2D:
+        if (entity.HasComponent<ignite::Animator2DComponent>())
+            entity.RemoveComponent<ignite::Animator2DComponent>();
+        break;
+    case ignite::CompType_PointLight:
+        if (entity.HasComponent<ignite::PointLightComponent>())
+            entity.RemoveComponent<ignite::PointLightComponent>();
+        break;
+    case ignite::CompType_SpotLight:
+        if (entity.HasComponent<ignite::SpotLightComponent>())
+            entity.RemoveComponent<ignite::SpotLightComponent>();
         break;
     case ignite::CompType_CharacterController:
         if (entity.HasComponent<ignite::CharacterControllerComponent>())
             entity.RemoveComponent<ignite::CharacterControllerComponent>();
         break;
-    case ignite::CompType_Text:
-        if (entity.HasComponent<ignite::TextComponent>())
-            entity.RemoveComponent<ignite::TextComponent>();
+    case ignite::CompType_Terrain:
+        if (entity.HasComponent<ignite::TerrainComponent>())
+            entity.RemoveComponent<ignite::TerrainComponent>();
+        break;
+    case ignite::CompType_HeightFieldCollider:
+        if (entity.HasComponent<ignite::HeightFieldColliderComponent>())
+            entity.RemoveComponent<ignite::HeightFieldColliderComponent>();
+        break;
+    case ignite::CompType_Prefab:
+        if (entity.HasComponent<ignite::PrefabComponent>())
+            entity.RemoveComponent<ignite::PrefabComponent>();
+        break;
+    case ignite::CompType_ParticleSystem:
+        if (entity.HasComponent<ignite::ParticleSystemComponent>())
+            entity.RemoveComponent<ignite::ParticleSystemComponent>();
+        break;
+    case ignite::CompType_PhysicsJoint:
+        if (entity.HasComponent<ignite::PhysicsJointComponent>())
+            entity.RemoveComponent<ignite::PhysicsJointComponent>();
+        break;
+    case ignite::CompType_NetworkIdentity:
+        if (entity.HasComponent<ignite::NetworkIdentityComponent>())
+            entity.RemoveComponent<ignite::NetworkIdentityComponent>();
+        break;
+    case ignite::CompType_LuaScript:
+        if (entity.HasComponent<ignite::LuaScriptComponent>())
+            entity.RemoveComponent<ignite::LuaScriptComponent>();
+        break;
+    case ignite::CompType_IrradianceVolume:
+        if (entity.HasComponent<ignite::IrradianceVolumeComponent>())
+            entity.RemoveComponent<ignite::IrradianceVolumeComponent>();
+        break;
+    case ignite::CompType_ReflectionProbe:
+        if (entity.HasComponent<ignite::ReflectionProbeComponent>())
+            entity.RemoveComponent<ignite::ReflectionProbeComponent>();
+        break;
+    case ignite::CompType_AudioListener:
+        if (entity.HasComponent<ignite::AudioListenerComponent>())
+            entity.RemoveComponent<ignite::AudioListenerComponent>();
+        break;
+    case ignite::CompType_Vehicle:
+        if (entity.HasComponent<ignite::VehicleComponent>())
+            entity.RemoveComponent<ignite::VehicleComponent>();
+        break;
+    case ignite::CompType_Ragdoll:
+        if (entity.HasComponent<ignite::RagdollComponent>())
+            entity.RemoveComponent<ignite::RagdollComponent>();
+        break;
+    case ignite::CompType_NavMesh:
+        if (entity.HasComponent<ignite::NavMeshComponent>())
+            entity.RemoveComponent<ignite::NavMeshComponent>();
+        break;
+    case ignite::CompType_NavAgent:
+        if (entity.HasComponent<ignite::NavAgentComponent>())
+            entity.RemoveComponent<ignite::NavAgentComponent>();
+        break;
+    case ignite::CompType_BehaviorTree:
+        if (entity.HasComponent<ignite::BehaviorTreeComponent>())
+            entity.RemoveComponent<ignite::BehaviorTreeComponent>();
+        break;
+    case ignite::CompType_Decal:
+        if (entity.HasComponent<ignite::DecalComponent>())
+            entity.RemoveComponent<ignite::DecalComponent>();
         break;
     default:
         return false;
@@ -1668,6 +1864,2463 @@ IGN_API void Ignite_Window_SetVsyncEnabled(bool enabled)
         else
             dm->DisableVsync();
     }
+}
+
+extern "C++" {
+namespace
+{
+    using Json = nlohmann::json;
+
+    static Json Vec2Json(const glm::vec2 &v) { return Json::array({ v.x, v.y }); }
+    static Json Vec3Json(const glm::vec3 &v) { return Json::array({ v.x, v.y, v.z }); }
+    static Json Vec4Json(const glm::vec4 &v) { return Json::array({ v.x, v.y, v.z, v.w }); }
+
+    static void ReadVec2(const Json &j, const char *key, glm::vec2 &out)
+    {
+        if (j.contains(key) && j[key].is_array() && j[key].size() >= 2)
+        {
+            out.x = j[key][0].get<float>();
+            out.y = j[key][1].get<float>();
+        }
+    }
+
+    static void ReadVec3(const Json &j, const char *key, glm::vec3 &out)
+    {
+        if (j.contains(key) && j[key].is_array() && j[key].size() >= 3)
+        {
+            out.x = j[key][0].get<float>();
+            out.y = j[key][1].get<float>();
+            out.z = j[key][2].get<float>();
+        }
+    }
+
+    static void ReadVec4(const Json &j, const char *key, glm::vec4 &out)
+    {
+        if (j.contains(key) && j[key].is_array() && j[key].size() >= 4)
+        {
+            out.x = j[key][0].get<float>();
+            out.y = j[key][1].get<float>();
+            out.z = j[key][2].get<float>();
+            out.w = j[key][3].get<float>();
+        }
+    }
+
+    static ignite::AssetHandle ResolveAssetHandleByPath(ignite::Project *project, ignite::AssetManager *am, const char *pathStr)
+    {
+        if (!project || !am || !pathStr || !*pathStr)
+            return ignite::AssetHandle(0);
+        std::filesystem::path raw(pathStr);
+        std::filesystem::path rel = raw.is_absolute() ? project->GetProjectRelativeFilepath(raw) : raw.lexically_normal();
+        ignite::AssetHandle h = am->GetAssetHandle(rel);
+        if (h != ignite::AssetHandle(0))
+            return h;
+        const std::string targetNorm = rel.generic_string();
+        for (const auto &[handle, meta] : am->GetAssetAssetRegistry())
+        {
+            if (meta.filepath.generic_string() == targetNorm)
+                return handle;
+        }
+        return ignite::AssetHandle(0);
+    }
+
+    static std::mutex s_ThumbPendingMutex;
+    static std::unordered_set<uint64_t> s_ThumbPendingHandles;
+}
+}
+
+// ======================================
+// M3 Hierarchy, Prefab, Camera & Game Viewport
+// ======================================
+
+IGN_API uint64_t Ignite_Scene_CreateFolder(uint64_t parentUuid, const char *name)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene)
+        return 0;
+
+    ignite::Entity folder = ignite::SceneManager::CreateFolder(scene.get(), (name && *name) ? name : "Folder");
+    if (!folder.IsValid())
+        return 0;
+
+    if (parentUuid != 0)
+    {
+        ignite::SceneManager::MoveEntity(scene.get(), folder.GetUUID(), ignite::UUID(parentUuid), (std::numeric_limits<size_t>::max)());
+    }
+    if (!scene->IsRunning())
+    {
+        if (auto *cmd = ignite::Application::GetCommandManager())
+            cmd->AddCommand(CreateScope<ignite::EntityCreateCommand>(scene.get(), folder, "Create Folder"));
+    }
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return static_cast<uint64_t>(folder.GetUUID());
+}
+
+IGN_API uint64_t Ignite_Scene_CreateEntityPreset(const char *presetType, uint64_t parentUuid)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || !presetType)
+        return 0;
+
+    const std::string preset(presetType);
+    ignite::Entity entity{};
+
+    auto prim = [&](ignite::EMeshType mt) {
+        return ignite::SceneManager::CreatePrimitive(scene.get(), mt, "");
+    };
+
+    if (preset == "Empty") entity = ignite::SceneManager::CreateEmptyEntity(scene.get(), "Empty Entity");
+    else if (preset == "Folder") entity = ignite::SceneManager::CreateFolder(scene.get(), "Folder");
+    else if (preset == "Cube") entity = prim(ignite::EMeshType::CUBE);
+    else if (preset == "Sphere") entity = prim(ignite::EMeshType::SPHERE);
+    else if (preset == "UVSphere") entity = prim(ignite::EMeshType::UV_SPHERE);
+    else if (preset == "Icosphere") entity = prim(ignite::EMeshType::ICOSPHERE);
+    else if (preset == "Plane") entity = prim(ignite::EMeshType::PLANE);
+    else if (preset == "Cylinder") entity = prim(ignite::EMeshType::CYLINDER);
+    else if (preset == "Capsule") entity = prim(ignite::EMeshType::CAPSULE);
+    else if (preset == "Cone") entity = prim(ignite::EMeshType::CONE);
+    else if (preset == "Torus") entity = prim(ignite::EMeshType::TORUS);
+    else if (preset == "Sprite2D") entity = ignite::SceneManager::CreateSprite(scene.get(), "Sprite");
+    else if (preset == "Circle2D") entity = ignite::SceneManager::CreateCircle(scene.get(), "Circle");
+    else if (preset == "PointLight2D") entity = ignite::SceneManager::CreatePointLight2D(scene.get(), "Point Light 2D");
+    else if (preset == "Camera") entity = ignite::SceneManager::CreateCamera(scene.get(), "Camera");
+    else if (preset == "WorldEnvironment") entity = ignite::SceneManager::CreateWorldEnvironment(scene.get(), "World Environment");
+    else
+    {
+        entity = ignite::SceneManager::CreateEmptyEntity(scene.get(), preset);
+        if (entity.IsValid())
+        {
+            if (preset == "DirectionalLight") entity.AddOrReplaceComponent<ignite::DirectionalLightComponent>();
+            else if (preset == "PointLight") entity.AddOrReplaceComponent<ignite::PointLightComponent>();
+            else if (preset == "SpotLight") entity.AddOrReplaceComponent<ignite::SpotLightComponent>();
+            else if (preset == "AudioSource") entity.AddOrReplaceComponent<ignite::AudioSourceComponent>();
+            else if (preset == "AudioListener") entity.AddOrReplaceComponent<ignite::AudioListenerComponent>();
+            else if (preset == "Text") entity.AddOrReplaceComponent<ignite::TextComponent>();
+            else if (preset == "ParticleSystem") entity.AddOrReplaceComponent<ignite::ParticleSystemComponent>();
+            else if (preset == "Terrain") entity.AddOrReplaceComponent<ignite::TerrainComponent>();
+            else if (preset == "IrradianceVolume") entity.AddOrReplaceComponent<ignite::IrradianceVolumeComponent>();
+            else if (preset == "ReflectionProbe") entity.AddOrReplaceComponent<ignite::ReflectionProbeComponent>();
+            else if (preset == "Decal") entity.AddOrReplaceComponent<ignite::DecalComponent>();
+            else if (preset == "NavMesh") entity.AddOrReplaceComponent<ignite::NavMeshComponent>();
+            else if (preset == "Widget") entity.AddOrReplaceComponent<ignite::WidgetComponent>();
+        }
+    }
+
+    if (!entity.IsValid())
+        return 0;
+
+    if (parentUuid != 0)
+    {
+        ignite::SceneManager::MoveEntity(scene.get(), entity.GetUUID(), ignite::UUID(parentUuid), (std::numeric_limits<size_t>::max)());
+    }
+    if (!scene->IsRunning())
+    {
+        if (auto *cmd = ignite::Application::GetCommandManager())
+            cmd->AddCommand(CreateScope<ignite::EntityCreateCommand>(scene.get(), entity, "Create " + preset));
+    }
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return static_cast<uint64_t>(entity.GetUUID());
+}
+
+IGN_API bool Ignite_Scene_ReorderRelativeTo(uint64_t entityUuid, uint64_t targetUuid, int dropPos)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || entityUuid == 0 || targetUuid == 0 || entityUuid == targetUuid)
+        return false;
+
+    const ignite::UUID srcId(entityUuid);
+    const ignite::UUID dstId(targetUuid);
+    ignite::Entity src = ignite::SceneManager::GetEntity(scene.get(), srcId);
+    if (!src.IsValid())
+        return false;
+
+    const ignite::UUID oldParent = src.GetComponent<ignite::IDComponent>().parent;
+    const size_t oldIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), srcId);
+    const auto pos = static_cast<ignite::HierarchyDropPosition>(std::clamp(dropPos, 0, 2));
+
+    if (!ignite::SceneManager::ReorderRelativeTo(scene.get(), srcId, dstId, pos))
+        return false;
+
+    const ignite::UUID newParent = src.GetComponent<ignite::IDComponent>().parent;
+    const size_t newIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), srcId);
+    if (!scene->IsRunning() && (oldParent != newParent || oldIdx != newIdx))
+    {
+        if (auto *cmd = ignite::Application::GetCommandManager())
+        {
+            std::vector<ignite::HierarchyMoveEntry> entries = { { srcId, oldParent, oldIdx, newParent, newIdx } };
+            cmd->AddCommand(CreateScope<ignite::EntityHierarchyMoveCommand>(scene.get(), std::move(entries), "Reorder Entity"));
+        }
+    }
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return true;
+}
+
+IGN_API uint64_t Ignite_Scene_GroupInFolder(const uint64_t *uuids, uint32_t count)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || !uuids || count == 0)
+        return 0;
+
+    ignite::ScopedCommandTransaction tx("Group in Folder");
+    ignite::Entity first = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(uuids[0]));
+    const ignite::UUID targetParent = first.IsValid() ? first.GetComponent<ignite::IDComponent>().parent : ignite::UUID(0);
+    const size_t insertIdx = first.IsValid() ? ignite::SceneManager::GetSiblingIndex(scene.get(), ignite::UUID(uuids[0])) : 0;
+
+    ignite::Entity folder = ignite::SceneManager::CreateFolder(scene.get(), "Folder");
+    if (!folder.IsValid())
+        return 0;
+
+    const ignite::UUID folderUUID = folder.GetUUID();
+    ignite::SceneManager::MoveEntity(scene.get(), folderUUID, targetParent, insertIdx);
+
+    std::vector<ignite::HierarchyMoveEntry> moveEntries;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const ignite::UUID uid(uuids[i]);
+        if (uid == folderUUID || ignite::SceneManager::IsParent(scene.get(), folderUUID, uid))
+            continue;
+        ignite::Entity e = ignite::SceneManager::GetEntity(scene.get(), uid);
+        if (!e.IsValid())
+            continue;
+        const ignite::UUID oldParent = e.GetComponent<ignite::IDComponent>().parent;
+        const size_t oldIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), uid);
+        if (ignite::SceneManager::MoveEntity(scene.get(), uid, folderUUID, (std::numeric_limits<size_t>::max)()))
+        {
+            moveEntries.push_back({ uid, oldParent, oldIdx, folderUUID, ignite::SceneManager::GetSiblingIndex(scene.get(), uid) });
+        }
+    }
+
+    if (!moveEntries.empty() && !scene->IsRunning())
+    {
+        if (auto *cmd = ignite::Application::GetCommandManager())
+            cmd->AddCommand(CreateScope<ignite::EntityHierarchyMoveCommand>(scene.get(), std::move(moveEntries), "Group Entities"));
+    }
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return static_cast<uint64_t>(folderUUID);
+}
+
+IGN_API bool Ignite_Scene_UngroupFolder(uint64_t folderUuid)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || folderUuid == 0)
+        return false;
+
+    const ignite::UUID folderId(folderUuid);
+    ignite::Entity folder = ignite::SceneManager::GetEntity(scene.get(), folderId);
+    if (!folder.IsValid())
+        return false;
+
+    const auto folderIdComp = folder.GetComponent<ignite::IDComponent>();
+    if (!folderIdComp.IsInType(ignite::EntityType_Folder))
+        return false;
+
+    ignite::ScopedCommandTransaction tx("Ungroup Folder");
+    const ignite::UUID targetParent = folderIdComp.parent;
+    size_t insertCursor = ignite::SceneManager::GetSiblingIndex(scene.get(), folderId) + 1;
+    std::vector<ignite::HierarchyMoveEntry> moveEntries;
+    for (ignite::UUID childId : folderIdComp.children)
+    {
+        ignite::Entity child = ignite::SceneManager::GetEntity(scene.get(), childId);
+        if (!child.IsValid())
+            continue;
+        const size_t oldIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), childId);
+        if (ignite::SceneManager::MoveEntity(scene.get(), childId, targetParent, insertCursor))
+        {
+            const size_t newIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), childId);
+            moveEntries.push_back({ childId, folderId, oldIdx, targetParent, newIdx });
+            insertCursor = newIdx + 1;
+        }
+    }
+    if (!moveEntries.empty() && !scene->IsRunning())
+    {
+        if (auto *cmd = ignite::Application::GetCommandManager())
+            cmd->AddCommand(CreateScope<ignite::EntityHierarchyMoveCommand>(scene.get(), std::move(moveEntries), "Ungroup Folder Children"));
+    }
+
+    Ignite_Entity_Delete(folderUuid);
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return true;
+}
+
+IGN_API bool Ignite_Scene_ExtractMeshParts(uint64_t entityUuid)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    if (!scene || entityUuid == 0)
+        return false;
+
+    ignite::Entity entity = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(entityUuid));
+    if (!entity.IsValid())
+        return false;
+
+    const bool ok = ignite::SceneManager::DecomposeMeshEntity(scene.get(), entity, project.get());
+    if (ok)
+    {
+        scene->SetDirtyFlag(true);
+        ignite::EditorHostLayer::BumpSceneRevision();
+    }
+    return ok;
+}
+
+IGN_API uint64_t Ignite_Prefab_Instantiate(const char *assetPath, uint64_t parentUuid)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!scene || !project || !am || !assetPath)
+        return 0;
+
+    ignite::AssetHandle h = ResolveAssetHandleByPath(project.get(), am, assetPath);
+    if (h == ignite::AssetHandle(0))
+        return 0;
+
+    Ref<ignite::Prefab> prefab = am->GetAssetImmediate<ignite::Prefab>(h);
+    if (!prefab)
+        return 0;
+
+    ignite::Entity parent{};
+    if (parentUuid != 0)
+        parent = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(parentUuid));
+
+    ignite::Entity root = ignite::SceneManager::InstantiatePrefab(scene.get(), prefab, parent);
+    if (!root.IsValid())
+        return 0;
+
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return static_cast<uint64_t>(root.GetUUID());
+}
+
+IGN_API const char *Ignite_Prefab_CreateFromEntity(uint64_t entityUuid, const char *destDir)
+{
+    s_PrefabPathBuffer.clear();
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!scene || !project || !am || entityUuid == 0)
+        return s_PrefabPathBuffer.c_str();
+
+    ignite::Entity entity = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(entityUuid));
+    if (!entity.IsValid())
+        return s_PrefabPathBuffer.c_str();
+
+    Ref<ignite::Prefab> prefab = ignite::Prefab::CreateFromEntity(entity, scene.get(), project.get());
+    if (!prefab)
+        return s_PrefabPathBuffer.c_str();
+
+    const std::filesystem::path targetDir = (destDir && *destDir) ? std::filesystem::path(destDir) : project->GetAssetDirectory();
+    const std::string baseName = ignite::AssetImporter::SanitizeAssetName(entity.GetName(), "Prefab");
+    const std::filesystem::path fullPath = ignite::AssetImporter::BuildUniqueAssetPath(targetDir, baseName, ".ixprefab", am);
+
+    if (!prefab->Serialize(fullPath))
+        return s_PrefabPathBuffer.c_str();
+
+    const std::filesystem::path relPath = project->GetProjectRelativeFilepath(fullPath);
+    ignite::AssetMetaData meta;
+    meta.filepath = relPath;
+    meta.type = ignite::AssetType::Prefab;
+    if (prefab->handle == ignite::AssetHandle(0))
+        prefab->handle = ignite::AssetHandle();
+    am->AssignMetaData(prefab->handle, meta);
+    am->AssignAsset<ignite::Prefab>(prefab->handle, prefab);
+
+    auto &pc = entity.AddOrReplaceComponent<ignite::PrefabComponent>();
+    pc.prefabHandle = prefab->handle;
+    pc.prefabEntityUUID = entity.GetUUID();
+    pc.isRoot = true;
+
+    s_PrefabPathBuffer = relPath.generic_string();
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return s_PrefabPathBuffer.c_str();
+}
+
+IGN_API bool Ignite_Prefab_Apply(uint64_t entityUuid)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    if (!scene || !project || entityUuid == 0)
+        return false;
+
+    ignite::Entity entity = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(entityUuid));
+    if (!entity.IsValid())
+        return false;
+
+    ignite::Entity root = ignite::SceneManager::FindPrefabInstanceRoot(scene.get(), entity);
+    if (!root.IsValid())
+        root = entity;
+
+    ignite::SceneManager::ApplyPrefabChanges(root, scene.get(), project.get());
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return true;
+}
+
+IGN_API bool Ignite_Prefab_Revert(uint64_t entityUuid)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!scene || !am || entityUuid == 0)
+        return false;
+
+    ignite::Entity entity = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(entityUuid));
+    if (!entity.IsValid())
+        return false;
+
+    ignite::Entity root = ignite::SceneManager::FindPrefabInstanceRoot(scene.get(), entity);
+    if (!root.IsValid())
+        root = entity;
+    if (!root.HasComponent<ignite::PrefabComponent>())
+        return false;
+
+    const ignite::AssetHandle h = root.GetComponent<ignite::PrefabComponent>().prefabHandle;
+    if (h == ignite::AssetHandle(0))
+        return false;
+
+    Ref<ignite::Prefab> prefab = am->GetAssetImmediate<ignite::Prefab>(h);
+    if (!prefab)
+        return false;
+
+    ignite::SceneManager::SyncPrefabInstancesInScene(scene.get(), h, prefab);
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return true;
+}
+
+IGN_API bool Ignite_Prefab_Unpack(uint64_t entityUuid)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || entityUuid == 0)
+        return false;
+
+    ignite::Entity entity = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(entityUuid));
+    if (!entity.IsValid())
+        return false;
+
+    ignite::Entity root = ignite::SceneManager::FindPrefabInstanceRoot(scene.get(), entity);
+    if (!root.IsValid())
+        root = entity;
+
+    const bool ok = ignite::SceneManager::UnpackPrefab(scene.get(), root);
+    if (ok)
+    {
+        scene->SetDirtyFlag(true);
+        ignite::EditorHostLayer::BumpSceneRevision();
+    }
+    return ok;
+}
+
+IGN_API bool Ignite_Camera_FocusSelected()
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->FocusSelectedEntity() : false;
+}
+
+IGN_API void Ignite_Camera_SetViewPreset(int preset)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->SetCameraViewPreset(preset);
+}
+
+IGN_API const char *Ignite_Camera_GetSettingsJson()
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetCameraSettingsJson() : "{}";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Camera_SetSettingsJson(const char *json)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->SetCameraSettingsJson(json) : false;
+}
+
+IGN_API uint64_t Ignite_Viewport_DropAsset(const char *assetPath, float /*screenX*/, float /*screenY*/)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!scene || !project || !am || !assetPath || !*assetPath)
+        return 0;
+
+    const ignite::AssetHandle handle = ResolveAssetHandleByPath(project.get(), am, assetPath);
+    if (handle == ignite::AssetHandle(0))
+        return 0;
+
+    const auto &meta = am->GetMetaData(handle);
+    if (meta.type == ignite::AssetType::Prefab)
+    {
+        return Ignite_Prefab_Instantiate(assetPath, 0);
+    }
+    if (meta.type == ignite::AssetType::StaticMesh)
+    {
+        Ref<ignite::StaticMesh> sm = am->GetAssetImmediate<ignite::StaticMesh>(handle);
+        if (sm && sm->GetPrefabHandle() != ignite::AssetHandle(0))
+        {
+            if (Ref<ignite::Prefab> p = am->GetAssetImmediate<ignite::Prefab>(sm->GetPrefabHandle()))
+            {
+                ignite::Entity inst = ignite::SceneManager::InstantiatePrefab(scene.get(), p);
+                if (inst.IsValid())
+                {
+                    scene->SetDirtyFlag(true);
+                    ignite::EditorHostLayer::BumpSceneRevision();
+                    return static_cast<uint64_t>(inst.GetUUID());
+                }
+            }
+        }
+        ignite::Entity e = ignite::SceneManager::CreateEmptyEntity(scene.get(), meta.filepath.stem().string());
+        e.AddOrReplaceComponent<ignite::StaticMeshComponent>().handle = handle;
+        scene->SetDirtyFlag(true);
+        ignite::EditorHostLayer::BumpSceneRevision();
+        return static_cast<uint64_t>(e.GetUUID());
+    }
+    if (meta.type == ignite::AssetType::SkeletalMesh)
+    {
+        Ref<ignite::SkeletalMesh> sm = am->GetAssetImmediate<ignite::SkeletalMesh>(handle);
+        if (sm && sm->GetPrefabHandle() != ignite::AssetHandle(0))
+        {
+            if (Ref<ignite::Prefab> p = am->GetAssetImmediate<ignite::Prefab>(sm->GetPrefabHandle()))
+            {
+                ignite::Entity inst = ignite::SceneManager::InstantiatePrefab(scene.get(), p);
+                if (inst.IsValid())
+                {
+                    scene->SetDirtyFlag(true);
+                    ignite::EditorHostLayer::BumpSceneRevision();
+                    return static_cast<uint64_t>(inst.GetUUID());
+                }
+            }
+        }
+        ignite::Entity e = ignite::SceneManager::CreateEmptyEntity(scene.get(), meta.filepath.stem().string());
+        e.AddOrReplaceComponent<ignite::SkeletalMeshComponent>().handle = handle;
+        scene->SetDirtyFlag(true);
+        ignite::EditorHostLayer::BumpSceneRevision();
+        return static_cast<uint64_t>(e.GetUUID());
+    }
+    if (meta.type == ignite::AssetType::Scene)
+    {
+        if (s_EmbeddedApp)
+            s_EmbeddedApp->SceneOpen(project->GetProjectFilepath(meta.filepath).string().c_str());
+        return 0;
+    }
+    return 0;
+}
+
+IGN_API bool Ignite_GameViewport_HasPrimaryCamera()
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    return scene && scene->GetPrimaryCamera().IsValid();
+}
+
+IGN_API void Ignite_GameViewport_SetUsePrimaryCamera(bool enabled)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->SetUseGameCamera(enabled);
+}
+
+IGN_API bool Ignite_GameViewport_GetUsePrimaryCamera()
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetUseGameCamera() : false;
+}
+
+IGN_API const char *Ignite_GameViewport_GetPrimaryCameraInfoJson()
+{
+    s_JsonResultBuffer = "{}";
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene)
+        return s_JsonResultBuffer.c_str();
+
+    ignite::Entity cam = scene->GetPrimaryCamera();
+    if (!cam.IsValid() || !cam.HasComponent<ignite::CameraComponent>())
+    {
+        s_JsonResultBuffer = Json({ { "hasPrimaryCamera", false } }).dump();
+        return s_JsonResultBuffer.c_str();
+    }
+    const auto &cc = cam.GetComponent<ignite::CameraComponent>();
+    s_JsonResultBuffer = Json({
+        { "hasPrimaryCamera", true },
+        { "uuid", static_cast<uint64_t>(cam.GetUUID()) },
+        { "name", cam.GetName() },
+        { "fov", cc.camera.fov },
+        { "aspectPreset", static_cast<int>(cc.camera.GetAspectRatioPreset()) },
+        { "aspectRatio", cc.camera.GetAspectRatioValue() }
+    }).dump();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API void Ignite_GameViewport_SetActive(bool active)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->SetGameViewportActive(active);
+}
+
+IGN_API void Ignite_GameViewport_Resize(uint32_t width, uint32_t height)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->ResizeGameViewport(width, height);
+}
+
+IGN_API bool Ignite_GameViewport_GetSharedSurfaceInfo(IgniteSharedSurfaceInfo *outInfo)
+{
+    if (!outInfo)
+        return false;
+    ignite::DeviceManager *dm = ignite::DeviceManager::GetInstance();
+    if (!dm)
+        return false;
+
+    ignite::DeviceManager::SharedSurfaceInfo info{};
+    if (!dm->GetAuxSharedSurfaceInfo(1, info))
+        return false;
+
+    outInfo->sharedTextureHandle = info.sharedTextureHandle;
+    outInfo->sharedFenceHandle = info.sharedFenceHandle;
+    outInfo->fenceValue = info.fenceValue;
+    outInfo->surfaceGeneration = info.surfaceGeneration;
+    outInfo->width = info.width;
+    outInfo->height = info.height;
+    outInfo->dxgiFormat = info.dxgiFormat;
+    outInfo->bufferIndex = info.bufferIndex;
+    return true;
+}
+
+// ======================================
+// M4 Render Settings, Scalability, Shaders & GI
+// ======================================
+
+IGN_API const char *Ignite_SceneRenderer_GetSettingsJson()
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetRenderSettingsJson() : "{}";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_SceneRenderer_SetSettingsJson(const char *json)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->SetRenderSettingsJson(json) : false;
+}
+
+IGN_API bool Ignite_SceneRenderer_ApplyScalabilityPreset(int level)
+{
+    if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+    auto sr = s_EmbeddedApp->GetEditorHostLayer()->GetSceneRenderer();
+    if (!sr)
+        return false;
+    sr->sceneRenderSettings.ApplyOverallScalability(static_cast<ignite::ScalabilityLevel>(std::clamp(level, 0, 3)));
+    if (Ref<ignite::Scene> scene = helper::GetActiveScene())
+        sr->sceneRenderSettings.SyncToScene(scene.get(), &s_EmbeddedApp->GetEditorHostLayer()->GetEditorCamera());
+    return true;
+}
+
+IGN_API const char *Ignite_SceneRenderer_GetStatsJson()
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetRendererStatsJson() : "{}";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API const char *Ignite_Shader_ListJson()
+{
+    Json arr = Json::array();
+    for (const auto &[key, shader] : ignite::Shader::GetShaderCache())
+    {
+        if (!shader) continue;
+        arr.push_back({
+            { "name", shader->GetName() },
+            { "filename", key.filename },
+            { "entry", key.entryName },
+            { "type", static_cast<int>(key.shaderType) },
+            { "valid", shader->IsValid() }
+        });
+    }
+    s_JsonResultBuffer = arr.dump();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Shader_Recompile(const char *nameOrPath)
+{
+    if (!nameOrPath || !*nameOrPath)
+        return false;
+    const std::string target(nameOrPath);
+    for (auto &[key, shader] : ignite::Shader::GetShaderCache())
+    {
+        if (shader && (shader->GetName() == target || key.filename == target))
+            return shader->Recompile();
+    }
+    return false;
+}
+
+IGN_API int Ignite_Shader_RecompileAll()
+{
+    int count = 0;
+    for (auto &[key, shader] : ignite::Shader::GetShaderCache())
+    {
+        if (shader && shader->Recompile())
+            ++count;
+    }
+    return count;
+}
+
+IGN_API bool Ignite_GI_StartBake()
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->StartGIBake() : false;
+}
+
+IGN_API bool Ignite_GI_BakeReflectionProbes()
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->BakeReflectionProbes() : false;
+}
+
+IGN_API bool Ignite_GI_ClearBakedData()
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->ClearGIBakedData() : false;
+}
+
+IGN_API void Ignite_GI_CancelBake()
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->CancelGIBake();
+}
+
+IGN_API const char *Ignite_GI_GetStatusJson()
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetGIStatusJson() : "{}";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API float Ignite_Engine_GetLastFPS()
+{
+    const float avg = ignite::Application::GetAverageFrameTime();
+    if (avg > 1e-5f)
+        return 1.0f / avg;
+    const float dt = ignite::Application::GetDeltaTime();
+    return dt > 1e-5f ? (1.0f / dt) : 0.0f;
+}
+
+// ======================================
+// M5 Project Settings, Asset Registry, Network & Undo History
+// ======================================
+
+IGN_API const char *Ignite_Project_GetSettingsJson()
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    if (!project)
+    {
+        s_JsonResultBuffer = "{}";
+        return s_JsonResultBuffer.c_str();
+    }
+    const auto &info = project->GetInfo();
+    const auto &phys = info.physicsSettings;
+    const auto &srv = info.serverSettings;
+    const auto &ed = info.editorSettings;
+
+    Json layerNames = Json::array();
+    Json masks = Json::array();
+    for (uint32_t i = 0; i < ignite::physics::MAX_PHYSICS_LAYERS; ++i)
+    {
+        layerNames.push_back(phys.layerNames[i]);
+        masks.push_back(phys.collisionMasks[i]);
+    }
+
+    s_JsonResultBuffer = Json({
+        { "name", info.name },
+        { "defaultSceneHandle", static_cast<uint64_t>(info.defaultSceneHandle) },
+        { "physics", {
+            { "gravity", Vec3Json(phys.gravity) },
+            { "layerCount", phys.layerCount },
+            { "layerNames", layerNames },
+            { "collisionMasks", masks }
+        }},
+        { "server", {
+            { "port", srv.port },
+            { "tickRate", srv.tickRate },
+            { "snapshotRate", srv.snapshotRate },
+            { "maxClients", srv.maxClients },
+            { "handshakeTimeoutSec", srv.handshakeTimeoutSec },
+            { "chatMinIntervalSec", srv.chatMinIntervalSec },
+            { "autoStart", srv.autoStart },
+            { "defaultScene", srv.defaultScene }
+        }},
+        { "editor", {
+            { "undoHistoryLimit", ed.undoHistoryLimit },
+            { "recordSelectionUndo", ed.recordSelectionUndo }
+        }}
+    }).dump();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Project_SetSettingsJson(const char *json)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    if (!project || !json || !*json)
+        return false;
+
+    try
+    {
+        auto j = Json::parse(json);
+        auto &info = project->GetInfo();
+
+        if (j.contains("physics") && j["physics"].is_object())
+        {
+            const auto &pj = j["physics"];
+            auto &phys = info.physicsSettings;
+            ReadVec3(pj, "gravity", phys.gravity);
+            if (pj.contains("layerCount"))
+                phys.layerCount = std::clamp(pj["layerCount"].get<uint32_t>(), 1u, ignite::physics::MAX_PHYSICS_LAYERS);
+            if (pj.contains("layerNames") && pj["layerNames"].is_array())
+            {
+                for (size_t i = 0; i < std::min<size_t>(pj["layerNames"].size(), ignite::physics::MAX_PHYSICS_LAYERS); ++i)
+                    phys.layerNames[i] = pj["layerNames"][i].get<std::string>();
+            }
+            if (pj.contains("collisionMasks") && pj["collisionMasks"].is_array())
+            {
+                for (size_t i = 0; i < std::min<size_t>(pj["collisionMasks"].size(), ignite::physics::MAX_PHYSICS_LAYERS); ++i)
+                    phys.collisionMasks[i] = pj["collisionMasks"][i].get<uint32_t>();
+            }
+        }
+        if (j.contains("server") && j["server"].is_object())
+        {
+            const auto &sj = j["server"];
+            auto &srv = info.serverSettings;
+            if (sj.contains("port")) srv.port = sj["port"].get<uint16_t>();
+            if (sj.contains("tickRate")) srv.tickRate = std::max<uint16_t>(1, sj["tickRate"].get<uint16_t>());
+            if (sj.contains("snapshotRate")) srv.snapshotRate = std::max<uint16_t>(1, sj["snapshotRate"].get<uint16_t>());
+            if (sj.contains("maxClients")) srv.maxClients = std::clamp(sj["maxClients"].get<uint32_t>(), 1u, 256u);
+            if (sj.contains("handshakeTimeoutSec")) srv.handshakeTimeoutSec = sj["handshakeTimeoutSec"].get<double>();
+            if (sj.contains("chatMinIntervalSec")) srv.chatMinIntervalSec = sj["chatMinIntervalSec"].get<double>();
+            if (sj.contains("autoStart")) srv.autoStart = sj["autoStart"].get<bool>();
+            if (sj.contains("defaultScene")) srv.defaultScene = sj["defaultScene"].get<std::string>();
+            if (auto *net = ignite::NetworkManager::GetInstance())
+                net->SetServerSettings(srv);
+        }
+        if (j.contains("editor") && j["editor"].is_object())
+        {
+            const auto &ej = j["editor"];
+            auto &ed = info.editorSettings;
+            if (ej.contains("undoHistoryLimit"))
+            {
+                ed.undoHistoryLimit = std::clamp(ej["undoHistoryLimit"].get<uint32_t>(), 10u, 2000u);
+                if (auto *cmd = ignite::Application::GetCommandManager())
+                    cmd->GetSceneHistory().SetMaxHistory(ed.undoHistoryLimit);
+            }
+            if (ej.contains("recordSelectionUndo"))
+                ed.recordSelectionUndo = ej["recordSelectionUndo"].get<bool>();
+        }
+
+        project->SetDirtyFlag(true);
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+IGN_API bool Ignite_Project_SetDefaultScene(uint64_t handle)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    if (!project || handle == 0)
+        return false;
+    project->SetDefaultScene(ignite::AssetHandle(handle));
+    project->SetDirtyFlag(true);
+    return true;
+}
+
+IGN_API const char *Ignite_AssetRegistry_ListJson()
+{
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!am)
+    {
+        s_JsonResultBuffer = "[]";
+        return s_JsonResultBuffer.c_str();
+    }
+    Json arr = Json::array();
+    for (const auto &[handle, meta] : am->GetAssetAssetRegistry())
+    {
+        const auto st = am->GetAssetStatus(handle);
+        arr.push_back({
+            { "handle", static_cast<uint64_t>(handle) },
+            { "path", meta.filepath.generic_string() },
+            { "type", ignite::AssetTypeToString(meta.type) },
+            { "state", static_cast<int>(st.state) },
+            { "loaded", am->IsAssetLoaded(handle) }
+        });
+    }
+    s_JsonResultBuffer = arr.dump();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API const char *Ignite_Network_GetStatsJson()
+{
+    auto *net = ignite::NetworkManager::GetInstance();
+    if (!net)
+    {
+        s_JsonResultBuffer = "{}";
+        return s_JsonResultBuffer.c_str();
+    }
+    const auto stats = net->GetStats();
+    Json clientNames = Json::array();
+    for (const auto &n : net->GetConnectedClientNames())
+        clientNames.push_back(n);
+
+    s_JsonResultBuffer = Json({
+        { "isServer", net->IsServerRunning() },
+        { "isConnected", net->IsConnected() },
+        { "isConnecting", net->IsConnecting() },
+        { "clientId", net->GetClientId() },
+        { "clientCount", stats.clientCount },
+        { "serverTick", net->GetServerTick() },
+        { "rttMs", stats.rttMs },
+        { "packetLossPct", stats.packetLossPercent },
+        { "inKbps", stats.inKBytesPerSec },
+        { "outKbps", stats.outKBytesPerSec },
+        { "simLagMs", net->GetSimulationLagMs() },
+        { "simLossPct", net->GetSimulationPacketLoss() },
+        { "port", net->GetPort() },
+        { "clients", clientNames }
+    }).dump();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API const char *Ignite_Network_GetChatJson()
+{
+    auto *net = ignite::NetworkManager::GetInstance();
+    if (!net)
+    {
+        s_JsonResultBuffer = "[]";
+        return s_JsonResultBuffer.c_str();
+    }
+    Json arr = Json::array();
+    for (const auto &msg : net->GetChatHistory())
+    {
+        arr.push_back({
+            { "senderId", msg.senderId },
+            { "senderName", msg.senderName },
+            { "text", msg.text }
+        });
+    }
+    s_JsonResultBuffer = arr.dump();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Network_Connect(const char *host, uint16_t port)
+{
+    auto *net = ignite::NetworkManager::GetInstance();
+    return (net && host) ? net->Connect(host, port) : false;
+}
+
+IGN_API void Ignite_Network_Disconnect()
+{
+    if (auto *net = ignite::NetworkManager::GetInstance())
+        net->Disconnect();
+}
+
+IGN_API bool Ignite_Network_StartServer(uint16_t port)
+{
+    auto *net = ignite::NetworkManager::GetInstance();
+    if (!net) return false;
+    return port > 0 ? net->StartServer(port) : net->StartServer();
+}
+
+IGN_API void Ignite_Network_StopServer()
+{
+    if (auto *net = ignite::NetworkManager::GetInstance())
+        net->StopServer();
+}
+
+IGN_API bool Ignite_Network_SendChat(const char *message)
+{
+    auto *net = ignite::NetworkManager::GetInstance();
+    if (!net || !message || !*message)
+        return false;
+    net->SendChat(message);
+    return true;
+}
+
+IGN_API bool Ignite_Network_SetSimulation(float latencyMs, float packetLossPct, float /*jitterMs*/)
+{
+    auto *net = ignite::NetworkManager::GetInstance();
+    if (!net)
+        return false;
+    net->SetSimulationSettings(static_cast<int>(latencyMs), packetLossPct);
+    return true;
+}
+
+IGN_API const char *Ignite_Editor_GetUndoHistoryJson()
+{
+    auto *cmd = ignite::Application::GetCommandManager();
+    if (!cmd)
+    {
+        s_JsonResultBuffer = "{}";
+        return s_JsonResultBuffer.c_str();
+    }
+    const auto &hist = cmd->GetSceneHistory();
+    Json undoArr = Json::array();
+    for (const auto &c : hist.GetUndoStack())
+        undoArr.push_back(c ? c->GetName() : "Command");
+    Json redoArr = Json::array();
+    for (const auto &c : hist.GetRedoStack())
+        redoArr.push_back(c ? c->GetName() : "Command");
+
+    s_JsonResultBuffer = Json({
+        { "undoCount", hist.GetUndoCount() },
+        { "redoCount", hist.GetRedoCount() },
+        { "maxHistory", hist.GetMaxHistory() },
+        { "memoryBytes", hist.GetEstimatedMemoryUsage() },
+        { "undoStack", undoArr },
+        { "redoStack", redoArr }
+    }).dump();
+    return s_JsonResultBuffer.c_str();
+}
+
+// ======================================
+// M6 Thumbnails, Asset CRUD & Importer
+// ======================================
+
+IGN_API int Ignite_Asset_GetThumbnailRGBA(uint64_t handle, uint8_t *outPixels, int maxBytes, int *outWidth, int *outHeight)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || handle == 0)
+        return -1;
+
+    const ignite::AssetHandle h(handle);
+    const auto &meta = am->GetMetaData(h);
+    if (!ignite::ThumbnailGenerator::IsSupportedAssetType(meta.type))
+        return -1;
+
+    std::filesystem::path fullPath = meta.filepath.is_absolute()
+        ? meta.filepath : project->GetProjectFilepath(meta.filepath);
+    fullPath = fullPath.lexically_normal();
+
+    const int64_t srcTs = ignite::ThumbnailGenerator::GetFileTimestamp(fullPath);
+    const std::filesystem::path cachePath = ignite::ThumbnailGenerator::GetCacheFilepath(project.get(), h, fullPath);
+
+    std::error_code ec;
+    if (std::filesystem::exists(cachePath, ec))
+    {
+        ignite::ThumbnailBinaryData bin{};
+        if (ignite::BinarySerializer::DeserializeThumbnail(cachePath, bin)
+            && !bin.pixels.empty()
+            && (bin.sourceTimestamp == srcTs || meta.type == ignite::AssetType::Scene))
+        {
+            const int bytesNeeded = static_cast<int>(bin.pixels.size());
+            if (outWidth) *outWidth = static_cast<int>(bin.width);
+            if (outHeight) *outHeight = static_cast<int>(bin.height);
+            if (outPixels && maxBytes >= bytesNeeded)
+            {
+                std::memcpy(outPixels, bin.pixels.data(), static_cast<size_t>(bytesNeeded));
+            }
+            std::lock_guard<std::mutex> lock(s_ThumbPendingMutex);
+            s_ThumbPendingHandles.erase(handle);
+            return 1;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(s_ThumbPendingMutex);
+        if (s_ThumbPendingHandles.contains(handle))
+            return 0;
+        s_ThumbPendingHandles.insert(handle);
+    }
+
+    ignite::ThumbnailRequest req;
+    req.handle = h;
+    req.type = meta.type;
+    req.assetPath = fullPath;
+    req.cachePath = cachePath;
+    req.size = 128;
+    req.sourceTimestamp = srcTs;
+    req.generation = ignite::ThumbnailGenerator::Get().GetGeneration();
+    req.onComplete = [handle](Ref<ignite::Texture>) {
+        std::lock_guard<std::mutex> lock(s_ThumbPendingMutex);
+        s_ThumbPendingHandles.erase(handle);
+    };
+    ignite::ThumbnailGenerator::Get().RequestThumbnail(std::move(req));
+    return 0;
+}
+
+IGN_API uint64_t Ignite_Asset_Create(const char *assetType, const char *destDir, const char *name)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || !assetType || !*assetType)
+        return 0;
+
+    const std::string kind(assetType);
+    const std::filesystem::path targetDir = (destDir && *destDir)
+        ? std::filesystem::path(destDir) : project->GetAssetDirectory();
+    const std::string fallbackStem = (name && *name) ? std::string(name) : ("New" + kind);
+
+    auto finalizeAsset = [&](Ref<ignite::Asset> asset, ignite::AssetType type, const std::string &ext) -> uint64_t
+    {
+        const std::filesystem::path fullPath = ignite::AssetImporter::BuildUniqueAssetPath(targetDir, fallbackStem, ext, am);
+        std::filesystem::create_directories(fullPath.parent_path());
+        if (!asset || !asset->Serialize(fullPath))
+            return 0;
+        ignite::AssetMetaData meta;
+        meta.filepath = project->GetProjectRelativeFilepath(fullPath);
+        meta.type = type;
+        if (asset->handle == ignite::AssetHandle(0))
+            asset->handle = ignite::AssetHandle();
+        am->AssignMetaData(asset->handle, meta);
+        am->AssignAsset(asset->handle, asset);
+        return static_cast<uint64_t>(asset->handle);
+    };
+
+    if (kind == "Material") return finalizeAsset(CreateRef<ignite::Material>(), ignite::AssetType::Material, ".ixmat");
+    if (kind == "Material2D") return finalizeAsset(CreateRef<ignite::Material2D>(), ignite::AssetType::Material2D, ".ixmat2d");
+    if (kind == "SpriteSheet") return finalizeAsset(CreateRef<ignite::SpriteSheet>(), ignite::AssetType::SpriteSheet, ".ixsprites");
+    if (kind == "Animation2D") return finalizeAsset(ignite::Animation2D::Create(fallbackStem), ignite::AssetType::Animation2D, ".ixanim2d");
+    if (kind == "AnimatorController2D") return finalizeAsset(ignite::AnimatorController2D::Create(), ignite::AssetType::AnimatorController2D, ".ixac2d");
+    if (kind == "AnimatorController") return finalizeAsset(ignite::AnimatorController::Create(), ignite::AssetType::AnimatorController, ".ixanimctrl");
+    if (kind == "BlendSpace") return finalizeAsset(CreateRef<ignite::BlendSpace>(), ignite::AssetType::BlendSpace, ".ixbs");
+    if (kind == "AnimationMontage") return finalizeAsset(CreateRef<ignite::AnimationMontage>(), ignite::AssetType::AnimationMontage, ".ixmontage");
+    if (kind == "LocomotionController") return finalizeAsset(CreateRef<ignite::LocomotionController>(), ignite::AssetType::LocomotionController, ".ixloco");
+    if (kind == "Terrain")
+    {
+        auto ter = CreateRef<ignite::TerrainData>();
+        ter->InitFlat(64, 100.0f, 50.0f);
+        return finalizeAsset(ter, ignite::AssetType::Terrain, ".ixterrain");
+    }
+    if (kind == "Widget")
+    {
+        auto canvas = CreateRef<ignite::WidgetCanvas>(nullptr);
+        return finalizeAsset(canvas, ignite::AssetType::Widget, ".ixwidget");
+    }
+    if (kind == "Scene")
+    {
+        const std::filesystem::path fullPath = ignite::AssetImporter::BuildUniqueAssetPath(targetDir, fallbackStem, ".ixscene", am);
+        std::filesystem::create_directories(fullPath.parent_path());
+        Ref<ignite::Scene> sc = ignite::Scene::Create(project.get());
+        ignite::SceneSerializer ser(sc, project.get());
+        ser.Serialize(fullPath);
+        const ignite::AssetHandle h = am->ImportAssetImmedate(fullPath);
+        return static_cast<uint64_t>(h);
+    }
+    if (kind == "LuaScript")
+    {
+        const std::filesystem::path fullPath = ignite::AssetImporter::BuildUniqueAssetPath(targetDir, fallbackStem, ".lua", am);
+        project->CreateLuaScript(fullPath);
+        return static_cast<uint64_t>(am->ImportAssetImmedate(fullPath));
+    }
+    if (kind == "CSharpScript")
+    {
+        const std::filesystem::path fullPath = ignite::AssetImporter::BuildUniqueAssetPath(targetDir, fallbackStem, ".cs", am);
+        project->CreateCSharpScript(fullPath);
+        return static_cast<uint64_t>(am->ImportAssetImmedate(fullPath));
+    }
+    return 0;
+}
+
+IGN_API uint64_t Ignite_Asset_Duplicate(uint64_t handle)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || handle == 0)
+        return 0;
+
+    const auto &meta = am->GetMetaData(ignite::AssetHandle(handle));
+    const std::filesystem::path src = project->GetProjectFilepath(meta.filepath);
+    std::error_code ec;
+    if (!std::filesystem::exists(src, ec) || std::filesystem::is_directory(src, ec))
+        return 0;
+
+    const std::filesystem::path dst = ignite::AssetImporter::BuildUniqueAssetPath(
+        src.parent_path(), src.stem().string() + "_Copy", src.extension().string(), am);
+    if (!std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec))
+        return 0;
+
+    const std::filesystem::path srcMeta = src.string() + ".meta";
+    if (std::filesystem::exists(srcMeta, ec))
+    {
+        std::filesystem::copy_file(srcMeta, dst.string() + ".meta", std::filesystem::copy_options::overwrite_existing, ec);
+    }
+    return static_cast<uint64_t>(am->ImportAssetImmedate(dst));
+}
+
+IGN_API bool Ignite_Asset_Delete(uint64_t handle)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || handle == 0)
+        return false;
+
+    const auto meta = am->GetMetaData(ignite::AssetHandle(handle));
+    const std::filesystem::path fullPath = project->GetProjectFilepath(meta.filepath);
+    am->RemoveAsset(ignite::AssetHandle(handle));
+
+    std::error_code ec;
+    if (std::filesystem::exists(fullPath, ec))
+        std::filesystem::remove(fullPath, ec);
+    const std::filesystem::path metaFile = fullPath.string() + ".meta";
+    if (std::filesystem::exists(metaFile, ec))
+        std::filesystem::remove(metaFile, ec);
+    return true;
+}
+
+IGN_API bool Ignite_Asset_Rename(uint64_t handle, const char *newName)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || handle == 0 || !newName || !*newName)
+        return false;
+
+    const auto oldMeta = am->GetMetaData(ignite::AssetHandle(handle));
+    const std::filesystem::path src = project->GetProjectFilepath(oldMeta.filepath);
+    const std::string sanitized = ignite::AssetImporter::SanitizeAssetName(newName, "Asset");
+    const std::filesystem::path dst = src.parent_path() / (sanitized + src.extension().string());
+
+    std::error_code ec;
+    if (!std::filesystem::exists(src, ec) || std::filesystem::exists(dst, ec))
+        return false;
+
+    std::filesystem::rename(src, dst, ec);
+    if (ec) return false;
+
+    const std::filesystem::path srcMeta = src.string() + ".meta";
+    if (std::filesystem::exists(srcMeta, ec))
+        std::filesystem::rename(srcMeta, dst.string() + ".meta", ec);
+
+    ignite::AssetMetaData updated = oldMeta;
+    updated.filepath = project->GetProjectRelativeFilepath(dst);
+    am->AssignMetaData(ignite::AssetHandle(handle), updated);
+    return true;
+}
+
+IGN_API bool Ignite_Asset_Move(uint64_t handle, const char *destDir)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || handle == 0 || !destDir || !*destDir)
+        return false;
+
+    const auto oldMeta = am->GetMetaData(ignite::AssetHandle(handle));
+    const std::filesystem::path src = project->GetProjectFilepath(oldMeta.filepath);
+    const std::filesystem::path targetDir(destDir);
+    const std::filesystem::path dst = targetDir / src.filename();
+
+    std::error_code ec;
+    if (!std::filesystem::exists(src, ec) || std::filesystem::exists(dst, ec))
+        return false;
+
+    std::filesystem::create_directories(targetDir, ec);
+    std::filesystem::rename(src, dst, ec);
+    if (ec) return false;
+
+    const std::filesystem::path srcMeta = src.string() + ".meta";
+    if (std::filesystem::exists(srcMeta, ec))
+        std::filesystem::rename(srcMeta, dst.string() + ".meta", ec);
+
+    ignite::AssetMetaData updated = oldMeta;
+    updated.filepath = project->GetProjectRelativeFilepath(dst);
+    am->AssignMetaData(ignite::AssetHandle(handle), updated);
+    return true;
+}
+
+IGN_API bool Ignite_Asset_Reimport(uint64_t handle)
+{
+    auto *am = ignite::AssetManager::GetInstance();
+    return (am && handle != 0) ? am->ReloadAssetImmediate(ignite::AssetHandle(handle)) : false;
+}
+
+IGN_API bool Ignite_Asset_CreateFolder(const char *parentDir, const char *name)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    if (!project || !name || !*name)
+        return false;
+
+    const std::filesystem::path base = (parentDir && *parentDir)
+        ? std::filesystem::path(parentDir) : project->GetAssetDirectory();
+    std::filesystem::path target = base / ignite::AssetImporter::SanitizeAssetName(name, "NewFolder");
+    int suffix = 1;
+    std::error_code ec;
+    while (std::filesystem::exists(target, ec))
+    {
+        target = base / (ignite::AssetImporter::SanitizeAssetName(name, "NewFolder") + "_" + std::to_string(suffix++));
+    }
+    return std::filesystem::create_directories(target, ec);
+}
+
+IGN_API bool Ignite_Asset_DeleteFolder(const char *folderPath)
+{
+    if (!folderPath || !*folderPath)
+        return false;
+    std::error_code ec;
+    return std::filesystem::remove_all(std::filesystem::path(folderPath), ec) > 0 && !ec;
+}
+
+IGN_API const char *Ignite_Importer_InspectFile(const char *filepath)
+{
+    s_JsonResultBuffer = "{}";
+    if (!filepath || !*filepath)
+        return s_JsonResultBuffer.c_str();
+
+    const std::filesystem::path p(filepath);
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    ignite::MeshAssetInspection insp{};
+    if (ext == ".gltf" || ext == ".glb")
+        insp = ignite::GLTFMeshLoader::InspectFile(filepath);
+    else if (ext == ".fbx")
+        insp = ignite::FBXMeshLoader::InspectFile(filepath, ignite::AssetManager::GetInstance());
+    else
+        insp = ignite::MeshLoader::InspectFile(filepath, ignite::AssetManager::GetInstance());
+
+    Json animArr = Json::array();
+    for (const auto &a : insp.animations)
+    {
+        animArr.push_back({ { "name", a.name }, { "duration", a.durationSeconds }, { "sampleRate", a.sampleRate }, { "channels", a.channelCount } });
+    }
+    Json matArr = Json::array();
+    for (const auto &m : insp.materialNames)
+        matArr.push_back(m);
+
+    s_JsonResultBuffer = Json({
+        { "valid", insp.valid },
+        { "error", insp.errorMessage },
+        { "sourceFormat", insp.sourceFormat },
+        { "isSkinned", insp.isSkinned },
+        { "hasSkeleton", insp.hasSkeleton },
+        { "nodeCount", insp.nodeCount },
+        { "meshCount", insp.meshCount },
+        { "submeshCount", insp.submeshCount },
+        { "materialCount", insp.materialCount },
+        { "textureCount", insp.textureCount },
+        { "boneCount", insp.boneCount },
+        { "materials", matArr },
+        { "animations", animArr }
+    }).dump();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Importer_ImportMesh(const char *sourcePath, const char *destDir, const char *optionsJson)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || !sourcePath || !*sourcePath)
+        return false;
+
+    const std::filesystem::path src(sourcePath);
+    const std::filesystem::path dstDir = (destDir && *destDir) ? std::filesystem::path(destDir) : project->GetAssetDirectory();
+    std::filesystem::create_directories(dstDir);
+
+    ignite::MeshImportOptions opts{};
+    bool asSkeletal = false;
+    if (optionsJson && *optionsJson)
+    {
+        try
+        {
+            auto j = Json::parse(optionsJson);
+            if (j.contains("asSkeletal")) asSkeletal = j["asSkeletal"].get<bool>();
+            if (j.contains("importScale")) opts.importScale = j["importScale"].get<float>();
+            if (j.contains("convertSceneUnits")) opts.convertSceneUnits = j["convertSceneUnits"].get<bool>();
+            if (j.contains("flipUVs")) opts.flipUVs = j["flipUVs"].get<bool>();
+            if (j.contains("computeNormalsIfMissing")) opts.computeNormalsIfMissing = j["computeNormalsIfMissing"].get<bool>();
+            if (j.contains("computeTangents")) opts.computeTangents = j["computeTangents"].get<bool>();
+            if (j.contains("combineMeshes")) opts.combineMeshes = j["combineMeshes"].get<bool>();
+            if (j.contains("generatePrefab")) opts.generatePrefab = j["generatePrefab"].get<bool>();
+            if (j.contains("importMaterials")) opts.importMaterials = j["importMaterials"].get<bool>();
+            if (j.contains("importTextures")) opts.importTextures = j["importTextures"].get<bool>();
+            if (j.contains("bakeNodeTransforms")) opts.bakeNodeTransforms = j["bakeNodeTransforms"].get<bool>();
+            if (j.contains("optimizeMesh")) opts.optimizeMesh = j["optimizeMesh"].get<bool>();
+            if (j.contains("generateLODs")) opts.generateLODs = j["generateLODs"].get<bool>();
+            if (j.contains("lodCount")) opts.lodCount = std::clamp(j["lodCount"].get<uint32_t>(), 1u, 8u);
+        }
+        catch (...) {}
+    }
+
+    ignite::AssetMetaData sourceMeta;
+    sourceMeta.filepath = src;
+    if (asSkeletal)
+    {
+        sourceMeta.type = ignite::AssetType::SkeletalMesh;
+        ignite::SkeletalMeshImportPayload payload;
+        payload.targetDirectory = dstDir;
+        payload.meshOptions = opts;
+        payload.overwriteExisting = false;
+        return ignite::AssetImporter::ImportSkeletalMesh(ignite::AssetHandle(), sourceMeta, am, payload) != nullptr;
+    }
+    else
+    {
+        sourceMeta.type = ignite::AssetType::StaticMesh;
+        ignite::StaticMeshImportPayload payload;
+        payload.targetDirectory = dstDir;
+        payload.meshOptions = opts;
+        payload.overwriteExisting = false;
+        return ignite::AssetImporter::ImportStaticMesh(ignite::AssetHandle(), sourceMeta, am, payload) != nullptr;
+    }
+}
+
+// ======================================
+// M7 Generic Component JSON Inspector
+// ======================================
+
+IGN_API bool Ignite_Entity_HasComponent(uint64_t uuid, int componentType)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || uuid == 0)
+        return false;
+    ignite::Entity e = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(uuid));
+    if (!e.IsValid())
+        return false;
+
+    switch (componentType)
+    {
+    case ignite::CompType_ID: return e.HasComponent<ignite::IDComponent>();
+    case ignite::CompType_Transform: return e.HasComponent<ignite::TransformComponent>();
+    case ignite::CompType_Rendering: return e.HasComponent<ignite::RenderingComponent>();
+    case ignite::CompType_Arrow: return e.HasComponent<ignite::ArrowComponent>();
+    case ignite::CompType_Camera: return e.HasComponent<ignite::CameraComponent>();
+    case ignite::CompType_Widget: return e.HasComponent<ignite::WidgetComponent>();
+    case ignite::CompType_Sprite2D: return e.HasComponent<ignite::Sprite2DComponent>();
+    case ignite::CompType_Circle2D: return e.HasComponent<ignite::Circle2DComponent>();
+    case ignite::CompType_PointLight2D: return e.HasComponent<ignite::PointLight2DComponent>();
+    case ignite::CompType_Text: return e.HasComponent<ignite::TextComponent>();
+    case ignite::CompType_SkeletalMesh: return e.HasComponent<ignite::SkeletalMeshComponent>();
+    case ignite::CompType_StaticMesh: return e.HasComponent<ignite::StaticMeshComponent>();
+    case ignite::CompType_DirectionalLight: return e.HasComponent<ignite::DirectionalLightComponent>();
+    case ignite::CompType_PointLight: return e.HasComponent<ignite::PointLightComponent>();
+    case ignite::CompType_SpotLight: return e.HasComponent<ignite::SpotLightComponent>();
+    case ignite::CompType_IrradianceVolume: return e.HasComponent<ignite::IrradianceVolumeComponent>();
+    case ignite::CompType_ReflectionProbe: return e.HasComponent<ignite::ReflectionProbeComponent>();
+    case ignite::CompType_WorldEnvironment: return e.HasComponent<ignite::WorldEnvironment>();
+    case ignite::CompType_BoxCollider2D: return e.HasComponent<ignite::BoxCollider2DComponent>();
+    case ignite::CompType_CircleCollider2D: return e.HasComponent<ignite::CircleCollider2DComponent>();
+    case ignite::CompType_Rigidbody2D: return e.HasComponent<ignite::Rigidbody2DComponent>();
+    case ignite::CompType_Rigidbody: return e.HasComponent<ignite::RigidbodyComponent>();
+    case ignite::CompType_PlaneCollider: return e.HasComponent<ignite::PlaneColliderComponent>();
+    case ignite::CompType_BoxCollider: return e.HasComponent<ignite::BoxColliderComponent>();
+    case ignite::CompType_SphereCollider: return e.HasComponent<ignite::SphereColliderComponent>();
+    case ignite::CompType_CapsuleCollider: return e.HasComponent<ignite::CapsuleColliderComponent>();
+    case ignite::CompType_MeshCollider: return e.HasComponent<ignite::MeshColliderComponent>();
+    case ignite::CompType_HeightFieldCollider: return e.HasComponent<ignite::HeightFieldColliderComponent>();
+    case ignite::CompType_CharacterController: return e.HasComponent<ignite::CharacterControllerComponent>();
+    case ignite::CompType_PhysicsJoint: return e.HasComponent<ignite::PhysicsJointComponent>();
+    case ignite::CompType_Vehicle: return e.HasComponent<ignite::VehicleComponent>();
+    case ignite::CompType_Ragdoll: return e.HasComponent<ignite::RagdollComponent>();
+    case ignite::CompType_AudioSource: return e.HasComponent<ignite::AudioSourceComponent>();
+    case ignite::CompType_AudioListener: return e.HasComponent<ignite::AudioListenerComponent>();
+    case ignite::CompType_Script: return e.HasComponent<ignite::ScriptComponent>();
+    case ignite::CompType_LuaScript: return e.HasComponent<ignite::LuaScriptComponent>();
+    case ignite::CompType_Animator2D: return e.HasComponent<ignite::Animator2DComponent>();
+    case ignite::CompType_Terrain: return e.HasComponent<ignite::TerrainComponent>();
+    case ignite::CompType_Prefab: return e.HasComponent<ignite::PrefabComponent>();
+    case ignite::CompType_ParticleSystem: return e.HasComponent<ignite::ParticleSystemComponent>();
+    case ignite::CompType_NetworkIdentity: return e.HasComponent<ignite::NetworkIdentityComponent>();
+    case ignite::CompType_NavMesh: return e.HasComponent<ignite::NavMeshComponent>();
+    case ignite::CompType_NavAgent: return e.HasComponent<ignite::NavAgentComponent>();
+    case ignite::CompType_BehaviorTree: return e.HasComponent<ignite::BehaviorTreeComponent>();
+    case ignite::CompType_Decal: return e.HasComponent<ignite::DecalComponent>();
+    default: return false;
+    }
+}
+
+IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
+{
+    s_JsonResultBuffer = "{}";
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || uuid == 0)
+        return s_JsonResultBuffer.c_str();
+    ignite::Entity e = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(uuid));
+    if (!e.IsValid())
+        return s_JsonResultBuffer.c_str();
+
+    Json j = Json::object();
+    switch (componentType)
+    {
+    case ignite::CompType_Rendering:
+        if (e.HasComponent<ignite::RenderingComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::RenderingComponent>();
+            j = { { "visible", c.visible }, { "mobility", static_cast<int>(c.mobility) }, { "castShadow", c.castShadow }, { "receiveShadow", c.receiveShadow }, { "contributeGI", c.contributeGI }, { "receiveGI", c.receiveGI } };
+        }
+        break;
+    case ignite::CompType_Arrow:
+        if (e.HasComponent<ignite::ArrowComponent>())
+        {
+            j = { { "placeHolder", static_cast<uint64_t>(e.GetComponent<ignite::ArrowComponent>().placeHolder) } };
+        }
+        break;
+    case ignite::CompType_Widget:
+        if (e.HasComponent<ignite::WidgetComponent>())
+        {
+            j = { { "widgetHandle", static_cast<uint64_t>(e.GetComponent<ignite::WidgetComponent>().widgetHandle) } };
+        }
+        break;
+    case ignite::CompType_Camera:
+        if (e.HasComponent<ignite::CameraComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::CameraComponent>();
+            j = {
+                { "primary", c.primary },
+                { "projectionType", static_cast<int>(c.camera.projectionType) },
+                { "fov", c.camera.fov },
+                { "nearPlane", c.camera.nearPlane },
+                { "farPlane", c.camera.farPlane },
+                { "orthoSize", c.camera.orthoSize },
+                { "aspectPreset", static_cast<int>(c.camera.GetAspectRatioPreset()) }
+            };
+        }
+        break;
+    case ignite::CompType_Sprite2D:
+        if (e.HasComponent<ignite::Sprite2DComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::Sprite2DComponent>();
+            j = { { "handle", static_cast<uint64_t>(c.handle) }, { "materialHandle", static_cast<uint64_t>(c.materialHandle) }, { "color", Vec4Json(c.color) }, { "tilingFactor", Vec2Json(c.tilingFactor) }, { "flipX", c.flipX }, { "flipY", c.flipY } };
+        }
+        break;
+    case ignite::CompType_Circle2D:
+        if (e.HasComponent<ignite::Circle2DComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::Circle2DComponent>();
+            j = { { "color", Vec4Json(c.color) }, { "thickness", c.thickness }, { "fade", c.fade } };
+        }
+        break;
+    case ignite::CompType_PointLight2D:
+        if (e.HasComponent<ignite::PointLight2DComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::PointLight2DComponent>();
+            j = { { "color", Vec4Json(c.color) }, { "radius", c.radius }, { "intensity", c.intensity }, { "enabled", c.enabled } };
+        }
+        break;
+    case ignite::CompType_Text:
+        if (e.HasComponent<ignite::TextComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::TextComponent>();
+            j = { { "fontHandle", static_cast<uint64_t>(c.fontHandle) }, { "text", c.text }, { "color", Vec4Json(c.color) }, { "kerning", c.kerning }, { "lineSpacing", c.lineSpacing }, { "fontSize", c.fontSize }, { "screenSpace", c.screenSpace }, { "billboard", c.billboard }, { "centerAlign", c.centerAlign } };
+        }
+        break;
+    case ignite::CompType_StaticMesh:
+        if (e.HasComponent<ignite::StaticMeshComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::StaticMeshComponent>();
+            Json ov = Json::array();
+            for (auto h : c.materialOverrides) ov.push_back(static_cast<uint64_t>(h));
+            j = { { "handle", static_cast<uint64_t>(c.handle) }, { "lodBias", c.lodBias }, { "materialOverrides", ov } };
+        }
+        break;
+    case ignite::CompType_SkeletalMesh:
+        if (e.HasComponent<ignite::SkeletalMeshComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::SkeletalMeshComponent>();
+            Json ov = Json::array();
+            for (auto h : c.materialOverrides) ov.push_back(static_cast<uint64_t>(h));
+            j = { { "handle", static_cast<uint64_t>(c.handle) }, { "animatorHandle", static_cast<uint64_t>(c.runtimeAnimatorHandle) }, { "uniqueAnimator", c.uniqueAnimator }, { "usePhysicsRootMotion", c.usePhysicsRootMotion }, { "materialOverrides", ov } };
+        }
+        break;
+    case ignite::CompType_DirectionalLight:
+        if (e.HasComponent<ignite::DirectionalLightComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::DirectionalLightComponent>();
+            j = { { "color", Vec4Json(c.color) }, { "intensity", c.intensity }, { "angularRadius", c.angularRadius }, { "shadowStrength", c.shadowStrength }, { "shadowMinBias", c.shadowMinBias }, { "shadowMaxBias", c.shadowMaxBias }, { "pcfRadius", c.pcfRadius }, { "shadowDistance", c.shadowDistance }, { "shadowResolution", c.shadowResolution }, { "cascadeShadow", c.cascadeShadow }, { "softShadows", c.softShadows }, { "bakeIndirect", c.bakeIndirect } };
+        }
+        break;
+    case ignite::CompType_PointLight:
+        if (e.HasComponent<ignite::PointLightComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::PointLightComponent>();
+            j = { { "color", Vec4Json(c.color) }, { "intensity", c.intensity }, { "range", c.range }, { "enabled", c.enabled }, { "bakeIndirect", c.bakeIndirect }, { "castShadow", c.castShadow }, { "softShadows", c.softShadows }, { "shadowStrength", c.shadowStrength }, { "shadowBias", c.shadowBias } };
+        }
+        break;
+    case ignite::CompType_SpotLight:
+        if (e.HasComponent<ignite::SpotLightComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::SpotLightComponent>();
+            j = { { "color", Vec4Json(c.color) }, { "intensity", c.intensity }, { "range", c.range }, { "innerConeAngle", c.innerConeAngle }, { "outerConeAngle", c.outerConeAngle }, { "enabled", c.enabled }, { "castShadow", c.castShadow }, { "softShadows", c.softShadows }, { "bakeIndirect", c.bakeIndirect } };
+        }
+        break;
+    case ignite::CompType_IrradianceVolume:
+        if (e.HasComponent<ignite::IrradianceVolumeComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::IrradianceVolumeComponent>();
+            j = { { "extents", Vec3Json(c.extents) }, { "spacing", c.spacing }, { "bounces", c.bounces }, { "captureResolution", c.captureResolution }, { "runtimeMode", c.runtimeMode }, { "skyVisibilitySplit", c.skyVisibilitySplit }, { "normalBias", c.normalBias }, { "viewBias", c.viewBias }, { "edgeFade", c.edgeFade }, { "intensity", c.intensity }, { "priority", c.priority }, { "dynamicRelight", c.dynamicRelight }, { "bakedAssetPath", c.bakedAssetPath } };
+        }
+        break;
+    case ignite::CompType_ReflectionProbe:
+        if (e.HasComponent<ignite::ReflectionProbeComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::ReflectionProbeComponent>();
+            j = { { "influenceExtents", Vec3Json(c.influenceExtents) }, { "projectionExtents", Vec3Json(c.projectionExtents) }, { "captureOffset", Vec3Json(c.captureOffset) }, { "blendDistance", c.blendDistance }, { "resolution", c.resolution }, { "priority", c.priority }, { "intensity", c.intensity }, { "normalize", c.normalize }, { "boxProjection", c.boxProjection }, { "excludeRadius", c.excludeRadius }, { "bakedAssetPath", c.bakedAssetPath } };
+        }
+        break;
+    case ignite::CompType_WorldEnvironment:
+        if (e.HasComponent<ignite::WorldEnvironment>())
+        {
+            const auto &c = e.GetComponent<ignite::WorldEnvironment>();
+            j = {
+                { "hdrHandle", static_cast<uint64_t>(c.hdrHandle) },
+                { "skyType", static_cast<int>(c.skyType) },
+                { "exposure", c.exposure }, { "gamma", c.gamma }, { "ambient", c.ambient }, { "enableIBL", c.enableIBL },
+                { "fogDensity", c.fogDensity }, { "fogColor", Vec4Json(c.fogColor) }, { "fogStart", c.fogStart }, { "fogEnd", c.fogEnd },
+                { "vfogEnabled", c.volumetricFog.enabled }, { "vfogDensity", c.volumetricFog.density }, { "vfogAnisotropy", c.volumetricFog.anisotropy },
+                { "cloudsEnabled", c.volumetricClouds.enabled }, { "cloudsCoverage", c.volumetricClouds.coverage }, { "cloudsDensity", c.volumetricClouds.density }
+            };
+        }
+        break;
+    case ignite::CompType_Rigidbody:
+        if (e.HasComponent<ignite::RigidbodyComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::RigidbodyComponent>();
+            j = { { "layer", c.layer }, { "mass", c.mass }, { "gravityFactor", c.gravityFactor }, { "linearDamping", c.linearDamping }, { "angularDamping", c.angularDamping }, { "friction", c.friction }, { "restitution", c.restitution }, { "useGravity", c.useGravity }, { "isSensor", c.isSensor }, { "allowSleeping", c.allowSleeping }, { "rotateX", c.rotateX }, { "rotateY", c.rotateY }, { "rotateZ", c.rotateZ }, { "moveX", c.moveX }, { "moveY", c.moveY }, { "moveZ", c.moveZ }, { "centerMass", Vec3Json(c.centerMass) } };
+        }
+        break;
+    case ignite::CompType_BoxCollider:
+        if (e.HasComponent<ignite::BoxColliderComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::BoxColliderComponent>();
+            j = { { "center", Vec3Json(c.center) }, { "scale", Vec3Json(c.scale) } };
+        }
+        break;
+    case ignite::CompType_PlaneCollider:
+        if (e.HasComponent<ignite::PlaneColliderComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::PlaneColliderComponent>();
+            j = { { "center", Vec3Json(c.center) }, { "scale", Vec3Json(c.scale) } };
+        }
+        break;
+    case ignite::CompType_SphereCollider:
+        if (e.HasComponent<ignite::SphereColliderComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::SphereColliderComponent>();
+            j = { { "center", Vec3Json(c.center) }, { "radius", c.radius } };
+        }
+        break;
+    case ignite::CompType_CapsuleCollider:
+        if (e.HasComponent<ignite::CapsuleColliderComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::CapsuleColliderComponent>();
+            j = { { "center", Vec3Json(c.center) }, { "radius", c.radius }, { "height", c.height } };
+        }
+        break;
+    case ignite::CompType_MeshCollider:
+        if (e.HasComponent<ignite::MeshColliderComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::MeshColliderComponent>();
+            j = { { "center", Vec3Json(c.center) }, { "convex", c.convex }, { "vertexCount", c.vertices.size() }, { "indexCount", c.indices.size() } };
+        }
+        break;
+    case ignite::CompType_HeightFieldCollider:
+        if (e.HasComponent<ignite::HeightFieldColliderComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::HeightFieldColliderComponent>();
+            j = { { "center", Vec3Json(c.center) }, { "sampleCount", c.sampleCount }, { "scale", Vec3Json(c.scale) } };
+        }
+        break;
+    case ignite::CompType_CharacterController:
+        if (e.HasComponent<ignite::CharacterControllerComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::CharacterControllerComponent>();
+            j = { { "center", Vec3Json(c.center) }, { "radius", c.radius }, { "height", c.height }, { "maxStepHeight", c.maxStepHeight }, { "maxSlopeAngle", c.maxSlopeAngle }, { "mass", c.mass }, { "friction", c.friction }, { "gravityFactor", c.gravityFactor } };
+        }
+        break;
+    case ignite::CompType_PhysicsJoint:
+        if (e.HasComponent<ignite::PhysicsJointComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::PhysicsJointComponent>();
+            j = { { "connectedEntity", static_cast<uint64_t>(c.connectedEntity) }, { "type", static_cast<int>(c.desc.type) }, { "space", static_cast<int>(c.desc.space) }, { "enabled", c.desc.enabled }, { "autoConfigureConnected", c.desc.autoConfigureConnected }, { "localAnchorA", Vec3Json(c.desc.localAnchorA) }, { "localAnchorB", Vec3Json(c.desc.localAnchorB) }, { "breakForce", c.desc.breakForce }, { "breakTorque", c.desc.breakTorque }, { "enableLimits", c.desc.enableLimits }, { "limitsMin", c.desc.limitsMin }, { "limitsMax", c.desc.limitsMax }, { "enableSpring", c.desc.enableSpring }, { "springFrequency", c.desc.springFrequency }, { "springDamping", c.desc.springDamping } };
+        }
+        break;
+    case ignite::CompType_Vehicle:
+        if (e.HasComponent<ignite::VehicleComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::VehicleComponent>();
+            j = { { "enabled", c.enabled }, { "speedKmh", c.runtimeSpeedKmh }, { "rpm", c.runtimeEngineRPM }, { "gear", c.runtimeGear } };
+        }
+        break;
+    case ignite::CompType_Ragdoll:
+        if (e.HasComponent<ignite::RagdollComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::RagdollComponent>();
+            j = { { "active", c.active }, { "totalMass", c.totalMass }, { "blendWeight", c.blendWeight }, { "physicsLayer", c.physicsLayer }, { "boneCount", c.boneConfigs.size() } };
+        }
+        break;
+    case ignite::CompType_Rigidbody2D:
+        if (e.HasComponent<ignite::Rigidbody2DComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::Rigidbody2DComponent>();
+            j = { { "bodyType", static_cast<int>(c.bodyType) }, { "gravityScale", c.gravityScale }, { "linearDamping", c.linearDamping }, { "angularDamping", c.angularDamping }, { "fixedRotation", c.fixedRotation }, { "isAwake", c.isAwake }, { "isEnabled", c.isEnabled }, { "enableSleeping", c.enableSleeping } };
+        }
+        break;
+    case ignite::CompType_BoxCollider2D:
+        if (e.HasComponent<ignite::BoxCollider2DComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::BoxCollider2DComponent>();
+            j = { { "offset", Vec2Json(c.offset) }, { "size", Vec2Json(c.size) }, { "density", c.density }, { "friction", c.friction }, { "restitution", c.restitution }, { "isSensor", c.isSensor } };
+        }
+        break;
+    case ignite::CompType_CircleCollider2D:
+        if (e.HasComponent<ignite::CircleCollider2DComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::CircleCollider2DComponent>();
+            j = { { "center", Vec2Json(c.center) }, { "radius", c.radius }, { "density", c.density }, { "friction", c.friction }, { "restitution", c.restitution }, { "isSensor", c.isSensor } };
+        }
+        break;
+    case ignite::CompType_Animator2D:
+        if (e.HasComponent<ignite::Animator2DComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::Animator2DComponent>();
+            j = { { "controllerHandle", static_cast<uint64_t>(c.controllerHandle) }, { "currentState", c.currentStateName } };
+        }
+        break;
+    case ignite::CompType_AudioSource:
+        if (e.HasComponent<ignite::AudioSourceComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::AudioSourceComponent>();
+            j = { { "handle", static_cast<uint64_t>(c.handle) }, { "volume", c.volume }, { "pitch", c.pitch }, { "pan", c.pan }, { "playOnStart", c.playOnStart }, { "loop", c.loop }, { "spatial", c.spatial }, { "minDistance", c.minDistance }, { "maxDistance", c.maxDistance }, { "mixerBus", c.mixerBus }, { "enableOcclusion", c.enableOcclusion }, { "occlusionStrength", c.occlusionStrength } };
+        }
+        break;
+    case ignite::CompType_AudioListener:
+        if (e.HasComponent<ignite::AudioListenerComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::AudioListenerComponent>();
+            j = { { "enabled", c.enabled }, { "primary", c.primary }, { "dopplerScale", c.dopplerScale }, { "distanceFactor", c.distanceFactor }, { "rolloffScale", c.rolloffScale } };
+        }
+        break;
+    case ignite::CompType_Script:
+        if (e.HasComponent<ignite::ScriptComponent>())
+        {
+            j = { { "className", e.GetComponent<ignite::ScriptComponent>().className } };
+        }
+        break;
+    case ignite::CompType_LuaScript:
+        if (e.HasComponent<ignite::LuaScriptComponent>())
+        {
+            j = { { "scriptHandle", static_cast<uint64_t>(e.GetComponent<ignite::LuaScriptComponent>().scriptHandle) } };
+        }
+        break;
+    case ignite::CompType_Terrain:
+        if (e.HasComponent<ignite::TerrainComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::TerrainComponent>();
+            j = { { "resolution", c.resolution }, { "worldSize", c.worldSize }, { "maxHeight", c.maxHeight }, { "noiseFrequency", c.noiseFrequency }, { "noiseSeed", c.noiseSeed }, { "chunkCount", c.chunkCount }, { "lodLevels", c.lodLevels }, { "lodMaxPixelError", c.lodMaxPixelError }, { "lodBias", c.lodBias }, { "enableFrustumCulling", c.enableFrustumCulling }, { "enableHiZCulling", c.enableHiZCulling }, { "foliageEnabled", c.foliageEnabled }, { "heightmapHandle", static_cast<uint64_t>(c.heightmapHandle) }, { "materialHandle", static_cast<uint64_t>(c.materialHandle) } };
+        }
+        break;
+    case ignite::CompType_ParticleSystem:
+        if (e.HasComponent<ignite::ParticleSystemComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::ParticleSystemComponent>();
+            j = { { "isPlaying", c.isPlaying }, { "type", static_cast<int>(c.settings.type) }, { "blendMode", static_cast<int>(c.settings.blendMode) }, { "maxParticles", c.settings.maxParticles }, { "emissionRate", c.settings.emissionRate }, { "lifetimeMin", c.settings.lifetimeMin }, { "lifetimeMax", c.settings.lifetimeMax }, { "drag", c.settings.drag }, { "spawnRadius", c.settings.spawnRadius }, { "startColor", Vec4Json(c.settings.startColor) }, { "endColor", Vec4Json(c.settings.endColor) }, { "startSize", Vec2Json(c.settings.startSize) }, { "endSize", Vec2Json(c.settings.endSize) }, { "acceleration", Vec3Json(c.settings.acceleration) }, { "textureHandle", static_cast<uint64_t>(c.settings.textureHandle) } };
+        }
+        break;
+    case ignite::CompType_NetworkIdentity:
+        if (e.HasComponent<ignite::NetworkIdentityComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::NetworkIdentityComponent>();
+            j = { { "netId", c.netId }, { "ownerClient", c.ownerClient }, { "isLocalPlayer", c.isLocalPlayer }, { "replicate", c.replicate }, { "prefab", c.prefab } };
+        }
+        break;
+    case ignite::CompType_Prefab:
+        if (e.HasComponent<ignite::PrefabComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::PrefabComponent>();
+            j = { { "prefabHandle", static_cast<uint64_t>(c.prefabHandle) }, { "prefabEntityUUID", static_cast<uint64_t>(c.prefabEntityUUID) }, { "isRoot", c.isRoot } };
+        }
+        break;
+    case ignite::CompType_NavMesh:
+        if (e.HasComponent<ignite::NavMeshComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::NavMeshComponent>();
+            j = { { "drawDebug", c.drawDebug }, { "autoBakeOnStart", c.autoBakeOnStart }, { "cellSize", c.settings.cellSize }, { "agentRadius", c.settings.agentRadius }, { "agentHeight", c.settings.agentHeight }, { "maxSlopeDegrees", c.settings.maxSlopeDegrees }, { "maxStepHeight", c.settings.maxStepHeight }, { "boundsMin", Vec3Json(c.settings.boundsMin) }, { "boundsMax", Vec3Json(c.settings.boundsMax) }, { "isBuilt", c.navMesh && c.navMesh->IsBuilt() }, { "nodeCount", c.navMesh ? c.navMesh->GetNodeCount() : 0 } };
+        }
+        break;
+    case ignite::CompType_NavAgent:
+        if (e.HasComponent<ignite::NavAgentComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::NavAgentComponent>();
+            j = { { "radius", c.radius }, { "height", c.height }, { "maxSpeed", c.maxSpeed }, { "acceleration", c.acceleration }, { "stoppingDistance", c.stoppingDistance }, { "avoidanceWeight", c.avoidanceWeight }, { "autoRotate", c.autoRotate }, { "useRootMotion", c.useRootMotion }, { "angularSpeed", c.angularSpeed }, { "drawDebug", c.drawDebug } };
+        }
+        break;
+    case ignite::CompType_BehaviorTree:
+        if (e.HasComponent<ignite::BehaviorTreeComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::BehaviorTreeComponent>();
+            j = { { "enabled", c.enabled }, { "tickInterval", c.tickInterval }, { "treeName", c.treeName } };
+        }
+        break;
+    case ignite::CompType_Decal:
+        if (e.HasComponent<ignite::DecalComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::DecalComponent>();
+            j = { { "albedoTexture", static_cast<uint64_t>(c.albedoTexture) }, { "normalTexture", static_cast<uint64_t>(c.normalTexture) }, { "roughnessTexture", static_cast<uint64_t>(c.roughnessTexture) }, { "tint", Vec4Json(c.tint) }, { "boxExtents", Vec3Json(c.boxExtents) }, { "opacity", c.opacity }, { "roughnessOverride", c.roughnessOverride }, { "metallicOverride", c.metallicOverride }, { "angleFadeThreshold", c.angleFadeThreshold }, { "visible", c.visible } };
+        }
+        break;
+    default:
+        break;
+    }
+
+    s_JsonResultBuffer = j.dump();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const char *jsonStr)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || uuid == 0 || !jsonStr || !*jsonStr)
+        return false;
+    ignite::Entity e = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(uuid));
+    if (!e.IsValid())
+        return false;
+
+    try
+    {
+        auto j = Json::parse(jsonStr);
+        switch (componentType)
+        {
+        case ignite::CompType_Rendering:
+            if (e.HasComponent<ignite::RenderingComponent>())
+            {
+                auto &c = e.GetComponent<ignite::RenderingComponent>();
+                if (j.contains("visible")) c.visible = j["visible"].get<bool>();
+                if (j.contains("mobility")) c.mobility = static_cast<ignite::EntityMobility>(std::clamp(j["mobility"].get<int>(), 0, 1));
+                if (j.contains("castShadow")) c.castShadow = j["castShadow"].get<bool>();
+                if (j.contains("receiveShadow")) c.receiveShadow = j["receiveShadow"].get<bool>();
+                if (j.contains("contributeGI")) c.contributeGI = j["contributeGI"].get<bool>();
+                if (j.contains("receiveGI")) c.receiveGI = j["receiveGI"].get<bool>();
+            }
+            break;
+        case ignite::CompType_Arrow:
+            if (e.HasComponent<ignite::ArrowComponent>() && j.contains("placeHolder"))
+                e.GetComponent<ignite::ArrowComponent>().placeHolder = ignite::AssetHandle(j["placeHolder"].get<uint64_t>());
+            break;
+        case ignite::CompType_Widget:
+            if (e.HasComponent<ignite::WidgetComponent>() && j.contains("widgetHandle"))
+                e.GetComponent<ignite::WidgetComponent>().widgetHandle = ignite::AssetHandle(j["widgetHandle"].get<uint64_t>());
+            break;
+        case ignite::CompType_Camera:
+            if (e.HasComponent<ignite::CameraComponent>())
+            {
+                auto &c = e.GetComponent<ignite::CameraComponent>();
+                if (j.contains("primary")) c.primary = j["primary"].get<bool>();
+                if (j.contains("projectionType")) c.camera.projectionType = static_cast<ignite::ProjectionType>(std::clamp(j["projectionType"].get<int>(), 0, 1));
+                if (j.contains("fov")) c.camera.fov = j["fov"].get<float>();
+                if (j.contains("nearPlane")) c.camera.nearPlane = j["nearPlane"].get<float>();
+                if (j.contains("farPlane")) c.camera.farPlane = j["farPlane"].get<float>();
+                if (j.contains("orthoSize")) c.camera.orthoSize = j["orthoSize"].get<float>();
+                if (j.contains("aspectPreset")) c.camera.SetAspectRatioPreset(static_cast<ignite::SceneCamera::AspectRatioPreset>(std::clamp(j["aspectPreset"].get<int>(), 0, 5)));
+            }
+            break;
+        case ignite::CompType_Sprite2D:
+            if (e.HasComponent<ignite::Sprite2DComponent>())
+            {
+                auto &c = e.GetComponent<ignite::Sprite2DComponent>();
+                if (j.contains("handle")) c.handle = ignite::AssetHandle(j["handle"].get<uint64_t>());
+                if (j.contains("materialHandle")) c.materialHandle = ignite::AssetHandle(j["materialHandle"].get<uint64_t>());
+                ReadVec4(j, "color", c.color);
+                ReadVec2(j, "tilingFactor", c.tilingFactor);
+                if (j.contains("flipX")) c.flipX = j["flipX"].get<bool>();
+                if (j.contains("flipY")) c.flipY = j["flipY"].get<bool>();
+            }
+            break;
+        case ignite::CompType_Circle2D:
+            if (e.HasComponent<ignite::Circle2DComponent>())
+            {
+                auto &c = e.GetComponent<ignite::Circle2DComponent>();
+                ReadVec4(j, "color", c.color);
+                if (j.contains("thickness")) c.thickness = j["thickness"].get<float>();
+                if (j.contains("fade")) c.fade = j["fade"].get<float>();
+            }
+            break;
+        case ignite::CompType_PointLight2D:
+            if (e.HasComponent<ignite::PointLight2DComponent>())
+            {
+                auto &c = e.GetComponent<ignite::PointLight2DComponent>();
+                ReadVec4(j, "color", c.color);
+                if (j.contains("radius")) c.radius = j["radius"].get<float>();
+                if (j.contains("intensity")) c.intensity = j["intensity"].get<float>();
+                if (j.contains("enabled")) c.enabled = j["enabled"].get<bool>();
+            }
+            break;
+        case ignite::CompType_Text:
+            if (e.HasComponent<ignite::TextComponent>())
+            {
+                auto &c = e.GetComponent<ignite::TextComponent>();
+                if (j.contains("fontHandle")) c.fontHandle = ignite::AssetHandle(j["fontHandle"].get<uint64_t>());
+                if (j.contains("text")) c.text = j["text"].get<std::string>();
+                ReadVec4(j, "color", c.color);
+                if (j.contains("kerning")) c.kerning = j["kerning"].get<float>();
+                if (j.contains("lineSpacing")) c.lineSpacing = j["lineSpacing"].get<float>();
+                if (j.contains("fontSize")) c.fontSize = j["fontSize"].get<float>();
+                if (j.contains("screenSpace")) c.screenSpace = j["screenSpace"].get<bool>();
+                if (j.contains("billboard")) c.billboard = j["billboard"].get<bool>();
+                if (j.contains("centerAlign")) c.centerAlign = j["centerAlign"].get<bool>();
+            }
+            break;
+        case ignite::CompType_StaticMesh:
+            if (e.HasComponent<ignite::StaticMeshComponent>())
+            {
+                auto &c = e.GetComponent<ignite::StaticMeshComponent>();
+                if (j.contains("handle")) c.handle = ignite::AssetHandle(j["handle"].get<uint64_t>());
+                if (j.contains("lodBias")) c.lodBias = j["lodBias"].get<float>();
+            }
+            break;
+        case ignite::CompType_SkeletalMesh:
+            if (e.HasComponent<ignite::SkeletalMeshComponent>())
+            {
+                auto &c = e.GetComponent<ignite::SkeletalMeshComponent>();
+                if (j.contains("handle")) c.handle = ignite::AssetHandle(j["handle"].get<uint64_t>());
+                if (j.contains("animatorHandle")) c.runtimeAnimatorHandle = ignite::AssetHandle(j["animatorHandle"].get<uint64_t>());
+                if (j.contains("uniqueAnimator")) c.uniqueAnimator = j["uniqueAnimator"].get<bool>();
+                if (j.contains("usePhysicsRootMotion")) c.usePhysicsRootMotion = j["usePhysicsRootMotion"].get<bool>();
+            }
+            break;
+        case ignite::CompType_DirectionalLight:
+            if (e.HasComponent<ignite::DirectionalLightComponent>())
+            {
+                auto &c = e.GetComponent<ignite::DirectionalLightComponent>();
+                ReadVec4(j, "color", c.color);
+                if (j.contains("intensity")) c.intensity = j["intensity"].get<float>();
+                if (j.contains("angularRadius")) c.angularRadius = j["angularRadius"].get<float>();
+                if (j.contains("shadowStrength")) c.shadowStrength = j["shadowStrength"].get<float>();
+                if (j.contains("shadowMinBias")) c.shadowMinBias = j["shadowMinBias"].get<float>();
+                if (j.contains("shadowMaxBias")) c.shadowMaxBias = j["shadowMaxBias"].get<float>();
+                if (j.contains("pcfRadius")) c.pcfRadius = j["pcfRadius"].get<float>();
+                if (j.contains("shadowDistance")) c.shadowDistance = j["shadowDistance"].get<float>();
+                if (j.contains("shadowResolution")) c.shadowResolution = std::clamp(j["shadowResolution"].get<int>(), 0, 3);
+                if (j.contains("cascadeShadow")) c.cascadeShadow = j["cascadeShadow"].get<bool>();
+                if (j.contains("softShadows")) c.softShadows = j["softShadows"].get<bool>();
+                if (j.contains("bakeIndirect")) c.bakeIndirect = j["bakeIndirect"].get<bool>();
+            }
+            break;
+        case ignite::CompType_PointLight:
+            if (e.HasComponent<ignite::PointLightComponent>())
+            {
+                auto &c = e.GetComponent<ignite::PointLightComponent>();
+                ReadVec4(j, "color", c.color);
+                if (j.contains("intensity")) c.intensity = j["intensity"].get<float>();
+                if (j.contains("range")) c.range = j["range"].get<float>();
+                if (j.contains("enabled")) c.enabled = j["enabled"].get<bool>();
+                if (j.contains("bakeIndirect")) c.bakeIndirect = j["bakeIndirect"].get<bool>();
+                if (j.contains("castShadow")) c.castShadow = j["castShadow"].get<bool>();
+                if (j.contains("softShadows")) c.softShadows = j["softShadows"].get<bool>();
+                if (j.contains("shadowStrength")) c.shadowStrength = j["shadowStrength"].get<float>();
+                if (j.contains("shadowBias")) c.shadowBias = j["shadowBias"].get<float>();
+            }
+            break;
+        case ignite::CompType_SpotLight:
+            if (e.HasComponent<ignite::SpotLightComponent>())
+            {
+                auto &c = e.GetComponent<ignite::SpotLightComponent>();
+                ReadVec4(j, "color", c.color);
+                if (j.contains("intensity")) c.intensity = j["intensity"].get<float>();
+                if (j.contains("range")) c.range = j["range"].get<float>();
+                if (j.contains("innerConeAngle")) c.innerConeAngle = j["innerConeAngle"].get<float>();
+                if (j.contains("outerConeAngle")) c.outerConeAngle = j["outerConeAngle"].get<float>();
+                if (j.contains("enabled")) c.enabled = j["enabled"].get<bool>();
+                if (j.contains("castShadow")) c.castShadow = j["castShadow"].get<bool>();
+                if (j.contains("softShadows")) c.softShadows = j["softShadows"].get<bool>();
+                if (j.contains("bakeIndirect")) c.bakeIndirect = j["bakeIndirect"].get<bool>();
+            }
+            break;
+        case ignite::CompType_IrradianceVolume:
+            if (e.HasComponent<ignite::IrradianceVolumeComponent>())
+            {
+                auto &c = e.GetComponent<ignite::IrradianceVolumeComponent>();
+                ReadVec3(j, "extents", c.extents);
+                if (j.contains("spacing")) c.spacing = j["spacing"].get<float>();
+                if (j.contains("bounces")) c.bounces = j["bounces"].get<int>();
+                if (j.contains("captureResolution")) c.captureResolution = j["captureResolution"].get<int>();
+                if (j.contains("runtimeMode")) c.runtimeMode = std::clamp(j["runtimeMode"].get<int>(), 0, 2);
+                if (j.contains("skyVisibilitySplit")) c.skyVisibilitySplit = j["skyVisibilitySplit"].get<bool>();
+                if (j.contains("normalBias")) c.normalBias = j["normalBias"].get<float>();
+                if (j.contains("viewBias")) c.viewBias = j["viewBias"].get<float>();
+                if (j.contains("edgeFade")) c.edgeFade = j["edgeFade"].get<float>();
+                if (j.contains("intensity")) c.intensity = j["intensity"].get<float>();
+                if (j.contains("priority")) c.priority = j["priority"].get<int>();
+                if (j.contains("dynamicRelight")) c.dynamicRelight = j["dynamicRelight"].get<bool>();
+            }
+            break;
+        case ignite::CompType_ReflectionProbe:
+            if (e.HasComponent<ignite::ReflectionProbeComponent>())
+            {
+                auto &c = e.GetComponent<ignite::ReflectionProbeComponent>();
+                ReadVec3(j, "influenceExtents", c.influenceExtents);
+                ReadVec3(j, "projectionExtents", c.projectionExtents);
+                ReadVec3(j, "captureOffset", c.captureOffset);
+                if (j.contains("blendDistance")) c.blendDistance = j["blendDistance"].get<float>();
+                if (j.contains("resolution")) c.resolution = j["resolution"].get<int>();
+                if (j.contains("priority")) c.priority = j["priority"].get<int>();
+                if (j.contains("intensity")) c.intensity = j["intensity"].get<float>();
+                if (j.contains("normalize")) c.normalize = j["normalize"].get<bool>();
+                if (j.contains("boxProjection")) c.boxProjection = j["boxProjection"].get<bool>();
+                if (j.contains("excludeRadius")) c.excludeRadius = j["excludeRadius"].get<float>();
+            }
+            break;
+        case ignite::CompType_WorldEnvironment:
+            if (e.HasComponent<ignite::WorldEnvironment>())
+            {
+                auto &c = e.GetComponent<ignite::WorldEnvironment>();
+                if (j.contains("hdrHandle")) { c.hdrHandle = ignite::AssetHandle(j["hdrHandle"].get<uint64_t>()); c.dirtyEnvironment = true; }
+                if (j.contains("skyType")) { c.skyType = static_cast<ignite::SkyType>(std::clamp(j["skyType"].get<int>(), 0, 1)); c.dirtyEnvironment = true; }
+                if (j.contains("exposure")) c.exposure = j["exposure"].get<float>();
+                if (j.contains("gamma")) c.gamma = j["gamma"].get<float>();
+                if (j.contains("ambient")) c.ambient = j["ambient"].get<float>();
+                if (j.contains("enableIBL")) c.enableIBL = j["enableIBL"].get<bool>();
+                if (j.contains("fogDensity")) c.fogDensity = j["fogDensity"].get<float>();
+                ReadVec4(j, "fogColor", c.fogColor);
+                if (j.contains("fogStart")) c.fogStart = j["fogStart"].get<float>();
+                if (j.contains("fogEnd")) c.fogEnd = j["fogEnd"].get<float>();
+                if (j.contains("vfogEnabled")) c.volumetricFog.enabled = j["vfogEnabled"].get<bool>();
+                if (j.contains("vfogDensity")) c.volumetricFog.density = j["vfogDensity"].get<float>();
+                if (j.contains("vfogAnisotropy")) c.volumetricFog.anisotropy = j["vfogAnisotropy"].get<float>();
+                if (j.contains("cloudsEnabled")) c.volumetricClouds.enabled = j["cloudsEnabled"].get<bool>();
+                if (j.contains("cloudsCoverage")) c.volumetricClouds.coverage = j["cloudsCoverage"].get<float>();
+                if (j.contains("cloudsDensity")) c.volumetricClouds.density = j["cloudsDensity"].get<float>();
+            }
+            break;
+        case ignite::CompType_Rigidbody:
+            if (e.HasComponent<ignite::RigidbodyComponent>())
+            {
+                auto &c = e.GetComponent<ignite::RigidbodyComponent>();
+                if (j.contains("layer")) c.layer = j["layer"].get<uint32_t>();
+                if (j.contains("mass")) c.mass = j["mass"].get<float>();
+                if (j.contains("gravityFactor")) c.gravityFactor = j["gravityFactor"].get<float>();
+                if (j.contains("linearDamping")) c.linearDamping = j["linearDamping"].get<float>();
+                if (j.contains("angularDamping")) c.angularDamping = j["angularDamping"].get<float>();
+                if (j.contains("friction")) c.friction = j["friction"].get<float>();
+                if (j.contains("restitution")) c.restitution = j["restitution"].get<float>();
+                if (j.contains("useGravity")) c.useGravity = j["useGravity"].get<bool>();
+                if (j.contains("isSensor")) c.isSensor = j["isSensor"].get<bool>();
+                if (j.contains("allowSleeping")) c.allowSleeping = j["allowSleeping"].get<bool>();
+                if (j.contains("rotateX")) c.rotateX = j["rotateX"].get<bool>();
+                if (j.contains("rotateY")) c.rotateY = j["rotateY"].get<bool>();
+                if (j.contains("rotateZ")) c.rotateZ = j["rotateZ"].get<bool>();
+                if (j.contains("moveX")) c.moveX = j["moveX"].get<bool>();
+                if (j.contains("moveY")) c.moveY = j["moveY"].get<bool>();
+                if (j.contains("moveZ")) c.moveZ = j["moveZ"].get<bool>();
+                ReadVec3(j, "centerMass", c.centerMass);
+            }
+            break;
+        case ignite::CompType_BoxCollider:
+            if (e.HasComponent<ignite::BoxColliderComponent>())
+            {
+                auto &c = e.GetComponent<ignite::BoxColliderComponent>();
+                ReadVec3(j, "center", c.center);
+                ReadVec3(j, "scale", c.scale);
+            }
+            break;
+        case ignite::CompType_PlaneCollider:
+            if (e.HasComponent<ignite::PlaneColliderComponent>())
+            {
+                auto &c = e.GetComponent<ignite::PlaneColliderComponent>();
+                ReadVec3(j, "center", c.center);
+                ReadVec3(j, "scale", c.scale);
+            }
+            break;
+        case ignite::CompType_SphereCollider:
+            if (e.HasComponent<ignite::SphereColliderComponent>())
+            {
+                auto &c = e.GetComponent<ignite::SphereColliderComponent>();
+                ReadVec3(j, "center", c.center);
+                if (j.contains("radius")) c.radius = j["radius"].get<float>();
+            }
+            break;
+        case ignite::CompType_CapsuleCollider:
+            if (e.HasComponent<ignite::CapsuleColliderComponent>())
+            {
+                auto &c = e.GetComponent<ignite::CapsuleColliderComponent>();
+                ReadVec3(j, "center", c.center);
+                if (j.contains("radius")) c.radius = j["radius"].get<float>();
+                if (j.contains("height")) c.height = j["height"].get<float>();
+            }
+            break;
+        case ignite::CompType_MeshCollider:
+            if (e.HasComponent<ignite::MeshColliderComponent>())
+            {
+                auto &c = e.GetComponent<ignite::MeshColliderComponent>();
+                ReadVec3(j, "center", c.center);
+                if (j.contains("convex")) c.convex = j["convex"].get<bool>();
+            }
+            break;
+        case ignite::CompType_HeightFieldCollider:
+            if (e.HasComponent<ignite::HeightFieldColliderComponent>())
+            {
+                auto &c = e.GetComponent<ignite::HeightFieldColliderComponent>();
+                ReadVec3(j, "center", c.center);
+                ReadVec3(j, "scale", c.scale);
+            }
+            break;
+        case ignite::CompType_CharacterController:
+            if (e.HasComponent<ignite::CharacterControllerComponent>())
+            {
+                auto &c = e.GetComponent<ignite::CharacterControllerComponent>();
+                ReadVec3(j, "center", c.center);
+                if (j.contains("radius")) c.radius = j["radius"].get<float>();
+                if (j.contains("height")) c.height = j["height"].get<float>();
+                if (j.contains("maxStepHeight")) c.maxStepHeight = j["maxStepHeight"].get<float>();
+                if (j.contains("maxSlopeAngle")) c.maxSlopeAngle = j["maxSlopeAngle"].get<float>();
+                if (j.contains("mass")) c.mass = j["mass"].get<float>();
+                if (j.contains("friction")) c.friction = j["friction"].get<float>();
+                if (j.contains("gravityFactor")) c.gravityFactor = j["gravityFactor"].get<float>();
+            }
+            break;
+        case ignite::CompType_PhysicsJoint:
+            if (e.HasComponent<ignite::PhysicsJointComponent>())
+            {
+                auto &c = e.GetComponent<ignite::PhysicsJointComponent>();
+                if (j.contains("connectedEntity")) c.connectedEntity = ignite::UUID(j["connectedEntity"].get<uint64_t>());
+                if (j.contains("type")) c.desc.type = static_cast<ignite::physics::JointType>(std::clamp(j["type"].get<int>(), 0, 7));
+                if (j.contains("enabled")) c.desc.enabled = j["enabled"].get<bool>();
+                if (j.contains("autoConfigureConnected")) c.desc.autoConfigureConnected = j["autoConfigureConnected"].get<bool>();
+                ReadVec3(j, "localAnchorA", c.desc.localAnchorA);
+                ReadVec3(j, "localAnchorB", c.desc.localAnchorB);
+                if (j.contains("breakForce")) c.desc.breakForce = j["breakForce"].get<float>();
+                if (j.contains("breakTorque")) c.desc.breakTorque = j["breakTorque"].get<float>();
+                if (j.contains("enableLimits")) c.desc.enableLimits = j["enableLimits"].get<bool>();
+                if (j.contains("limitsMin")) c.desc.limitsMin = j["limitsMin"].get<float>();
+                if (j.contains("limitsMax")) c.desc.limitsMax = j["limitsMax"].get<float>();
+                if (j.contains("enableSpring")) c.desc.enableSpring = j["enableSpring"].get<bool>();
+                if (j.contains("springFrequency")) c.desc.springFrequency = j["springFrequency"].get<float>();
+                if (j.contains("springDamping")) c.desc.springDamping = j["springDamping"].get<float>();
+            }
+            break;
+        case ignite::CompType_Vehicle:
+            if (e.HasComponent<ignite::VehicleComponent>() && j.contains("enabled"))
+                e.GetComponent<ignite::VehicleComponent>().enabled = j["enabled"].get<bool>();
+            break;
+        case ignite::CompType_Ragdoll:
+            if (e.HasComponent<ignite::RagdollComponent>())
+            {
+                auto &c = e.GetComponent<ignite::RagdollComponent>();
+                if (j.contains("active")) c.active = j["active"].get<bool>();
+                if (j.contains("totalMass")) c.totalMass = j["totalMass"].get<float>();
+                if (j.contains("blendWeight")) c.blendWeight = j["blendWeight"].get<float>();
+                if (j.contains("physicsLayer")) c.physicsLayer = j["physicsLayer"].get<uint32_t>();
+            }
+            break;
+        case ignite::CompType_Rigidbody2D:
+            if (e.HasComponent<ignite::Rigidbody2DComponent>())
+            {
+                auto &c = e.GetComponent<ignite::Rigidbody2DComponent>();
+                if (j.contains("bodyType")) c.bodyType = static_cast<ignite::physics::BodyType>(std::clamp(j["bodyType"].get<int>(), 0, 2));
+                if (j.contains("gravityScale")) c.gravityScale = j["gravityScale"].get<float>();
+                if (j.contains("linearDamping")) c.linearDamping = j["linearDamping"].get<float>();
+                if (j.contains("angularDamping")) c.angularDamping = j["angularDamping"].get<float>();
+                if (j.contains("fixedRotation")) c.fixedRotation = j["fixedRotation"].get<bool>();
+                if (j.contains("isAwake")) c.isAwake = j["isAwake"].get<bool>();
+                if (j.contains("isEnabled")) c.isEnabled = j["isEnabled"].get<bool>();
+                if (j.contains("enableSleeping")) c.enableSleeping = j["enableSleeping"].get<bool>();
+            }
+            break;
+        case ignite::CompType_BoxCollider2D:
+            if (e.HasComponent<ignite::BoxCollider2DComponent>())
+            {
+                auto &c = e.GetComponent<ignite::BoxCollider2DComponent>();
+                ReadVec2(j, "offset", c.offset);
+                ReadVec2(j, "size", c.size);
+                if (j.contains("density")) c.density = j["density"].get<float>();
+                if (j.contains("friction")) c.friction = j["friction"].get<float>();
+                if (j.contains("restitution")) c.restitution = j["restitution"].get<float>();
+                if (j.contains("isSensor")) c.isSensor = j["isSensor"].get<bool>();
+            }
+            break;
+        case ignite::CompType_CircleCollider2D:
+            if (e.HasComponent<ignite::CircleCollider2DComponent>())
+            {
+                auto &c = e.GetComponent<ignite::CircleCollider2DComponent>();
+                ReadVec2(j, "center", c.center);
+                if (j.contains("radius")) c.radius = j["radius"].get<float>();
+                if (j.contains("density")) c.density = j["density"].get<float>();
+                if (j.contains("friction")) c.friction = j["friction"].get<float>();
+                if (j.contains("restitution")) c.restitution = j["restitution"].get<float>();
+                if (j.contains("isSensor")) c.isSensor = j["isSensor"].get<bool>();
+            }
+            break;
+        case ignite::CompType_Animator2D:
+            if (e.HasComponent<ignite::Animator2DComponent>() && j.contains("controllerHandle"))
+                e.GetComponent<ignite::Animator2DComponent>().controllerHandle = ignite::AssetHandle(j["controllerHandle"].get<uint64_t>());
+            break;
+        case ignite::CompType_AudioSource:
+            if (e.HasComponent<ignite::AudioSourceComponent>())
+            {
+                auto &c = e.GetComponent<ignite::AudioSourceComponent>();
+                if (j.contains("handle")) c.handle = ignite::AssetHandle(j["handle"].get<uint64_t>());
+                if (j.contains("volume")) c.volume = j["volume"].get<float>();
+                if (j.contains("pitch")) c.pitch = j["pitch"].get<float>();
+                if (j.contains("pan")) c.pan = j["pan"].get<float>();
+                if (j.contains("playOnStart")) c.playOnStart = j["playOnStart"].get<bool>();
+                if (j.contains("loop")) c.loop = j["loop"].get<bool>();
+                if (j.contains("spatial")) c.spatial = j["spatial"].get<bool>();
+                if (j.contains("minDistance")) c.minDistance = j["minDistance"].get<float>();
+                if (j.contains("maxDistance")) c.maxDistance = j["maxDistance"].get<float>();
+                if (j.contains("mixerBus")) c.mixerBus = j["mixerBus"].get<std::string>();
+                if (j.contains("enableOcclusion")) c.enableOcclusion = j["enableOcclusion"].get<bool>();
+                if (j.contains("occlusionStrength")) c.occlusionStrength = j["occlusionStrength"].get<float>();
+            }
+            break;
+        case ignite::CompType_AudioListener:
+            if (e.HasComponent<ignite::AudioListenerComponent>())
+            {
+                auto &c = e.GetComponent<ignite::AudioListenerComponent>();
+                if (j.contains("enabled")) c.enabled = j["enabled"].get<bool>();
+                if (j.contains("primary")) c.primary = j["primary"].get<bool>();
+                if (j.contains("dopplerScale")) c.dopplerScale = j["dopplerScale"].get<float>();
+                if (j.contains("distanceFactor")) c.distanceFactor = j["distanceFactor"].get<float>();
+                if (j.contains("rolloffScale")) c.rolloffScale = j["rolloffScale"].get<float>();
+            }
+            break;
+        case ignite::CompType_Script:
+            if (e.HasComponent<ignite::ScriptComponent>() && j.contains("className"))
+                e.GetComponent<ignite::ScriptComponent>().className = j["className"].get<std::string>();
+            break;
+        case ignite::CompType_LuaScript:
+            if (e.HasComponent<ignite::LuaScriptComponent>() && j.contains("scriptHandle"))
+                e.GetComponent<ignite::LuaScriptComponent>().scriptHandle = ignite::AssetHandle(j["scriptHandle"].get<uint64_t>());
+            break;
+        case ignite::CompType_Terrain:
+            if (e.HasComponent<ignite::TerrainComponent>())
+            {
+                auto &c = e.GetComponent<ignite::TerrainComponent>();
+                if (j.contains("resolution")) c.resolution = j["resolution"].get<uint32_t>();
+                if (j.contains("worldSize")) c.worldSize = j["worldSize"].get<float>();
+                if (j.contains("maxHeight")) c.maxHeight = j["maxHeight"].get<float>();
+                if (j.contains("noiseFrequency")) c.noiseFrequency = j["noiseFrequency"].get<float>();
+                if (j.contains("noiseSeed")) c.noiseSeed = j["noiseSeed"].get<int>();
+                if (j.contains("lodLevels")) c.lodLevels = j["lodLevels"].get<uint32_t>();
+                if (j.contains("lodMaxPixelError")) c.lodMaxPixelError = j["lodMaxPixelError"].get<float>();
+                if (j.contains("lodBias")) c.lodBias = j["lodBias"].get<float>();
+                if (j.contains("enableFrustumCulling")) c.enableFrustumCulling = j["enableFrustumCulling"].get<bool>();
+                if (j.contains("enableHiZCulling")) c.enableHiZCulling = j["enableHiZCulling"].get<bool>();
+                if (j.contains("foliageEnabled")) c.foliageEnabled = j["foliageEnabled"].get<bool>();
+                if (j.contains("heightmapHandle")) c.heightmapHandle = ignite::AssetHandle(j["heightmapHandle"].get<uint64_t>());
+                if (j.contains("materialHandle")) c.materialHandle = ignite::AssetHandle(j["materialHandle"].get<uint64_t>());
+            }
+            break;
+        case ignite::CompType_ParticleSystem:
+            if (e.HasComponent<ignite::ParticleSystemComponent>())
+            {
+                auto &c = e.GetComponent<ignite::ParticleSystemComponent>();
+                if (j.contains("isPlaying")) c.isPlaying = j["isPlaying"].get<bool>();
+                if (j.contains("type")) c.settings.type = static_cast<ignite::ParticleEmitterType>(std::clamp(j["type"].get<int>(), 0, 4));
+                if (j.contains("blendMode")) c.settings.blendMode = static_cast<ignite::ParticleBlendMode>(std::clamp(j["blendMode"].get<int>(), 0, 1));
+                if (j.contains("maxParticles")) c.settings.maxParticles = std::clamp(j["maxParticles"].get<uint32_t>(), 10u, 100000u);
+                if (j.contains("emissionRate")) c.settings.emissionRate = j["emissionRate"].get<float>();
+                if (j.contains("lifetimeMin")) c.settings.lifetimeMin = j["lifetimeMin"].get<float>();
+                if (j.contains("lifetimeMax")) c.settings.lifetimeMax = j["lifetimeMax"].get<float>();
+                if (j.contains("drag")) c.settings.drag = j["drag"].get<float>();
+                if (j.contains("spawnRadius")) c.settings.spawnRadius = j["spawnRadius"].get<float>();
+                ReadVec4(j, "startColor", c.settings.startColor);
+                ReadVec4(j, "endColor", c.settings.endColor);
+                ReadVec2(j, "startSize", c.settings.startSize);
+                ReadVec2(j, "endSize", c.settings.endSize);
+                ReadVec3(j, "acceleration", c.settings.acceleration);
+                if (j.contains("textureHandle")) c.settings.textureHandle = ignite::AssetHandle(j["textureHandle"].get<uint64_t>());
+            }
+            break;
+        case ignite::CompType_NetworkIdentity:
+            if (e.HasComponent<ignite::NetworkIdentityComponent>())
+            {
+                auto &c = e.GetComponent<ignite::NetworkIdentityComponent>();
+                if (j.contains("isLocalPlayer")) c.isLocalPlayer = j["isLocalPlayer"].get<bool>();
+                if (j.contains("replicate")) c.replicate = j["replicate"].get<bool>();
+                if (j.contains("prefab")) c.prefab = j["prefab"].get<std::string>();
+            }
+            break;
+        case ignite::CompType_NavMesh:
+            if (e.HasComponent<ignite::NavMeshComponent>())
+            {
+                auto &c = e.GetComponent<ignite::NavMeshComponent>();
+                if (j.contains("drawDebug")) c.drawDebug = j["drawDebug"].get<bool>();
+                if (j.contains("autoBakeOnStart")) c.autoBakeOnStart = j["autoBakeOnStart"].get<bool>();
+                if (j.contains("cellSize")) c.settings.cellSize = j["cellSize"].get<float>();
+                if (j.contains("agentRadius")) c.settings.agentRadius = j["agentRadius"].get<float>();
+                if (j.contains("agentHeight")) c.settings.agentHeight = j["agentHeight"].get<float>();
+                if (j.contains("maxSlopeDegrees")) c.settings.maxSlopeDegrees = j["maxSlopeDegrees"].get<float>();
+                if (j.contains("maxStepHeight")) c.settings.maxStepHeight = j["maxStepHeight"].get<float>();
+                ReadVec3(j, "boundsMin", c.settings.boundsMin);
+                ReadVec3(j, "boundsMax", c.settings.boundsMax);
+            }
+            break;
+        case ignite::CompType_NavAgent:
+            if (e.HasComponent<ignite::NavAgentComponent>())
+            {
+                auto &c = e.GetComponent<ignite::NavAgentComponent>();
+                if (j.contains("radius")) c.radius = j["radius"].get<float>();
+                if (j.contains("height")) c.height = j["height"].get<float>();
+                if (j.contains("maxSpeed")) c.maxSpeed = j["maxSpeed"].get<float>();
+                if (j.contains("acceleration")) c.acceleration = j["acceleration"].get<float>();
+                if (j.contains("stoppingDistance")) c.stoppingDistance = j["stoppingDistance"].get<float>();
+                if (j.contains("avoidanceWeight")) c.avoidanceWeight = j["avoidanceWeight"].get<float>();
+                if (j.contains("autoRotate")) c.autoRotate = j["autoRotate"].get<bool>();
+                if (j.contains("useRootMotion")) c.useRootMotion = j["useRootMotion"].get<bool>();
+                if (j.contains("angularSpeed")) c.angularSpeed = j["angularSpeed"].get<float>();
+                if (j.contains("drawDebug")) c.drawDebug = j["drawDebug"].get<bool>();
+            }
+            break;
+        case ignite::CompType_BehaviorTree:
+            if (e.HasComponent<ignite::BehaviorTreeComponent>())
+            {
+                auto &c = e.GetComponent<ignite::BehaviorTreeComponent>();
+                if (j.contains("enabled")) c.enabled = j["enabled"].get<bool>();
+                if (j.contains("tickInterval")) c.tickInterval = j["tickInterval"].get<float>();
+                if (j.contains("treeName")) c.treeName = j["treeName"].get<std::string>();
+            }
+            break;
+        case ignite::CompType_Decal:
+            if (e.HasComponent<ignite::DecalComponent>())
+            {
+                auto &c = e.GetComponent<ignite::DecalComponent>();
+                if (j.contains("albedoTexture")) c.albedoTexture = ignite::AssetHandle(j["albedoTexture"].get<uint64_t>());
+                if (j.contains("normalTexture")) c.normalTexture = ignite::AssetHandle(j["normalTexture"].get<uint64_t>());
+                if (j.contains("roughnessTexture")) c.roughnessTexture = ignite::AssetHandle(j["roughnessTexture"].get<uint64_t>());
+                ReadVec4(j, "tint", c.tint);
+                ReadVec3(j, "boxExtents", c.boxExtents);
+                if (j.contains("opacity")) c.opacity = j["opacity"].get<float>();
+                if (j.contains("roughnessOverride")) c.roughnessOverride = j["roughnessOverride"].get<float>();
+                if (j.contains("metallicOverride")) c.metallicOverride = j["metallicOverride"].get<float>();
+                if (j.contains("angleFadeThreshold")) c.angleFadeThreshold = j["angleFadeThreshold"].get<float>();
+                if (j.contains("visible")) c.visible = j["visible"].get<bool>();
+            }
+            break;
+        default:
+            return false;
+        }
+
+        scene->SetDirtyFlag(true);
+        ignite::EditorHostLayer::BumpSceneRevision();
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+IGN_API bool Ignite_Component_Action(uint64_t uuid, int componentType, const char *action, const char * /*argJson*/)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || uuid == 0 || !action)
+        return false;
+    ignite::Entity e = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(uuid));
+    if (!e.IsValid())
+        return false;
+
+    const std::string act(action);
+    if (componentType == ignite::CompType_ParticleSystem && e.HasComponent<ignite::ParticleSystemComponent>())
+    {
+        auto &ps = e.GetComponent<ignite::ParticleSystemComponent>();
+        if (act == "preset_fire") { ps.settings = ignite::ParticleEmitterSettings::CreateFire(); return true; }
+        if (act == "preset_smoke") { ps.settings = ignite::ParticleEmitterSettings::CreateSmoke(); return true; }
+        if (act == "play") { ps.isPlaying = true; return true; }
+        if (act == "pause") { ps.isPlaying = false; return true; }
+    }
+    if (componentType == ignite::CompType_StaticMesh && act == "decompose")
+    {
+        return Ignite_Scene_ExtractMeshParts(uuid);
+    }
+    if (componentType == ignite::CompType_SkeletalMesh && act == "decompose")
+    {
+        return Ignite_Scene_ExtractMeshParts(uuid);
+    }
+    if (componentType == ignite::CompType_IrradianceVolume && act == "bake_gi")
+    {
+        return Ignite_GI_StartBake();
+    }
+    if (componentType == ignite::CompType_ReflectionProbe && act == "bake_probes")
+    {
+        return Ignite_GI_BakeReflectionProbes();
+    }
+    return false;
+}
+
+// ======================================
+// M8/M9 Hosted Asset Editors API
+// ======================================
+
+IGN_API bool Ignite_AssetEditor_Open(uint64_t handle)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->OpenAssetEditor(handle) : false;
+}
+
+IGN_API bool Ignite_AssetEditor_Close(uint64_t handle, bool save)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->CloseAssetEditor(handle, save) : false;
+}
+
+IGN_API bool Ignite_AssetEditor_Save(uint64_t handle)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->SaveAssetEditor(handle) : false;
+}
+
+IGN_API const char *Ignite_AssetEditor_GetStateJson(uint64_t handle)
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetAssetEditorStateJson(handle) : "{}";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_AssetEditor_SetStateJson(uint64_t handle, const char *json)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->SetAssetEditorStateJson(handle, json) : false;
+}
+
+IGN_API bool Ignite_AssetEditor_Action(uint64_t handle, const char *action, const char *payloadJson)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->AssetEditorAction(handle, action, payloadJson) : false;
+}
+
+IGN_API bool Ignite_AssetEditor_Undo(uint64_t handle)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->UndoAssetEditor(handle) : false;
+}
+
+IGN_API bool Ignite_AssetEditor_Redo(uint64_t handle)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->RedoAssetEditor(handle) : false;
+}
+
+IGN_API const char *Ignite_AssetEditor_GetUndoInfoJson(uint64_t handle)
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetAssetEditorUndoInfoJson(handle)
+        : R"({"canUndo":false,"canRedo":false,"undoCount":0,"redoCount":0,"memoryBytes":0})";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API void Ignite_AssetEditor_ResizePreview(uint64_t handle, uint32_t width, uint32_t height)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->ResizeAssetEditorPreview(handle, width, height);
+}
+
+IGN_API bool Ignite_AssetEditor_GetPreviewSurfaceInfo(uint64_t handle, IgniteSharedSurfaceInfo *outInfo)
+{
+    if (!outInfo || !s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+    ignite::DeviceManager::SharedSurfaceInfo info{};
+    if (!s_EmbeddedApp->GetEditorHostLayer()->GetAssetEditorPreviewSurfaceInfo(handle, info))
+        return false;
+    outInfo->sharedTextureHandle = info.sharedTextureHandle;
+    outInfo->sharedFenceHandle = info.sharedFenceHandle;
+    outInfo->fenceValue = info.fenceValue;
+    outInfo->surfaceGeneration = info.surfaceGeneration;
+    outInfo->width = info.width;
+    outInfo->height = info.height;
+    outInfo->dxgiFormat = info.dxgiFormat;
+    outInfo->bufferIndex = info.bufferIndex;
+    return true;
+}
+
+IGN_API void Ignite_AssetEditor_PreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->HandleAssetEditorPreviewInput(handle, eventType, x, y, dx, dy, buttons);
 }
 
 }

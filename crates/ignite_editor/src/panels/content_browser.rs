@@ -5,18 +5,26 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use std::sync::Arc;
+
 use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Styled, Window, div, prelude::*, px,
+    ObjectFit, ParentElement, RenderImage, ScrollHandle, Styled, Window, div, img, prelude::*, px,
 };
 
 use crate::engine::EngineBridge;
+use crate::panels::asset_importer::AssetImporterState;
 use crate::panels::inspector::InspectorTarget;
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
 use crate::ui::overlay::OverlayState;
+use crate::ui::popover::{
+    PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, new_trigger_bounds_map,
+    track_trigger_bounds,
+};
+use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_FOLDER, ACCENT_MATERIAL, ACCENT_MESH, ACCENT_PREFAB,
@@ -40,13 +48,23 @@ pub struct ContentBrowserPanel {
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
+    importer_state: Option<Rc<RefCell<AssetImporterState>>>,
     root_dir: Option<PathBuf>,
     current_dir: Option<PathBuf>,
+    nav_back: Vec<PathBuf>,
+    nav_forward: Vec<PathBuf>,
     selected_path: Option<PathBuf>,
     entries: Vec<AssetEntry>,
+    path_to_handle: HashMap<String, u64>,
+    thumb_cache: HashMap<u64, Option<Arc<RenderImage>>>,
+    recursive: bool,
+    thumb_size: u8,
     tree_state: Rc<RefCell<TreeState>>,
+    grid_scroll_handle: ScrollHandle,
+    trigger_bounds: TriggerBoundsMap,
     search_input: Option<Entity<TextInput>>,
     needs_rescan: Rc<RefCell<bool>>,
+    on_open_asset: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
 }
 
 impl ContentBrowserPanel {
@@ -58,13 +76,23 @@ impl ContentBrowserPanel {
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
+            importer_state: None,
             root_dir: None,
             current_dir: None,
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
             selected_path: None,
             entries: Vec::new(),
+            path_to_handle: HashMap::new(),
+            thumb_cache: HashMap::new(),
+            recursive: false,
+            thumb_size: 1,
             tree_state: Rc::new(RefCell::new(TreeState::default())),
+            grid_scroll_handle: ScrollHandle::new(),
+            trigger_bounds: new_trigger_bounds_map(),
             search_input: None,
             needs_rescan: Rc::new(RefCell::new(false)),
+            on_open_asset: None,
         };
         panel.sync_project_root();
         panel
@@ -72,6 +100,49 @@ impl ContentBrowserPanel {
 
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
+    }
+
+    pub fn set_on_open_asset(&mut self, cb: Rc<dyn Fn(u64, &mut Window, &mut App)>) {
+        self.on_open_asset = Some(cb);
+    }
+
+    pub fn set_importer(&mut self, importer: Rc<RefCell<AssetImporterState>>) {
+        self.importer_state = Some(importer);
+    }
+
+    pub fn navigate_to(&mut self, dir: PathBuf) {
+        if self.current_dir.as_ref() == Some(&dir) {
+            return;
+        }
+        if let Some(cur) = self.current_dir.take() {
+            self.nav_back.push(cur);
+            if self.nav_back.len() > 32 {
+                self.nav_back.remove(0);
+            }
+        }
+        self.nav_forward.clear();
+        self.current_dir = Some(dir);
+        self.rescan();
+    }
+
+    pub fn go_back(&mut self) {
+        if let Some(prev) = self.nav_back.pop() {
+            if let Some(cur) = self.current_dir.take() {
+                self.nav_forward.push(cur);
+            }
+            self.current_dir = Some(prev);
+            self.rescan();
+        }
+    }
+
+    pub fn go_forward(&mut self) {
+        if let Some(next) = self.nav_forward.pop() {
+            if let Some(cur) = self.current_dir.take() {
+                self.nav_back.push(cur);
+            }
+            self.current_dir = Some(next);
+            self.rescan();
+        }
     }
 
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
@@ -116,36 +187,73 @@ impl ContentBrowserPanel {
 
     pub fn rescan(&mut self) {
         self.entries.clear();
-        let Some(dir) = &self.current_dir else {
-            return;
-        };
-        let Ok(read_dir) = std::fs::read_dir(dir) else {
+        self.path_to_handle.clear();
+        for item in self.engine.borrow().asset_registry_list_json() {
+            if let (Some(h), Some(p)) = (
+                item.get("handle").and_then(|v| v.as_u64()),
+                item.get("path").and_then(|v| v.as_str()),
+            ) {
+                self.path_to_handle
+                    .insert(p.replace('\\', "/").to_ascii_lowercase(), h);
+            }
+        }
+        let Some(dir) = self.current_dir.clone() else {
             return;
         };
         let mut items: Vec<AssetEntry> = Vec::new();
-        for entry in read_dir.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                continue;
-            }
-            let is_dir = path.is_dir();
-            let (tag, icon, accent) = asset_visuals(&path, is_dir);
-            items.push(AssetEntry {
-                name,
-                path,
-                is_dir,
-                tag,
-                icon,
-                accent,
-            });
-        }
+        collect_entries_in_dir(&dir, self.recursive, &mut items);
         items.sort_by(|a, b| {
             b.is_dir
                 .cmp(&a.is_dir)
                 .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
         });
         self.entries = items;
+    }
+
+    fn resolve_handle_for_path(&self, path: &Path) -> u64 {
+        let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        if let Some(root) = &self.root_dir {
+            if let Some(assets_parent) = root.parent() {
+                if let Ok(rel) = path.strip_prefix(assets_parent) {
+                    let rel_norm = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                    if let Some(&h) = self.path_to_handle.get(&rel_norm) {
+                        return h;
+                    }
+                }
+            }
+        }
+        for (k, &h) in &self.path_to_handle {
+            if norm.ends_with(k) {
+                return h;
+            }
+        }
+        0
+    }
+
+    fn get_or_poll_thumbnail(&mut self, handle: u64) -> Option<Arc<RenderImage>> {
+        if handle == 0 {
+            return None;
+        }
+        if let Some(cached) = self.thumb_cache.get(&handle) {
+            return cached.clone();
+        }
+        match self.engine.borrow().get_thumbnail_rgba(handle) {
+            Ok(Some((w, h, rgba))) => {
+                if let Some(buf) = image::RgbaImage::from_raw(w, h, rgba) {
+                    let ri = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]));
+                    self.thumb_cache.insert(handle, Some(ri.clone()));
+                    Some(ri)
+                } else {
+                    self.thumb_cache.insert(handle, None);
+                    None
+                }
+            }
+            Ok(None) => None, // still pending in ThumbnailGenerator
+            Err(()) => {
+                self.thumb_cache.insert(handle, None);
+                None
+            }
+        }
     }
 
     fn collect_folder_tree_rows(&self) -> (Vec<TreeRow>, HashMap<u64, PathBuf>) {
@@ -314,8 +422,7 @@ impl ContentBrowserPanel {
             on_select: Rc::new(move |uid, _, _, _, cx| {
                 if let Some(path) = fmap_select.get(&uid).cloned() {
                     view_toggle.update(cx, |cb, cx| {
-                        cb.current_dir = Some(path);
-                        cb.rescan();
+                        cb.navigate_to(path);
                         cx.notify();
                     });
                 }
@@ -327,11 +434,11 @@ impl ContentBrowserPanel {
                 }
                 cx.refresh_windows();
             }),
+            on_toggle_visibility: None,
             on_activate: Rc::new(move |uid, _, cx| {
                 if let Some(path) = folder_map.get(&uid).cloned() {
                     view_entity.update(cx, |cb, cx| {
-                        cb.current_dir = Some(path);
-                        cb.rescan();
+                        cb.navigate_to(path);
                         cx.notify();
                     });
                 }
@@ -413,10 +520,31 @@ impl ContentBrowserPanel {
         let eng_bg = self.engine.clone();
         let ov_bg = self.overlay.clone();
         let rescan_bg = self.needs_rescan.clone();
-        let cur_dir_btn = self.current_dir.clone();
-        let eng_btn = self.engine.clone();
-        let ov_btn = self.overlay.clone();
-        let rescan_btn = self.needs_rescan.clone();
+        let cur_dir_create = self.current_dir.clone();
+        let eng_create = self.engine.clone();
+        let rescan_create = self.needs_rescan.clone();
+        let can_back = !self.nav_back.is_empty();
+        let can_fwd = !self.nav_forward.is_empty();
+        let (tile_w, tile_h, thumb_h) = match self.thumb_size {
+            0 => (86.0_f32, 74.0_f32, 34.0_f32),
+            2 => (138.0_f32, 118.0_f32, 74.0_f32),
+            _ => (110.0_f32, 96.0_f32, 54.0_f32),
+        };
+
+        let tile_metas: Vec<(AssetEntry, u64, Option<Arc<RenderImage>>)> = visible_entries
+            .iter()
+            .map(|e| {
+                let h = if e.is_dir {
+                    0
+                } else {
+                    self.resolve_handle_for_path(&e.path)
+                };
+                let thumb = self.get_or_poll_thumbnail(h);
+                (e.clone(), h, thumb)
+            })
+            .collect();
+
+        let items_count = tile_metas.len();
 
         div()
             .size_full()
@@ -424,7 +552,7 @@ impl ContentBrowserPanel {
             .flex_col()
             .bg(c(PANEL_BG))
             .font_family(FONT_UI)
-            // Toolbar: navigation breadcrumbs + search + actions
+            // Toolbar: Back/Forward/Up + breadcrumbs + search + size/recursive + Create + Import
             .child(
                 div()
                     .h(px(30.0))
@@ -443,16 +571,35 @@ impl ContentBrowserPanel {
                             .gap_1()
                             .min_w_0()
                             .child(
+                                icon_button("cb-back", Icon::ArrowLeft, false, 20.0).when(
+                                    can_back,
+                                    |s| {
+                                        s.on_click(cx.listener(|this, _, _, cx| {
+                                            this.go_back();
+                                            cx.notify();
+                                        }))
+                                    },
+                                ),
+                            )
+                            .child(
+                                icon_button("cb-fwd", Icon::ArrowRight, false, 20.0).when(
+                                    can_fwd,
+                                    |s| {
+                                        s.on_click(cx.listener(|this, _, _, cx| {
+                                            this.go_forward();
+                                            cx.notify();
+                                        }))
+                                    },
+                                ),
+                            )
+                            .child(
                                 icon_button("cb-up", Icon::ArrowUp, false, 20.0).when(
                                     can_up,
                                     |s| {
                                         s.on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(cur) = &this.current_dir {
-                                                if let Some(parent) = cur.parent() {
-                                                    this.current_dir = Some(parent.to_path_buf());
-                                                    this.rescan();
-                                                    cx.notify();
-                                                }
+                                            if let Some(cur) = self_parent_dir(&this.current_dir) {
+                                                this.navigate_to(cur);
+                                                cx.notify();
                                             }
                                         }))
                                     },
@@ -472,8 +619,7 @@ impl ContentBrowserPanel {
                                     .cursor_pointer()
                                     .hover(|s| s.bg(c(BTN_BG)).text_color(c(TEXT)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.current_dir = Some(path.clone());
-                                        this.rescan();
+                                        this.navigate_to(path.clone());
                                         cx.notify();
                                     }))
                                     .child(label)
@@ -484,42 +630,96 @@ impl ContentBrowserPanel {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
-                            .child(div().w(px(150.0)).child(search_el))
+                            .gap_1()
+                            .child(div().w(px(140.0)).child(search_el))
+                            .child(
+                                icon_button("cb-rec", Icon::Layers, self.recursive, 20.0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.recursive = !this.recursive;
+                                        this.rescan();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                ui_button(
+                                    "cb-thumb-sz",
+                                    match self.thumb_size {
+                                        0 => "S",
+                                        2 => "L",
+                                        _ => "M",
+                                    },
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Xs,
+                                    Some(Icon::Grid2x2),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.thumb_size = (this.thumb_size + 1) % 3;
+                                    cx.notify();
+                                })),
+                            )
                             .child(
                                 div()
                                     .text_size(font_xs())
                                     .text_color(c(TEXT_MUTED))
-                                    .child(format!("{} items", visible_entries.len())),
+                                    .child(format!("{items_count}")),
                             )
-                            .when_some(cur_dir_btn, |d, dir| {
+                            .when_some(cur_dir_create, |d, dir| {
+                                let eng_c = eng_create.clone();
+                                let res_c = rescan_create.clone();
                                 d.child(
-                                    icon_button("cb-new-folder", Icon::FolderPlus, false, 20.0)
-                                        .on_click(move |_, window, cx| {
-                                            ContentBrowserPanel::open_new_folder_modal(
-                                                dir.clone(),
-                                                eng_btn.clone(),
-                                                ov_btn.clone(),
-                                                rescan_btn.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }),
+                                    ui_button(
+                                        "cb-create-menu",
+                                        "Create",
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Xs,
+                                        Some(Icon::Plus),
+                                    )
+                                    .relative()
+                                    .child(track_trigger_bounds("cb-create", self.trigger_bounds.clone()))
+                                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                                        let items = build_asset_create_menu(
+                                            dir.clone(),
+                                            eng_c.clone(),
+                                            this.overlay.clone(),
+                                            res_c.clone(),
+                                        );
+                                        let bounds = get_trigger_bounds(
+                                            &this.trigger_bounds,
+                                            "cb-create",
+                                            ev.position(),
+                                        );
+                                        this.overlay.borrow_mut().open_anchored_menu(
+                                            bounds,
+                                            PopoverPlacement::BottomEnd,
+                                            items,
+                                        );
+                                        cx.notify();
+                                    })),
                                 )
                             })
                             .child(
                                 ui_button(
-                                    "cb-refresh",
-                                    "Refresh",
-                                    ButtonVariant::Secondary,
+                                    "cb-import-btn",
+                                    "Import...",
+                                    ButtonVariant::Primary,
                                     ButtonSize::Xs,
-                                    Some(Icon::RefreshCw),
+                                    Some(Icon::FilePlus),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.engine.borrow().asset_manager_refresh();
-                                    this.rescan();
+                                    if let Some(imp) = &this.importer_state {
+                                        imp.borrow_mut().open(this.current_dir.clone(), &this.engine.borrow());
+                                    }
                                     cx.notify();
                                 })),
+                            )
+                            .child(
+                                icon_button("cb-refresh", Icon::RefreshCw, false, 20.0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.thumb_cache.clear();
+                                        this.engine.borrow().asset_manager_refresh();
+                                        this.rescan();
+                                        cx.notify();
+                                    })),
                             ),
                     ),
             )
@@ -540,51 +740,52 @@ impl ContentBrowserPanel {
                     )
                     .child(
                         div()
-                            .id("cb-grid")
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .overflow_y_scroll()
-                            .p_2()
-                            .flex()
-                            .flex_wrap()
-                            .content_start()
-                            .gap_2()
-                            .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
+                            .child(scroll_area(
+                                "cb-grid-scroll",
+                                &self.grid_scroll_handle,
+                                AxisMode::Vertical,
+                                div()
+                                    .id("cb-grid")
+                                    .w_full()
+                                    .min_h_full()
+                                    .p_2()
+                                    .flex()
+                                    .flex_wrap()
+                                    .content_start()
+                                    .gap_2()
+                                    .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
                                 let Some(dir) = cur_dir_bg.clone() else {
                                     return;
                                 };
-                                let eng_n = eng_bg.clone();
                                 let eng_r = eng_bg.clone();
-                                let ov_n = ov_bg.clone();
-                                let res_n = rescan_bg.clone();
                                 let res_r = rescan_bg.clone();
                                 let d_exp = dir.clone();
-                                let items = vec![
-                                    MenuItem::action("New Folder...", move |win, cx| {
-                                        ContentBrowserPanel::open_new_folder_modal(
-                                            dir.clone(),
-                                            eng_n.clone(),
-                                            ov_n.clone(),
-                                            res_n.clone(),
-                                            win,
-                                            cx,
-                                        );
-                                    })
-                                    .with_icon(Icon::FolderPlus, None),
+                                let mut items = build_asset_create_menu(
+                                    dir.clone(),
+                                    eng_bg.clone(),
+                                    ov_bg.clone(),
+                                    rescan_bg.clone(),
+                                );
+                                items.push(MenuItem::Separator);
+                                items.push(
                                     MenuItem::action("Refresh", move |_, cx| {
                                         eng_r.borrow().asset_manager_refresh();
                                         *res_r.borrow_mut() = true;
                                         cx.refresh_windows();
                                     })
                                     .with_icon(Icon::RefreshCw, None),
+                                );
+                                items.push(
                                     MenuItem::action("Open in Explorer", move |_, _| {
                                         let _ = std::process::Command::new("explorer")
                                             .arg(&d_exp)
                                             .spawn();
                                     })
                                     .with_icon(Icon::ExternalLink, None),
-                                ];
+                                );
                                 ov_bg.borrow_mut().open_context_menu(ev.position, items);
                                 cx.refresh_windows();
                             })
@@ -596,7 +797,7 @@ impl ContentBrowserPanel {
                                         .child("Open a project to browse assets."),
                                 )
                             })
-                            .children(visible_entries.into_iter().enumerate().map(|(idx, entry)| {
+                            .children(tile_metas.into_iter().enumerate().map(|(idx, (entry, asset_handle, thumb_opt))| {
                                 let is_selected = selected_path.as_ref() == Some(&entry.path);
                                 let path = entry.path.clone();
                                 let path_ctx = entry.path.clone();
@@ -606,13 +807,17 @@ impl ContentBrowserPanel {
                                 let ov_item = self.overlay.clone();
                                 let rescan_item = self.needs_rescan.clone();
                                 let view_item = cx.entity().clone();
+                                let e_name_drag = entry.name.clone();
+                                let e_icon_drag = entry.icon;
+                                let e_path_drag = entry.path.clone();
+                                let open_cb_ctx = self.on_open_asset.clone();
 
                                 div()
                                     .id(("cb-tile", idx))
                                     .relative()
-                                    .w(px(102.0))
-                                    .h(px(74.0))
-                                    .p_2()
+                                    .w(px(tile_w))
+                                    .h(px(tile_h))
+                                    .p_1p5()
                                     .rounded(px(RADIUS_MD))
                                     .overflow_hidden()
                                     .flex()
@@ -635,14 +840,27 @@ impl ContentBrowserPanel {
                                     })
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                             this.selected_path = Some(path.clone());
                                             *this.inspector_target.borrow_mut() =
                                                 InspectorTarget::Asset(path.clone());
+                                            if !is_dir {
+                                                this.overlay.borrow_mut().drag_ghost = Some(
+                                                    crate::ui::overlay::DragGhostState {
+                                                        position: ev.position,
+                                                        icon: e_icon_drag,
+                                                        label: e_name_drag.clone(),
+                                                        count: 1,
+                                                        asset_path: Some(
+                                                            e_path_drag.to_string_lossy().into_owned(),
+                                                        ),
+                                                    },
+                                                );
+                                            }
                                             if ev.click_count >= 2 {
+                                                this.overlay.borrow_mut().drag_ghost = None;
                                                 if is_dir {
-                                                    this.current_dir = Some(path.clone());
-                                                    this.rescan();
+                                                    this.navigate_to(path.clone());
                                                 } else if path
                                                     .extension()
                                                     .is_some_and(|e| {
@@ -654,6 +872,10 @@ impl ContentBrowserPanel {
                                                         .scene_open(&path.to_string_lossy());
                                                     *this.inspector_target.borrow_mut() =
                                                         InspectorTarget::None;
+                                                } else if asset_handle != 0 {
+                                                    if let Some(cb) = &this.on_open_asset {
+                                                        cb(asset_handle, window, cx);
+                                                    }
                                                 }
                                             }
                                             cx.notify();
@@ -681,6 +903,10 @@ impl ContentBrowserPanel {
                                             let eng_del = eng_item.clone();
                                             let ov_del = ov_item.clone();
                                             let res_del = rescan_item.clone();
+                                            let eng_dup = eng_item.clone();
+                                            let res_dup = rescan_item.clone();
+                                            let eng_reimp = eng_item.clone();
+                                            let eng_def = eng_item.clone();
 
                                             let mut items = Vec::new();
                                             if is_dir {
@@ -688,8 +914,7 @@ impl ContentBrowserPanel {
                                                     MenuItem::action("Open Folder", move |_, cx| {
                                                         let p = p_open.clone();
                                                         v_o.update(cx, |cb, cx| {
-                                                            cb.current_dir = Some(p);
-                                                            cb.rescan();
+                                                            cb.navigate_to(p);
                                                             cx.notify();
                                                         });
                                                     })
@@ -705,6 +930,41 @@ impl ContentBrowserPanel {
                                                         cx.refresh_windows();
                                                     })
                                                     .with_icon(Icon::Globe, None),
+                                                );
+                                                if asset_handle != 0 {
+                                                    items.push(
+                                                        MenuItem::action("Set as Default Scene", move |_, cx| {
+                                                            eng_def.borrow().set_default_scene(asset_handle);
+                                                            cx.refresh_windows();
+                                                        })
+                                                        .with_icon(Icon::Check, None),
+                                                    );
+                                                }
+                                            } else if !is_dir && asset_handle != 0 {
+                                                if let Some(cb) = open_cb_ctx.clone() {
+                                                    items.push(
+                                                        MenuItem::action("Open in Asset Editor", move |win, cx| {
+                                                            cb(asset_handle, win, cx);
+                                                        })
+                                                        .with_icon(Icon::SquarePen, None),
+                                                    );
+                                                }
+                                            }
+                                            if !is_dir && asset_handle != 0 {
+                                                items.push(
+                                                    MenuItem::action("Duplicate", move |_, cx| {
+                                                        eng_dup.borrow().duplicate_asset(asset_handle);
+                                                        *res_dup.borrow_mut() = true;
+                                                        cx.refresh_windows();
+                                                    })
+                                                    .with_icon(Icon::Copy, None),
+                                                );
+                                                items.push(
+                                                    MenuItem::action("Reimport", move |_, cx| {
+                                                        eng_reimp.borrow().reimport_asset(asset_handle);
+                                                        cx.refresh_windows();
+                                                    })
+                                                    .with_icon(Icon::RefreshCw, None),
                                                 );
                                             }
                                             items.push(
@@ -769,35 +1029,45 @@ impl ContentBrowserPanel {
                                     )
                                     .child(
                                         div()
+                                            .relative()
+                                            .w_full()
+                                            .h(px(thumb_h))
+                                            .rounded(px(RADIUS_SM))
+                                            .bg(c_alpha(PANEL_BG, 0x88))
                                             .flex()
                                             .items_center()
-                                            .justify_between()
-                                            .child(lucide_icon(
-                                                entry.icon,
-                                                18.0,
-                                                if is_selected {
-                                                    PRIMARY_FG
-                                                } else {
-                                                    entry.accent
-                                                },
-                                            ))
+                                            .justify_center()
+                                            .overflow_hidden()
+                                            .when_some(thumb_opt, |d, rimg| {
+                                                d.child(img(rimg).size_full().object_fit(ObjectFit::Contain))
+                                            })
+                                            .when(!entry.is_dir && resolve_thumb_missing(asset_handle, &self.thumb_cache), |d| {
+                                                d.child(lucide_icon(
+                                                    entry.icon,
+                                                    22.0,
+                                                    if is_selected { PRIMARY_FG } else { entry.accent },
+                                                ))
+                                            })
+                                            .when(entry.is_dir, |d| {
+                                                d.child(lucide_icon(
+                                                    entry.icon,
+                                                    22.0,
+                                                    if is_selected { PRIMARY_FG } else { entry.accent },
+                                                ))
+                                            })
                                             .child(
                                                 div()
+                                                    .absolute()
+                                                    .top_0p5()
+                                                    .right_0p5()
                                                     .px_1()
                                                     .rounded(px(RADIUS_XS))
-                                                    .bg(c_alpha(
-                                                        if is_selected {
-                                                            PRIMARY_FG
-                                                        } else {
-                                                            entry.accent
-                                                        },
-                                                        0x20,
-                                                    ))
+                                                    .bg(c_alpha(PANEL_BG, 0xCC))
                                                     .text_size(font_xs())
                                                     .text_color(c(if is_selected {
                                                         PRIMARY_FG
                                                     } else {
-                                                        TEXT_MUTED
+                                                        entry.accent
                                                     }))
                                                     .child(entry.tag),
                                             ),
@@ -824,6 +1094,7 @@ impl ContentBrowserPanel {
                                             .bg(c(entry.accent)),
                                     )
                             })),
+                            )),
                     ),
             )
     }
@@ -898,6 +1169,7 @@ fn scan_dir_recursive(
         has_children,
         is_collapsed,
         is_dimmed: false,
+        is_visible: None,
         accent_label: None,
     });
 
@@ -930,4 +1202,109 @@ fn asset_visuals(path: &Path, is_dir: bool) -> (&'static str, Icon, u32) {
         "wav" | "ogg" | "mp3" => ("AUD", Icon::Volume2, ACCENT_AUDIO),
         _ => ("DAT", Icon::File, BORDER),
     }
+}
+
+fn self_parent_dir(cur: &Option<PathBuf>) -> Option<PathBuf> {
+    cur.as_ref().and_then(|p| p.parent().map(|pp| pp.to_path_buf()))
+}
+
+fn collect_entries_in_dir(dir: &Path, recursive: bool, out: &mut Vec<AssetEntry>) {
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let is_dir = path.is_dir();
+        if is_dir && recursive {
+            collect_entries_in_dir(&path, true, out);
+            continue;
+        }
+        let (tag, icon, accent) = asset_visuals(&path, is_dir);
+        out.push(AssetEntry {
+            name,
+            path,
+            is_dir,
+            tag,
+            icon,
+            accent,
+        });
+    }
+}
+
+fn resolve_thumb_missing(handle: u64, cache: &HashMap<u64, Option<Arc<RenderImage>>>) -> bool {
+    if handle == 0 {
+        return true;
+    }
+    !matches!(cache.get(&handle), Some(Some(_)))
+}
+
+fn build_asset_create_menu(
+    dir: PathBuf,
+    engine: Rc<RefCell<EngineBridge>>,
+    overlay: Rc<RefCell<OverlayState>>,
+    needs_rescan: Rc<RefCell<bool>>,
+) -> Vec<MenuItem> {
+    let make_create = |label: &'static str, kind: &'static str, ico: Icon| {
+        let d = dir.clone();
+        let e = engine.clone();
+        let r = needs_rescan.clone();
+        MenuItem::action(label, move |_, cx| {
+            let dir_str = d.to_string_lossy();
+            let _ = e.borrow().create_asset(kind, &dir_str, label);
+            *r.borrow_mut() = true;
+            cx.refresh_windows();
+        })
+        .with_icon(ico, None)
+    };
+
+    let d_fld = dir.clone();
+    let e_fld = engine.clone();
+    let o_fld = overlay.clone();
+    let r_fld = needs_rescan.clone();
+
+    vec![
+        MenuItem::action("New Folder...", move |win, cx| {
+            ContentBrowserPanel::open_new_folder_modal(
+                d_fld.clone(),
+                e_fld.clone(),
+                o_fld.clone(),
+                r_fld.clone(),
+                win,
+                cx,
+            );
+        })
+        .with_icon(Icon::FolderPlus, None),
+        MenuItem::Separator,
+        make_create("Scene", "Scene", Icon::Globe),
+        make_create("Material", "Material", Icon::Sparkles),
+        make_create("Material 2D", "Material2D", Icon::Image),
+        MenuItem::submenu(
+            "2D & UI",
+            vec![
+                make_create("Sprite Sheet", "SpriteSheet", Icon::Grid2x2),
+                make_create("Animation 2D", "Animation2D", Icon::Film),
+                make_create("Animator Controller 2D", "AnimatorController2D", Icon::Activity),
+                make_create("Widget Canvas", "Widget", Icon::LayoutGrid),
+            ],
+        )
+        .with_icon(Icon::LayoutGrid, None),
+        MenuItem::submenu(
+            "3D Animation",
+            vec![
+                make_create("Animator Controller", "AnimatorController", Icon::Activity),
+                make_create("Blend Space", "BlendSpace", Icon::SlidersHorizontal),
+                make_create("Animation Montage", "AnimationMontage", Icon::Film),
+                make_create("Locomotion Controller", "LocomotionController", Icon::Move),
+            ],
+        )
+        .with_icon(Icon::Activity, None),
+        make_create("Terrain Data", "Terrain", Icon::Map),
+        MenuItem::Separator,
+        make_create("Lua Script", "LuaScript", Icon::Code),
+        make_create("C# Script", "CSharpScript", Icon::Code),
+    ]
 }

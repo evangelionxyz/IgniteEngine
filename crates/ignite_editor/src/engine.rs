@@ -121,68 +121,103 @@ pub fn count_entities_in_tree(nodes: &[HierarchyNodeJson]) -> usize {
 
 pub fn comp_type_from_str(kind: &str) -> Option<i32> {
     Some(match kind {
-        "Rendering" => 3,
-        "Arrow" => 4,
-        "Transform" => 5,
-        "Camera" => 6,
-        "Widget" => 7,
-        "Sprite2D" => 8,
-        "Circle2D" => 9,
-        "PointLight2D" => 10,
-        "Text" => 11,
-        "SkeletalMesh" => 12,
-        "StaticMesh" => 13,
-        "DirectionalLight" => 14,
-        "BoxCollider2D" => 15,
-        "CircleCollider2D" => 16,
-        "Rigidbody2D" => 17,
-        "Rigidbody" => 18,
-        "PlaneCollider" => 19,
-        "BoxCollider" => 20,
-        "SphereCollider" => 21,
-        "CapsuleCollider" => 22,
-        "MeshCollider" => 23,
-        "AudioSource" => 24,
-        "Script" => 25,
-        "WorldEnvironment" => 26,
-        "Animator2D" => 27,
-        "PointLight" => 28,
-        "SpotLight" => 29,
-        "CharacterController" => 30,
-        "Terrain" => 31,
-        "HeightFieldCollider" => 32,
-        "Prefab" => 33,
-        "ParticleSystem" => 34,
-        "PhysicsJoint" => 35,
-        "NetworkIdentity" => 36,
-        "LuaScript" => 37,
+        "ID" => 1,
+        "Rendering" => 2,
+        "Arrow" => 3,
+        "Transform" => 4,
+        "Camera" => 5,
+        "Widget" => 6,
+        "Sprite2D" => 7,
+        "Circle2D" => 8,
+        "PointLight2D" => 9,
+        "Text" => 10,
+        "SkeletalMesh" => 11,
+        "StaticMesh" => 12,
+        "DirectionalLight" => 13,
+        "BoxCollider2D" => 14,
+        "CircleCollider2D" => 15,
+        "Rigidbody2D" => 16,
+        "Rigidbody" => 17,
+        "PlaneCollider" => 18,
+        "BoxCollider" => 19,
+        "SphereCollider" => 20,
+        "CapsuleCollider" => 21,
+        "MeshCollider" => 22,
+        "AudioSource" => 23,
+        "Script" | "C# Script" => 24,
+        "WorldEnvironment" => 25,
+        "Animator2D" => 26,
+        "PointLight" => 27,
+        "SpotLight" => 28,
+        "CharacterController" => 29,
+        "Terrain" => 30,
+        "HeightFieldCollider" => 31,
+        "Prefab" => 32,
+        "ParticleSystem" => 33,
+        "PhysicsJoint" => 34,
+        "NetworkIdentity" => 35,
+        "LuaScript" => 36,
+        "IrradianceVolume" => 37,
+        "ReflectionProbe" => 38,
+        "AudioListener" => 39,
+        "Vehicle" => 40,
+        "Ragdoll" => 41,
+        "NavMesh" => 42,
+        "NavAgent" => 43,
+        "BehaviorTree" => 44,
+        "Decal" => 45,
         _ => return None,
     })
 }
 
-pub const ADDABLE_COMPONENTS: &[(&str, i32)] = &[
-    ("Camera", 6),
-    ("Directional Light", 14),
-    ("Point Light", 28),
-    ("Spot Light", 29),
-    ("Point Light 2D", 10),
-    ("Static Mesh", 13),
-    ("Skeletal Mesh", 12),
-    ("Sprite 2D", 8),
-    ("Circle 2D", 9),
-    ("Text", 11),
-    ("Rigid Body", 18),
-    ("Box Collider", 20),
-    ("Sphere Collider", 21),
-    ("Capsule Collider", 22),
-    ("Rigid Body 2D", 17),
-    ("Box Collider 2D", 15),
-    ("Circle Collider 2D", 16),
-    ("Character Controller", 30),
-    ("Audio Source", 24),
-    ("World Environment", 26),
-    ("Lua Script", 37),
-    ("C# Script", 25),
+pub const ADDABLE_COMPONENTS: &[(&str, &str, i32)] = &[
+    // Core & Rendering
+    ("Rendering", "Core", 2),
+    ("Camera", "Camera", 5),
+    ("Widget", "UI", 6),
+    // Lighting & Environment
+    ("Directional Light", "Lighting", 13),
+    ("Point Light", "Lighting", 27),
+    ("Spot Light", "Lighting", 28),
+    ("World Environment", "Lighting", 25),
+    ("Irradiance Volume", "Lighting", 37),
+    ("Reflection Probe", "Lighting", 38),
+    ("Decal", "Lighting", 45),
+    // Mesh & VFX
+    ("Static Mesh", "Mesh", 12),
+    ("Skeletal Mesh", "Mesh", 11),
+    ("Terrain", "World", 30),
+    ("Particle System", "VFX", 33),
+    // 2D
+    ("Sprite 2D", "2D", 7),
+    ("Circle 2D", "2D", 8),
+    ("Point Light 2D", "2D", 9),
+    ("Text", "2D", 10),
+    ("Animator 2D", "2D", 26),
+    ("Rigid Body 2D", "2D", 16),
+    ("Box Collider 2D", "2D", 14),
+    ("Circle Collider 2D", "2D", 15),
+    // Physics 3D
+    ("Rigid Body", "Physics", 17),
+    ("Box Collider", "Physics", 19),
+    ("Sphere Collider", "Physics", 20),
+    ("Capsule Collider", "Physics", 21),
+    ("Plane Collider", "Physics", 18),
+    ("Mesh Collider", "Physics", 22),
+    ("HeightField Collider", "Physics", 31),
+    ("Character Controller", "Physics", 29),
+    ("Physics Joint", "Physics", 34),
+    ("Vehicle", "Physics", 40),
+    ("Ragdoll", "Physics", 41),
+    // Audio & AI & Networking & Scripting
+    ("Audio Source", "Audio", 23),
+    ("Audio Listener", "Audio", 39),
+    ("NavMesh", "AI", 42),
+    ("NavAgent", "AI", 43),
+    ("Behavior Tree", "AI", 44),
+    ("Network Identity", "Network", 35),
+    ("Lua Script", "Scripting", 36),
+    ("C# Script", "Scripting", 24),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -644,6 +679,24 @@ impl EngineBridge {
         self.snap_enabled = enabled;
         if self.initialized {
             unsafe { Ignite_Viewport_SetSnapEnabled(enabled) };
+        }
+    }
+
+    pub fn get_snap_value(&self, op: i32) -> f32 {
+        if self.initialized {
+            unsafe { Ignite_Viewport_GetSnapValue(op) }
+        } else {
+            match op {
+                1 => 15.0,
+                2 => 0.25,
+                _ => 0.5,
+            }
+        }
+    }
+
+    pub fn set_snap_value(&self, op: i32, value: f32) {
+        if self.initialized {
+            unsafe { Ignite_Viewport_SetSnapValue(op, value) };
         }
     }
 
@@ -1185,6 +1238,513 @@ impl EngineBridge {
     pub fn reset_mouse_tracking(&self) {
         if self.initialized {
             unsafe { Ignite_Input_ResetMouseTracking() };
+        }
+    }
+
+    // ======================================
+    // M3 Hierarchy, Prefab, Camera & Game Viewport
+    // ======================================
+    pub fn create_folder(&mut self, parent_uuid: u64, name: &str) -> Option<u64> {
+        let c_name = CString::new(name).ok()?;
+        let id = unsafe { Ignite_Scene_CreateFolder(parent_uuid, c_name.as_ptr()) };
+        if id != 0 {
+            self.select_entity(Some(id));
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    pub fn create_entity_preset(&mut self, preset: &str, parent_uuid: u64) -> Option<u64> {
+        let c_preset = CString::new(preset).ok()?;
+        let id = unsafe { Ignite_Scene_CreateEntityPreset(c_preset.as_ptr(), parent_uuid) };
+        if id != 0 {
+            self.select_entity(Some(id));
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    pub fn reorder_relative_to(&self, entity_uuid: u64, target_uuid: u64, drop_pos: i32) -> bool {
+        self.initialized && unsafe { Ignite_Scene_ReorderRelativeTo(entity_uuid, target_uuid, drop_pos) }
+    }
+
+    pub fn group_in_folder(&mut self, uuids: &[u64]) -> Option<u64> {
+        if !self.initialized || uuids.is_empty() {
+            return None;
+        }
+        let id = unsafe { Ignite_Scene_GroupInFolder(uuids.as_ptr(), uuids.len() as u32) };
+        if id != 0 {
+            self.select_entity(Some(id));
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    pub fn ungroup_folder(&mut self, folder_uuid: u64) -> bool {
+        let ok = self.initialized && unsafe { Ignite_Scene_UngroupFolder(folder_uuid) };
+        if ok && self.selected_entity == Some(folder_uuid) {
+            self.selected_entity = None;
+        }
+        ok
+    }
+
+    pub fn extract_mesh_parts(&self, entity_uuid: u64) -> bool {
+        self.initialized && unsafe { Ignite_Scene_ExtractMeshParts(entity_uuid) }
+    }
+
+    pub fn instantiate_prefab(&mut self, asset_path: &str, parent_uuid: u64) -> Option<u64> {
+        let c_path = CString::new(asset_path).ok()?;
+        let id = unsafe { Ignite_Prefab_Instantiate(c_path.as_ptr(), parent_uuid) };
+        if id != 0 {
+            self.select_entity(Some(id));
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    pub fn create_prefab_from_entity(&self, entity_uuid: u64, dest_dir: &str) -> Option<String> {
+        let c_dir = CString::new(dest_dir).ok()?;
+        cstr_to_string(unsafe { Ignite_Prefab_CreateFromEntity(entity_uuid, c_dir.as_ptr()) })
+    }
+
+    pub fn apply_prefab(&self, entity_uuid: u64) -> bool {
+        self.initialized && unsafe { Ignite_Prefab_Apply(entity_uuid) }
+    }
+
+    pub fn revert_prefab(&self, entity_uuid: u64) -> bool {
+        self.initialized && unsafe { Ignite_Prefab_Revert(entity_uuid) }
+    }
+
+    pub fn unpack_prefab(&self, entity_uuid: u64) -> bool {
+        self.initialized && unsafe { Ignite_Prefab_Unpack(entity_uuid) }
+    }
+
+    pub fn focus_selected_entity(&self) -> bool {
+        self.initialized && unsafe { Ignite_Camera_FocusSelected() }
+    }
+
+    pub fn set_camera_view_preset(&self, preset: i32) {
+        if self.initialized {
+            unsafe { Ignite_Camera_SetViewPreset(preset) };
+        }
+    }
+
+    pub fn camera_settings_json(&self) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_Camera_GetSettingsJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn set_camera_settings_json(&self, v: &serde_json::Value) -> bool {
+        let Ok(c_str) = CString::new(v.to_string()) else { return false };
+        self.initialized && unsafe { Ignite_Camera_SetSettingsJson(c_str.as_ptr()) }
+    }
+
+    pub fn drop_asset_in_viewport(&mut self, asset_path: &str, x: f32, y: f32) -> Option<u64> {
+        let c_path = CString::new(asset_path).ok()?;
+        let id = unsafe { Ignite_Viewport_DropAsset(c_path.as_ptr(), x, y) };
+        if id != 0 {
+            self.select_entity(Some(id));
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    pub fn has_primary_camera(&self) -> bool {
+        self.initialized && unsafe { Ignite_GameViewport_HasPrimaryCamera() }
+    }
+
+    pub fn set_use_primary_camera(&self, enabled: bool) {
+        if self.initialized {
+            unsafe { Ignite_GameViewport_SetUsePrimaryCamera(enabled) };
+        }
+    }
+
+    pub fn get_use_primary_camera(&self) -> bool {
+        self.initialized && unsafe { Ignite_GameViewport_GetUsePrimaryCamera() }
+    }
+
+    pub fn primary_camera_info_json(&self) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_GameViewport_GetPrimaryCameraInfoJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn game_viewport_set_active(&self, active: bool) {
+        if self.initialized {
+            unsafe { Ignite_GameViewport_SetActive(active) };
+        }
+    }
+
+    pub fn game_viewport_resize(&self, width: u32, height: u32) {
+        if self.initialized {
+            unsafe { Ignite_GameViewport_Resize(width.max(32), height.max(32)) };
+        }
+    }
+
+    pub fn game_viewport_shared_surface(&self) -> Option<WindowsSharedSurface> {
+        if !self.initialized {
+            return None;
+        }
+        let mut info = IgniteSharedSurfaceInfo::default();
+        if unsafe { Ignite_GameViewport_GetSharedSurfaceInfo(&mut info) }
+            && !info.sharedTextureHandle.is_null()
+        {
+            Some(WindowsSharedSurface {
+                texture_handle: info.sharedTextureHandle as usize,
+                fence_handle: info.sharedFenceHandle as usize,
+                fence_value: info.fenceValue,
+                generation: info.surfaceGeneration,
+                width: info.width,
+                height: info.height,
+            })
+        } else {
+            None
+        }
+    }
+
+    // ======================================
+    // M4 Render Settings, Scalability, Shaders & GI
+    // ======================================
+    pub fn render_settings_json(&self) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_SceneRenderer_GetSettingsJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn set_render_settings_json(&self, v: &serde_json::Value) -> bool {
+        let Ok(c_str) = CString::new(v.to_string()) else { return false };
+        self.initialized && unsafe { Ignite_SceneRenderer_SetSettingsJson(c_str.as_ptr()) }
+    }
+
+    pub fn apply_scalability_preset(&self, level: i32) -> bool {
+        self.initialized && unsafe { Ignite_SceneRenderer_ApplyScalabilityPreset(level) }
+    }
+
+    pub fn renderer_stats_json(&self) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_SceneRenderer_GetStatsJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn shader_list_json(&self) -> Vec<serde_json::Value> {
+        cstr_to_string(unsafe { Ignite_Shader_ListJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn recompile_shader(&self, name_or_path: &str) -> bool {
+        let Ok(c_str) = CString::new(name_or_path) else { return false };
+        self.initialized && unsafe { Ignite_Shader_Recompile(c_str.as_ptr()) }
+    }
+
+    pub fn recompile_all_shaders(&self) -> i32 {
+        if self.initialized { unsafe { Ignite_Shader_RecompileAll() } } else { 0 }
+    }
+
+    pub fn start_gi_bake(&self) -> bool {
+        self.initialized && unsafe { Ignite_GI_StartBake() }
+    }
+
+    pub fn bake_reflection_probes(&self) -> bool {
+        self.initialized && unsafe { Ignite_GI_BakeReflectionProbes() }
+    }
+
+    pub fn clear_gi_baked_data(&self) -> bool {
+        self.initialized && unsafe { Ignite_GI_ClearBakedData() }
+    }
+
+    pub fn cancel_gi_bake(&self) {
+        if self.initialized {
+            unsafe { Ignite_GI_CancelBake() };
+        }
+    }
+
+    pub fn gi_status_json(&self) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_GI_GetStatusJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn last_fps(&self) -> f32 {
+        if self.initialized { unsafe { Ignite_Engine_GetLastFPS() } } else { 0.0 }
+    }
+
+    // ======================================
+    // M5 Project Settings, Asset Registry, Network & Undo History
+    // ======================================
+    pub fn project_settings_json(&self) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_Project_GetSettingsJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn set_project_settings_json(&self, v: &serde_json::Value) -> bool {
+        let Ok(c_str) = CString::new(v.to_string()) else { return false };
+        self.initialized && unsafe { Ignite_Project_SetSettingsJson(c_str.as_ptr()) }
+    }
+
+    pub fn set_default_scene(&self, handle: u64) -> bool {
+        self.initialized && unsafe { Ignite_Project_SetDefaultScene(handle) }
+    }
+
+    pub fn asset_registry_list_json(&self) -> Vec<serde_json::Value> {
+        cstr_to_string(unsafe { Ignite_AssetRegistry_ListJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn network_stats_json(&self) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_Network_GetStatsJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn network_chat_json(&self) -> Vec<serde_json::Value> {
+        cstr_to_string(unsafe { Ignite_Network_GetChatJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn network_connect(&self, host: &str, port: u16) -> bool {
+        let Ok(c_host) = CString::new(host) else { return false };
+        self.initialized && unsafe { Ignite_Network_Connect(c_host.as_ptr(), port) }
+    }
+
+    pub fn network_disconnect(&self) {
+        if self.initialized {
+            unsafe { Ignite_Network_Disconnect() };
+        }
+    }
+
+    pub fn network_start_server(&self, port: u16) -> bool {
+        self.initialized && unsafe { Ignite_Network_StartServer(port) }
+    }
+
+    pub fn network_stop_server(&self) {
+        if self.initialized {
+            unsafe { Ignite_Network_StopServer() };
+        }
+    }
+
+    pub fn network_send_chat(&self, msg: &str) -> bool {
+        let Ok(c_msg) = CString::new(msg) else { return false };
+        self.initialized && unsafe { Ignite_Network_SendChat(c_msg.as_ptr()) }
+    }
+
+    pub fn network_set_simulation(&self, latency_ms: f32, loss_pct: f32, jitter_ms: f32) -> bool {
+        self.initialized && unsafe { Ignite_Network_SetSimulation(latency_ms, loss_pct, jitter_ms) }
+    }
+
+    pub fn undo_history_json(&self) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_Editor_GetUndoHistoryJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    // ======================================
+    // M6 Thumbnails, Asset CRUD & Importer
+    // ======================================
+    pub fn get_thumbnail_rgba(&self, handle: u64) -> Result<Option<(u32, u32, Vec<u8>)>, ()> {
+        if !self.initialized || handle == 0 {
+            return Err(());
+        }
+        let mut buf = vec![0u8; 256 * 256 * 4];
+        let mut w: c_int = 0;
+        let mut h: c_int = 0;
+        let rc = unsafe {
+            Ignite_Asset_GetThumbnailRGBA(
+                handle,
+                buf.as_mut_ptr(),
+                buf.len() as c_int,
+                &mut w,
+                &mut h,
+            )
+        };
+        if rc == 1 && w > 0 && h > 0 {
+            let len = (w as usize) * (h as usize) * 4;
+            if len <= buf.len() {
+                buf.truncate(len);
+                return Ok(Some((w as u32, h as u32, buf)));
+            }
+            return Ok(None);
+        }
+        if rc == 0 {
+            return Ok(None);
+        }
+        Err(())
+    }
+
+    pub fn create_asset(&self, asset_type: &str, dest_dir: &str, name: &str) -> Option<u64> {
+        let c_type = CString::new(asset_type).ok()?;
+        let c_dir = CString::new(dest_dir).ok()?;
+        let c_name = CString::new(name).ok()?;
+        let h = unsafe { Ignite_Asset_Create(c_type.as_ptr(), c_dir.as_ptr(), c_name.as_ptr()) };
+        if h != 0 { Some(h) } else { None }
+    }
+
+    pub fn duplicate_asset(&self, handle: u64) -> Option<u64> {
+        let h = unsafe { Ignite_Asset_Duplicate(handle) };
+        if h != 0 { Some(h) } else { None }
+    }
+
+    pub fn delete_asset(&self, handle: u64) -> bool {
+        self.initialized && unsafe { Ignite_Asset_Delete(handle) }
+    }
+
+    pub fn rename_asset(&self, handle: u64, new_name: &str) -> bool {
+        let Ok(c_name) = CString::new(new_name) else { return false };
+        self.initialized && unsafe { Ignite_Asset_Rename(handle, c_name.as_ptr()) }
+    }
+
+    pub fn move_asset(&self, handle: u64, dest_dir: &str) -> bool {
+        let Ok(c_dir) = CString::new(dest_dir) else { return false };
+        self.initialized && unsafe { Ignite_Asset_Move(handle, c_dir.as_ptr()) }
+    }
+
+    pub fn reimport_asset(&self, handle: u64) -> bool {
+        self.initialized && unsafe { Ignite_Asset_Reimport(handle) }
+    }
+
+    pub fn create_asset_folder(&self, parent_dir: &str, name: &str) -> bool {
+        let Ok(c_parent) = CString::new(parent_dir) else { return false };
+        let Ok(c_name) = CString::new(name) else { return false };
+        self.initialized && unsafe { Ignite_Asset_CreateFolder(c_parent.as_ptr(), c_name.as_ptr()) }
+    }
+
+    pub fn delete_asset_folder(&self, folder_path: &str) -> bool {
+        let Ok(c_path) = CString::new(folder_path) else { return false };
+        self.initialized && unsafe { Ignite_Asset_DeleteFolder(c_path.as_ptr()) }
+    }
+
+    pub fn inspect_mesh_file(&self, filepath: &str) -> serde_json::Value {
+        let Ok(c_path) = CString::new(filepath) else { return serde_json::json!({}); };
+        cstr_to_string(unsafe { Ignite_Importer_InspectFile(c_path.as_ptr()) })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn import_mesh_file(&self, source_path: &str, dest_dir: &str, options: &serde_json::Value) -> bool {
+        let Ok(c_src) = CString::new(source_path) else { return false };
+        let Ok(c_dst) = CString::new(dest_dir) else { return false };
+        let Ok(c_opts) = CString::new(options.to_string()) else { return false };
+        self.initialized && unsafe { Ignite_Importer_ImportMesh(c_src.as_ptr(), c_dst.as_ptr(), c_opts.as_ptr()) }
+    }
+
+    // ======================================
+    // M7 Generic Component Inspector
+    // ======================================
+    pub fn has_component(&self, uuid: u64, comp_type: i32) -> bool {
+        self.initialized && unsafe { Ignite_Entity_HasComponent(uuid, comp_type) }
+    }
+
+    pub fn component_get_json(&self, uuid: u64, comp_type: i32) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_Component_GetJson(uuid, comp_type) })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn component_set_json(&self, uuid: u64, comp_type: i32, value: &serde_json::Value) -> bool {
+        let Ok(c_json) = CString::new(value.to_string()) else { return false };
+        self.initialized && unsafe { Ignite_Component_SetJson(uuid, comp_type, c_json.as_ptr()) }
+    }
+
+    pub fn component_action(&self, uuid: u64, comp_type: i32, action: &str, arg: &serde_json::Value) -> bool {
+        let Ok(c_act) = CString::new(action) else { return false };
+        let Ok(c_arg) = CString::new(arg.to_string()) else { return false };
+        self.initialized && unsafe { Ignite_Component_Action(uuid, comp_type, c_act.as_ptr(), c_arg.as_ptr()) }
+    }
+
+    // ======================================
+    // M8/M9 Hosted Asset Editors
+    // ======================================
+    pub fn asset_editor_open(&self, handle: u64) -> bool {
+        self.initialized && unsafe { Ignite_AssetEditor_Open(handle) }
+    }
+
+    pub fn asset_editor_close(&self, handle: u64, save: bool) -> bool {
+        self.initialized && unsafe { Ignite_AssetEditor_Close(handle, save) }
+    }
+
+    pub fn asset_editor_save(&self, handle: u64) -> bool {
+        self.initialized && unsafe { Ignite_AssetEditor_Save(handle) }
+    }
+
+    pub fn asset_editor_state_json(&self, handle: u64) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_AssetEditor_GetStateJson(handle) })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn asset_editor_set_state_json(&self, handle: u64, value: &serde_json::Value) -> bool {
+        let Ok(c_json) = CString::new(value.to_string()) else { return false };
+        self.initialized && unsafe { Ignite_AssetEditor_SetStateJson(handle, c_json.as_ptr()) }
+    }
+
+    pub fn asset_editor_action(&self, handle: u64, action: &str, payload: &serde_json::Value) -> bool {
+        let Ok(c_act) = CString::new(action) else { return false };
+        let Ok(c_pay) = CString::new(payload.to_string()) else { return false };
+        self.initialized && unsafe { Ignite_AssetEditor_Action(handle, c_act.as_ptr(), c_pay.as_ptr()) }
+    }
+
+    pub fn asset_editor_undo(&self, handle: u64) -> bool {
+        self.initialized && unsafe { Ignite_AssetEditor_Undo(handle) }
+    }
+
+    pub fn asset_editor_redo(&self, handle: u64) -> bool {
+        self.initialized && unsafe { Ignite_AssetEditor_Redo(handle) }
+    }
+
+    pub fn asset_editor_undo_info_json(&self, handle: u64) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_AssetEditor_GetUndoInfoJson(handle) })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn asset_editor_resize_preview(&self, handle: u64, width: u32, height: u32) {
+        if self.initialized {
+            unsafe { Ignite_AssetEditor_ResizePreview(handle, width.max(64), height.max(64)) };
+        }
+    }
+
+    pub fn asset_editor_preview_surface(&self, handle: u64) -> Option<WindowsSharedSurface> {
+        if !self.initialized {
+            return None;
+        }
+        let mut info = IgniteSharedSurfaceInfo::default();
+        if unsafe { Ignite_AssetEditor_GetPreviewSurfaceInfo(handle, &mut info) }
+            && !info.sharedTextureHandle.is_null()
+        {
+            Some(WindowsSharedSurface {
+                texture_handle: info.sharedTextureHandle as usize,
+                fence_handle: info.sharedFenceHandle as usize,
+                fence_value: info.fenceValue,
+                generation: info.surfaceGeneration,
+                width: info.width,
+                height: info.height,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn asset_editor_preview_input(
+        &self,
+        handle: u64,
+        event_type: i32,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+        buttons: i32,
+    ) {
+        if self.initialized {
+            unsafe { Ignite_AssetEditor_PreviewInput(handle, event_type, x, y, dx, dy, buttons) };
         }
     }
 }

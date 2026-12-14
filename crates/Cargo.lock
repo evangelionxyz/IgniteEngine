@@ -2273,9 +2273,11 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "ignite_engine_sys",
+ "image",
  "log",
  "serde",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]

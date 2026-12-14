@@ -3,11 +3,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Size,
-    Styled, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Size, Styled, Window, div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::popover::{PopoverPlacement, compute_popover_origin};
 use crate::ui::theme::{
     BORDER, BTN_HOVER, DANGER_BG, DANGER_TEXT, FONT_UI, POPOVER_BG, RADIUS_MD, RADIUS_SM,
     STATUS_INFO, TEXT, TEXT_DISABLED, TEXT_MUTED, TEXT_SECONDARY, c, font_sm, font_xs,
@@ -131,6 +132,8 @@ impl MenuItem {
 #[derive(Clone)]
 pub struct ContextMenuState {
     pub anchor: Point<Pixels>,
+    pub anchor_bounds: Option<Bounds<Pixels>>,
+    pub placement: PopoverPlacement,
     pub items: Vec<MenuItem>,
     /// Index path of currently hovered submenus (e.g. `[2, 0]`)
     pub open_path: Vec<usize>,
@@ -141,6 +144,23 @@ impl ContextMenuState {
     pub fn new(anchor: Point<Pixels>, items: Vec<MenuItem>) -> Self {
         Self {
             anchor,
+            anchor_bounds: None,
+            placement: PopoverPlacement::BottomStart,
+            items,
+            open_path: Vec::new(),
+            width: 220.0,
+        }
+    }
+
+    pub fn anchored(
+        trigger: Bounds<Pixels>,
+        placement: PopoverPlacement,
+        items: Vec<MenuItem>,
+    ) -> Self {
+        Self {
+            anchor: Point::new(trigger.origin.x, trigger.bottom()),
+            anchor_bounds: Some(trigger),
+            placement,
             items,
             open_path: Vec::new(),
             width: 220.0,
@@ -180,9 +200,30 @@ pub fn render_context_menu_tree(
     on_set_open_path: Rc<dyn Fn(Vec<usize>, &mut Window, &mut App)>,
 ) -> Vec<AnyElement> {
     let mut layers = Vec::new();
+    let est_h = estimate_menu_height(&state.items);
+    let root_origin = if let Some(trigger) = state.anchor_bounds {
+        compute_popover_origin(
+            trigger,
+            state.width,
+            est_h,
+            viewport,
+            state.placement,
+            4.0,
+        )
+    } else {
+        let pt_bounds = Bounds::new(state.anchor, gpui::size(px(0.0), px(0.0)));
+        compute_popover_origin(
+            pt_bounds,
+            state.width,
+            est_h,
+            viewport,
+            PopoverPlacement::BottomStart,
+            2.0,
+        )
+    };
     render_menu_level(
         &state.items,
-        state.anchor,
+        root_origin,
         state.width,
         &state.open_path,
         &[],

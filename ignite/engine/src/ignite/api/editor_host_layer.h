@@ -9,11 +9,51 @@
 #include "ignite/scene/entity.hpp"
 
 #include "ignite/graphics/gizmo/gizmo.hpp"
+#include "ignite/graphics/gi/gi_baker.hpp"
+#include "ignite/graphics/texture.hpp"
+#include "ignite/core/device/device_manager.hpp"
+
+#include <unordered_map>
 
 namespace ignite
 {
     class Scene;
     class SceneRenderer;
+    class AssetSceneRenderer;
+    class RenderTarget;
+
+    struct HostedAssetEditor
+    {
+        AssetHandle handle = AssetHandle(0);
+        AssetType type = AssetType::Invalid;
+        Ref<Asset> asset;
+        AssetMetaData metadata;
+
+        Ref<AssetSceneRenderer> previewRenderer;
+        EditorCamera previewCamera{ "AssetPreviewCamera" };
+        Ref<RenderTarget> sceneRT;
+        Ref<RenderTarget> uiRT;
+        uint32_t auxSurfaceId = 0;
+        uint32_t previewWidth = 512;
+        uint32_t previewHeight = 512;
+        int previewMeshType = 0;
+        bool wireframe = false;
+        int forcedLod = -1;
+
+        float animTime = 0.0f;
+        bool animPlaying = false;
+        float animSpeed = 1.0f;
+        bool animLoop = true;
+
+        TextureCreateInfo texCreateInfo{};
+        bool texCreateInfoInit = false;
+        bool dirty = false;
+        bool previewInScene = false;
+        bool widgetInteractive = true;
+        bool widgetDebugger = false;
+        bool previewRightDown = false;
+        bool previewMiddleDown = false;
+    };
 
     class EditorHostLayer : public Layer
     {
@@ -103,9 +143,48 @@ namespace ignite
 
         void OnOpenProject();
 
+        // M3 Camera / Game Viewport Extensions
+        bool FocusSelectedEntity();
+        void SetCameraViewPreset(int preset);
+        std::string GetCameraSettingsJson() const;
+        bool SetCameraSettingsJson(const char *jsonStr);
+        void SetUseGameCamera(bool enabled) { m_UseGameCamera = enabled; }
+        bool GetUseGameCamera() const { return m_UseGameCamera; }
+        void SetGameViewportActive(bool active);
+        void ResizeGameViewport(uint32_t width, uint32_t height);
+        uint32_t GetGameViewportWidth() const { return m_GameWidth; }
+        uint32_t GetGameViewportHeight() const { return m_GameHeight; }
+
+        // M4 Render Settings, Stats & GI Extensions
+        std::string GetRenderSettingsJson() const;
+        bool SetRenderSettingsJson(const char *jsonStr);
+        std::string GetRendererStatsJson() const;
+        bool StartGIBake();
+        bool BakeReflectionProbes();
+        bool ClearGIBakedData();
+        void CancelGIBake();
+        std::string GetGIStatusJson() const;
+
+        // M8/M9 Hosted Asset Editors
+        bool OpenAssetEditor(uint64_t handle);
+        bool CloseAssetEditor(uint64_t handle, bool save);
+        bool SaveAssetEditor(uint64_t handle);
+        std::string GetAssetEditorStateJson(uint64_t handle);
+        bool SetAssetEditorStateJson(uint64_t handle, const char *jsonStr);
+        bool AssetEditorAction(uint64_t handle, const char *action, const char *payloadJson);
+        bool UndoAssetEditor(uint64_t handle);
+        bool RedoAssetEditor(uint64_t handle);
+        std::string GetAssetEditorUndoInfoJson(uint64_t handle) const;
+        void ResizeAssetEditorPreview(uint64_t handle, uint32_t width, uint32_t height);
+        bool GetAssetEditorPreviewSurfaceInfo(uint64_t handle, DeviceManager::SharedSurfaceInfo &outInfo) const;
+        void HandleAssetEditorPreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons);
+
     private:
 
         void DrawGizmo();
+        void InitHostedPreview(HostedAssetEditor &ed);
+        std::string SerializeHostedAssetJson(HostedAssetEditor &ed) const;
+        bool ApplyHostedAssetJson(HostedAssetEditor &ed, const std::string &jsonStr, bool pushUndo = true);
         void UpdateHostGizmo();
         void ApplyGizmoOperation();
         Entity ApplySingleSelection(Entity entity);
@@ -134,6 +213,13 @@ namespace ignite
 
         // Camera & Gizmo
         EditorCamera m_EditorCamera;
+        EditorCamera m_EditorPlayCamera;
+        bool m_UseGameCamera = true;
+        bool m_GameViewportActive = false;
+        uint32_t m_GameWidth = 640;
+        uint32_t m_GameHeight = 360;
+        uint32_t m_LastAppliedGameRTWidth = 0;
+        uint32_t m_LastAppliedGameRTHeight = 0;
         uint32_t m_Width = 1280;
         uint32_t m_Height = 720;
         uint32_t m_LastAppliedRTWidth = 0;
@@ -157,6 +243,14 @@ namespace ignite
         glm::ivec2 m_LastClickPos{ 0, 0 };
         bool m_MultiSelect = false;
         bool m_RenderedToBackBuffer = false;
+
+        // M4 GI Baking
+        GIBaker m_GIBaker;
+        std::string m_LastGIError;
+
+        // M8/M9 Hosted Asset Editors
+        std::unordered_map<uint64_t, HostedAssetEditor> m_HostedAssetEditors;
+        uint32_t m_NextAssetAuxSurfaceId = 100;
     };
 }
 

@@ -258,6 +258,12 @@ namespace ignite
         virtual bool GetSharedBackBufferInfo(SharedSurfaceInfo &outInfo) { (void)outInfo; return false; }
         virtual bool ReadbackBackBuffer(void *outPixels, size_t bufferSize) { return false; }
 
+        // Auxiliary offscreen shared surfaces (for independent Game Viewport and Asset Editor 3D previews)
+        virtual bool CreateOrResizeAuxSharedSurface(uint32_t id, uint32_t width, uint32_t height) { (void)id; (void)width; (void)height; return false; }
+        virtual void DestroyAuxSharedSurface(uint32_t id) { (void)id; }
+        virtual Ref<RenderTarget> GetAuxSharedSurfaceRenderTarget(uint32_t id) { (void)id; return nullptr; }
+        virtual bool GetAuxSharedSurfaceInfo(uint32_t id, SharedSurfaceInfo &outInfo) { (void)id; (void)outInfo; return false; }
+
         virtual void Destroy();
         virtual ~DeviceManager() = default;
 

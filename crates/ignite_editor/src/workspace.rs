@@ -1,31 +1,40 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point,
-    Render, Styled, Window, WindowsSharedSurface, canvas, div, prelude::*, px, relative,
+    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions,
+    Pixels, Point, Render, Styled, Window, WindowsSharedSurface, canvas, div, prelude::*, px,
+    relative,
 };
 
 use crate::engine::{
     ADDABLE_COMPONENTS, EngineBridge, HierarchyNodeJson, SceneState, count_entities_in_tree,
-    find_entity_in_tree, get_or_init_engine,
+    get_or_init_engine,
 };
 use crate::layout_persistence::{
     EditorWindowsState, load_and_apply_editor_states, load_editor_layout, save_editor_layout,
     save_editor_states,
 };
+use crate::panels::asset_editors::AssetEditorPanel;
+use crate::panels::asset_importer::{AssetImporterState, render_asset_importer_modal};
+use crate::panels::asset_registry::AssetRegistryPanel;
 use crate::panels::console::ConsolePanel;
 use crate::panels::content_browser::ContentBrowserPanel;
+use crate::panels::game_viewport::GameViewportPanel;
 use crate::panels::hierarchy::HierarchyPanel;
 use crate::panels::inspector::{InspectorPanel, InspectorTarget};
 use crate::panels::menu_bar::{
     MenuBarOverlayContext, MenuCommand, MenuTriggerBounds, TopMenu, new_menu_trigger_bounds,
     render_menu_bar_overlay,
 };
-use crate::panels::viewport::ViewportPanel;
+use crate::panels::network_panel::NetworkPanel;
+use crate::panels::project_settings::{ProjectSettingsState, render_project_settings_modal};
+use crate::panels::scene_renderer::SceneRendererPanel;
+use crate::panels::status_bar::render_status_bar;
+use crate::panels::viewport::{ViewportPanel, gpui_key_to_sdl, gpui_mods_to_sdl};
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::dock::{
@@ -34,10 +43,12 @@ use crate::ui::dock::{
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
 use crate::ui::overlay::{DragGhostState, OverlayState, render_overlay_layer};
+use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
 use crate::ui::theme::{
-    ACCENT_NETWORK, ACCENT_PREFAB, ACCENT_WIDGET, BG, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG,
-    BTN_HOVER, DROP_HIGHLIGHT, DROP_LINE, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_MD, RADIUS_SM,
-    SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, WORKSPACE_BAR_H, c, ca, font_md, font_sm, font_xs,
+    ACCENT_PREFAB, BACKDROP_DIM, BG, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER,
+    DROP_HIGHLIGHT, DROP_LINE, FONT_UI, HEADER_BG, PANEL_BG, POPOVER_BG, RADIUS_LG, RADIUS_MD,
+    RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, WORKSPACE_BAR_H, c, ca, font_md, font_sm,
+    font_xs, shadow_modal,
 };
 
 #[derive(Clone, Debug)]
@@ -63,10 +74,20 @@ pub struct EditorWorkspace {
     inspector_target: Rc<RefCell<InspectorTarget>>,
     hierarchy_panel: Entity<HierarchyPanel>,
     viewport_panel: Entity<ViewportPanel>,
+    game_viewport_panel: Entity<GameViewportPanel>,
+    scene_renderer_panel: Entity<SceneRendererPanel>,
+    asset_registry_panel: Entity<AssetRegistryPanel>,
+    network_panel: Entity<NetworkPanel>,
     console_panel: Entity<ConsolePanel>,
+    project_settings_state: Rc<RefCell<ProjectSettingsState>>,
+    asset_importer_state: Rc<RefCell<AssetImporterState>>,
     inspectors: HashMap<u8, Entity<InspectorPanel>>,
     content_browsers: HashMap<u8, Entity<ContentBrowserPanel>>,
+    asset_editors: HashMap<u64, Entity<AssetEditorPanel>>,
+    pending_close_asset: Option<u64>,
     shared_surface: Option<WindowsSharedSurface>,
+    game_shared_surface: Option<WindowsSharedSurface>,
+    modal_blocking: Rc<Cell<bool>>,
     hierarchy_cache: Vec<HierarchyNodeJson>,
     last_scene_revision: u64,
     last_tick: Instant,
@@ -96,6 +117,7 @@ impl EditorWorkspace {
 
         let overlay = Rc::new(RefCell::new(OverlayState::default()));
         let inspector_target = Rc::new(RefCell::new(InspectorTarget::None));
+        let modal_blocking = Rc::new(Cell::new(false));
 
         let hierarchy_panel = cx.new(|_| {
             let mut h = HierarchyPanel::new(engine.clone(), inspector_target.clone());
@@ -105,6 +127,7 @@ impl EditorWorkspace {
         let viewport_panel = cx.new(|cx| {
             let mut v = ViewportPanel::new(engine.clone(), inspector_target.clone(), cx);
             v.set_overlay(overlay.clone());
+            v.set_modal_blocking(modal_blocking.clone());
             v
         });
         let console_panel = cx.new(|_| {
@@ -112,23 +135,60 @@ impl EditorWorkspace {
             con.set_overlay(overlay.clone());
             con
         });
+        let game_viewport_panel = cx.new(|_| {
+            let mut gv = GameViewportPanel::new(engine.clone());
+            gv.set_overlay(overlay.clone());
+            gv
+        });
+        let scene_renderer_panel = cx.new(|_| SceneRendererPanel::new(engine.clone()));
+        let ws_weak_ar = cx.entity().downgrade();
+        let asset_registry_panel = cx.new(|_| {
+            let mut ar = AssetRegistryPanel::new(engine.clone());
+            let w = ws_weak_ar.clone();
+            ar.set_on_open_asset(Rc::new(move |handle, _win, cx| {
+                if let Some(ws) = w.upgrade() {
+                    ws.update(cx, |this, cx| this.open_asset_editor(handle, cx));
+                }
+            }));
+            ar
+        });
+        let network_panel = cx.new(|_| NetworkPanel::new(engine.clone()));
+        let project_settings_state = Rc::new(RefCell::new(ProjectSettingsState::default()));
+        let asset_importer_state = Rc::new(RefCell::new(AssetImporterState::default()));
 
         let mut inspectors = HashMap::new();
+        let ws_weak_i0 = cx.entity().downgrade();
         inspectors.insert(
             0,
             cx.new(|_| {
                 let mut insp = InspectorPanel::new(engine.clone(), inspector_target.clone());
                 insp.set_overlay(overlay.clone());
+                let w = ws_weak_i0.clone();
+                insp.set_on_spawn(Rc::new(move |win, cx| {
+                    if let Some(ws) = w.upgrade() {
+                        ws.update(cx, |this, cx| {
+                            this.execute_command(MenuCommand::AddInspector, win, cx);
+                        });
+                    }
+                }));
                 insp
             }),
         );
 
         let mut content_browsers = HashMap::new();
+        let ws_weak_cb0 = cx.entity().downgrade();
         content_browsers.insert(
             0,
             cx.new(|_| {
                 let mut cb = ContentBrowserPanel::new(engine.clone(), inspector_target.clone());
                 cb.set_overlay(overlay.clone());
+                cb.set_importer(asset_importer_state.clone());
+                let w = ws_weak_cb0.clone();
+                cb.set_on_open_asset(Rc::new(move |handle, _win, cx| {
+                    if let Some(ws) = w.upgrade() {
+                        ws.update(cx, |this, cx| this.open_asset_editor(handle, cx));
+                    }
+                }));
                 cb.sync_project_root();
                 cb
             }),
@@ -183,10 +243,20 @@ impl EditorWorkspace {
             inspector_target,
             hierarchy_panel,
             viewport_panel,
+            game_viewport_panel,
+            scene_renderer_panel,
+            asset_registry_panel,
+            network_panel,
             console_panel,
+            project_settings_state,
+            asset_importer_state,
             inspectors,
             content_browsers,
+            asset_editors: HashMap::new(),
+            pending_close_asset: None,
             shared_surface: None,
+            game_shared_surface: None,
+            modal_blocking,
             hierarchy_cache,
             last_scene_revision: initial_revision,
             last_tick: now,
@@ -237,9 +307,17 @@ impl EditorWorkspace {
         if let Some(ent) = self.inspectors.get(&slot) {
             return ent.clone();
         }
+        let ws_weak = cx.entity().downgrade();
         let ent = cx.new(|_| {
             let mut insp = InspectorPanel::new(self.engine.clone(), self.inspector_target.clone());
             insp.set_overlay(self.overlay.clone());
+            insp.set_on_spawn(Rc::new(move |win, cx| {
+                if let Some(ws) = ws_weak.upgrade() {
+                    ws.update(cx, |this, cx| {
+                        this.execute_command(MenuCommand::AddInspector, win, cx);
+                    });
+                }
+            }));
             insp
         });
         self.inspectors.insert(slot, ent.clone());
@@ -254,10 +332,18 @@ impl EditorWorkspace {
         if let Some(ent) = self.content_browsers.get(&slot) {
             return ent.clone();
         }
+        let ws_weak = cx.entity().downgrade();
         let ent = cx.new(|_| {
             let mut cb =
                 ContentBrowserPanel::new(self.engine.clone(), self.inspector_target.clone());
             cb.set_overlay(self.overlay.clone());
+            cb.set_importer(self.asset_importer_state.clone());
+            let w = ws_weak.clone();
+            cb.set_on_open_asset(Rc::new(move |handle, _win, cx| {
+                if let Some(ws) = w.upgrade() {
+                    ws.update(cx, |this, cx| this.open_asset_editor(handle, cx));
+                }
+            }));
             cb.sync_project_root();
             cb
         });
@@ -297,10 +383,65 @@ impl EditorWorkspace {
         }
     }
 
+    pub fn open_asset_editor(&mut self, handle: u64, cx: &mut Context<Self>) {
+        if handle == 0 {
+            return;
+        }
+        if !self.engine.borrow().asset_editor_open(handle) {
+            log::warn!("Failed to open asset editor for handle {handle}");
+            return;
+        }
+        if !self.asset_editors.contains_key(&handle) {
+            let eng = self.engine.clone();
+            let ov = self.overlay.clone();
+            let ent = cx.new(|_| AssetEditorPanel::new(handle, eng, ov));
+            self.asset_editors.insert(handle, ent);
+        }
+        self.active_workspace_mut()
+            .root
+            .open_tab_with(PanelId::Viewport, PanelId::AssetEditor(handle));
+        cx.notify();
+    }
+
+    fn close_asset_editor_tab(&mut self, handle: u64, save: bool, cx: &mut Context<Self>) {
+        self.engine.borrow().asset_editor_close(handle, save);
+        self.asset_editors.remove(&handle);
+        self.active_workspace_mut()
+            .root
+            .remove_panel(PanelId::AssetEditor(handle));
+        self.active_workspace_mut().root.prune();
+        self.pending_close_asset = None;
+        cx.notify();
+    }
+
+    fn active_asset_editor_handle(&self) -> Option<u64> {
+        fn find_active(node: &DockNode) -> Option<u64> {
+            match node {
+                DockNode::Tabs { tabs, active, .. } => {
+                    if let Some(PanelId::AssetEditor(h)) = tabs.get((*active).min(tabs.len().saturating_sub(1))) {
+                        Some(*h)
+                    } else {
+                        None
+                    }
+                }
+                DockNode::Split { children, .. } => children.iter().find_map(|c| find_active(&c.node)),
+            }
+        }
+        find_active(&self.active_workspace().root)
+    }
+
+    fn is_modal_active(&self) -> bool {
+        self.overlay.borrow().modal.is_some()
+            || self.project_settings_state.borrow().is_open
+            || self.asset_importer_state.borrow().is_open
+            || self.pending_close_asset.is_some()
+    }
+
     fn is_text_input_focused(&self, window: &Window, cx: &App) -> bool {
         let mut handles: Vec<FocusHandle> = Vec::new();
         handles.extend(self.hierarchy_panel.read(cx).focus_handles(cx));
         handles.extend(self.console_panel.read(cx).focus_handles(cx));
+        handles.extend(self.network_panel.read(cx).focus_handles(cx));
         for cb in self.content_browsers.values() {
             handles.extend(cb.read(cx).focus_handles(cx));
         }
@@ -332,9 +473,27 @@ impl EditorWorkspace {
             self.engine.borrow_mut().resize(rw, rh);
         }
 
+        let game_vp_open = self.active_workspace().root.contains_panel(PanelId::GameViewport);
+        self.engine.borrow().game_viewport_set_active(game_vp_open);
+        if game_vp_open {
+            if let Some((gw, gh)) = self
+                .game_viewport_panel
+                .update(cx, |gv, _| gv.take_ready_resize(now, is_dragging_splitter))
+            {
+                self.engine.borrow().game_viewport_resize(gw, gh);
+            }
+        }
+
         let (surface_opt, hierarchy_dirty, selected_opt) = self.engine.borrow_mut().tick(dt);
         if surface_opt.is_some() {
             self.shared_surface = surface_opt;
+        }
+        if game_vp_open {
+            if let Some(gs) = self.engine.borrow().game_viewport_shared_surface() {
+                self.game_shared_surface = Some(gs);
+            }
+        } else {
+            self.game_shared_surface = None;
         }
         if let Some(uuid) = selected_opt {
             *self.inspector_target.borrow_mut() = if uuid == 0 {
@@ -640,26 +799,46 @@ impl EditorWorkspace {
             MenuCommand::CreateDirectionalLight => {
                 let cid = ADDABLE_COMPONENTS
                     .iter()
-                    .find(|(lbl, _)| *lbl == "Directional Light")
-                    .map(|(_, id)| *id)
-                    .unwrap_or(14);
+                    .find(|(lbl, _, _)| *lbl == "Directional Light")
+                    .map(|(_, _, id)| *id)
+                    .unwrap_or(13);
                 self.create_light_entity("Directional Light", cid);
             }
             MenuCommand::CreatePointLight => {
                 let cid = ADDABLE_COMPONENTS
                     .iter()
-                    .find(|(lbl, _)| *lbl == "Point Light")
-                    .map(|(_, id)| *id)
-                    .unwrap_or(28);
+                    .find(|(lbl, _, _)| *lbl == "Point Light")
+                    .map(|(_, _, id)| *id)
+                    .unwrap_or(27);
                 self.create_light_entity("Point Light", cid);
             }
             MenuCommand::CreateSpotLight => {
                 let cid = ADDABLE_COMPONENTS
                     .iter()
-                    .find(|(lbl, _)| *lbl == "Spot Light")
-                    .map(|(_, id)| *id)
-                    .unwrap_or(29);
+                    .find(|(lbl, _, _)| *lbl == "Spot Light")
+                    .map(|(_, _, id)| *id)
+                    .unwrap_or(28);
                 self.create_light_entity("Spot Light", cid);
+            }
+            MenuCommand::BakeGI => {
+                self.engine.borrow().start_gi_bake();
+            }
+            MenuCommand::BakeReflectionProbes => {
+                self.engine.borrow().bake_reflection_probes();
+            }
+            MenuCommand::ClearGIBakedData => {
+                self.engine.borrow().clear_gi_baked_data();
+            }
+            MenuCommand::CancelGIBake => {
+                self.engine.borrow().cancel_gi_bake();
+            }
+            MenuCommand::OpenProjectSettings => {
+                self.project_settings_state.borrow_mut().is_open = true;
+            }
+            MenuCommand::OpenAssetImporter => {
+                self.asset_importer_state
+                    .borrow_mut()
+                    .open(None, &self.engine.borrow());
             }
             MenuCommand::BuildScript | MenuCommand::RebuildScript => {
                 let rebuild = matches!(cmd, MenuCommand::RebuildScript);
@@ -726,6 +905,20 @@ impl EditorWorkspace {
         let mods = &ev.keystroke.modifiers;
 
         if key == "escape" {
+            if self.pending_close_asset.take().is_some() {
+                cx.notify();
+                return;
+            }
+            if self.project_settings_state.borrow().is_open {
+                self.project_settings_state.borrow_mut().is_open = false;
+                cx.notify();
+                return;
+            }
+            if self.asset_importer_state.borrow().is_open {
+                self.asset_importer_state.borrow_mut().is_open = false;
+                cx.notify();
+                return;
+            }
             if self.overlay.borrow_mut().dismiss_top() {
                 *self.active_top_menu.borrow_mut() = None;
                 cx.notify();
@@ -738,19 +931,44 @@ impl EditorWorkspace {
             return;
         }
 
-        if mods.control && key == "z" {
+        if self.is_modal_active() {
+            return;
+        }
+
+        if mods.control && key == "z" && !self.is_text_input_focused(window, cx) {
+            if let Some(ah) = self.active_asset_editor_handle() {
+                if let Some(ed) = self.asset_editors.get(&ah).cloned() {
+                    ed.update(cx, |p, cx| p.trigger_undo(cx));
+                    cx.notify();
+                    return;
+                }
+            }
             self.engine.borrow().undo();
             self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
             cx.notify();
             return;
         }
-        if mods.control && key == "y" {
+        if mods.control && key == "y" && !self.is_text_input_focused(window, cx) {
+            if let Some(ah) = self.active_asset_editor_handle() {
+                if let Some(ed) = self.asset_editors.get(&ah).cloned() {
+                    ed.update(cx, |p, cx| p.trigger_redo(cx));
+                    cx.notify();
+                    return;
+                }
+            }
             self.engine.borrow().redo();
             self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
             cx.notify();
             return;
         }
         if mods.control && key == "s" {
+            if let Some(ah) = self.active_asset_editor_handle() {
+                if let Some(ed) = self.asset_editors.get(&ah).cloned() {
+                    ed.update(cx, |p, cx| p.trigger_save(cx));
+                    cx.notify();
+                    return;
+                }
+            }
             self.engine.borrow().scene_save();
             self.persist_all_state(Some(window));
             cx.notify();
@@ -770,6 +988,25 @@ impl EditorWorkspace {
 
         // Guard single-key viewport/hierarchy shortcuts whenever typing or modal/popover is active
         if self.overlay.borrow().has_blocking_overlay() || self.is_text_input_focused(window, cx) {
+            return;
+        }
+
+        let cam_dragging = self.viewport_panel.read(cx).is_camera_dragging();
+        let nav_mode = self.engine.borrow().nav_mode;
+        let scene_playing = self.engine.borrow().scene_state() != SceneState::Edit;
+        if let Some(sdl_code) = gpui_key_to_sdl(key) {
+            let mod_mask = gpui_mods_to_sdl(mods);
+            if scene_playing
+                || cam_dragging
+                || matches!(
+                    key,
+                    "w" | "a" | "s" | "d" | "shift" | "lshift" | "control" | "lctrl" | "alt" | "lalt" | "space"
+                )
+            {
+                self.engine.borrow().inject_key(sdl_code, true, mod_mask, false);
+            }
+        }
+        if nav_mode == 1 && cam_dragging {
             return;
         }
 
@@ -796,7 +1033,27 @@ impl EditorWorkspace {
                     cx.notify();
                 }
                 "f" => {
-                    self.engine.borrow().focus_on_position([0.0, 0.0, 0.0]);
+                    if !self.engine.borrow().focus_selected_entity() {
+                        self.engine.borrow().focus_on_position([0.0, 0.0, 0.0]);
+                    }
+                    cx.notify();
+                }
+                "f5" => {
+                    let st = self.engine.borrow().scene_state();
+                    if st == SceneState::Edit {
+                        self.engine.borrow().scene_play();
+                    } else {
+                        self.engine.borrow().scene_stop();
+                    }
+                    cx.notify();
+                }
+                "f6" => {
+                    let st = self.engine.borrow().scene_state();
+                    if st == SceneState::Edit {
+                        self.engine.borrow().scene_simulate();
+                    } else {
+                        self.engine.borrow().scene_stop();
+                    }
                     cx.notify();
                 }
                 "delete" => {
@@ -811,6 +1068,22 @@ impl EditorWorkspace {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn on_global_key_up(
+        &mut self,
+        ev: &KeyUpEvent,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        if self.is_modal_active() || self.is_text_input_focused(window, _cx) {
+            return;
+        }
+        let key = ev.keystroke.key.as_str();
+        if let Some(sdl_code) = gpui_key_to_sdl(key) {
+            let mod_mask = gpui_mods_to_sdl(&ev.keystroke.modifiers);
+            self.engine.borrow().inject_key(sdl_code, false, mod_mask, false);
         }
     }
 
@@ -1057,11 +1330,9 @@ impl EditorWorkspace {
             }
             PanelId::Inspector(slot) => {
                 let selected_uuid = self.engine.borrow().selected_entity;
-                let selected_entity = selected_uuid
-                    .and_then(|id| find_entity_in_tree(&self.hierarchy_cache, id).cloned());
                 let insp = self.ensure_inspector(slot, cx);
                 insp.update(cx, |ip, cx| {
-                    ip.render_panel(selected_entity.as_ref(), window, cx)
+                    ip.render_panel(&self.hierarchy_cache, selected_uuid, window, cx)
                         .into_any_element()
                 })
             }
@@ -1072,111 +1343,31 @@ impl EditorWorkspace {
             PanelId::Console => self
                 .console_panel
                 .update(cx, |cp, cx| cp.render_panel(window, cx).into_any_element()),
-            PanelId::SceneRenderer => self.render_placeholder_panel(
-                Icon::Sparkles,
-                "Scene Renderer",
-                "Render pipeline debug flags, shadow cascades, bloom, AO, and FSR2 settings (M4).",
-                ACCENT_WIDGET,
-                None,
-            ),
-            PanelId::GameViewport => self.render_placeholder_panel(
-                Icon::Play,
-                "Game Viewport",
-                "Detached runtime game preview target in Play / Simulate mode (M4).",
-                ACCENT_PREFAB,
-                Some((
-                    "Play Scene",
-                    Rc::new(cx.listener(|this, _, _, cx| {
-                        this.engine.borrow().scene_play();
-                        cx.notify();
-                    })),
-                )),
-            ),
-            PanelId::Network => self.render_placeholder_panel(
-                Icon::Radio,
-                "Network",
-                "Server/client session inspector, RPC monitor, and replicated entity table (M5).",
-                ACCENT_NETWORK,
-                None,
-            ),
-            PanelId::AssetRegistry => self.render_placeholder_panel(
-                Icon::Package,
-                "Asset Registry",
-                "Engine AssetManager index, import metadata, and cache state (M5).",
-                ACCENT_PREFAB,
-                Some((
-                    "Refresh Assets",
-                    Rc::new(cx.listener(|this, _, _, cx| {
-                        this.engine.borrow().asset_manager_refresh();
-                        this.sync_all_content_browsers(cx);
-                        cx.notify();
-                    })),
-                )),
-            ),
+            PanelId::SceneRenderer => self.scene_renderer_panel.update(cx, |sr, cx| {
+                sr.render_panel(window, cx).into_any_element()
+            }),
+            PanelId::GameViewport => self.game_viewport_panel.update(cx, |gv, cx| {
+                gv.render_panel(self.game_shared_surface, window, cx)
+                    .into_any_element()
+            }),
+            PanelId::Network => self.network_panel.update(cx, |np, cx| {
+                np.render_panel(window, cx).into_any_element()
+            }),
+            PanelId::AssetRegistry => self.asset_registry_panel.update(cx, |ar, cx| {
+                ar.render_panel(window, cx).into_any_element()
+            }),
+            PanelId::AssetEditor(handle) => {
+                if !self.asset_editors.contains_key(&handle) {
+                    let _ = self.engine.borrow().asset_editor_open(handle);
+                    let eng = self.engine.clone();
+                    let ov = self.overlay.clone();
+                    let ent = cx.new(|_| AssetEditorPanel::new(handle, eng, ov));
+                    self.asset_editors.insert(handle, ent);
+                }
+                let ent = self.asset_editors.get(&handle).unwrap().clone();
+                ent.update(cx, |ae, cx| ae.render_panel(window, cx))
+            }
         }
-    }
-
-    fn render_placeholder_panel(
-        &self,
-        ico: Icon,
-        title: &'static str,
-        desc: &'static str,
-        accent: u32,
-        action: Option<(
-            &'static str,
-            Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>,
-        )>,
-    ) -> AnyElement {
-        div()
-            .size_full()
-            .bg(c(PANEL_BG))
-            .p_6()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(
-                div()
-                    .w(px(42.0))
-                    .h(px(42.0))
-                    .rounded(px(RADIUS_MD))
-                    .bg(c(SURFACE))
-                    .border_1()
-                    .border_color(c(BORDER))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(lucide_icon(ico, 20.0, accent)),
-            )
-            .child(
-                div()
-                    .text_size(font_md())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(c(TEXT))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .max_w(px(320.0))
-                    .text_center()
-                    .text_size(font_sm())
-                    .text_color(c(TEXT_MUTED))
-                    .child(desc),
-            )
-            .when_some(action, |d, (btn_label, handler)| {
-                d.child(
-                    ui_button(
-                        title,
-                        btn_label,
-                        ButtonVariant::Secondary,
-                        ButtonSize::Sm,
-                        Some(ico),
-                    )
-                    .on_click(move |ev, win, cx| handler(ev, win, cx)),
-                )
-            })
-            .into_any_element()
     }
 
     fn render_dock_node(
@@ -1391,7 +1582,21 @@ impl EditorWorkspace {
                                             11.0,
                                             if is_act { TEXT } else { TEXT_MUTED },
                                         ))
-                                        .child(panel.title())
+                                        .child(match panel {
+                                            PanelId::AssetEditor(h) => {
+                                                if let Some(ed) = self.asset_editors.get(&h) {
+                                                    let p = ed.read(cx);
+                                                    if p.last_dirty {
+                                                        format!("{} •", p.last_name)
+                                                    } else {
+                                                        p.last_name.clone()
+                                                    }
+                                                } else {
+                                                    panel.title()
+                                                }
+                                            }
+                                            _ => panel.title(),
+                                        })
                                         .when(can_close, |tab_d| {
                                             tab_d.child(
                                                 div()
@@ -1414,6 +1619,19 @@ impl EditorWorkspace {
                                                     )
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
+                                                            if let PanelId::AssetEditor(h) = panel {
+                                                                let dirty = this
+                                                                    .asset_editors
+                                                                    .get(&h)
+                                                                    .is_some_and(|e| e.read(cx).last_dirty);
+                                                                if dirty {
+                                                                    this.pending_close_asset = Some(h);
+                                                                    cx.notify();
+                                                                    return;
+                                                                }
+                                                                this.close_asset_editor_tab(h, false, cx);
+                                                                return;
+                                                            }
                                                             let ws = this.active_workspace_mut();
                                                             ws.root.remove_panel(panel);
                                                             ws.root.prune();
@@ -1452,6 +1670,7 @@ impl Render for EditorWorkspace {
                 let _ = weak.update(cx, |this, cx| this.tick_frame(window, cx));
             });
         }
+        self.modal_blocking.set(self.is_modal_active());
 
         let mut open_panels = Vec::new();
         self.active_workspace().root.collect_panels(&mut open_panels);
@@ -1494,7 +1713,118 @@ impl Render for EditorWorkspace {
         let workspace_strip_el = self.render_workspace_strip(cx);
         let root_node = self.active_workspace().root.clone();
         let dock_el = self.render_dock_node(&root_node, Vec::new(), window, cx);
+        let status_bar_el = render_status_bar(
+            &self.engine,
+            &self.inspector_target,
+            count_entities_in_tree(&self.hierarchy_cache),
+            window,
+            cx,
+        );
         let overlay_el = render_overlay_layer(&self.overlay, window.viewport_size(), window, cx);
+        let project_settings_el = render_project_settings_modal(
+            &self.engine,
+            &self.overlay,
+            &self.project_settings_state,
+            window,
+            cx,
+        );
+        let ws_weak_imp = cx.entity().downgrade();
+        let asset_importer_el = render_asset_importer_modal(
+            &self.engine,
+            &self.asset_importer_state,
+            Rc::new(move |cx| {
+                if let Some(ws) = ws_weak_imp.upgrade() {
+                    ws.update(cx, |this, cx| this.sync_all_content_browsers(cx));
+                }
+            }),
+            window,
+            cx,
+        );
+        let pending_asset_modal = self.pending_close_asset.map(|ah| {
+            let asset_name = self
+                .asset_editors
+                .get(&ah)
+                .map(|e| e.read(cx).last_name.clone())
+                .unwrap_or_else(|| format!("Asset {ah}"));
+            div()
+                .id("dirty-asset-close-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(ca(BACKDROP_DIM))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .id("dirty-asset-close-card")
+                        .w(px(380.0))
+                        .rounded(px(RADIUS_LG))
+                        .bg(c(POPOVER_BG))
+                        .border_1()
+                        .border_color(c(BORDER))
+                        .shadow(shadow_modal())
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .h(px(36.0))
+                                .px_3()
+                                .bg(c(HEADER_BG))
+                                .border_b_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .text_size(font_md())
+                                .text_color(c(TEXT))
+                                .child("Unsaved Asset Changes"),
+                        )
+                        .child(
+                            div()
+                                .p_4()
+                                .text_size(font_sm())
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(format!(
+                                    "'{asset_name}' has unsaved changes. Save before closing?"
+                                )),
+                        )
+                        .child(
+                            div()
+                                .h(px(44.0))
+                                .px_3()
+                                .bg(c(HEADER_BG))
+                                .border_t_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    ui_button("dirty-close-cancel", "Cancel", ButtonVariant::Ghost, ButtonSize::Sm, None)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.pending_close_asset = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    ui_button("dirty-close-discard", "Discard", ButtonVariant::Destructive, ButtonSize::Sm, None)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.close_asset_editor_tab(ah, false, cx);
+                                        })),
+                                )
+                                .child(
+                                    ui_button("dirty-close-save", "Save & Close", ButtonVariant::Primary, ButtonSize::Sm, None)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.close_asset_editor_tab(ah, true, cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        });
 
         div()
             .id("editor-root")
@@ -1506,7 +1836,11 @@ impl Render for EditorWorkspace {
             .text_color(c(TEXT))
             .font_family(FONT_UI)
             .on_key_down(cx.listener(Self::on_global_key_down))
+            .on_key_up(cx.listener(Self::on_global_key_up))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if handle_global_scrollbar_mouse_move(ev.position, cx) {
+                    return;
+                }
                 // 1. Forward numeric scrubbing to InspectorPanel instances
                 let insp_list: Vec<_> = this.inspectors.values().cloned().collect();
                 for insp in insp_list {
@@ -1548,6 +1882,7 @@ impl Render for EditorWorkspace {
                             icon: tdrag.panel.icon(),
                             label: tdrag.panel.title(),
                             count: 1,
+                            asset_path: None,
                         });
                         this.active_tab_drag = Some(tdrag);
                         cx.notify();
@@ -1555,10 +1890,22 @@ impl Render for EditorWorkspace {
                         this.active_tab_drag = Some(tdrag);
                     }
                 }
+                if let Some(ghost) = this.overlay.borrow_mut().drag_ghost.as_mut() {
+                    if ghost.asset_path.is_some() {
+                        ghost.position = ev.position;
+                    }
+                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    let _ = handle_global_scrollbar_mouse_up(cx);
+                    {
+                        let mut ov = this.overlay.borrow_mut();
+                        if ov.drag_ghost.as_ref().is_some_and(|g| g.asset_path.is_some()) {
+                            ov.drag_ghost = None;
+                        }
+                    }
                     let insp_list: Vec<_> = this.inspectors.values().cloned().collect();
                     for insp in insp_list {
                         insp.update(cx, |ip, cx| {
@@ -1590,6 +1937,10 @@ impl Render for EditorWorkspace {
             .child(menu_bar_el)
             .child(workspace_strip_el)
             .child(div().flex_1().min_h_0().p_1().child(dock_el))
+            .child(status_bar_el)
+            .when_some(project_settings_el, |this, el| this.child(el))
+            .when_some(asset_importer_el, |this, el| this.child(el))
+            .when_some(pending_asset_modal, |this, el| this.child(el))
             .when_some(overlay_el, |this, el| this.child(el))
     }
 }

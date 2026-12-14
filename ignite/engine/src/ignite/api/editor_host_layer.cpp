@@ -23,6 +23,27 @@
 #include "ignite/core/command.hpp"
 #include "ignite/scene/component_property_command.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
+#include "ignite/graphics/thumbnail_generator.hpp"
+#include "ignite/graphics/renderer/asset_scene_renderer.hpp"
+#include "ignite/graphics/objects/material.hpp"
+#include "ignite/graphics/objects/material_2d.hpp"
+#include "ignite/graphics/shader.hpp"
+#include "ignite/terrain/terrain.hpp"
+#include "ignite/scripting/scriptable_object.hpp"
+#include "ignite/scene/sprite_sheet.hpp"
+#include "ignite/animation/animation_2d.hpp"
+#include "ignite/animation/animator/animator_controller_2d.hpp"
+#include "ignite/animation/animator/animator_controller.hpp"
+#include "ignite/animation/skeleton.hpp"
+#include "ignite/animation/skeletal_animation.hpp"
+#include "ignite/animation/animation_montage.hpp"
+#include "ignite/animation/blend_space.hpp"
+#include "ignite/graphics/ui/widget_canvas.hpp"
+#include "ignite/graphics/ui/widget_renderer.hpp"
+
+#include <RmlUi/Core/Context.h>
+#include <RmlUi/Core/Element.h>
+#include <RmlUi/Core/ElementDocument.h>
 
 #ifndef IMGUI_DEFINE_MATH_OPERATORS
     #define IMGUI_DEFINE_MATH_OPERATORS
@@ -34,8 +55,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <algorithm>
 #include <SDL3/SDL_keyboard.h>
+#include <nlohmann/json.hpp>
 
 namespace ignite
 {
@@ -161,6 +184,16 @@ namespace ignite
             m_SceneRenderer->SetActiveScene(nullptr);
 
         m_SelectedEntities.clear();
+        if (auto *dm = DeviceManager::GetInstance())
+        {
+            for (const auto &[h, ed] : m_HostedAssetEditors)
+            {
+                (void)h;
+                if (ed.auxSurfaceId != 0)
+                    dm->DestroyAuxSharedSurface(ed.auxSurfaceId);
+            }
+        }
+        m_HostedAssetEditors.clear();
         m_EditingPrefab.reset();
         m_MainSceneBeforeIsolation.reset();
         m_ActiveScene.reset();
@@ -196,6 +229,29 @@ namespace ignite
         m_EditorCamera.UpdateProjection(m_Width, m_Height);
         m_ResizePending = true;
         m_ResizeStableFrames = 0;
+    }
+
+    void EditorHostLayer::SetGameViewportActive(bool active)
+    {
+        if (m_GameViewportActive == active)
+            return;
+        m_GameViewportActive = active;
+        if (!active)
+        {
+            if (auto *dm = DeviceManager::GetInstance())
+                dm->DestroyAuxSharedSurface(1);
+            m_LastAppliedGameRTWidth = 0;
+            m_LastAppliedGameRTHeight = 0;
+        }
+    }
+
+    void EditorHostLayer::ResizeGameViewport(uint32_t width, uint32_t height)
+    {
+        const uint32_t clampedW = std::max(32u, width);
+        const uint32_t clampedH = std::max(32u, height);
+        m_GameWidth = clampedW;
+        m_GameHeight = clampedH;
+        m_EditorPlayCamera.UpdateProjection(m_GameWidth, m_GameHeight);
     }
 
     void EditorHostLayer::OnUpdate(float deltaTime)
@@ -280,6 +336,76 @@ namespace ignite
             {
                 UpdateHostGizmo();
             }
+
+            if (m_GIBaker.IsBaking())
+            {
+                m_GIBaker.StepBake(16);
+                if (!m_GIBaker.IsBaking() && m_GIBaker.DidFinishSuccessfully() && m_SceneRenderer)
+                {
+                    if (auto vol = m_SceneRenderer->GetIrradianceVolume())
+                    {
+                        vol->UploadFromData(m_GIBaker.GetLastBakedData());
+                    }
+                    activeScene->SetDirtyFlag(true);
+                    BumpSceneRevision();
+                }
+            }
+        }
+
+        // Advance hosted asset editor animation previews & bone transforms
+        AssetManager *am = AssetManager::GetInstance();
+        for (auto &[h, ed] : m_HostedAssetEditors)
+        {
+            (void)h;
+            if (ed.type == AssetType::SkeletalAnimation && ed.asset)
+            {
+                auto anim = ed.asset->As<SkeletalAnimation>();
+                if (anim && anim->duration > 0.0f)
+                {
+                    if (ed.animPlaying)
+                    {
+                        const float tps = anim->ticksPerSeconds > 0.0f ? anim->ticksPerSeconds : 30.0f;
+                        const float durSec = anim->duration / tps;
+                        ed.animTime += deltaTime * ed.animSpeed;
+                        if (durSec > 0.0f && ed.animTime > durSec)
+                        {
+                            ed.animTime = ed.animLoop ? std::fmod(ed.animTime, durSec) : durSec;
+                            if (!ed.animLoop) ed.animPlaying = false;
+                        }
+                    }
+                    if (am && anim->GetSkeletonHandle() != AssetHandle(0) && ed.previewRenderer)
+                    {
+                        if (auto skel = am->GetAsset<Skeleton>(anim->GetSkeletonHandle()))
+                        {
+                            const float tps = anim->ticksPerSeconds > 0.0f ? anim->ticksPerSeconds : 30.0f;
+                            const float ticks = ed.animTime * tps;
+                            const size_t n = skel->joints.size();
+                            for (size_t i = 0; i < n; ++i)
+                            {
+                                Joint &j = skel->joints[i];
+                                auto chIt = anim->channels.find(static_cast<int>(i));
+                                j.localTransform = (chIt != anim->channels.end())
+                                    ? const_cast<AnimationChannel &>(chIt->second).Calculate(ticks, j.defaultTransform).GetMatrix()
+                                    : j.defaultTransform.GetMatrix();
+                                if (j.parentJointId >= 0 && j.parentJointId < static_cast<int32_t>(n))
+                                    j.globalTransform = skel->joints[j.parentJointId].globalTransform * j.localTransform;
+                                else
+                                    j.globalTransform = j.localTransform;
+                            }
+                            ed.previewRenderer->SetBoneTransforms(skel->GetFinalJointTransforms());
+                        }
+                    }
+                }
+            }
+            else if (ed.type == AssetType::Animation2D && ed.asset && ed.animPlaying)
+            {
+                auto anim2d = ed.asset->As<Animation2D>();
+                if (anim2d)
+                {
+                    anim2d->loop = ed.animLoop;
+                    anim2d->OnUpdate(deltaTime * ed.animSpeed);
+                }
+            }
         }
     }
 
@@ -291,6 +417,7 @@ namespace ignite
             return;
 
         ICamera *cameraToUse = &m_EditorCamera;
+        const bool drawDebug = true;
         const float currentRenderScale = glm::clamp(m_SceneRenderer->sceneRenderSettings.renderScale, 0.25f, 1.0f);
         const bool needsInitialRT = (m_LastAppliedRTWidth == 0 || m_LastAppliedRTHeight == 0 || !m_SceneRenderer->GetRenderTarget(cameraToUse));
         const bool sizeChanged = (m_LastAppliedRTWidth != m_Width || m_LastAppliedRTHeight != m_Height || m_LastAppliedRenderScale != currentRenderScale);
@@ -356,9 +483,83 @@ namespace ignite
             m_SceneRenderer->ClearGizmoDrawList();
         }
 
-        constexpr bool drawDebug = true;
         FrameContext *frameContext = Renderer::GetCurrentFrameContext();
         m_SceneRenderer->Render(cameraToUse, frameContext, drawDebug, mainFramebuffer);
+
+        // Render independent Game Viewport offscreen target (aux surface id = 1) using Scene Primary Camera
+        if (m_GameViewportActive && m_UseGameCamera)
+        {
+            if (Entity primaryCam = activeScene->GetPrimaryCamera(); primaryCam.IsValid() && primaryCam.HasComponent<CameraComponent>())
+            {
+                if (auto *dm = DeviceManager::GetInstance())
+                {
+                    if (dm->CreateOrResizeAuxSharedSurface(1, m_GameWidth, m_GameHeight))
+                    {
+                        if (Ref<RenderTarget> gameRT = dm->GetAuxSharedSurfaceRenderTarget(1))
+                        {
+                            auto &cc = primaryCam.GetComponent<CameraComponent>();
+                            m_EditorPlayCamera.projectionType = cc.camera.projectionType;
+                            m_EditorPlayCamera.fov = cc.camera.fov;
+                            m_EditorPlayCamera.nearPlane = cc.camera.nearPlane;
+                            m_EditorPlayCamera.farPlane = cc.camera.farPlane;
+                            m_EditorPlayCamera.orthoSize = cc.camera.orthoSize;
+                            m_EditorPlayCamera.position = cc.camera.position;
+                            m_EditorPlayCamera.SetView(cc.camera.GetView());
+                            m_EditorPlayCamera.UpdateProjection(m_GameWidth, m_GameHeight);
+
+                            if (m_LastAppliedGameRTWidth != m_GameWidth || m_LastAppliedGameRTHeight != m_GameHeight || !m_SceneRenderer->GetRenderTarget(&m_EditorPlayCamera))
+                            {
+                                m_SceneRenderer->ResizeFramebuffer(&m_EditorPlayCamera, m_GameWidth, m_GameHeight);
+                                m_LastAppliedGameRTWidth = m_GameWidth;
+                                m_LastAppliedGameRTHeight = m_GameHeight;
+                            }
+                            m_SceneRenderer->ClearGizmoDrawList();
+                            m_SceneRenderer->Render(&m_EditorPlayCamera, frameContext, false, gameRT.get());
+                        }
+                    }
+                }
+            }
+        }
+
+        if (frameContext)
+        {
+            // Render hosted M8/M9 Asset Editor 3D/Widget previews into their auxiliary shared surfaces
+            if (auto *dm = DeviceManager::GetInstance())
+            {
+                for (auto &[ah, ed] : m_HostedAssetEditors)
+                {
+                    (void)ah;
+                    if (!ed.previewRenderer || ed.auxSurfaceId == 0)
+                        continue;
+
+                    const uint32_t pw = std::max(64u, ed.previewWidth);
+                    const uint32_t ph = std::max(64u, ed.previewHeight);
+                    if (!ed.sceneRT || !ed.uiRT || ed.sceneRT->GetWidth() != pw || ed.sceneRT->GetHeight() != ph)
+                    {
+                        RenderTargetCreateInfo rtInfo = {};
+                        rtInfo.width = pw;
+                        rtInfo.height = ph;
+                        rtInfo.attachments = {
+                            FramebufferAttachments{ "[HostAsset Depth]", nri::Format::D32_SFLOAT_S8_UINT, nri::Layout::DEPTH_STENCIL_ATTACHMENT },
+                            FramebufferAttachments{ "[HostAsset Color]", nri::Format::RGBA8_UNORM, nri::Layout::COLOR_ATTACHMENT },
+                            FramebufferAttachments{ "[HostAsset ID]", nri::Format::R32_UINT, nri::Layout::COLOR_ATTACHMENT }
+                        };
+                        ed.sceneRT = RenderTarget::Create(rtInfo, "[HostAsset Scene RT]");
+                        ed.uiRT = RenderTarget::Create(rtInfo, "[HostAsset UI RT]");
+                    }
+                    if (!dm->CreateOrResizeAuxSharedSurface(ed.auxSurfaceId, pw, ph))
+                        continue;
+                    if (Ref<RenderTarget> compRT = dm->GetAuxSharedSurfaceRenderTarget(ed.auxSurfaceId))
+                    {
+                        ed.previewCamera.UpdateProjection(pw, ph);
+                        ed.previewRenderer->BeginFrame();
+                        ed.previewRenderer->ClearGizmoDrawList();
+                        ed.previewRenderer->Render(&ed.previewCamera, frameContext, ed.sceneRT, ed.uiRT, compRT);
+                    }
+                }
+            }
+            ThumbnailGenerator::Get().ProcessFrame(frameContext);
+        }
         m_RenderedToBackBuffer = (mainFramebuffer != nullptr);
     }
 
@@ -1255,6 +1456,16 @@ namespace ignite
         if (m_SceneRenderer)
             m_SceneRenderer->SetActiveScene(nullptr);
         m_SelectedEntities.clear();
+        if (auto *dm = DeviceManager::GetInstance())
+        {
+            for (const auto &[h, ed] : m_HostedAssetEditors)
+            {
+                (void)h;
+                if (ed.auxSurfaceId != 0)
+                    dm->DestroyAuxSharedSurface(ed.auxSurfaceId);
+            }
+        }
+        m_HostedAssetEditors.clear();
         m_EditingPrefab.reset();
         m_MainSceneBeforeIsolation.reset();
 
@@ -1789,5 +2000,2190 @@ namespace ignite
             return m_SnapValues[op];
         }
         return 0.0f;
+    }
+
+    bool EditorHostLayer::FocusSelectedEntity()
+    {
+        Entity selected = GetSelectedEntity();
+        if (!selected.IsValid() || !selected.HasComponent<TransformComponent>())
+            return false;
+
+        const auto &tr = selected.GetComponent<TransformComponent>();
+        const glm::vec3 worldPos = tr.world.translation;
+        const AABB localBounds = ComputeHostEntityBounds(selected);
+        const glm::vec3 worldExtent = localBounds.GetSize() * glm::max(tr.world.scale, glm::vec3(0.01f));
+        const float radius = glm::length(worldExtent) * 0.5f;
+        m_EditorCamera.FocusTarget(worldPos, glm::clamp(radius * 2.5f, 3.0f, 120.0f));
+        return true;
+    }
+
+    void EditorHostLayer::SetCameraViewPreset(int preset)
+    {
+        m_EditorCamera.SetViewPreset(static_cast<EditorCamera::EditorViewPreset>(preset));
+        m_EditorCamera.UpdateView();
+        m_EditorCamera.UpdateProjection(m_Width, m_Height);
+    }
+
+    std::string EditorHostLayer::GetCameraSettingsJson() const
+    {
+        nlohmann::json j = {
+            { "navigationMode", static_cast<int>(m_EditorCamera.GetNavigationMode()) },
+            { "viewPreset", static_cast<int>(m_EditorCamera.GetViewPreset()) },
+            { "projectionType", static_cast<int>(m_EditorCamera.projectionType) },
+            { "flySpeed", m_EditorCamera.GetFlySpeed() },
+            { "focusSpeed", m_EditorCamera.GetFocusSpeed() },
+            { "mouseSensitivity", m_EditorCamera.controls.mouseSensitivity },
+            { "panSensitivity", m_EditorCamera.controls.panSensitivity },
+            { "zoomSensitivity", m_EditorCamera.controls.zoomSensitivity },
+            { "enableInertia", m_EditorCamera.controls.enableInertia },
+            { "inertiaDamping", m_EditorCamera.controls.inertiaDamping },
+            { "zoomDamping", m_EditorCamera.controls.zoomDamping },
+            { "fov", m_EditorCamera.fov },
+            { "nearPlane", m_EditorCamera.nearPlane },
+            { "farPlane", m_EditorCamera.farPlane },
+            { "orthoSize", m_EditorCamera.orthoSize },
+            { "panSnapValue", m_EditorCamera.GetPanSnapValue() }
+        };
+        return j.dump();
+    }
+
+    bool EditorHostLayer::SetCameraSettingsJson(const char *jsonStr)
+    {
+        if (!jsonStr || !*jsonStr)
+            return false;
+        try
+        {
+            nlohmann::json j = nlohmann::json::parse(jsonStr);
+            if (j.value("reset", false))
+            {
+                m_EditorCamera.ResetControlSettings();
+                m_EditorCamera.UpdateView();
+                m_EditorCamera.UpdateProjection(m_Width, m_Height);
+                return true;
+            }
+            if (j.contains("navigationMode"))
+                SetNavigationMode(j["navigationMode"].get<int>());
+            if (j.contains("projectionType"))
+                m_EditorCamera.projectionType = static_cast<ProjectionType>(j["projectionType"].get<int>());
+            if (j.contains("flySpeed"))
+                m_EditorCamera.SetFlySpeed(j["flySpeed"].get<float>());
+            if (j.contains("focusSpeed"))
+                m_EditorCamera.SetFocusSpeed(j["focusSpeed"].get<float>());
+            if (j.contains("mouseSensitivity"))
+                m_EditorCamera.controls.mouseSensitivity = glm::clamp(j["mouseSensitivity"].get<float>(), 0.0002f, 0.05f);
+            if (j.contains("panSensitivity"))
+                m_EditorCamera.controls.panSensitivity = glm::clamp(j["panSensitivity"].get<float>(), 0.0001f, 0.05f);
+            if (j.contains("zoomSensitivity"))
+                m_EditorCamera.controls.zoomSensitivity = glm::clamp(j["zoomSensitivity"].get<float>(), 0.1f, 20.0f);
+            if (j.contains("enableInertia"))
+                m_EditorCamera.controls.enableInertia = j["enableInertia"].get<bool>();
+            if (j.contains("inertiaDamping"))
+                m_EditorCamera.controls.inertiaDamping = glm::clamp(j["inertiaDamping"].get<float>(), 0.0f, 0.99f);
+            if (j.contains("zoomDamping"))
+                m_EditorCamera.controls.zoomDamping = glm::clamp(j["zoomDamping"].get<float>(), 0.0f, 0.99f);
+            if (j.contains("fov"))
+                m_EditorCamera.fov = glm::clamp(j["fov"].get<float>(), 10.0f, 140.0f);
+            if (j.contains("nearPlane"))
+                m_EditorCamera.nearPlane = glm::max(j["nearPlane"].get<float>(), 0.001f);
+            if (j.contains("farPlane"))
+                m_EditorCamera.farPlane = glm::max(j["farPlane"].get<float>(), m_EditorCamera.nearPlane + 1.0f);
+            if (j.contains("orthoSize"))
+                m_EditorCamera.orthoSize = glm::max(j["orthoSize"].get<float>(), 0.01f);
+            if (j.contains("panSnapValue"))
+                m_EditorCamera.SetPanSnapValue(glm::max(j["panSnapValue"].get<float>(), 0.0f));
+
+            m_EditorCamera.UpdateView();
+            m_EditorCamera.UpdateProjection(m_Width, m_Height);
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+    std::string EditorHostLayer::GetRenderSettingsJson() const
+    {
+        if (!m_SceneRenderer)
+            return "{}";
+
+        const auto &rs = m_SceneRenderer->sceneRenderSettings;
+        nlohmann::json j = {
+            { "showBoundingBox", rs.showBoundingBox },
+            { "showPhysicsCollider", rs.showPhysicsCollider },
+            { "showEntityNames", rs.showEntityNames },
+            { "showGIProbes", rs.showGIProbes },
+            { "showNavMesh", rs.showNavMesh },
+            { "renderEnvironment", rs.renderEnvironment },
+            { "giModeOverride", rs.giModeOverride },
+            { "aoModeOverride", rs.aoModeOverride },
+            { "enableDepthPrepass", rs.enableDepthPrepass },
+            { "enableGPUCulling", rs.enableGPUCulling },
+            { "enableSpecularAA", rs.enableSpecularAA },
+            { "enableSSR", rs.enableSSR },
+            { "enableBloom", rs.enableBloom },
+            { "ssrIntensity", rs.ssrIntensity },
+            { "ssrMaxRoughness", rs.ssrMaxRoughness },
+            { "ssrResolutionScale", rs.ssrResolutionScale },
+            { "ssrMaxSteps", rs.ssrMaxSteps },
+            { "ssrBinarySearchSteps", rs.ssrBinarySearchSteps },
+            { "gtaoResolutionScale", rs.gtaoResolutionScale },
+            { "gtaoSliceCount", rs.gtaoSliceCount },
+            { "gtaoStepsPerSlice", rs.gtaoStepsPerSlice },
+            { "gtaoDenoiseRadius", rs.gtaoDenoiseRadius },
+            { "gtaoUpsampleMode", rs.gtaoUpsampleMode },
+            { "bloomResolutionScale", rs.bloomResolutionScale },
+            { "bloomMaxIterations", rs.bloomMaxIterations },
+            { "sampleMethod", static_cast<int>(rs.sampleMethod) },
+            { "renderScale", rs.renderScale },
+            { "shadowQuality", static_cast<int>(rs.shadowQuality) },
+            { "fillMode", static_cast<int>(rs.fillMode) },
+            { "taaBlendFactor", rs.taaProperties.blendFactor },
+            { "msaaSamples", rs.msaaProperties.sampleCount },
+            { "fxaaEdgeThreshold", rs.fxaaProperties.edgeThreshold },
+            { "gridEnabled3D", rs.worldGrid3D.enabled },
+            { "gridCellSize3D", rs.worldGrid3D.cellSize },
+            { "scalability", {
+                { "overall", static_cast<int>(rs.scalability.overall) },
+                { "shadows", static_cast<int>(rs.scalability.shadows) },
+                { "globalIllumination", static_cast<int>(rs.scalability.globalIllumination) },
+                { "ambientOcclusion", static_cast<int>(rs.scalability.ambientOcclusion) },
+                { "reflections", static_cast<int>(rs.scalability.reflections) },
+                { "resolutionScale", static_cast<int>(rs.scalability.resolutionScale) },
+                { "postProcessing", static_cast<int>(rs.scalability.postProcessing) }
+            }}
+        };
+        return j.dump();
+    }
+
+    bool EditorHostLayer::SetRenderSettingsJson(const char *jsonStr)
+    {
+        if (!m_SceneRenderer || !jsonStr || !*jsonStr)
+            return false;
+
+        try
+        {
+            auto j = nlohmann::json::parse(jsonStr);
+            auto &rs = m_SceneRenderer->sceneRenderSettings;
+
+            if (j.contains("showBoundingBox")) rs.showBoundingBox = j["showBoundingBox"].get<bool>();
+            if (j.contains("showPhysicsCollider")) rs.showPhysicsCollider = j["showPhysicsCollider"].get<bool>();
+            if (j.contains("showEntityNames")) rs.showEntityNames = j["showEntityNames"].get<bool>();
+            if (j.contains("showGIProbes")) rs.showGIProbes = j["showGIProbes"].get<bool>();
+            if (j.contains("showNavMesh")) rs.showNavMesh = j["showNavMesh"].get<bool>();
+            if (j.contains("renderEnvironment")) rs.renderEnvironment = j["renderEnvironment"].get<bool>();
+            if (j.contains("giModeOverride")) rs.giModeOverride = j["giModeOverride"].get<int>();
+            if (j.contains("aoModeOverride")) rs.aoModeOverride = j["aoModeOverride"].get<int>();
+            if (j.contains("enableDepthPrepass")) rs.enableDepthPrepass = j["enableDepthPrepass"].get<bool>();
+            if (j.contains("enableGPUCulling")) rs.enableGPUCulling = j["enableGPUCulling"].get<bool>();
+            if (j.contains("enableSpecularAA")) rs.enableSpecularAA = j["enableSpecularAA"].get<bool>();
+            if (j.contains("enableSSR")) rs.enableSSR = j["enableSSR"].get<bool>();
+            if (j.contains("enableBloom")) rs.enableBloom = j["enableBloom"].get<bool>();
+            if (j.contains("ssrIntensity")) rs.ssrIntensity = glm::clamp(j["ssrIntensity"].get<float>(), 0.0f, 3.0f);
+            if (j.contains("ssrMaxRoughness")) rs.ssrMaxRoughness = glm::clamp(j["ssrMaxRoughness"].get<float>(), 0.0f, 1.0f);
+            if (j.contains("ssrResolutionScale")) rs.ssrResolutionScale = glm::clamp(j["ssrResolutionScale"].get<float>(), 0.25f, 1.0f);
+            if (j.contains("ssrMaxSteps")) rs.ssrMaxSteps = std::clamp(j["ssrMaxSteps"].get<uint32_t>(), 4u, 128u);
+            if (j.contains("ssrBinarySearchSteps")) rs.ssrBinarySearchSteps = std::clamp(j["ssrBinarySearchSteps"].get<uint32_t>(), 0u, 16u);
+            if (j.contains("gtaoResolutionScale")) rs.gtaoResolutionScale = glm::clamp(j["gtaoResolutionScale"].get<float>(), 0.25f, 1.0f);
+            if (j.contains("gtaoSliceCount")) rs.gtaoSliceCount = std::clamp(j["gtaoSliceCount"].get<uint32_t>(), 1u, 8u);
+            if (j.contains("gtaoStepsPerSlice")) rs.gtaoStepsPerSlice = std::clamp(j["gtaoStepsPerSlice"].get<uint32_t>(), 1u, 16u);
+            if (j.contains("gtaoDenoiseRadius")) rs.gtaoDenoiseRadius = std::clamp(j["gtaoDenoiseRadius"].get<uint32_t>(), 0u, 8u);
+            if (j.contains("gtaoUpsampleMode")) rs.gtaoUpsampleMode = std::min(j["gtaoUpsampleMode"].get<uint32_t>(), 2u);
+            if (j.contains("bloomResolutionScale")) rs.bloomResolutionScale = glm::clamp(j["bloomResolutionScale"].get<float>(), 0.25f, 1.0f);
+            if (j.contains("bloomMaxIterations")) rs.bloomMaxIterations = std::clamp(j["bloomMaxIterations"].get<int>(), 1, 8);
+            if (j.contains("sampleMethod")) rs.sampleMethod = static_cast<SampleMethod>(std::clamp(j["sampleMethod"].get<int>(), 0, 3));
+            if (j.contains("renderScale")) rs.renderScale = glm::clamp(j["renderScale"].get<float>(), 0.25f, 1.0f);
+            if (j.contains("shadowQuality")) rs.shadowQuality = static_cast<ShadowMapQuality>(std::clamp(j["shadowQuality"].get<int>(), 0, 3));
+            if (j.contains("fillMode")) rs.fillMode = static_cast<nri::FillMode>(std::clamp(j["fillMode"].get<int>(), 0, 1));
+            if (j.contains("taaBlendFactor")) rs.taaProperties.blendFactor = glm::clamp(j["taaBlendFactor"].get<float>(), 0.01f, 0.99f);
+            if (j.contains("msaaSamples")) rs.msaaProperties.sampleCount = std::clamp(j["msaaSamples"].get<uint32_t>(), 1u, 8u);
+            if (j.contains("fxaaEdgeThreshold")) rs.fxaaProperties.edgeThreshold = glm::clamp(j["fxaaEdgeThreshold"].get<float>(), 0.01f, 0.5f);
+            if (j.contains("gridEnabled3D")) rs.worldGrid3D.enabled = j["gridEnabled3D"].get<bool>();
+            if (j.contains("gridCellSize3D")) rs.worldGrid3D.cellSize = glm::clamp(j["gridCellSize3D"].get<float>(), 0.05f, 10.0f);
+
+            if (j.contains("scalability") && j["scalability"].is_object())
+            {
+                const auto &sc = j["scalability"];
+                auto clampScal = [](int v) { return static_cast<ScalabilityLevel>(std::clamp(v, 0, 3)); };
+                if (sc.contains("shadows")) rs.scalability.shadows = clampScal(sc["shadows"].get<int>());
+                if (sc.contains("globalIllumination")) rs.scalability.globalIllumination = clampScal(sc["globalIllumination"].get<int>());
+                if (sc.contains("ambientOcclusion")) rs.scalability.ambientOcclusion = static_cast<AOMode>(std::clamp(sc["ambientOcclusion"].get<int>(), 0, 2));
+                if (sc.contains("reflections")) rs.scalability.reflections = clampScal(sc["reflections"].get<int>());
+                if (sc.contains("resolutionScale")) rs.scalability.resolutionScale = clampScal(sc["resolutionScale"].get<int>());
+                if (sc.contains("postProcessing")) rs.scalability.postProcessing = clampScal(sc["postProcessing"].get<int>());
+                if (sc.contains("overall") && sc["overall"].get<int>() <= 3)
+                {
+                    rs.ApplyIndividualScalability();
+                }
+            }
+
+            if (Ref<Scene> active = GetActiveScene())
+            {
+                rs.SyncToScene(active.get(), &m_EditorCamera);
+            }
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+    std::string EditorHostLayer::GetRendererStatsJson() const
+    {
+        if (!m_SceneRenderer)
+            return "{}";
+
+        const auto &timings = m_SceneRenderer->GetLastGPUTimingsMs();
+        const auto &stats = Renderer::Stats;
+
+        nlohmann::json gpuTimingsJson = nlohmann::json::array();
+        double totalGpuMs = 0.0;
+        for (const auto &[name, ms] : timings)
+        {
+            gpuTimingsJson.push_back({ { "name", name }, { "ms", ms } });
+            totalGpuMs += ms;
+        }
+
+        nlohmann::json pipelinesJson = nlohmann::json::array();
+        for (const auto &[name, count] : stats.pipelineCounts)
+        {
+            pipelinesJson.push_back({ { "name", name }, { "count", count } });
+        }
+
+        nlohmann::json bindingsJson = nlohmann::json::array();
+        for (const auto &[name, count] : stats.bindingSetCounts)
+        {
+            bindingsJson.push_back({ { "name", name }, { "count", count } });
+        }
+
+        nlohmann::json j = {
+            { "totalGpuMs", totalGpuMs },
+            { "drawCalls", stats.drawCallCount },
+            { "shadowDrawCalls", stats.shadowDrawCallCount },
+            { "staticMeshes", stats.staticMeshCount },
+            { "skeletalMeshes", stats.skeletalMeshCount },
+            { "indicesSubmitted", stats.indexCount3D },
+            { "quads2D", stats.quadCount },
+            { "lines2D", stats.lineCount },
+            { "circles2D", stats.circleCount },
+            { "textGlyphs2D", stats.textCount },
+            { "pointLights2D", stats.pointLight2dCount },
+            { "gpuVertexBufferBytes", stats.gpuVertexBufferBytes },
+            { "gpuIndexBufferBytes", stats.gpuIndexBufferBytes },
+            { "gpuConstantBufferBytes", stats.gpuConstantBufferBytes },
+            { "gpuTimings", gpuTimingsJson },
+            { "pipelines", pipelinesJson },
+            { "bindingSets", bindingsJson }
+        };
+        return j.dump();
+    }
+
+    bool EditorHostLayer::StartGIBake()
+    {
+        Ref<Scene> activeScene = GetActiveScene();
+        if (!activeScene || !m_ActiveProject || m_GIBaker.IsBaking())
+            return false;
+
+        Entity bakeVolume;
+        auto view = activeScene->registry->view<IrradianceVolumeComponent>();
+        for (entt::entity e : view)
+        {
+            bakeVolume = Entity(e, activeScene.get());
+            break;
+        }
+        if (!bakeVolume.IsValid())
+        {
+            m_LastGIError = "No IrradianceVolumeComponent in active scene";
+            return false;
+        }
+
+        const std::string sceneName = m_CurrentSceneFilepath.empty() ? "Scene" : m_CurrentSceneFilepath.stem().string();
+        const std::filesystem::path bakedDir = m_ActiveProject->GetDirectory() / "Baked" / sceneName;
+        std::filesystem::create_directories(bakedDir);
+        const std::filesystem::path output = bakedDir / (std::to_string(static_cast<uint64_t>(bakeVolume.GetUUID())) + ".igi");
+
+        m_LastGIError.clear();
+        return m_GIBaker.StartBake(activeScene.get(), activeScene->GetAssetManager(), bakeVolume, output);
+    }
+
+    bool EditorHostLayer::BakeReflectionProbes()
+    {
+        Ref<Scene> activeScene = GetActiveScene();
+        if (!activeScene || !m_ActiveProject || m_GIBaker.IsBaking())
+            return false;
+
+        const std::string sceneName = m_CurrentSceneFilepath.empty() ? "Scene" : m_CurrentSceneFilepath.stem().string();
+        const std::filesystem::path bakedDir = m_ActiveProject->GetDirectory() / "Baked" / sceneName;
+        std::filesystem::create_directories(bakedDir);
+
+        const bool ok = m_GIBaker.BakeReflectionProbes(
+            activeScene.get(),
+            activeScene->GetAssetManager(),
+            m_SceneRenderer ? m_SceneRenderer->GetIrradianceVolume().get() : nullptr,
+            bakedDir);
+        if (m_SceneRenderer)
+        {
+            m_SceneRenderer->ClearReflectionProbeSet();
+        }
+        if (ok)
+        {
+            activeScene->SetDirtyFlag(true);
+            BumpSceneRevision();
+        }
+        return ok;
+    }
+
+    bool EditorHostLayer::ClearGIBakedData()
+    {
+        Ref<Scene> activeScene = GetActiveScene();
+        if (!activeScene || m_GIBaker.IsBaking())
+            return false;
+
+        for (entt::entity e : activeScene->registry->view<IrradianceVolumeComponent>())
+        {
+            auto &vol = activeScene->registry->get<IrradianceVolumeComponent>(e);
+            vol.bakedAssetPath.clear();
+            vol.bakeHash = 0;
+        }
+        for (entt::entity e : activeScene->registry->view<ReflectionProbeComponent>())
+        {
+            auto &rp = activeScene->registry->get<ReflectionProbeComponent>(e);
+            rp.bakedAssetPath.clear();
+            rp.bakeHash = 0;
+        }
+        if (m_SceneRenderer)
+        {
+            m_SceneRenderer->ClearIrradianceVolume();
+            m_SceneRenderer->ClearReflectionProbeSet();
+        }
+        activeScene->SetDirtyFlag(true);
+        BumpSceneRevision();
+        return true;
+    }
+
+    void EditorHostLayer::CancelGIBake()
+    {
+        if (m_GIBaker.IsBaking())
+        {
+            m_GIBaker.CancelBake();
+        }
+    }
+
+    std::string EditorHostLayer::GetGIStatusJson() const
+    {
+        Ref<Scene> activeScene = m_ActiveScene ? m_ActiveScene : (m_ActiveProject ? m_ActiveProject->LockActiveScene() : nullptr);
+        bool hasVolume = false;
+        bool outOfDate = false;
+        int probeCount = 0;
+        if (activeScene && activeScene->registry)
+        {
+            hasVolume = !activeScene->registry->view<IrradianceVolumeComponent>().empty();
+            outOfDate = hasVolume && IsSceneGIOutOfDate(activeScene.get());
+            probeCount = static_cast<int>(activeScene->registry->view<ReflectionProbeComponent>().size());
+        }
+        nlohmann::json j = {
+            { "hasVolume", hasVolume },
+            { "reflectionProbeCount", probeCount },
+            { "outOfDate", outOfDate },
+            { "isBaking", m_GIBaker.IsBaking() },
+            { "progress", m_GIBaker.GetProgress() },
+            { "completedProbes", m_GIBaker.GetCompletedProbes() },
+            { "totalProbes", m_GIBaker.GetTotalProbes() },
+            { "finishedOk", m_GIBaker.DidFinishSuccessfully() },
+            { "lastError", m_LastGIError }
+        };
+        return j.dump();
+    }
+
+    // =========================================================================
+    // M8 & M9 Hosted Asset Editors Implementation
+    // =========================================================================
+
+    static void ConfigureHostedPreviewRenderer(HostedAssetEditor &ed, AssetManager *am)
+    {
+        if (!ed.asset)
+            return;
+
+        const bool wants3D =
+            ed.type == AssetType::Material ||
+            ed.type == AssetType::StaticMesh ||
+            ed.type == AssetType::SkeletalMesh ||
+            ed.type == AssetType::Skeleton ||
+            ed.type == AssetType::SkeletalAnimation ||
+            ed.type == AssetType::AnimationMontage ||
+            ed.type == AssetType::Widget;
+
+        if (!wants3D)
+            return;
+
+        if (!ed.previewRenderer)
+        {
+            ed.previewRenderer = CreateRef<AssetSceneRenderer>();
+            ed.previewRenderer->GetPostProcessingSettings().tonemapMode = TonemapMode::Filmic;
+        }
+        if (ed.auxSurfaceId == 0)
+        {
+            // Allocated on OpenAssetEditor via EditorHostLayer::m_NextAssetAuxSurfaceId
+        }
+
+        if (ed.type == AssetType::Material)
+        {
+            static constexpr EMeshType kMeshTypes[] = {
+                EMeshType::UV_SPHERE, EMeshType::CUBE, EMeshType::CYLINDER, EMeshType::TORUS, EMeshType::PLANE
+            };
+            const int idx = std::clamp(ed.previewMeshType, 0, 4);
+            ed.previewRenderer->SetPreviewStaticMesh(Renderer::GetDefaultMesh(kMeshTypes[idx]));
+            ed.previewRenderer->SetPreviewMaterial(ed.asset->As<Material>());
+        }
+        else if (ed.type == AssetType::StaticMesh)
+        {
+            ed.previewRenderer->SetPreviewStaticMesh(ed.asset->As<StaticMesh>());
+            ed.previewRenderer->SetPreviewForcedLOD(ed.forcedLod);
+            ed.previewRenderer->SetPreviewWireframe(ed.wireframe);
+        }
+        else if (ed.type == AssetType::SkeletalMesh)
+        {
+            ed.previewRenderer->SetPreviewSkeletalMesh(ed.asset->As<SkeletalMesh>());
+            ed.previewRenderer->SetPreviewForcedLOD(ed.forcedLod);
+            ed.previewRenderer->SetPreviewWireframe(ed.wireframe);
+        }
+        else if (ed.type == AssetType::SkeletalAnimation && am)
+        {
+            auto anim = ed.asset->As<SkeletalAnimation>();
+            if (anim && anim->GetSkeletonHandle() != AssetHandle(0))
+            {
+                // Find first skeletal mesh using this skeleton if any
+                for (const auto &[h, meta] : am->GetAssetAssetRegistry())
+                {
+                    if (meta.type == AssetType::SkeletalMesh)
+                    {
+                        if (auto sm = am->GetAsset<SkeletalMesh>(h))
+                        {
+                            if (sm->GetSkeletonHandle() == anim->GetSkeletonHandle())
+                            {
+                                ed.previewRenderer->SetPreviewSkeletalMesh(sm);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else if (ed.type == AssetType::AnimationMontage && am)
+        {
+            auto mnt = ed.asset->As<AnimationMontage>();
+            if (mnt && mnt->GetSkeletonHandle() != AssetHandle(0))
+            {
+                for (const auto &[h, meta] : am->GetAssetAssetRegistry())
+                {
+                    if (meta.type == AssetType::SkeletalMesh)
+                    {
+                        if (auto sm = am->GetAsset<SkeletalMesh>(h))
+                        {
+                            if (sm->GetSkeletonHandle() == mnt->GetSkeletonHandle())
+                            {
+                                ed.previewRenderer->SetPreviewSkeletalMesh(sm);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else if (ed.type == AssetType::Widget)
+        {
+            ed.previewRenderer->SetPreviewWidget(ed.asset->As<WidgetCanvas>());
+            ed.previewRenderer->SetPreviewInteractionEnabled(ed.widgetInteractive);
+        }
+    }
+
+    static nlohmann::json CollectRmlDomJson(Rml::Element *el)
+    {
+        if (!el)
+            return nullptr;
+        nlohmann::json children = nlohmann::json::array();
+        for (int i = 0; i < el->GetNumChildren(); ++i)
+        {
+            children.push_back(CollectRmlDomJson(el->GetChild(i)));
+        }
+        return {
+            { "tag", el->GetTagName() },
+            { "id", el->GetId() },
+            { "classes", el->GetClassNames() },
+            { "visible", el->IsVisible() },
+            { "children", children }
+        };
+    }
+
+    static std::string AssetTypeToStringHost(AssetType t)
+    {
+        switch (t)
+        {
+            case AssetType::Material: return "Material";
+            case AssetType::Material2D: return "Material2D";
+            case AssetType::Texture: return "Texture";
+            case AssetType::StaticMesh: return "StaticMesh";
+            case AssetType::SkeletalMesh: return "SkeletalMesh";
+            case AssetType::Skeleton: return "Skeleton";
+            case AssetType::SkeletalAnimation: return "SkeletalAnimation";
+            case AssetType::AnimationMontage: return "AnimationMontage";
+            case AssetType::AnimatorController: return "AnimatorController";
+            case AssetType::AnimatorController2D: return "AnimatorController2D";
+            case AssetType::Animation2D: return "Animation2D";
+            case AssetType::SpriteSheet: return "SpriteSheet";
+            case AssetType::BlendSpace: return "BlendSpace";
+            case AssetType::Terrain: return "TerrainData";
+            case AssetType::ScriptableObject: return "ScriptableObject";
+            case AssetType::Widget: return "Widget";
+            default: return "Unknown";
+        }
+    }
+
+    void EditorHostLayer::InitHostedPreview(HostedAssetEditor &ed)
+    {
+        ed.previewCamera = EditorCamera("AssetPreviewCamera");
+        ed.previewCamera.SetTarget(glm::vec3(0.0f));
+        ed.previewCamera.SetDistance(3.6f);
+        ed.previewCamera.yaw = glm::radians(45.0f);
+        ed.previewCamera.pitch = glm::radians(18.0f);
+        ed.previewCamera.UpdateSphericalPosition();
+        ed.previewCamera.UpdateView();
+        ed.previewCamera.UpdateProjection(ed.previewWidth, ed.previewHeight);
+
+        if (ed.type == AssetType::Texture && ed.asset)
+        {
+            if (auto tex = ed.asset->As<Texture>())
+            {
+                ed.texCreateInfo = tex->GetCreateInfo();
+                ed.texCreateInfoInit = true;
+            }
+        }
+        ConfigureHostedPreviewRenderer(ed, AssetManager::GetInstance());
+    }
+
+    bool EditorHostLayer::OpenAssetEditor(uint64_t handle)
+    {
+        if (handle == 0)
+            return false;
+
+        if (m_HostedAssetEditors.contains(handle))
+            return true;
+
+        AssetManager *am = AssetManager::GetInstance();
+        if (!am)
+            return false;
+
+        Ref<Asset> loaded = am->GetAssetImmediate(AssetHandle(handle));
+        if (!loaded)
+            loaded = am->GetAsset(AssetHandle(handle));
+        if (!loaded)
+            return false;
+
+        HostedAssetEditor ed;
+        ed.handle = AssetHandle(handle);
+        ed.metadata = am->GetMetaData(AssetHandle(handle));
+        ed.type = (ed.metadata.type != AssetType::Invalid) ? ed.metadata.type : loaded->GetAssetType();
+        ed.asset = loaded;
+        ed.auxSurfaceId = m_NextAssetAuxSurfaceId++;
+        InitHostedPreview(ed);
+        m_HostedAssetEditors[handle] = std::move(ed);
+
+        if (auto *cmd = CommandManager::GetInstance())
+        {
+            (void)cmd->GetOrCreateAssetHistory(handle);
+        }
+        return true;
+    }
+
+    bool EditorHostLayer::CloseAssetEditor(uint64_t handle, bool save)
+    {
+        if (save)
+        {
+            (void)SaveAssetEditor(handle);
+        }
+        auto it = m_HostedAssetEditors.find(handle);
+        if (it == m_HostedAssetEditors.end())
+            return false;
+
+        if (auto *dm = DeviceManager::GetInstance())
+        {
+            if (it->second.auxSurfaceId != 0)
+                dm->DestroyAuxSharedSurface(it->second.auxSurfaceId);
+        }
+        m_HostedAssetEditors.erase(it);
+        return true;
+    }
+
+    bool EditorHostLayer::SaveAssetEditor(uint64_t handle)
+    {
+        auto it = m_HostedAssetEditors.find(handle);
+        if (it == m_HostedAssetEditors.end() || !it->second.asset || !m_ActiveProject)
+            return false;
+
+        HostedAssetEditor &ed = it->second;
+        const std::filesystem::path savePath = m_ActiveProject->GetProjectFilepath(ed.metadata.filepath);
+        const std::filesystem::path metaPath = (ed.type == AssetType::Texture)
+            ? Texture::GetMetaPath(m_ActiveProject.get(), ed.metadata)
+            : Asset::GetMetaFilePath(savePath);
+
+        bool saved = false;
+        if (ed.type == AssetType::Texture)
+        {
+            auto tex = ed.asset->As<Texture>();
+            if (tex)
+            {
+                const TextureCreateInfo ci = ed.texCreateInfoInit ? ed.texCreateInfo : tex->GetCreateInfo();
+                saved = Texture::SerializeMetaFile(metaPath, ed.handle, ci);
+                if (saved) tex->SetDirtyFlag(false);
+            }
+        }
+        else
+        {
+            if (ed.type == AssetType::Material)
+            {
+                if (auto mat = ed.asset->As<Material>())
+                    mat->InvalidateBindingSet();
+            }
+            saved = ed.asset->Serialize(savePath);
+            if (saved)
+            {
+                ed.asset->SetDirtyFlag(false);
+                ed.asset->NotifyChange();
+                (void)ed.asset->SerializeMetaFile(metaPath);
+            }
+        }
+
+        if (saved)
+        {
+            ed.dirty = false;
+            if (auto *cmd = CommandManager::GetInstance())
+            {
+                if (CommandHistory *hist = cmd->FindAssetHistory(handle))
+                    hist->MarkSaved();
+            }
+        }
+        return saved;
+    }
+
+    std::string EditorHostLayer::SerializeHostedAssetJson(HostedAssetEditor &ed) const
+    {
+        using json = nlohmann::json;
+        if (!ed.asset)
+            return "{}";
+
+        auto am = AssetManager::GetInstance();
+        json out = {
+            { "handle", static_cast<uint64_t>(ed.handle) },
+            { "type", AssetTypeToStringHost(ed.type) },
+            { "name", ed.metadata.filepath.filename().string() },
+            { "filepath", ed.metadata.filepath.generic_string() },
+            { "dirty", ed.dirty || ed.asset->IsDirty() },
+            { "hasPreview3D", ed.previewRenderer != nullptr },
+            { "previewMeshType", ed.previewMeshType },
+            { "wireframe", ed.wireframe },
+            { "forcedLod", ed.forcedLod },
+            { "animTime", ed.animTime },
+            { "animPlaying", ed.animPlaying },
+            { "animSpeed", ed.animSpeed },
+            { "animLoop", ed.animLoop },
+            { "previewInScene", ed.previewInScene },
+            { "widgetInteractive", ed.widgetInteractive },
+            { "widgetDebugger", ed.widgetDebugger },
+        };
+
+        switch (ed.type)
+        {
+        case AssetType::Material:
+        {
+            auto mat = ed.asset->As<Material>();
+            if (mat)
+            {
+                const auto &g = mat->gpuData;
+                out["materialName"] = mat->name;
+                out["materialType"] = static_cast<int>(mat->GetType());
+                out["cullMode"] = static_cast<int>(mat->GetCullMode());
+                out["baseColor"] = { g.baseColorFactor.x, g.baseColorFactor.y, g.baseColorFactor.z, g.baseColorFactor.w };
+                out["emissiveColor"] = { g.emissiveFactor.x, g.emissiveFactor.y, g.emissiveFactor.z, g.emissiveFactor.w };
+                out["metallic"] = g.metallicFactor;
+                out["roughness"] = g.roughnessFactor;
+                out["occlusionStrength"] = g.occlusionStrength;
+                out["metallicChannel"] = g.metallicChannel;
+                out["roughnessChannel"] = g.roughnessChannel;
+                out["tiling"] = { g.tilingFactor.x, g.tilingFactor.y };
+                out["baseWeight"] = g.baseWeight;
+                out["specularWeight"] = g.specularWeight;
+                out["specularIOR"] = g.specularIOR;
+                out["specularAnisotropy"] = g.specularAnisotropy;
+                out["coatWeight"] = g.coatWeight;
+                out["coatRoughness"] = g.coatRoughness;
+                out["coatIOR"] = g.coatIOR;
+                out["coatColor"] = { g.coatColor.x, g.coatColor.y, g.coatColor.z, g.coatColor.w };
+                out["subsurfaceWeight"] = g.subsurfaceWeight;
+                out["subsurfaceScale"] = g.subsurfaceScale;
+                out["subsurfaceColor"] = { g.subsurfaceColor.x, g.subsurfaceColor.y, g.subsurfaceColor.z, g.subsurfaceColor.w };
+                out["transmissionWeight"] = g.transmissionWeight;
+                out["transmissionDepth"] = g.transmissionDepth;
+                out["fuzzWeight"] = g.fuzzWeight;
+                out["fuzzRoughness"] = g.fuzzRoughness;
+                out["fuzzColor"] = { g.fuzzColor.x, g.fuzzColor.y, g.fuzzColor.z, g.fuzzColor.w };
+                out["emissionLuminance"] = g.emissionLuminance;
+                out["alphaCutoff"] = g.alphaCutoff;
+                out["normalScale"] = g.normalScale;
+                out["baseColorTexture"] = static_cast<uint64_t>(mat->baseColorTextureHandle);
+                out["normalTexture"] = static_cast<uint64_t>(mat->normalTextureHandle);
+                out["metallicTexture"] = static_cast<uint64_t>(mat->metallicTextureHandle);
+                out["roughnessTexture"] = static_cast<uint64_t>(mat->roughnessTextureHandle);
+                out["occlusionTexture"] = static_cast<uint64_t>(mat->occlusionTextureHandle);
+                out["emissiveTexture"] = static_cast<uint64_t>(mat->emissiveTextureHandle);
+            }
+            break;
+        }
+        case AssetType::Material2D:
+        {
+            auto m = ed.asset->As<Material2D>();
+            if (m)
+            {
+                out["name"] = m->name;
+                out["material2DType"] = static_cast<int>(m->data.type);
+                out["textureHandle"] = static_cast<uint64_t>(m->textureHandle);
+                out["baseColor"] = { m->data.baseColor.x, m->data.baseColor.y, m->data.baseColor.z, m->data.baseColor.w };
+                out["additiveColor"] = { m->data.additiveColor.x, m->data.additiveColor.y, m->data.additiveColor.z, m->data.additiveColor.w };
+                out["tilingFactor"] = { m->data.tilingFactor.x, m->data.tilingFactor.y };
+                out["flipX"] = m->data.flipX;
+                out["flipY"] = m->data.flipY;
+            }
+            break;
+        }
+        case AssetType::Texture:
+        {
+            auto t = ed.asset->As<Texture>();
+            if (t)
+            {
+                const TextureCreateInfo ci = ed.texCreateInfoInit ? ed.texCreateInfo : t->GetCreateInfo();
+                out["width"] = t->GetWidth();
+                out["height"] = t->GetHeight();
+                out["mipLevels"] = t->GetMipLevel();
+                out["format"] = static_cast<int>(t->GetFormat());
+                out["flip"] = ci.flip;
+                out["linearFilter"] = ci.samplerLinearFiltering;
+                out["addressU"] = static_cast<int>(ci.samplerAddressU);
+                out["addressV"] = static_cast<int>(ci.samplerAddressV);
+                out["gpuBytes"] = t->GetEstimatedGPUBytes();
+                out["sourcePath"] = t->GetFilepath().generic_string();
+            }
+            break;
+        }
+        case AssetType::StaticMesh:
+        {
+            auto sm = ed.asset->As<StaticMesh>();
+            if (sm)
+            {
+                out["lodCount"] = sm->GetLODCount();
+                out["totalVertices"] = sm->GetTotalVertexCount();
+                out["totalTriangles"] = sm->GetTotalTriangleCount(0);
+                out["lodSettings"] = {
+                    { "autoGenerate", sm->GetLODSettings().autoGenerateLODs },
+                    { "lodCount", sm->GetLODSettings().lodCount },
+                    { "lodBias", sm->GetLODSettings().lodBias }
+                };
+                if (ed.previewRenderer)
+                {
+                    out["lastPreviewLod"] = ed.previewRenderer->GetLastPreviewLOD();
+                    out["lastPreviewScreenSize"] = ed.previewRenderer->GetLastPreviewScreenSize();
+                    out["lastPreviewTris"] = ed.previewRenderer->GetLastPreviewTriangleCount();
+                    out["lastPreviewVerts"] = ed.previewRenderer->GetLastPreviewVertexCount();
+                }
+                json submeshes = json::array();
+                json lodRows = json::array();
+                const auto &insts = sm->GetMeshInstances();
+                for (size_t i = 0; i < insts.size(); ++i)
+                {
+                    if (!insts[i]) continue;
+                    submeshes.push_back({
+                        { "index", i },
+                        { "name", insts[i]->GetName() },
+                        { "materialHandle", static_cast<uint64_t>(insts[i]->GetMaterialAssetHandle()) }
+                    });
+                    if (i == 0 && insts[i]->GetPrimitive())
+                    {
+                        const auto &prim = *insts[i]->GetPrimitive();
+                        lodRows.push_back({
+                            { "lod", 0 },
+                            { "screenSize", 1.0f },
+                            { "targetRatio", 1.0f },
+                            { "triangles", static_cast<uint32_t>(prim.indices.size() / 3u) },
+                            { "vertices", static_cast<uint32_t>(prim.vertices.size()) }
+                        });
+                        for (size_t l = 0; l < prim.lods.size(); ++l)
+                        {
+                            lodRows.push_back({
+                                { "lod", l + 1 },
+                                { "screenSize", prim.lods[l].screenSizeThreshold },
+                                { "targetRatio", prim.lods[l].targetRatio },
+                                { "triangles", prim.lods[l].GetTriangleCount() },
+                                { "vertices", static_cast<uint32_t>(prim.vertices.size()) }
+                            });
+                        }
+                    }
+                }
+                out["submeshes"] = submeshes;
+                out["lods"] = lodRows;
+            }
+            break;
+        }
+        case AssetType::Terrain:
+        {
+            auto td = ed.asset->As<TerrainData>();
+            if (td)
+            {
+                out["resolution"] = td->resolution;
+                out["worldSize"] = td->worldSize;
+                out["maxHeight"] = td->maxHeight;
+                out["tileSize"] = td->tileSize;
+                out["layerCount"] = td->layers.size();
+                out["foliageCount"] = td->foliageTypes.size();
+                float minH = 0.0f, maxH = 0.0f;
+                if (!td->heightmap.empty())
+                {
+                    auto [mn, mx] = std::minmax_element(td->heightmap.begin(), td->heightmap.end());
+                    minH = *mn;
+                    maxH = *mx;
+                }
+                out["minSampleHeight"] = minH;
+                out["maxSampleHeight"] = maxH;
+            }
+            break;
+        }
+        case AssetType::ScriptableObject:
+        {
+            auto so = ed.asset->As<ScriptableObject>();
+            if (so)
+            {
+                out["className"] = so->GetClassName();
+                json fields = json::array();
+                for (const auto &[fname, fval] : so->GetFields())
+                {
+                    json fj = {
+                        { "name", fname },
+                        { "fieldType", ScriptFieldTypeToString(fval.field.Type) }
+                    };
+                    switch (fval.field.Type)
+                    {
+                    case ScriptFieldType::Bool: fj["value"] = fval.GetValue<bool>(); break;
+                    case ScriptFieldType::Byte: fj["value"] = fval.GetValue<uint8_t>(); break;
+                    case ScriptFieldType::SByte: fj["value"] = fval.GetValue<int8_t>(); break;
+                    case ScriptFieldType::Short: fj["value"] = fval.GetValue<int16_t>(); break;
+                    case ScriptFieldType::UShort: fj["value"] = fval.GetValue<uint16_t>(); break;
+                    case ScriptFieldType::Int:
+                    case ScriptFieldType::Enum: fj["value"] = fval.GetValue<int32_t>(); break;
+                    case ScriptFieldType::UInt: fj["value"] = fval.GetValue<uint32_t>(); break;
+                    case ScriptFieldType::Long: fj["value"] = fval.GetValue<int64_t>(); break;
+                    case ScriptFieldType::ULong:
+                    case ScriptFieldType::Entity:
+                    case ScriptFieldType::Asset: fj["value"] = fval.GetValue<uint64_t>(); break;
+                    case ScriptFieldType::Float: fj["value"] = fval.GetValue<float>(); break;
+                    case ScriptFieldType::Double: fj["value"] = fval.GetValue<double>(); break;
+                    case ScriptFieldType::String: fj["value"] = fval.GetValue<std::string>(); break;
+                    case ScriptFieldType::Vector2:
+                    {
+                        auto v = fval.GetValue<glm::vec2>();
+                        fj["value"] = { v.x, v.y };
+                        break;
+                    }
+                    case ScriptFieldType::Vector3:
+                    {
+                        auto v = fval.GetValue<glm::vec3>();
+                        fj["value"] = { v.x, v.y, v.z };
+                        break;
+                    }
+                    case ScriptFieldType::Vector4:
+                    case ScriptFieldType::Quat:
+                    case ScriptFieldType::Color:
+                    {
+                        auto v = fval.GetValue<glm::vec4>();
+                        fj["value"] = { v.x, v.y, v.z, v.w };
+                        break;
+                    }
+                    default: fj["value"] = ""; break;
+                    }
+                    fields.push_back(fj);
+                }
+                out["fields"] = fields;
+            }
+            break;
+        }
+        case AssetType::SpriteSheet:
+        {
+            auto ss = ed.asset->As<SpriteSheet>();
+            if (ss)
+            {
+                out["textureHandle"] = static_cast<uint64_t>(ss->GetTextureHandle());
+                out["atlasSize"] = { ss->GetAtlasSize().x, ss->GetAtlasSize().y };
+                if (am && ss->GetTextureHandle() != AssetHandle(0))
+                {
+                    if (auto tex = am->GetAsset<Texture>(ss->GetTextureHandle()))
+                    {
+                        out["textureWidth"] = tex->GetWidth();
+                        out["textureHeight"] = tex->GetHeight();
+                    }
+                }
+                json sprites = json::array();
+                for (size_t i = 0; i < ss->GetSprites().size(); ++i)
+                {
+                    const auto &sp = ss->GetSprites()[i];
+                    sprites.push_back({
+                        { "index", i },
+                        { "uv0", { sp.uv0.x, sp.uv0.y } },
+                        { "uv1", { sp.uv1.x, sp.uv1.y } }
+                    });
+                }
+                out["sprites"] = sprites;
+            }
+            break;
+        }
+        case AssetType::Animation2D:
+        {
+            auto a2d = ed.asset->As<Animation2D>();
+            if (a2d)
+            {
+                out["name"] = a2d->name;
+                out["textureHandle"] = static_cast<uint64_t>(a2d->textureHandle);
+                out["fps"] = a2d->fps;
+                out["loop"] = a2d->loop;
+                out["currentFrame"] = a2d->currentFrame;
+                json frames = json::array();
+                for (size_t i = 0; i < a2d->frames.size(); ++i)
+                {
+                    frames.push_back({
+                        { "index", i },
+                        { "uv0", { a2d->frames[i].uv0.x, a2d->frames[i].uv0.y } },
+                        { "uv1", { a2d->frames[i].uv1.x, a2d->frames[i].uv1.y } }
+                    });
+                }
+                out["frames"] = frames;
+            }
+            break;
+        }
+        case AssetType::AnimatorController2D:
+        {
+            auto ac = ed.asset->As<AnimatorController2D>();
+            if (ac)
+            {
+                out["defaultState"] = ac->defaultState;
+                json states = json::array();
+                for (const auto &st : ac->states)
+                {
+                    states.push_back({
+                        { "name", st.name },
+                        { "editorPos", { st.editorPos.x, st.editorPos.y } },
+                        { "animHandle", static_cast<uint64_t>(st.GetAnimationAssetHandle()) }
+                    });
+                }
+                json params = json::array();
+                for (const auto &[pname, p] : ac->params)
+                {
+                    params.push_back({
+                        { "name", pname },
+                        { "type", anim_utils::ParamTypeToStr(p.type) },
+                        { "floatVal", p.floatVal },
+                        { "intVal", p.intVal },
+                        { "boolVal", p.boolVal },
+                        { "strVal", p.strVal }
+                    });
+                }
+                json transitions = json::array();
+                for (const auto &tr : ac->transitions)
+                {
+                    json conds = json::array();
+                    for (const auto &c : tr.conditions)
+                    {
+                        conds.push_back({
+                            { "paramName", c.paramName },
+                            { "op", anim_utils::OpToStr(c.op) },
+                            { "floatThreshold", c.floatThreshold },
+                            { "intThreshold", c.intThreshold },
+                            { "boolThreshold", c.boolThreshold },
+                            { "strThreshold", c.strThreshold }
+                        });
+                    }
+                    transitions.push_back({
+                        { "fromState", tr.fromState },
+                        { "toState", tr.toState },
+                        { "hasExitTime", tr.hasExitTime },
+                        { "exitTime", tr.exitTime },
+                        { "duration", tr.transitionDuration },
+                        { "conditions", conds }
+                    });
+                }
+                out["states"] = states;
+                out["params"] = params;
+                out["transitions"] = transitions;
+            }
+            break;
+        }
+        case AssetType::SkeletalMesh:
+        {
+            auto skm = ed.asset->As<SkeletalMesh>();
+            if (skm)
+            {
+                out["skeletonHandle"] = static_cast<uint64_t>(skm->GetSkeletonHandle());
+                out["animatorHandle"] = static_cast<uint64_t>(skm->GetAnimatorHandle());
+                out["lodCount"] = skm->GetLODCount();
+                out["totalVertices"] = skm->GetTotalVertexCount();
+                out["totalTriangles"] = skm->GetTotalTriangleCount(0);
+                json submeshes = json::array();
+                const auto &insts = skm->GetMeshInstances();
+                for (size_t i = 0; i < insts.size(); ++i)
+                {
+                    if (!insts[i]) continue;
+                    submeshes.push_back({
+                        { "index", i },
+                        { "name", insts[i]->GetName() },
+                        { "materialHandle", static_cast<uint64_t>(insts[i]->GetMaterialAssetHandle()) }
+                    });
+                }
+                out["submeshes"] = submeshes;
+                if (am && skm->GetSkeletonHandle() != AssetHandle(0))
+                {
+                    if (auto sk = am->GetAsset<Skeleton>(skm->GetSkeletonHandle()))
+                    {
+                        json joints = json::array();
+                        for (const auto &j : sk->joints)
+                            joints.push_back({ { "id", j.id }, { "parentId", j.parentJointId }, { "name", j.name } });
+                        out["joints"] = joints;
+                    }
+                }
+            }
+            break;
+        }
+        case AssetType::Skeleton:
+        {
+            auto sk = ed.asset->As<Skeleton>();
+            if (sk)
+            {
+                json joints = json::array();
+                for (const auto &j : sk->joints)
+                {
+                    joints.push_back({
+                        { "id", j.id },
+                        { "parentId", j.parentJointId },
+                        { "name", j.name }
+                    });
+                }
+                json sockets = json::array();
+                for (const auto &s : sk->sockets)
+                {
+                    const auto euler = glm::degrees(glm::eulerAngles(s.local.rotation));
+                    sockets.push_back({
+                        { "name", s.name },
+                        { "parentJointId", s.parentJointId },
+                        { "position", { s.local.translation.x, s.local.translation.y, s.local.translation.z } },
+                        { "rotation", { euler.x, euler.y, euler.z } },
+                        { "scale", { s.local.scale.x, s.local.scale.y, s.local.scale.z } }
+                    });
+                }
+                out["joints"] = joints;
+                out["sockets"] = sockets;
+            }
+            break;
+        }
+        case AssetType::SkeletalAnimation:
+        {
+            auto anim = ed.asset->As<SkeletalAnimation>();
+            if (anim)
+            {
+                out["name"] = anim->name;
+                out["duration"] = anim->duration;
+                out["ticksPerSeconds"] = anim->ticksPerSeconds;
+                out["rootMotion"] = anim->rootMotion;
+                out["inPlace"] = anim->inPlace;
+                out["skeletonHandle"] = static_cast<uint64_t>(anim->GetSkeletonHandle());
+                json chIds = json::array();
+                for (const auto &[jid, ch] : anim->channels)
+                {
+                    (void)ch;
+                    chIds.push_back(jid);
+                }
+                out["animatedChannelIds"] = chIds;
+                json events = json::array();
+                for (size_t i = 0; i < anim->timelineEvents.size(); ++i)
+                {
+                    const auto &ev = anim->timelineEvents[i];
+                    events.push_back({
+                        { "index", i },
+                        { "time", ev.normalizedTime },
+                        { "name", ev.name },
+                        { "action", static_cast<int>(ev.action) },
+                        { "audioHandle", static_cast<uint64_t>(ev.GetAudioHandle()) }
+                    });
+                }
+                out["events"] = events;
+                if (am && anim->GetSkeletonHandle() != AssetHandle(0))
+                {
+                    if (auto sk = am->GetAsset<Skeleton>(anim->GetSkeletonHandle()))
+                    {
+                        json joints = json::array();
+                        for (const auto &j : sk->joints)
+                        {
+                            joints.push_back({
+                                { "id", j.id },
+                                { "parentId", j.parentJointId },
+                                { "name", j.name },
+                                { "animated", anim->channels.contains(j.id) }
+                            });
+                        }
+                        out["joints"] = joints;
+                    }
+                }
+            }
+            break;
+        }
+        case AssetType::AnimationMontage:
+        {
+            auto mnt = ed.asset->As<AnimationMontage>();
+            if (mnt)
+            {
+                out["name"] = mnt->name;
+                out["animationHandle"] = static_cast<uint64_t>(mnt->GetAnimationHandle());
+                out["skeletonHandle"] = static_cast<uint64_t>(mnt->GetSkeletonHandle());
+                out["maskedJoints"] = mnt->GetMaskedJoints();
+                json notifies = json::array();
+                for (size_t i = 0; i < mnt->GetNotifyCallbacks().size(); ++i)
+                {
+                    const auto &cb = mnt->GetNotifyCallbacks()[i];
+                    notifies.push_back({
+                        { "index", i },
+                        { "timestep", cb.timestep },
+                        { "name", cb.callbackName },
+                        { "actionType", static_cast<int>(cb.actionType) },
+                        { "audioHandle", static_cast<uint64_t>(cb.audioHandle) }
+                    });
+                }
+                out["notifies"] = notifies;
+                if (am && mnt->GetSkeletonHandle() != AssetHandle(0))
+                {
+                    if (auto sk = am->GetAsset<Skeleton>(mnt->GetSkeletonHandle()))
+                    {
+                        json joints = json::array();
+                        for (const auto &j : sk->joints)
+                            joints.push_back({ { "id", j.id }, { "parentId", j.parentJointId }, { "name", j.name } });
+                        out["joints"] = joints;
+                    }
+                }
+            }
+            break;
+        }
+        case AssetType::AnimatorController:
+        {
+            auto ac = ed.asset->As<AnimatorController>();
+            if (ac)
+            {
+                out["defaultState"] = ac->defaultState;
+                out["skeletonHandle"] = static_cast<uint64_t>(ac->GetSkeletonHandle());
+                json states = json::array();
+                for (const auto &[sname, st] : ac->states)
+                {
+                    (void)sname;
+                    states.push_back({
+                        { "name", st.name },
+                        { "editorPos", { st.editorPos.x, st.editorPos.y } },
+                        { "motionType", static_cast<int>(st.GetMotionType()) },
+                        { "motionHandle", static_cast<uint64_t>(st.GetMotionHandle()) }
+                    });
+                }
+                json params = json::array();
+                for (const auto &[pname, p] : ac->params)
+                {
+                    params.push_back({
+                        { "name", pname },
+                        { "type", anim_utils::ParamTypeToStr(p.type) },
+                        { "floatVal", p.floatVal },
+                        { "intVal", p.intVal },
+                        { "boolVal", p.boolVal },
+                        { "strVal", p.strVal }
+                    });
+                }
+                json transitions = json::array();
+                for (const auto &tr : ac->transitions)
+                {
+                    json conds = json::array();
+                    for (const auto &c : tr.conditions)
+                    {
+                        conds.push_back({
+                            { "paramName", c.paramName },
+                            { "op", anim_utils::OpToStr(c.op) },
+                            { "floatThreshold", c.floatThreshold },
+                            { "intThreshold", c.intThreshold },
+                            { "boolThreshold", c.boolThreshold },
+                            { "strThreshold", c.strThreshold }
+                        });
+                    }
+                    transitions.push_back({
+                        { "fromState", tr.fromState },
+                        { "toState", tr.toState },
+                        { "hasExitTime", tr.hasExitTime },
+                        { "exitTime", tr.exitTime },
+                        { "duration", tr.transitionDuration },
+                        { "conditions", conds }
+                    });
+                }
+                json layers = json::array();
+                for (const auto &l : ac->layers)
+                {
+                    layers.push_back({
+                        { "name", l.name },
+                        { "clipHandle", static_cast<uint64_t>(l.clipHandle) },
+                        { "weight", l.weight },
+                        { "blendMode", static_cast<int>(l.blendMode) },
+                        { "loop", l.loop },
+                        { "enabled", l.enabled }
+                    });
+                }
+                out["states"] = states;
+                out["params"] = params;
+                out["transitions"] = transitions;
+                out["layers"] = layers;
+            }
+            break;
+        }
+        case AssetType::BlendSpace:
+        {
+            auto bs = ed.asset->As<BlendSpace>();
+            if (bs)
+            {
+                out["skeletonHandle"] = static_cast<uint64_t>(bs->GetSkeletonAssetHandle());
+                out["axisXName"] = bs->axisXName;
+                out["axisYName"] = bs->axisYName;
+                out["axisMin"] = { bs->axisMin.x, bs->axisMin.y };
+                out["axisMax"] = { bs->axisMax.x, bs->axisMax.y };
+                out["gridDivisions"] = { bs->gridDivisions.x, bs->gridDivisions.y };
+                out["snapToGrid"] = bs->snapToGrid;
+                out["smoothingTime"] = { bs->smoothingTime.x, bs->smoothingTime.y };
+                out["smoothingType"] = static_cast<int>(bs->smoothingType);
+                out["dampingRatio"] = bs->dampingRatio;
+                json samples = json::array();
+                for (size_t i = 0; i < bs->samples.size(); ++i)
+                {
+                    samples.push_back({
+                        { "index", i },
+                        { "position", { bs->samples[i].position.x, bs->samples[i].position.y } },
+                        { "animHandle", static_cast<uint64_t>(bs->samples[i].GetAnimationAssetHandle()) }
+                    });
+                }
+                out["samples"] = samples;
+            }
+            break;
+        }
+        case AssetType::Widget:
+        {
+            auto wc = ed.asset->As<WidgetCanvas>();
+            if (wc)
+            {
+                out["name"] = wc->GetName();
+                out["enabled"] = wc->IsEnabled();
+                out["blocksWidgetsBelow"] = wc->BlocksWidgetsBelow();
+                out["rmlPath"] = wc->GetRmlDocumentPath();
+                out["rmlSource"] = wc->GetRmlSource();
+                out["rcss"] = wc->GetRmlStyleSheet();
+                out["scaleMode"] = static_cast<int>(wc->GetScaleMode());
+                out["refResolution"] = { wc->GetReferenceResolution().x, wc->GetReferenceResolution().y };
+                out["viewportSize"] = { wc->GetViewportSize().x, wc->GetViewportSize().y };
+                json children = json::array();
+                for (const auto &cw : wc->GetChildWidgets())
+                {
+                    children.push_back({
+                        { "handle", static_cast<uint64_t>(cw.handle) },
+                        { "enabled", cw.enabled },
+                        { "blockWidgetsBelow", cw.blockWidgetsBelow }
+                    });
+                }
+                out["childWidgets"] = children;
+                json dom = json::array();
+                if (ed.previewRenderer && ed.previewRenderer->GetWidgetRenderer())
+                {
+                    for (Rml::ElementDocument *doc : ed.previewRenderer->GetWidgetRenderer()->GetRmlDocuments())
+                    {
+                        dom.push_back(CollectRmlDomJson(doc));
+                    }
+                }
+                out["domTree"] = dom;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        return out.dump();
+    }
+
+    bool EditorHostLayer::ApplyHostedAssetJson(HostedAssetEditor &ed, const std::string &jsonStr, bool pushUndo)
+    {
+        using json = nlohmann::json;
+        if (!ed.asset)
+            return false;
+
+        try
+        {
+            const std::string beforeSnapshot = pushUndo ? SerializeHostedAssetJson(ed) : std::string();
+            const json j = json::parse(jsonStr);
+
+            if (j.contains("previewMeshType"))
+            {
+                ed.previewMeshType = j["previewMeshType"].get<int>();
+                ConfigureHostedPreviewRenderer(ed, AssetManager::GetInstance());
+            }
+            if (j.contains("wireframe"))
+            {
+                ed.wireframe = j["wireframe"].get<bool>();
+                if (ed.previewRenderer) ed.previewRenderer->SetPreviewWireframe(ed.wireframe);
+            }
+            if (j.contains("forcedLod"))
+            {
+                ed.forcedLod = j["forcedLod"].get<int>();
+                if (ed.previewRenderer) ed.previewRenderer->SetPreviewForcedLOD(ed.forcedLod);
+            }
+            if (j.contains("animTime")) ed.animTime = j["animTime"].get<float>();
+            if (j.contains("animPlaying")) ed.animPlaying = j["animPlaying"].get<bool>();
+            if (j.contains("animSpeed")) ed.animSpeed = j["animSpeed"].get<float>();
+            if (j.contains("animLoop")) ed.animLoop = j["animLoop"].get<bool>();
+            if (j.contains("previewInScene")) ed.previewInScene = j["previewInScene"].get<bool>();
+            if (j.contains("widgetInteractive"))
+            {
+                ed.widgetInteractive = j["widgetInteractive"].get<bool>();
+                if (ed.previewRenderer) ed.previewRenderer->SetPreviewInteractionEnabled(ed.widgetInteractive);
+            }
+
+            bool mutatedAsset = false;
+            auto readV2 = [&](const char *k, glm::vec2 &v) {
+                if (j.contains(k) && j[k].is_array() && j[k].size() >= 2)
+                {
+                    v = { j[k][0].get<float>(), j[k][1].get<float>() };
+                    mutatedAsset = true;
+                }
+            };
+            auto readV4 = [&](const char *k, glm::vec4 &v) {
+                if (j.contains(k) && j[k].is_array() && j[k].size() >= 4)
+                {
+                    v = { j[k][0].get<float>(), j[k][1].get<float>(), j[k][2].get<float>(), j[k][3].get<float>() };
+                    mutatedAsset = true;
+                }
+            };
+
+            switch (ed.type)
+            {
+            case AssetType::Material:
+            {
+                if (auto mat = ed.asset->As<Material>())
+                {
+                    auto &g = mat->gpuData;
+                    if (j.contains("materialName")) { mat->name = j["materialName"].get<std::string>(); mutatedAsset = true; }
+                    if (j.contains("materialType")) { mat->SetType(static_cast<MaterialType>(j["materialType"].get<int>())); mutatedAsset = true; }
+                    if (j.contains("cullMode")) { mat->SetCullMode(static_cast<nri::CullMode>(j["cullMode"].get<int>())); mutatedAsset = true; }
+                    readV4("baseColor", g.baseColorFactor);
+                    readV4("emissiveColor", g.emissiveFactor);
+                    readV4("coatColor", g.coatColor);
+                    readV4("subsurfaceColor", g.subsurfaceColor);
+                    readV4("fuzzColor", g.fuzzColor);
+                    readV2("tiling", g.tilingFactor);
+                    if (j.contains("metallic")) { g.metallicFactor = j["metallic"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("roughness")) { g.roughnessFactor = j["roughness"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("occlusionStrength")) { g.occlusionStrength = j["occlusionStrength"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("metallicChannel")) { g.metallicChannel = j["metallicChannel"].get<int>(); mutatedAsset = true; }
+                    if (j.contains("roughnessChannel")) { g.roughnessChannel = j["roughnessChannel"].get<int>(); mutatedAsset = true; }
+                    if (j.contains("baseWeight")) { g.baseWeight = j["baseWeight"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("specularWeight")) { g.specularWeight = j["specularWeight"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("specularIOR")) { g.specularIOR = j["specularIOR"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("specularAnisotropy")) { g.specularAnisotropy = j["specularAnisotropy"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("coatWeight")) { g.coatWeight = j["coatWeight"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("coatRoughness")) { g.coatRoughness = j["coatRoughness"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("coatIOR")) { g.coatIOR = j["coatIOR"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("subsurfaceWeight")) { g.subsurfaceWeight = j["subsurfaceWeight"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("subsurfaceScale")) { g.subsurfaceScale = j["subsurfaceScale"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("transmissionWeight")) { g.transmissionWeight = j["transmissionWeight"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("transmissionDepth")) { g.transmissionDepth = j["transmissionDepth"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("fuzzWeight")) { g.fuzzWeight = j["fuzzWeight"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("fuzzRoughness")) { g.fuzzRoughness = j["fuzzRoughness"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("emissionLuminance")) { g.emissionLuminance = j["emissionLuminance"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("alphaCutoff")) { g.alphaCutoff = j["alphaCutoff"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("normalScale")) { g.normalScale = j["normalScale"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("baseColorTexture")) { mat->baseColorTextureHandle = AssetHandle(j["baseColorTexture"].get<uint64_t>()); mutatedAsset = true; }
+                    if (j.contains("normalTexture")) { mat->normalTextureHandle = AssetHandle(j["normalTexture"].get<uint64_t>()); mutatedAsset = true; }
+                    if (j.contains("metallicTexture")) { mat->metallicTextureHandle = AssetHandle(j["metallicTexture"].get<uint64_t>()); mutatedAsset = true; }
+                    if (j.contains("roughnessTexture")) { mat->roughnessTextureHandle = AssetHandle(j["roughnessTexture"].get<uint64_t>()); mutatedAsset = true; }
+                    if (j.contains("occlusionTexture")) { mat->occlusionTextureHandle = AssetHandle(j["occlusionTexture"].get<uint64_t>()); mutatedAsset = true; }
+                    if (j.contains("emissiveTexture")) { mat->emissiveTextureHandle = AssetHandle(j["emissiveTexture"].get<uint64_t>()); mutatedAsset = true; }
+                    if (mutatedAsset) mat->InvalidateBindingSet();
+                }
+                break;
+            }
+            case AssetType::Material2D:
+            {
+                if (auto m = ed.asset->As<Material2D>())
+                {
+                    if (j.contains("name")) { m->name = j["name"].get<std::string>(); mutatedAsset = true; }
+                    if (j.contains("material2DType")) { m->data.type = static_cast<Material2DType>(j["material2DType"].get<int>()); mutatedAsset = true; }
+                    if (j.contains("textureHandle")) { m->textureHandle = AssetHandle(j["textureHandle"].get<uint64_t>()); mutatedAsset = true; }
+                    readV4("baseColor", m->data.baseColor);
+                    readV4("additiveColor", m->data.additiveColor);
+                    readV2("tilingFactor", m->data.tilingFactor);
+                    if (j.contains("flipX")) { m->data.flipX = j["flipX"].get<bool>(); mutatedAsset = true; }
+                    if (j.contains("flipY")) { m->data.flipY = j["flipY"].get<bool>(); mutatedAsset = true; }
+                }
+                break;
+            }
+            case AssetType::Texture:
+            {
+                if (j.contains("flip")) { ed.texCreateInfo.flip = j["flip"].get<bool>(); mutatedAsset = true; }
+                if (j.contains("linearFilter")) { ed.texCreateInfo.samplerLinearFiltering = j["linearFilter"].get<bool>(); mutatedAsset = true; }
+                if (j.contains("addressU")) { ed.texCreateInfo.samplerAddressU = static_cast<nri::AddressMode>(j["addressU"].get<int>()); mutatedAsset = true; }
+                if (j.contains("addressV")) { ed.texCreateInfo.samplerAddressV = static_cast<nri::AddressMode>(j["addressV"].get<int>()); mutatedAsset = true; }
+                ed.texCreateInfoInit = true;
+                break;
+            }
+            case AssetType::StaticMesh:
+            {
+                if (auto sm = ed.asset->As<StaticMesh>())
+                {
+                    if (j.contains("lodSettings"))
+                    {
+                        const auto &ls = j["lodSettings"];
+                        if (ls.contains("autoGenerate")) sm->GetLODSettings().autoGenerateLODs = ls["autoGenerate"].get<bool>();
+                        if (ls.contains("lodCount")) sm->GetLODSettings().lodCount = ls["lodCount"].get<uint32_t>();
+                        if (ls.contains("lodBias")) sm->GetLODSettings().lodBias = ls["lodBias"].get<float>();
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("submeshMaterials") && j["submeshMaterials"].is_array())
+                    {
+                        const auto &insts = sm->GetMeshInstances();
+                        for (const auto &entry : j["submeshMaterials"])
+                        {
+                            const size_t idx = entry.value("index", size_t(9999));
+                            if (idx < insts.size() && insts[idx])
+                            {
+                                insts[idx]->SetMaterial(AssetHandle(entry.value("materialHandle", uint64_t(0))));
+                                mutatedAsset = true;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            case AssetType::Terrain:
+            {
+                if (auto td = ed.asset->As<TerrainData>())
+                {
+                    if (j.contains("resolution")) { td->resolution = std::clamp(j["resolution"].get<uint32_t>(), 16u, 513u); mutatedAsset = true; }
+                    if (j.contains("worldSize")) { td->worldSize = j["worldSize"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("maxHeight")) { td->maxHeight = j["maxHeight"].get<float>(); mutatedAsset = true; }
+                }
+                break;
+            }
+            case AssetType::ScriptableObject:
+            {
+                if (auto so = ed.asset->As<ScriptableObject>())
+                {
+                    if (j.contains("fields") && j["fields"].is_array())
+                    {
+                        auto &fields = so->GetFields();
+                        for (const auto &fj : j["fields"])
+                        {
+                            const std::string fname = fj.value("name", "");
+                            auto it = fields.find(fname);
+                            if (it == fields.end() || !fj.contains("value")) continue;
+                            auto &fval = it->second;
+                            const auto &v = fj["value"];
+                            switch (fval.field.Type)
+                            {
+                            case ScriptFieldType::Bool: fval.SetValue<bool>(v.get<bool>()); break;
+                            case ScriptFieldType::Int:
+                            case ScriptFieldType::Enum: fval.SetValue<int32_t>(v.get<int32_t>()); break;
+                            case ScriptFieldType::UInt: fval.SetValue<uint32_t>(v.get<uint32_t>()); break;
+                            case ScriptFieldType::Long: fval.SetValue<int64_t>(v.get<int64_t>()); break;
+                            case ScriptFieldType::ULong:
+                            case ScriptFieldType::Entity:
+                            case ScriptFieldType::Asset: fval.SetValue<uint64_t>(v.get<uint64_t>()); break;
+                            case ScriptFieldType::Float: fval.SetValue<float>(v.get<float>()); break;
+                            case ScriptFieldType::Double: fval.SetValue<double>(v.get<double>()); break;
+                            case ScriptFieldType::String: fval.SetValue<std::string>(v.get<std::string>()); break;
+                            case ScriptFieldType::Vector2:
+                                if (v.is_array() && v.size() >= 2) fval.SetValue<glm::vec2>({ v[0].get<float>(), v[1].get<float>() });
+                                break;
+                            case ScriptFieldType::Vector3:
+                                if (v.is_array() && v.size() >= 3) fval.SetValue<glm::vec3>({ v[0].get<float>(), v[1].get<float>(), v[2].get<float>() });
+                                break;
+                            case ScriptFieldType::Vector4:
+                            case ScriptFieldType::Quat:
+                            case ScriptFieldType::Color:
+                                if (v.is_array() && v.size() >= 4) fval.SetValue<glm::vec4>({ v[0].get<float>(), v[1].get<float>(), v[2].get<float>(), v[3].get<float>() });
+                                break;
+                            default: break;
+                            }
+                            mutatedAsset = true;
+                        }
+                    }
+                }
+                break;
+            }
+            case AssetType::SpriteSheet:
+            {
+                if (auto ss = ed.asset->As<SpriteSheet>())
+                {
+                    if (j.contains("textureHandle")) { ss->SetTextureHandle(AssetHandle(j["textureHandle"].get<uint64_t>())); mutatedAsset = true; }
+                    if (j.contains("atlasSize") && j["atlasSize"].is_array() && j["atlasSize"].size() >= 2)
+                    {
+                        ss->SetAtlasSize({ j["atlasSize"][0].get<float>(), j["atlasSize"][1].get<float>() });
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("sprites") && j["sprites"].is_array())
+                    {
+                        ss->GetSprites().clear();
+                        for (const auto &sp : j["sprites"])
+                        {
+                            SpriteSheet::Data d;
+                            if (sp.contains("uv0") && sp["uv0"].size() >= 2) d.uv0 = { sp["uv0"][0].get<float>(), sp["uv0"][1].get<float>() };
+                            if (sp.contains("uv1") && sp["uv1"].size() >= 2) d.uv1 = { sp["uv1"][0].get<float>(), sp["uv1"][1].get<float>() };
+                            ss->GetSprites().push_back(d);
+                        }
+                        mutatedAsset = true;
+                    }
+                }
+                break;
+            }
+            case AssetType::Animation2D:
+            {
+                if (auto a2d = ed.asset->As<Animation2D>())
+                {
+                    if (j.contains("name")) { a2d->name = j["name"].get<std::string>(); mutatedAsset = true; }
+                    if (j.contains("textureHandle")) { a2d->textureHandle = AssetHandle(j["textureHandle"].get<uint64_t>()); mutatedAsset = true; }
+                    if (j.contains("fps")) { a2d->fps = std::max(0.1f, j["fps"].get<float>()); mutatedAsset = true; }
+                    if (j.contains("loop")) { a2d->loop = j["loop"].get<bool>(); mutatedAsset = true; }
+                    if (j.contains("currentFrame")) { a2d->currentFrame = std::max(0, j["currentFrame"].get<int>()); }
+                    if (j.contains("frames") && j["frames"].is_array())
+                    {
+                        a2d->frames.clear();
+                        for (const auto &fr : j["frames"])
+                        {
+                            Animation2D::Frame f;
+                            if (fr.contains("uv0") && fr["uv0"].size() >= 2) f.uv0 = { fr["uv0"][0].get<float>(), fr["uv0"][1].get<float>() };
+                            if (fr.contains("uv1") && fr["uv1"].size() >= 2) f.uv1 = { fr["uv1"][0].get<float>(), fr["uv1"][1].get<float>() };
+                            a2d->frames.push_back(f);
+                        }
+                        mutatedAsset = true;
+                    }
+                }
+                break;
+            }
+            case AssetType::AnimatorController2D:
+            {
+                if (auto ac = ed.asset->As<AnimatorController2D>())
+                {
+                    if (j.contains("defaultState")) { ac->defaultState = j["defaultState"].get<std::string>(); mutatedAsset = true; }
+                    if (j.contains("states") && j["states"].is_array())
+                    {
+                        ac->states.clear();
+                        for (const auto &sj : j["states"])
+                        {
+                            AnimState2D st;
+                            st.name = sj.value("name", "State");
+                            if (sj.contains("editorPos") && sj["editorPos"].size() >= 2)
+                                st.editorPos = { sj["editorPos"][0].get<float>(), sj["editorPos"][1].get<float>() };
+                            st.SetAnimationHandle(AssetHandle(sj.value("animHandle", uint64_t(0))));
+                            ac->states.push_back(std::move(st));
+                        }
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("params") && j["params"].is_array())
+                    {
+                        ac->params.clear();
+                        for (const auto &pj : j["params"])
+                        {
+                            AnimParam p;
+                            p.name = pj.value("name", "Param");
+                            p.type = anim_utils::StrToParamType(pj.value("type", "Float"));
+                            p.floatVal = pj.value("floatVal", 0.0f);
+                            p.intVal = pj.value("intVal", 0);
+                            p.boolVal = pj.value("boolVal", false);
+                            p.strVal = pj.value("strVal", "");
+                            ac->params[p.name] = p;
+                        }
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("transitions") && j["transitions"].is_array())
+                    {
+                        ac->transitions.clear();
+                        for (const auto &tj : j["transitions"])
+                        {
+                            AnimTransition tr;
+                            tr.fromState = tj.value("fromState", "");
+                            tr.toState = tj.value("toState", "");
+                            tr.hasExitTime = tj.value("hasExitTime", false);
+                            tr.exitTime = tj.value("exitTime", 1.0f);
+                            tr.transitionDuration = tj.value("duration", 0.2f);
+                            if (tj.contains("conditions") && tj["conditions"].is_array())
+                            {
+                                for (const auto &cj : tj["conditions"])
+                                {
+                                    AnimCondition c;
+                                    c.paramName = cj.value("paramName", "");
+                                    c.op = anim_utils::StrToOp(cj.value("op", "Equals"));
+                                    c.floatThreshold = cj.value("floatThreshold", 0.0f);
+                                    c.intThreshold = cj.value("intThreshold", 0);
+                                    c.boolThreshold = cj.value("boolThreshold", false);
+                                    c.strThreshold = cj.value("strThreshold", "");
+                                    tr.conditions.push_back(c);
+                                }
+                            }
+                            ac->transitions.push_back(std::move(tr));
+                        }
+                        mutatedAsset = true;
+                    }
+                }
+                break;
+            }
+            case AssetType::SkeletalMesh:
+            {
+                if (auto skm = ed.asset->As<SkeletalMesh>())
+                {
+                    if (j.contains("skeletonHandle")) { skm->SetSkeleton(AssetHandle(j["skeletonHandle"].get<uint64_t>())); mutatedAsset = true; }
+                    if (j.contains("animatorHandle")) { skm->SetAnimator(AssetHandle(j["animatorHandle"].get<uint64_t>())); mutatedAsset = true; }
+                }
+                break;
+            }
+            case AssetType::Skeleton:
+            {
+                if (auto sk = ed.asset->As<Skeleton>())
+                {
+                    if (j.contains("sockets") && j["sockets"].is_array())
+                    {
+                        sk->sockets.clear();
+                        for (const auto &sj : j["sockets"])
+                        {
+                            JointSocket s;
+                            s.name = sj.value("name", "Socket");
+                            s.parentJointId = sj.value("parentJointId", 0);
+                            if (sj.contains("position") && sj["position"].size() >= 3)
+                                s.local.translation = { sj["position"][0].get<float>(), sj["position"][1].get<float>(), sj["position"][2].get<float>() };
+                            if (sj.contains("rotation") && sj["rotation"].size() >= 3)
+                                s.local.rotation = glm::quat(glm::radians(glm::vec3(sj["rotation"][0].get<float>(), sj["rotation"][1].get<float>(), sj["rotation"][2].get<float>())));
+                            if (sj.contains("scale") && sj["scale"].size() >= 3)
+                                s.local.scale = { sj["scale"][0].get<float>(), sj["scale"][1].get<float>(), sj["scale"][2].get<float>() };
+                            sk->sockets.push_back(std::move(s));
+                        }
+                        sk->RebuildSocketMap();
+                        mutatedAsset = true;
+                    }
+                }
+                break;
+            }
+            case AssetType::SkeletalAnimation:
+            {
+                if (auto anim = ed.asset->As<SkeletalAnimation>())
+                {
+                    if (j.contains("name")) { anim->name = j["name"].get<std::string>(); mutatedAsset = true; }
+                    if (j.contains("rootMotion")) { anim->rootMotion = j["rootMotion"].get<bool>(); mutatedAsset = true; }
+                    if (j.contains("inPlace")) { anim->inPlace = j["inPlace"].get<bool>(); mutatedAsset = true; }
+                    if (j.contains("ticksPerSeconds")) { anim->ticksPerSeconds = std::max(1.0f, j["ticksPerSeconds"].get<float>()); mutatedAsset = true; }
+                    if (j.contains("events") && j["events"].is_array())
+                    {
+                        anim->timelineEvents.clear();
+                        for (const auto &ej : j["events"])
+                        {
+                            AnimationTimelineEvent ev;
+                            ev.normalizedTime = std::clamp(ej.value("time", 0.0f), 0.0f, 1.0f);
+                            ev.name = ej.value("name", "Event");
+                            ev.action = static_cast<AnimationTimelineEvent::Action>(ej.value("action", 1));
+                            ev.SetAudioHandle(AssetHandle(ej.value("audioHandle", uint64_t(0))));
+                            anim->timelineEvents.push_back(std::move(ev));
+                        }
+                        mutatedAsset = true;
+                    }
+                }
+                break;
+            }
+            case AssetType::AnimationMontage:
+            {
+                if (auto mnt = ed.asset->As<AnimationMontage>())
+                {
+                    if (j.contains("name")) { mnt->name = j["name"].get<std::string>(); mutatedAsset = true; }
+                    if (j.contains("animationHandle")) { mnt->SetAnimationHandle(AssetHandle(j["animationHandle"].get<uint64_t>())); mutatedAsset = true; }
+                    if (j.contains("skeletonHandle")) { mnt->SetSkeletonHandle(AssetHandle(j["skeletonHandle"].get<uint64_t>())); mutatedAsset = true; }
+                    if (j.contains("maskedJoints") && j["maskedJoints"].is_array())
+                    {
+                        mnt->SetMaskedJoints(j["maskedJoints"].get<std::vector<int32_t>>());
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("notifies") && j["notifies"].is_array())
+                    {
+                        mnt->GetNotifyCallbacks().clear();
+                        for (const auto &nj : j["notifies"])
+                        {
+                            AnimNotifyCallback cb(
+                                std::clamp(nj.value("timestep", 0.0f), 0.0f, 1.0f),
+                                static_cast<AnimationTimelineEvent::Action>(nj.value("actionType", 1)),
+                                nj.value("name", "Notify"));
+                            cb.audioHandle = AssetHandle(nj.value("audioHandle", uint64_t(0)));
+                            mnt->GetNotifyCallbacks().push_back(std::move(cb));
+                        }
+                        mutatedAsset = true;
+                    }
+                }
+                break;
+            }
+            case AssetType::AnimatorController:
+            {
+                if (auto ac = ed.asset->As<AnimatorController>())
+                {
+                    if (j.contains("defaultState")) { ac->defaultState = j["defaultState"].get<std::string>(); mutatedAsset = true; }
+                    if (j.contains("skeletonHandle")) { ac->SetSkeletonHandle(AssetHandle(j["skeletonHandle"].get<uint64_t>())); mutatedAsset = true; }
+                    if (j.contains("states") && j["states"].is_array())
+                    {
+                        ac->states.clear();
+                        for (const auto &sj : j["states"])
+                        {
+                            AnimState st;
+                            st.name = sj.value("name", "State");
+                            if (sj.contains("editorPos") && sj["editorPos"].size() >= 2)
+                                st.editorPos = { sj["editorPos"][0].get<float>(), sj["editorPos"][1].get<float>() };
+                            st.SetMotion(static_cast<AnimState::MotionType>(sj.value("motionType", 0)),
+                                AssetHandle(sj.value("motionHandle", uint64_t(0))));
+                            ac->states[st.name] = std::move(st);
+                        }
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("params") && j["params"].is_array())
+                    {
+                        ac->params.clear();
+                        for (const auto &pj : j["params"])
+                        {
+                            AnimParam p;
+                            p.name = pj.value("name", "Param");
+                            p.type = anim_utils::StrToParamType(pj.value("type", "Float"));
+                            p.floatVal = pj.value("floatVal", 0.0f);
+                            p.intVal = pj.value("intVal", 0);
+                            p.boolVal = pj.value("boolVal", false);
+                            p.strVal = pj.value("strVal", "");
+                            ac->params[p.name] = p;
+                        }
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("transitions") && j["transitions"].is_array())
+                    {
+                        ac->transitions.clear();
+                        for (const auto &tj : j["transitions"])
+                        {
+                            AnimTransition tr;
+                            tr.fromState = tj.value("fromState", "");
+                            tr.toState = tj.value("toState", "");
+                            tr.hasExitTime = tj.value("hasExitTime", false);
+                            tr.exitTime = tj.value("exitTime", 1.0f);
+                            tr.transitionDuration = tj.value("duration", 0.2f);
+                            if (tj.contains("conditions") && tj["conditions"].is_array())
+                            {
+                                for (const auto &cj : tj["conditions"])
+                                {
+                                    AnimCondition c;
+                                    c.paramName = cj.value("paramName", "");
+                                    c.op = anim_utils::StrToOp(cj.value("op", "Equals"));
+                                    c.floatThreshold = cj.value("floatThreshold", 0.0f);
+                                    c.intThreshold = cj.value("intThreshold", 0);
+                                    c.boolThreshold = cj.value("boolThreshold", false);
+                                    c.strThreshold = cj.value("strThreshold", "");
+                                    tr.conditions.push_back(c);
+                                }
+                            }
+                            ac->transitions.push_back(std::move(tr));
+                        }
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("layers") && j["layers"].is_array())
+                    {
+                        ac->layers.clear();
+                        for (const auto &lj : j["layers"])
+                        {
+                            AnimLayer l;
+                            l.name = lj.value("name", "Layer");
+                            l.clipHandle = AssetHandle(lj.value("clipHandle", uint64_t(0)));
+                            l.weight = lj.value("weight", 1.0f);
+                            l.blendMode = static_cast<AnimLayerBlendMode>(lj.value("blendMode", 0));
+                            l.loop = lj.value("loop", true);
+                            l.enabled = lj.value("enabled", true);
+                            ac->layers.push_back(std::move(l));
+                        }
+                        mutatedAsset = true;
+                    }
+                }
+                break;
+            }
+            case AssetType::BlendSpace:
+            {
+                if (auto bs = ed.asset->As<BlendSpace>())
+                {
+                    if (j.contains("skeletonHandle")) { bs->SetSkeletonAssetHandle(AssetHandle(j["skeletonHandle"].get<uint64_t>())); mutatedAsset = true; }
+                    if (j.contains("axisXName")) { bs->axisXName = j["axisXName"].get<std::string>(); mutatedAsset = true; }
+                    if (j.contains("axisYName")) { bs->axisYName = j["axisYName"].get<std::string>(); mutatedAsset = true; }
+                    readV2("axisMin", bs->axisMin);
+                    readV2("axisMax", bs->axisMax);
+                    if (j.contains("gridDivisions") && j["gridDivisions"].size() >= 2)
+                    {
+                        bs->gridDivisions = { std::max(1, j["gridDivisions"][0].get<int>()), std::max(1, j["gridDivisions"][1].get<int>()) };
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("snapToGrid")) { bs->snapToGrid = j["snapToGrid"].get<bool>(); mutatedAsset = true; }
+                    readV2("smoothingTime", bs->smoothingTime);
+                    if (j.contains("smoothingType")) { bs->smoothingType = static_cast<BlendSpaceSmoothingType>(j["smoothingType"].get<int>()); mutatedAsset = true; }
+                    if (j.contains("dampingRatio")) { bs->dampingRatio = j["dampingRatio"].get<float>(); mutatedAsset = true; }
+                    if (j.contains("samples") && j["samples"].is_array())
+                    {
+                        bs->samples.clear();
+                        for (const auto &sp : j["samples"])
+                        {
+                            BlendSpaceSample s;
+                            if (sp.contains("position") && sp["position"].size() >= 2)
+                                s.position = { sp["position"][0].get<float>(), sp["position"][1].get<float>() };
+                            s.SetAnimationHandle(AssetHandle(sp.value("animHandle", uint64_t(0))));
+                            bs->samples.push_back(s);
+                        }
+                        mutatedAsset = true;
+                    }
+                }
+                break;
+            }
+            case AssetType::Widget:
+            {
+                if (auto wc = ed.asset->As<WidgetCanvas>())
+                {
+                    if (j.contains("name")) { wc->SetName(j["name"].get<std::string>()); mutatedAsset = true; }
+                    if (j.contains("enabled")) { wc->SetEnabled(j["enabled"].get<bool>()); mutatedAsset = true; }
+                    if (j.contains("blocksWidgetsBelow")) { wc->SetBlocksWidgetsBelow(j["blocksWidgetsBelow"].get<bool>()); mutatedAsset = true; }
+                    if (j.contains("rmlPath")) { wc->SetRmlDocumentPath(j["rmlPath"].get<std::string>()); mutatedAsset = true; }
+                    if (j.contains("rmlSource")) { wc->SetRmlSource(j["rmlSource"].get<std::string>()); mutatedAsset = true; }
+                    if (j.contains("rcss")) { wc->SetRmlStyleSheet(j["rcss"].get<std::string>()); mutatedAsset = true; }
+                    if (j.contains("scaleMode")) { wc->SetScaleMode(static_cast<WidgetScaleMode>(j["scaleMode"].get<int>())); mutatedAsset = true; }
+                    if (j.contains("refResolution") && j["refResolution"].size() >= 2)
+                    {
+                        wc->SetReferenceResolution({ j["refResolution"][0].get<uint32_t>(), j["refResolution"][1].get<uint32_t>() });
+                        mutatedAsset = true;
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+            }
+
+            if (mutatedAsset)
+            {
+                ed.dirty = true;
+                ed.asset->SetDirtyFlag(true);
+                if (pushUndo)
+                {
+                    if (auto *cmdMgr = CommandManager::GetInstance())
+                    {
+                        if (CommandHistory *hist = cmdMgr->GetOrCreateAssetHistory(static_cast<uint64_t>(ed.handle)))
+                        {
+                            if (!hist->IsExecutingUndoRedo())
+                            {
+                                const std::string afterSnapshot = SerializeHostedAssetJson(ed);
+                                const uint64_t hKey = static_cast<uint64_t>(ed.handle);
+                                hist->AddCommand(CreateScope<LambdaCommand>(
+                                    "Edit Asset",
+                                    [this, hKey, afterSnapshot]() {
+                                        auto it = m_HostedAssetEditors.find(hKey);
+                                        if (it != m_HostedAssetEditors.end())
+                                            ApplyHostedAssetJson(it->second, afterSnapshot, false);
+                                    },
+                                    [this, hKey, beforeSnapshot]() {
+                                        auto it = m_HostedAssetEditors.find(hKey);
+                                        if (it != m_HostedAssetEditors.end())
+                                            ApplyHostedAssetJson(it->second, beforeSnapshot, false);
+                                    },
+                                    beforeSnapshot.capacity() + afterSnapshot.capacity()));
+                            }
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+    std::string EditorHostLayer::GetAssetEditorStateJson(uint64_t handle)
+    {
+        if (!m_HostedAssetEditors.contains(handle) && !OpenAssetEditor(handle))
+            return "{}";
+        return SerializeHostedAssetJson(m_HostedAssetEditors[handle]);
+    }
+
+    bool EditorHostLayer::SetAssetEditorStateJson(uint64_t handle, const char *jsonStr)
+    {
+        if (!jsonStr)
+            return false;
+        if (!m_HostedAssetEditors.contains(handle) && !OpenAssetEditor(handle))
+            return false;
+        return ApplyHostedAssetJson(m_HostedAssetEditors[handle], jsonStr, true);
+    }
+
+    bool EditorHostLayer::AssetEditorAction(uint64_t handle, const char *action, const char *payloadJson)
+    {
+        if (!action)
+            return false;
+        if (!m_HostedAssetEditors.contains(handle) && !OpenAssetEditor(handle))
+            return false;
+
+        HostedAssetEditor &ed = m_HostedAssetEditors[handle];
+        const std::string act(action);
+        nlohmann::json payload = nlohmann::json::object();
+        if (payloadJson && *payloadJson)
+        {
+            try { payload = nlohmann::json::parse(payloadJson); } catch (...) {}
+        }
+
+        if (act == "reload_shaders")
+        {
+            for (auto &[key, shader] : Shader::GetShaderCache())
+            {
+                (void)key;
+                if (shader) shader->Recompile();
+            }
+            return true;
+        }
+        if (act == "reimport_texture" && ed.type == AssetType::Texture)
+        {
+            if (auto *am = AssetManager::GetInstance())
+            {
+                (void)SaveAssetEditor(handle);
+                am->ReloadAssetImmediate(AssetHandle(handle));
+                if (Ref<Asset> reloaded = am->GetAssetImmediate(AssetHandle(handle)))
+                {
+                    ed.asset = reloaded;
+                    InitHostedPreview(ed);
+                }
+                return true;
+            }
+        }
+        if (act == "generate_lods" && ed.type == AssetType::StaticMesh)
+        {
+            if (auto sm = ed.asset->As<StaticMesh>())
+            {
+                sm->GenerateLODs(&sm->GetLODSettings());
+                ed.dirty = true;
+                sm->SetDirtyFlag(true);
+                return true;
+            }
+        }
+        if (act == "clear_lods" && ed.type == AssetType::StaticMesh)
+        {
+            if (auto sm = ed.asset->As<StaticMesh>())
+            {
+                sm->ClearLODs();
+                ed.dirty = true;
+                sm->SetDirtyFlag(true);
+                return true;
+            }
+        }
+        if (act == "rebuild_flat_terrain" && ed.type == AssetType::Terrain)
+        {
+            if (auto td = ed.asset->As<TerrainData>())
+            {
+                td->InitFlat(td->resolution, td->worldSize, td->maxHeight);
+                ed.dirty = true;
+                td->SetDirtyFlag(true);
+                return true;
+            }
+        }
+        if (act == "generate_terrain_noise" && ed.type == AssetType::Terrain)
+        {
+            if (auto td = ed.asset->As<TerrainData>())
+            {
+                const float freq = payload.value("frequency", 0.04f);
+                const float amp = payload.value("amplitude", td->maxHeight * 0.45f);
+                const int seed = payload.value("seed", 42);
+                const uint32_t res = td->resolution;
+                td->heightmap.resize(static_cast<size_t>(res) * res, 0.0f);
+                for (uint32_t z = 0; z < res; ++z)
+                {
+                    for (uint32_t x = 0; x < res; ++x)
+                    {
+                        const float fx = (static_cast<float>(x) + seed * 1.37f) * freq;
+                        const float fz = (static_cast<float>(z) + seed * 2.13f) * freq;
+                        const float h = (std::sin(fx) * std::cos(fz) + 0.5f * std::sin(fx * 2.1f + fz * 1.7f) + 1.5f) / 3.0f;
+                        td->heightmap[z * res + x] = std::clamp(h * amp, 0.0f, td->maxHeight);
+                    }
+                }
+                td->dirty = true;
+                ed.dirty = true;
+                td->SetDirtyFlag(true);
+                return true;
+            }
+        }
+        if (act == "auto_slice_grid" && ed.type == AssetType::SpriteSheet)
+        {
+            if (auto ss = ed.asset->As<SpriteSheet>())
+            {
+                const uint32_t cols = std::max(1u, payload.value("cols", 4u));
+                const uint32_t rows = std::max(1u, payload.value("rows", 4u));
+                const float du = 1.0f / static_cast<float>(cols);
+                const float dv = 1.0f / static_cast<float>(rows);
+                ss->GetSprites().clear();
+                for (uint32_t r = 0; r < rows; ++r)
+                {
+                    for (uint32_t c = 0; c < cols; ++c)
+                    {
+                        SpriteSheet::Data d;
+                        d.uv0 = { c * du, r * dv };
+                        d.uv1 = { (c + 1) * du, (r + 1) * dv };
+                        ss->GetSprites().push_back(d);
+                    }
+                }
+                ed.dirty = true;
+                ss->SetDirtyFlag(true);
+                return true;
+            }
+        }
+        if (act == "toggle_rml_debugger" && ed.type == AssetType::Widget)
+        {
+            if (ed.previewRenderer && ed.previewRenderer->GetWidgetRenderer())
+            {
+                if (Rml::Context *ctx = ed.previewRenderer->GetWidgetRenderer()->GetRmlContext())
+                    GameUISystem::SetDebuggerContext(ctx);
+            }
+            GameUISystem::ToggleDebugger();
+            ed.widgetDebugger = !ed.widgetDebugger;
+            return true;
+        }
+        if (act == "reset_preview_camera")
+        {
+            ed.previewCamera.SetTarget(glm::vec3(0.0f));
+            ed.previewCamera.SetDistance(3.6f);
+            ed.previewCamera.yaw = glm::radians(45.0f);
+            ed.previewCamera.pitch = glm::radians(18.0f);
+            ed.previewCamera.UpdateSphericalPosition();
+            ed.previewCamera.UpdateView();
+            return true;
+        }
+        return false;
+    }
+
+    bool EditorHostLayer::UndoAssetEditor(uint64_t handle)
+    {
+        if (auto *cmd = CommandManager::GetInstance())
+        {
+            if (CommandHistory *hist = cmd->FindAssetHistory(handle))
+            {
+                const bool ok = hist->Undo();
+                if (auto it = m_HostedAssetEditors.find(handle); it != m_HostedAssetEditors.end())
+                    it->second.dirty = !hist->IsAtSavedRevision();
+                return ok;
+            }
+        }
+        return false;
+    }
+
+    bool EditorHostLayer::RedoAssetEditor(uint64_t handle)
+    {
+        if (auto *cmd = CommandManager::GetInstance())
+        {
+            if (CommandHistory *hist = cmd->FindAssetHistory(handle))
+            {
+                const bool ok = hist->Redo();
+                if (auto it = m_HostedAssetEditors.find(handle); it != m_HostedAssetEditors.end())
+                    it->second.dirty = !hist->IsAtSavedRevision();
+                return ok;
+            }
+        }
+        return false;
+    }
+
+    std::string EditorHostLayer::GetAssetEditorUndoInfoJson(uint64_t handle) const
+    {
+        if (auto *cmd = CommandManager::GetInstance())
+        {
+            if (const CommandHistory *hist = cmd->FindAssetHistory(handle))
+            {
+                nlohmann::json j = {
+                    { "canUndo", hist->CanUndo() },
+                    { "canRedo", hist->CanRedo() },
+                    { "undoName", hist->GetUndoName() },
+                    { "redoName", hist->GetRedoName() },
+                    { "undoCount", hist->GetUndoCount() },
+                    { "redoCount", hist->GetRedoCount() },
+                    { "memoryBytes", hist->GetEstimatedMemoryUsage() }
+                };
+                return j.dump();
+            }
+        }
+        return R"({"canUndo":false,"canRedo":false,"undoCount":0,"redoCount":0,"memoryBytes":0})";
+    }
+
+    void EditorHostLayer::ResizeAssetEditorPreview(uint64_t handle, uint32_t width, uint32_t height)
+    {
+        auto it = m_HostedAssetEditors.find(handle);
+        if (it == m_HostedAssetEditors.end())
+            return;
+        it->second.previewWidth = std::max(64u, width);
+        it->second.previewHeight = std::max(64u, height);
+    }
+
+    bool EditorHostLayer::GetAssetEditorPreviewSurfaceInfo(uint64_t handle, DeviceManager::SharedSurfaceInfo &outInfo) const
+    {
+        auto it = m_HostedAssetEditors.find(handle);
+        if (it == m_HostedAssetEditors.end() || it->second.auxSurfaceId == 0)
+            return false;
+        auto *dm = DeviceManager::GetInstance();
+        return dm && dm->GetAuxSharedSurfaceInfo(it->second.auxSurfaceId, outInfo);
+    }
+
+    void EditorHostLayer::HandleAssetEditorPreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons)
+    {
+        auto it = m_HostedAssetEditors.find(handle);
+        if (it == m_HostedAssetEditors.end())
+            return;
+        HostedAssetEditor &ed = it->second;
+
+        if (ed.type == AssetType::Widget && ed.previewRenderer && ed.widgetInteractive)
+        {
+            ed.previewRenderer->SetPreviewMouseState(
+                static_cast<uint32_t>(std::max(0.0f, x)),
+                static_cast<uint32_t>(std::max(0.0f, y)),
+                true);
+            if (eventType == 3)
+            {
+                ed.previewRenderer->ProcessPreviewMouseWheel(dx, dy);
+                return;
+            }
+        }
+
+        if (eventType == 2) // Move / Drag
+        {
+            if ((buttons & 1) || (buttons & 2)) // LMB or RMB orbit
+            {
+                ed.previewCamera.yaw += dx * 0.006f;
+                ed.previewCamera.pitch = glm::clamp(ed.previewCamera.pitch + dy * 0.006f, -1.45f, 1.45f);
+                ed.previewCamera.UpdateSphericalPosition();
+                ed.previewCamera.UpdateView();
+            }
+            else if (buttons & 4) // MMB pan
+            {
+                const float scale = ed.previewCamera.GetDistance() * 0.002f;
+                const glm::vec3 newTarget = ed.previewCamera.GetTarget()
+                    - ed.previewCamera.GetRightDirection() * (dx * scale)
+                    + ed.previewCamera.GetUpDirection() * (dy * scale);
+                ed.previewCamera.SetTarget(newTarget);
+                ed.previewCamera.UpdateSphericalPosition();
+                ed.previewCamera.UpdateView();
+            }
+        }
+        else if (eventType == 3) // Wheel zoom
+        {
+            const float nextDist = glm::clamp(ed.previewCamera.GetDistance() - dy * 0.45f, 0.35f, 60.0f);
+            ed.previewCamera.SetDistance(nextDist);
+            ed.previewCamera.UpdateSphericalPosition();
+            ed.previewCamera.UpdateView();
+        }
     }
 }

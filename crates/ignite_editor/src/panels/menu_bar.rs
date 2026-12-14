@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, Point, Styled, Window, canvas, div, prelude::*, px,
+    ParentElement, Pixels, Styled, Window, canvas, div, prelude::*, px,
 };
 
 use crate::engine::{EngineBridge, SceneState};
@@ -14,6 +14,7 @@ use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::dock::PanelId;
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::OverlayState;
+use crate::ui::popover::PopoverPlacement;
 use crate::ui::theme::{
     BORDER, BORDER_SUBTLE, BTN_ACTIVE, BTN_BG, BTN_HOVER, DANGER_BG, DANGER_HOVER, DANGER_TEXT,
     FONT_UI, HEADER_BG, PRIMARY_BG, PRIMARY_FG, RADIUS_MD, RADIUS_SM, STATUS_SUCCESS,
@@ -91,6 +92,12 @@ pub enum MenuCommand {
     CreateDirectionalLight,
     CreatePointLight,
     CreateSpotLight,
+    BakeGI,
+    BakeReflectionProbes,
+    ClearGIBakedData,
+    CancelGIBake,
+    OpenProjectSettings,
+    OpenAssetImporter,
     BuildScript,
     RebuildScript,
 }
@@ -192,6 +199,10 @@ pub fn build_top_menu_items(
             MenuItem::action("Close Project", cb(MenuCommand::CloseProject))
                 .enabled(info.has_project),
             MenuItem::Separator,
+            MenuItem::action("Import Mesh / Asset...", cb(MenuCommand::OpenAssetImporter))
+                .with_icon(Icon::FilePlus, None)
+                .enabled(info.has_project),
+            MenuItem::Separator,
             MenuItem::action("Exit", cb(MenuCommand::Exit))
                 .with_icon(Icon::X, None)
                 .with_shortcut("Alt+F4"),
@@ -221,6 +232,10 @@ pub fn build_top_menu_items(
                 MenuItem::action("Delete Selection", cb(MenuCommand::DeleteSelected))
                     .with_icon(Icon::Trash2, None)
                     .with_shortcut("Del"),
+                MenuItem::Separator,
+                MenuItem::action("Project Settings...", cb(MenuCommand::OpenProjectSettings))
+                    .with_icon(Icon::Settings, None)
+                    .enabled(info.has_project),
             ]
         }
         TopMenu::View => {
@@ -347,6 +362,16 @@ pub fn build_top_menu_items(
                 ],
             )
             .with_icon(Icon::Sun, None),
+            MenuItem::Separator,
+            MenuItem::Header("Global Illumination".into()),
+            MenuItem::action("Bake GI (Irradiance Volumes)", cb(MenuCommand::BakeGI))
+                .with_icon(Icon::Sun, None),
+            MenuItem::action("Bake Reflection Probes", cb(MenuCommand::BakeReflectionProbes))
+                .with_icon(Icon::Sparkles, None),
+            MenuItem::action("Clear Baked GI Data", cb(MenuCommand::ClearGIBakedData))
+                .with_icon(Icon::Trash2, None),
+            MenuItem::action("Cancel GI Bake", cb(MenuCommand::CancelGIBake))
+                .with_icon(Icon::X, None),
         ],
         TopMenu::Script => vec![
             MenuItem::action("Build C#/Lua Scripts", cb(MenuCommand::BuildScript))
@@ -383,6 +408,7 @@ pub fn render_menu_bar_overlay(
     let current_top = *active_top_menu.borrow();
 
     let eng_play = engine.clone();
+    let eng_sim = engine.clone();
     let eng_pause = engine.clone();
     let eng_step = engine.clone();
     let eng_stop = engine.clone();
@@ -458,14 +484,17 @@ pub fn render_menu_bar_overlay(
                                 *top_click.borrow_mut() = None;
                             } else {
                                 let b = bounds_click.borrow()[idx];
-                                let anchor = if f32::from(b.size.height) > 0.0 {
-                                    Point::new(b.origin.x, b.origin.y + b.size.height + px(2.0))
-                                } else {
-                                    Point::new(ev.position.x, px(30.0))
-                                };
                                 let items =
                                     build_top_menu_items(menu, &info_click, disp_click.clone());
-                                ov_click.borrow_mut().open_context_menu(anchor, items);
+                                if f32::from(b.size.height) > 0.0 {
+                                    ov_click.borrow_mut().open_anchored_menu(
+                                        b,
+                                        PopoverPlacement::BottomStart,
+                                        items,
+                                    );
+                                } else {
+                                    ov_click.borrow_mut().open_context_menu(ev.position, items);
+                                }
                                 *top_click.borrow_mut() = Some(menu);
                             }
                             cx.refresh_windows();
@@ -477,13 +506,13 @@ pub fn render_menu_bar_overlay(
                             {
                                 let b = bounds_hover.borrow()[idx];
                                 if f32::from(b.size.height) > 0.0 {
-                                    let anchor = Point::new(
-                                        b.origin.x,
-                                        b.origin.y + b.size.height + px(2.0),
-                                    );
                                     let items =
                                         build_top_menu_items(menu, &info_hover, disp_hover.clone());
-                                    ov_hover.borrow_mut().open_context_menu(anchor, items);
+                                    ov_hover.borrow_mut().open_anchored_menu(
+                                        b,
+                                        PopoverPlacement::BottomStart,
+                                        items,
+                                    );
                                     *top_hover.borrow_mut() = Some(menu);
                                     cx.refresh_windows();
                                 }
@@ -509,6 +538,13 @@ pub fn render_menu_bar_overlay(
                         ui_button("tb-play", "Play", ButtonVariant::Primary, ButtonSize::Xs, Some(Icon::Play))
                             .on_click(move |_, _, cx| {
                                 eng_play.borrow().scene_play();
+                                cx.refresh_windows();
+                            }),
+                    )
+                    .child(
+                        ui_button("tb-simulate", "Simulate", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::Activity))
+                            .on_click(move |_, _, cx| {
+                                eng_sim.borrow().scene_simulate();
                                 cx.refresh_windows();
                             }),
                     )
@@ -625,6 +661,7 @@ pub fn render_menu_bar<V: 'static>(
         )
     };
     let eng_play = engine.clone();
+    let _eng_sim = engine.clone();
     let eng_pause = engine.clone();
     let eng_step = engine.clone();
     let eng_stop = engine.clone();
