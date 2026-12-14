@@ -142,6 +142,9 @@ namespace ignite
         if (!framebuffer || !m_DebugRenderer2D || !m_Scene || !m_Scene->registry)
             return;
 
+        if (!m_FramePacket.drawDebug || m_Scene->IsPlaying())
+            return;
+
         const glm::vec4 kPhysicsDebugColor = glm::vec4(0.5f, 1.0f, 1.0f, 1.0f);
         constexpr int kCircleSegments = 24;
         constexpr float kTwoPi = 6.28318530718f;
@@ -182,28 +185,26 @@ namespace ignite
         const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty()
             || m_DebugRenderer.GetLineCount() > 0 || m_DebugRenderer.GetTextCount() > 0;
 
-        bool drawNavDebug = m_FramePacket.drawDebug && sceneRenderSettings.showNavMesh;
-        if (!drawNavDebug)
+        bool drawNavDebug = false;
+        if (m_FramePacket.drawDebug && sceneRenderSettings.showNavMesh)
         {
             for (entt::entity e : m_Scene->registry->view<NavMeshComponent>())
             {
-                const auto &nmc = m_Scene->registry->get<NavMeshComponent>(e);
-                if (nmc.drawDebug || (m_FramePacket.drawDebug && IsEntitySelected(e)))
+                if (m_Scene->registry->get<NavMeshComponent>(e).drawDebug)
                 {
                     drawNavDebug = true;
                     break;
                 }
             }
-        }
-        if (!drawNavDebug)
-        {
-            for (entt::entity e : m_Scene->registry->view<NavAgentComponent>())
+            if (!drawNavDebug)
             {
-                const auto &ag = m_Scene->registry->get<NavAgentComponent>(e);
-                if (ag.drawDebug && (!ag.currentPath.empty() || ag.hasTarget))
+                for (entt::entity e : m_Scene->registry->view<NavAgentComponent>())
                 {
-                    drawNavDebug = true;
-                    break;
+                    if (m_Scene->registry->get<NavAgentComponent>(e).drawDebug)
+                    {
+                        drawNavDebug = true;
+                        break;
+                    }
                 }
             }
         }
@@ -769,15 +770,12 @@ namespace ignite
             const glm::vec4 navGridColor(0.12f, 0.85f, 0.95f, 0.45f);
             const glm::vec4 navBoundaryColor(1.0f, 0.55f, 0.12f, 0.95f);
 
-            bool anyNavMeshOverlay = sceneRenderSettings.showNavMesh;
             for (entt::entity e : m_Scene->registry->view<NavMeshComponent>())
             {
                 const auto &nmc = m_Scene->registry->get<NavMeshComponent>(e);
-                const bool showThis = nmc.drawDebug || sceneRenderSettings.showNavMesh || (m_FramePacket.drawDebug && IsEntitySelected(e));
-                if (!showThis)
+                if (!nmc.drawDebug)
                     continue;
 
-                anyNavMeshOverlay = true;
                 m_DebugRenderer2D->DrawAABB(AABB::FromMinMax(nmc.settings.boundsMin, nmc.settings.boundsMax), volumeBoundsColor);
 
                 if (nmc.navMesh && nmc.navMesh->IsBuilt())
@@ -842,7 +840,7 @@ namespace ignite
             for (entt::entity e : m_Scene->registry->view<TransformComponent, NavAgentComponent>())
             {
                 const auto &[tr, ag] = m_Scene->registry->get<TransformComponent, NavAgentComponent>(e);
-                if (!ag.drawDebug && !anyNavMeshOverlay)
+                if (!ag.drawDebug)
                     continue;
 
                 const glm::vec3 basePos = tr.world.translation;

@@ -1366,7 +1366,7 @@ namespace ignite
     {
     public:
         NavBuildSettings settings;
-        bool drawDebug = false;
+        bool drawDebug = true;
         bool autoBakeOnStart = false;
 
         // Runtime/baked navigation mesh

@@ -523,39 +523,41 @@ namespace ignite
         // 7. Check for Selection / Object ID
         plan.requiresObjectId = (plan.HasRenderables() && !isGameCamera) || !m_SelectedEntities.empty();
 
-        // 8. Check for Debug Overlays
-        const bool wantsEntityNames = (drawDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
-        const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty()
-            || m_DebugRenderer.GetLineCount() > 0 || m_DebugRenderer.GetTextCount() > 0;
-        bool hasNavDebug = drawDebug && sceneRenderSettings.showNavMesh;
-        if (!hasNavDebug)
+        // 8. Check for Debug Overlays (completely disabled in Play mode)
+        const bool isPlayMode = isGameCamera || (m_Scene && m_Scene->IsPlaying());
+        if (!isPlayMode)
         {
-            for (entt::entity e : registry->view<NavMeshComponent>())
+            const bool wantsEntityNames = (drawDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
+            const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty()
+                || m_DebugRenderer.GetLineCount() > 0 || m_DebugRenderer.GetTextCount() > 0;
+            bool hasNavDebug = false;
+            if (drawDebug && sceneRenderSettings.showNavMesh)
             {
-                const auto &nmc = registry->get<NavMeshComponent>(e);
-                if (nmc.drawDebug || (drawDebug && IsEntitySelected(e)))
+                for (entt::entity e : registry->view<NavMeshComponent>())
                 {
-                    hasNavDebug = true;
-                    break;
+                    if (registry->get<NavMeshComponent>(e).drawDebug)
+                    {
+                        hasNavDebug = true;
+                        break;
+                    }
+                }
+                if (!hasNavDebug)
+                {
+                    for (entt::entity e : registry->view<NavAgentComponent>())
+                    {
+                        if (registry->get<NavAgentComponent>(e).drawDebug)
+                        {
+                            hasNavDebug = true;
+                            break;
+                        }
+                    }
                 }
             }
-        }
-        if (!hasNavDebug)
-        {
-            for (entt::entity e : registry->view<NavAgentComponent>())
+            if ((drawDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider
+                || sceneRenderSettings.showGIProbes || HasSelectedGIEntity())) || wantsEntityNames || hasQueuedDebug || hasNavDebug)
             {
-                const auto &ag = registry->get<NavAgentComponent>(e);
-                if (ag.drawDebug && (!ag.currentPath.empty() || ag.hasTarget))
-                {
-                    hasNavDebug = true;
-                    break;
-                }
+                plan.requiresDebugOverlay = true;
             }
-        }
-        if ((drawDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider
-            || sceneRenderSettings.showGIProbes || HasSelectedGIEntity())) || wantsEntityNames || hasQueuedDebug || hasNavDebug)
-        {
-            plan.requiresDebugOverlay = true;
         }
 
         // 9. Check for Grid

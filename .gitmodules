@@ -73,3 +73,9 @@
 [submodule "thirdparty/Effekseer"]
 	path = thirdparty/Effekseer
 	url = https://github.com/evangelionxyz/Effekseer.git
+[submodule "thirdparty/OpenUSD"]
+	path = thirdparty/OpenUSD
+	url = https://github.com/evangelionxyz/OpenUSD.git
+[submodule "thirdparty/OpenSubdiv"]
+	path = thirdparty/OpenSubdiv
+	url = https://github.com/evangelionxyz/OpenSubdiv.git

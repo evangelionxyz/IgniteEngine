@@ -215,12 +215,12 @@ namespace ignite
         m_EditorCamera.UpdateSphericalPosition();
         m_EditorCamera.UpdateView();
         m_EditorCamera.UpdateProjection(width, height);
-        m_EditorCamera.SetNavigationMode(EditorCamera::NavigationMode::Orbit);
+        m_EditorCamera.SetNavigationMode(EditorCamera::NavigationMode::Fly);
 
         m_EditorCamera2D = m_EditorCamera;
         m_EditorCamera3D = m_EditorCamera;
         m_EditorCamera2D->SetNavigationMode(EditorCamera::NavigationMode::Mode2D);
-        m_EditorCamera3D->SetNavigationMode(EditorCamera::NavigationMode::Orbit);
+        m_EditorCamera3D->SetNavigationMode(EditorCamera::NavigationMode::Fly);
 
         // Load icons
         TextureCreateInfo createInfo;
@@ -1566,14 +1566,16 @@ namespace ignite
                 globals::GEditor::EditorViewport.min = { canvasPos.x, canvasPos.y };
                 globals::GEditor::EditorViewport.max = { canvasSize.x, canvasSize.y };
 
-                // When not playing/simulating, always clear focus state and restore OS cursor
+                // When not playing gameplay in this viewport (i.e. Edit or Simulate mode, or separate Game viewport),
+                // allow EditorCamera mouse lock/hide and only reset cursor when EditorCamera is not locked.
                 const bool isPlayOrSimulate = m_Scene->IsRunning();
+                const bool isGameplayInEditorViewport = m_Scene->IsPlaying() && !hasSeparateGameplayView;
                 const CursorMode activeCursorMode = InputSystem::GetCursorMode();
                 const CursorMode requestedCursorMode = InputSystem::GetRequestedCursorMode();
                 const bool cursorLockedOrHidden = (activeCursorMode == CursorMode::Disabled || activeCursorMode == CursorMode::Hidden);
                 const bool scriptWantsMouseControl = (requestedCursorMode == CursorMode::Disabled || requestedCursorMode == CursorMode::Hidden);
 
-                if (!isPlayOrSimulate)
+                if (!isGameplayInEditorViewport)
                 {
                     m_SceneFocused = false;
                     m_SceneFocusCooldown = 0;
@@ -1857,7 +1859,9 @@ namespace ignite
                 }
 
                 // Mouse picking from viewport object-id attachment (on mouse down only)
-                if (!m_Scene->IsPlaying() && !terrainBrushConsumedClick)
+                const bool altDownForOrbit = (m_EditorCamera.GetNavigationMode() == EditorCamera::NavigationMode::Fly)
+                    && (InputSystem::IsModifierPressed(KeyMod::LeftAlt) || InputSystem::IsModifierPressed(KeyMod::RightAlt));
+                if (!m_Scene->IsPlaying() && !terrainBrushConsumedClick && !altDownForOrbit)
                 {
                     if (imageHovered && (mouseDown || mouseDoubleDown) && !m_Gizmo.IsManipulating() && !m_Gizmo.IsHovered())
                     {
@@ -3620,8 +3624,9 @@ namespace ignite
 
     bool ScenePanel::OnMouseScrolledEvent(MouseScrolledEvent &event)
     {
-        const bool isPlayOrSimulate = m_Scene && m_Scene->IsRunning();
-        if (!isPlayOrSimulate && m_Data.sceneViewportEditorVisible && !m_Gizmo.IsManipulating() && (m_IsHovered || m_EditorCameraMouseLocked))
+        const bool hasSeparateGameplayView = m_EditorLayer && m_EditorLayer->GetState().gameplayViewportWindow && m_Data.sceneViewportGameplayVisible;
+        const bool blockEditorCamera = m_Scene && m_Scene->IsPlaying() && !(hasSeparateGameplayView && !m_SceneFocused);
+        if (!blockEditorCamera && m_Data.sceneViewportEditorVisible && !m_Gizmo.IsManipulating() && (m_IsHovered || m_EditorCameraMouseLocked))
         {
             m_EditorCamera.mouse.scroll.x += static_cast<int>(std::round(event.GetXOffset()));
             m_EditorCamera.mouse.scroll.y += static_cast<int>(std::round(event.GetYOffset()));
@@ -3671,19 +3676,27 @@ namespace ignite
             // LOG_INFO(j->ToString());
         }
 
-        const bool isPlayOrSimulate = m_Scene && m_Scene->IsRunning();
+        const bool hasSeparateGameplayView = m_EditorLayer && m_EditorLayer->GetState().gameplayViewportWindow && m_Data.sceneViewportGameplayVisible;
+        const bool blockEditorCamera = m_Scene && m_Scene->IsPlaying() && !(hasSeparateGameplayView && !m_SceneFocused);
         const SDL_MouseButtonFlags sdlButtons = SDL_GetMouseState(nullptr, nullptr);
         const bool sdlRmbMmbDown = (sdlButtons & (SDL_BUTTON_RMASK | SDL_BUTTON_MMASK)) != 0;
         const bool rmbMmbDown = (InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) || InputSystem::IsMouseButtonPressed(Mouse::ButtonMiddle)) && sdlRmbMmbDown;
-        if (!isPlayOrSimulate && m_Data.sceneViewportEditorVisible && !m_Gizmo.IsManipulating())
+        const bool altDown = InputSystem::IsModifierPressed(KeyMod::LeftAlt) || InputSystem::IsModifierPressed(KeyMod::RightAlt);
+        const bool altOrbitDrag = (m_EditorCamera.GetNavigationMode() == EditorCamera::NavigationMode::Fly)
+            && altDown
+            && ((InputSystem::IsMouseButtonPressed(Mouse::ButtonLeft) && (sdlButtons & SDL_BUTTON_LMASK) != 0)
+                || (InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) && (sdlButtons & SDL_BUTTON_RMASK) != 0));
+        const bool cameraDragActive = rmbMmbDown || altOrbitDrag;
+
+        if (!blockEditorCamera && m_Data.sceneViewportEditorVisible && !m_Gizmo.IsManipulating())
         {
-            if (!m_EditorCameraMouseLocked && m_IsHovered && rmbMmbDown)
+            if (!m_EditorCameraMouseLocked && m_IsHovered && cameraDragActive)
             {
                 m_EditorCameraMouseLocked = true;
                 m_EditorCameraLockJustEngaged = true;
                 InputSystem::SetCursorMode(CursorMode::Disabled);
             }
-            else if (m_EditorCameraMouseLocked && !rmbMmbDown)
+            else if (m_EditorCameraMouseLocked && !cameraDragActive)
             {
                 m_EditorCameraMouseLocked = false;
                 m_EditorCameraLockJustEngaged = false;
@@ -3709,10 +3722,41 @@ namespace ignite
             switch (m_EditorCamera.GetNavigationMode())
             {
             case EditorCamera::NavigationMode::Fly:
-                m_EditorCamera.HandleFly(deltaTime);
-                m_EditorCamera.HandlePan(deltaTime);
-                m_EditorCamera.HandleZoom(deltaTime);
+            {
+                glm::vec3 orbitPivot(0.0f);
+                bool hasOrbitPivot = false;
+                if (altOrbitDrag)
+                {
+                    Entity sel = GetSelectedEntity();
+                    if (sel.IsValid() && sel.HasComponent<TransformComponent>())
+                    {
+                        hasOrbitPivot = true;
+                        orbitPivot = sel.GetTransform().world.translation;
+                        if (sel.HasComponent<StaticMeshComponent>())
+                        {
+                            const auto &smc = sel.GetComponent<StaticMeshComponent>();
+                            if (smc.handle != AssetHandle(0) && glm::all(glm::isfinite(smc.worldAABB.min)) && glm::all(glm::isfinite(smc.worldAABB.max)))
+                                orbitPivot = smc.worldAABB.GetCenter();
+                        }
+                        else if (sel.HasComponent<SkeletalMeshComponent>())
+                        {
+                            const auto &skc = sel.GetComponent<SkeletalMeshComponent>();
+                            if (skc.handle != AssetHandle(0) && glm::all(glm::isfinite(skc.worldAABB.min)) && glm::all(glm::isfinite(skc.worldAABB.max)))
+                                orbitPivot = skc.worldAABB.GetCenter();
+                        }
+                    }
+                    m_EditorCamera.HandleFlyAltOrbit(deltaTime, orbitPivot, hasOrbitPivot);
+                    m_EditorCamera.HandleZoom(deltaTime);
+                }
+                else
+                {
+                    m_EditorCamera.HandleFlyAltOrbit(deltaTime, orbitPivot, false);
+                    m_EditorCamera.HandleFly(deltaTime);
+                    m_EditorCamera.HandlePan(deltaTime);
+                    m_EditorCamera.HandleZoom(deltaTime);
+                }
                 break;
+            }
             case EditorCamera::NavigationMode::Mode2D:
                 m_EditorCamera.HandlePan(deltaTime);
                 m_EditorCamera.HandleZoom(deltaTime);

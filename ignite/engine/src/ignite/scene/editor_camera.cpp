@@ -109,7 +109,7 @@ namespace ignite
         {
             if (m_NavigationMode == NavigationMode::Mode2D)
             {
-                m_NavigationMode = NavigationMode::Orbit;
+                m_NavigationMode = NavigationMode::Fly;
             }
             projectionType = ProjectionType::Perspective;
             if (wasOrtho)
@@ -416,6 +416,45 @@ namespace ignite
         m_Target = position + GetForwardDirection() * glm::max(m_Distance, 1.0f);
     }
 
+    void EditorCamera::HandleFlyAltOrbit(float deltaTime, const glm::vec3 &orbitPivot, bool hasOrbitPivot)
+    {
+        (void)deltaTime;
+        const bool altDown = InputSystem::IsModifierPressed(KeyMod::LeftAlt)
+            || InputSystem::IsModifierPressed(KeyMod::RightAlt);
+        const bool dragActive = (m_NavigationMode == NavigationMode::Fly)
+            && altDown
+            && (mouse.leftButtonDown || mouse.rightButtonDown);
+
+        if (!dragActive)
+        {
+            m_AltOrbitActive = false;
+            return;
+        }
+
+        if (!m_AltOrbitActive)
+        {
+            m_FocusActive = false;
+            m_Target = hasOrbitPivot
+                ? orbitPivot
+                : (position + GetForwardDirection() * glm::max(m_Distance, 1.0f));
+
+            const glm::vec3 offset = position - m_Target;
+            const float len = glm::length(offset);
+            m_Distance = glm::clamp(len > 1e-4f ? len : m_Distance, controls.minDistance, controls.maxDistance);
+            if (len > 1e-4f)
+            {
+                const glm::vec3 dir = offset / len;
+                pitch = glm::clamp(std::asin(glm::clamp(dir.y, -1.0f, 1.0f)), controls.minPitch, controls.maxPitch);
+                yaw = std::atan2(dir.z, dir.x);
+            }
+            m_AltOrbitActive = true;
+        }
+
+        yaw += mouse.delta.x * controls.mouseSensitivity;
+        pitch = glm::clamp(pitch + mouse.delta.y * controls.mouseSensitivity, controls.minPitch, controls.maxPitch);
+        UpdateSphericalPosition();
+    }
+
     void EditorCamera::HandlePan(float deltaTime)
     {
         (void)deltaTime;
@@ -671,7 +710,14 @@ namespace ignite
 
         if (m_NavigationMode == NavigationMode::Fly)
         {
-            m_Target = position + GetForwardDirection() * glm::max(m_Distance, 1.0f);
+            if (m_AltOrbitActive)
+            {
+                UpdateSphericalPosition();
+            }
+            else
+            {
+                m_Target = position + GetForwardDirection() * glm::max(m_Distance, 1.0f);
+            }
             return;
         }
 

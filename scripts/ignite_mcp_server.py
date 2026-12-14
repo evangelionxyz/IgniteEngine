@@ -356,6 +356,8 @@ class IgniteMcpServer:
                 cli.extend(["--project", str(p)])
         if bool(args.get("windowed", True)):
             cli.append("--windowed")
+            if target.lower() == "editor":
+                cli.append("--maximized")
         if bool(args.get("offscreen", False)):
             cli.append("--offscreen")
         if bool(args.get("headless", False)):
@@ -549,6 +551,8 @@ class IgniteMcpServer:
                 cli.extend(["--project", str(p)])
         if bool(args.get("windowed", True)):
             cli.append("--windowed")
+            if target.lower() == "editor":
+                cli.append("--maximized")
         if bool(args.get("offscreen", False)):
             cli.append("--offscreen")
         if bool(args.get("headless", False)):
