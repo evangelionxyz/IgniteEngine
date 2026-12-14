@@ -298,7 +298,8 @@ namespace ignite
         };
         dispatchDesc.mvScale = { static_cast<float>(renderW), static_cast<float>(renderH) };
         dispatchDesc.preExposure = 1.0f;
-        dispatchDesc.flags = m_ResetHistory ? nri::DispatchUpscaleBits::RESET_HISTORY : nri::DispatchUpscaleBits::NONE;
+        const bool resetHistory = m_ResetHistory || !target.taaHistoryValid;
+        dispatchDesc.flags = resetHistory ? nri::DispatchUpscaleBits::RESET_HISTORY : nri::DispatchUpscaleBits::NONE;
         dispatchDesc.settings.fsr.zNear = std::max(camera->nearPlane, 0.001f);
         dispatchDesc.settings.fsr.zFar = std::max(camera->farPlane, dispatchDesc.settings.fsr.zNear + 0.1f);
         dispatchDesc.settings.fsr.verticalFov = glm::radians(std::clamp(camera->fov, 1.0f, 179.0f));

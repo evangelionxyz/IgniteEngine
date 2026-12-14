@@ -1390,6 +1390,10 @@ namespace ignite
                 {
                     m_SceneRenderer->sceneRenderSettings.showGIProbes = !m_SceneRenderer->sceneRenderSettings.showGIProbes;
                 }
+                if (ImGui::MenuItem("Show NavMesh", nullptr, m_SceneRenderer->sceneRenderSettings.showNavMesh))
+                {
+                    m_SceneRenderer->sceneRenderSettings.showNavMesh = !m_SceneRenderer->sceneRenderSettings.showNavMesh;
+                }
 
                 if (ImGui::BeginMenu("Debug Mode"))
                 {
@@ -2532,6 +2536,8 @@ namespace ignite
         {
             SetActiveScene(playScene);
             m_ActiveScene->OnStart(ESceneState::Play);
+            if (m_SceneRenderer)
+                m_SceneRenderer->ResetTemporalHistory();
         }
     }
 
@@ -2546,6 +2552,8 @@ namespace ignite
         InputSystem::ResetCursorState();
 
         SetActiveScene(m_EditorScene);
+        if (m_SceneRenderer)
+            m_SceneRenderer->ResetTemporalHistory();
     }
 
     void EditorLayer::OnSceneSimulate()
@@ -2575,6 +2583,8 @@ namespace ignite
         {
             SetActiveScene(simScene);
             m_ActiveScene->OnStart(ESceneState::Simulate);
+            if (m_SceneRenderer)
+                m_SceneRenderer->ResetTemporalHistory();
         }
     }
 
@@ -3853,6 +3863,7 @@ namespace ignite
                 UI::DrawCheckbox("Bounding Box", &renderSettings.showBoundingBox);
                 UI::DrawCheckbox("Physics Collider", &renderSettings.showPhysicsCollider);
                 UI::DrawCheckbox("Entity Names", &renderSettings.showEntityNames);
+                UI::DrawCheckbox("NavMesh Overlay", &renderSettings.showNavMesh);
                 ImGui::TreePop();
             }
 

@@ -186,6 +186,40 @@ namespace ignite
         }
     }
 
+    void SceneRenderer::ResetTemporalHistory(ICamera *camera)
+    {
+        auto resetTarget = [](const Ref<CameraRenderTarget> &rt)
+        {
+            if (!rt)
+                return;
+            rt->taaHistoryValid = false;
+            rt->ssrHistoryValid = false;
+            rt->prevSceneColorValid = false;
+            rt->prevViewProjValid = false;
+            if (rt->volumetricClouds)
+                rt->volumetricClouds->ResetHistory();
+            if (rt->volumetricFog)
+                rt->volumetricFog->ResetHistory();
+            if (rt->fsrUpscaler)
+                rt->fsrUpscaler->ResetHistory();
+            if (rt->autoExposure)
+                rt->autoExposure->Reset();
+        };
+
+        if (camera)
+        {
+            if (auto it = m_RenderTargets.find(camera); it != m_RenderTargets.end())
+                resetTarget(it->second);
+            return;
+        }
+
+        for (auto &[cam, rt] : m_RenderTargets)
+        {
+            (void)cam;
+            resetTarget(rt);
+        }
+    }
+
     void SceneRenderer::BeginFrame()
     {
         for (auto it = m_DeferredRenderTargets.begin(); it != m_DeferredRenderTargets.end();)
@@ -491,9 +525,35 @@ namespace ignite
 
         // 8. Check for Debug Overlays
         const bool wantsEntityNames = (drawDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
-        const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty();
+        const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty()
+            || m_DebugRenderer.GetLineCount() > 0 || m_DebugRenderer.GetTextCount() > 0;
+        bool hasNavDebug = drawDebug && sceneRenderSettings.showNavMesh;
+        if (!hasNavDebug)
+        {
+            for (entt::entity e : registry->view<NavMeshComponent>())
+            {
+                const auto &nmc = registry->get<NavMeshComponent>(e);
+                if (nmc.drawDebug || (drawDebug && IsEntitySelected(e)))
+                {
+                    hasNavDebug = true;
+                    break;
+                }
+            }
+        }
+        if (!hasNavDebug)
+        {
+            for (entt::entity e : registry->view<NavAgentComponent>())
+            {
+                const auto &ag = registry->get<NavAgentComponent>(e);
+                if (ag.drawDebug && (!ag.currentPath.empty() || ag.hasTarget))
+                {
+                    hasNavDebug = true;
+                    break;
+                }
+            }
+        }
         if ((drawDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider
-            || sceneRenderSettings.showGIProbes || HasSelectedGIEntity())) || wantsEntityNames || hasQueuedDebug)
+            || sceneRenderSettings.showGIProbes || HasSelectedGIEntity())) || wantsEntityNames || hasQueuedDebug || hasNavDebug)
         {
             plan.requiresDebugOverlay = true;
         }
@@ -752,6 +812,18 @@ namespace ignite
             target->currUnjitteredViewProj = unjitteredProj * camView;
             target->taaCurrJitterUV = glm::vec2(0.0f);
 
+            // Detect camera cuts (teleports, abrupt angle snaps, or scene mode camera switches)
+            const glm::vec3 currForward = glm::normalize(camera->GetForwardDirection());
+            if (target->prevViewProjValid)
+            {
+                const float moveDist = glm::distance(camera->position, target->prevCameraPos);
+                const float forwardDot = glm::dot(currForward, target->prevCameraForward);
+                if (moveDist > 5.0f || forwardDot < 0.7f)
+                {
+                    ResetTemporalHistory(camera);
+                }
+            }
+
             glm::mat4 projection = unjitteredProj;
             if ((postProcessing.sampleMethod == SampleMethod::TAA || postProcessing.upscalingMode == UpscalingMode::TAAU || postProcessing.upscalingMode == UpscalingMode::FSR3) && target->sceneRT)
             {
@@ -909,6 +981,8 @@ namespace ignite
                 Ref<Texture> ssaoTexture;
                 Ref<Texture> gizmoTexture;
                 Ref<Texture> autoExposureTexture;
+                Ref<Texture> volumetricFogTexture;
+                Ref<Texture> volumetricCloudTexture;
             } rgState;
 
             auto importIfValid = [&](const std::string &name, const Ref<Texture> &tex) -> RGTextureHandle
@@ -1349,7 +1423,6 @@ namespace ignite
                         {
                             const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
                             nri.CmdCopyTexture(*c, *target->prevSceneColor->GetHandle(), nullptr, *srcColor->GetHandle(), nullptr);
-                            target->prevViewProj = camera->GetProjection() * camera->GetView();
                             target->prevSceneColorValid = true;
                         }
                     });
@@ -1393,7 +1466,7 @@ namespace ignite
 
             // 13a. Standalone Upscaler / TAA Resolve Pass (HDR -> RGBA16F history or FSR3 output, before AutoExposure, Bloom & Composite)
             RGTextureHandle resolvedSceneColorH = singleSampleSceneColorH;
-            bool sceneColorOverridden = taaUsesHistoryRT;
+            bool sceneColorOverridden = false;
 
             bool fsr3Active = false;
             const bool wantsFSR3 = (postProcessing.upscalingMode == UpscalingMode::FSR3)
@@ -1461,6 +1534,7 @@ namespace ignite
                     });
 
                 resolvedSceneColorH = currTaaHistoryH;
+                sceneColorOverridden = true;
             }
 
             // 13. Bloom
@@ -1521,6 +1595,92 @@ namespace ignite
                             Ref<Texture> hdrSrc = res.GetTexture(resolvedSceneColorH);
                             aeInstance->Build(c, hdrSrc, postProcessing.autoExposure);
                             rgState.autoExposureTexture = aeInstance->GetExposureTexture();
+                        });
+                }
+            }
+
+            // 13c. Volumetric Clouds (half-res procedural raymarching + temporal reprojection)
+            RGTextureHandle vcloudOutH{};
+            if (m_WorldEnvironment && m_WorldEnvironment->volumetricClouds.enabled)
+            {
+                if (!target->volumetricClouds)
+                    target->volumetricClouds = VolumetricClouds::Create();
+
+                target->volumetricClouds->EnsureResources(width, height);
+                vcloudOutH = importIfValid("Atmosphere.VolumetricClouds", target->volumetricClouds->GetNextOutputTexture());
+                Ref<VolumetricClouds> vcloudInstance = target->volumetricClouds;
+                const auto cloudSettings = m_WorldEnvironment->volumetricClouds;
+                const RGTextureHandle cloudDepthH = (!msaaActive && sceneDepthH.IsValid()) ? sceneDepthH : prepassDepthH;
+                const bool useDepthForClouds = cloudDepthH.IsValid();
+                const glm::mat4 prevVP = target->prevViewProj;
+                const bool prevVPValid = target->prevViewProjValid;
+                if (vcloudInstance && vcloudOutH.IsValid())
+                {
+                    m_RenderGraph.AddPass("VolumetricClouds", RGPassType::Compute,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.SetGPUTimerZone("VolumetricClouds");
+                            if (useDepthForClouds)
+                                b.ReadDepthTexture(cloudDepthH, nri::StageBits::COMPUTE_SHADER);
+                            b.ProduceExternalTexture(vcloudOutH);
+                        },
+                        [&, vcloudInstance, cloudSettings, useDepthForClouds, cloudDepthH, prevVP, prevVPValid](nri::CommandBuffer *c, const RGPassResources &res)
+                        {
+                            IGN_PROFILE_SCOPE("SceneRenderer::VolumetricCloudsPass");
+                            Ref<Texture> depthTex = useDepthForClouds ? res.GetTexture(cloudDepthH) : nullptr;
+                            const glm::vec3 sunDir = glm::vec3(m_SceneGPUData.sunDirection);
+                            const glm::vec3 sunColor = glm::vec3(m_SceneGPUData.sunColor);
+                            const float sunIntensity = m_SceneGPUData.sunColor.w;
+                            vcloudInstance->Build(c, cloudSettings, camera, prevVP, prevVPValid, sunDir, sunColor, sunIntensity, depthTex);
+                            rgState.volumetricCloudTexture = vcloudInstance->GetOutputTexture();
+                        });
+                }
+            }
+
+            // 13d. Volumetric Fog (160x90x64 froxel injection + front-to-back scattering)
+            RGTextureHandle vfogOutH{};
+            if (m_WorldEnvironment && m_WorldEnvironment->volumetricFog.enabled)
+            {
+                if (!target->volumetricFog)
+                    target->volumetricFog = VolumetricFogSystem::Create();
+
+                target->volumetricFog->EnsureResources();
+                vfogOutH = importIfValid("Atmosphere.VolumetricFog", target->volumetricFog->GetAccumulatedTexture());
+                Ref<VolumetricFogSystem> vfogInstance = target->volumetricFog;
+                const auto fogSettings = m_WorldEnvironment->volumetricFog;
+                const glm::mat4 prevVP = target->prevViewProj;
+                const bool prevVPValid = target->prevViewProjValid;
+                if (vfogInstance && vfogOutH.IsValid())
+                {
+                    m_RenderGraph.AddPass("VolumetricFog", RGPassType::Compute,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.SetGPUTimerZone("VolumetricFog");
+                            if (csmDepthH.IsValid())
+                                b.ReadDepthTexture(csmDepthH, nri::StageBits::COMPUTE_SHADER);
+                            b.ProduceExternalTexture(vfogOutH);
+                        },
+                        [&, vfogInstance, fogSettings, csmDepthH, prevVP, prevVPValid](nri::CommandBuffer *c, const RGPassResources &res)
+                        {
+                            IGN_PROFILE_SCOPE("SceneRenderer::VolumetricFogPass");
+                            Ref<Texture> csmTex = csmDepthH.IsValid() ? res.GetTexture(csmDepthH) : nullptr;
+                            const glm::vec3 sunDir = glm::vec3(m_SceneGPUData.sunDirection);
+                            const glm::vec3 sunColor = glm::vec3(m_SceneGPUData.sunColor);
+                            const float sunIntensity = m_SceneGPUData.sunColor.w;
+                            const CSM_GPUData *csmData = m_CascadedShadowMap ? &m_CascadedShadowMap->GetGPUData() : nullptr;
+                            vfogInstance->Build(
+                                c,
+                                fogSettings,
+                                camera,
+                                prevVP,
+                                prevVPValid,
+                                sunDir,
+                                sunColor,
+                                sunIntensity,
+                                csmTex,
+                                csmData ? csmData->lightViewProj : nullptr,
+                                csmData ? csmData->cascadeSplits : nullptr);
+                            rgState.volumetricFogTexture = vfogInstance->GetAccumulatedTexture();
                         });
                 }
             }
@@ -1606,6 +1766,10 @@ namespace ignite
                     b.ReadTexture(gizmoColorH, nri::StageBits::FRAGMENT_SHADER);
                 if (autoExpOutH.IsValid())
                     b.ReadTexture(autoExpOutH, nri::StageBits::FRAGMENT_SHADER);
+                if (vfogOutH.IsValid())
+                    b.ReadTexture(vfogOutH, nri::StageBits::FRAGMENT_SHADER);
+                if (vcloudOutH.IsValid())
+                    b.ReadTexture(vcloudOutH, nri::StageBits::FRAGMENT_SHADER);
             };
 
             const bool enableOutline = !isGameCamera && edgeOutH.IsValid();
@@ -1632,7 +1796,7 @@ namespace ignite
                         IGN_PROFILE_SCOPE("SceneRenderer::CompositePass");
                         Ref<RenderTarget> transientLdrRT = m_RenderGraphPool.AcquireTransientRenderTarget(res.GetTexture(fxaaLdrH), nullptr, "[RG] FXAA PostProcess RT");
                         Ref<Texture> sceneOverride = sceneColorOverridden ? res.GetTexture(resolvedSceneColorH) : nullptr;
-                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, transientLdrRT.get(), enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture);
+                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, transientLdrRT.get(), enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture, rgState.volumetricFogTexture, rgState.volumetricCloudTexture);
                     });
 
                 m_RenderGraph.AddPass("FXAAPass", RGPassType::Graphics,
@@ -1673,10 +1837,10 @@ namespace ignite
                     {
                         IGN_PROFILE_SCOPE("SceneRenderer::CompositePass");
                         Ref<Texture> sceneOverride = sceneColorOverridden ? res.GetTexture(resolvedSceneColorH) : nullptr;
-                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, finalCompositeFB, enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture);
+                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, finalCompositeFB, enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture, rgState.volumetricFogTexture, rgState.volumetricCloudTexture);
                         if (mirrorOutH.IsValid())
                         {
-                            CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, target->compositeRT->GetFramebuffer(), enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture);
+                            CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, target->compositeRT->GetFramebuffer(), enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture, rgState.volumetricFogTexture, rgState.volumetricCloudTexture);
                         }
                     });
             }
@@ -1700,6 +1864,11 @@ namespace ignite
                 target->taaHistoryValid = false;
             }
             ++m_TAAFrameIndex;
+
+            target->prevViewProj = target->currUnjitteredViewProj;
+            target->prevViewProjValid = true;
+            target->prevCameraPos = camera->position;
+            target->prevCameraForward = currForward;
 
             target->previousPlan = plan;
         }

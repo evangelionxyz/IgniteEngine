@@ -37,6 +37,7 @@ namespace ignite
             ICamera *camera, const CameraRenderTarget &target, const PostProcessing &postProcessing);
 
         const Ref<Texture> &GetOutputTexture() const { return m_OutputTex; }
+        void ResetHistory() { m_ResetHistory = true; }
         bool IsFailed() const { return m_Failed; }
 
     private:

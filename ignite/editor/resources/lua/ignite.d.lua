@@ -4,7 +4,7 @@
 -- (verified by scripts/gen_lua_stubs.py --check).
 
 ---@alias PrimitiveName "Cube"|"Sphere"|"Plane"|"Cylinder"|"Cone"|"Torus"
----@alias ComponentName "Rendering"|"Transform"|"Rigidbody2D"|"Rigidbody"|"Rigidbody3D"|"Sprite2D"|"Circle2D"|"StaticMesh"|"SkeletalMesh"|"AudioSource"|"AudioListener"|"Camera"|"DirectionalLight"|"PointLight"|"SpotLight"|"CharacterController"|"BoxCollider"|"SphereCollider"|"CapsuleCollider"|"BoxCollider2D"|"CircleCollider2D"|"Text"|"Widget"|"NetworkIdentity"|"PhysicsJoint"|"Joint"|"ParticleSystem"|"Particle"
+---@alias ComponentName "Rendering"|"Transform"|"Rigidbody2D"|"Rigidbody"|"Rigidbody3D"|"Sprite2D"|"Circle2D"|"StaticMesh"|"SkeletalMesh"|"AudioSource"|"AudioListener"|"Camera"|"DirectionalLight"|"PointLight"|"SpotLight"|"CharacterController"|"BoxCollider"|"SphereCollider"|"CapsuleCollider"|"BoxCollider2D"|"CircleCollider2D"|"Text"|"Widget"|"NetworkIdentity"|"PhysicsJoint"|"Joint"|"ParticleSystem"|"Particle"|"NavAgent"|"Ragdoll"
 
 ---@class Vec2
 ---@field x number
@@ -141,6 +141,8 @@ function Rigidbody2DComponent:apply_torque(...) end
 ---@field state_elapsed number
 ---@field state_normalized number
 ---@field unique_animator boolean
+---@field has_root_motion boolean
+---@field root_motion_delta Vec3
 local SkeletalMeshComponent = {}
 ---@param name string
 ---@param value number
@@ -165,6 +167,26 @@ function SkeletalMeshComponent:get_bool(name) end
 function SkeletalMeshComponent:get_int(name) end
 ---@param state string
 function SkeletalMeshComponent:play_state(state) end
+
+---@class NavAgentComponent : Component
+---@field radius number
+---@field height number
+---@field max_speed number
+---@field acceleration number
+---@field stopping_distance number
+---@field auto_rotate boolean
+---@field use_root_motion boolean
+---@field angular_speed number
+---@field draw_debug boolean
+---@field has_target boolean
+---@field target_position Vec3
+---@field velocity Vec3
+---@field desired_velocity Vec3
+---@field remaining_distance number
+local NavAgentComponent = {}
+---@param target Vec3
+function NavAgentComponent:set_target(target) end
+function NavAgentComponent:clear_target() end
 
 ---@class AudioSourceComponent : Component
 ---@field volume number
@@ -265,6 +287,7 @@ function Entity:has_component(name) end
 ---@overload fun(self: Entity, name: "Rigidbody2D"): Rigidbody2DComponent
 ---@overload fun(self: Entity, name: "Rigidbody"|"Rigidbody3D"): RigidbodyComponent
 ---@overload fun(self: Entity, name: "SkeletalMesh"): SkeletalMeshComponent
+---@overload fun(self: Entity, name: "NavAgent"): NavAgentComponent
 ---@overload fun(self: Entity, name: "AudioSource"): AudioSourceComponent
 ---@overload fun(self: Entity, name: "AudioListener"): AudioListenerComponent
 ---@overload fun(self: Entity, name: "Camera"): CameraComponent

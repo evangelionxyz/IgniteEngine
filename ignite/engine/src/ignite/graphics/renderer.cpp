@@ -3,6 +3,8 @@
 #include "ignite_pch.hpp"
 
 #include "renderer.hpp"
+#include "renderer/volumetric_fog.hpp"
+#include "renderer/volumetric_clouds.hpp"
 #include "renderer/renderer_2d.hpp"
 #include "texture.hpp"
 #include "font.hpp"
@@ -133,6 +135,9 @@ namespace ignite
         m_MagentaTexture.reset();
         m_BlackTexture.reset();
         m_BlackUIntTexture.reset();
+
+        VolumetricFogSystem::ShutdownFallbackResources();
+        VolumetricClouds::ShutdownFallbackResources();
 
         m_DefaultMaterial.reset();
         m_DefaultFont.reset();

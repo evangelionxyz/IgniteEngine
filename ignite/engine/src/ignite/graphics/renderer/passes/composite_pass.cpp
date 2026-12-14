@@ -8,7 +8,8 @@ namespace ignite
     void SceneRenderer::CompositePass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext,
         Ref<CameraRenderTarget> target, const CameraLens &lens, const PostProcessing &postProcessing,
         Ref<Texture> edgeTexture, Ref<Texture> bloomTexture, Ref<Texture> ssaoTexture, Ref<Texture> gizmoTexture, bool msaaResolved,
-        RenderTarget *targetFramebuffer, bool enableOutline, bool hasUI, bool hasDebug, Ref<Texture> sceneColorOverride, Ref<Texture> autoExposureTexture)
+        RenderTarget *targetFramebuffer, bool enableOutline, bool hasUI, bool hasDebug, Ref<Texture> sceneColorOverride, Ref<Texture> autoExposureTexture,
+        Ref<Texture> volumetricFogTexture, Ref<Texture> volumetricCloudTexture)
     {
         IGN_PROFILE_FUNCTION();
 
@@ -63,11 +64,23 @@ namespace ignite
                 m_PostProcessingData.fogStart = m_WorldEnvironment->fogStart;
                 m_PostProcessingData.fogEnd = m_WorldEnvironment->fogEnd;
 
+                const bool hasVFog = m_WorldEnvironment->volumetricFog.enabled && volumetricFogTexture != nullptr;
                 m_PostProcessingData.volumetricFogParams = glm::vec4(
-                    m_WorldEnvironment->volumetricFog.enabled ? 1.0f : 0.0f,
-                    m_WorldEnvironment->volumetricFog.maxDistance,
-                    0.0f,
+                    hasVFog ? 1.0f : 0.0f,
+                    std::max(10.0f, m_WorldEnvironment->volumetricFog.maxDistance),
+                    std::max(0.05f, camera ? camera->nearPlane : 0.1f),
                     m_WorldEnvironment->volumetricFog.lightShaftIntensity);
+
+                const bool hasVClouds = m_WorldEnvironment->volumetricClouds.enabled && volumetricCloudTexture != nullptr;
+                const float bottomAlt = std::max(10.0f, m_WorldEnvironment->volumetricClouds.cloudBottomAltitude);
+                const float topAlt = std::max(bottomAlt + 40.0f, m_WorldEnvironment->volumetricClouds.cloudTopAltitude);
+                m_PostProcessingData.volumetricCloudParams = glm::vec4(
+                    hasVClouds ? 1.0f : 0.0f,
+                    bottomAlt,
+                    topAlt,
+                    camera ? camera->position.y : 0.0f);
+                const glm::mat4 viewInv = glm::inverse(camera->GetView());
+                m_PostProcessingData.volumetricCloudViewUp = glm::vec4(viewInv[0][1], viewInv[1][1], viewInv[2][1], 0.0f);
             }
             else
             {
@@ -75,6 +88,8 @@ namespace ignite
                 m_PostProcessingData.gamma = postProcessing.colorGrading.gamma;
                 m_PostProcessingData.fogDensity = 0.0f;
                 m_PostProcessingData.volumetricFogParams = glm::vec4(0.0f);
+                m_PostProcessingData.volumetricCloudParams = glm::vec4(0.0f);
+                m_PostProcessingData.volumetricCloudViewUp = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
             }
 
             if (postProcessing.autoExposure.enabled && !autoExposureTexture)
@@ -119,7 +134,8 @@ namespace ignite
             return;
 
         Ref<BindingSet> bindingSet = GetOrCreateCompositeBindingSet(compositePipeline->GetPipelineLayout(), target,
-            edgeTexture, bloomTexture, ssaoTexture, taaHistoryTexture, gizmoTexture, m_CompositePostProcessBuffer, m_CompositeSampler, msaaResolved, sceneColorOverride, autoExposureTexture);
+            edgeTexture, bloomTexture, ssaoTexture, taaHistoryTexture, gizmoTexture, m_CompositePostProcessBuffer, m_CompositeSampler, msaaResolved, sceneColorOverride, autoExposureTexture,
+            volumetricFogTexture, volumetricCloudTexture);
         if (!bindingSet || !bindingSet->GetHandle())
             return;
 
@@ -134,8 +150,8 @@ namespace ignite
             return format == nri::Format::D24_UNORM_S8_UINT || format == nri::Format::D32_SFLOAT_S8_UINT;
         };
 
-        std::array<nri::TextureBarrierDesc, 10> batchedBarriers{};
-        std::array<Ref<Texture>, 10> batchedTextures{};
+        std::array<nri::TextureBarrierDesc, 12> batchedBarriers{};
+        std::array<Ref<Texture>, 12> batchedTextures{};
         uint32_t batchedCount = 0;
         auto queueTransitionToSRV = [&](Ref<Texture> tex)
         {
@@ -189,6 +205,7 @@ namespace ignite
         queueTransitionToSRV(compositeObjectID);
         queueTransitionToSRV(taaHistoryTexture);
         queueTransitionToSRV(gizmoTexture);
+        queueTransitionToSRV(volumetricCloudTexture);
 
         if (batchedCount > 0)
         {
@@ -260,6 +277,8 @@ namespace ignite
         layoutDesc.AddItem(BindingLayoutItem::TextureSRV(8)); // TAA history
         layoutDesc.AddItem(BindingLayoutItem::TextureSRV(9)); // gizmo
         layoutDesc.AddItem(BindingLayoutItem::TextureSRV(10)); // auto exposure (1x1 R32F or white)
+        layoutDesc.AddItem(BindingLayoutItem::TextureSRV(11)); // volumetric fog 3D LUT
+        layoutDesc.AddItem(BindingLayoutItem::TextureSRV(12)); // volumetric clouds
         layoutDesc.AddItem(BindingLayoutItem::VolatileConstantBuffer(0)); // post-process params
         layoutDesc.AddItem(BindingLayoutItem::Sampler(0)); // sampler
 
@@ -419,7 +438,8 @@ namespace ignite
     }
 
     Ref<BindingSet> SceneRenderer::GetOrCreateCompositeBindingSet(nri::PipelineLayout *pipelineLayout, Ref<CameraRenderTarget> target, Ref<Texture> edgeTexture,
-            Ref<Texture> bloomTexture, Ref<Texture> ssaoTexture, Ref<Texture> taaHistoryTexture, Ref<Texture> gizmoTexture, const ConstantBuffer &postProcessBuffer, nri::Descriptor *sampler, bool useResolvedScene, Ref<Texture> sceneColorOverride, Ref<Texture> autoExposureTexture)
+            Ref<Texture> bloomTexture, Ref<Texture> ssaoTexture, Ref<Texture> taaHistoryTexture, Ref<Texture> gizmoTexture, const ConstantBuffer &postProcessBuffer, nri::Descriptor *sampler, bool useResolvedScene, Ref<Texture> sceneColorOverride, Ref<Texture> autoExposureTexture,
+            Ref<Texture> volumetricFogTexture, Ref<Texture> volumetricCloudTexture)
     {
         auto isTextureReady = [](const Ref<Texture> &tex) -> bool
         {
@@ -432,6 +452,8 @@ namespace ignite
         Ref<Texture> taaHistory = isTextureReady(taaHistoryTexture) ? taaHistoryTexture : Renderer::GetBlackTexture();
         Ref<Texture> gizmo = isTextureReady(gizmoTexture) ? gizmoTexture : Renderer::GetBlackTexture();
         Ref<Texture> autoExp = isTextureReady(autoExposureTexture) ? autoExposureTexture : Renderer::GetWhiteTexture();
+        Ref<Texture> vFog = isTextureReady(volumetricFogTexture) ? volumetricFogTexture : VolumetricFogSystem::GetFallbackVolumeTexture();
+        Ref<Texture> vCloud = isTextureReady(volumetricCloudTexture) ? volumetricCloudTexture : VolumetricClouds::GetFallbackTexture();
         Ref<Texture> rawDebug = target->debugRT ? target->debugRT->GetColorAttachment(0) : nullptr;
         Ref<Texture> debug = isTextureReady(rawDebug) ? rawDebug : Renderer::GetBlackTexture();
         Ref<Texture> rawWidget = target->widgetRT ? target->widgetRT->GetColorAttachment(0) : nullptr;
@@ -468,6 +490,8 @@ namespace ignite
             taaHistory->GetShaderResourceView(),
             gizmo->GetShaderResourceView(),
             autoExp->GetShaderResourceView(),
+            vFog->GetShaderResourceView(),
+            vCloud->GetShaderResourceView(),
             postProcessBuffer.GetDescriptor(),
             sampler
         };
@@ -491,6 +515,8 @@ namespace ignite
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(8, taaHistory->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(9, gizmo->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(10, autoExp->GetShaderResourceView()));
+        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(11, vFog->GetShaderResourceView()));
+        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(12, vCloud->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::ConstantBuffer(0, postProcessBuffer.GetDescriptor()));
         bindingSetDesc.AddItem(BindingSetItem::Sampler(0, sampler));
 

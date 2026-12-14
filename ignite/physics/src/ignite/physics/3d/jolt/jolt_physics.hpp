@@ -30,6 +30,8 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyActivationListener.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/GroupFilter.h>
+#include <Jolt/Physics/Collision/CollisionGroup.h>
 
 #include <mutex>
 #include <array>
@@ -63,6 +65,19 @@ namespace ignite::physics
 			if (settings)
 			{
 				return settings->CanLayersCollide(static_cast<uint32_t>(inObject1), static_cast<uint32_t>(inObject2));
+			}
+			return true;
+		}
+	};
+
+	class JoltSameGroupIgnoreFilter final : public JPH::GroupFilter
+	{
+	public:
+		virtual bool CanCollide(const JPH::CollisionGroup &inGroup1, const JPH::CollisionGroup &inGroup2) const override
+		{
+			if (inGroup1.GetGroupID() != 0 && inGroup1.GetGroupID() == inGroup2.GetGroupID())
+			{
+				return false;
 			}
 			return true;
 		}
@@ -342,6 +357,7 @@ namespace ignite::physics
 		JoltBroadPhaseLayerInterfaceImpl m_BroadPhaseLayer;
 		JoltObjectVsBroadPhaseLayerFilterImpl m_ObjectVsBroadPhaseLayerFilter;
 		JoltObjectLayerPairFilterImpl m_ObjectLayerPairFilter;
+		JPH::Ref<JoltSameGroupIgnoreFilter> m_GroupFilter;
 
 		std::vector<Ref<PhysicsDynamicActor>> m_DynamicBodies;
 		std::vector<Ref<PhysicsStaticActor>> m_StaticBodies;

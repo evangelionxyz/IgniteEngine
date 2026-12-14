@@ -49,7 +49,9 @@ namespace ignite::lua
         Widget,
         NetworkIdentity,
         PhysicsJoint,
-        ParticleSystem
+        ParticleSystem,
+        NavAgent,
+        Ragdoll
     };
 
     struct EntityRef

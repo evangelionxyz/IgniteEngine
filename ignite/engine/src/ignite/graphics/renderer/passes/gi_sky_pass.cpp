@@ -175,7 +175,8 @@ namespace ignite
             slot.pending = false;
         }
         m_SkySHGpuWritten = false;
-        m_HasValidSkySH = false;
+        // Preserve m_HasValidSkySH and m_CachedSkySH as warm-start fallback across Play/Stop scene switches;
+        // m_SkyIBLState.valid is cleared by ClearResources() so fresh SkySH is immediately re-projected.
 
         if (m_DebugProbeMapped && m_DebugProbeBuffer)
         {
@@ -225,7 +226,12 @@ namespace ignite
                 {
                     m_CachedSkySH.c[i] = glm::vec3(gpuOut.coeff[i]);
                 }
+                const bool wasValid = m_HasValidSkySH;
                 m_HasValidSkySH = true;
+                if (!wasValid)
+                {
+                    ResetTemporalHistory();
+                }
             }
             m_SkySHReadbacks[slotIdx].pending = false;
         }

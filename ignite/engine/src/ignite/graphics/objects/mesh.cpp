@@ -260,6 +260,116 @@ namespace ignite
             return value.empty() ? fallback : value;
         }
 
+        static std::filesystem::path ResolveFbxTexturePath(
+            const std::filesystem::path &sourceDir,
+            const char *rawFileName,
+            const char *rawRelativeFileName)
+        {
+            std::error_code ec;
+            auto tryCandidate = [&ec](const std::filesystem::path &candidate) -> std::filesystem::path
+            {
+                if (candidate.empty())
+                {
+                    return {};
+                }
+                const std::filesystem::path normalized = candidate.lexically_normal();
+                if (std::filesystem::exists(normalized, ec) && std::filesystem::is_regular_file(normalized, ec))
+                {
+                    return normalized;
+                }
+                return {};
+            };
+
+            auto checkRaw = [&](const char *raw) -> std::filesystem::path
+            {
+                if (!raw || raw[0] == '\0')
+                {
+                    return {};
+                }
+                std::filesystem::path p(raw);
+                if (p.is_relative())
+                {
+                    p = sourceDir / p;
+                }
+                return tryCandidate(p);
+            };
+
+            if (auto resolved = checkRaw(rawFileName); !resolved.empty())
+            {
+                return resolved;
+            }
+            if (auto resolved = checkRaw(rawRelativeFileName); !resolved.empty())
+            {
+                return resolved;
+            }
+
+            auto extractLeaf = [](const char *raw) -> std::string
+            {
+                if (!raw || raw[0] == '\0')
+                {
+                    return {};
+                }
+                const std::string s(raw);
+                const size_t pos = s.find_last_of("/\\");
+                return (pos == std::string::npos) ? s : s.substr(pos + 1);
+            };
+
+            std::string leaf = extractLeaf(rawFileName);
+            if (leaf.empty())
+            {
+                leaf = extractLeaf(rawRelativeFileName);
+            }
+            if (leaf.empty())
+            {
+                return {};
+            }
+
+            const std::filesystem::path parentDir = sourceDir.parent_path();
+            const std::array<std::filesystem::path, 8> searchCandidates =
+            {
+                sourceDir / leaf,
+                sourceDir / "textures" / leaf,
+                sourceDir / "texture" / leaf,
+                sourceDir / "Textures" / leaf,
+                parentDir / leaf,
+                parentDir / "textures" / leaf,
+                parentDir / "texture" / leaf,
+                parentDir / "Textures" / leaf
+            };
+
+            for (const auto &candidate : searchCandidates)
+            {
+                if (auto resolved = tryCandidate(candidate); !resolved.empty())
+                {
+                    return resolved;
+                }
+            }
+
+            return {};
+        }
+
+        static std::string BuildScopedAnimationName(
+            const std::string &fileStem,
+            const std::string &rawAnimName,
+            const std::string &fallbackAnimName)
+        {
+            const std::string cleanStem = SanitizeFilenameComponent(fileStem, "");
+            const std::string cleanAnim = SanitizeFilenameComponent(rawAnimName, fallbackAnimName);
+            if (cleanStem.empty())
+            {
+                return cleanAnim;
+            }
+
+            const std::string lowerStem = ToLowerCopy(cleanStem);
+            const std::string lowerAnim = ToLowerCopy(cleanAnim);
+            if (lowerAnim == lowerStem || lowerAnim.rfind(lowerStem + "_", 0) == 0)
+            {
+                return cleanAnim;
+            }
+
+            return std::format("{}_{}", cleanStem, cleanAnim);
+        }
+
         static Ref<Material> CreateDefaultMaterial(const std::string &name)
         {
             Ref<Material> material = CreateRef<Material>();
@@ -404,24 +514,11 @@ namespace ignite
                         continue;
                     }
 
-                    std::filesystem::path texturePath = fbxTexture->GetFileName();
+                    const std::filesystem::path texturePath = ResolveFbxTexturePath(
+                        sourceDir,
+                        fbxTexture->GetFileName(),
+                        fbxTexture->GetRelativeFileName());
                     if (texturePath.empty())
-                    {
-                        texturePath = fbxTexture->GetRelativeFileName();
-                    }
-
-                    if (texturePath.empty())
-                    {
-                        continue;
-                    }
-
-                    if (texturePath.is_relative())
-                    {
-                        texturePath = sourceDir / texturePath;
-                    }
-
-                    texturePath = texturePath.lexically_normal();
-                    if (!std::filesystem::exists(texturePath))
                     {
                         continue;
                     }
@@ -2536,7 +2633,7 @@ namespace ignite
                         }
                     }
                 }
-                LoadAnimations(fbxScene, outScene.skeleton, jointLoader.jointNodes, outScene.animations, scaleFactor, options);
+                LoadAnimations(fbxScene, outScene.skeleton, jointLoader.jointNodes, outScene.animations, scaleFactor, options, std::filesystem::path(filename).stem().string());
             }
             else
             {
@@ -2689,6 +2786,7 @@ namespace ignite
         inspection.textureCount = static_cast<int>(seenTextures.size());
         inspection.boneCount = boneCount;
 
+        const std::string fileStem = std::filesystem::path(filename).stem().string();
         const double frameRate = FbxTime::GetFrameRate(fbxScene->GetGlobalSettings().GetTimeMode());
         const float sampleRate = frameRate > 0.0 ? static_cast<float>(frameRate) : 30.0f;
         const int animStackCount = fbxScene->GetSrcObjectCount<FbxAnimStack>();
@@ -2703,7 +2801,8 @@ namespace ignite
             const double stopSec = span.GetStop().GetSecondDouble();
 
             MeshAnimationClipInfo clip;
-            clip.name = (stack->GetName() && stack->GetName()[0] != '\0') ? stack->GetName() : std::format("FBXAnimation_{}", s);
+            const std::string rawAnimName = (stack->GetName() && stack->GetName()[0] != '\0') ? stack->GetName() : std::format("FBXAnimation_{}", s);
+            clip.name = BuildScopedAnimationName(fileStem, rawAnimName, std::format("FBXAnimation_{}", s));
             clip.durationSeconds = std::max(0.0f, static_cast<float>(stopSec - startSec));
             clip.sampleRate = sampleRate;
             clip.channelCount = boneCount;
@@ -2839,7 +2938,7 @@ namespace ignite
                 skeleton.reset();
             }
 
-            LoadAnimations(fbxScene, skeleton, jointLoader.jointNodes, outAnimations, scaleFactor, options);
+            LoadAnimations(fbxScene, skeleton, jointLoader.jointNodes, outAnimations, scaleFactor, options, std::filesystem::path(filename).stem().string());
 
             fbxScene->Destroy();
         }
@@ -3410,7 +3509,7 @@ namespace ignite
         return skeleton;
     }
 
-    void FBXMeshLoader::LoadAnimations(fbxsdk::FbxScene *fbxScene, const Ref<Skeleton> &skeleton, JointMap &jointNodes, std::vector<Ref<SkeletalAnimation>> &outAnimations, float scaleFactor, const MeshImportOptions &options)
+    void FBXMeshLoader::LoadAnimations(fbxsdk::FbxScene *fbxScene, const Ref<Skeleton> &skeleton, JointMap &jointNodes, std::vector<Ref<SkeletalAnimation>> &outAnimations, float scaleFactor, const MeshImportOptions &options, const std::string &sourceStem)
     {
         if (!fbxScene || !skeleton)
         {
@@ -3450,7 +3549,8 @@ namespace ignite
             const double endSeconds = timeSpan.GetStop().GetSecondDouble();
 
             Ref<SkeletalAnimation> animation = CreateRef<SkeletalAnimation>();
-            animation->name = animStack->GetName() ? animStack->GetName() : "FBXAnimation";
+            const std::string rawAnimName = (animStack->GetName() && animStack->GetName()[0] != '\0') ? animStack->GetName() : "FBXAnimation";
+            animation->name = BuildScopedAnimationName(sourceStem, rawAnimName, "FBXAnimation");
             animation->ticksPerSeconds = ticksPerSecond;
             animation->duration = std::max(0.0f, static_cast<float>((endSeconds - startSeconds) * ticksPerSecond));
 

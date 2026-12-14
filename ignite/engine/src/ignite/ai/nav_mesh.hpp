@@ -58,11 +58,16 @@ namespace ignite
 
         bool IsBuilt() const { return !m_Nodes.empty(); }
         size_t GetNodeCount() const { return m_Nodes.size(); }
+        size_t GetEdgeCount() const;
+        int32_t GetGridWidth() const { return m_GridW; }
+        int32_t GetGridHeight() const { return m_GridH; }
+        const std::vector<int32_t> &GetCellToNode() const { return m_CellToNode; }
         const std::vector<NavNode> &GetNodes() const { return m_Nodes; }
         const NavBuildSettings &GetSettings() const { return m_Settings; }
 
         int32_t FindNearestNode(const glm::vec3 &worldPos, float maxSearchRadius = 10.0f) const;
         bool SampleNearestPoint(const glm::vec3 &worldPos, glm::vec3 &outNearest, float maxSearchRadius = 10.0f) const;
+        bool IsPointWalkable(const glm::vec3 &worldPos, float &outHeight) const;
 
         // A* pathfinding with line-of-sight string-pulling smoothing
         bool FindPath(const glm::vec3 &start, const glm::vec3 &goal, std::vector<glm::vec3> &outPath, bool smoothPath = true) const;

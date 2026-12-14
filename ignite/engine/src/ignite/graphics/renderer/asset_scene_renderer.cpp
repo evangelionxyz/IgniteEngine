@@ -16,6 +16,8 @@
 #include "ignite/graphics/ui/widget_renderer.hpp"
 #include "ignite/graphics/objects/environment.hpp"
 #include "ignite/graphics/objects/procedural_sky.hpp"
+#include "volumetric_fog.hpp"
+#include "volumetric_clouds.hpp"
 #include "ignite/graphics/bindless_system.hpp"
 
 #include "ignite/scene/icamera.hpp"
@@ -886,6 +888,8 @@ namespace ignite
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::TextureSRV(8)); // TAA history
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::TextureSRV(9)); // gizmo
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::TextureSRV(10)); // auto exposure (white fallback)
+            m_CompositeBindingLayout.AddItem(BindingLayoutItem::TextureSRV(11)); // volumetric fog (fallback)
+            m_CompositeBindingLayout.AddItem(BindingLayoutItem::TextureSRV(12)); // volumetric clouds (fallback)
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::VolatileConstantBuffer(0)); // post-process params
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::Sampler(0));
 
@@ -939,6 +943,8 @@ namespace ignite
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(8, Renderer::GetBlackTexture()->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(9, safeGizmo->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::TextureSRV(10, Renderer::GetWhiteTexture()->GetShaderResourceView()));
+        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(11, VolumetricFogSystem::GetFallbackVolumeTexture()->GetShaderResourceView()));
+        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(12, VolumetricClouds::GetFallbackTexture()->GetShaderResourceView()));
         bindingSetDesc.AddItem(BindingSetItem::ConstantBuffer(0, postProcessBuffer.GetDescriptor()));
         bindingSetDesc.AddItem(BindingSetItem::Sampler(0, m_CompositeSampler));
 

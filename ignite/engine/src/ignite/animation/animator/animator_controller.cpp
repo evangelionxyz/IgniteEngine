@@ -600,7 +600,9 @@ namespace ignite
 
             for (const auto &[sampleAnimation, weight] : contribs)
             {
-                const float sampleTime = std::fmod(normTime * sampleAnimation->duration, sampleAnimation->duration);
+                const float sampleTime = (normTime >= 1.0f)
+                    ? sampleAnimation->duration
+                    : std::fmod(std::max(0.0f, normTime) * sampleAnimation->duration, sampleAnimation->duration);
                 Transform pose = joint.defaultTransform;
                 if (const auto channel = sampleAnimation->channels.find(static_cast<int>(jointIndex)); channel != sampleAnimation->channels.end())
                     pose = channel->second.Calculate(sampleTime, joint.defaultTransform);
@@ -664,19 +666,27 @@ namespace ignite
         // =========================================================================
         bool rootMotionActive = false;
         bool inPlaceActive = false;
-        for (const auto &[anim, weight] : sourceContribs)
+        auto scanMotionFlags = [&](const std::vector<std::pair<Ref<SkeletalAnimation>, float>> &contribs)
         {
-            if (anim)
+            for (const auto &[anim, weight] : contribs)
             {
-                if (anim->rootMotion)
-                    rootMotionActive = true;
-                if (anim->inPlace)
-                    inPlaceActive = true;
+                if (anim && weight > 0.001f)
+                {
+                    if (anim->rootMotion)
+                        rootMotionActive = true;
+                    if (anim->inPlace)
+                        inPlaceActive = true;
+                }
             }
-        }
+        };
+        scanMotionFlags(sourceContribs);
+        if (runtime.isTransitioning && !targetContribs.empty())
+            scanMotionFlags(targetContribs);
+        if (rootMotionActive)
+            inPlaceActive = false;
 
         // =========================================================================
-        // Step 2: Locate the Root Joint (Parent Joint ID == -1)
+        // Step 2: Locate the Root Joint (Parent Joint ID == -1, or animated Hips child)
         // =========================================================================
         size_t rootIndex = 0;
         for (size_t i = 0; i < jointCount; ++i)
@@ -685,6 +695,30 @@ namespace ignite
             {
                 rootIndex = i;
                 break;
+            }
+        }
+
+        auto hasTranslationChannel = [&](size_t jIdx) -> bool
+        {
+            for (const auto &[anim, w] : sourceContribs)
+            {
+                if (!anim) continue;
+                auto it = anim->channels.find(static_cast<int>(jIdx));
+                if (it != anim->channels.end() && it->second.translationKeys.frames.size() > 1)
+                    return true;
+            }
+            return false;
+        };
+
+        if (!hasTranslationChannel(rootIndex))
+        {
+            for (size_t i = 0; i < jointCount; ++i)
+            {
+                if (skeleton->joints[i].parentJointId == static_cast<int32_t>(rootIndex) && hasTranslationChannel(i))
+                {
+                    rootIndex = i;
+                    break;
+                }
             }
         }
 
@@ -771,17 +805,25 @@ namespace ignite
                 rotDelta = (endRoot.rotation * glm::inverse(prevRoot.rotation)) * (currRoot.rotation * glm::inverse(startRoot.rotation));
             }
 
-            // Extract horizontal ground movement (X and Z) and yaw rotation delta
+            // Extract horizontal ground movement (X and Z) and yaw twist rotation delta
             runtime.rootMotionDelta = glm::vec3(rawDelta.x, 0.0f, rawDelta.z);
-            const glm::vec3 eulerDelta = glm::eulerAngles(rotDelta);
-            runtime.rootMotionRotationDelta = glm::angleAxis(eulerDelta.y, glm::vec3(0.0f, 1.0f, 0.0f));
+            auto extractYawTwist = [](const glm::quat &q) -> glm::quat
+            {
+                glm::quat twistY(q.w, 0.0f, q.y, 0.0f);
+                const float len = glm::length(twistY);
+                return (len > 1e-5f) ? (twistY / len) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+            };
+            runtime.rootMotionRotationDelta = extractYawTwist(rotDelta);
 
             Transform startRoot = getBlendedRootPose(0.0f);
             Transform currRoot = getBlendedRootPose(currNorm);
 
-            // Lock horizontal local translation (X and Z) to prevent double-movement,
-            // keeping natural character standing and jump height Y intact.
+            // Lock horizontal local translation (X and Z) and strip accumulated yaw rotation
+            // to prevent double-movement / double-rotation while keeping vertical height Y intact.
             runtime.localPoses[rootIndex].translation = glm::vec3(startRoot.translation.x, currRoot.translation.y, startRoot.translation.z);
+            const glm::quat accumRot = currRoot.rotation * glm::inverse(startRoot.rotation);
+            const glm::quat accumYaw = extractYawTwist(accumRot);
+            runtime.localPoses[rootIndex].rotation = glm::normalize(glm::inverse(accumYaw) * runtime.localPoses[rootIndex].rotation);
         }
         else
         {

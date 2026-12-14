@@ -7,6 +7,7 @@
 #include "ignite/graphics/renderer/clustered_light_grid.hpp"
 #include "ignite/graphics/renderer/decal_system.hpp"
 #include "ignite/graphics/renderer/volumetric_fog.hpp"
+#include "ignite/graphics/renderer/volumetric_clouds.hpp"
 #include "ignite/graphics/auto_exposure.hpp"
 #include "ignite/graphics/fsr_upscaler.hpp"
 #include "ignite/graphics/renderer/scene_renderer.hpp"
@@ -103,6 +104,112 @@ TEST(M4VolumetricFogTest, HenyeyGreensteinAndLogarithmicSlices)
         glm::vec3(0.0f), glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(1.0f), 3.0f, 0.1f, 5u);
     EXPECT_FLOAT_EQ(gpu.fogAlbedoDensity.w, 0.04f);
     EXPECT_FLOAT_EQ(gpu.sunColorShafts.w, 2.5f);
+}
+
+TEST(M4VolumetricFogTest, FroxelFogGPUDispatchesCleanly)
+{
+    auto *dm = DeviceManager::GetInstance();
+    ASSERT_NE(dm, nullptr);
+    ASSERT_NE(dm->GetDevice(), nullptr);
+    const auto &nri = dm->GetCoreInterface();
+
+    Ref<VolumetricFogSystem> fog = VolumetricFogSystem::Create();
+    fog->EnsureResources();
+    ASSERT_NE(fog->GetAccumulatedTexture(), nullptr);
+
+    ICamera cam;
+    cam.position = glm::vec3(0.0f, 5.0f, 10.0f);
+    cam.UpdateProjection(320, 180);
+    cam.UpdateView();
+
+    WorldEnvironment::VolumetricFogSettings settings;
+    settings.enabled = true;
+    settings.density = 0.03f;
+
+    nri::CommandAllocator *alloc = nullptr;
+    nri::CommandBuffer *cmd = nullptr;
+    nri::Fence *fence = nullptr;
+    ASSERT_EQ(nri.CreateCommandAllocator(*dm->GetGraphicsQueue(), alloc), nri::Result::SUCCESS);
+    ASSERT_EQ(nri.CreateCommandBuffer(*alloc, cmd), nri::Result::SUCCESS);
+    nri::FenceDesc fDesc{};
+    ASSERT_EQ(nri.CreateFence(*dm->GetDevice(), fDesc, fence), nri::Result::SUCCESS);
+
+    ASSERT_EQ(nri.BeginCommandBuffer(*cmd, BindlessSystem::GetDescriptorPool()), nri::Result::SUCCESS);
+    EXPECT_TRUE(fog->Build(cmd, settings, &cam, cam.GetProjection() * cam.GetView(), true,
+        glm::vec3(0.3f, -0.8f, 0.4f), glm::vec3(1.0f, 0.96f, 0.9f), 3.0f, nullptr, nullptr, nullptr));
+    ASSERT_EQ(nri.EndCommandBuffer(*cmd), nri::Result::SUCCESS);
+
+    {
+        std::lock_guard<std::mutex> lock(GPUUploadSync::GetQueueMutex());
+        nri::FenceSubmitDesc signal = { fence, 1 };
+        nri::QueueSubmitDesc submit{};
+        submit.commandBuffers = &cmd;
+        submit.commandBufferNum = 1;
+        submit.signalFences = &signal;
+        submit.signalFenceNum = 1;
+        nri.QueueSubmit(*dm->GetGraphicsQueue(), submit);
+        nri.Wait(*fence, 1);
+    }
+
+    nri.DestroyCommandBuffer(cmd);
+    nri.DestroyCommandAllocator(alloc);
+    nri.DestroyFence(fence);
+    GPUUploadSync::DeviceWaitIdle(dm->GetDevice());
+    EXPECT_EQ(fog->GetAccumulatedTexture()->GetWidth(), VolumetricFogSystem::kFroxelWidth);
+    EXPECT_EQ(fog->GetAccumulatedTexture()->GetDepth(), VolumetricFogSystem::kFroxelDepth);
+}
+
+TEST(M4VolumetricCloudsTest, CloudsGPUDispatchesCleanly)
+{
+    auto *dm = DeviceManager::GetInstance();
+    ASSERT_NE(dm, nullptr);
+    ASSERT_NE(dm->GetDevice(), nullptr);
+    const auto &nri = dm->GetCoreInterface();
+
+    Ref<VolumetricClouds> clouds = VolumetricClouds::Create();
+    clouds->EnsureResources(320, 180);
+    ASSERT_NE(clouds->GetOutputTexture(), nullptr);
+
+    ICamera cam;
+    cam.position = glm::vec3(0.0f, 20.0f, 0.0f);
+    cam.UpdateProjection(320, 180);
+    cam.UpdateView();
+
+    WorldEnvironment::VolumetricCloudSettings settings;
+    settings.enabled = true;
+    settings.coverage = 0.55f;
+
+    nri::CommandAllocator *alloc = nullptr;
+    nri::CommandBuffer *cmd = nullptr;
+    nri::Fence *fence = nullptr;
+    ASSERT_EQ(nri.CreateCommandAllocator(*dm->GetGraphicsQueue(), alloc), nri::Result::SUCCESS);
+    ASSERT_EQ(nri.CreateCommandBuffer(*alloc, cmd), nri::Result::SUCCESS);
+    nri::FenceDesc fDesc{};
+    ASSERT_EQ(nri.CreateFence(*dm->GetDevice(), fDesc, fence), nri::Result::SUCCESS);
+
+    ASSERT_EQ(nri.BeginCommandBuffer(*cmd, BindlessSystem::GetDescriptorPool()), nri::Result::SUCCESS);
+    EXPECT_TRUE(clouds->Build(cmd, settings, &cam, cam.GetProjection() * cam.GetView(), true,
+        glm::vec3(0.3f, -0.8f, 0.4f), glm::vec3(1.0f, 0.96f, 0.9f), 3.0f, nullptr));
+    ASSERT_EQ(nri.EndCommandBuffer(*cmd), nri::Result::SUCCESS);
+
+    {
+        std::lock_guard<std::mutex> lock(GPUUploadSync::GetQueueMutex());
+        nri::FenceSubmitDesc signal = { fence, 1 };
+        nri::QueueSubmitDesc submit{};
+        submit.commandBuffers = &cmd;
+        submit.commandBufferNum = 1;
+        submit.signalFences = &signal;
+        submit.signalFenceNum = 1;
+        nri.QueueSubmit(*dm->GetGraphicsQueue(), submit);
+        nri.Wait(*fence, 1);
+    }
+
+    nri.DestroyCommandBuffer(cmd);
+    nri.DestroyCommandAllocator(alloc);
+    nri.DestroyFence(fence);
+    GPUUploadSync::DeviceWaitIdle(dm->GetDevice());
+    EXPECT_EQ(clouds->GetOutputTexture()->GetWidth(), 160u);
+    EXPECT_EQ(clouds->GetOutputTexture()->GetHeight(), 90u);
 }
 
 TEST(M4AutoExposureTest, HistogramAndAdaptationSlidesExposure)

@@ -15,7 +15,8 @@ cbuffer AutoExposureAdaptParams : register(b0)
     float exposureCompensation;
     float minExposure;
     float maxExposure;
-    float3 _pad;
+    uint resetAdaptation;
+    float2 _pad;
 };
 
 groupshared uint s_HistogramShared[256];
@@ -53,8 +54,12 @@ void main(uint groupIndex : SV_GroupIndex)
         targetExposure = clamp(targetExposure, minExposure, maxExposure);
 
         float prevExposure = g_AdaptedExposureTex[uint2(0, 0)];
-        if (!(prevExposure > 0.0f) || isnan(prevExposure))
-            prevExposure = targetExposure;
+        if (resetAdaptation != 0u || !(prevExposure > 0.0f) || isnan(prevExposure) || isinf(prevExposure))
+        {
+            g_AdaptedExposureTex[uint2(0, 0)] = targetExposure;
+            return;
+        }
+        prevExposure = clamp(prevExposure, minExposure, maxExposure);
 
         float speed = (targetExposure > prevExposure) ? adaptSpeedUp : adaptSpeedDown;
         float adaptFactor = 1.0f - exp(-deltaTime * max(speed, 0.01f));

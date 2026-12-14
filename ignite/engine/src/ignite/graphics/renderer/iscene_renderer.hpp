@@ -105,6 +105,7 @@ namespace ignite
         bool showPhysicsCollider = false;
         bool showEntityNames = false;
         bool showGIProbes = false;
+        bool showNavMesh = false;
         bool renderEnvironment = true;
 
         int giModeOverride = -1;     // -1 = Volume default, 0 = Off, 1 = Fast, 2 = LeakResistant
@@ -206,6 +207,8 @@ namespace ignite
         glm::vec4 colorGradingGamma = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);   // xyz=gammaColor, w=lutIntensity
         glm::vec4 colorGradingGain = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);    // xyz=gain, w=enabled
         glm::vec4 volumetricFogParams = glm::vec4(0.0f, 120.0f, 0.0f, 0.0f); // x=enabled, y=maxDist, z=volumeBindlessIdx, w=lightShaftIntensity
+        glm::vec4 volumetricCloudParams = glm::vec4(0.0f); // x=enabled, y=bottomAlt, z=topAlt, w=cameraPosY
+        glm::vec4 volumetricCloudViewUp = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f); // xyz=viewInvRow1 (world up in view space)
     };
 
     struct TAAResolve_GPUData

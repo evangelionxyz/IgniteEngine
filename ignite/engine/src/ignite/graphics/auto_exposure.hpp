@@ -29,6 +29,7 @@ namespace ignite
         // Ensures the persistent 1x1 R32_SFLOAT adapted exposure texture and compute pipelines exist
         // prior to RenderGraph resource import.
         void EnsureResources();
+        void Reset() { m_NeedsReset = true; m_HasLastTimestamp = false; }
 
         // Dispatches the luminance histogram and temporal adaptation compute shaders.
         // Transitions GetExposureTexture() to Layout::SHADER_RESOURCE (FRAGMENT | COMPUTE) on exit.
@@ -70,6 +71,7 @@ namespace ignite
 
         std::chrono::steady_clock::time_point m_LastTimestamp{};
         bool m_HasLastTimestamp = false;
+        bool m_NeedsReset = true;
     };
 }
 

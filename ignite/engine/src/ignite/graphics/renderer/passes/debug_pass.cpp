@@ -182,7 +182,33 @@ namespace ignite
         const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty()
             || m_DebugRenderer.GetLineCount() > 0 || m_DebugRenderer.GetTextCount() > 0;
 
-        if (drawWireDebug || drawEntityNames || hasQueuedDebug)
+        bool drawNavDebug = m_FramePacket.drawDebug && sceneRenderSettings.showNavMesh;
+        if (!drawNavDebug)
+        {
+            for (entt::entity e : m_Scene->registry->view<NavMeshComponent>())
+            {
+                const auto &nmc = m_Scene->registry->get<NavMeshComponent>(e);
+                if (nmc.drawDebug || (m_FramePacket.drawDebug && IsEntitySelected(e)))
+                {
+                    drawNavDebug = true;
+                    break;
+                }
+            }
+        }
+        if (!drawNavDebug)
+        {
+            for (entt::entity e : m_Scene->registry->view<NavAgentComponent>())
+            {
+                const auto &ag = m_Scene->registry->get<NavAgentComponent>(e);
+                if (ag.drawDebug && (!ag.currentPath.empty() || ag.hasTarget))
+                {
+                    drawNavDebug = true;
+                    break;
+                }
+            }
+        }
+
+        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug)
         {
             m_DebugRenderer2D->Begin(cmd);
         }
@@ -737,7 +763,127 @@ namespace ignite
             }
         }
 
-        if (drawWireDebug || drawEntityNames || hasQueuedDebug)
+        if (drawNavDebug)
+        {
+            const glm::vec4 volumeBoundsColor(0.15f, 0.75f, 0.95f, 0.55f);
+            const glm::vec4 navGridColor(0.12f, 0.85f, 0.95f, 0.45f);
+            const glm::vec4 navBoundaryColor(1.0f, 0.55f, 0.12f, 0.95f);
+
+            bool anyNavMeshOverlay = sceneRenderSettings.showNavMesh;
+            for (entt::entity e : m_Scene->registry->view<NavMeshComponent>())
+            {
+                const auto &nmc = m_Scene->registry->get<NavMeshComponent>(e);
+                const bool showThis = nmc.drawDebug || sceneRenderSettings.showNavMesh || (m_FramePacket.drawDebug && IsEntitySelected(e));
+                if (!showThis)
+                    continue;
+
+                anyNavMeshOverlay = true;
+                m_DebugRenderer2D->DrawAABB(AABB::FromMinMax(nmc.settings.boundsMin, nmc.settings.boundsMax), volumeBoundsColor);
+
+                if (nmc.navMesh && nmc.navMesh->IsBuilt())
+                {
+                    const auto &nodes = nmc.navMesh->GetNodes();
+                    const auto &cellToNode = nmc.navMesh->GetCellToNode();
+                    const int32_t gw = nmc.navMesh->GetGridWidth();
+                    const int32_t gh = nmc.navMesh->GetGridHeight();
+                    const float halfCell = std::max(0.1f, nmc.settings.cellSize) * 0.48f;
+                    const glm::vec3 lift(0.0f, 0.04f, 0.0f);
+
+                    for (size_t i = 0; i < nodes.size(); ++i)
+                    {
+                        const NavNode &n = nodes[i];
+                        const glm::vec3 c = n.center + lift;
+
+                        // Draw walkable cell boundary edges against obstacles / unwalkable void in orange,
+                        // and internal cardinal connections in translucent cyan.
+                        const glm::vec3 c00 = c + glm::vec3(-halfCell, 0.0f, -halfCell);
+                        const glm::vec3 c10 = c + glm::vec3( halfCell, 0.0f, -halfCell);
+                        const glm::vec3 c11 = c + glm::vec3( halfCell, 0.0f,  halfCell);
+                        const glm::vec3 c01 = c + glm::vec3(-halfCell, 0.0f,  halfCell);
+
+                        auto isWalkableCell = [&](int32_t gx, int32_t gz) -> bool
+                        {
+                            if (gx < 0 || gx >= gw || gz < 0 || gz >= gh)
+                                return false;
+                            const int32_t nbIdx = cellToNode[static_cast<size_t>(gz) * static_cast<size_t>(gw) + static_cast<size_t>(gx)];
+                            if (nbIdx < 0)
+                                return false;
+                            return std::abs(nodes[static_cast<size_t>(nbIdx)].center.y - n.center.y) <= nmc.settings.maxStepHeight;
+                        };
+
+                        if (!isWalkableCell(n.gx, n.gz - 1)) m_DebugRenderer2D->DrawLine(c00, c10, navBoundaryColor);
+                        if (!isWalkableCell(n.gx + 1, n.gz)) m_DebugRenderer2D->DrawLine(c10, c11, navBoundaryColor);
+                        if (!isWalkableCell(n.gx, n.gz + 1)) m_DebugRenderer2D->DrawLine(c11, c01, navBoundaryColor);
+                        if (!isWalkableCell(n.gx - 1, n.gz)) m_DebugRenderer2D->DrawLine(c01, c00, navBoundaryColor);
+
+                        // Cardinal links only (clean readable grid)
+                        if (n.gx + 1 < gw)
+                        {
+                            const int32_t rightIdx = cellToNode[static_cast<size_t>(n.gz) * static_cast<size_t>(gw) + static_cast<size_t>(n.gx + 1)];
+                            if (rightIdx >= 0 && std::abs(nodes[static_cast<size_t>(rightIdx)].center.y - n.center.y) <= nmc.settings.maxStepHeight)
+                                m_DebugRenderer2D->DrawLine(c, nodes[static_cast<size_t>(rightIdx)].center + lift, navGridColor);
+                        }
+                        if (n.gz + 1 < gh)
+                        {
+                            const int32_t downIdx = cellToNode[static_cast<size_t>(n.gz + 1) * static_cast<size_t>(gw) + static_cast<size_t>(n.gx)];
+                            if (downIdx >= 0 && std::abs(nodes[static_cast<size_t>(downIdx)].center.y - n.center.y) <= nmc.settings.maxStepHeight)
+                                m_DebugRenderer2D->DrawLine(c, nodes[static_cast<size_t>(downIdx)].center + lift, navGridColor);
+                        }
+                    }
+                }
+            }
+
+            // NavAgent cylinders, A* paths, target beacons, and desired/actual velocity arrows
+            const glm::vec4 pathColor(1.0f, 0.85f, 0.15f, 1.0f);
+            const glm::vec4 targetColor(1.0f, 0.25f, 0.85f, 1.0f);
+            const glm::vec4 desiredVelColor(0.2f, 0.95f, 1.0f, 1.0f);
+            const glm::vec4 actualVelColor(0.25f, 1.0f, 0.35f, 1.0f);
+
+            for (entt::entity e : m_Scene->registry->view<TransformComponent, NavAgentComponent>())
+            {
+                const auto &[tr, ag] = m_Scene->registry->get<TransformComponent, NavAgentComponent>(e);
+                if (!ag.drawDebug && !anyNavMeshOverlay)
+                    continue;
+
+                const glm::vec3 basePos = tr.world.translation;
+                const glm::vec4 agentColor = ag.useRootMotion ? actualVelColor : desiredVelColor;
+                DrawCircleRing(basePos + glm::vec3(0.0f, 0.05f, 0.0f), glm::vec3(ag.radius, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, ag.radius), 20, agentColor);
+                DrawCircleRing(basePos + glm::vec3(0.0f, ag.height, 0.0f), glm::vec3(ag.radius, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, ag.radius), 20, agentColor);
+                for (int k = 0; k < 4; ++k)
+                {
+                    const float ang = static_cast<float>(k) * (kPi * 0.5f);
+                    const glm::vec3 off(std::cos(ang) * ag.radius, 0.0f, std::sin(ang) * ag.radius);
+                    m_DebugRenderer2D->DrawLine(basePos + off + glm::vec3(0.0f, 0.05f, 0.0f), basePos + off + glm::vec3(0.0f, ag.height, 0.0f), agentColor);
+                }
+
+                if (ag.hasTarget)
+                {
+                    const glm::vec3 tgt = ag.targetPosition;
+                    m_DebugRenderer2D->DrawLine(tgt, tgt + glm::vec3(0.0f, 1.2f, 0.0f), targetColor);
+                    DrawCircleRing(tgt + glm::vec3(0.0f, 0.06f, 0.0f), glm::vec3(0.35f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 0.35f), 16, targetColor);
+                }
+
+                if (!ag.currentPath.empty())
+                {
+                    glm::vec3 prev = basePos + glm::vec3(0.0f, 0.12f, 0.0f);
+                    for (size_t i = ag.pathCursor; i < ag.currentPath.size(); ++i)
+                    {
+                        const glm::vec3 wp = ag.currentPath[i] + glm::vec3(0.0f, 0.12f, 0.0f);
+                        m_DebugRenderer2D->DrawLine(prev, wp, pathColor);
+                        DrawCircleRing(wp, glm::vec3(0.14f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 0.14f), 8, pathColor);
+                        prev = wp;
+                    }
+                }
+
+                const glm::vec3 torso = basePos + glm::vec3(0.0f, ag.height * 0.55f, 0.0f);
+                if (glm::length(ag.desiredVelocity) > 0.05f)
+                    m_DebugRenderer2D->DrawLine(torso, torso + ag.desiredVelocity * 0.5f, desiredVelColor);
+                if (glm::length(ag.runtimeVelocity) > 0.05f)
+                    m_DebugRenderer2D->DrawLine(torso + glm::vec3(0.0f, 0.05f, 0.0f), torso + glm::vec3(0.0f, 0.05f, 0.0f) + ag.runtimeVelocity * 0.5f, actualVelColor);
+            }
+        }
+
+        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug)
         {
             m_DebugRenderer2D->Flush(framebuffer, frameContext->cameraBuffer, true);
             m_DebugRenderer2D->End();

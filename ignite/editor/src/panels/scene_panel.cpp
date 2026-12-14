@@ -542,11 +542,11 @@ namespace ignite
                                 }
                                 else if (metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh)
                                 {
-                                    Ref<Mesh> meshAsset = assetManager->GetAssetImmediate<Mesh>(handle);
+                                    Ref<Mesh> meshAsset = assetManager->GetAsset<Mesh>(handle);
                                     Entity spawned;
                                     if (meshAsset && meshAsset->GetPrefabHandle() != AssetHandle(0))
                                     {
-                                        if (Ref<Prefab> prefab = assetManager->GetAssetImmediate<Prefab>(meshAsset->GetPrefabHandle()))
+                                        if (Ref<Prefab> prefab = assetManager->GetAsset<Prefab>(meshAsset->GetPrefabHandle()))
                                         {
                                             spawned = SceneManager::InstantiatePrefab(m_Scene, prefab);
                                         }
@@ -1196,7 +1196,7 @@ namespace ignite
                     if (entity.HasComponent<StaticMeshComponent>())
                     {
                         const auto &smc = entity.GetComponent<StaticMeshComponent>();
-                        if (Ref<StaticMesh> sm = am ? am->GetAssetImmediate<StaticMesh>(smc.handle) : nullptr)
+                        if (Ref<StaticMesh> sm = am ? am->GetAsset<StaticMesh>(smc.handle) : nullptr)
                         {
                             canDecompose = (sm->GetPrefabHandle() != AssetHandle(0)) || (sm->GetHierarchyNodes().size() > 1) || (sm->GetMeshInstances().size() > 1);
                         }
@@ -1204,7 +1204,7 @@ namespace ignite
                     else if (entity.HasComponent<SkeletalMeshComponent>())
                     {
                         const auto &smc = entity.GetComponent<SkeletalMeshComponent>();
-                        if (Ref<SkeletalMesh> sm = am ? am->GetAssetImmediate<SkeletalMesh>(smc.handle) : nullptr)
+                        if (Ref<SkeletalMesh> sm = am ? am->GetAsset<SkeletalMesh>(smc.handle) : nullptr)
                         {
                             canDecompose = (sm->GetPrefabHandle() != AssetHandle(0)) || (sm->GetHierarchyNodes().size() > 1) || (sm->GetMeshInstances().size() > 1);
                         }
@@ -1382,11 +1382,11 @@ namespace ignite
                         }
                         else if (metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh)
                         {
-                            Ref<Mesh> meshAsset = am ? am->GetAssetImmediate<Mesh>(handle) : nullptr;
+                            Ref<Mesh> meshAsset = am ? am->GetAsset<Mesh>(handle) : nullptr;
                             Entity spawned;
                             if (meshAsset && meshAsset->GetPrefabHandle() != AssetHandle(0))
                             {
-                                if (Ref<Prefab> prefab = am->GetAssetImmediate<Prefab>(meshAsset->GetPrefabHandle()))
+                                if (Ref<Prefab> prefab = am->GetAsset<Prefab>(meshAsset->GetPrefabHandle()))
                                 {
                                     spawned = SceneManager::InstantiatePrefab(m_Scene, prefab, entity);
                                 }
@@ -2025,11 +2025,11 @@ namespace ignite
                                     else if (metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh)
                                     {
                                         AssetManager *am = AssetManager::GetInstance();
-                                        Ref<Mesh> meshAsset = am ? am->GetAssetImmediate<Mesh>(*handle) : nullptr;
+                                        Ref<Mesh> meshAsset = am ? am->GetAsset<Mesh>(*handle) : nullptr;
                                         Entity spawned;
                                         if (meshAsset && meshAsset->GetPrefabHandle() != AssetHandle(0))
                                         {
-                                            if (Ref<Prefab> prefab = am->GetAssetImmediate<Prefab>(meshAsset->GetPrefabHandle()))
+                                            if (Ref<Prefab> prefab = am->GetAsset<Prefab>(meshAsset->GetPrefabHandle()))
                                             {
                                                 spawned = Prefab::Instantiate(prefab, m_Scene);
                                             }

@@ -23,6 +23,7 @@ namespace ignite
             existing->stoppingDistance = agent.stoppingDistance;
             existing->avoidanceWeight = agent.avoidanceWeight;
             existing->active = agent.active;
+            existing->updatePosition = agent.updatePosition;
             return existing;
         }
         m_Agents.push_back(agent);
@@ -71,6 +72,50 @@ namespace ignite
         return true;
     }
 
+    void NavCrowd::ClearAgentTarget(uint64_t id)
+    {
+        if (NavCrowdAgent *agent = FindAgent(id))
+        {
+            agent->hasTarget = false;
+            agent->path.clear();
+            agent->pathCursor = 0;
+            agent->desiredVelocity = glm::vec3(0.0f);
+        }
+    }
+
+    void NavCrowd::SyncAgentPosition(uint64_t id, const glm::vec3 &pos, const NavMesh *navMesh)
+    {
+        NavCrowdAgent *agent = FindAgent(id);
+        if (!agent)
+            return;
+
+        agent->position = pos;
+        if (navMesh && navMesh->IsBuilt())
+        {
+            float walkableY = 0.0f;
+            if (navMesh->IsPointWalkable(agent->position, walkableY))
+            {
+                agent->position.y = walkableY;
+            }
+            else
+            {
+                glm::vec3 snapped;
+                if (navMesh->SampleNearestPoint(agent->position, snapped, std::max(1.5f, agent->radius * 3.0f)))
+                {
+                    agent->position = snapped;
+                }
+            }
+        }
+    }
+
+    void NavCrowd::PruneInactiveAgents(const std::unordered_set<uint64_t> &activeIds)
+    {
+        std::erase_if(m_Agents, [&activeIds](const NavCrowdAgent &a)
+        {
+            return activeIds.find(a.id) == activeIds.end();
+        });
+    }
+
     void NavCrowd::Update(float deltaTime, const NavMesh *navMesh)
     {
         const float dt = std::clamp(deltaTime, 0.0f, 0.1f);
@@ -103,7 +148,16 @@ namespace ignite
                 }
                 else
                 {
-                    desiredVel[i] = (toWp / wpDist) * a.maxSpeed;
+                    float targetSpeed = a.maxSpeed;
+                    if (isLast)
+                    {
+                        const float slowdownRadius = std::max(a.stoppingDistance * 2.5f, 1.0f);
+                        if (wpDist < slowdownRadius)
+                        {
+                            targetSpeed *= std::clamp(wpDist / slowdownRadius, 0.25f, 1.0f);
+                        }
+                    }
+                    desiredVel[i] = (toWp / wpDist) * targetSpeed;
                     break;
                 }
             }
@@ -159,6 +213,8 @@ namespace ignite
                 steer = (steer / speed) * a.maxSpeed;
             }
 
+            a.desiredVelocity = steer;
+
             // Smooth acceleration toward steering velocity
             const glm::vec3 dv = steer - a.velocity;
             const float maxDv = a.acceleration * dt;
@@ -168,15 +224,32 @@ namespace ignite
             else
                 a.velocity = steer;
 
-            a.position += a.velocity * dt;
-
-            // Snap height to navmesh surface when available
-            if (navMesh && navMesh->IsBuilt())
+            if (a.updatePosition)
             {
-                glm::vec3 snapped;
-                if (navMesh->SampleNearestPoint(a.position, snapped, std::max(1.0f, a.radius * 3.0f)))
+                const glm::vec3 candidatePos = a.position + a.velocity * dt;
+                if (navMesh && navMesh->IsBuilt())
                 {
-                    a.position.y = snapped.y;
+                    float walkableY = 0.0f;
+                    if (navMesh->IsPointWalkable(candidatePos, walkableY))
+                    {
+                        a.position = glm::vec3(candidatePos.x, walkableY, candidatePos.z);
+                    }
+                    else
+                    {
+                        glm::vec3 snapped;
+                        if (navMesh->SampleNearestPoint(candidatePos, snapped, std::max(1.0f, a.radius * 3.0f)))
+                        {
+                            a.position = snapped;
+                        }
+                        else
+                        {
+                            a.position = candidatePos;
+                        }
+                    }
+                }
+                else
+                {
+                    a.position = candidatePos;
                 }
             }
         }

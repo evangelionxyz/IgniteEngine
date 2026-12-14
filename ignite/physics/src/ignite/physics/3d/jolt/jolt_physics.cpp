@@ -41,6 +41,7 @@ namespace ignite::physics
 
 		m_ContactListener = CreateScope<JoltContactListener>();
 		m_BodyActivationListener = CreateScope<JoltBodyActivationListener>();
+		m_GroupFilter = new JoltSameGroupIgnoreFilter();
 
 		m_ObjectLayerPairFilter.settings = &m_Settings;
 		m_PhysicsSystem.Init(cNumBodies, cNumBodyMutexes, cMaxBodyPairs, cMaxContactConstraints,
@@ -55,6 +56,7 @@ namespace ignite::physics
 
 	JoltPhysics::~JoltPhysics()
 	{
+		m_GroupFilter = nullptr;
 		JPH::UnregisterTypes();
 		delete JPH::Factory::sInstance;
 		JPH::Factory::sInstance = nullptr;
@@ -161,7 +163,11 @@ namespace ignite::physics
 		bodySettings.mAllowSleeping = desc.allowSleeping;
 
         bodySettings.mMassPropertiesOverride.mMass = desc.mass;
-        bodySettings.mOverrideMassProperties = JPH::EOverrideMassProperties::MassAndInertiaProvided;
+        bodySettings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+        if (desc.collisionGroupId != 0 && m_GroupFilter)
+        {
+            bodySettings.mCollisionGroup = JPH::CollisionGroup(m_GroupFilter.GetPtr(), desc.collisionGroupId, 0);
+        }
 
 		bodySettings.mAllowedDOFs = JPH::EAllowedDOFs::None;
 		if (desc.rotateX) bodySettings.mAllowedDOFs |= JPH::EAllowedDOFs::RotationX;
@@ -206,7 +212,11 @@ namespace ignite::physics
 		bodySettings.mIsSensor = desc.isSensor;
 
         bodySettings.mMassPropertiesOverride.mMass = desc.mass;
-        bodySettings.mOverrideMassProperties = JPH::EOverrideMassProperties::MassAndInertiaProvided;
+        bodySettings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+        if (desc.collisionGroupId != 0 && m_GroupFilter)
+        {
+            bodySettings.mCollisionGroup = JPH::CollisionGroup(m_GroupFilter.GetPtr(), desc.collisionGroupId, 0);
+        }
 
 		JPH::Body *body = m_BodyInterface->CreateBody(bodySettings);
         LOG_ASSERT(body, "[Jolt Physics] Failed to create Static Body!");

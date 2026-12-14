@@ -1466,11 +1466,33 @@ namespace ignite
 
     Ref<SkeletalAnimation> AssetImporter::ImportSkeletalAnimation(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
     {
-        Ref<SkeletalAnimation> asset = SkeletalAnimation::Deserialize(metadata.filepath);
+        Ref<SkeletalAnimation> asset;
+        std::string ext = metadata.filepath.extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (ext == ".fbx")
+        {
+            MeshImportOptions opts{};
+            opts.importAllAnimations = true;
+            Ref<Skeleton> skel = CreateRef<Skeleton>();
+            std::vector<Ref<SkeletalAnimation>> clips;
+            FBXMeshLoader::LoadSkeletonOnly(metadata.filepath.string(), skel, assetManager, opts);
+            FBXMeshLoader::LoadAnimationsOnly(metadata.filepath.string(), skel, clips, assetManager, opts);
+            if (!clips.empty())
+            {
+                asset = clips[0];
+            }
+        }
+        else
+        {
+            asset = SkeletalAnimation::Deserialize(metadata.filepath);
+        }
+
         if (asset)
         {
             asset->handle = handle;
             asset->SetSkeletonHandle(asset->GetSkeletonHandle());
+            asset->SetReadyFlag(true);
+            asset->SetDirtyFlag(false);
         }
         return asset;
     }

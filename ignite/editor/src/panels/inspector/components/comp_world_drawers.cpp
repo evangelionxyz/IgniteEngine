@@ -717,9 +717,19 @@ namespace ignite
                     if (m_Scene)
                         m_Scene->BakeNavMesh(selectedEntity);
                 }
+                if (UI::Button("Clear NavMesh", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(-1.0f, 22.0f), ICON_LC_TRASH_2))
+                {
+                    if (c.navMesh)
+                        c.navMesh->Clear();
+                }
 
+                const bool isBuilt = c.navMesh && c.navMesh->IsBuilt();
+                const int32_t gw = c.navMesh ? c.navMesh->GetGridWidth() : 0;
+                const int32_t gh = c.navMesh ? c.navMesh->GetGridHeight() : 0;
                 const size_t nodeCount = c.navMesh ? c.navMesh->GetNodeCount() : 0;
-                ImGui::Text("Baked Walkable Nodes: %zu", nodeCount);
+                const size_t edgeCount = c.navMesh ? c.navMesh->GetEdgeCount() : 0;
+                ImGui::Text("Status: %s | Grid: %dx%d", isBuilt ? "Baked" : "Not Baked", gw, gh);
+                ImGui::Text("Walkable Nodes: %zu | Edges: %zu", nodeCount, edgeCount);
             });
         });
 
@@ -736,8 +746,14 @@ namespace ignite
                 UI::DrawFloatControl("Stopping Distance", &c.stoppingDistance, 0.05f, 0.05f, 10.0f);
                 UI::DrawFloatControl("Avoidance Weight", &c.avoidanceWeight, 0.05f, 0.0f, 3.0f);
                 UI::DrawSwitch("Auto Rotate", &c.autoRotate);
+                UI::DrawFloatControl("Angular Speed (deg/s)", &c.angularSpeed, 5.0f, 30.0f, 1080.0f);
+                UI::DrawSwitch("Use Root Motion", &c.useRootMotion);
+                UI::DrawSwitch("Draw Debug Path", &c.drawDebug);
                 UI::DrawSwitch("Has Target", &c.hasTarget);
                 UI::DrawVec3Control("Target Position", c.targetPosition, 0.1f);
+                const float desiredSpd = glm::length(glm::vec2(c.desiredVelocity.x, c.desiredVelocity.z));
+                const float actualSpd = glm::length(glm::vec2(c.runtimeVelocity.x, c.runtimeVelocity.z));
+                ImGui::Text("Desired: %.2f m/s | Actual: %.2f m/s | Rem: %.2fm", desiredSpd, actualSpd, c.remainingDistance);
                 ImGui::Text("Waypoints: %zu | Cursor: %zu", c.currentPath.size(), c.pathCursor);
             });
         });

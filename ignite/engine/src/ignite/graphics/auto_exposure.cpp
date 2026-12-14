@@ -33,7 +33,8 @@ namespace ignite
         float exposureCompensation = 0.0f;
         float minExposure = 0.00390625f;
         float maxExposure = 16.0f;
-        float _pad[3] = { 0.0f, 0.0f, 0.0f };
+        uint32_t resetAdaptation = 0u;
+        float _pad[2] = { 0.0f, 0.0f };
     };
 
     AutoExposure::AutoExposure()
@@ -296,6 +297,7 @@ namespace ignite
         adaptParams.exposureCompensation = settings.exposureCompensation;
         adaptParams.minExposure = minExposure;
         adaptParams.maxExposure = maxExposure;
+        adaptParams.resetAdaptation = m_NeedsReset ? 1u : 0u;
         m_AdaptCB->SetData(Buffer(&adaptParams, sizeof(adaptParams)));
 
         auto &nri = DeviceManager::GetInstance()->GetNRI();
@@ -359,5 +361,6 @@ namespace ignite
 
         // Transition adapted exposure to SRV for CompositePass
         TransitionTexture(cmd, m_AdaptedExposureTex, nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER);
+        m_NeedsReset = false;
     }
 }

@@ -60,6 +60,8 @@ namespace ignite
         const size_t totalCells = static_cast<size_t>(m_GridW) * static_cast<size_t>(m_GridH);
         std::vector<float> cellHeights(totalCells, -std::numeric_limits<float>::infinity());
         std::vector<uint8_t> cellWalkable(totalCells, 0);
+        std::vector<uint8_t> cellHasSteep(totalCells, 0);
+        std::vector<float> cellSteepMaxY(totalCells, -std::numeric_limits<float>::infinity());
 
         const float minNormalY = std::cos(glm::radians(std::clamp(settings.maxSlopeDegrees, 0.0f, 89.0f)));
 
@@ -80,7 +82,7 @@ namespace ignite
             if (area2 < 1e-6f)
                 continue;
             const glm::vec3 normal = crossN / area2;
-            const bool triWalkable = std::abs(normal.y) >= minNormalY;
+            const bool triWalkable = normal.y >= minNormalY;
 
             const float minX = std::min({ p0.x, p1.x, p2.x });
             const float maxX = std::max({ p0.x, p1.x, p2.x });
@@ -111,11 +113,32 @@ namespace ignite
                         continue;
 
                     const size_t cellIdx = static_cast<size_t>(gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(gx);
-                    if (wy > cellHeights[cellIdx])
+                    if (triWalkable)
                     {
-                        cellHeights[cellIdx] = wy;
-                        cellWalkable[cellIdx] = triWalkable ? 1 : 0;
+                        if (wy > cellHeights[cellIdx])
+                        {
+                            cellHeights[cellIdx] = wy;
+                            cellWalkable[cellIdx] = 1;
+                        }
                     }
+                    else
+                    {
+                        cellHasSteep[cellIdx] = 1;
+                        cellSteepMaxY[cellIdx] = std::max(cellSteepMaxY[cellIdx], wy);
+                    }
+                }
+            }
+        }
+
+        for (size_t idx = 0; idx < totalCells; ++idx)
+        {
+            if (cellHasSteep[idx])
+            {
+                if (!cellWalkable[idx] || cellSteepMaxY[idx] > cellHeights[idx] - settings.maxStepHeight)
+                {
+                    cellWalkable[idx] = 0;
+                    if (!std::isfinite(cellHeights[idx]))
+                        cellHeights[idx] = cellSteepMaxY[idx];
                 }
             }
         }
@@ -134,7 +157,7 @@ namespace ignite
             return false;
 
         m_Settings = settings;
-        const float cellSize = std::max(0.25f, settings.cellSize);
+        const float cellSize = std::max(0.1f, settings.cellSize);
         const float spanX = std::max(cellSize, settings.boundsMax.x - settings.boundsMin.x);
         const float spanZ = std::max(cellSize, settings.boundsMax.z - settings.boundsMin.z);
 
@@ -176,9 +199,12 @@ namespace ignite
         const size_t totalCells = static_cast<size_t>(m_GridW) * static_cast<size_t>(m_GridH);
         const float cellSize = std::max(0.1f, m_Settings.cellSize);
 
-        // Agent radius erosion near unwalkable obstacle cells (only erode cells adjacent to steep obstacles, not open borders if grid is tight)
+        // Agent radius erosion near unwalkable obstacle cells and steep height jumps
         std::vector<uint8_t> finalWalkable = cellWalkable;
-        const int32_t erodeCells = std::max(0, static_cast<int32_t>(std::floor(m_Settings.agentRadius / cellSize)) - 1);
+        int32_t erodeCells = (m_Settings.agentRadius > 0.01f)
+            ? std::max(1, static_cast<int32_t>(std::round(m_Settings.agentRadius / cellSize)))
+            : 0;
+        erodeCells = std::min(erodeCells, std::max(0, std::min(m_GridW, m_GridH) / 4));
         if (erodeCells > 0)
         {
             for (int32_t gz = 0; gz < m_GridH; ++gz)
@@ -194,12 +220,19 @@ namespace ignite
                     {
                         for (int32_t dx = -erodeCells; dx <= erodeCells; ++dx)
                         {
+                            if (dx == 0 && dz == 0)
+                                continue;
                             const int32_t nx = gx + dx;
                             const int32_t nz = gz + dz;
                             if (nx < 0 || nx >= m_GridW || nz < 0 || nz >= m_GridH)
                                 continue;
                             const size_t nIdx = static_cast<size_t>(nz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(nx);
                             if (!cellWalkable[nIdx] && std::isfinite(cellHeights[nIdx]))
+                            {
+                                nearObstacle = true;
+                                break;
+                            }
+                            if (cellWalkable[nIdx] && std::isfinite(cellHeights[nIdx]) && std::abs(cellHeights[nIdx] - cellHeights[idx]) > m_Settings.maxStepHeight)
                             {
                                 nearObstacle = true;
                                 break;
@@ -310,6 +343,33 @@ namespace ignite
         return bestIdx;
     }
 
+    size_t NavMesh::GetEdgeCount() const
+    {
+        size_t count = 0;
+        for (const auto &n : m_Nodes)
+            count += n.neighbors.size();
+        return count / 2;
+    }
+
+    bool NavMesh::IsPointWalkable(const glm::vec3 &worldPos, float &outHeight) const
+    {
+        if (m_Nodes.empty() || m_GridW <= 0 || m_GridH <= 0)
+            return false;
+
+        const float cellSize = std::max(0.1f, m_Settings.cellSize);
+        const int32_t gx = static_cast<int32_t>(std::floor((worldPos.x - m_Settings.boundsMin.x) / cellSize));
+        const int32_t gz = static_cast<int32_t>(std::floor((worldPos.z - m_Settings.boundsMin.z) / cellSize));
+        if (gx < 0 || gx >= m_GridW || gz < 0 || gz >= m_GridH)
+            return false;
+
+        const int32_t nodeIdx = m_CellToNode[static_cast<size_t>(gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(gx)];
+        if (nodeIdx < 0)
+            return false;
+
+        outHeight = m_Nodes[static_cast<size_t>(nodeIdx)].center.y;
+        return true;
+    }
+
     bool NavMesh::SampleNearestPoint(const glm::vec3 &worldPos, glm::vec3 &outNearest, float maxSearchRadius) const
     {
         const int32_t idx = FindNearestNode(worldPos, maxSearchRadius);
@@ -351,9 +411,22 @@ namespace ignite
             if (x0 == x1 && z0 == z1)
                 break;
 
+            const int32_t prevX = x0;
+            const int32_t prevZ = z0;
             const int32_t e2 = 2 * err;
             if (e2 > -dz) { err -= dz; x0 += sx; }
             if (e2 < dx)  { err += dx; z0 += sz; }
+
+            // Prevent diagonal string-pulling from cutting corners across blocked cardinal cells
+            if (x0 != prevX && z0 != prevZ)
+            {
+                if (x0 < 0 || x0 >= m_GridW || z0 < 0 || z0 >= m_GridH)
+                    return false;
+                const int32_t c1 = m_CellToNode[static_cast<size_t>(prevZ) * static_cast<size_t>(m_GridW) + static_cast<size_t>(x0)];
+                const int32_t c2 = m_CellToNode[static_cast<size_t>(z0) * static_cast<size_t>(m_GridW) + static_cast<size_t>(prevX)];
+                if (c1 < 0 || c2 < 0)
+                    return false;
+            }
         }
         return true;
     }

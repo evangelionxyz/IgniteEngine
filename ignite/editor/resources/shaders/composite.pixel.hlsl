@@ -17,6 +17,8 @@ Texture2D<uint> objectIDTexture : register(t7);
 Texture2D taaHistoryTexture : register(t8);
 Texture2D gizmoTexture : register(t9);
 Texture2D autoExposureTexture : register(t10);
+Texture3D<float4> volumetricFogTexture : register(t11);
+Texture2D volumetricCloudTexture : register(t12);
 
 SamplerState linearSampler : register(s0);
 
@@ -56,7 +58,9 @@ cbuffer CompositePostProcess : register(b0)
     float4 colorGradingLift;    // xyz=lift, w=vibrance
     float4 colorGradingGamma;   // xyz=gammaColor, w=lutIntensity
     float4 colorGradingGain;    // xyz=gain, w=enabled
-    float4 volumetricFogParams; // x=enabled, y=maxDist, z=volumeBindlessIdx, w=lightShaftIntensity
+    float4 volumetricFogParams; // x=enabled, y=maxDist, z=nearZ, w=lightShaftIntensity
+    float4 volumetricCloudParams; // x=enabled, y=bottomAlt, z=topAlt, w=cameraPosY
+    float4 volumetricCloudViewUp; // xyz=viewInvRow1
 }
 
 float3 SampleSceneWithChromAb(float2 uv)
@@ -250,6 +254,57 @@ float4 main(VSOutput input) : SV_Target
             float dist = CalculateViewDistance(centerDepth, input.uv);
             sceneColor = ApplyFogWithDistance(sceneColor, dist, input.uv);
         }
+    }
+
+    const bool hasVolumetricFog = (volumetricFogParams.x > 0.5f);
+    if (hasVolumetricFog)
+    {
+        if (!depthSampled)
+        {
+            centerDepth = depthTexture.SampleLevel(linearSampler, input.uv, 0.0f).r;
+            depthSampled = true;
+        }
+        float nearZ = max(volumetricFogParams.z, 0.05f);
+        float maxDist = max(volumetricFogParams.y, nearZ + 1.0f);
+        float rawDist = (centerDepth >= 0.99999f) ? maxDist : CalculateViewDistance(centerDepth, input.uv);
+        float sliceZ = saturate(log(clamp(rawDist, nearZ, maxDist) / nearZ) / log(maxDist / nearZ));
+        float4 vfog = volumetricFogTexture.SampleLevel(linearSampler, float3(input.uv, sliceZ), 0.0f);
+        sceneColor = sceneColor * vfog.a + vfog.rgb;
+    }
+
+    if (volumetricCloudParams.x > 0.5f)
+    {
+        float4 vcloud = volumetricCloudTexture.SampleLevel(linearSampler, input.uv, 0.0f);
+        float cloudVis = 1.0f;
+        if (!depthSampled)
+        {
+            uint2 depthDims;
+            depthTexture.GetDimensions(depthDims.x, depthDims.y);
+            int2 depthCoord = clamp(int2(input.uv * float2(depthDims)), int2(0, 0), max(int2(depthDims) - 1, int2(0, 0)));
+            centerDepth = depthTexture.Load(int3(depthCoord, 0)).r;
+            depthSampled = true;
+        }
+        if (centerDepth < 0.99999f)
+        {
+            float4 clipSpace = float4(input.uv.x * 2.0f - 1.0f, 1.0f - input.uv.y * 2.0f, centerDepth, 1.0f);
+            float4 viewSpace = mul(projectionInv, clipSpace);
+            viewSpace.xyz /= max(abs(viewSpace.w), 1e-6f);
+            float geomWorldY = volumetricCloudParams.w + dot(viewSpace.xyz, volumetricCloudViewUp.xyz);
+            float bottomAlt = volumetricCloudParams.y;
+            float topAlt = volumetricCloudParams.z;
+            if (volumetricCloudParams.w < bottomAlt)
+            {
+                // Camera is below clouds: opaque geometry below cloud base completely occludes clouds (pixel-exact, zero halo)
+                cloudVis = saturate((geomWorldY - bottomAlt) / max(topAlt - bottomAlt, 1.0f));
+            }
+            else if (volumetricCloudParams.w > topAlt)
+            {
+                // Camera is above clouds: opaque geometry above cloud top completely occludes clouds
+                cloudVis = saturate((topAlt - geomWorldY) / max(topAlt - bottomAlt, 1.0f));
+            }
+        }
+        float trans = lerp(1.0f, vcloud.a, cloudVis);
+        sceneColor = sceneColor * trans + vcloud.rgb * cloudVis;
     }
 
     float3 bloomContribution = 0.0f;

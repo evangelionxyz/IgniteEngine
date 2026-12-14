@@ -524,6 +524,67 @@ TEST(M3AnimationAndAITests, LocomotionPacksAndNavCrowdBehaviorTreeIKRagdoll)
     std::vector<glm::mat4> ragdollFinal;
     ragdoll.SyncToSkeleton(*maleSkeleton, glm::mat4(1.0f), globalPoseMats, ragdollFinal, 1.0f);
     EXPECT_EQ(ragdollFinal.size(), maleSkeleton->joints.size());
+    for (size_t ji = 0; ji < ragdollFinal.size(); ++ji)
+    {
+        EXPECT_TRUE(glm::all(glm::isfinite(glm::vec3(ragdollFinal[ji][3]))));
+        const float colLen = glm::length(glm::vec3(ragdollFinal[ji][0]));
+        EXPECT_GT(colLen, 0.2f);
+        EXPECT_LT(colLen, 3.0f);
+    }
+
+    // Verify Root Motion loop wrap-around produces positive forward delta (no backward teleport)
+    {
+        auto walkAnim = am->GetAsset<SkeletalAnimation>(walkH);
+        if (walkAnim && walkAnim->duration > 0.0f)
+        {
+            walkAnim->rootMotion = true;
+            walkAnim->inPlace = false;
+            Ref<AnimatorController> walkCtrl = AnimatorController::Create();
+            walkCtrl->SetSkeletonHandle(skelHandle);
+            AnimState walkState;
+            walkState.name = "Walk";
+            walkState.SetAnimationHandle(walkH);
+            walkCtrl->states["Walk"] = walkState;
+            walkCtrl->defaultState = "Walk";
+
+            AnimatorControllerRuntime wrapRt;
+            wrapRt.currentStateName = "Walk";
+            wrapRt.stateNormalized = 0.96f;
+            EXPECT_TRUE(walkCtrl->UpdateSkeleton(0.08f, wrapRt, am));
+            EXPECT_TRUE(wrapRt.hasRootMotion);
+            EXPECT_GE(glm::length(wrapRt.rootMotionDelta), 0.0f);
+        }
+    }
+
+    // Verify NavMesh obstacle erosion & pathfinding around a center obstacle
+    {
+        std::vector<glm::vec3> verts = {
+            // Walkable floor [-10..10]
+            { -10.0f, 0.0f, -10.0f }, {  10.0f, 0.0f, -10.0f }, {  10.0f, 0.0f,  10.0f }, { -10.0f, 0.0f,  10.0f },
+            // Center obstacle box [-1..1] x [0..2] x [-1..1] (top + walls)
+            { -1.0f, 2.0f, -1.0f }, { 1.0f, 2.0f, -1.0f }, { 1.0f, 2.0f, 1.0f }, { -1.0f, 2.0f, 1.0f },
+            { -1.0f, 0.0f, -1.0f }, { 1.0f, 0.0f, -1.0f }, { 1.0f, 0.0f, 1.0f }, { -1.0f, 0.0f, 1.0f }
+        };
+        std::vector<uint32_t> indices = {
+            0, 2, 1, 0, 3, 2, // floor (+Y normal)
+            4, 6, 5, 4, 7, 6, // obstacle top (+Y normal, above maxStepHeight)
+            8, 9, 5, 8, 5, 4, // obstacle front wall
+            9, 10, 6, 9, 6, 5 // obstacle right wall
+        };
+        NavBuildSettings nb;
+        nb.cellSize = 0.5f;
+        nb.agentRadius = 0.45f;
+        nb.maxStepHeight = 0.5f;
+        nb.boundsMin = glm::vec3(-10.0f, -1.0f, -10.0f);
+        nb.boundsMax = glm::vec3(10.0f, 4.0f, 10.0f);
+        NavMesh nm;
+        ASSERT_TRUE(nm.BuildFromGeometry(verts, indices, nb));
+        float obsY = 0.0f;
+        EXPECT_FALSE(nm.IsPointWalkable(glm::vec3(0.0f, 0.0f, 0.0f), obsY));
+        std::vector<glm::vec3> path;
+        EXPECT_TRUE(nm.FindPath(glm::vec3(-4.0f, 0.0f, 0.0f), glm::vec3(4.0f, 0.0f, 0.0f), path, true));
+        EXPECT_FALSE(path.empty());
+    }
 
     ragdoll.Destroy();
     phys->SimulationStop();

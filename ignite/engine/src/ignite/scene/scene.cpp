@@ -1827,26 +1827,60 @@ namespace ignite
         if (!nmc.navMesh)
             nmc.navMesh = CreateRef<NavMesh>();
 
-        // Prefer active Terrain if present; otherwise collect static mesh world geometry
+        std::vector<glm::vec3> worldVerts;
+        std::vector<uint32_t> worldIndices;
+
+        // Collect Terrain heightfields if present
         auto terrainView = registry->view<TransformComponent, TerrainComponent>();
         for (entt::entity te : terrainView)
         {
+            if (const auto *rc = registry->try_get<RenderingComponent>(te); rc && !rc->visible)
+                continue;
             const auto &ttr = terrainView.get<TransformComponent>(te);
             const auto &tc = terrainView.get<TerrainComponent>(te);
             if (tc.data && !tc.data->heightmap.empty())
             {
-                return nmc.navMesh->BuildFromTerrain(*tc.data, ttr.world.GetMatrix(), nmc.settings);
+                const uint32_t res = tc.data->resolution;
+                const glm::mat4 worldMat = ttr.world.GetMatrix();
+                const uint32_t base = static_cast<uint32_t>(worldVerts.size());
+                const uint32_t step = std::max(1u, res / 128u);
+                const uint32_t gw = (res - 1u) / step + 1u;
+                const float halfSize = tc.data->worldSize * 0.5f;
+                for (uint32_t z = 0; z < gw; ++z)
+                {
+                    const uint32_t sz = std::min(z * step, res - 1u);
+                    const float lz = -halfSize + (static_cast<float>(sz) / static_cast<float>(res - 1u)) * tc.data->worldSize;
+                    for (uint32_t x = 0; x < gw; ++x)
+                    {
+                        const uint32_t sx = std::min(x * step, res - 1u);
+                        const float lx = -halfSize + (static_cast<float>(sx) / static_cast<float>(res - 1u)) * tc.data->worldSize;
+                        const float ly = tc.data->heightmap[static_cast<size_t>(sz) * res + sx] * tc.data->maxHeight;
+                        worldVerts.push_back(glm::vec3(worldMat * glm::vec4(lx, ly, lz, 1.0f)));
+                    }
+                }
+                for (uint32_t z = 0; z + 1 < gw; ++z)
+                {
+                    for (uint32_t x = 0; x + 1 < gw; ++x)
+                    {
+                        const uint32_t i0 = base + z * gw + x;
+                        const uint32_t i1 = i0 + 1;
+                        const uint32_t i2 = i0 + gw;
+                        const uint32_t i3 = i2 + 1;
+                        worldIndices.push_back(i0); worldIndices.push_back(i2); worldIndices.push_back(i1);
+                        worldIndices.push_back(i1); worldIndices.push_back(i2); worldIndices.push_back(i3);
+                    }
+                }
             }
         }
 
-        std::vector<glm::vec3> worldVerts;
-        std::vector<uint32_t> worldIndices;
         AssetManager *am = m_AssetManager ? m_AssetManager : AssetManager::GetInstance();
         if (am)
         {
             auto meshView = registry->view<TransformComponent, StaticMeshComponent>();
             for (entt::entity me : meshView)
             {
+                if (const auto *rc = registry->try_get<RenderingComponent>(me); rc && !rc->visible)
+                    continue;
                 const auto &mtr = meshView.get<TransformComponent>(me);
                 const auto &smc = meshView.get<StaticMeshComponent>(me);
                 if (smc.handle == AssetHandle(0))
@@ -1925,11 +1959,31 @@ namespace ignite
                         {
                             if (Ref<Skeleton> skel = m_AssetManager->GetAsset<Skeleton>(skm->GetSkeletonHandle()))
                             {
+                                // Disable conflicting character controller / rigidbody on the same entity
+                                if (registry->any_of<CharacterControllerComponent>(e))
+                                {
+                                    auto &cc = registry->get<CharacterControllerComponent>(e);
+                                    if (auto charCtrl = cc.character.lock())
+                                    {
+                                        m_Physics3D->DestroyCharacterController(charCtrl);
+                                        cc.character.reset();
+                                    }
+                                }
+                                if (registry->any_of<RigidbodyComponent>(e))
+                                {
+                                    auto &rb = registry->get<RigidbodyComponent>(e);
+                                    if (auto dyn = rb.dynamicActor.lock())
+                                    {
+                                        m_Physics3D->DestroyDynamicBody(dyn);
+                                        rb.dynamicActor.reset();
+                                    }
+                                }
+
                                 if (!rc.runtimeRagdoll)
                                     rc.runtimeRagdoll = CreateRef<RagdollInstance>();
                                 const uint64_t uuid = registry->any_of<IDComponent>(e)
                                     ? static_cast<uint64_t>(registry->get<IDComponent>(e).uuid) : 0ULL;
-                                rc.runtimeRagdoll->Build(m_Physics3D, *skel, rc.boneConfigs, tr.world.GetMatrix(), smc.globalJointTransforms, uuid, rc.physicsLayer);
+                                rc.runtimeRagdoll->Build(m_Physics3D, *skel, rc.boneConfigs, tr.world.GetMatrix(), smc.globalJointTransforms, uuid, rc.physicsLayer, rc.totalMass);
                             }
                         }
                     }
@@ -1949,6 +2003,11 @@ namespace ignite
                         if (Ref<Skeleton> skel = m_AssetManager->GetAsset<Skeleton>(skm->GetSkeletonHandle()))
                         {
                             rc.runtimeRagdoll->SyncToSkeleton(*skel, tr.world.GetMatrix(), smc.globalJointTransforms, smc.finalBoneTransforms, rc.blendWeight);
+                            const AABB ragAABB = rc.runtimeRagdoll->ComputeWorldAABB();
+                            if (glm::all(glm::isfinite(ragAABB.min)) && glm::all(glm::isfinite(ragAABB.max)))
+                            {
+                                smc.worldAABB = ragAABB;
+                            }
                         }
                     }
                 }
@@ -1969,13 +2028,10 @@ namespace ignite
             {
                 if (!activeNavMesh)
                     activeNavMesh = nmc.navMesh.get();
-                if (nmc.drawDebug && m_SceneRenderer)
-                {
-                    nmc.navMesh->DrawDebug(m_SceneRenderer->GetDebugRenderer());
-                }
             }
         }
 
+        std::unordered_set<uint64_t> activeAgentIds;
         auto agentView = registry->view<IDComponent, TransformComponent, NavAgentComponent>();
         for (entt::entity e : agentView)
         {
@@ -1983,6 +2039,7 @@ namespace ignite
             auto &tr = agentView.get<TransformComponent>(e);
             auto &ag = agentView.get<NavAgentComponent>(e);
             const uint64_t agentId = static_cast<uint64_t>(idComp.uuid);
+            activeAgentIds.insert(agentId);
 
             NavCrowdAgent desc;
             desc.id = agentId;
@@ -1993,14 +2050,28 @@ namespace ignite
             desc.stoppingDistance = ag.stoppingDistance;
             desc.avoidanceWeight = ag.avoidanceWeight;
             desc.active = true;
+            desc.updatePosition = !ag.useRootMotion;
 
             NavCrowdAgent *crowdAgent = m_NavCrowd.AddOrUpdateAgent(desc);
-            if (ag.hasTarget && crowdAgent && (!crowdAgent->hasTarget || glm::distance(crowdAgent->target, ag.targetPosition) > 0.05f))
+            if (crowdAgent)
             {
-                m_NavCrowd.SetAgentTarget(agentId, ag.targetPosition, activeNavMesh);
+                if (ag.useRootMotion)
+                {
+                    m_NavCrowd.SyncAgentPosition(agentId, tr.local.translation, activeNavMesh);
+                }
+
+                if (!ag.hasTarget)
+                {
+                    m_NavCrowd.ClearAgentTarget(agentId);
+                }
+                else if (!crowdAgent->hasTarget || glm::distance(crowdAgent->target, ag.targetPosition) > 0.05f)
+                {
+                    m_NavCrowd.SetAgentTarget(agentId, ag.targetPosition, activeNavMesh);
+                }
             }
         }
 
+        m_NavCrowd.PruneInactiveAgents(activeAgentIds);
         m_NavCrowd.Update(deltaTime, activeNavMesh);
 
         for (entt::entity e : agentView)
@@ -2010,22 +2081,91 @@ namespace ignite
             auto &ag = agentView.get<NavAgentComponent>(e);
             if (NavCrowdAgent *crowdAgent = m_NavCrowd.FindAgent(static_cast<uint64_t>(idComp.uuid)))
             {
-                tr.local.translation = crowdAgent->position;
-                ag.runtimeVelocity = crowdAgent->velocity;
+                ag.desiredVelocity = crowdAgent->desiredVelocity;
                 ag.currentPath = crowdAgent->path;
                 ag.pathCursor = crowdAgent->pathCursor;
                 ag.hasTarget = crowdAgent->hasTarget;
 
-                if (ag.autoRotate)
+                // Compute remaining distance along path
+                float remDist = 0.0f;
+                if (crowdAgent->hasTarget && crowdAgent->pathCursor < crowdAgent->path.size())
                 {
-                    glm::vec3 flatVel(crowdAgent->velocity.x, 0.0f, crowdAgent->velocity.z);
-                    if (glm::length(flatVel) > 0.05f)
+                    glm::vec3 prevPt = tr.local.translation;
+                    for (size_t pi = crowdAgent->pathCursor; pi < crowdAgent->path.size(); ++pi)
                     {
-                        const float yaw = std::atan2(flatVel.x, flatVel.z);
-                        tr.local.rotation = glm::angleAxis(yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+                        glm::vec3 seg = crowdAgent->path[pi] - prevPt;
+                        seg.y = 0.0f;
+                        remDist += glm::length(seg);
+                        prevPt = crowdAgent->path[pi];
                     }
                 }
+                ag.remainingDistance = remDist;
+
+                // Smoothly rotate toward desired steering direction
+                if (ag.autoRotate)
+                {
+                    glm::vec3 steerDir(crowdAgent->desiredVelocity.x, 0.0f, crowdAgent->desiredVelocity.z);
+                    if (glm::length2(steerDir) <= 1e-4f)
+                        steerDir = glm::vec3(crowdAgent->velocity.x, 0.0f, crowdAgent->velocity.z);
+                    if (glm::length(steerDir) > 0.05f)
+                    {
+                        const float targetYaw = std::atan2(steerDir.x, steerDir.z);
+                        const glm::quat targetRot = glm::angleAxis(targetYaw, glm::vec3(0.0f, 1.0f, 0.0f));
+                        const float maxStepRad = glm::radians(std::max(10.0f, ag.angularSpeed)) * std::max(0.0f, deltaTime);
+                        const float dotVal = glm::clamp(std::abs(glm::dot(tr.local.rotation, targetRot)), 0.0f, 1.0f);
+                        const float angle = 2.0f * std::acos(dotVal);
+                        if (angle <= maxStepRad || angle < 1e-4f)
+                            tr.local.rotation = targetRot;
+                        else
+                            tr.local.rotation = glm::normalize(glm::slerp(tr.local.rotation, targetRot, maxStepRad / angle));
+                    }
+                }
+
+                if (ag.useRootMotion)
+                {
+                    const auto *smc = registry->try_get<SkeletalMeshComponent>(e);
+                    if (smc && smc->hasLastRootMotion)
+                    {
+                        const glm::vec3 prevPos = tr.local.translation;
+                        const glm::vec3 worldDelta = tr.local.rotation * (tr.local.scale * smc->lastRootMotionDelta);
+                        tr.local.rotation = glm::normalize(tr.local.rotation * smc->lastRootMotionRotationDelta);
+
+                        glm::vec3 nextPos = prevPos + glm::vec3(worldDelta.x, 0.0f, worldDelta.z);
+                        if (activeNavMesh && activeNavMesh->IsBuilt())
+                        {
+                            float walkableY = nextPos.y;
+                            if (activeNavMesh->IsPointWalkable(nextPos, walkableY))
+                            {
+                                nextPos.y = walkableY;
+                            }
+                            else
+                            {
+                                glm::vec3 clamped;
+                                if (activeNavMesh->SampleNearestPoint(nextPos, clamped, std::max(1.0f, ag.radius * 2.5f)))
+                                    nextPos = clamped;
+                            }
+                        }
+
+                        tr.local.translation = nextPos;
+                        m_NavCrowd.SyncAgentPosition(static_cast<uint64_t>(idComp.uuid), nextPos, activeNavMesh);
+                        ag.runtimeVelocity = (deltaTime > 1e-5f) ? ((nextPos - prevPos) / deltaTime) : glm::vec3(0.0f);
+                    }
+                    else
+                    {
+                        ag.runtimeVelocity = glm::vec3(0.0f);
+                    }
+                }
+                else
+                {
+                    tr.local.translation = crowdAgent->position;
+                    ag.runtimeVelocity = crowdAgent->velocity;
+                }
+
                 tr.dirty = true;
+                if (idComp.parent == 0)
+                {
+                    UpdateTransformRecursive(Entity{ e, this }, glm::mat4(1.0f));
+                }
             }
         }
 
@@ -2836,13 +2976,20 @@ namespace ignite
             if (smc.runtimeAnimatorHandle != AssetHandle(0))
                 sourceAnimatorHandle = smc.runtimeAnimatorHandle;
 
-            // If source animator 0, reset
+            // If source animator 0, reset (unless driven by an active Ragdoll)
             if (sourceAnimatorHandle == AssetHandle(0))
             {
-                smc.runtimeAnimatorInstance.reset();
-                smc.runtimeParams.clear();
-                smc.finalBoneTransforms.clear();
-                smc.ResetAnimatorRuntime();
+                const bool hasActiveRagdoll = registry->any_of<RagdollComponent>(ent)
+                    && registry->get<RagdollComponent>(ent).active
+                    && registry->get<RagdollComponent>(ent).runtimeRagdoll
+                    && registry->get<RagdollComponent>(ent).runtimeRagdoll->IsActive();
+                if (!hasActiveRagdoll)
+                {
+                    smc.runtimeAnimatorInstance.reset();
+                    smc.runtimeParams.clear();
+                    smc.finalBoneTransforms.clear();
+                    smc.ResetAnimatorRuntime();
+                }
                 continue;
             }
 
@@ -2932,9 +3079,15 @@ namespace ignite
                     smc.stateElapsed = sharedRuntime->stateElapsed;
                     smc.stateNormalized = sharedRuntime->stateNormalized;
 
-                    if (sharedRuntime->hasRootMotion)
+                    smc.hasLastRootMotion = sharedRuntime->hasRootMotion;
+                    smc.lastRootMotionDelta = sharedRuntime->rootMotionDelta;
+                    smc.lastRootMotionRotationDelta = sharedRuntime->rootMotionRotationDelta;
+
+                    if (sharedRuntime->hasRootMotion && IsRunning() && !registry->any_of<NavAgentComponent>(ent))
                     {
-                        tr.local.translation += tr.local.rotation * sharedRuntime->rootMotionDelta;
+                        tr.local.translation += tr.local.rotation * (tr.local.scale * sharedRuntime->rootMotionDelta);
+                        tr.local.rotation = glm::normalize(tr.local.rotation * sharedRuntime->rootMotionRotationDelta);
+                        tr.dirty = true;
                     }
                 }
             }
@@ -2974,14 +3127,18 @@ namespace ignite
                     smc.blendSpaceSmoothedInput = runtime.blendSpaceSmoothedInput;
                     smc.blendSpaceVelocity = runtime.blendSpaceVelocity;
 
-                    if (runtime.hasRootMotion)
+                    smc.hasLastRootMotion = runtime.hasRootMotion;
+                    smc.lastRootMotionDelta = runtime.rootMotionDelta;
+                    smc.lastRootMotionRotationDelta = runtime.rootMotionRotationDelta;
+
+                    if (runtime.hasRootMotion && IsRunning() && !registry->any_of<NavAgentComponent>(ent))
                     {
-                        const glm::vec3 worldDelta = tr.local.rotation * runtime.rootMotionDelta;
+                        const glm::vec3 worldDelta = tr.local.rotation * (tr.local.scale * runtime.rootMotionDelta);
                         if (smc.usePhysicsRootMotion && registry->any_of<CharacterControllerComponent>(ent) && deltaTime > 1e-5f)
                         {
                             auto &cc = registry->get<CharacterControllerComponent>(ent);
-                            cc.linearVelocity.x = worldDelta.x / deltaTime;
-                            cc.linearVelocity.z = worldDelta.z / deltaTime;
+                            cc.desiredVelocity.x = worldDelta.x / deltaTime;
+                            cc.desiredVelocity.z = worldDelta.z / deltaTime;
                         }
                         else
                         {
@@ -2998,6 +3155,27 @@ namespace ignite
                         {
                             if (Ref<Skeleton> skel = m_AssetManager->GetAsset<Skeleton>(skm->GetSkeletonHandle()))
                             {
+                                auto findJointBySubstr = [&](int32_t currentIdx, std::initializer_list<const char *> names) -> int32_t
+                                {
+                                    if (currentIdx >= 0 && currentIdx < static_cast<int32_t>(skel->joints.size()))
+                                        return currentIdx;
+                                    for (const auto &j : skel->joints)
+                                    {
+                                        for (const char *n : names)
+                                        {
+                                            if (j.name.find(n) != std::string::npos)
+                                                return j.id;
+                                        }
+                                    }
+                                    return -1;
+                                };
+                                const int32_t lHip = findJointBySubstr(smc.footIK.leftHipJoint, { "LeftUpLeg", "LeftThigh" });
+                                const int32_t lKnee = findJointBySubstr(smc.footIK.leftKneeJoint, { "LeftLeg", "LeftShin" });
+                                const int32_t lFoot = findJointBySubstr(smc.footIK.leftFootJoint, { "LeftFoot" });
+                                const int32_t rHip = findJointBySubstr(smc.footIK.rightHipJoint, { "RightUpLeg", "RightThigh" });
+                                const int32_t rKnee = findJointBySubstr(smc.footIK.rightKneeJoint, { "RightLeg", "RightShin" });
+                                const int32_t rFoot = findJointBySubstr(smc.footIK.rightFootJoint, { "RightFoot" });
+
                                 const glm::mat4 worldMat = tr.world.GetMatrix();
                                 const glm::mat4 invWorldMat = glm::inverse(worldMat);
 
@@ -3019,8 +3197,8 @@ namespace ignite
                                     }
                                 };
 
-                                solveFoot(smc.footIK.leftHipJoint, smc.footIK.leftKneeJoint, smc.footIK.leftFootJoint);
-                                solveFoot(smc.footIK.rightHipJoint, smc.footIK.rightKneeJoint, smc.footIK.rightFootJoint);
+                                solveFoot(lHip, lKnee, lFoot);
+                                solveFoot(rHip, rKnee, rFoot);
 
                                 smc.finalBoneTransforms.resize(skel->joints.size());
                                 for (size_t i = 0; i < skel->joints.size() && i < smc.globalJointTransforms.size(); ++i)

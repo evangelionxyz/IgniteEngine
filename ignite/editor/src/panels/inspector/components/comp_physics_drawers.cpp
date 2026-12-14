@@ -711,7 +711,8 @@ namespace ignite
                 UI::DrawSwitch("Ragdoll Active", &c.active);
                 UI::DrawFloatControl("Total Mass (kg)", &c.totalMass, 1.0f, 1.0f, 500.0f);
                 UI::DrawFloatControl("Blend Weight", &c.blendWeight, 0.02f, 0.0f, 1.0f);
-                ImGui::Text("Mapped Bones: %zu", c.boneConfigs.size());
+                const size_t activeBodies = c.runtimeRagdoll ? c.runtimeRagdoll->GetBodyCount() : 0;
+                ImGui::Text("Configured Bones: %zu | Active Bodies: %zu", c.boneConfigs.size(), activeBodies);
             });
         });
 

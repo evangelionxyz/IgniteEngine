@@ -965,6 +965,32 @@ namespace ignite::lua
             return 0;
         }
 
+        int NavAgentSetTarget(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const glm::vec3 target = ReadVector(state, 2);
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<NavAgentComponent>())
+            {
+                auto &ag = entity.GetComponent<NavAgentComponent>();
+                ag.targetPosition = target;
+                ag.hasTarget = true;
+            }
+            return 0;
+        }
+
+        int NavAgentClearTarget(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<NavAgentComponent>())
+            {
+                auto &ag = entity.GetComponent<NavAgentComponent>();
+                ag.hasTarget = false;
+            }
+            return 0;
+        }
+
         int ParticleSetPreset(lua_State *state)
         {
             auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
@@ -1984,6 +2010,8 @@ namespace ignite::lua
         if (name == "NetworkIdentity") { type = ComponentType::NetworkIdentity; return true; }
         if (name == "PhysicsJoint" || name == "Joint") { type = ComponentType::PhysicsJoint; return true; }
         if (name == "ParticleSystem" || name == "Particle") { type = ComponentType::ParticleSystem; return true; }
+        if (name == "NavAgent") { type = ComponentType::NavAgent; return true; }
+        if (name == "Ragdoll") { type = ComponentType::Ragdoll; return true; }
         return false;
     }
 
@@ -2019,6 +2047,8 @@ namespace ignite::lua
         case ComponentType::NetworkIdentity:     return entity.HasComponent<NetworkIdentityComponent>();
         case ComponentType::PhysicsJoint:        return entity.HasComponent<PhysicsJointComponent>();
         case ComponentType::ParticleSystem:      return entity.HasComponent<ParticleSystemComponent>();
+        case ComponentType::NavAgent:            return entity.HasComponent<NavAgentComponent>();
+        case ComponentType::Ragdoll:             return entity.HasComponent<RagdollComponent>();
         }
         return false;
     }
@@ -2102,6 +2132,8 @@ namespace ignite::lua
             PushNewComponentRef<ParticleSystemComponent>(state, ref->scene, ref->id, type, entity);
             return 1;
         }
+        case ComponentType::NavAgent:            PushNewComponentRef<NavAgentComponent>(state, ref->scene, ref->id, type, entity); return 1;
+        case ComponentType::Ragdoll:             PushNewComponentRef<RagdollComponent>(state, ref->scene, ref->id, type, entity); return 1;
         }
         lua_pushnil(state);
         return 1;
@@ -2149,6 +2181,8 @@ namespace ignite::lua
         case ComponentType::NetworkIdentity:     if (entity.HasComponent<NetworkIdentityComponent>()) entity.RemoveComponent<NetworkIdentityComponent>(); break;
         case ComponentType::PhysicsJoint:        if (entity.HasComponent<PhysicsJointComponent>()) entity.RemoveComponent<PhysicsJointComponent>(); break;
         case ComponentType::ParticleSystem:      if (entity.HasComponent<ParticleSystemComponent>()) entity.RemoveComponent<ParticleSystemComponent>(); break;
+        case ComponentType::NavAgent:            if (entity.HasComponent<NavAgentComponent>()) entity.RemoveComponent<NavAgentComponent>(); break;
+        case ComponentType::Ragdoll:             if (entity.HasComponent<RagdollComponent>()) entity.RemoveComponent<RagdollComponent>(); break;
         }
         return 0;
     }
@@ -2439,6 +2473,8 @@ namespace ignite::lua
             if (strcmp(key, "state_elapsed") == 0) { lua_pushnumber(state, c.stateElapsed); return 1; }
             if (strcmp(key, "state_normalized") == 0) { lua_pushnumber(state, c.stateNormalized); return 1; }
             if (strcmp(key, "unique_animator") == 0) { lua_pushboolean(state, c.uniqueAnimator); return 1; }
+            if (strcmp(key, "has_root_motion") == 0) { lua_pushboolean(state, c.hasLastRootMotion); return 1; }
+            if (strcmp(key, "root_motion_delta") == 0) { PushVector(state, c.lastRootMotionDelta); return 1; }
             if (strcmp(key, "set_float") == 0) { lua_pushcfunction(state, SkeletalSetFloat); return 1; }
             if (strcmp(key, "set_bool") == 0) { lua_pushcfunction(state, SkeletalSetBool); return 1; }
             if (strcmp(key, "set_int") == 0) { lua_pushcfunction(state, SkeletalSetInt); return 1; }
@@ -2679,6 +2715,35 @@ namespace ignite::lua
             if (strcmp(key, "stop") == 0) { lua_pushcfunction(state, ParticleStop); return 1; }
             if (strcmp(key, "restart") == 0) { lua_pushcfunction(state, ParticleRestart); return 1; }
             if (strcmp(key, "set_preset") == 0) { lua_pushcfunction(state, ParticleSetPreset); return 1; }
+            break;
+        }
+        case ComponentType::NavAgent:
+        {
+            auto &c = entity.GetComponent<NavAgentComponent>();
+            if (strcmp(key, "radius") == 0) { lua_pushnumber(state, c.radius); return 1; }
+            if (strcmp(key, "height") == 0) { lua_pushnumber(state, c.height); return 1; }
+            if (strcmp(key, "max_speed") == 0) { lua_pushnumber(state, c.maxSpeed); return 1; }
+            if (strcmp(key, "acceleration") == 0) { lua_pushnumber(state, c.acceleration); return 1; }
+            if (strcmp(key, "stopping_distance") == 0) { lua_pushnumber(state, c.stoppingDistance); return 1; }
+            if (strcmp(key, "auto_rotate") == 0) { lua_pushboolean(state, c.autoRotate); return 1; }
+            if (strcmp(key, "use_root_motion") == 0) { lua_pushboolean(state, c.useRootMotion); return 1; }
+            if (strcmp(key, "angular_speed") == 0) { lua_pushnumber(state, c.angularSpeed); return 1; }
+            if (strcmp(key, "draw_debug") == 0) { lua_pushboolean(state, c.drawDebug); return 1; }
+            if (strcmp(key, "has_target") == 0) { lua_pushboolean(state, c.hasTarget); return 1; }
+            if (strcmp(key, "target_position") == 0) { PushVector(state, c.targetPosition); return 1; }
+            if (strcmp(key, "velocity") == 0) { PushVector(state, c.runtimeVelocity); return 1; }
+            if (strcmp(key, "desired_velocity") == 0) { PushVector(state, c.desiredVelocity); return 1; }
+            if (strcmp(key, "remaining_distance") == 0) { lua_pushnumber(state, c.remainingDistance); return 1; }
+            if (strcmp(key, "set_target") == 0) { lua_pushcfunction(state, NavAgentSetTarget); return 1; }
+            if (strcmp(key, "clear_target") == 0) { lua_pushcfunction(state, NavAgentClearTarget); return 1; }
+            break;
+        }
+        case ComponentType::Ragdoll:
+        {
+            auto &c = entity.GetComponent<RagdollComponent>();
+            if (strcmp(key, "active") == 0) { lua_pushboolean(state, c.active); return 1; }
+            if (strcmp(key, "blend_weight") == 0) { lua_pushnumber(state, c.blendWeight); return 1; }
+            if (strcmp(key, "total_mass") == 0) { lua_pushnumber(state, c.totalMass); return 1; }
             break;
         }
         }
@@ -3123,6 +3188,30 @@ namespace ignite::lua
             if (strcmp(key, "end_size") == 0) { c.settings.endSize = ReadVec2(state, 3); return 0; }
             if (strcmp(key, "spawn_radius") == 0) { c.settings.spawnRadius = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
             if (strcmp(key, "velocity_alignment") == 0) { c.settings.velocityAlignment = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            break;
+        }
+        case ComponentType::NavAgent:
+        {
+            auto &c = entity.GetComponent<NavAgentComponent>();
+            if (strcmp(key, "radius") == 0) { c.radius = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "height") == 0) { c.height = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "max_speed") == 0) { c.maxSpeed = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "acceleration") == 0) { c.acceleration = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "stopping_distance") == 0) { c.stoppingDistance = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "auto_rotate") == 0) { c.autoRotate = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "use_root_motion") == 0) { c.useRootMotion = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "angular_speed") == 0) { c.angularSpeed = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "draw_debug") == 0) { c.drawDebug = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "has_target") == 0) { c.hasTarget = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "target_position") == 0) { c.targetPosition = ReadVector(state, 3); return 0; }
+            break;
+        }
+        case ComponentType::Ragdoll:
+        {
+            auto &c = entity.GetComponent<RagdollComponent>();
+            if (strcmp(key, "active") == 0) { c.active = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "blend_weight") == 0) { c.blendWeight = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "total_mass") == 0) { c.totalMass = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
             break;
         }
         }

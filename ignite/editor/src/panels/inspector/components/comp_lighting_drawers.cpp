@@ -170,6 +170,29 @@ namespace ignite
                     ImGui::EndDisabled();
                     ImGui::TreePop();
                 }
+
+                if (ImGui::TreeNodeEx("Volumetric Clouds"))
+                {
+                    auto &vc = c.volumetricClouds;
+                    UI::DrawSwitch("Enable Volumetric Clouds", &vc.enabled);
+                    ImGui::BeginDisabled(!vc.enabled);
+                    UI::DrawColorVec3("Cloud Color", vc.cloudColor);
+                    UI::DrawFloatControl("Coverage", &vc.coverage, 0.01f, 0.0f, 1.0f);
+                    UI::DrawFloatControl("Density", &vc.density, 0.002f, 0.0f, 0.5f);
+                    UI::DrawFloatControl("Bottom Altitude", &vc.cloudBottomAltitude, 5.0f, 10.0f, 5000.0f);
+                    UI::DrawFloatControl("Top Altitude", &vc.cloudTopAltitude, 5.0f, 50.0f, 10000.0f);
+                    UI::DrawFloatControl("Scale", &vc.scale, 0.0001f, 0.0001f, 0.02f);
+                    UI::DrawFloatControl("Detail Scale", &vc.detailScale, 0.0005f, 0.0005f, 0.05f);
+                    UI::DrawFloatControl("Wind Speed", &vc.windSpeed, 0.25f, 0.0f, 100.0f);
+                    UI::DrawFloatControl("Wind Dir X", &vc.windDirection.x, 0.05f, -1.0f, 1.0f);
+                    UI::DrawFloatControl("Wind Dir Z", &vc.windDirection.y, 0.05f, -1.0f, 1.0f);
+                    UI::DrawFloatControl("Silver Lining", &vc.silverLiningIntensity, 0.05f, 0.0f, 5.0f);
+                    UI::DrawFloatControl("Ambient Intensity", &vc.ambientIntensity, 0.02f, 0.0f, 2.0f);
+                    UI::DrawFloatControl("Max Distance", &vc.maxDistance, 100.0f, 500.0f, 50000.0f);
+                    UI::DrawFloatControl("Temporal Blend", &vc.temporalBlend, 0.01f, 0.0f, 0.95f);
+                    ImGui::EndDisabled();
+                    ImGui::TreePop();
+                }
             });
         });
 

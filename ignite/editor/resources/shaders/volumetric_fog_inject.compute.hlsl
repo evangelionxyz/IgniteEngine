@@ -34,6 +34,9 @@ float HenyeyGreenstein(float cosTheta, float g)
 
 float SampleSunVisibility(float3 worldPos, float linearDepth)
 {
+    if (cascadeSplits.x <= 0.0f)
+        return 1.0f;
+
     int cascade = 3;
     if (linearDepth < cascadeSplits.x) cascade = 0;
     else if (linearDepth < cascadeSplits.y) cascade = 1;
@@ -76,14 +79,14 @@ void main(uint3 id : SV_DispatchThreadID)
     float sigmaE = density * (mediaParams.x + mediaParams.y);
 
     // Directional sun scattering with CSM shadow light shafts
-    float3 toSun = normalize(-sunDirIntensity.xyz);
+    float3 toSun = normalize(sunDirIntensity.xyz);
     float cosTheta = dot(rayDir, toSun);
     float phase = HenyeyGreenstein(cosTheta, mediaParams.z);
     float sunVis = SampleSunVisibility(worldPos, linearDepth);
 
-    float3 inscattered = fogAlbedoDensity.rgb * sunColorShafts.rgb * sunDirIntensity.w * sunColorShafts.w * phase * sunVis * sigmaS;
+    float3 inscattered = fogAlbedoDensity.rgb * sunColorShafts.rgb * min(sunDirIntensity.w, 3.0f) * sunColorShafts.w * phase * 0.10f * sunVis * sigmaS;
     // Subtle ambient sky fill
-    inscattered += fogAlbedoDensity.rgb * 0.08f * sigmaS;
+    inscattered += fogAlbedoDensity.rgb * 0.03f * sigmaS;
 
     float4 currentValue = float4(inscattered, sigmaE);
 

@@ -175,6 +175,7 @@ namespace ignite::physics
 		BodyType bodyType = BodyType::Dynamic;
 		MotionQuality motionQuality = MotionQuality::Discrete;
 		uint32_t layer = 0;
+		uint32_t collisionGroupId = 0;
 
 		bool useGravity = true;
 		bool rotateX = true, rotateY = true, rotateZ = true;

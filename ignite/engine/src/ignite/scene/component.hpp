@@ -458,6 +458,25 @@ namespace ignite
         };
         VolumetricFogSettings volumetricFog;
 
+        struct VolumetricCloudSettings
+        {
+            bool enabled = false;
+            float coverage = 0.52f;
+            float density = 0.045f;
+            float cloudBottomAltitude = 180.0f;
+            float cloudTopAltitude = 520.0f;
+            float scale = 0.0012f;
+            float detailScale = 0.0065f;
+            float windSpeed = 8.0f;
+            glm::vec2 windDirection = glm::vec2(1.0f, 0.25f);
+            float silverLiningIntensity = 1.4f;
+            float ambientIntensity = 0.35f;
+            glm::vec3 cloudColor = glm::vec3(1.0f, 0.98f, 0.95f);
+            float maxDistance = 12000.0f;
+            float temporalBlend = 0.80f;
+        };
+        VolumetricCloudSettings volumetricClouds;
+
         bool gpuInitialized = false;
         bool dirtyEnvironment = true;
 
@@ -740,6 +759,11 @@ namespace ignite
 
         FootIKConfig footIK;
         bool usePhysicsRootMotion = true;
+
+        // Runtime root motion extracted by UpdateAnimations
+        glm::vec3 lastRootMotionDelta = glm::vec3(0.0f);
+        glm::quat lastRootMotionRotationDelta = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        bool hasLastRootMotion = false;
 
         SkeletalMeshComponent() = default;
         COMPONENT_CLASS_TYPE(CompType_SkeletalMesh)
@@ -1362,6 +1386,9 @@ namespace ignite
         float stoppingDistance = 0.25f;
         float avoidanceWeight = 1.0f;
         bool autoRotate = true;
+        bool useRootMotion = false;
+        float angularSpeed = 300.0f;
+        bool drawDebug = true;
         glm::vec3 targetPosition = glm::vec3(0.0f);
         bool hasTarget = false;
 
@@ -1369,6 +1396,8 @@ namespace ignite
         std::vector<glm::vec3> currentPath;
         size_t pathCursor = 0;
         glm::vec3 runtimeVelocity = glm::vec3(0.0f);
+        glm::vec3 desiredVelocity = glm::vec3(0.0f);
+        float remainingDistance = 0.0f;
 
         NavAgentComponent() = default;
         COMPONENT_CLASS_TYPE(CompType_NavAgent)

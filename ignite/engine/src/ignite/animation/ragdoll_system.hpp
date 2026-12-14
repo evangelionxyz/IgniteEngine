@@ -6,6 +6,7 @@
 #include "ignite/core/base.hpp"
 #include "ignite/core/types.hpp"
 #include "ignite/animation/skeleton.hpp"
+#include "ignite/math/aabb.hpp"
 #include "ignite/physics/3d/physics_3d.hpp"
 
 #include <glm/glm.hpp>
@@ -16,15 +17,22 @@
 
 namespace ignite
 {
+    class DebugRenderer;
+
     struct RagdollBoneConfig
     {
         int32_t jointIndex = -1;
         std::string jointName;
         glm::vec3 halfExtents = glm::vec3(0.08f, 0.16f, 0.08f);
+        glm::vec3 colliderOffset = glm::vec3(0.0f);
+        bool useCapsule = false;
+        float capsuleRadius = 0.06f;
+        float capsuleHalfHeight = 0.10f;
         float mass = 5.0f;
         float swingConeDeg = 45.0f;
         float twistMinDeg = -30.0f;
         float twistMaxDeg = 30.0f;
+        float jointFriction = 2.0f;
     };
 
     class IGN_API RagdollInstance
@@ -41,7 +49,8 @@ namespace ignite
             const glm::mat4 &entityWorldMatrix,
             const std::vector<glm::mat4> &initialGlobalPoses,
             uint64_t ownerUserData,
-            uint32_t physicsLayer = 0);
+            uint32_t physicsLayer = 0,
+            float totalMass = 70.0f);
 
         void Destroy();
 
@@ -56,6 +65,9 @@ namespace ignite
         // Apply impulse to a ragdoll bone body (or root body if jointIndex < 0)
         void AddImpulse(const glm::vec3 &impulse, int32_t jointIndex = -1);
 
+        AABB ComputeWorldAABB() const;
+        void DrawDebug(DebugRenderer &dbg) const;
+
         bool IsActive() const { return !m_Bodies.empty(); }
         size_t GetBodyCount() const { return m_Bodies.size(); }
 
@@ -66,12 +78,17 @@ namespace ignite
         struct BoneBodyEntry
         {
             int32_t jointIndex = -1;
+            glm::vec3 modelScale = glm::vec3(1.0f);
+            glm::vec3 localColliderOffset = glm::vec3(0.0f);
+            glm::vec3 worldColliderHalfExtents = glm::vec3(0.08f);
             Ref<physics::PhysicsDynamicActor> body;
         };
 
         physics::Physics3D *m_Physics = nullptr;
         std::vector<BoneBodyEntry> m_Bodies;
         std::vector<Ref<physics::PhysicsJoint>> m_Joints;
+        std::vector<glm::mat4> m_BindLocalTransforms;
+        std::vector<int32_t> m_TopoOrder;
     };
 }
 

@@ -1924,6 +1924,7 @@ namespace ignite
                 if (cmd.contains("show_colliders")) ctx.sceneRenderer->sceneRenderSettings.showPhysicsCollider = cmd["show_colliders"].get<bool>();
                 if (cmd.contains("show_bounds")) ctx.sceneRenderer->sceneRenderSettings.showBoundingBox = cmd["show_bounds"].get<bool>();
                 if (cmd.contains("show_entity_names")) ctx.sceneRenderer->sceneRenderSettings.showEntityNames = cmd["show_entity_names"].get<bool>();
+                if (cmd.contains("show_navmesh")) ctx.sceneRenderer->sceneRenderSettings.showNavMesh = cmd["show_navmesh"].get<bool>();
                 if (cmd.contains("fxaa"))
                 {
                     ctx.sceneRenderer->SetSampleMethod(cmd["fxaa"].get<bool>() ? SampleMethod::FXAA : SampleMethod::NONE);
@@ -2295,6 +2296,29 @@ namespace ignite
             ctx.sceneRenderer->SetRenderMode(mode);
             res["ok"] = true;
             res["data"] = { { "mode", mode } };
+            return res;
+        }
+
+        if (action == "bake_navmesh")
+        {
+            if (!ctx.scene || !ctx.scene->registry) { res["error"] = "No active scene"; return res; }
+            size_t bakedCount = 0;
+            size_t totalNodes = 0;
+            auto nmView = ctx.scene->registry->view<NavMeshComponent>();
+            for (entt::entity e : nmView)
+            {
+                if (ctx.scene->BakeNavMesh(Entity{ e, ctx.scene }))
+                {
+                    ++bakedCount;
+                    const auto &nmc = nmView.get<NavMeshComponent>(e);
+                    if (nmc.navMesh)
+                        totalNodes += nmc.navMesh->GetNodeCount();
+                }
+            }
+            res["ok"] = bakedCount > 0;
+            res["data"] = { { "baked_volumes", bakedCount }, { "total_nodes", totalNodes } };
+            if (bakedCount == 0)
+                res["error"] = "No NavMeshComponent baked (missing NavMesh volume or walkable geometry)";
             return res;
         }
 

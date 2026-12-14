@@ -15,6 +15,8 @@
 #include "ignite/graphics/ssr.hpp"
 #include "ignite/graphics/auto_exposure.hpp"
 #include "ignite/graphics/fsr_upscaler.hpp"
+#include "volumetric_fog.hpp"
+#include "volumetric_clouds.hpp"
 #include "ignite/graphics/gi/ibl_prefilter.hpp"
 #include "ignite/graphics/gi/irradiance_volume.hpp"
 #include "ignite/graphics/gi/reflection_probe_set.hpp"
@@ -84,6 +86,8 @@ namespace ignite
         Ref<Texture> prevSceneColor;       // Single-sample previous frame HDR scene color for SSR
         Ref<AutoExposure> autoExposure;    // Per-camera GPU luminance histogram + eye adaptation
         Ref<FSRUpscaler> fsrUpscaler;      // Per-camera FidelityFX FSR3 upscaler via NRI
+        Ref<VolumetricFogSystem> volumetricFog;     // Per-camera Froxel volumetric fog
+        Ref<VolumetricClouds> volumetricClouds;     // Per-camera raymarched volumetric clouds
         Ref<GPUCuller> gpuCuller;          // Per-camera HiZ + indirect batch culler (avoids cross-viewport thrashing)
 
         glm::mat4 prevViewProj = glm::mat4(1.0f);
@@ -94,6 +98,9 @@ namespace ignite
 
         bool prevSceneColorValid = false;
         bool ssrHistoryValid = false;
+        bool prevViewProjValid = false;
+        glm::vec3 prevCameraPos = glm::vec3(0.0f);
+        glm::vec3 prevCameraForward = glm::vec3(0.0f, 0.0f, -1.0f);
         uint32_t prepassEffectSlotCursor = 0;
 
         bool taaHistoryValid = false;
@@ -109,6 +116,7 @@ namespace ignite
 
         void BeginFrame();
         void SetActiveScene(const Ref<Scene> &scene);
+        void ResetTemporalHistory(ICamera *camera = nullptr);
 
         void Render(ICamera *camera, FrameContext *frameContext, bool drawDebug, RenderTarget *targetFramebuffer = nullptr);
 
@@ -183,7 +191,7 @@ namespace ignite
         void ColorPass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *framebuffer, RenderTarget *selectionFramebuffer, bool drawDebug, bool has2D, bool drawSky, bool &sceneColorCleared, bool &sceneDepthCleared);
         void UIPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext);
         void DebugPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext);
-        void CompositePass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, Ref<CameraRenderTarget> target, const CameraLens &lens, const PostProcessing &postProcessing, Ref<Texture> edgeTexture = nullptr, Ref<Texture> bloomTexture = nullptr, Ref<Texture> ssaoTexture = nullptr, Ref<Texture> gizmoTexture = nullptr, bool msaaResolved = false, RenderTarget *targetFramebuffer = nullptr, bool enableOutline = true, bool hasUI = false, bool hasDebug = false, Ref<Texture> sceneColorOverride = nullptr, Ref<Texture> autoExposureTexture = nullptr);
+        void CompositePass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, Ref<CameraRenderTarget> target, const CameraLens &lens, const PostProcessing &postProcessing, Ref<Texture> edgeTexture = nullptr, Ref<Texture> bloomTexture = nullptr, Ref<Texture> ssaoTexture = nullptr, Ref<Texture> gizmoTexture = nullptr, bool msaaResolved = false, RenderTarget *targetFramebuffer = nullptr, bool enableOutline = true, bool hasUI = false, bool hasDebug = false, Ref<Texture> sceneColorOverride = nullptr, Ref<Texture> autoExposureTexture = nullptr, Ref<Texture> volumetricFogTexture = nullptr, Ref<Texture> volumetricCloudTexture = nullptr);
         void TAAResolvePass(nri::CommandBuffer *cmd, Ref<CameraRenderTarget> target, RenderTarget *destHistoryRT, Ref<Texture> sceneColorTex, Ref<Texture> depthTex, Ref<Texture> prevHistoryTex, float blendFactor, bool historyValid);
         void FXAAPass(nri::CommandBuffer *cmd, RenderTarget *framebuffer, Ref<Texture> inputTexture, bool bypass = false);
         void ObjectIdResolvePass(nri::CommandBuffer *cmd, Ref<CameraRenderTarget> target);
@@ -284,7 +292,8 @@ namespace ignite
 
         Ref<BindingSet> GetOrCreateDebugGridBindingSet(nri::PipelineLayout *pipelineLayout, const ConstantBuffer &cameraBuffer, const ConstantBuffer &gridBuffer);
         Ref<BindingSet> GetOrCreateCompositeBindingSet(nri::PipelineLayout *pipelineLayout, Ref<CameraRenderTarget> target, Ref<Texture> edgeTexture,
-            Ref<Texture> bloomTexture, Ref<Texture> ssaoTexture, Ref<Texture> taaHistoryTexture, Ref<Texture> gizmoTexture, const ConstantBuffer &postProcessBuffer, nri::Descriptor *sampler, bool useResolvedScene = false, Ref<Texture> sceneColorOverride = nullptr, Ref<Texture> autoExposureTexture = nullptr);
+            Ref<Texture> bloomTexture, Ref<Texture> ssaoTexture, Ref<Texture> taaHistoryTexture, Ref<Texture> gizmoTexture, const ConstantBuffer &postProcessBuffer, nri::Descriptor *sampler, bool useResolvedScene = false, Ref<Texture> sceneColorOverride = nullptr, Ref<Texture> autoExposureTexture = nullptr,
+            Ref<Texture> volumetricFogTexture = nullptr, Ref<Texture> volumetricCloudTexture = nullptr);
 
         Ref<CameraRenderTarget> GetOrCreateRenderTarget(ICamera *camera);
         std::vector<Ref<Bloom>> GetOrCreateBlooms(ICamera *camera);

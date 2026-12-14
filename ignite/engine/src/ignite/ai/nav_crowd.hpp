@@ -8,6 +8,7 @@
 
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <unordered_set>
 #include <vector>
 
 namespace ignite
@@ -17,6 +18,7 @@ namespace ignite
         uint64_t id = 0;
         glm::vec3 position = glm::vec3(0.0f);
         glm::vec3 velocity = glm::vec3(0.0f);
+        glm::vec3 desiredVelocity = glm::vec3(0.0f);
         glm::vec3 target = glm::vec3(0.0f);
         float radius = 0.4f;
         float maxSpeed = 4.0f;
@@ -25,6 +27,7 @@ namespace ignite
         float avoidanceWeight = 1.0f;
         bool hasTarget = false;
         bool active = true;
+        bool updatePosition = true;
 
         std::vector<glm::vec3> path;
         size_t pathCursor = 0;
@@ -42,6 +45,9 @@ namespace ignite
         NavCrowdAgent *FindAgent(uint64_t id);
 
         bool SetAgentTarget(uint64_t id, const glm::vec3 &target, const NavMesh *navMesh);
+        void ClearAgentTarget(uint64_t id);
+        void SyncAgentPosition(uint64_t id, const glm::vec3 &pos, const NavMesh *navMesh);
+        void PruneInactiveAgents(const std::unordered_set<uint64_t> &activeIds);
         void Update(float deltaTime, const NavMesh *navMesh);
 
         const std::vector<NavCrowdAgent> &GetAgents() const { return m_Agents; }

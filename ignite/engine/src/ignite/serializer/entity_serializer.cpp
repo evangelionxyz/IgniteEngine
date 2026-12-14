@@ -725,6 +725,7 @@ namespace ignite
                     sr.AddKeyValue("Handle", static_cast<uint64_t>(comp.handle));
                     sr.AddKeyValue("AnimatorHandle", static_cast<uint64_t>(comp.runtimeAnimatorHandle));
                     sr.AddKeyValue("UniqueAnimator", comp.uniqueAnimator);
+                    sr.AddKeyValue("UsePhysicsRootMotion", comp.usePhysicsRootMotion);
                     if (!comp.materialOverrides.empty())
                     {
                         sr.BeginSequence("MaterialOverrides");
@@ -744,6 +745,24 @@ namespace ignite
                         sr.EndMap();
                     }
                     sr.EndSequence();
+
+                    if (comp.footIK.enabled)
+                    {
+                        sr.BeginMap("FootIK");
+                        sr.AddKeyValue("Enabled", comp.footIK.enabled);
+                        sr.AddKeyValue("Weight", comp.footIK.weight);
+                        sr.AddKeyValue("RaycastUpOffset", comp.footIK.raycastUpOffset);
+                        sr.AddKeyValue("RaycastDistance", comp.footIK.raycastDistance);
+                        sr.AddKeyValue("FootHeightOffset", comp.footIK.footHeightOffset);
+                        sr.AddKeyValue("PelvisJoint", comp.footIK.pelvisJoint);
+                        sr.AddKeyValue("LeftHipJoint", comp.footIK.leftHipJoint);
+                        sr.AddKeyValue("LeftKneeJoint", comp.footIK.leftKneeJoint);
+                        sr.AddKeyValue("LeftFootJoint", comp.footIK.leftFootJoint);
+                        sr.AddKeyValue("RightHipJoint", comp.footIK.rightHipJoint);
+                        sr.AddKeyValue("RightKneeJoint", comp.footIK.rightKneeJoint);
+                        sr.AddKeyValue("RightFootJoint", comp.footIK.rightFootJoint);
+                        sr.EndMap();
+                    }
                 }
                 sr.EndMap();
             }
@@ -1039,6 +1058,43 @@ namespace ignite
                     sr.AddKeyValue("PlanetRadius", comp.atmosphereParams.planetRadius);
                     sr.AddKeyValue("AtmosphereRadius", comp.atmosphereParams.atmosphereRadius);
                     sr.AddKeyValue("GroundAlbedo", comp.atmosphereParams.groundAlbedo);
+
+                    sr.BeginMap("VolumetricFog");
+                    {
+                        const auto &vf = comp.volumetricFog;
+                        sr.AddKeyValue("Enabled", vf.enabled);
+                        sr.AddKeyValue("Density", vf.density);
+                        sr.AddKeyValue("Scattering", vf.scattering);
+                        sr.AddKeyValue("Absorption", vf.absorption);
+                        sr.AddKeyValue("Anisotropy", vf.anisotropy);
+                        sr.AddKeyValue("HeightFalloff", vf.heightFalloff);
+                        sr.AddKeyValue("HeightOffset", vf.heightOffset);
+                        sr.AddKeyValue("MaxDistance", vf.maxDistance);
+                        sr.AddKeyValue("LightShaftIntensity", vf.lightShaftIntensity);
+                        sr.AddKeyValue("TemporalBlend", vf.temporalBlend);
+                        sr.AddKeyValue("Albedo", vf.albedo);
+                    }
+                    sr.EndMap();
+
+                    sr.BeginMap("VolumetricClouds");
+                    {
+                        const auto &vc = comp.volumetricClouds;
+                        sr.AddKeyValue("Enabled", vc.enabled);
+                        sr.AddKeyValue("Coverage", vc.coverage);
+                        sr.AddKeyValue("Density", vc.density);
+                        sr.AddKeyValue("BottomAltitude", vc.cloudBottomAltitude);
+                        sr.AddKeyValue("TopAltitude", vc.cloudTopAltitude);
+                        sr.AddKeyValue("Scale", vc.scale);
+                        sr.AddKeyValue("DetailScale", vc.detailScale);
+                        sr.AddKeyValue("WindSpeed", vc.windSpeed);
+                        sr.AddKeyValue("WindDirection", vc.windDirection);
+                        sr.AddKeyValue("SilverLiningIntensity", vc.silverLiningIntensity);
+                        sr.AddKeyValue("AmbientIntensity", vc.ambientIntensity);
+                        sr.AddKeyValue("CloudColor", vc.cloudColor);
+                        sr.AddKeyValue("MaxDistance", vc.maxDistance);
+                        sr.AddKeyValue("TemporalBlend", vc.temporalBlend);
+                    }
+                    sr.EndMap();
                 }
                 sr.EndMap();
             }
@@ -1183,6 +1239,74 @@ namespace ignite
                     sr.AddKeyValue("SpawnRadius", comp.settings.spawnRadius);
                     sr.AddKeyValue("VelocityAlignment", comp.settings.velocityAlignment);
                     sr.AddKeyValue("TextureHandle", static_cast<uint64_t>(comp.settings.textureHandle));
+                }
+                sr.EndMap();
+            }
+
+            // NavMesh Component
+            if (entity.HasComponent<NavMeshComponent>())
+            {
+                const auto &comp = entity.GetComponent<NavMeshComponent>();
+                sr.BeginMap("NavMesh");
+                {
+                    sr.AddKeyValue("AutoBakeOnStart", comp.autoBakeOnStart);
+                    sr.AddKeyValue("DrawDebug", comp.drawDebug);
+                    sr.AddKeyValue("CellSize", comp.settings.cellSize);
+                    sr.AddKeyValue("AgentRadius", comp.settings.agentRadius);
+                    sr.AddKeyValue("AgentHeight", comp.settings.agentHeight);
+                    sr.AddKeyValue("MaxSlopeDegrees", comp.settings.maxSlopeDegrees);
+                    sr.AddKeyValue("MaxStepHeight", comp.settings.maxStepHeight);
+                    sr.AddKeyValue("BoundsMin", comp.settings.boundsMin);
+                    sr.AddKeyValue("BoundsMax", comp.settings.boundsMax);
+                }
+                sr.EndMap();
+            }
+
+            // NavAgent Component
+            if (entity.HasComponent<NavAgentComponent>())
+            {
+                const auto &comp = entity.GetComponent<NavAgentComponent>();
+                sr.BeginMap("NavAgent");
+                {
+                    sr.AddKeyValue("Radius", comp.radius);
+                    sr.AddKeyValue("Height", comp.height);
+                    sr.AddKeyValue("MaxSpeed", comp.maxSpeed);
+                    sr.AddKeyValue("Acceleration", comp.acceleration);
+                    sr.AddKeyValue("StoppingDistance", comp.stoppingDistance);
+                    sr.AddKeyValue("AvoidanceWeight", comp.avoidanceWeight);
+                    sr.AddKeyValue("AutoRotate", comp.autoRotate);
+                    sr.AddKeyValue("UseRootMotion", comp.useRootMotion);
+                    sr.AddKeyValue("AngularSpeed", comp.angularSpeed);
+                    sr.AddKeyValue("DrawDebug", comp.drawDebug);
+                    sr.AddKeyValue("TargetPosition", comp.targetPosition);
+                    sr.AddKeyValue("HasTarget", comp.hasTarget);
+                }
+                sr.EndMap();
+            }
+
+            // BehaviorTree Component
+            if (entity.HasComponent<BehaviorTreeComponent>())
+            {
+                const auto &comp = entity.GetComponent<BehaviorTreeComponent>();
+                sr.BeginMap("BehaviorTree");
+                {
+                    sr.AddKeyValue("Enabled", comp.enabled);
+                    sr.AddKeyValue("TickInterval", comp.tickInterval);
+                    sr.AddKeyValue("TreeName", comp.treeName);
+                }
+                sr.EndMap();
+            }
+
+            // Ragdoll Component
+            if (entity.HasComponent<RagdollComponent>())
+            {
+                const auto &comp = entity.GetComponent<RagdollComponent>();
+                sr.BeginMap("Ragdoll");
+                {
+                    sr.AddKeyValue("Active", comp.active);
+                    sr.AddKeyValue("TotalMass", comp.totalMass);
+                    sr.AddKeyValue("BlendWeight", comp.blendWeight);
+                    sr.AddKeyValue("PhysicsLayer", comp.physicsLayer);
                 }
                 sr.EndMap();
             }
@@ -1591,6 +1715,7 @@ namespace ignite
             if (auto n = node["Handle"]) comp.handle = AssetHandle(n.as<uint64_t>());
             if (auto n = node["AnimatorHandle"]) comp.runtimeAnimatorHandle = AssetHandle(n.as<uint64_t>());
             if (auto n = node["UniqueAnimator"]) comp.uniqueAnimator = n.as<bool>();
+            if (auto n = node["UsePhysicsRootMotion"]) comp.usePhysicsRootMotion = n.as<bool>();
             if (JsonNode overridesNode = node["MaterialOverrides"])
             {
                 for (JsonNode ovNode : overridesNode)
@@ -1607,6 +1732,22 @@ namespace ignite
                     AssetHandle meshHandle = AssetHandle(socketNode["MeshHandle"].as<uint64_t>());
                     comp.socketAttachments[socketName] = meshHandle;
                 }
+            }
+
+            if (JsonNode ikNode = node["FootIK"])
+            {
+                if (auto n = ikNode["Enabled"]) comp.footIK.enabled = n.as<bool>();
+                if (auto n = ikNode["Weight"]) comp.footIK.weight = n.as<float>();
+                if (auto n = ikNode["RaycastUpOffset"]) comp.footIK.raycastUpOffset = n.as<float>();
+                if (auto n = ikNode["RaycastDistance"]) comp.footIK.raycastDistance = n.as<float>();
+                if (auto n = ikNode["FootHeightOffset"]) comp.footIK.footHeightOffset = n.as<float>();
+                if (auto n = ikNode["PelvisJoint"]) comp.footIK.pelvisJoint = n.as<int32_t>();
+                if (auto n = ikNode["LeftHipJoint"]) comp.footIK.leftHipJoint = n.as<int32_t>();
+                if (auto n = ikNode["LeftKneeJoint"]) comp.footIK.leftKneeJoint = n.as<int32_t>();
+                if (auto n = ikNode["LeftFootJoint"]) comp.footIK.leftFootJoint = n.as<int32_t>();
+                if (auto n = ikNode["RightHipJoint"]) comp.footIK.rightHipJoint = n.as<int32_t>();
+                if (auto n = ikNode["RightKneeJoint"]) comp.footIK.rightKneeJoint = n.as<int32_t>();
+                if (auto n = ikNode["RightFootJoint"]) comp.footIK.rightFootJoint = n.as<int32_t>();
             }
         }
 
@@ -1859,6 +2000,41 @@ namespace ignite
             if (auto n = node["PlanetRadius"]) comp.atmosphereParams.planetRadius = n.as<float>();
             if (auto n = node["AtmosphereRadius"]) comp.atmosphereParams.atmosphereRadius = n.as<float>();
             if (auto n = node["GroundAlbedo"]) comp.atmosphereParams.groundAlbedo = n.as<glm::vec3>();
+
+            if (JsonNode vfNode = node["VolumetricFog"])
+            {
+                auto &vf = comp.volumetricFog;
+                if (auto n = vfNode["Enabled"]) vf.enabled = n.as<bool>();
+                if (auto n = vfNode["Density"]) vf.density = n.as<float>();
+                if (auto n = vfNode["Scattering"]) vf.scattering = n.as<float>();
+                if (auto n = vfNode["Absorption"]) vf.absorption = n.as<float>();
+                if (auto n = vfNode["Anisotropy"]) vf.anisotropy = n.as<float>();
+                if (auto n = vfNode["HeightFalloff"]) vf.heightFalloff = n.as<float>();
+                if (auto n = vfNode["HeightOffset"]) vf.heightOffset = n.as<float>();
+                if (auto n = vfNode["MaxDistance"]) vf.maxDistance = n.as<float>();
+                if (auto n = vfNode["LightShaftIntensity"]) vf.lightShaftIntensity = n.as<float>();
+                if (auto n = vfNode["TemporalBlend"]) vf.temporalBlend = n.as<float>();
+                if (auto n = vfNode["Albedo"]) vf.albedo = n.as<glm::vec3>();
+            }
+
+            if (JsonNode vcNode = node["VolumetricClouds"])
+            {
+                auto &vc = comp.volumetricClouds;
+                if (auto n = vcNode["Enabled"]) vc.enabled = n.as<bool>();
+                if (auto n = vcNode["Coverage"]) vc.coverage = n.as<float>();
+                if (auto n = vcNode["Density"]) vc.density = n.as<float>();
+                if (auto n = vcNode["BottomAltitude"]) vc.cloudBottomAltitude = n.as<float>();
+                if (auto n = vcNode["TopAltitude"]) vc.cloudTopAltitude = n.as<float>();
+                if (auto n = vcNode["Scale"]) vc.scale = n.as<float>();
+                if (auto n = vcNode["DetailScale"]) vc.detailScale = n.as<float>();
+                if (auto n = vcNode["WindSpeed"]) vc.windSpeed = n.as<float>();
+                if (auto n = vcNode["WindDirection"]) vc.windDirection = n.as<glm::vec2>();
+                if (auto n = vcNode["SilverLiningIntensity"]) vc.silverLiningIntensity = n.as<float>();
+                if (auto n = vcNode["AmbientIntensity"]) vc.ambientIntensity = n.as<float>();
+                if (auto n = vcNode["CloudColor"]) vc.cloudColor = n.as<glm::vec3>();
+                if (auto n = vcNode["MaxDistance"]) vc.maxDistance = n.as<float>();
+                if (auto n = vcNode["TemporalBlend"]) vc.temporalBlend = n.as<float>();
+            }
         }
 
         // Text Component
@@ -1983,6 +2159,58 @@ namespace ignite
             if (auto n = node["SpawnRadius"]) comp.settings.spawnRadius = n.as<float>();
             if (auto n = node["VelocityAlignment"]) comp.settings.velocityAlignment = n.as<float>();
             if (auto n = node["TextureHandle"]) comp.settings.textureHandle = AssetHandle(n.as<uint64_t>());
+        }
+
+        // NavMesh Component
+        if (JsonNode node = entityNode["NavMesh"])
+        {
+            auto &comp = desEntity.AddComponent<NavMeshComponent>();
+            if (auto n = node["AutoBakeOnStart"]) comp.autoBakeOnStart = n.as<bool>();
+            if (auto n = node["DrawDebug"]) comp.drawDebug = n.as<bool>();
+            if (auto n = node["CellSize"]) comp.settings.cellSize = n.as<float>();
+            if (auto n = node["AgentRadius"]) comp.settings.agentRadius = n.as<float>();
+            if (auto n = node["AgentHeight"]) comp.settings.agentHeight = n.as<float>();
+            if (auto n = node["MaxSlopeDegrees"]) comp.settings.maxSlopeDegrees = n.as<float>();
+            if (auto n = node["MaxStepHeight"]) comp.settings.maxStepHeight = n.as<float>();
+            if (auto n = node["BoundsMin"]) comp.settings.boundsMin = n.as<glm::vec3>();
+            if (auto n = node["BoundsMax"]) comp.settings.boundsMax = n.as<glm::vec3>();
+        }
+
+        // NavAgent Component
+        if (JsonNode node = entityNode["NavAgent"])
+        {
+            auto &comp = desEntity.AddComponent<NavAgentComponent>();
+            if (auto n = node["Radius"]) comp.radius = n.as<float>();
+            if (auto n = node["Height"]) comp.height = n.as<float>();
+            if (auto n = node["MaxSpeed"]) comp.maxSpeed = n.as<float>();
+            if (auto n = node["Acceleration"]) comp.acceleration = n.as<float>();
+            if (auto n = node["StoppingDistance"]) comp.stoppingDistance = n.as<float>();
+            if (auto n = node["AvoidanceWeight"]) comp.avoidanceWeight = n.as<float>();
+            if (auto n = node["AutoRotate"]) comp.autoRotate = n.as<bool>();
+            if (auto n = node["UseRootMotion"]) comp.useRootMotion = n.as<bool>();
+            if (auto n = node["AngularSpeed"]) comp.angularSpeed = n.as<float>();
+            if (auto n = node["DrawDebug"]) comp.drawDebug = n.as<bool>();
+            if (auto n = node["TargetPosition"]) comp.targetPosition = n.as<glm::vec3>();
+            if (auto n = node["HasTarget"]) comp.hasTarget = n.as<bool>();
+        }
+
+        // BehaviorTree Component
+        if (JsonNode node = entityNode["BehaviorTree"])
+        {
+            auto &comp = desEntity.AddComponent<BehaviorTreeComponent>();
+            if (auto n = node["Enabled"]) comp.enabled = n.as<bool>();
+            if (auto n = node["TickInterval"]) comp.tickInterval = n.as<float>();
+            if (auto n = node["TreeName"]) comp.treeName = n.as<std::string>();
+        }
+
+        // Ragdoll Component
+        if (JsonNode node = entityNode["Ragdoll"])
+        {
+            auto &comp = desEntity.AddComponent<RagdollComponent>();
+            if (auto n = node["Active"]) comp.active = n.as<bool>();
+            if (auto n = node["TotalMass"]) comp.totalMass = n.as<float>();
+            if (auto n = node["BlendWeight"]) comp.blendWeight = n.as<float>();
+            if (auto n = node["PhysicsLayer"]) comp.physicsLayer = n.as<uint32_t>();
         }
 
         return desEntity;
