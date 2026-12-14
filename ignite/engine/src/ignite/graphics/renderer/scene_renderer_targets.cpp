@@ -19,20 +19,6 @@ namespace ignite
         if (!camera || width == 0 || height == 0)
             return;
 
-        // Descriptor sets cached for the old attachment views must not be reused
-        // after those views are destroyed. Wait once for this camera resize, then
-        // recreate all of its render targets without one device-wide stall per RT.
-        if (!m_ResizeWaitedThisFrame)
-        {
-            GPUUploadSync::DeviceWaitIdle(m_Device);
-            m_RenderGraphPool.Clear();
-            BindingCache::Clear();
-            ImGui_NRI::ClearTextureCache();
-            m_ResizeWaitedThisFrame = true;
-        }
-
-        ISceneRenderer::ResizeFramebuffer(camera, width, height);
-
         bool isGameCamera = false;
         if (m_Scene)
         {
@@ -57,6 +43,31 @@ namespace ignite
 
         const uint32_t renderWidth = std::max(1u, static_cast<uint32_t>(std::round(static_cast<float>(width) * postProcessing.renderScale)));
         const uint32_t renderHeight = std::max(1u, static_cast<uint32_t>(std::round(static_cast<float>(height) * postProcessing.renderScale)));
+
+        if (auto existingIt = m_RenderTargets.find(camera); existingIt != m_RenderTargets.end())
+        {
+            const auto &existingTarget = existingIt->second;
+            if (existingTarget && existingTarget->compositeRT && existingTarget->sceneRT
+                && existingTarget->compositeRT->GetSize() == glm::uvec2(width, height)
+                && existingTarget->sceneRT->GetSize() == glm::uvec2(renderWidth, renderHeight))
+            {
+                return;
+            }
+        }
+
+        // Descriptor sets cached for the old attachment views must not be reused
+        // after those views are destroyed. Wait once for this camera resize, then
+        // recreate all of its render targets without one device-wide stall per RT.
+        if (!m_ResizeWaitedThisFrame)
+        {
+            GPUUploadSync::DeviceWaitIdle(m_Device);
+            m_RenderGraphPool.Clear();
+            BindingCache::Clear();
+            ImGui_NRI::ClearTextureCache();
+            m_ResizeWaitedThisFrame = true;
+        }
+
+        ISceneRenderer::ResizeFramebuffer(camera, width, height);
 
         m_CompositeBindingSetCache.clear();
         m_DebugGridBindingSetCache.clear();

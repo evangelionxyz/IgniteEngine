@@ -26,6 +26,21 @@ pub struct IgniteSharedSurfaceInfo {
     pub bufferIndex: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IgniteCameraState {
+    pub translation: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov: f32,
+    pub farPlane: f32,
+    pub nearPlane: f32,
+    pub orthoSize: f32,
+    pub distance: f32,
+    pub focusTarget: [f32; 3],
+    pub projectionType: i32,
+}
+
 pub type IgniteLogCallback = Option<unsafe extern "C" fn(level: c_int, message: *const c_char)>;
 pub type IgniteEntitySelectedCallback = Option<unsafe extern "C" fn(uuid: u64, is_multi_select: bool)>;
 pub type IgniteGizmoOperationChangedCallback = Option<unsafe extern "C" fn(op: c_int)>;
@@ -61,6 +76,22 @@ unsafe extern "C" {
     // Editor Camera API
     pub fn Ignite_Camera_SetNavigationMode(mode: c_int);
     pub fn Ignite_Camera_GetNavigationMode() -> c_int;
+    pub fn Ignite_Camera_GetState(out_state: *mut IgniteCameraState) -> bool;
+    pub fn Ignite_Camera_SetState(state: *const IgniteCameraState) -> bool;
+
+    // Scene Renderer Debug & GameSettings API
+    pub fn Ignite_SceneRenderer_GetDebugFlags(
+        show_bounding_box: *mut bool,
+        show_physics_collider: *mut bool,
+        show_entity_names: *mut bool,
+    ) -> bool;
+    pub fn Ignite_SceneRenderer_SetDebugFlags(
+        show_bounding_box: bool,
+        show_physics_collider: bool,
+        show_entity_names: bool,
+    ) -> bool;
+    pub fn Ignite_GameSettings_Load() -> bool;
+    pub fn Ignite_GameSettings_Save() -> bool;
 
     // Viewport & Picking API
     pub fn Ignite_Viewport_PickEntity(
@@ -95,8 +126,10 @@ unsafe extern "C" {
     pub fn Ignite_Viewport_SetSnapValue(op: c_int, value: f32);
     pub fn Ignite_Viewport_GetSnapValue(op: c_int) -> f32;
     pub fn Ignite_Viewport_SetGizmoOperationChangedCallback(callback: IgniteGizmoOperationChangedCallback);
+    pub fn Ignite_Viewport_IsGizmoBeingUsed() -> bool;
 
     // Scene API
+    pub fn Ignite_Scene_GetRevision() -> u64;
     pub fn Ignite_Scene_DeserializeHierarchyJson(filepath: *const c_char) -> *const c_char;
     pub fn Ignite_Scene_GetActiveHierarchyJson() -> *const c_char;
     pub fn Ignite_Scene_Open(filepath: *const c_char) -> bool;
@@ -328,6 +361,8 @@ unsafe extern "C" {
     pub fn Ignite_Editor_Redo() -> bool;
     pub fn Ignite_Editor_CanUndo() -> bool;
     pub fn Ignite_Editor_CanRedo() -> bool;
+    pub fn Ignite_Editor_GetUndoName() -> *const c_char;
+    pub fn Ignite_Editor_GetRedoName() -> *const c_char;
     pub fn Ignite_Window_IsVsyncEnabled() -> bool;
     pub fn Ignite_Window_SetVsyncEnabled(enabled: bool);
 }
@@ -336,6 +371,22 @@ unsafe extern "C" {
 mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn camera_state_matches_cpp_layout() {
+        assert_eq!(size_of::<IgniteCameraState>(), 56);
+        assert_eq!(align_of::<IgniteCameraState>(), 4);
+        assert_eq!(offset_of!(IgniteCameraState, translation), 0);
+        assert_eq!(offset_of!(IgniteCameraState, yaw), 12);
+        assert_eq!(offset_of!(IgniteCameraState, pitch), 16);
+        assert_eq!(offset_of!(IgniteCameraState, fov), 20);
+        assert_eq!(offset_of!(IgniteCameraState, farPlane), 24);
+        assert_eq!(offset_of!(IgniteCameraState, nearPlane), 28);
+        assert_eq!(offset_of!(IgniteCameraState, orthoSize), 32);
+        assert_eq!(offset_of!(IgniteCameraState, distance), 36);
+        assert_eq!(offset_of!(IgniteCameraState, focusTarget), 40);
+        assert_eq!(offset_of!(IgniteCameraState, projectionType), 52);
+    }
 
     #[test]
     fn app_config_matches_cpp_layout() {

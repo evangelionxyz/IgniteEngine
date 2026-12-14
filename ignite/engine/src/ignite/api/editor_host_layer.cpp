@@ -32,6 +32,7 @@
 #include <imgui_internal.h>
 #include <glm/glm.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <algorithm>
 #include <SDL3/SDL_keyboard.h>
@@ -40,6 +41,7 @@ namespace ignite
 {
     namespace
     {
+        std::atomic<uint64_t> s_HostSceneRevision{ 1 };
         AABB ComputeHostEntityBounds(Entity entity)
         {
             if (!entity.IsValid())
@@ -172,21 +174,28 @@ namespace ignite
         Project::CloseActive();
     }
 
+    uint64_t EditorHostLayer::GetSceneRevision()
+    {
+        return s_HostSceneRevision.load(std::memory_order_relaxed);
+    }
+
+    void EditorHostLayer::BumpSceneRevision()
+    {
+        s_HostSceneRevision.fetch_add(1, std::memory_order_relaxed);
+    }
+
     void EditorHostLayer::Resize(uint32_t width, uint32_t height)
     {
-        m_Width = width;
-        m_Height = height;
-        m_EditorCamera.UpdateProjection(width, height);
+        const uint32_t clampedW = std::max(1u, width);
+        const uint32_t clampedH = std::max(1u, height);
+        if (m_Width == clampedW && m_Height == clampedH)
+            return;
 
-        if (DeviceManager *dm = DeviceManager::GetInstance(); dm && dm->IsOffscreen())
-        {
-            if (auto *app = Application::GetInstance(); app && app->GetWindow() && app->GetWindow()->GetWindowHandle())
-            {
-                SDL_SetWindowSize(app->GetWindow()->GetWindowHandle(),
-                    static_cast<int>(std::max(1u, width)),
-                    static_cast<int>(std::max(1u, height)));
-            }
-        }
+        m_Width = clampedW;
+        m_Height = clampedH;
+        m_EditorCamera.UpdateProjection(m_Width, m_Height);
+        m_ResizePending = true;
+        m_ResizeStableFrames = 0;
     }
 
     void EditorHostLayer::OnUpdate(float deltaTime)
@@ -266,6 +275,11 @@ namespace ignite
             }
             m_EditorCamera.UpdateCameraPosition(deltaTime);
             m_EditorCamera.UpdateView();
+
+            if (!imguiLayer)
+            {
+                UpdateHostGizmo();
+            }
         }
     }
 
@@ -277,7 +291,23 @@ namespace ignite
             return;
 
         ICamera *cameraToUse = &m_EditorCamera;
-        m_SceneRenderer->ResizeFramebuffer(cameraToUse, m_Width, m_Height);
+        const float currentRenderScale = glm::clamp(m_SceneRenderer->sceneRenderSettings.renderScale, 0.25f, 1.0f);
+        const bool needsInitialRT = (m_LastAppliedRTWidth == 0 || m_LastAppliedRTHeight == 0 || !m_SceneRenderer->GetRenderTarget(cameraToUse));
+        const bool sizeChanged = (m_LastAppliedRTWidth != m_Width || m_LastAppliedRTHeight != m_Height || m_LastAppliedRenderScale != currentRenderScale);
+        if (needsInitialRT || (sizeChanged && (m_LastAppliedRenderScale != currentRenderScale || !m_ResizePending || ++m_ResizeStableFrames >= 6)))
+        {
+            m_SceneRenderer->ResizeFramebuffer(cameraToUse, m_Width, m_Height);
+            m_LastAppliedRTWidth = m_Width;
+            m_LastAppliedRTHeight = m_Height;
+            m_LastAppliedRenderScale = currentRenderScale;
+            m_ResizePending = false;
+            m_ResizeStableFrames = 0;
+        }
+        else if (!sizeChanged)
+        {
+            m_ResizePending = false;
+            m_ResizeStableFrames = 0;
+        }
         m_SceneRenderer->SetActiveScene(activeScene);
         m_SceneRenderer->BeginFrame();
 
@@ -364,6 +394,7 @@ namespace ignite
         // Update all systems with new scene
         m_SceneRenderer->SetActiveScene(scene);
         GameUISystem::SetSceneContext(scene.get());
+        BumpSceneRevision();
     }
 
     bool EditorHostLayer::SceneNew()
@@ -696,20 +727,23 @@ namespace ignite
                 case Key::Space:
                     CycleGizmoOperation();
                     return true;
-                case Key::Q:
+                case Key::Escape:
                     SetGizmoOperation(static_cast<int>(GizmoOperation::NONE));
                     return true;
-                case Key::W:
-                    SetGizmoOperation(static_cast<int>(GizmoOperation::TRANSLATE));
+                case Key::Q:
+                    SetGizmoOperation(static_cast<int>(GizmoOperation::BOUND_SIZING_2D));
                     return true;
-                case Key::E:
-                    SetGizmoOperation(static_cast<int>(GizmoOperation::ROTATE));
-                    return true;
-                case Key::R:
-                    SetGizmoOperation(static_cast<int>(GizmoOperation::SCALE));
+                case Key::B:
+                    SetGizmoOperation(static_cast<int>(GizmoOperation::BOUND_SIZING_3D));
                     return true;
                 case Key::T:
-                    SetGizmoOperation(static_cast<int>(GizmoOperation::BOUND_SIZING_2D));
+                    SetGizmoOperation(static_cast<int>(GizmoOperation::TRANSLATE));
+                    return true;
+                case Key::R:
+                    SetGizmoOperation(static_cast<int>(GizmoOperation::ROTATE));
+                    return true;
+                case Key::E:
+                    SetGizmoOperation(static_cast<int>(GizmoOperation::SCALE));
                     return true;
                 default:
                     break;
@@ -795,7 +829,7 @@ namespace ignite
         // =============================
         dispatcher.Dispatch<MouseScrolledEvent>([this, &e](MouseScrolledEvent &event)
         {
-            if (e.GetSource() != EventSource::Viewport)
+            if (e.GetSource() != EventSource::Viewport && e.GetSource() != EventSource::Editor)
                 return false;
 
             auto *imguiLayer = Application::GetInstance()->GetImGuiLayer();
@@ -805,7 +839,16 @@ namespace ignite
             if (m_GizmoOperation != GizmoOperation::NONE && (m_Gizmo.IsManipulating() || m_IsGizmoManipulating))
                 return false;
 
-            m_EditorCamera.mouse.scroll = { static_cast<int>(event.GetXOffset()), static_cast<int>(event.GetYOffset()) };
+            auto roundScroll = [](float v) -> int {
+                if (std::abs(v) <= 0.001f)
+                    return 0;
+                int rounded = static_cast<int>(std::round(v));
+                if (rounded == 0)
+                    rounded = (v > 0.0f) ? 1 : -1;
+                return rounded;
+            };
+            m_EditorCamera.mouse.scroll.x += roundScroll(event.GetXOffset());
+            m_EditorCamera.mouse.scroll.y += roundScroll(event.GetYOffset());
             return false;
         });
 
@@ -814,6 +857,9 @@ namespace ignite
         // =============================
         dispatcher.Dispatch<MouseButtonPressedEvent>([this, &e](MouseButtonPressedEvent &event)
         {
+            if (auto *dm = DeviceManager::GetInstance(); dm && dm->IsOffscreen())
+                return false;
+
             if (e.GetSource() != EventSource::Viewport)
                 return false;
 
@@ -905,9 +951,11 @@ namespace ignite
         if (!target || !target->sceneRT)
             return UUID(0);
 
-        Ref<Texture> objectIdTexture = target->sceneRT->GetColorAttachment(1);
+        Ref<Texture> objectIdTexture = (target->msaaSampleCount > 1 && target->objectIdResolveRT)
+            ? target->objectIdResolveRT->GetColorAttachment(0)
+            : target->sceneRT->GetColorAttachment(1);
 
-        if (!objectIdTexture || !objectIdTexture->GetHandle())
+        if (!objectIdTexture || !objectIdTexture->GetHandle() || objectIdTexture->GetCreateInfo().sampleCount > 1)
             return UUID(0);
 
         const int texWidth = objectIdTexture->GetWidth();
@@ -954,7 +1002,7 @@ namespace ignite
                 return;
 
             const auto objectId = static_cast<uint32_t>(static_cast<uint64_t>(id.uuid));
-            if (objectId == pickedObjectId)
+            if (objectId == pickedObjectId && !id.IsInType(EntityType_Folder))
             {
                 pickedEntity = Entity{ e, scene.get() };
             }
@@ -1272,57 +1320,57 @@ namespace ignite
             // Create a default scene
             SceneNew();
         }
+
+        LoadGameSettings();
+    }
+
+    bool EditorHostLayer::LoadGameSettings()
+    {
+        if (!m_ActiveProject || !m_SceneRenderer)
+            return false;
+
+        const std::filesystem::path gameSettingsPath = m_ActiveProject->GetDirectory() / "GameSettings.ign";
+        if (!std::filesystem::exists(gameSettingsPath))
+            return false;
+
+        const bool loaded = m_SceneRenderer->sceneRenderSettings.DeserializeFromFile(gameSettingsPath);
+        if (loaded)
+        {
+            m_SceneRenderer->sceneRenderSettings.SyncToScene(m_ActiveScene.get(), &m_EditorCamera);
+            m_ResizePending = true;
+            m_ResizeStableFrames = 6;
+        }
+        return loaded;
+    }
+
+    bool EditorHostLayer::SaveGameSettings()
+    {
+        if (!m_ActiveProject || !m_SceneRenderer)
+            return false;
+
+        const std::filesystem::path gameSettingsPath = m_ActiveProject->GetDirectory() / "GameSettings.ign";
+        m_SceneRenderer->sceneRenderSettings.SerializeToFile(gameSettingsPath);
+        return true;
     }
 
     void EditorHostLayer::DrawGizmo()
     {
-        constexpr ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse
-            | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus
-            | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove
-            | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
+        if (!m_ActiveScene)
+            return;
+
+        UpdateHostGizmo();
+    }
+
+    void EditorHostLayer::UpdateHostGizmo()
+    {
+        if (!m_ActiveScene)
+            return;
 
         const float vpW = static_cast<float>(std::max(1u, m_Width));
         const float vpH = static_cast<float>(std::max(1u, m_Height));
 
-        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-        ImGui::SetNextWindowSize(ImVec2(vpW, vpH));
-        ImGui::SetNextWindowViewport(ImGui::GetMainViewport()->ID);
-        ImGui::SetNextWindowBgAlpha(0.0f);
-
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-        ImGui::Begin("##main_dockspace", nullptr, windowFlags);
-        ImGuiWindow *window = ImGui::GetCurrentWindow();
-        window->DC.LayoutType = ImGuiLayoutType_Horizontal;
-        window->DC.NavLayerCurrent = ImGuiNavLayer_Menu;
-
-        // Begin GIZMO Manipulation
         auto view = m_EditorCamera.GetView();
         auto &projection = m_EditorCamera.GetProjection();
-
-#if 0
-        // Draw orientation just for Perspective projection
-        if (m_EditorCamera.projectionType != ProjectionType::Orthographic)
-        {
-            constexpr float orientationSize = 80.0f;
-            ImGuiOrientation::internal::config.mSize = orientationSize;
-
-            constexpr float orientationPadding = 25.0f;
-            ImGuiOrientation::config.axisLengthScale = 0.25f;
-            ImGuiOrientation::SetRect
-            (
-                globals::GEditor::EditorViewport.max.x + globals::GEditor::EditorViewport.min.x - orientationSize - orientationPadding,
-                globals::GEditor::EditorViewport.min.y + orientationPadding
-            );
-
-            if (ImGuiOrientation::DrawGizmo(ImGui::GetWindowDrawList(), (float *const)glm::value_ptr(view), glm::value_ptr(projection), 100.0f))
-            {
-                glm::vec3 f = glm::vec3(view[0][2], view[1][2], view[2][2]);
-                m_EditorCamera.pitch = glm::clamp(std::asin(glm::clamp(-f.y, -1.0f, 1.0f)), m_EditorCamera.controls.minPitch, m_EditorCamera.controls.maxPitch);
-                m_EditorCamera.yaw = std::atan2(-f.z, -f.x);
-            }
-        }
-#endif
 
         // Setup gizmo
         GizmoInfo gizmoInfo;
@@ -1332,6 +1380,15 @@ namespace ignite
         gizmoInfo.cameraForward = m_EditorCamera.GetForwardDirection();
         gizmoInfo.cameraType = m_EditorCamera.projectionType;
         gizmoInfo.viewRect = Rect({ 0, 0 }, { vpW, vpH });
+
+        const glm::ivec2 mousePos = InputSystem::GetMousePosition();
+        gizmoInfo.mousePos = glm::vec2(static_cast<float>(mousePos.x), static_cast<float>(mousePos.y));
+        gizmoInfo.mouseDown = InputSystem::IsMouseButtonPressed(Mouse::ButtonLeft);
+        gizmoInfo.viewportHovered = !m_IsCameraNavigating && gizmoInfo.viewRect.Contains(gizmoInfo.mousePos);
+        gizmoInfo.shiftDown = InputSystem::IsModifierPressed(KeyMod::Shift);
+        gizmoInfo.ctrlDown = InputSystem::IsModifierPressed(KeyMod::Control);
+        gizmoInfo.altDown = InputSystem::IsModifierPressed(KeyMod::LeftAlt) || InputSystem::IsModifierPressed(KeyMod::RightAlt);
+        gizmoInfo.hasExplicitInput = true;
 
         gizmoInfo.isSnapping = m_SnapEnabled;
 
@@ -1473,6 +1530,7 @@ namespace ignite
                             });
                     }
                 }
+                m_ActiveScene->UpdateTransforms(0.0f);
             }
 
             // Commit commands when the multi-entity gizmo is released
@@ -1506,6 +1564,7 @@ namespace ignite
                 if (!entries.empty())
                 {
                     CommandManager::AddCommand(CreateScope<ComponentPropertyBatchCommand<TransformComponent>>(m_ActiveScene.get(), std::move(entries)));
+                    BumpSceneRevision();
                 }
             }
         }
@@ -1548,6 +1607,7 @@ namespace ignite
                     tr.local.scale = applyScale ? scale : preservedLocalScale;
                 }
                 tr.dirty = true;
+                m_ActiveScene->UpdateTransforms(0.0f);
 
                 // check if the entity has rigidbody and update its position and rotation in the physics engine
                 if (isPlayOrSimulate)
@@ -1609,6 +1669,7 @@ namespace ignite
                 if (auto it = initialTransforms.find(entity.GetUUID()); it != initialTransforms.end())
                 {
                     CommandManager::AddCommand(CreateScope<ComponentPropertyCommand<TransformComponent>>(m_ActiveScene.get(), entity.GetUUID(), it->second, entity.GetTransform()));
+                    BumpSceneRevision();
                 }
             }
 
@@ -1618,9 +1679,6 @@ namespace ignite
             m_IsGizmoManipulating = false;
             m_IsGizmoBeingUse = false;
         }
-
-        ImGui::End();
-        ImGui::PopStyleVar(2);
     }
 
     void EditorHostLayer::SetNavigationMode(int mode)

@@ -70,10 +70,34 @@ IGN_API void Ignite_AssetManager_SyncFromRust();
 // ======================================
 // Editor Camera API
 // ======================================
+struct IgniteCameraState
+{
+    float translation[3];
+    float yaw;
+    float pitch;
+    float fov;
+    float farPlane;
+    float nearPlane;
+    float orthoSize;
+    float distance;
+    float focusTarget[3];
+    int32_t projectionType;
+};
+
 // Push the editor camera matrices from C# into the native engine each tick.
 // The matrices are column-major float[16] (glm/HLSL convention).
 IGN_API void Ignite_Camera_SetNavigationMode(int mode); // 0 = Orbit, 1 = Fly, 2 = Mode2D
 IGN_API int  Ignite_Camera_GetNavigationMode();
+IGN_API bool Ignite_Camera_GetState(IgniteCameraState *outState);
+IGN_API bool Ignite_Camera_SetState(const IgniteCameraState *state);
+
+// ======================================
+// Scene Renderer Debug & GameSettings API
+// ======================================
+IGN_API bool Ignite_SceneRenderer_GetDebugFlags(bool *showBoundingBox, bool *showPhysicsCollider, bool *showEntityNames);
+IGN_API bool Ignite_SceneRenderer_SetDebugFlags(bool showBoundingBox, bool showPhysicsCollider, bool showEntityNames);
+IGN_API bool Ignite_GameSettings_Load();
+IGN_API bool Ignite_GameSettings_Save();
 
 // ======================================
 // Viewport & Picking API
@@ -109,10 +133,12 @@ IGN_API float    Ignite_Viewport_GetSnapValue(int op);
 
 typedef void (*IgniteGizmoOperationChangedCallback)(int op);
 IGN_API void     Ignite_Viewport_SetGizmoOperationChangedCallback(IgniteGizmoOperationChangedCallback callback);
+IGN_API bool     Ignite_Viewport_IsGizmoBeingUsed();
 
 // ======================================
 // Scene API
 // ======================================
+IGN_API uint64_t    Ignite_Scene_GetRevision();
 IGN_API const char *Ignite_Scene_DeserializeHierarchyJson(const char *filepath);
 IGN_API const char *Ignite_Scene_GetActiveHierarchyJson();
 IGN_API bool        Ignite_Scene_Open(const char *filepath);
@@ -182,6 +208,8 @@ IGN_API bool     Ignite_Editor_Undo();
 IGN_API bool     Ignite_Editor_Redo();
 IGN_API bool     Ignite_Editor_CanUndo();
 IGN_API bool     Ignite_Editor_CanRedo();
+IGN_API const char *Ignite_Editor_GetUndoName();
+IGN_API const char *Ignite_Editor_GetRedoName();
 IGN_API bool     Ignite_Window_IsVsyncEnabled();
 IGN_API void     Ignite_Window_SetVsyncEnabled(bool enabled);
 

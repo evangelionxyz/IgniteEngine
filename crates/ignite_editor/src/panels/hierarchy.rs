@@ -1,21 +1,44 @@
+#![allow(dead_code)]
+
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{
+    App, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Styled, Window,
+    div, prelude::*, px,
+};
 
 use crate::engine::{EngineBridge, HierarchyNodeJson, count_entities_in_tree};
 use crate::panels::inspector::InspectorTarget;
-use crate::theme::{
-    BORDER, BTN_BG, BTN_HOVER, DANGER_BG, DANGER_HOVER, DANGER_TEXT, HEADER_BG, PANEL_BG,
-    PANEL_HEADER_H, PRIMARY_BG, PRIMARY_FG, ROW_H, TEXT, TEXT_DISABLED, TEXT_MUTED,
-    TEXT_SECONDARY, c, font_sm, font_xs,
+use crate::ui::context_menu::MenuItem;
+use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
+use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::modal::ModalState;
+use crate::ui::overlay::OverlayState;
+use crate::ui::text_input::TextInput;
+use crate::ui::theme::{
+    ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_FOLDER, ACCENT_MESH, ACCENT_PHYSICS,
+    ACCENT_PREFAB, ACCENT_SCRIPT_LUA, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, STATUS_WARNING,
+    TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_sm, font_xs,
 };
+use crate::ui::tree_view::{TreeCallbacks, TreeRow, TreeState, render_tree_view};
+
+#[derive(Clone)]
+struct EntityMeta {
+    name: String,
+    parent_uuid: u64,
+    is_active: bool,
+}
 
 pub struct HierarchyPanel {
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
-    collapsed: HashSet<u64>,
+    overlay: Rc<RefCell<OverlayState>>,
+    tree_state: Rc<RefCell<TreeState>>,
+    search_input: Option<Entity<TextInput>>,
+    last_synced_selection: Option<u64>,
+    anchor_uid: Option<u64>,
 }
 
 impl HierarchyPanel {
@@ -26,62 +49,365 @@ impl HierarchyPanel {
         Self {
             engine,
             inspector_target,
-            collapsed: HashSet::new(),
+            overlay: Rc::new(RefCell::new(OverlayState::default())),
+            tree_state: Rc::new(RefCell::new(TreeState::default())),
+            search_input: None,
+            last_synced_selection: None,
+            anchor_uid: None,
         }
+    }
+
+    pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
+        self.overlay = overlay;
+    }
+
+    pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
+        self.search_input
+            .as_ref()
+            .map(|e| vec![e.read(cx).focus_handle.clone()])
+            .unwrap_or_default()
+    }
+
+    fn ensure_search(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
+        if let Some(ent) = &self.search_input {
+            return ent.clone();
+        }
+        let ent = cx.new(|cx| {
+            TextInput::new("Search entities...", cx)
+                .with_leading_icon(Icon::Search)
+                .with_clearable(true)
+                .with_compact(true)
+        });
+        self.search_input = Some(ent.clone());
+        ent
+    }
+
+    pub fn open_rename_modal(
+        engine: Rc<RefCell<EngineBridge>>,
+        overlay: Rc<RefCell<OverlayState>>,
+        uid: u64,
+        current_name: String,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let modal = ModalState::prompt(
+            "Rename Entity",
+            "Enter a new entity name:",
+            "Entity name",
+            current_name,
+            "Rename",
+            move |new_name, _, cx| {
+                let trimmed = new_name.trim();
+                if !trimmed.is_empty() {
+                    engine.borrow().rename_entity(uid, trimmed);
+                    cx.refresh_windows();
+                }
+            },
+            window,
+            cx,
+        );
+        overlay.borrow_mut().open_modal(modal);
+        cx.refresh_windows();
     }
 
     pub fn render_panel(
         &mut self,
         hierarchy: &[HierarchyNodeJson],
         selected_uuid: Option<u64>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let total = count_entities_in_tree(hierarchy);
+        if selected_uuid != self.last_synced_selection {
+            self.last_synced_selection = selected_uuid;
+            let mut st = self.tree_state.borrow_mut();
+            st.selected.clear();
+            if let Some(uid) = selected_uuid {
+                st.selected.insert(uid);
+                self.anchor_uid = Some(uid);
+            }
+        }
 
-        let mut flat_rows: Vec<(u64, String, bool, usize, bool, bool)> = Vec::new();
-        self.flatten_tree(hierarchy, 0, &mut flat_rows);
+        let search_ent = self.ensure_search(cx);
+        let filter_query = search_ent.read(cx).value.trim().to_ascii_lowercase();
+        let search_el = search_ent.update(cx, |ti, cx| ti.render_input(window, cx));
 
-        let header_btn = |id: &'static str, label: &'static str, danger: bool| {
-            div()
-                .id(id)
-                .h(px(18.0))
-                .px_1p5()
-                .flex()
-                .items_center()
-                .text_size(font_xs())
-                .cursor_pointer()
-                .bg(c(if danger { DANGER_BG } else { BTN_BG }))
-                .border_1()
-                .border_color(c(BORDER))
-                .text_color(c(if danger { DANGER_TEXT } else { TEXT_SECONDARY }))
-                .hover(move |s| {
-                    s.bg(c(if danger { DANGER_HOVER } else { BTN_HOVER }))
-                        .text_color(c(TEXT))
-                })
-                .child(label)
+        let total_entities = count_entities_in_tree(hierarchy);
+        let mut flat: Vec<TreeRow> = Vec::new();
+        let mut meta_map: HashMap<u64, EntityMeta> = HashMap::new();
+        {
+            let st = self.tree_state.borrow();
+            flatten_tree(hierarchy, 0, 0, &st.collapsed, &filter_query, &mut flat, &mut meta_map);
+        }
+        let ordered_uids: Vec<u64> = flat.iter().map(|r| r.id).collect();
+        let meta_rc = Rc::new(meta_map);
+
+        let eng_select = self.engine.clone();
+        let tgt_select = self.inspector_target.clone();
+        let st_select = self.tree_state.clone();
+
+        let st_collapse = self.tree_state.clone();
+        let eng_focus = self.engine.clone();
+        let eng_drop = self.engine.clone();
+        let meta_drop = meta_rc.clone();
+
+        let eng_ctx = self.engine.clone();
+        let tgt_ctx = self.inspector_target.clone();
+        let ov_ctx = self.overlay.clone();
+        let meta_ctx = meta_rc.clone();
+
+        let eng_ctx_key = self.engine.clone();
+        let ov_key = self.overlay.clone();
+        let meta_key = meta_rc.clone();
+        let tgt_key = self.inspector_target.clone();
+
+        let callbacks = TreeCallbacks {
+            on_select: Rc::new(move |uid, ctrl, shift, _, cx| {
+                let mut st = st_select.borrow_mut();
+                if shift && !st.selected.is_empty() {
+                    let anchor = st.selected.iter().next().copied().unwrap_or(uid);
+                    let a_pos = ordered_uids.iter().position(|&id| id == anchor);
+                    let b_pos = ordered_uids.iter().position(|&id| id == uid);
+                    if let (Some(a), Some(b)) = (a_pos, b_pos) {
+                        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                        for &id in &ordered_uids[lo..=hi] {
+                            st.selected.insert(id);
+                        }
+                    } else {
+                        st.selected.insert(uid);
+                    }
+                } else if ctrl {
+                    if !st.selected.remove(&uid) {
+                        st.selected.insert(uid);
+                    }
+                } else {
+                    st.selected.clear();
+                    st.selected.insert(uid);
+                }
+                let selected_vec: Vec<u64> = st.selected.iter().copied().collect();
+                drop(st);
+
+                if selected_vec.len() == 1 {
+                    let single = selected_vec[0];
+                    eng_select.borrow_mut().select_entity(Some(single));
+                    *tgt_select.borrow_mut() = InspectorTarget::Entity(single);
+                } else if selected_vec.is_empty() {
+                    eng_select.borrow_mut().select_entity(None);
+                    *tgt_select.borrow_mut() = InspectorTarget::None;
+                } else {
+                    eng_select.borrow_mut().select_entities(&selected_vec);
+                    *tgt_select.borrow_mut() = InspectorTarget::Entity(uid);
+                }
+                cx.refresh_windows();
+            }),
+            on_toggle_collapse: Rc::new(move |uid, _, cx| {
+                let mut st = st_collapse.borrow_mut();
+                if !st.collapsed.remove(&uid) {
+                    st.collapsed.insert(uid);
+                }
+                cx.refresh_windows();
+            }),
+            on_activate: Rc::new(move |_uid, _, cx| {
+                eng_focus.borrow().focus_on_position([0.0, 0.0, 0.0]);
+                cx.refresh_windows();
+            }),
+            on_context_menu: Rc::new(move |opt_uid, pos, window, cx| {
+                let eng = eng_ctx.clone();
+                let tgt = tgt_ctx.clone();
+                let ov = ov_ctx.clone();
+                let meta = meta_ctx.clone();
+
+                let items = if let Some(uid) = opt_uid {
+                    let info = meta.get(&uid).cloned();
+                    let current_name = info
+                        .as_ref()
+                        .map(|m| m.name.clone())
+                        .unwrap_or_else(|| "Entity".to_string());
+                    let is_active = info.as_ref().map(|m| m.is_active).unwrap_or(true);
+
+                    let e_child = eng.clone();
+                    let t_child = tgt.clone();
+                    let e_fld = eng.clone();
+                    let t_fld = tgt.clone();
+                    let e_dup = eng.clone();
+                    let t_dup = tgt.clone();
+                    let e_ren = eng.clone();
+                    let o_ren = ov.clone();
+                    let name_ren = current_name.clone();
+                    let e_act = eng.clone();
+                    let e_del = eng.clone();
+                    let t_del = tgt.clone();
+
+                    vec![
+                        MenuItem::action("Create Child Entity", move |_, cx| {
+                            if let Some(id) = e_child.borrow_mut().create_entity("Entity", uid) {
+                                *t_child.borrow_mut() = InspectorTarget::Entity(id);
+                            }
+                            cx.refresh_windows();
+                        })
+                        .with_icon(Icon::Plus, None),
+                        MenuItem::action("Create Child Folder", move |_, cx| {
+                            if let Some(id) = e_fld.borrow_mut().create_entity("Folder", uid) {
+                                *t_fld.borrow_mut() = InspectorTarget::Entity(id);
+                            }
+                            cx.refresh_windows();
+                        })
+                        .with_icon(Icon::FolderPlus, None),
+                        MenuItem::Separator,
+                        MenuItem::action("Duplicate", move |_, cx| {
+                            if let Some(id) = e_dup.borrow_mut().duplicate_entity(uid) {
+                                *t_dup.borrow_mut() = InspectorTarget::Entity(id);
+                            }
+                            cx.refresh_windows();
+                        })
+                        .with_icon(Icon::Copy, None)
+                        .with_shortcut("Ctrl+D"),
+                        MenuItem::action("Rename...", move |win, cx| {
+                            HierarchyPanel::open_rename_modal(
+                                e_ren.clone(),
+                                o_ren.clone(),
+                                uid,
+                                name_ren.clone(),
+                                win,
+                                cx,
+                            );
+                        })
+                        .with_icon(Icon::Pencil, None)
+                        .with_shortcut("F2"),
+                        MenuItem::toggle("Active", is_active, move |_, cx| {
+                            e_act.borrow().set_entity_active(uid, !is_active);
+                            cx.refresh_windows();
+                        }),
+                        MenuItem::Separator,
+                        MenuItem::action("Delete", move |_, cx| {
+                            if e_del.borrow_mut().delete_entity(uid) {
+                                *t_del.borrow_mut() = InspectorTarget::None;
+                            }
+                            cx.refresh_windows();
+                        })
+                        .with_icon(Icon::Trash2, None)
+                        .with_shortcut("Del")
+                        .destructive(),
+                    ]
+                } else {
+                    let e_ent = eng.clone();
+                    let t_ent = tgt.clone();
+                    let e_fld = eng.clone();
+                    let t_fld = tgt.clone();
+                    vec![
+                        MenuItem::action("Create Empty Entity", move |_, cx| {
+                            if let Some(id) = e_ent.borrow_mut().create_entity("Entity", 0) {
+                                *t_ent.borrow_mut() = InspectorTarget::Entity(id);
+                            }
+                            cx.refresh_windows();
+                        })
+                        .with_icon(Icon::Plus, None),
+                        MenuItem::action("Create Folder", move |_, cx| {
+                            if let Some(id) = e_fld.borrow_mut().create_entity("Folder", 0) {
+                                *t_fld.borrow_mut() = InspectorTarget::Entity(id);
+                            }
+                            cx.refresh_windows();
+                        })
+                        .with_icon(Icon::FolderPlus, None),
+                    ]
+                };
+
+                let _ = window;
+                ov.borrow_mut().open_context_menu(pos, items);
+                cx.refresh_windows();
+            }),
+            on_drop: Some(Rc::new(move |dragged_ids, target_uid, drop_pos, _, cx| {
+                let new_parent = match drop_pos {
+                    crate::ui::tree_view::DropPosition::Inside => target_uid,
+                    crate::ui::tree_view::DropPosition::Above
+                    | crate::ui::tree_view::DropPosition::Below => meta_drop
+                        .get(&target_uid)
+                        .map(|m| m.parent_uuid)
+                        .unwrap_or(0),
+                };
+                let eng = eng_drop.borrow();
+                for id in dragged_ids {
+                    if id != new_parent {
+                        eng.reparent_entity(id, new_parent);
+                    }
+                }
+                cx.refresh_windows();
+            })),
+            on_rename_commit: None,
+            on_rename_cancel: None,
         };
 
+        let empty_msg = if filter_query.is_empty() {
+            "No entities in scene."
+        } else {
+            "No matching entities."
+        };
+        let tree_el = render_tree_view(
+            "hierarchy-tree",
+            flat,
+            &self.tree_state,
+            empty_msg,
+            callbacks,
+            window,
+            cx,
+        );
+
+        let st_key = self.tree_state.clone();
+
         div()
+            .id("hierarchy-panel")
+            .size_full()
             .flex()
             .flex_col()
-            .size_full()
             .bg(c(PANEL_BG))
+            .font_family(FONT_UI)
+            .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "f2" {
+                    let sel = st_key.borrow().selected.iter().next().copied();
+                    if let Some(uid) = sel {
+                        cx.stop_propagation();
+                        let name = meta_key
+                            .get(&uid)
+                            .map(|m| m.name.clone())
+                            .unwrap_or_else(|| "Entity".to_string());
+                        HierarchyPanel::open_rename_modal(
+                            eng_ctx_key.clone(),
+                            ov_key.clone(),
+                            uid,
+                            name,
+                            window,
+                            cx,
+                        );
+                    }
+                } else if ev.keystroke.key == "delete" {
+                    let sel: Vec<u64> = st_key.borrow().selected.iter().copied().collect();
+                    if !sel.is_empty() {
+                        cx.stop_propagation();
+                        let mut eng = eng_ctx_key.borrow_mut();
+                        for uid in sel {
+                            eng.delete_entity(uid);
+                        }
+                        *tgt_key.borrow_mut() = InspectorTarget::None;
+                        cx.refresh_windows();
+                    }
+                }
+            })
+            // Header
             .child(
                 div()
+                    .h(px(30.0))
+                    .px_2()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .h(px(PANEL_HEADER_H))
-                    .px_2p5()
                     .bg(c(HEADER_BG))
                     .border_b_1()
-                    .border_color(c(BORDER))
+                    .border_color(c(BORDER_SUBTLE))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_1p5()
+                            .child(lucide_icon(Icon::Layers, 13.0, ACCENT_CAMERA))
                             .child(
                                 div()
                                     .text_size(font_sm())
@@ -93,7 +419,7 @@ impl HierarchyPanel {
                                 div()
                                     .text_size(font_xs())
                                     .text_color(c(TEXT_MUTED))
-                                    .child(format!("({total})")),
+                                    .child(format!("({total_entities})")),
                             ),
                     )
                     .child(
@@ -102,153 +428,182 @@ impl HierarchyPanel {
                             .items_center()
                             .gap_1()
                             .child(
-                                header_btn("hierarchy-add-entity", "+ Entity", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        let parent = selected_uuid.unwrap_or(0);
-                                        if let Some(new_id) =
-                                            this.engine.borrow_mut().create_entity("Entity", parent)
+                                ui_button(
+                                    "hier-add-entity",
+                                    "Entity",
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Xs,
+                                    Some(Icon::Plus),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let parent = this.engine.borrow().selected_entity.unwrap_or(0);
+                                    if let Some(id) =
+                                        this.engine.borrow_mut().create_entity("Entity", parent)
+                                    {
+                                        *this.inspector_target.borrow_mut() =
+                                            InspectorTarget::Entity(id);
+                                    }
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                icon_button("hier-add-folder", Icon::FolderPlus, false, 20.0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(id) =
+                                            this.engine.borrow_mut().create_entity("Folder", 0)
                                         {
                                             *this.inspector_target.borrow_mut() =
-                                                InspectorTarget::Entity(new_id);
+                                                InspectorTarget::Entity(id);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                icon_button("hier-dup", Icon::Copy, false, 20.0).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        let sel = this.engine.borrow().selected_entity;
+                                        if let Some(uid) = sel {
+                                            if let Some(new_id) =
+                                                this.engine.borrow_mut().duplicate_entity(uid)
+                                            {
+                                                *this.inspector_target.borrow_mut() =
+                                                    InspectorTarget::Entity(new_id);
+                                            }
                                         }
                                         cx.notify();
                                     }),
                                 ),
                             )
-                            .when_some(selected_uuid, |this, uuid| {
-                                this.child(
-                                    header_btn("hierarchy-dup-entity", "Dup", false).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            if let Some(new_id) =
-                                                this.engine.borrow_mut().duplicate_entity(uuid)
-                                            {
-                                                *this.inspector_target.borrow_mut() =
-                                                    InspectorTarget::Entity(new_id);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ),
+                            .child(
+                                ui_button(
+                                    "hier-del",
+                                    "",
+                                    ButtonVariant::Destructive,
+                                    ButtonSize::IconSm,
+                                    Some(Icon::Trash2),
                                 )
-                                .child(
-                                    header_btn("hierarchy-del-entity", "Del", true).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            if this.engine.borrow_mut().delete_entity(uuid) {
-                                                *this.inspector_target.borrow_mut() =
-                                                    InspectorTarget::None;
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ),
-                                )
-                            }),
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let sel = this.engine.borrow().selected_entity;
+                                    if let Some(uid) = sel {
+                                        if this.engine.borrow_mut().delete_entity(uid) {
+                                            *this.inspector_target.borrow_mut() =
+                                                InspectorTarget::None;
+                                        }
+                                    }
+                                    cx.notify();
+                                })),
+                            ),
                     ),
             )
+            // Search filter row
             .child(
                 div()
-                    .id("hierarchy-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_1()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .when(flat_rows.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .p_2()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT_MUTED))
-                                .child("No entities in active scene."),
-                        )
-                    })
-                    .children(flat_rows.into_iter().enumerate().map(
-                        |(idx, (uuid, name, is_active, depth, has_children, is_collapsed))| {
-                            let is_selected = selected_uuid == Some(uuid);
-                            let indent = px(4.0 + (depth as f32) * 12.0);
-                            let label = if name.is_empty() {
-                                format!("Entity {uuid}")
-                            } else {
-                                name
-                            };
-
-                            div()
-                                .id(("hierarchy-row", idx))
-                                .h(px(ROW_H))
-                                .pl(indent)
-                                .pr_1p5()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .text_size(font_sm())
-                                .cursor_pointer()
-                                .bg(c(if is_selected { PRIMARY_BG } else { PANEL_BG }))
-                                .text_color(c(if is_selected {
-                                    PRIMARY_FG
-                                } else if is_active {
-                                    TEXT_SECONDARY
-                                } else {
-                                    TEXT_DISABLED
-                                }))
-                                .hover(|s| {
-                                    if is_selected {
-                                        s
-                                    } else {
-                                        s.bg(c(BTN_BG)).text_color(c(TEXT))
-                                    }
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.engine.borrow_mut().select_entity(Some(uuid));
-                                    *this.inspector_target.borrow_mut() =
-                                        InspectorTarget::Entity(uuid);
-                                    cx.notify();
-                                }))
-                                .child(if has_children {
-                                    div()
-                                        .id(("hierarchy-toggle", idx))
-                                        .w(px(14.0))
-                                        .h(px(14.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(font_xs())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if !this.collapsed.remove(&uuid) {
-                                                this.collapsed.insert(uuid);
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(if is_collapsed { ">" } else { "v" })
-                                        .into_any_element()
-                                } else {
-                                    div().w(px(14.0)).into_any_element()
-                                })
-                                .child(div().flex_1().truncate().child(label))
-                        },
-                    )),
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .bg(c(PANEL_BG))
+                    .child(search_el),
             )
+            // Virtualized tree body
+            .child(div().flex_1().min_h_0().child(tree_el))
     }
+}
 
-    fn flatten_tree(
-        &self,
-        nodes: &[HierarchyNodeJson],
-        depth: usize,
-        out: &mut Vec<(u64, String, bool, usize, bool, bool)>,
-    ) {
-        for node in nodes {
-            let has_children = !node.children.is_empty();
-            let is_collapsed = self.collapsed.contains(&node.raw_id);
-            out.push((
+fn entity_icon_and_tint(node: &HierarchyNodeJson) -> (Icon, u32) {
+    let mut comp_types: Vec<&str> = Vec::new();
+    for c_val in &node.components {
+        if let Some(t) = c_val.get("type").and_then(|v| v.as_str()) {
+            comp_types.push(t);
+        }
+    }
+    let has = |name: &str| comp_types.iter().any(|&t| t == name);
+
+    if has("Camera") {
+        (Icon::Camera, ACCENT_CAMERA)
+    } else if has("DirectionalLight") || has("PointLight") || has("SpotLight") || has("PointLight2D")
+    {
+        (Icon::Sun, STATUS_WARNING)
+    } else if has("WorldEnvironment") {
+        (Icon::Globe, ACCENT_ENVIRONMENT)
+    } else if has("AudioSource") {
+        (Icon::Volume2, ACCENT_AUDIO)
+    } else if has("StaticMesh") || has("SkeletalMesh") {
+        (Icon::Box, ACCENT_MESH)
+    } else if has("Sprite2D") || has("Circle2D") {
+        (Icon::Image, ACCENT_PREFAB)
+    } else if has("LuaScript") || has("Script") || has("CSharpScript") {
+        (Icon::Code, ACCENT_SCRIPT_LUA)
+    } else if has("Rigidbody") || has("Rigidbody2D") || has("CharacterController") {
+        (Icon::Shield, ACCENT_PHYSICS)
+    } else if !node.children.is_empty() && comp_types.len() <= 1 {
+        (Icon::Folder, ACCENT_FOLDER)
+    } else {
+        (Icon::Layers, TEXT_SECONDARY)
+    }
+}
+
+fn node_matches_filter(node: &HierarchyNodeJson, query: &str) -> bool {
+    if query.is_empty() || node.name.to_ascii_lowercase().contains(query) {
+        return true;
+    }
+    node.children.iter().any(|c| node_matches_filter(c, query))
+}
+
+fn flatten_tree(
+    nodes: &[HierarchyNodeJson],
+    parent_uuid: u64,
+    depth: usize,
+    collapsed: &std::collections::HashSet<u64>,
+    filter_query: &str,
+    out: &mut Vec<TreeRow>,
+    meta: &mut HashMap<u64, EntityMeta>,
+) {
+    for node in nodes {
+        let name = if node.name.is_empty() {
+            format!("Entity {}", node.raw_id)
+        } else {
+            node.name.clone()
+        };
+        meta.insert(
+            node.raw_id,
+            EntityMeta {
+                name: name.clone(),
+                parent_uuid,
+                is_active: node.is_active,
+            },
+        );
+        if !filter_query.is_empty() && !node_matches_filter(node, filter_query) {
+            continue;
+        }
+        let has_children = !node.children.is_empty();
+        let is_collapsed = filter_query.is_empty() && collapsed.contains(&node.raw_id);
+        let (icon, tint) = entity_icon_and_tint(node);
+        let badge = if node.is_active { None } else { Some("off".to_string()) };
+
+        out.push(TreeRow {
+            id: node.raw_id,
+            label: name,
+            icon,
+            icon_color: if node.is_active { tint } else { TEXT_MUTED },
+            badge,
+            depth,
+            has_children,
+            is_collapsed,
+            is_dimmed: !node.is_active,
+            accent_label: None,
+        });
+
+        if has_children && !is_collapsed {
+            flatten_tree(
+                &node.children,
                 node.raw_id,
-                node.name.clone(),
-                node.is_active,
-                depth,
-                has_children,
-                is_collapsed,
-            ));
-            if has_children && !is_collapsed {
-                self.flatten_tree(&node.children, depth + 1, out);
-            }
+                depth + 1,
+                collapsed,
+                filter_query,
+                out,
+                meta,
+            );
         }
     }
 }

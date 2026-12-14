@@ -1,24 +1,36 @@
+#![allow(dead_code)]
+
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Styled, Window, div, prelude::*, px,
+    div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Styled, Window,
 };
 use serde_json::Value;
 
-use crate::engine::{
-    ADDABLE_COMPONENTS, EngineBridge, HierarchyNodeJson, comp_type_from_str,
+use crate::engine::{comp_type_from_str, EngineBridge, HierarchyNodeJson, ADDABLE_COMPONENTS};
+use crate::ui::context_menu::MenuItem;
+use crate::ui::controls::{
+    collapsible_card, color_swatch, icon_button, segmented_pill, ui_badge, ui_button, ui_switch,
+    ButtonSize, ButtonVariant,
 };
-use crate::theme::{
-    BORDER, BTN_BG, BTN_HOVER, DANGER_BG, DANGER_HOVER, DANGER_TEXT, HEADER_BG, INPUT_BG,
-    PANEL_BG, PANEL_HEADER_H, POPOVER_BG, PRIMARY_BG, PRIMARY_FG, SURFACE, TEXT, TEXT_MUTED,
-    TEXT_SECONDARY, c, font_md, font_sm, font_xs,
+use crate::ui::icons::{lucide_icon, Icon};
+use crate::ui::numeric_input::{
+    format_compact_float, render_axis_tag, render_numeric_box, InlineNumericEditor,
+};
+use crate::ui::overlay::OverlayState;
+use crate::ui::text_input::TextInput;
+use crate::ui::theme::{
+    c, font_md, font_sm, font_xs, ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_MATERIAL,
+    ACCENT_MESH, ACCENT_PHYSICS, ACCENT_PREFAB, ACCENT_SCRIPT_LUA, AXIS_W, AXIS_X, AXIS_Y, AXIS_Z,
+    BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
+    POPOVER_BG, RADIUS_MD, RADIUS_SM, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum InspectorTarget {
     None,
     Entity(u64),
@@ -26,18 +38,23 @@ pub enum InspectorTarget {
 }
 
 struct ActiveScrub {
+    key: String,
     start_x: f32,
     start_val: f32,
     step: f32,
+    did_drag: bool,
     apply: Rc<dyn Fn(f32)>,
 }
 
 pub struct InspectorPanel {
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
+    overlay: Rc<RefCell<OverlayState>>,
     collapsed_components: HashSet<String>,
     show_add_component: bool,
-    active_scrub: Option<ActiveScrub>,
+    active_scrub: Rc<RefCell<Option<ActiveScrub>>>,
+    numeric_editor: Rc<RefCell<Option<(String, Entity<InlineNumericEditor>)>>>,
+    name_input: Option<(u64, String, Entity<TextInput>)>,
 }
 
 impl InspectorPanel {
@@ -48,82 +65,219 @@ impl InspectorPanel {
         Self {
             engine,
             inspector_target,
+            overlay: Rc::new(RefCell::new(OverlayState::default())),
             collapsed_components: HashSet::new(),
             show_add_component: false,
-            active_scrub: None,
+            active_scrub: Rc::new(RefCell::new(None)),
+            numeric_editor: Rc::new(RefCell::new(None)),
+            name_input: None,
         }
+    }
+
+    pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
+        self.overlay = overlay;
+    }
+
+    pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut out = Vec::new();
+        if let Some((_, _, ent)) = &self.name_input {
+            out.push(ent.read(cx).focus_handle.clone());
+        }
+        if let Some((_, num_ent)) = &*self.numeric_editor.borrow() {
+            out.push(num_ent.read(cx).focus_handle.clone());
+        }
+        out
+    }
+
+    pub fn handle_root_mouse_move(&self, pos: Point<Pixels>, cx: &mut App) {
+        let mut scrub_ref = self.active_scrub.borrow_mut();
+        if let Some(scrub) = scrub_ref.as_mut() {
+            let dx = f32::from(pos.x) - scrub.start_x;
+            if !scrub.did_drag && dx.abs() >= 3.0 {
+                scrub.did_drag = true;
+            }
+            if scrub.did_drag {
+                let next = scrub.start_val + dx * scrub.step;
+                (scrub.apply)(next);
+                cx.refresh_windows();
+            }
+        }
+    }
+
+    pub fn handle_root_mouse_up(&self, window: &mut Window, cx: &mut App) -> bool {
+        let finished = self.active_scrub.borrow_mut().take();
+        if let Some(scrub) = finished {
+            if !scrub.did_drag {
+                let key = scrub.key.clone();
+                let apply = scrub.apply.clone();
+                let ent = cx.new(|cx| {
+                    InlineNumericEditor::new(
+                        key.clone(),
+                        scrub.start_val,
+                        false,
+                        None,
+                        Rc::new(move |val, _| apply(val)),
+                        window,
+                        cx,
+                    )
+                });
+                *self.numeric_editor.borrow_mut() = Some((key, ent));
+            }
+            cx.refresh_windows();
+            return true;
+        }
+        false
+    }
+
+    fn sync_name_input(
+        &mut self,
+        uuid: u64,
+        current_name: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextInput> {
+        let need_rebuild = match &self.name_input {
+            Some((prev_id, prev_synced, ent)) => {
+                if *prev_id != uuid {
+                    true
+                } else if prev_synced != current_name
+                    && !ent.read(cx).focus_handle.is_focused(window)
+                {
+                    ent.update(cx, |ti, _| ti.set_value(current_name.to_string()));
+                    false
+                } else {
+                    false
+                }
+            }
+            None => true,
+        };
+
+        if let Some((_, prev_synced, ent)) = &mut self.name_input {
+            if !need_rebuild {
+                *prev_synced = current_name.to_string();
+                return ent.clone();
+            }
+        }
+
+        let eng = self.engine.clone();
+        let init_name = current_name.to_string();
+        let ent = cx.new(|cx| {
+            TextInput::new("Entity name", cx)
+                .with_value(init_name)
+                .with_compact(true)
+                .on_submit(move |val, _, cx| {
+                    let clean = val.trim();
+                    if !clean.is_empty() {
+                        eng.borrow().rename_entity(uuid, clean);
+                        cx.refresh_windows();
+                    }
+                })
+        });
+        self.name_input = Some((uuid, current_name.to_string(), ent.clone()));
+        ent
     }
 
     pub fn render_panel(
         &mut self,
         selected_entity: Option<&HierarchyNodeJson>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let target = self.inspector_target.borrow().clone();
-
-        let body: AnyElement = match (&target, selected_entity) {
-            (InspectorTarget::Asset(path), _) => self.render_asset_inspector(path, cx),
-            (_, Some(node)) => self.render_entity_inspector(node, cx),
-            _ => div()
-                .p_3()
-                .text_size(font_xs())
-                .text_color(c(TEXT_MUTED))
-                .child("Select an entity or asset to inspect.")
-                .into_any_element(),
+        let subtitle = match &target {
+            InspectorTarget::None => "Nothing Selected",
+            InspectorTarget::Entity(_) => "Entity",
+            InspectorTarget::Asset(_) => "Asset",
         };
 
-        let header_subtitle = match (&target, selected_entity) {
-            (InspectorTarget::Asset(_), _) => "Asset",
-            (_, Some(_)) => "Entity",
-            _ => "Empty",
+        let body: AnyElement = match &target {
+            InspectorTarget::Entity(_) => {
+                if let Some(node) = selected_entity {
+                    self.render_entity_inspector(node, window, cx)
+                } else {
+                    div()
+                        .p_4()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child("Select an entity in Viewport or Hierarchy.")
+                        .into_any_element()
+                }
+            }
+            InspectorTarget::Asset(path) => self.render_asset_inspector(path, cx),
+            InspectorTarget::None => {
+                if let Some(node) = selected_entity {
+                    self.render_entity_inspector(node, window, cx)
+                } else {
+                    div()
+                        .p_4()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child("Select an entity or asset to inspect.")
+                        .into_any_element()
+                }
+            }
         };
+
+        let scrub_move = self.active_scrub.clone();
+        let self_move = self.active_scrub.clone();
+        let num_move = scrub_move;
+        let _ = num_move;
 
         div()
-            .id("inspector-root")
-            .relative()
+            .id("inspector-panel")
+            .size_full()
             .flex()
             .flex_col()
-            .size_full()
             .bg(c(PANEL_BG))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if let Some(scrub) = &this.active_scrub {
+            .font_family(FONT_UI)
+            .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                let mut scrub_ref = self_move.borrow_mut();
+                if let Some(scrub) = scrub_ref.as_mut() {
                     let dx = f32::from(ev.position.x) - scrub.start_x;
-                    let val = scrub.start_val + dx * scrub.step;
-                    (scrub.apply)(val);
-                    cx.notify();
+                    if !scrub.did_drag && dx.abs() >= 3.0 {
+                        scrub.did_drag = true;
+                    }
+                    if scrub.did_drag {
+                        let next = scrub.start_val + dx * scrub.step;
+                        (scrub.apply)(next);
+                        cx.refresh_windows();
+                    }
                 }
-            }))
+            })
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
-                    this.active_scrub = None;
+                cx.listener(|this, _, window, cx| {
+                    this.handle_root_mouse_up(window, cx);
                 }),
             )
+            // Panel header
             .child(
                 div()
+                    .h(px(30.0))
+                    .px_2p5()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .h(px(PANEL_HEADER_H))
-                    .px_2p5()
                     .bg(c(HEADER_BG))
                     .border_b_1()
-                    .border_color(c(BORDER))
+                    .border_color(c(BORDER_SUBTLE))
                     .child(
                         div()
-                            .text_size(font_sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT))
-                            .child("Inspector"),
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(lucide_icon(Icon::SlidersHorizontal, 13.0, ACCENT_CAMERA))
+                            .child(
+                                div()
+                                    .text_size(font_sm())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT))
+                                    .child("Inspector"),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT_MUTED))
-                            .child(header_subtitle),
-                    ),
+                    .child(ui_badge(subtitle, None)),
             )
+            // Scroll body
             .child(
                 div()
                     .id("inspector-scroll")
@@ -137,44 +291,34 @@ impl InspectorPanel {
     fn render_asset_inspector(&self, path: &PathBuf, cx: &mut Context<Self>) -> AnyElement {
         let name = path
             .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
+            .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let is_dir = path.is_dir();
         let ext = path
             .extension()
-            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        let is_dir = path.is_dir();
         let size_str = if is_dir {
-            "Directory".to_string()
+            "Folder".to_string()
         } else if let Ok(meta) = std::fs::metadata(path) {
-            let bytes = meta.len();
-            if bytes >= 1024 * 1024 {
-                format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
-            } else if bytes >= 1024 {
-                format!("{:.1} KB", bytes as f64 / 1024.0)
+            let b = meta.len();
+            if b < 1024 {
+                format!("{b} B")
+            } else if b < 1024 * 1024 {
+                format!("{:.1} KB", b as f64 / 1024.0)
             } else {
-                format!("{bytes} B")
+                format!("{:.2} MB", b as f64 / (1024.0 * 1024.0))
             }
         } else {
             "Unknown".to_string()
         };
-
         let type_label = if is_dir {
-            "Folder"
+            "Directory".to_string()
+        } else if ext.is_empty() {
+            "File".to_string()
         } else {
-            match ext.as_str() {
-                "ixscene" => "Scene",
-                "ixmat" => "Material",
-                "ixmesh" | "fbx" | "gltf" | "glb" | "obj" => "Mesh",
-                "ixprefab" => "Prefab",
-                "lua" => "Lua Script",
-                "cs" => "C# Script",
-                "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr" => "Texture",
-                "wav" | "ogg" | "mp3" => "Audio",
-                _ => "Asset",
-            }
+            format!(".{ext}")
         };
-
         let path_str = path.to_string_lossy().into_owned();
         let open_path = path_str.clone();
 
@@ -185,101 +329,11 @@ impl InspectorPanel {
             .gap_2()
             .child(
                 div()
-                    .p_2()
+                    .p_2p5()
+                    .rounded(px(RADIUS_MD))
                     .bg(c(SURFACE))
                     .border_1()
-                    .border_color(c(BORDER))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(font_md())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT))
-                                    .truncate()
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .bg(c(BTN_BG))
-                                    .border_1()
-                                    .border_color(c(BORDER))
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(type_label),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT_MUTED))
-                            .child(format!("Size: {size_str}")),
-                    )
-                    .child(
-                        div()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT_MUTED))
-                            .child(path_str),
-                    ),
-            )
-            .when(ext == "ixscene", |this| {
-                this.child(
-                    div()
-                        .id("inspector-open-scene")
-                        .h(px(22.0))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(c(PRIMARY_BG))
-                        .text_color(c(PRIMARY_FG))
-                        .text_size(font_xs())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.engine.borrow_mut().scene_open(&open_path);
-                            *this.inspector_target.borrow_mut() = InspectorTarget::None;
-                            cx.notify();
-                        }))
-                        .child("Open Scene"),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn render_entity_inspector(
-        &self,
-        node: &HierarchyNodeJson,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let uuid = node.raw_id;
-        let is_active = node.is_active;
-        let name = if node.name.is_empty() {
-            format!("Entity {uuid}")
-        } else {
-            node.name.clone()
-        };
-
-        div()
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_2()
-            // Entity header card
-            .child(
-                div()
-                    .p_2()
-                    .bg(c(SURFACE))
-                    .border_1()
-                    .border_color(c(BORDER))
+                    .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .flex_col()
                     .gap_1p5()
@@ -292,8 +346,14 @@ impl InspectorPanel {
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
+                                    .items_center()
+                                    .gap_1p5()
                                     .min_w_0()
+                                    .child(lucide_icon(
+                                        if is_dir { Icon::Folder } else { Icon::File },
+                                        14.0,
+                                        ACCENT_CAMERA,
+                                    ))
                                     .child(
                                         div()
                                             .text_size(font_md())
@@ -301,7 +361,80 @@ impl InspectorPanel {
                                             .text_color(c(TEXT))
                                             .truncate()
                                             .child(name),
-                                    )
+                                    ),
+                            )
+                            .child(ui_badge(type_label, Some(ACCENT_CAMERA))),
+                    )
+                    .child(kv_row("Size", size_str))
+                    .child(kv_row("Path", path_str)),
+            )
+            .when(ext == "ixscene", |this| {
+                this.child(
+                    ui_button(
+                        "inspector-open-scene",
+                        "Open Scene",
+                        ButtonVariant::Primary,
+                        ButtonSize::Sm,
+                        Some(Icon::Globe),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.engine.borrow_mut().scene_open(&open_path);
+                        *this.inspector_target.borrow_mut() = InspectorTarget::None;
+                        cx.notify();
+                    })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_entity_inspector(
+        &mut self,
+        node: &HierarchyNodeJson,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let uuid = node.raw_id;
+        let is_active = node.is_active;
+        let name = if node.name.is_empty() {
+            format!("Entity {uuid}")
+        } else {
+            node.name.clone()
+        };
+
+        let name_ent = self.sync_name_input(uuid, &name, window, cx);
+        let name_input_el = name_ent.update(cx, |ti, cx| ti.render_input(window, cx));
+        let eng_active = self.engine.clone();
+
+        div()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            // Rounded Entity Header Card
+            .child(
+                div()
+                    .p_2p5()
+                    .rounded(px(RADIUS_MD))
+                    .bg(c(SURFACE))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(name_input_el)
                                     .child(
                                         div()
                                             .text_size(font_xs())
@@ -309,70 +442,43 @@ impl InspectorPanel {
                                             .child(format!("UUID: {uuid}")),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .id("inspector-active-toggle")
-                                    .h(px(20.0))
-                                    .px_2()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(font_xs())
-                                    .cursor_pointer()
-                                    .bg(c(if is_active { PRIMARY_BG } else { BTN_BG }))
-                                    .border_1()
-                                    .border_color(c(BORDER))
-                                    .text_color(c(if is_active {
-                                        PRIMARY_FG
-                                    } else {
-                                        TEXT_MUTED
-                                    }))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.engine.borrow().set_entity_active(uuid, !is_active);
-                                        cx.notify();
-                                    }))
-                                    .child(if is_active { "Active" } else { "Hidden" }),
-                            ),
+                            .child(ui_switch(
+                                "inspector-active-toggle",
+                                is_active,
+                                move |_, cx| {
+                                    eng_active.borrow().set_entity_active(uuid, !is_active);
+                                    cx.refresh_windows();
+                                },
+                            )),
                     )
                     .child(
                         div()
                             .flex()
+                            .items_center()
                             .gap_1()
                             .child(
-                                div()
-                                    .id("inspector-add-comp-btn")
-                                    .flex_1()
-                                    .h(px(20.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(font_xs())
-                                    .cursor_pointer()
-                                    .bg(c(BTN_BG))
-                                    .border_1()
-                                    .border_color(c(BORDER))
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .hover(|s| s.bg(c(BTN_HOVER)).text_color(c(TEXT)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                ui_button(
+                                    "inspector-add-comp-btn",
+                                    "Add Component",
+                                    if self.show_add_component {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    ButtonSize::Xs,
+                                    Some(Icon::Plus),
+                                )
+                                .flex_1()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.show_add_component = !this.show_add_component;
                                         cx.notify();
-                                    }))
-                                    .child("+ Component"),
+                                    },
+                                )),
                             )
                             .child(
-                                div()
-                                    .id("inspector-dup-btn")
-                                    .h(px(20.0))
-                                    .px_2()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(font_xs())
-                                    .cursor_pointer()
-                                    .bg(c(BTN_BG))
-                                    .border_1()
-                                    .border_color(c(BORDER))
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .hover(|s| s.bg(c(BTN_HOVER)).text_color(c(TEXT)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                icon_button("inspector-dup-btn", Icon::Copy, false, 20.0).on_click(
+                                    cx.listener(move |this, _, _, cx| {
                                         if let Some(new_id) =
                                             this.engine.borrow_mut().duplicate_entity(uuid)
                                         {
@@ -380,39 +486,35 @@ impl InspectorPanel {
                                                 InspectorTarget::Entity(new_id);
                                         }
                                         cx.notify();
-                                    }))
-                                    .child("Dup"),
+                                    }),
+                                ),
                             )
                             .child(
-                                div()
-                                    .id("inspector-del-btn")
-                                    .h(px(20.0))
-                                    .px_2()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(font_xs())
-                                    .cursor_pointer()
-                                    .bg(c(DANGER_BG))
-                                    .border_1()
-                                    .border_color(c(BORDER))
-                                    .text_color(c(DANGER_TEXT))
-                                    .hover(|s| s.bg(c(DANGER_HOVER)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                ui_button(
+                                    "inspector-del-btn",
+                                    "",
+                                    ButtonVariant::Destructive,
+                                    ButtonSize::IconSm,
+                                    Some(Icon::Trash2),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         if this.engine.borrow_mut().delete_entity(uuid) {
                                             *this.inspector_target.borrow_mut() =
                                                 InspectorTarget::None;
                                         }
                                         cx.notify();
-                                    }))
-                                    .child("Del"),
+                                    },
+                                )),
                             ),
                     ),
             )
-            // Add Component picker list
+            // Add Component picker card
             .when(self.show_add_component, |this| {
                 this.child(
                     div()
-                        .p_1()
+                        .p_1p5()
+                        .rounded(px(RADIUS_MD))
                         .bg(c(POPOVER_BG))
                         .border_1()
                         .border_color(c(BORDER))
@@ -424,17 +526,22 @@ impl InspectorPanel {
                                 let cid = *comp_id;
                                 div()
                                     .id(("add-comp-item", idx))
-                                    .h(px(19.0))
-                                    .px_1p5()
+                                    .h(px(20.0))
+                                    .px_2()
+                                    .rounded(px(RADIUS_SM))
                                     .flex()
                                     .items_center()
                                     .bg(c(BTN_BG))
                                     .border_1()
-                                    .border_color(c(BORDER))
+                                    .border_color(c(BORDER_SUBTLE))
                                     .text_size(font_xs())
                                     .text_color(c(TEXT_SECONDARY))
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(c(BTN_HOVER)).text_color(c(TEXT)))
+                                    .hover(|s| {
+                                        s.bg(c(BTN_HOVER))
+                                            .border_color(c(BORDER_STRONG))
+                                            .text_color(c(TEXT))
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.engine.borrow().add_component(uuid, cid);
                                         this.show_add_component = false;
@@ -446,9 +553,12 @@ impl InspectorPanel {
                 )
             })
             // Component cards
-            .children(node.components.iter().enumerate().map(|(idx, comp)| {
-                self.render_component_card(uuid, idx, comp, cx)
-            }))
+            .children(
+                node.components
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, comp)| self.render_component_card(uuid, idx, comp, window, cx)),
+            )
             .into_any_element()
     }
 
@@ -457,9 +567,13 @@ impl InspectorPanel {
         uuid: u64,
         idx: usize,
         comp: &Value,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let comp_type = comp.get("type").and_then(|v| v.as_str()).unwrap_or("Unknown");
+        let comp_type = comp
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown");
         let display_name = comp
             .get("displayName")
             .and_then(|v| v.as_str())
@@ -469,81 +583,73 @@ impl InspectorPanel {
         let is_collapsed = self.collapsed_components.contains(&collapse_key);
         let can_remove = comp_type != "Transform" && comp_type_from_str(comp_type).is_some();
         let comp_type_id = comp_type_from_str(comp_type).unwrap_or(0);
+        let (ico, accent) = component_icon_and_accent(comp_type);
 
-        div()
-            .bg(c(SURFACE))
-            .border_1()
-            .border_color(c(BORDER))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id(("comp-hdr", idx))
-                    .h(px(22.0))
-                    .px_2()
-                    .bg(c(HEADER_BG))
-                    .border_b_1()
-                    .border_color(c(BORDER))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .on_click(cx.listener({
-                        let key = collapse_key.clone();
-                        move |this, _, _, cx| {
-                            if !this.collapsed_components.remove(&key) {
-                                this.collapsed_components.insert(key.clone());
-                            }
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .text_size(font_sm())
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c(TEXT))
-                            .child(
-                                div()
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(if is_collapsed { ">" } else { "v" }),
-                            )
-                            .child(display_name),
-                    )
-                    .when(can_remove, |this| {
-                        this.child(
-                            div()
-                                .id(("comp-remove", idx))
-                                .w(px(16.0))
-                                .h(px(16.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT_MUTED))
-                                .hover(|s| s.bg(c(DANGER_BG)).text_color(c(DANGER_TEXT)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.engine.borrow().remove_component(uuid, comp_type_id);
-                                    cx.notify();
-                                }))
-                                .child("x"),
-                        )
-                    }),
-            )
-            .when(!is_collapsed, |this| {
-                this.child(
-                    div()
-                        .p_2()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(self.render_component_body(uuid, comp_type, comp, cx)),
-                )
-            })
-            .into_any_element()
+        let body = if is_collapsed {
+            div().into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .child(self.render_component_body(uuid, comp_type, comp, cx))
+                .into_any_element()
+        };
+
+        let view_toggle = cx.entity().clone();
+        let key_toggle = collapse_key.clone();
+        let on_menu: Option<Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>> = if can_remove {
+            let eng = self.engine.clone();
+            let ov = self.overlay.clone();
+            let key_m = collapse_key.clone();
+            let view_m = cx.entity().clone();
+            Some(Rc::new(move |pos, _, cx| {
+                let eng_rm = eng.clone();
+                let view_col = view_m.clone();
+                let key_col = key_m.clone();
+                let items = vec![
+                    MenuItem::action(
+                        if is_collapsed { "Expand" } else { "Collapse" },
+                        move |_, cx| {
+                            view_col.update(cx, |panel, cx| {
+                                if !panel.collapsed_components.remove(&key_col) {
+                                    panel.collapsed_components.insert(key_col.clone());
+                                }
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    MenuItem::Separator,
+                    MenuItem::action("Remove Component", move |_, cx| {
+                        eng_rm.borrow().remove_component(uuid, comp_type_id);
+                        cx.refresh_windows();
+                    })
+                    .with_icon(Icon::Trash2, None)
+                    .destructive(),
+                ];
+                ov.borrow_mut().open_context_menu(pos, items);
+                cx.refresh_windows();
+            }))
+        } else {
+            None
+        };
+
+        collapsible_card(
+            ("comp-hdr", idx),
+            display_name,
+            ico,
+            accent,
+            is_collapsed,
+            move |_, cx| {
+                view_toggle.update(cx, |panel, cx| {
+                    if !panel.collapsed_components.remove(&key_toggle) {
+                        panel.collapsed_components.insert(key_toggle.clone());
+                    }
+                    cx.notify();
+                });
+            },
+            on_menu,
+            body,
+        )
     }
 
     fn render_component_body(
@@ -563,24 +669,51 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec3_scrub("Position", "tr_p", pos, 0.05, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_entity_transform(uuid, v, rot, scale);
-                        }
-                    }))
-                    .child(self.vec3_scrub("Rotation", "tr_r", rot, 0.5, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_entity_transform(uuid, pos, v, scale);
-                        }
-                    }))
-                    .child(self.vec3_scrub("Scale", "tr_s", scale, 0.02, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_entity_transform(uuid, pos, rot, v);
-                        }
-                    }))
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Position",
+                        "tr_p",
+                        pos,
+                        [0.0, 0.0, 0.0],
+                        0.05,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_entity_transform(uuid, v, rot, scale);
+                            }
+                        },
+                    ))
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Rotation",
+                        "tr_r",
+                        rot,
+                        [0.0, 0.0, 0.0],
+                        0.5,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_entity_transform(uuid, pos, v, scale);
+                            }
+                        },
+                    ))
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Scale",
+                        "tr_s",
+                        scale,
+                        [1.0, 1.0, 1.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_entity_transform(uuid, pos, rot, v);
+                            }
+                        },
+                    ))
                     .into_any_element()
             }
             "Camera" => {
@@ -594,37 +727,75 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.bool_row("Projection", if is_persp { "Perspective" } else { "Orthographic" }, "cam_proj", is_persp, cx, {
-                        let eng = eng.clone();
-                        move |next| {
-                            eng.borrow().set_camera(uuid, next, fov, near, far, ortho);
-                        }
-                    }))
-                    .child(self.float_row("FOV", "cam_fov", fov, 0.25, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_camera(uuid, is_persp, v.clamp(10.0, 140.0), near, far, ortho);
-                        }
-                    }))
-                    .child(self.float_row("Near", "cam_near", near, 0.01, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_camera(uuid, is_persp, fov, v.max(0.001), far, ortho);
-                        }
-                    }))
-                    .child(self.float_row("Far", "cam_far", far, 1.0, cx, {
+                    .child(self.segmented_pair(
+                        "Projection",
+                        "cam_proj",
+                        "Perspective",
+                        "Orthographic",
+                        is_persp,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |next| {
+                                eng.borrow().set_camera(uuid, next, fov, near, far, ortho);
+                            }
+                        },
+                    ))
+                    .child(self.float_row(uuid, "FOV", "cam_fov", fov, 0.25, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_camera(uuid, is_persp, fov, near, v.max(near + 1.0), ortho);
+                            eng.borrow().set_camera(
+                                uuid,
+                                is_persp,
+                                v.clamp(10.0, 140.0),
+                                near,
+                                far,
+                                ortho,
+                            );
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Near", "cam_near", near, 0.01, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow()
+                                .set_camera(uuid, is_persp, fov, v.max(0.001), far, ortho);
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Far", "cam_far", far, 1.0, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_camera(
+                                uuid,
+                                is_persp,
+                                fov,
+                                near,
+                                v.max(near + 1.0),
+                                ortho,
+                            );
                         }
                     }))
                     .when(!is_persp, |this| {
-                        this.child(self.float_row("Ortho Size", "cam_ortho", ortho, 0.1, cx, {
-                            let eng = eng.clone();
-                            move |v| {
-                                eng.borrow().set_camera(uuid, is_persp, fov, near, far, v.max(0.1));
-                            }
-                        }))
+                        this.child(self.float_row(
+                            uuid,
+                            "Ortho Size",
+                            "cam_ortho",
+                            ortho,
+                            0.1,
+                            cx,
+                            {
+                                let eng = eng.clone();
+                                move |v| {
+                                    eng.borrow().set_camera(
+                                        uuid,
+                                        is_persp,
+                                        fov,
+                                        near,
+                                        far,
+                                        v.max(0.1),
+                                    );
+                                }
+                            },
+                        ))
                     })
                     .into_any_element()
             }
@@ -638,28 +809,56 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec4_scrub("Color", "dl_c", color, 0.01, cx, {
+                    .child(self.color_row("Color", "dl_col", color, true, {
                         let eng = eng.clone();
                         move |c| {
-                            eng.borrow().set_directional_light(uuid, c, intensity, shadow_dist, cast);
+                            eng.borrow().set_directional_light(
+                                uuid,
+                                c,
+                                intensity,
+                                shadow_dist,
+                                cast,
+                            );
                         }
                     }))
-                    .child(self.float_row("Intensity", "dl_i", intensity, 0.05, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_directional_light(uuid, color, v.max(0.0), shadow_dist, cast);
-                        }
-                    }))
-                    .child(self.float_row("Shadow Dist", "dl_s", shadow_dist, 0.5, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_directional_light(uuid, color, intensity, v.max(1.0), cast);
-                        }
-                    }))
-                    .child(self.bool_row("Cast Shadows", if cast { "On" } else { "Off" }, "dl_cast", cast, cx, {
+                    .child(
+                        self.float_row(uuid, "Intensity", "dl_i", intensity, 0.05, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_directional_light(
+                                    uuid,
+                                    color,
+                                    v.max(0.0),
+                                    shadow_dist,
+                                    cast,
+                                );
+                            }
+                        }),
+                    )
+                    .child(
+                        self.float_row(uuid, "Shadow Dist", "dl_s", shadow_dist, 0.5, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_directional_light(
+                                    uuid,
+                                    color,
+                                    intensity,
+                                    v.max(1.0),
+                                    cast,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Cast Shadows", "dl_cast", cast, {
                         let eng = eng.clone();
                         move |b| {
-                            eng.borrow().set_directional_light(uuid, color, intensity, shadow_dist, b);
+                            eng.borrow().set_directional_light(
+                                uuid,
+                                color,
+                                intensity,
+                                shadow_dist,
+                                b,
+                            );
                         }
                     }))
                     .into_any_element()
@@ -674,28 +873,44 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec4_scrub("Color", "pl_c", color, 0.01, cx, {
+                    .child(self.color_row("Color", "pl_col", color, true, {
                         let eng = eng.clone();
                         move |c| {
-                            eng.borrow().set_point_light(uuid, c, intensity, range, enabled);
+                            eng.borrow()
+                                .set_point_light(uuid, c, intensity, range, enabled);
                         }
                     }))
-                    .child(self.float_row("Intensity", "pl_i", intensity, 0.05, cx, {
+                    .child(
+                        self.float_row(uuid, "Intensity", "pl_i", intensity, 0.05, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_point_light(
+                                    uuid,
+                                    color,
+                                    v.max(0.0),
+                                    range,
+                                    enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.float_row(uuid, "Range", "pl_r", range, 0.1, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_point_light(uuid, color, v.max(0.0), range, enabled);
+                            eng.borrow().set_point_light(
+                                uuid,
+                                color,
+                                intensity,
+                                v.max(0.1),
+                                enabled,
+                            );
                         }
                     }))
-                    .child(self.float_row("Range", "pl_r", range, 0.1, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_point_light(uuid, color, intensity, v.max(0.1), enabled);
-                        }
-                    }))
-                    .child(self.bool_row("Enabled", if enabled { "On" } else { "Off" }, "pl_en", enabled, cx, {
+                    .child(self.bool_row("Enabled", "pl_en", enabled, {
                         let eng = eng.clone();
                         move |b| {
-                            eng.borrow().set_point_light(uuid, color, intensity, range, b);
+                            eng.borrow()
+                                .set_point_light(uuid, color, intensity, range, b);
                         }
                     }))
                     .into_any_element()
@@ -712,40 +927,80 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec4_scrub("Color", "sl_c", color, 0.01, cx, {
+                    .child(self.color_row("Color", "sl_col", color, true, {
                         let eng = eng.clone();
                         move |c| {
-                            eng.borrow().set_spot_light(uuid, c, intensity, range, inner, outer, enabled);
+                            eng.borrow()
+                                .set_spot_light(uuid, c, intensity, range, inner, outer, enabled);
                         }
                     }))
-                    .child(self.float_row("Intensity", "sl_i", intensity, 0.05, cx, {
+                    .child(
+                        self.float_row(uuid, "Intensity", "sl_i", intensity, 0.05, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_spot_light(
+                                    uuid,
+                                    color,
+                                    v.max(0.0),
+                                    range,
+                                    inner,
+                                    outer,
+                                    enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.float_row(uuid, "Range", "sl_r", range, 0.1, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_spot_light(uuid, color, v.max(0.0), range, inner, outer, enabled);
+                            eng.borrow().set_spot_light(
+                                uuid,
+                                color,
+                                intensity,
+                                v.max(0.1),
+                                inner,
+                                outer,
+                                enabled,
+                            );
                         }
                     }))
-                    .child(self.float_row("Range", "sl_r", range, 0.1, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_spot_light(uuid, color, intensity, v.max(0.1), inner, outer, enabled);
-                        }
-                    }))
-                    .child(self.float_row("Inner Cone", "sl_in", inner, 0.25, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_spot_light(uuid, color, intensity, range, v.clamp(0.0, outer), outer, enabled);
-                        }
-                    }))
-                    .child(self.float_row("Outer Cone", "sl_out", outer, 0.25, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_spot_light(uuid, color, intensity, range, inner, v.max(inner), enabled);
-                        }
-                    }))
-                    .child(self.bool_row("Enabled", if enabled { "On" } else { "Off" }, "sl_en", enabled, cx, {
+                    .child(
+                        self.float_row(uuid, "Inner Cone", "sl_in", inner, 0.25, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_spot_light(
+                                    uuid,
+                                    color,
+                                    intensity,
+                                    range,
+                                    v.clamp(0.0, outer),
+                                    outer,
+                                    enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(
+                        self.float_row(uuid, "Outer Cone", "sl_out", outer, 0.25, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_spot_light(
+                                    uuid,
+                                    color,
+                                    intensity,
+                                    range,
+                                    inner,
+                                    v.max(inner),
+                                    enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Enabled", "sl_en", enabled, {
                         let eng = eng.clone();
                         move |b| {
-                            eng.borrow().set_spot_light(uuid, color, intensity, range, inner, outer, b);
+                            eng.borrow()
+                                .set_spot_light(uuid, color, intensity, range, inner, outer, b);
                         }
                     }))
                     .into_any_element()
@@ -760,28 +1015,44 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec4_scrub("Color", "pl2_c", color, 0.01, cx, {
+                    .child(self.color_row("Color", "pl2_col", color, true, {
                         let eng = eng.clone();
                         move |c| {
-                            eng.borrow().set_point_light_2d(uuid, c, radius, intensity, enabled);
+                            eng.borrow()
+                                .set_point_light_2d(uuid, c, radius, intensity, enabled);
                         }
                     }))
-                    .child(self.float_row("Radius", "pl2_r", radius, 0.1, cx, {
+                    .child(self.float_row(uuid, "Radius", "pl2_r", radius, 0.1, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_point_light_2d(uuid, color, v.max(0.1), intensity, enabled);
+                            eng.borrow().set_point_light_2d(
+                                uuid,
+                                color,
+                                v.max(0.1),
+                                intensity,
+                                enabled,
+                            );
                         }
                     }))
-                    .child(self.float_row("Intensity", "pl2_i", intensity, 0.05, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_point_light_2d(uuid, color, radius, v.max(0.0), enabled);
-                        }
-                    }))
-                    .child(self.bool_row("Enabled", if enabled { "On" } else { "Off" }, "pl2_en", enabled, cx, {
+                    .child(
+                        self.float_row(uuid, "Intensity", "pl2_i", intensity, 0.05, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_point_light_2d(
+                                    uuid,
+                                    color,
+                                    radius,
+                                    v.max(0.0),
+                                    enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Enabled", "pl2_en", enabled, {
                         let eng = eng.clone();
                         move |b| {
-                            eng.borrow().set_point_light_2d(uuid, color, radius, intensity, b);
+                            eng.borrow()
+                                .set_point_light_2d(uuid, color, radius, intensity, b);
                         }
                     }))
                     .into_any_element()
@@ -796,25 +1067,27 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec4_scrub("Color", "sp_c", color, 0.01, cx, {
+                    .child(self.color_row("Tint", "sp_col", color, true, {
                         let eng = eng.clone();
                         move |c| {
                             eng.borrow().set_sprite_2d(uuid, c, tiling, flip_x, flip_y);
                         }
                     }))
-                    .child(self.vec2_scrub("Tiling", "sp_t", tiling, 0.05, cx, {
-                        let eng = eng.clone();
-                        move |t| {
-                            eng.borrow().set_sprite_2d(uuid, color, t, flip_x, flip_y);
-                        }
-                    }))
-                    .child(self.bool_row("Flip X", if flip_x { "On" } else { "Off" }, "sp_fx", flip_x, cx, {
+                    .child(
+                        self.vec2_scrub(uuid, "Tiling", "sp_t", tiling, [1.0, 1.0], 0.05, cx, {
+                            let eng = eng.clone();
+                            move |t| {
+                                eng.borrow().set_sprite_2d(uuid, color, t, flip_x, flip_y);
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Flip X", "sp_fx", flip_x, {
                         let eng = eng.clone();
                         move |b| {
                             eng.borrow().set_sprite_2d(uuid, color, tiling, b, flip_y);
                         }
                     }))
-                    .child(self.bool_row("Flip Y", if flip_y { "On" } else { "Off" }, "sp_fy", flip_y, cx, {
+                    .child(self.bool_row("Flip Y", "sp_fy", flip_y, {
                         let eng = eng.clone();
                         move |b| {
                             eng.borrow().set_sprite_2d(uuid, color, tiling, flip_x, b);
@@ -831,22 +1104,26 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec4_scrub("Color", "ci_c", color, 0.01, cx, {
+                    .child(self.color_row("Color", "ci_col", color, true, {
                         let eng = eng.clone();
                         move |c| {
                             eng.borrow().set_circle_2d(uuid, c, thickness, fade);
                         }
                     }))
-                    .child(self.float_row("Thickness", "ci_th", thickness, 0.01, cx, {
+                    .child(
+                        self.float_row(uuid, "Thickness", "ci_th", thickness, 0.01, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow()
+                                    .set_circle_2d(uuid, color, v.clamp(0.0, 1.0), fade);
+                            }
+                        }),
+                    )
+                    .child(self.float_row(uuid, "Fade", "ci_fd", fade, 0.005, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_circle_2d(uuid, color, v.clamp(0.0, 1.0), fade);
-                        }
-                    }))
-                    .child(self.float_row("Fade", "ci_fd", fade, 0.005, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_circle_2d(uuid, color, thickness, v.clamp(0.0, 1.0));
+                            eng.borrow()
+                                .set_circle_2d(uuid, color, thickness, v.clamp(0.0, 1.0));
                         }
                     }))
                     .into_any_element()
@@ -873,31 +1150,62 @@ impl InspectorPanel {
                         let eng = eng.clone();
                         move || {
                             let next = (body_type + 1) % 3;
-                            eng.borrow().set_rigidbody(uuid, next, mass, lin_d, ang_d, fric, rest, grav);
+                            eng.borrow()
+                                .set_rigidbody(uuid, next, mass, lin_d, ang_d, fric, rest, grav);
                         }
                     }))
-                    .child(self.float_row("Mass", "rb_m", mass, 0.1, cx, {
+                    .child(self.float_row(uuid, "Mass", "rb_m", mass, 0.1, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_rigidbody(uuid, body_type, v.max(0.01), lin_d, ang_d, fric, rest, grav);
+                            eng.borrow().set_rigidbody(
+                                uuid,
+                                body_type,
+                                v.max(0.01),
+                                lin_d,
+                                ang_d,
+                                fric,
+                                rest,
+                                grav,
+                            );
                         }
                     }))
-                    .child(self.float_row("Friction", "rb_f", fric, 0.02, cx, {
+                    .child(self.float_row(uuid, "Friction", "rb_f", fric, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_rigidbody(uuid, body_type, mass, lin_d, ang_d, v.clamp(0.0, 1.0), rest, grav);
+                            eng.borrow().set_rigidbody(
+                                uuid,
+                                body_type,
+                                mass,
+                                lin_d,
+                                ang_d,
+                                v.clamp(0.0, 1.0),
+                                rest,
+                                grav,
+                            );
                         }
                     }))
-                    .child(self.float_row("Restitution", "rb_r", rest, 0.02, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_rigidbody(uuid, body_type, mass, lin_d, ang_d, fric, v.clamp(0.0, 1.0), grav);
-                        }
-                    }))
-                    .child(self.bool_row("Use Gravity", if grav { "On" } else { "Off" }, "rb_g", grav, cx, {
+                    .child(
+                        self.float_row(uuid, "Restitution", "rb_r", rest, 0.02, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_rigidbody(
+                                    uuid,
+                                    body_type,
+                                    mass,
+                                    lin_d,
+                                    ang_d,
+                                    fric,
+                                    v.clamp(0.0, 1.0),
+                                    grav,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Use Gravity", "rb_g", grav, {
                         let eng = eng.clone();
                         move |b| {
-                            eng.borrow().set_rigidbody(uuid, body_type, mass, lin_d, ang_d, fric, rest, b);
+                            eng.borrow()
+                                .set_rigidbody(uuid, body_type, mass, lin_d, ang_d, fric, rest, b);
                         }
                     }))
                     .into_any_element()
@@ -924,19 +1232,27 @@ impl InspectorPanel {
                         let eng = eng.clone();
                         move || {
                             let next = (body_type + 1) % 3;
-                            eng.borrow().set_rigidbody_2d(uuid, next, grav_scale, lin_d, ang_d, fixed_rot, awake, enabled);
+                            eng.borrow().set_rigidbody_2d(
+                                uuid, next, grav_scale, lin_d, ang_d, fixed_rot, awake, enabled,
+                            );
                         }
                     }))
-                    .child(self.float_row("Gravity Scale", "rb2_gs", grav_scale, 0.05, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_rigidbody_2d(uuid, body_type, v, lin_d, ang_d, fixed_rot, awake, enabled);
-                        }
-                    }))
-                    .child(self.bool_row("Fixed Rotation", if fixed_rot { "On" } else { "Off" }, "rb2_fr", fixed_rot, cx, {
+                    .child(
+                        self.float_row(uuid, "Gravity Scale", "rb2_gs", grav_scale, 0.05, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_rigidbody_2d(
+                                    uuid, body_type, v, lin_d, ang_d, fixed_rot, awake, enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Fixed Rotation", "rb2_fr", fixed_rot, {
                         let eng = eng.clone();
                         move |b| {
-                            eng.borrow().set_rigidbody_2d(uuid, body_type, grav_scale, lin_d, ang_d, b, awake, enabled);
+                            eng.borrow().set_rigidbody_2d(
+                                uuid, body_type, grav_scale, lin_d, ang_d, b, awake, enabled,
+                            );
                         }
                     }))
                     .into_any_element()
@@ -949,18 +1265,36 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec3_scrub("Center", "bc_c", center, 0.02, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_box_collider(uuid, v, size);
-                        }
-                    }))
-                    .child(self.vec3_scrub("Size", "bc_s", size, 0.02, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_box_collider(uuid, center, v);
-                        }
-                    }))
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Center",
+                        "bc_c",
+                        center,
+                        [0.0, 0.0, 0.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_box_collider(uuid, v, size);
+                            }
+                        },
+                    ))
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Size",
+                        "bc_s",
+                        size,
+                        [1.0, 1.0, 1.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_box_collider(uuid, center, v);
+                            }
+                        },
+                    ))
                     .into_any_element()
             }
             "SphereCollider" => {
@@ -971,13 +1305,22 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec3_scrub("Center", "sc_c", center, 0.02, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_sphere_collider(uuid, v, radius);
-                        }
-                    }))
-                    .child(self.float_row("Radius", "sc_r", radius, 0.02, cx, {
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Center",
+                        "sc_c",
+                        center,
+                        [0.0, 0.0, 0.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_sphere_collider(uuid, v, radius);
+                            }
+                        },
+                    ))
+                    .child(self.float_row(uuid, "Radius", "sc_r", radius, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
                             eng.borrow().set_sphere_collider(uuid, center, v.max(0.01));
@@ -994,22 +1337,33 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec3_scrub("Center", "cc_c", center, 0.02, cx, {
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Center",
+                        "cc_c",
+                        center,
+                        [0.0, 0.0, 0.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_capsule_collider(uuid, v, radius, height);
+                            }
+                        },
+                    ))
+                    .child(self.float_row(uuid, "Radius", "cc_r", radius, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_capsule_collider(uuid, v, radius, height);
+                            eng.borrow()
+                                .set_capsule_collider(uuid, center, v.max(0.01), height);
                         }
                     }))
-                    .child(self.float_row("Radius", "cc_r", radius, 0.02, cx, {
+                    .child(self.float_row(uuid, "Height", "cc_h", height, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_capsule_collider(uuid, center, v.max(0.01), height);
-                        }
-                    }))
-                    .child(self.float_row("Height", "cc_h", height, 0.02, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_capsule_collider(uuid, center, radius, v.max(0.01));
+                            eng.borrow()
+                                .set_capsule_collider(uuid, center, radius, v.max(0.01));
                         }
                     }))
                     .into_any_element()
@@ -1026,22 +1380,57 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec2_scrub("Offset", "bc2_o", offset, 0.02, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_box_collider_2d(uuid, v, size, density, friction, restitution, is_sensor);
-                        }
-                    }))
-                    .child(self.vec2_scrub("Size", "bc2_s", size, 0.02, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_box_collider_2d(uuid, offset, v, density, friction, restitution, is_sensor);
-                        }
-                    }))
-                    .child(self.bool_row("Sensor", if is_sensor { "On" } else { "Off" }, "bc2_sen", is_sensor, cx, {
+                    .child(self.vec2_scrub(
+                        uuid,
+                        "Offset",
+                        "bc2_o",
+                        offset,
+                        [0.0, 0.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_box_collider_2d(
+                                    uuid,
+                                    v,
+                                    size,
+                                    density,
+                                    friction,
+                                    restitution,
+                                    is_sensor,
+                                );
+                            }
+                        },
+                    ))
+                    .child(
+                        self.vec2_scrub(uuid, "Size", "bc2_s", size, [0.5, 0.5], 0.02, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_box_collider_2d(
+                                    uuid,
+                                    offset,
+                                    v,
+                                    density,
+                                    friction,
+                                    restitution,
+                                    is_sensor,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Sensor", "bc2_sen", is_sensor, {
                         let eng = eng.clone();
                         move |b| {
-                            eng.borrow().set_box_collider_2d(uuid, offset, size, density, friction, restitution, b);
+                            eng.borrow().set_box_collider_2d(
+                                uuid,
+                                offset,
+                                size,
+                                density,
+                                friction,
+                                restitution,
+                                b,
+                            );
                         }
                     }))
                     .into_any_element()
@@ -1058,16 +1447,41 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.vec2_scrub("Center", "cc2_c", center, 0.02, cx, {
+                    .child(self.vec2_scrub(
+                        uuid,
+                        "Center",
+                        "cc2_c",
+                        center,
+                        [0.0, 0.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_circle_collider_2d(
+                                    uuid,
+                                    v,
+                                    radius,
+                                    density,
+                                    friction,
+                                    restitution,
+                                    is_sensor,
+                                );
+                            }
+                        },
+                    ))
+                    .child(self.float_row(uuid, "Radius", "cc2_r", radius, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_circle_collider_2d(uuid, v, radius, density, friction, restitution, is_sensor);
-                        }
-                    }))
-                    .child(self.float_row("Radius", "cc2_r", radius, 0.02, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_circle_collider_2d(uuid, center, v.max(0.01), density, friction, restitution, is_sensor);
+                            eng.borrow().set_circle_collider_2d(
+                                uuid,
+                                center,
+                                v.max(0.01),
+                                density,
+                                friction,
+                                restitution,
+                                is_sensor,
+                            );
                         }
                     }))
                     .into_any_element()
@@ -1084,22 +1498,46 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.float_row("Radius", "ch_r", radius, 0.01, cx, {
+                    .child(self.float_row(uuid, "Radius", "ch_r", radius, 0.01, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_character_controller(uuid, v.max(0.05), height, step, slope, mass, friction);
+                            eng.borrow().set_character_controller(
+                                uuid,
+                                v.max(0.05),
+                                height,
+                                step,
+                                slope,
+                                mass,
+                                friction,
+                            );
                         }
                     }))
-                    .child(self.float_row("Height", "ch_h", height, 0.02, cx, {
+                    .child(self.float_row(uuid, "Height", "ch_h", height, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_character_controller(uuid, radius, v.max(0.1), step, slope, mass, friction);
+                            eng.borrow().set_character_controller(
+                                uuid,
+                                radius,
+                                v.max(0.1),
+                                step,
+                                slope,
+                                mass,
+                                friction,
+                            );
                         }
                     }))
-                    .child(self.float_row("Mass", "ch_m", mass, 0.5, cx, {
+                    .child(self.float_row(uuid, "Mass", "ch_m", mass, 0.5, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_character_controller(uuid, radius, height, step, slope, v.max(1.0), friction);
+                            eng.borrow().set_character_controller(
+                                uuid,
+                                radius,
+                                height,
+                                step,
+                                slope,
+                                v.max(1.0),
+                                friction,
+                            );
                         }
                     }))
                     .into_any_element()
@@ -1115,28 +1553,50 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.float_row("Volume", "au_v", volume, 0.02, cx, {
+                    .child(self.float_row(uuid, "Volume", "au_v", volume, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_audio_source(uuid, v.clamp(0.0, 4.0), pitch, pan, play_on_start, loop_audio);
+                            eng.borrow().set_audio_source(
+                                uuid,
+                                v.clamp(0.0, 4.0),
+                                pitch,
+                                pan,
+                                play_on_start,
+                                loop_audio,
+                            );
                         }
                     }))
-                    .child(self.float_row("Pitch", "au_p", pitch, 0.02, cx, {
+                    .child(self.float_row(uuid, "Pitch", "au_p", pitch, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_audio_source(uuid, volume, v.clamp(0.1, 4.0), pan, play_on_start, loop_audio);
+                            eng.borrow().set_audio_source(
+                                uuid,
+                                volume,
+                                v.clamp(0.1, 4.0),
+                                pan,
+                                play_on_start,
+                                loop_audio,
+                            );
                         }
                     }))
-                    .child(self.bool_row("Play On Start", if play_on_start { "On" } else { "Off" }, "au_pos", play_on_start, cx, {
+                    .child(self.bool_row("Play On Start", "au_pos", play_on_start, {
                         let eng = eng.clone();
                         move |b| {
-                            eng.borrow().set_audio_source(uuid, volume, pitch, pan, b, loop_audio);
+                            eng.borrow()
+                                .set_audio_source(uuid, volume, pitch, pan, b, loop_audio);
                         }
                     }))
-                    .child(self.bool_row("Loop", if loop_audio { "On" } else { "Off" }, "au_lp", loop_audio, cx, {
+                    .child(self.bool_row("Loop", "au_lp", loop_audio, {
                         let eng = eng.clone();
                         move |b| {
-                            eng.borrow().set_audio_source(uuid, volume, pitch, pan, play_on_start, b);
+                            eng.borrow().set_audio_source(
+                                uuid,
+                                volume,
+                                pitch,
+                                pan,
+                                play_on_start,
+                                b,
+                            );
                         }
                     }))
                     .into_any_element()
@@ -1154,28 +1614,85 @@ impl InspectorPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.float_row("Exposure", "we_exp", exposure, 0.02, cx, {
+                    .child(
+                        self.float_row(uuid, "Exposure", "we_exp", exposure, 0.02, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_world_environment(
+                                    uuid,
+                                    v.max(0.01),
+                                    gamma,
+                                    ambient,
+                                    fog_density,
+                                    fog_color,
+                                    fog_start,
+                                    fog_end,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.float_row(uuid, "Gamma", "we_gam", gamma, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_world_environment(uuid, v.max(0.01), gamma, ambient, fog_density, fog_color, fog_start, fog_end);
+                            eng.borrow().set_world_environment(
+                                uuid,
+                                exposure,
+                                v.max(0.1),
+                                ambient,
+                                fog_density,
+                                fog_color,
+                                fog_start,
+                                fog_end,
+                            );
                         }
                     }))
-                    .child(self.float_row("Gamma", "we_gam", gamma, 0.02, cx, {
+                    .child(
+                        self.float_row(uuid, "Ambient", "we_amb", ambient, 0.01, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_world_environment(
+                                    uuid,
+                                    exposure,
+                                    gamma,
+                                    v.max(0.0),
+                                    fog_density,
+                                    fog_color,
+                                    fog_start,
+                                    fog_end,
+                                );
+                            }
+                        }),
+                    )
+                    .child(
+                        self.float_row(uuid, "Fog Density", "we_fg", fog_density, 0.005, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_world_environment(
+                                    uuid,
+                                    exposure,
+                                    gamma,
+                                    ambient,
+                                    v.max(0.0),
+                                    fog_color,
+                                    fog_start,
+                                    fog_end,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.color_row("Fog Color", "we_fgc", fog_color, false, {
                         let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_world_environment(uuid, exposure, v.max(0.1), ambient, fog_density, fog_color, fog_start, fog_end);
-                        }
-                    }))
-                    .child(self.float_row("Ambient", "we_amb", ambient, 0.01, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_world_environment(uuid, exposure, gamma, v.max(0.0), fog_density, fog_color, fog_start, fog_end);
-                        }
-                    }))
-                    .child(self.float_row("Fog Density", "we_fg", fog_density, 0.005, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_world_environment(uuid, exposure, gamma, ambient, v.max(0.0), fog_color, fog_start, fog_end);
+                        move |c| {
+                            eng.borrow().set_world_environment(
+                                uuid,
+                                exposure,
+                                gamma,
+                                ambient,
+                                fog_density,
+                                c,
+                                fog_start,
+                                fog_end,
+                            );
                         }
                     }))
                     .into_any_element()
@@ -1195,10 +1712,14 @@ impl InspectorPanel {
                         rows.push(kv_row(k.clone(), val_str));
                     }
                 }
-                div().flex().flex_col().gap_1().children(rows).into_any_element()
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(rows)
+                    .into_any_element()
             }
             _ => {
-                // Generic read-only JSON property fallback for Script, StaticMesh, SkeletalMesh, etc.
                 let mut rows = Vec::new();
                 if let Some(obj) = comp.as_object() {
                     for (k, v) in obj {
@@ -1215,17 +1736,25 @@ impl InspectorPanel {
                         .child("No editable properties.")
                         .into_any_element()
                 } else {
-                    div().flex().flex_col().gap_1().children(rows).into_any_element()
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(rows)
+                        .into_any_element()
                 }
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn vec2_scrub(
         &self,
+        uuid: u64,
         label: &'static str,
         id_prefix: &'static str,
         v: [f32; 2],
+        default_v: [f32; 2],
         step: f32,
         cx: &mut Context<Self>,
         apply: impl Fn([f32; 2]) + 'static,
@@ -1237,26 +1766,52 @@ impl InspectorPanel {
             .flex()
             .flex_col()
             .gap_0p5()
-            .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(label))
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
             .child(
                 div()
                     .flex()
                     .gap_1()
-                    .child(self.scrub_chip(id_prefix, 0, "X", v[0], step, cx, move |nx| {
-                        a0([nx, v[1]])
-                    }))
-                    .child(self.scrub_chip(id_prefix, 1, "Y", v[1], step, cx, move |ny| {
-                        a1([v[0], ny])
-                    })),
+                    .child(self.axis_chip(
+                        uuid,
+                        id_prefix,
+                        0,
+                        "X",
+                        AXIS_X,
+                        v[0],
+                        default_v[0],
+                        step,
+                        cx,
+                        move |nx| a0([nx, v[1]]),
+                    ))
+                    .child(self.axis_chip(
+                        uuid,
+                        id_prefix,
+                        1,
+                        "Y",
+                        AXIS_Y,
+                        v[1],
+                        default_v[1],
+                        step,
+                        cx,
+                        move |ny| a1([v[0], ny]),
+                    )),
             )
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn vec3_scrub(
         &self,
+        uuid: u64,
         label: &'static str,
         id_prefix: &'static str,
         v: [f32; 3],
+        default_v: [f32; 3],
         step: f32,
         cx: &mut Context<Self>,
         apply: impl Fn([f32; 3]) + 'static,
@@ -1269,65 +1824,91 @@ impl InspectorPanel {
             .flex()
             .flex_col()
             .gap_0p5()
-            .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(label))
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
             .child(
                 div()
                     .flex()
                     .gap_1()
-                    .child(self.scrub_chip(id_prefix, 0, "X", v[0], step, cx, move |nx| {
-                        a0([nx, v[1], v[2]])
-                    }))
-                    .child(self.scrub_chip(id_prefix, 1, "Y", v[1], step, cx, move |ny| {
-                        a1([v[0], ny, v[2]])
-                    }))
-                    .child(self.scrub_chip(id_prefix, 2, "Z", v[2], step, cx, move |nz| {
-                        a2([v[0], v[1], nz])
-                    })),
+                    .child(self.axis_chip(
+                        uuid,
+                        id_prefix,
+                        0,
+                        "X",
+                        AXIS_X,
+                        v[0],
+                        default_v[0],
+                        step,
+                        cx,
+                        move |nx| a0([nx, v[1], v[2]]),
+                    ))
+                    .child(self.axis_chip(
+                        uuid,
+                        id_prefix,
+                        1,
+                        "Y",
+                        AXIS_Y,
+                        v[1],
+                        default_v[1],
+                        step,
+                        cx,
+                        move |ny| a1([v[0], ny, v[2]]),
+                    ))
+                    .child(self.axis_chip(
+                        uuid,
+                        id_prefix,
+                        2,
+                        "Z",
+                        AXIS_Z,
+                        v[2],
+                        default_v[2],
+                        step,
+                        cx,
+                        move |nz| a2([v[0], v[1], nz]),
+                    )),
             )
             .into_any_element()
     }
 
-    fn vec4_scrub(
+    #[allow(clippy::too_many_arguments)]
+    fn axis_chip(
         &self,
-        label: &'static str,
+        uuid: u64,
         id_prefix: &'static str,
-        v: [f32; 4],
+        axis_idx: usize,
+        axis_label: &'static str,
+        axis_hex: u32,
+        value: f32,
+        default_val: f32,
         step: f32,
         cx: &mut Context<Self>,
-        apply: impl Fn([f32; 4]) + 'static,
+        apply: impl Fn(f32) + 'static,
     ) -> AnyElement {
         let apply = Rc::new(apply);
-        let a0 = apply.clone();
-        let a1 = apply.clone();
-        let a2 = apply.clone();
-        let a3 = apply;
+        let apply_reset = apply.clone();
+        let num_el = self.numeric_field_el(uuid, id_prefix, axis_idx, value, step, cx, apply);
         div()
+            .flex_1()
+            .min_w_0()
             .flex()
-            .flex_col()
-            .gap_0p5()
-            .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(label))
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(self.scrub_chip(id_prefix, 0, "R", v[0], step, cx, move |r| {
-                        a0([r.clamp(0.0, 1.0), v[1], v[2], v[3]])
-                    }))
-                    .child(self.scrub_chip(id_prefix, 1, "G", v[1], step, cx, move |g| {
-                        a1([v[0], g.clamp(0.0, 1.0), v[2], v[3]])
-                    }))
-                    .child(self.scrub_chip(id_prefix, 2, "B", v[2], step, cx, move |b| {
-                        a2([v[0], v[1], b.clamp(0.0, 1.0), v[3]])
-                    }))
-                    .child(self.scrub_chip(id_prefix, 3, "A", v[3], step, cx, move |a| {
-                        a3([v[0], v[1], v[2], a.clamp(0.0, 1.0)])
-                    })),
-            )
+            .items_center()
+            .gap(px(1.0))
+            .child(render_axis_tag(axis_label, axis_hex, move |_, cx| {
+                apply_reset(default_val);
+                cx.refresh_windows();
+            }))
+            .child(num_el)
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn float_row(
         &self,
+        uuid: u64,
         label: &'static str,
         id_prefix: &'static str,
         value: f32,
@@ -1335,67 +1916,147 @@ impl InspectorPanel {
         cx: &mut Context<Self>,
         apply: impl Fn(f32) + 'static,
     ) -> AnyElement {
+        let apply = Rc::new(apply);
         div()
             .flex()
             .items_center()
             .justify_between()
             .gap_2()
-            .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(label))
-            .child(div().w(px(110.0)).child(self.scrub_chip(
-                id_prefix,
-                0,
-                "",
-                value,
-                step,
-                cx,
-                apply,
-            )))
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .w(px(110.0))
+                    .child(self.numeric_field_el(uuid, id_prefix, 0, value, step, cx, apply)),
+            )
             .into_any_element()
     }
 
-    fn scrub_chip(
+    fn numeric_field_el(
         &self,
+        uuid: u64,
         id_prefix: &'static str,
         axis_idx: usize,
-        axis_label: &'static str,
         value: f32,
         step: f32,
         cx: &mut Context<Self>,
-        apply: impl Fn(f32) + 'static,
+        apply: Rc<dyn Fn(f32)>,
     ) -> AnyElement {
-        let apply = Rc::new(apply);
-        div()
-            .id((id_prefix, axis_idx))
-            .flex_1()
-            .h(px(20.0))
-            .px_1p5()
-            .bg(c(INPUT_BG))
-            .border_1()
-            .border_color(c(BORDER))
-            .flex()
-            .items_center()
-            .justify_between()
-            .text_size(font_xs())
-            .cursor_ew_resize()
-            .hover(|s| s.border_color(c(TEXT_MUTED)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                    this.active_scrub = Some(ActiveScrub {
+        let field_key = format!("{uuid}:{id_prefix}:{axis_idx}");
+        let active_scrub = self.active_scrub.clone();
+        let editor_ref = self.numeric_editor.clone();
+
+        let (is_editing, editing_info, focus_handle, key_cb) = {
+            let guard = editor_ref.borrow();
+            if let Some((active_key, ent)) = guard.as_ref() {
+                if active_key == &field_key {
+                    let ed = ent.read(cx);
+                    let info = Some((ed.text.clone(), ed.cursor, ed.selected_all));
+                    let fh = Some(ed.focus_handle.clone());
+                    let ent_kd = ent.clone();
+                    let ed_ref_kd = editor_ref.clone();
+                    let kd: Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)> =
+                        Rc::new(move |ev, _, cx| {
+                            let mut finished = false;
+                            ent_kd.update(cx, |ed, cx| {
+                                ed.handle_key_down(ev, cx, |_, _| {
+                                    finished = true;
+                                });
+                            });
+                            if finished {
+                                *ed_ref_kd.borrow_mut() = None;
+                                cx.refresh_windows();
+                            }
+                        });
+                    (true, info, fh, Some(kd))
+                } else {
+                    (false, None, None, None)
+                }
+            } else {
+                (false, None, None, None)
+            }
+        };
+
+        let display_val = format_compact_float(value);
+        let editor_ref_click = self.numeric_editor.clone();
+        let fk_down = field_key.clone();
+
+        render_numeric_box(
+            (id_prefix, axis_idx),
+            display_val,
+            is_editing,
+            editing_info.as_ref().map(|(t, c, s)| (t.as_str(), *c, *s)),
+            move |ev: &MouseDownEvent, _, _| {
+                if !is_editing {
+                    *editor_ref_click.borrow_mut() = None;
+                    *active_scrub.borrow_mut() = Some(ActiveScrub {
+                        key: fk_down.clone(),
                         start_x: f32::from(ev.position.x),
                         start_val: value,
                         step,
+                        did_drag: false,
                         apply: apply.clone(),
                     });
-                }),
-            )
-            .when(!axis_label.is_empty(), |this| {
-                this.child(div().text_color(c(TEXT_MUTED)).child(axis_label))
-            })
+                }
+            },
+            key_cb,
+            focus_handle,
+        )
+    }
+
+    fn color_row(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        color: [f32; 4],
+        with_alpha: bool,
+        apply: impl Fn([f32; 4]) + 'static,
+    ) -> AnyElement {
+        let apply = Rc::new(apply);
+        let ov = self.overlay.clone();
+        let r_u8 = (color[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let g_u8 = (color[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let b_u8 = (color[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
             .child(
                 div()
-                    .text_color(c(TEXT))
-                    .child(format!("{value:.2}")),
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_size(font_xs())
+                            .text_color(c(TEXT_MUTED))
+                            .child(format!("#{r_u8:02X}{g_u8:02X}{b_u8:02X}")),
+                    )
+                    .child(color_swatch(id, color, move |pos, _, cx| {
+                        let apply_cb = apply.clone();
+                        ov.borrow_mut().open_color_picker(
+                            pos,
+                            color,
+                            with_alpha,
+                            Rc::new(move |next_rgba, _| {
+                                apply_cb(next_rgba);
+                            }),
+                            cx,
+                        );
+                        cx.refresh_windows();
+                    })),
             )
             .into_any_element()
     }
@@ -1403,35 +2064,78 @@ impl InspectorPanel {
     fn bool_row(
         &self,
         label: &'static str,
-        state_text: &'static str,
         id: &'static str,
         current: bool,
-        cx: &mut Context<Self>,
         apply: impl Fn(bool) + 'static,
     ) -> AnyElement {
         div()
             .flex()
             .items_center()
             .justify_between()
-            .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(label))
             .child(
                 div()
-                    .id(id)
-                    .h(px(19.0))
-                    .px_2()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(ui_switch(id, current, move |_, cx| {
+                apply(!current);
+                cx.refresh_windows();
+            }))
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn segmented_pair(
+        &self,
+        label: &'static str,
+        id_prefix: &'static str,
+        true_lbl: &'static str,
+        false_lbl: &'static str,
+        current: bool,
+        cx: &mut Context<Self>,
+        apply: impl Fn(bool) + 'static,
+    ) -> AnyElement {
+        let apply = Rc::new(apply);
+        let a_t = apply.clone();
+        let a_f = apply;
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .p(px(2.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(c(PANEL_BG))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
-                    .text_size(font_xs())
-                    .cursor_pointer()
-                    .bg(c(if current { PRIMARY_BG } else { BTN_BG }))
-                    .border_1()
-                    .border_color(c(BORDER))
-                    .text_color(c(if current { PRIMARY_FG } else { TEXT_SECONDARY }))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        apply(!current);
-                        cx.notify();
-                    }))
-                    .child(state_text),
+                    .gap(px(2.0))
+                    .child(
+                        segmented_pill((id_prefix, 0usize), true_lbl, None, current).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                a_t(true);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        segmented_pill((id_prefix, 1usize), false_lbl, None, !current).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                a_f(false);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
             )
             .into_any_element()
     }
@@ -1448,28 +2152,50 @@ impl InspectorPanel {
             .flex()
             .items_center()
             .justify_between()
-            .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(label))
             .child(
                 div()
-                    .id(id)
-                    .h(px(19.0))
-                    .px_2()
-                    .flex()
-                    .items_center()
                     .text_size(font_xs())
-                    .cursor_pointer()
-                    .bg(c(BTN_BG))
-                    .border_1()
-                    .border_color(c(BORDER))
-                    .text_color(c(TEXT_SECONDARY))
-                    .hover(|s| s.bg(c(BTN_HOVER)).text_color(c(TEXT)))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        apply();
-                        cx.notify();
-                    }))
-                    .child(current_text),
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(
+                ui_button(
+                    id,
+                    current_text,
+                    ButtonVariant::Secondary,
+                    ButtonSize::Xs,
+                    None,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    apply();
+                    cx.notify();
+                })),
             )
             .into_any_element()
+    }
+}
+
+fn component_icon_and_accent(comp_type: &str) -> (Icon, u32) {
+    match comp_type {
+        "Transform" => (Icon::Move, ACCENT_PREFAB),
+        "Camera" => (Icon::Camera, ACCENT_CAMERA),
+        "DirectionalLight" | "PointLight" | "SpotLight" | "PointLight2D" => {
+            (Icon::Sun, STATUS_WARNING)
+        }
+        "StaticMesh" | "SkeletalMesh" => (Icon::Box, ACCENT_MESH),
+        "Sprite2D" | "Circle2D" => (Icon::Image, ACCENT_MATERIAL),
+        "Rigidbody"
+        | "Rigidbody2D"
+        | "BoxCollider"
+        | "SphereCollider"
+        | "CapsuleCollider"
+        | "BoxCollider2D"
+        | "CircleCollider2D"
+        | "CharacterController" => (Icon::Shield, ACCENT_PHYSICS),
+        "AudioSource" => (Icon::Volume2, ACCENT_AUDIO),
+        "WorldEnvironment" => (Icon::Globe, ACCENT_ENVIRONMENT),
+        "LuaScript" | "Script" | "CSharpScript" => (Icon::Code, ACCENT_SCRIPT_LUA),
+        _ => (Icon::Layers, TEXT_SECONDARY),
     }
 }
 
@@ -1483,12 +2209,7 @@ fn kv_row(key: impl Into<String>, val: impl Into<String>) -> AnyElement {
         .gap_2()
         .text_size(font_xs())
         .child(div().text_color(c(TEXT_MUTED)).child(key))
-        .child(
-            div()
-                .text_color(c(TEXT_SECONDARY))
-                .truncate()
-                .child(val),
-        )
+        .child(div().text_color(c(TEXT_SECONDARY)).truncate().child(val))
         .into_any_element()
 }
 
@@ -1550,4 +2271,9 @@ fn json_vec4(comp: &Value, key: &str, default: [f32; 4]) -> [f32; 4] {
         arr[2].as_f64().unwrap_or(default[2] as f64) as f32,
         arr[3].as_f64().unwrap_or(default[3] as f64) as f32,
     ]
+}
+
+#[allow(dead_code)]
+fn _unused_import_guard() {
+    let _ = AXIS_W;
 }

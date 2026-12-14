@@ -1,0 +1,243 @@
+#![allow(dead_code)]
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Entity, IntoElement, MouseButton, ParentElement, Styled, Window, div,
+    prelude::*, px,
+};
+
+use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::text_input::TextInput;
+use crate::ui::theme::{
+    BACKDROP_DIM, BORDER, BTN_BG, BTN_HOVER, DANGER_BG, DANGER_HOVER, DANGER_TEXT, FONT_UI,
+    HEADER_BG, POPOVER_BG, PRIMARY_BG, PRIMARY_FG, PRIMARY_HOVER, RADIUS_LG, RADIUS_SM, TEXT,
+    TEXT_MUTED, TEXT_SECONDARY, c, ca, font_md, font_sm, shadow_modal,
+};
+
+pub struct ModalState {
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+    pub destructive: bool,
+    pub input: Option<Entity<TextInput>>,
+    pub on_confirm: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>,
+}
+
+impl ModalState {
+    pub fn confirm(
+        title: impl Into<String>,
+        message: impl Into<String>,
+        confirm_label: impl Into<String>,
+        destructive: bool,
+        on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            message: message.into(),
+            confirm_label: confirm_label.into(),
+            cancel_label: "Cancel".to_string(),
+            destructive,
+            input: None,
+            on_confirm: Rc::new(move |_, window, cx| on_confirm(window, cx)),
+        }
+    }
+
+    pub fn prompt(
+        title: impl Into<String>,
+        message: impl Into<String>,
+        placeholder: impl Into<String>,
+        initial: impl Into<String>,
+        confirm_label: impl Into<String>,
+        on_confirm: impl Fn(String, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let initial_str = initial.into();
+        let placeholder_str = placeholder.into();
+        let input = cx.new(|cx| {
+            let mut ti = TextInput::new(placeholder_str, cx).with_value(initial_str);
+            ti.select_all();
+            window.focus(&ti.focus_handle, cx);
+            ti
+        });
+        Self {
+            title: title.into(),
+            message: message.into(),
+            confirm_label: confirm_label.into(),
+            cancel_label: "Cancel".to_string(),
+            destructive: false,
+            input: Some(input),
+            on_confirm: Rc::new(move |val, window, cx| {
+                on_confirm(val.unwrap_or_default(), window, cx);
+            }),
+        }
+    }
+}
+
+pub fn render_modal(
+    modal: &ModalState,
+    on_close: Rc<dyn Fn(&mut Window, &mut App)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let close_backdrop = on_close.clone();
+    let close_x = on_close.clone();
+    let close_cancel = on_close.clone();
+    let close_ok = on_close.clone();
+    let on_confirm = modal.on_confirm.clone();
+    let input_entity = modal.input.clone();
+
+    let input_el = modal
+        .input
+        .as_ref()
+        .map(|ent| ent.update(cx, |ti, cx| ti.render_input(window, cx)));
+
+    let confirm_bg = if modal.destructive {
+        DANGER_BG
+    } else {
+        PRIMARY_BG
+    };
+    let confirm_hover = if modal.destructive {
+        DANGER_HOVER
+    } else {
+        PRIMARY_HOVER
+    };
+    let confirm_fg = if modal.destructive {
+        DANGER_TEXT
+    } else {
+        PRIMARY_FG
+    };
+
+    div()
+        .id("modal-backdrop")
+        .occlude()
+        .absolute()
+        .inset_0()
+        .bg(ca(BACKDROP_DIM))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            close_backdrop(window, cx);
+        })
+        .child(
+            div()
+                .id("modal-dialog")
+                .occlude()
+                .w(px(380.0))
+                .rounded(px(RADIUS_LG))
+                .bg(c(POPOVER_BG))
+                .border_1()
+                .border_color(c(BORDER))
+                .shadow(shadow_modal())
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .font_family(FONT_UI)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .h(px(36.0))
+                        .px_3p5()
+                        .bg(c(HEADER_BG))
+                        .border_b_1()
+                        .border_color(c(BORDER))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(font_md())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(c(TEXT))
+                                .child(modal.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("modal-close-x")
+                                .w(px(22.0))
+                                .h(px(22.0))
+                                .rounded(px(RADIUS_SM))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BTN_HOVER)))
+                                .on_click(move |_, window, cx| close_x(window, cx))
+                                .child(lucide_icon(Icon::X, 13.0, TEXT_MUTED)),
+                        ),
+                )
+                .child(
+                    div()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .when(!modal.message.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(font_sm())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(modal.message.clone()),
+                            )
+                        })
+                        .when_some(input_el, |d, el| d.child(el)),
+                )
+                .child(
+                    div()
+                        .px_4()
+                        .py_2p5()
+                        .bg(c(HEADER_BG))
+                        .border_t_1()
+                        .border_color(c(BORDER))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("modal-cancel-btn")
+                                .h(px(26.0))
+                                .px_3()
+                                .rounded(px(RADIUS_SM))
+                                .bg(c(BTN_BG))
+                                .border_1()
+                                .border_color(c(BORDER))
+                                .flex()
+                                .items_center()
+                                .text_size(font_sm())
+                                .text_color(c(TEXT_SECONDARY))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BTN_HOVER)).text_color(c(TEXT)))
+                                .on_click(move |_, window, cx| close_cancel(window, cx))
+                                .child(modal.cancel_label.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("modal-confirm-btn")
+                                .h(px(26.0))
+                                .px_3()
+                                .rounded(px(RADIUS_SM))
+                                .bg(c(confirm_bg))
+                                .flex()
+                                .items_center()
+                                .text_size(font_sm())
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(c(confirm_fg))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(c(confirm_hover)))
+                                .on_click(move |_, window, cx| {
+                                    let val = input_entity
+                                        .as_ref()
+                                        .map(|e| e.read(cx).value.clone());
+                                    close_ok(window, cx);
+                                    on_confirm(val, window, cx);
+                                })
+                                .child(modal.confirm_label.clone()),
+                        ),
+                ),
+        )
+        .into_any_element()
+}

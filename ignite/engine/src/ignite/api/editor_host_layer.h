@@ -51,6 +51,10 @@ namespace ignite
         void SetNavigationMode(int mode);
         int GetNavigationMode() const;
         EditorCamera &GetEditorCamera() { return m_EditorCamera; }
+        bool IsGizmoBeingUsed() const { return m_IsGizmoManipulating || m_IsGizmoBeingUse || m_Gizmo.IsManipulating() || m_Gizmo.IsHovered(); }
+
+        static uint64_t GetSceneRevision();
+        static void BumpSceneRevision();
 
         UUID PickEntity(float mouseX, float mouseY, uint32_t viewportWidth, uint32_t viewportHeight, bool isDoubleClick = false, bool isShiftDown = false);
         // Viewport-originated selection changes notify the managed UI.
@@ -93,12 +97,16 @@ namespace ignite
         // Project
         bool ProjectSave();
         bool ProjectClose();
+        bool LoadGameSettings();
+        bool SaveGameSettings();
+        Ref<SceneRenderer> GetSceneRenderer() const { return m_SceneRenderer; }
 
         void OnOpenProject();
 
     private:
 
         void DrawGizmo();
+        void UpdateHostGizmo();
         void ApplyGizmoOperation();
         Entity ApplySingleSelection(Entity entity);
 
@@ -128,6 +136,11 @@ namespace ignite
         EditorCamera m_EditorCamera;
         uint32_t m_Width = 1280;
         uint32_t m_Height = 720;
+        uint32_t m_LastAppliedRTWidth = 0;
+        uint32_t m_LastAppliedRTHeight = 0;
+        float m_LastAppliedRenderScale = -1.0f;
+        bool m_ResizePending = false;
+        int m_ResizeStableFrames = 0;
 
         Gizmo m_Gizmo;
         GizmoOperation m_GizmoOperation = GizmoOperation::NONE;

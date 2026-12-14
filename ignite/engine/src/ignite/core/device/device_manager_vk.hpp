@@ -85,7 +85,8 @@ namespace ignite
         bool CreateVkSwapChain();
         void DestroySwapChain();
         bool CreateOffscreenBuffers();
-        void DestroyOffscreenBuffers();
+        void DestroyOffscreenBuffers(bool immediateRelease = true);
+        void ReleaseExpiredOffscreenSets();
 #ifdef PLATFORM_WINDOWS
         bool InitWindowsSharedInterop();
         void DestroyWindowsSharedInterop();
@@ -250,6 +251,25 @@ namespace ignite
         std::vector<vk::Image> m_OffscreenVkImages;
         std::vector<vk::DeviceMemory> m_OffscreenVkMemories;
         std::vector<uint64_t> m_OffscreenBufferFenceValues;
+        bool m_HasPresentedCurrentGeneration = false;
+        SharedSurfaceInfo m_LastValidSharedSurfaceInfo{};
+
+        struct RetiredOffscreenSet
+        {
+            uint64_t retireAtFrame = 0;
+            std::vector<Ref<RenderTarget>> renderTargets;
+            std::vector<nri::Descriptor *> backBufferRTVs;
+            std::vector<nri::Texture *> backBufferTextures;
+            std::vector<nri::Memory *> colorMemories;
+            std::vector<nri::Descriptor *> depthDSVs;
+            std::vector<nri::Texture *> depthTextures;
+            std::vector<nri::Memory *> depthMemories;
+            std::vector<vk::Image> vkImages;
+            std::vector<vk::DeviceMemory> vkMemories;
+            std::vector<HANDLE> sharedHandles;
+            std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> d3d11Textures;
+        };
+        std::vector<RetiredOffscreenSet> m_RetiredOffscreenSets;
 #endif
 
         // Vulkan synchronization

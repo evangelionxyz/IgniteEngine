@@ -617,6 +617,7 @@ namespace ignite
             m_OffscreenBufferFenceValues.assign(bufferCount, 0);
             m_OffscreenBufferIndex = 0;
             m_LastPresentedBufferIndex = 0;
+            m_HasPresentedCurrentGeneration = false;
         }
 
         for (UINT n = 0; n < bufferCount; n++)
@@ -993,6 +994,7 @@ namespace ignite
             if (bufferIndex < m_OffscreenBufferFenceValues.size())
                 m_OffscreenBufferFenceValues[bufferIndex] = signalValue;
             m_LastPresentedBufferIndex = bufferIndex;
+            m_HasPresentedCurrentGeneration = true;
             return true;
         }
 
@@ -1026,14 +1028,14 @@ namespace ignite
 
     void *DeviceManager_DX12::GetSharedBackBufferHandle()
     {
-        if (m_DeviceParameters.offscreen && m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
+        if (m_DeviceParameters.offscreen && m_HasPresentedCurrentGeneration && m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
             return m_OffscreenSharedHandles[m_LastPresentedBufferIndex];
         return nullptr;
     }
 
     bool DeviceManager_DX12::GetSharedBackBufferInfo(SharedSurfaceInfo &outInfo)
     {
-        if (m_DeviceParameters.offscreen && m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
+        if (m_DeviceParameters.offscreen && m_HasPresentedCurrentGeneration && m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
         {
             outInfo.sharedTextureHandle = m_OffscreenSharedHandles[m_LastPresentedBufferIndex];
             outInfo.sharedFenceHandle = m_SharedFenceHandle;

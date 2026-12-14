@@ -95,6 +95,7 @@ namespace ignite
         uint32_t m_OffscreenBufferIndex = 0;
         uint32_t m_LastPresentedBufferIndex = 0;
         uint64_t m_OffscreenSurfaceGeneration = 0;
+        bool m_HasPresentedCurrentGeneration = false;
 
     public:
         void ReportLiveObjects() override;

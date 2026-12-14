@@ -342,7 +342,7 @@ namespace ignite
 
         if (m_DeviceParameters.offscreen)
         {
-            DestroyOffscreenBuffers();
+            DestroyOffscreenBuffers(true);
 #ifdef PLATFORM_WINDOWS
             DestroyWindowsSharedInterop();
 #endif
@@ -512,6 +512,9 @@ namespace ignite
 
         if (m_DeviceParameters.offscreen)
         {
+#ifdef PLATFORM_WINDOWS
+            ReleaseExpiredOffscreenSets();
+#endif
             if (m_BackBufferTextures.empty())
                 return false;
 
@@ -633,6 +636,18 @@ namespace ignite
                     m_OffscreenBufferFenceValues[m_SwapChainIndex] = signalValue;
                 }
                 m_LastPresentedBufferIndex = m_SwapChainIndex;
+                m_HasPresentedCurrentGeneration = true;
+                if (m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
+                {
+                    m_LastValidSharedSurfaceInfo.sharedTextureHandle = (void *)m_OffscreenSharedHandles[m_LastPresentedBufferIndex];
+                    m_LastValidSharedSurfaceInfo.sharedFenceHandle = (void *)m_SharedFenceHandle;
+                    m_LastValidSharedSurfaceInfo.fenceValue = signalValue;
+                    m_LastValidSharedSurfaceInfo.surfaceGeneration = m_OffscreenSurfaceGeneration;
+                    m_LastValidSharedSurfaceInfo.width = m_DeviceParameters.backBufferWidth;
+                    m_LastValidSharedSurfaceInfo.height = m_DeviceParameters.backBufferHeight;
+                    m_LastValidSharedSurfaceInfo.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM);
+                    m_LastValidSharedSurfaceInfo.bufferIndex = m_LastPresentedBufferIndex;
+                }
             }
 #endif
             m_FrameIndex++;
@@ -2198,11 +2213,12 @@ namespace ignite
 
     bool DeviceManager_VK::CreateOffscreenBuffers()
     {
-        DestroyOffscreenBuffers();
+        DestroyOffscreenBuffers(false);
 
 #ifdef PLATFORM_WINDOWS
         InitWindowsSharedInterop();
         ++m_OffscreenSurfaceGeneration;
+        m_HasPresentedCurrentGeneration = false;
 #endif
 
         uint32_t width = std::max(1u, m_DeviceParameters.backBufferWidth);
@@ -2484,9 +2500,80 @@ namespace ignite
         return true;
     }
 
-    void DeviceManager_VK::DestroyOffscreenBuffers()
+    void DeviceManager_VK::ReleaseExpiredOffscreenSets()
+    {
+#ifdef PLATFORM_WINDOWS
+        for (auto it = m_RetiredOffscreenSets.begin(); it != m_RetiredOffscreenSets.end(); )
+        {
+            if (m_FrameIndex >= it->retireAtFrame)
+            {
+                it->renderTargets.clear();
+                for (auto &rtv : it->backBufferRTVs) { if (rtv) m_NRI.DestroyDescriptor(rtv); }
+                for (auto &tex : it->backBufferTextures) { if (tex) m_NRI.DestroyTexture(tex); }
+                for (auto &mem : it->colorMemories) { if (mem) m_NRI.FreeMemory(mem); }
+                for (auto &dsv : it->depthDSVs) { if (dsv) m_NRI.DestroyDescriptor(dsv); }
+                for (auto &tex : it->depthTextures) { if (tex) m_NRI.DestroyTexture(tex); }
+                for (auto &mem : it->depthMemories) { if (mem) m_NRI.FreeMemory(mem); }
+                for (auto &img : it->vkImages) { if (img && m_VulkanDevice) m_VulkanDevice.destroyImage(img); }
+                for (auto &mem : it->vkMemories) { if (mem && m_VulkanDevice) m_VulkanDevice.freeMemory(mem); }
+                for (auto &h : it->sharedHandles) { if (h) CloseHandle(h); }
+                it->d3d11Textures.clear();
+                it = m_RetiredOffscreenSets.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+#endif
+    }
+
+    void DeviceManager_VK::DestroyOffscreenBuffers(bool immediateRelease)
     {
         WaitForIdle();
+
+#ifdef PLATFORM_WINDOWS
+        if (!immediateRelease && m_UseSharedOffscreenInterop && !m_OffscreenSharedHandles.empty())
+        {
+            RetiredOffscreenSet retired{};
+            retired.retireAtFrame = m_FrameIndex + 4;
+            retired.renderTargets = std::move(m_BackBufferRenderTargets);
+            retired.backBufferRTVs = std::move(m_BackBufferRTVs);
+            retired.backBufferTextures = std::move(m_BackBufferTextures);
+            retired.colorMemories = std::move(m_OffscreenColorMemories);
+            retired.depthDSVs = std::move(m_DepthBufferDSVs);
+            retired.depthTextures = std::move(m_DepthBufferTextures);
+            retired.depthMemories = std::move(m_DepthBufferMemories);
+            retired.vkImages = std::move(m_OffscreenVkImages);
+            retired.vkMemories = std::move(m_OffscreenVkMemories);
+            retired.sharedHandles = std::move(m_OffscreenSharedHandles);
+            retired.d3d11Textures = std::move(m_OffscreenD3D11Textures);
+            m_RetiredOffscreenSets.push_back(std::move(retired));
+            m_OffscreenBufferFenceValues.clear();
+            return;
+        }
+
+        if (immediateRelease)
+        {
+            for (auto &retired : m_RetiredOffscreenSets)
+            {
+                retired.renderTargets.clear();
+                for (auto &rtv : retired.backBufferRTVs) { if (rtv) m_NRI.DestroyDescriptor(rtv); }
+                for (auto &tex : retired.backBufferTextures) { if (tex) m_NRI.DestroyTexture(tex); }
+                for (auto &mem : retired.colorMemories) { if (mem) m_NRI.FreeMemory(mem); }
+                for (auto &dsv : retired.depthDSVs) { if (dsv) m_NRI.DestroyDescriptor(dsv); }
+                for (auto &tex : retired.depthTextures) { if (tex) m_NRI.DestroyTexture(tex); }
+                for (auto &mem : retired.depthMemories) { if (mem) m_NRI.FreeMemory(mem); }
+                for (auto &img : retired.vkImages) { if (img && m_VulkanDevice) m_VulkanDevice.destroyImage(img); }
+                for (auto &mem : retired.vkMemories) { if (mem && m_VulkanDevice) m_VulkanDevice.freeMemory(mem); }
+                for (auto &h : retired.sharedHandles) { if (h) CloseHandle(h); }
+                retired.d3d11Textures.clear();
+            }
+            m_RetiredOffscreenSets.clear();
+            m_LastValidSharedSurfaceInfo = {};
+            m_HasPresentedCurrentGeneration = false;
+        }
+#endif
 
         m_BackBufferRenderTargets.clear();
 
@@ -2566,19 +2653,27 @@ namespace ignite
     bool DeviceManager_VK::GetSharedBackBufferInfo(SharedSurfaceInfo &outInfo)
     {
 #ifdef PLATFORM_WINDOWS
-        if (m_UseSharedOffscreenInterop && m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
+        if (m_UseSharedOffscreenInterop)
         {
-            outInfo.sharedTextureHandle = (void *)m_OffscreenSharedHandles[m_LastPresentedBufferIndex];
-            outInfo.sharedFenceHandle = (void *)m_SharedFenceHandle;
-            outInfo.fenceValue = (m_LastPresentedBufferIndex < m_OffscreenBufferFenceValues.size())
-                ? m_OffscreenBufferFenceValues[m_LastPresentedBufferIndex]
-                : 0;
-            outInfo.surfaceGeneration = m_OffscreenSurfaceGeneration;
-            outInfo.width = m_DeviceParameters.backBufferWidth;
-            outInfo.height = m_DeviceParameters.backBufferHeight;
-            outInfo.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM);
-            outInfo.bufferIndex = m_LastPresentedBufferIndex;
-            return outInfo.sharedTextureHandle != nullptr;
+            if (!m_HasPresentedCurrentGeneration && m_LastValidSharedSurfaceInfo.sharedTextureHandle != nullptr)
+            {
+                outInfo = m_LastValidSharedSurfaceInfo;
+                return true;
+            }
+            if (m_HasPresentedCurrentGeneration && m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
+            {
+                outInfo.sharedTextureHandle = (void *)m_OffscreenSharedHandles[m_LastPresentedBufferIndex];
+                outInfo.sharedFenceHandle = (void *)m_SharedFenceHandle;
+                outInfo.fenceValue = (m_LastPresentedBufferIndex < m_OffscreenBufferFenceValues.size())
+                    ? m_OffscreenBufferFenceValues[m_LastPresentedBufferIndex]
+                    : 0;
+                outInfo.surfaceGeneration = m_OffscreenSurfaceGeneration;
+                outInfo.width = m_DeviceParameters.backBufferWidth;
+                outInfo.height = m_DeviceParameters.backBufferHeight;
+                outInfo.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM);
+                outInfo.bufferIndex = m_LastPresentedBufferIndex;
+                return outInfo.sharedTextureHandle != nullptr;
+            }
         }
 #endif
         (void)outInfo;

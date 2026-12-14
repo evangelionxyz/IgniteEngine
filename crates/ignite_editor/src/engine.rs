@@ -196,9 +196,9 @@ pub enum SceneState {
 impl From<i32> for SceneState {
     fn from(value: i32) -> Self {
         match value {
-            1 => SceneState::Play,
-            2 => SceneState::Pause,
+            2 => SceneState::Play,
             3 => SceneState::Simulate,
+            4 => SceneState::Pause,
             _ => SceneState::Edit,
         }
     }
@@ -297,6 +297,73 @@ impl EngineBridge {
 
     pub fn is_initialized(&self) -> bool {
         self.initialized
+    }
+
+    pub fn is_gizmo_being_used(&self) -> bool {
+        self.initialized && unsafe { Ignite_Viewport_IsGizmoBeingUsed() }
+    }
+
+    pub fn scene_revision(&self) -> u64 {
+        if !self.initialized {
+            return 0;
+        }
+        unsafe { Ignite_Scene_GetRevision() }
+    }
+
+    pub fn undo_name(&self) -> Option<String> {
+        if !self.initialized {
+            return None;
+        }
+        cstr_to_string(unsafe { Ignite_Editor_GetUndoName() })
+    }
+
+    pub fn redo_name(&self) -> Option<String> {
+        if !self.initialized {
+            return None;
+        }
+        cstr_to_string(unsafe { Ignite_Editor_GetRedoName() })
+    }
+
+    pub fn camera_state(&self) -> Option<IgniteCameraState> {
+        if !self.initialized {
+            return None;
+        }
+        let mut state = IgniteCameraState::default();
+        if unsafe { Ignite_Camera_GetState(&mut state) } {
+            Some(state)
+        } else {
+            None
+        }
+    }
+
+    pub fn set_camera_state(&self, state: &IgniteCameraState) -> bool {
+        self.initialized && unsafe { Ignite_Camera_SetState(state) }
+    }
+
+    pub fn debug_flags(&self) -> Option<(bool, bool, bool)> {
+        if !self.initialized {
+            return None;
+        }
+        let mut bbox = false;
+        let mut collider = false;
+        let mut names = false;
+        if unsafe { Ignite_SceneRenderer_GetDebugFlags(&mut bbox, &mut collider, &mut names) } {
+            Some((bbox, collider, names))
+        } else {
+            None
+        }
+    }
+
+    pub fn set_debug_flags(&self, bbox: bool, collider: bool, names: bool) -> bool {
+        self.initialized && unsafe { Ignite_SceneRenderer_SetDebugFlags(bbox, collider, names) }
+    }
+
+    pub fn load_game_settings(&self) -> bool {
+        self.initialized && unsafe { Ignite_GameSettings_Load() }
+    }
+
+    pub fn save_game_settings(&self) -> bool {
+        self.initialized && unsafe { Ignite_GameSettings_Save() }
     }
 
     pub fn tick(&mut self, dt: f32) -> (Option<WindowsSharedSurface>, bool, Option<u64>) {
@@ -595,8 +662,22 @@ impl EngineBridge {
                 shift,
             )
         };
-        self.selected_entity = if uuid == 0 { None } else { Some(uuid) };
-        uuid
+        if shift {
+            if uuid != 0 {
+                if unsafe { Ignite_Viewport_IsEntitySelected(uuid) } {
+                    unsafe { Ignite_Viewport_DeselectEntityFromViewport(uuid) };
+                } else {
+                    unsafe { Ignite_Viewport_AddEntityToSelectionFromViewport(uuid) };
+                }
+            }
+        } else if uuid == 0 {
+            unsafe { Ignite_Viewport_ClearSelectionFromViewport() };
+        } else {
+            unsafe { Ignite_Viewport_SelectSingleEntityFromViewport(uuid) };
+        }
+        let active = unsafe { Ignite_Viewport_GetSelectedEntity() };
+        self.selected_entity = if active == 0 { None } else { Some(active) };
+        active
     }
 
     pub fn select_entity(&mut self, uuid: Option<u64>) {
@@ -1034,6 +1115,71 @@ impl EngineBridge {
         if self.initialized {
             unsafe { Ignite_Input_InjectMouseScroll(dx, dy) };
         }
+    }
+
+    pub fn reparent_entity(&self, uuid: u64, new_parent_uuid: u64) -> bool {
+        if !self.initialized || uuid == 0 || uuid == new_parent_uuid {
+            return false;
+        }
+        unsafe { Ignite_Entity_Reparent(uuid, new_parent_uuid) }
+    }
+
+    pub fn selected_entities(&self) -> Vec<u64> {
+        if !self.initialized {
+            return self.selected_entity.into_iter().collect();
+        }
+        let mut buf = [0u64; 128];
+        let count = unsafe { Ignite_Viewport_GetSelectedEntities(buf.as_mut_ptr(), 128) } as usize;
+        if count == 0 {
+            self.selected_entity.into_iter().collect()
+        } else {
+            buf[..count.min(128)].to_vec()
+        }
+    }
+
+    pub fn select_entities(&mut self, uuids: &[u64]) {
+        self.selected_entity = uuids.last().copied();
+        if !self.initialized {
+            return;
+        }
+        if uuids.is_empty() {
+            unsafe { Ignite_Viewport_SyncClearSelection() };
+        } else {
+            unsafe { Ignite_Viewport_SyncSelectedEntities(uuids.as_ptr(), uuids.len() as u32) };
+        }
+    }
+
+    pub fn focus_on_position(&self, target: [f32; 3]) -> bool {
+        if let Some(mut st) = self.camera_state() {
+            let dist = st.distance.max(4.0);
+            st.focusTarget = target;
+            st.distance = dist;
+            // Recompute orbit offset from yaw/pitch radians (or leave engine to orbit on focusTarget)
+            let yaw = st.yaw.to_radians();
+            let pitch = st.pitch.to_radians();
+            let dir_x = pitch.cos() * yaw.sin();
+            let dir_y = pitch.sin();
+            let dir_z = pitch.cos() * yaw.cos();
+            st.translation = [
+                target[0] + dir_x * dist,
+                target[1] + dir_y * dist,
+                target[2] + dir_z * dist,
+            ];
+            return self.set_camera_state(&st);
+        }
+        false
+    }
+
+    pub fn reset_camera(&self) -> bool {
+        if let Some(mut st) = self.camera_state() {
+            st.translation = [0.0, 4.0, 10.0];
+            st.focusTarget = [0.0, 0.0, 0.0];
+            st.distance = 10.77;
+            st.yaw = 0.0;
+            st.pitch = -20.0;
+            return self.set_camera_state(&st);
+        }
+        false
     }
 
     pub fn reset_mouse_tracking(&self) {
