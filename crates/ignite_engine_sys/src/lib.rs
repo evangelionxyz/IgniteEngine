@@ -365,6 +365,86 @@ unsafe extern "C" {
     pub fn Ignite_Editor_GetRedoName() -> *const c_char;
     pub fn Ignite_Window_IsVsyncEnabled() -> bool;
     pub fn Ignite_Window_SetVsyncEnabled(enabled: bool);
+
+    // M3 Hierarchy, Prefab, Camera & Game Viewport Extensions
+    pub fn Ignite_Scene_CreateFolder(parent_uuid: u64, name: *const c_char) -> u64;
+    pub fn Ignite_Scene_CreateEntityPreset(preset_type: *const c_char, parent_uuid: u64) -> u64;
+    pub fn Ignite_Scene_ReorderRelativeTo(entity_uuid: u64, target_uuid: u64, drop_pos: c_int) -> bool;
+    pub fn Ignite_Scene_GroupInFolder(uuids: *const u64, count: u32) -> u64;
+    pub fn Ignite_Scene_UngroupFolder(folder_uuid: u64) -> bool;
+    pub fn Ignite_Scene_ExtractMeshParts(entity_uuid: u64) -> bool;
+
+    pub fn Ignite_Prefab_Instantiate(asset_path: *const c_char, parent_uuid: u64) -> u64;
+    pub fn Ignite_Prefab_CreateFromEntity(entity_uuid: u64, dest_dir: *const c_char) -> *const c_char;
+    pub fn Ignite_Prefab_Apply(entity_uuid: u64) -> bool;
+    pub fn Ignite_Prefab_Revert(entity_uuid: u64) -> bool;
+    pub fn Ignite_Prefab_Unpack(entity_uuid: u64) -> bool;
+
+    pub fn Ignite_Camera_FocusSelected() -> bool;
+    pub fn Ignite_Camera_SetViewPreset(preset: c_int);
+    pub fn Ignite_Camera_GetSettingsJson() -> *const c_char;
+    pub fn Ignite_Camera_SetSettingsJson(json: *const c_char) -> bool;
+    pub fn Ignite_Viewport_DropAsset(asset_path: *const c_char, screen_x: f32, screen_y: f32) -> u64;
+
+    pub fn Ignite_GameViewport_HasPrimaryCamera() -> bool;
+    pub fn Ignite_GameViewport_SetUsePrimaryCamera(enabled: bool);
+    pub fn Ignite_GameViewport_GetUsePrimaryCamera() -> bool;
+    pub fn Ignite_GameViewport_GetPrimaryCameraInfoJson() -> *const c_char;
+
+    // M4 Render Settings, Scalability, Shaders & GI Extensions
+    pub fn Ignite_SceneRenderer_GetSettingsJson() -> *const c_char;
+    pub fn Ignite_SceneRenderer_SetSettingsJson(json: *const c_char) -> bool;
+    pub fn Ignite_SceneRenderer_ApplyScalabilityPreset(level: c_int) -> bool;
+    pub fn Ignite_SceneRenderer_GetStatsJson() -> *const c_char;
+    pub fn Ignite_Shader_ListJson() -> *const c_char;
+    pub fn Ignite_Shader_Recompile(name_or_path: *const c_char) -> bool;
+    pub fn Ignite_Shader_RecompileAll() -> c_int;
+    pub fn Ignite_GI_StartBake() -> bool;
+    pub fn Ignite_GI_BakeReflectionProbes() -> bool;
+    pub fn Ignite_GI_ClearBakedData() -> bool;
+    pub fn Ignite_GI_CancelBake();
+    pub fn Ignite_GI_GetStatusJson() -> *const c_char;
+    pub fn Ignite_Engine_GetLastFPS() -> f32;
+
+    // M5 Project Settings, Asset Registry, Network & Undo History Extensions
+    pub fn Ignite_Project_GetSettingsJson() -> *const c_char;
+    pub fn Ignite_Project_SetSettingsJson(json: *const c_char) -> bool;
+    pub fn Ignite_Project_SetDefaultScene(handle: u64) -> bool;
+    pub fn Ignite_AssetRegistry_ListJson() -> *const c_char;
+    pub fn Ignite_Network_GetStatsJson() -> *const c_char;
+    pub fn Ignite_Network_GetChatJson() -> *const c_char;
+    pub fn Ignite_Network_Connect(host: *const c_char, port: u16) -> bool;
+    pub fn Ignite_Network_Disconnect();
+    pub fn Ignite_Network_StartServer(port: u16) -> bool;
+    pub fn Ignite_Network_StopServer();
+    pub fn Ignite_Network_SendChat(message: *const c_char) -> bool;
+    pub fn Ignite_Network_SetSimulation(latency_ms: f32, packet_loss_pct: f32, jitter_ms: f32) -> bool;
+    pub fn Ignite_Editor_GetUndoHistoryJson() -> *const c_char;
+
+    // M6 Thumbnails, Asset CRUD & Importer Extensions
+    pub fn Ignite_Asset_GetThumbnailRGBA(
+        handle: u64,
+        out_pixels: *mut u8,
+        max_bytes: c_int,
+        out_width: *mut c_int,
+        out_height: *mut c_int,
+    ) -> c_int;
+    pub fn Ignite_Asset_Create(asset_type: *const c_char, dest_dir: *const c_char, name: *const c_char) -> u64;
+    pub fn Ignite_Asset_Duplicate(handle: u64) -> u64;
+    pub fn Ignite_Asset_Delete(handle: u64) -> bool;
+    pub fn Ignite_Asset_Rename(handle: u64, new_name: *const c_char) -> bool;
+    pub fn Ignite_Asset_Move(handle: u64, dest_dir: *const c_char) -> bool;
+    pub fn Ignite_Asset_Reimport(handle: u64) -> bool;
+    pub fn Ignite_Asset_CreateFolder(parent_dir: *const c_char, name: *const c_char) -> bool;
+    pub fn Ignite_Asset_DeleteFolder(folder_path: *const c_char) -> bool;
+    pub fn Ignite_Importer_InspectFile(filepath: *const c_char) -> *const c_char;
+    pub fn Ignite_Importer_ImportMesh(source_path: *const c_char, dest_dir: *const c_char, options_json: *const c_char) -> bool;
+
+    // M7 Generic Component JSON Inspector Extensions
+    pub fn Ignite_Entity_HasComponent(uuid: u64, component_type: c_int) -> bool;
+    pub fn Ignite_Component_GetJson(uuid: u64, component_type: c_int) -> *const c_char;
+    pub fn Ignite_Component_SetJson(uuid: u64, component_type: c_int, json: *const c_char) -> bool;
+    pub fn Ignite_Component_Action(uuid: u64, component_type: c_int, action: *const c_char, arg_json: *const c_char) -> bool;
 }
 
 #[cfg(test)]

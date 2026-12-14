@@ -23,6 +23,7 @@
 #include "ignite/core/command.hpp"
 #include "ignite/scene/component_property_command.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
+#include "ignite/graphics/thumbnail_generator.hpp"
 
 #ifndef IMGUI_DEFINE_MATH_OPERATORS
     #define IMGUI_DEFINE_MATH_OPERATORS
@@ -36,6 +37,7 @@
 #include <chrono>
 #include <algorithm>
 #include <SDL3/SDL_keyboard.h>
+#include <nlohmann/json.hpp>
 
 namespace ignite
 {
@@ -280,6 +282,20 @@ namespace ignite
             {
                 UpdateHostGizmo();
             }
+
+            if (m_GIBaker.IsBaking())
+            {
+                m_GIBaker.StepBake(16);
+                if (!m_GIBaker.IsBaking() && m_GIBaker.DidFinishSuccessfully() && m_SceneRenderer)
+                {
+                    if (auto vol = m_SceneRenderer->GetIrradianceVolume())
+                    {
+                        vol->UploadFromData(m_GIBaker.GetLastBakedData());
+                    }
+                    activeScene->SetDirtyFlag(true);
+                    BumpSceneRevision();
+                }
+            }
         }
     }
 
@@ -291,6 +307,24 @@ namespace ignite
             return;
 
         ICamera *cameraToUse = &m_EditorCamera;
+        bool drawDebug = true;
+        if (m_UseGameCamera || activeScene->IsPlaying())
+        {
+            if (Entity primaryCam = activeScene->GetPrimaryCamera())
+            {
+                auto &cc = primaryCam.GetComponent<CameraComponent>();
+                m_EditorPlayCamera.projectionType = cc.camera.projectionType;
+                m_EditorPlayCamera.fov = cc.camera.fov;
+                m_EditorPlayCamera.nearPlane = cc.camera.nearPlane;
+                m_EditorPlayCamera.farPlane = cc.camera.farPlane;
+                m_EditorPlayCamera.orthoSize = cc.camera.orthoSize;
+                m_EditorPlayCamera.position = cc.camera.position;
+                m_EditorPlayCamera.SetView(cc.camera.GetView());
+                m_EditorPlayCamera.UpdateProjection(m_Width, m_Height);
+                cameraToUse = &m_EditorPlayCamera;
+                drawDebug = false;
+            }
+        }
         const float currentRenderScale = glm::clamp(m_SceneRenderer->sceneRenderSettings.renderScale, 0.25f, 1.0f);
         const bool needsInitialRT = (m_LastAppliedRTWidth == 0 || m_LastAppliedRTHeight == 0 || !m_SceneRenderer->GetRenderTarget(cameraToUse));
         const bool sizeChanged = (m_LastAppliedRTWidth != m_Width || m_LastAppliedRTHeight != m_Height || m_LastAppliedRenderScale != currentRenderScale);
@@ -356,9 +390,12 @@ namespace ignite
             m_SceneRenderer->ClearGizmoDrawList();
         }
 
-        constexpr bool drawDebug = true;
         FrameContext *frameContext = Renderer::GetCurrentFrameContext();
         m_SceneRenderer->Render(cameraToUse, frameContext, drawDebug, mainFramebuffer);
+        if (frameContext)
+        {
+            ThumbnailGenerator::Get().ProcessFrame(frameContext);
+        }
         m_RenderedToBackBuffer = (mainFramebuffer != nullptr);
     }
 
@@ -1789,5 +1826,399 @@ namespace ignite
             return m_SnapValues[op];
         }
         return 0.0f;
+    }
+
+    bool EditorHostLayer::FocusSelectedEntity()
+    {
+        Entity selected = GetSelectedEntity();
+        if (!selected.IsValid() || !selected.HasComponent<TransformComponent>())
+            return false;
+
+        const auto &tr = selected.GetComponent<TransformComponent>();
+        const glm::vec3 worldPos = tr.world.translation;
+        const AABB localBounds = ComputeHostEntityBounds(selected);
+        const glm::vec3 worldExtent = localBounds.GetSize() * glm::max(tr.world.scale, glm::vec3(0.01f));
+        const float radius = glm::length(worldExtent) * 0.5f;
+        m_EditorCamera.FocusTarget(worldPos, glm::clamp(radius * 2.5f, 3.0f, 120.0f));
+        return true;
+    }
+
+    void EditorHostLayer::SetCameraViewPreset(int preset)
+    {
+        m_EditorCamera.SetViewPreset(static_cast<EditorCamera::EditorViewPreset>(preset));
+        m_EditorCamera.UpdateView();
+        m_EditorCamera.UpdateProjection(m_Width, m_Height);
+    }
+
+    std::string EditorHostLayer::GetCameraSettingsJson() const
+    {
+        nlohmann::json j = {
+            { "navigationMode", static_cast<int>(m_EditorCamera.GetNavigationMode()) },
+            { "viewPreset", static_cast<int>(m_EditorCamera.GetViewPreset()) },
+            { "projectionType", static_cast<int>(m_EditorCamera.projectionType) },
+            { "flySpeed", m_EditorCamera.GetFlySpeed() },
+            { "focusSpeed", m_EditorCamera.GetFocusSpeed() },
+            { "mouseSensitivity", m_EditorCamera.controls.mouseSensitivity },
+            { "panSensitivity", m_EditorCamera.controls.panSensitivity },
+            { "zoomSensitivity", m_EditorCamera.controls.zoomSensitivity },
+            { "enableInertia", m_EditorCamera.controls.enableInertia },
+            { "inertiaDamping", m_EditorCamera.controls.inertiaDamping },
+            { "zoomDamping", m_EditorCamera.controls.zoomDamping },
+            { "fov", m_EditorCamera.fov },
+            { "nearPlane", m_EditorCamera.nearPlane },
+            { "farPlane", m_EditorCamera.farPlane },
+            { "orthoSize", m_EditorCamera.orthoSize },
+            { "panSnapValue", m_EditorCamera.GetPanSnapValue() }
+        };
+        return j.dump();
+    }
+
+    bool EditorHostLayer::SetCameraSettingsJson(const char *jsonStr)
+    {
+        if (!jsonStr || !*jsonStr)
+            return false;
+        try
+        {
+            nlohmann::json j = nlohmann::json::parse(jsonStr);
+            if (j.value("reset", false))
+            {
+                m_EditorCamera.ResetControlSettings();
+                m_EditorCamera.UpdateView();
+                m_EditorCamera.UpdateProjection(m_Width, m_Height);
+                return true;
+            }
+            if (j.contains("navigationMode"))
+                SetNavigationMode(j["navigationMode"].get<int>());
+            if (j.contains("projectionType"))
+                m_EditorCamera.projectionType = static_cast<ProjectionType>(j["projectionType"].get<int>());
+            if (j.contains("flySpeed"))
+                m_EditorCamera.SetFlySpeed(j["flySpeed"].get<float>());
+            if (j.contains("focusSpeed"))
+                m_EditorCamera.SetFocusSpeed(j["focusSpeed"].get<float>());
+            if (j.contains("mouseSensitivity"))
+                m_EditorCamera.controls.mouseSensitivity = glm::clamp(j["mouseSensitivity"].get<float>(), 0.0002f, 0.05f);
+            if (j.contains("panSensitivity"))
+                m_EditorCamera.controls.panSensitivity = glm::clamp(j["panSensitivity"].get<float>(), 0.0001f, 0.05f);
+            if (j.contains("zoomSensitivity"))
+                m_EditorCamera.controls.zoomSensitivity = glm::clamp(j["zoomSensitivity"].get<float>(), 0.1f, 20.0f);
+            if (j.contains("enableInertia"))
+                m_EditorCamera.controls.enableInertia = j["enableInertia"].get<bool>();
+            if (j.contains("inertiaDamping"))
+                m_EditorCamera.controls.inertiaDamping = glm::clamp(j["inertiaDamping"].get<float>(), 0.0f, 0.99f);
+            if (j.contains("zoomDamping"))
+                m_EditorCamera.controls.zoomDamping = glm::clamp(j["zoomDamping"].get<float>(), 0.0f, 0.99f);
+            if (j.contains("fov"))
+                m_EditorCamera.fov = glm::clamp(j["fov"].get<float>(), 10.0f, 140.0f);
+            if (j.contains("nearPlane"))
+                m_EditorCamera.nearPlane = glm::max(j["nearPlane"].get<float>(), 0.001f);
+            if (j.contains("farPlane"))
+                m_EditorCamera.farPlane = glm::max(j["farPlane"].get<float>(), m_EditorCamera.nearPlane + 1.0f);
+            if (j.contains("orthoSize"))
+                m_EditorCamera.orthoSize = glm::max(j["orthoSize"].get<float>(), 0.01f);
+            if (j.contains("panSnapValue"))
+                m_EditorCamera.SetPanSnapValue(glm::max(j["panSnapValue"].get<float>(), 0.0f));
+
+            m_EditorCamera.UpdateView();
+            m_EditorCamera.UpdateProjection(m_Width, m_Height);
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+    std::string EditorHostLayer::GetRenderSettingsJson() const
+    {
+        if (!m_SceneRenderer)
+            return "{}";
+
+        const auto &rs = m_SceneRenderer->sceneRenderSettings;
+        nlohmann::json j = {
+            { "showBoundingBox", rs.showBoundingBox },
+            { "showPhysicsCollider", rs.showPhysicsCollider },
+            { "showEntityNames", rs.showEntityNames },
+            { "showGIProbes", rs.showGIProbes },
+            { "showNavMesh", rs.showNavMesh },
+            { "renderEnvironment", rs.renderEnvironment },
+            { "giModeOverride", rs.giModeOverride },
+            { "aoModeOverride", rs.aoModeOverride },
+            { "enableDepthPrepass", rs.enableDepthPrepass },
+            { "enableGPUCulling", rs.enableGPUCulling },
+            { "enableSpecularAA", rs.enableSpecularAA },
+            { "enableSSR", rs.enableSSR },
+            { "enableBloom", rs.enableBloom },
+            { "ssrIntensity", rs.ssrIntensity },
+            { "ssrMaxRoughness", rs.ssrMaxRoughness },
+            { "ssrResolutionScale", rs.ssrResolutionScale },
+            { "ssrMaxSteps", rs.ssrMaxSteps },
+            { "ssrBinarySearchSteps", rs.ssrBinarySearchSteps },
+            { "gtaoResolutionScale", rs.gtaoResolutionScale },
+            { "gtaoSliceCount", rs.gtaoSliceCount },
+            { "gtaoStepsPerSlice", rs.gtaoStepsPerSlice },
+            { "gtaoDenoiseRadius", rs.gtaoDenoiseRadius },
+            { "gtaoUpsampleMode", rs.gtaoUpsampleMode },
+            { "bloomResolutionScale", rs.bloomResolutionScale },
+            { "bloomMaxIterations", rs.bloomMaxIterations },
+            { "sampleMethod", static_cast<int>(rs.sampleMethod) },
+            { "renderScale", rs.renderScale },
+            { "shadowQuality", static_cast<int>(rs.shadowQuality) },
+            { "fillMode", static_cast<int>(rs.fillMode) },
+            { "taaBlendFactor", rs.taaProperties.blendFactor },
+            { "msaaSamples", rs.msaaProperties.sampleCount },
+            { "fxaaEdgeThreshold", rs.fxaaProperties.edgeThreshold },
+            { "gridEnabled3D", rs.worldGrid3D.enabled },
+            { "gridCellSize3D", rs.worldGrid3D.cellSize },
+            { "scalability", {
+                { "overall", static_cast<int>(rs.scalability.overall) },
+                { "shadows", static_cast<int>(rs.scalability.shadows) },
+                { "globalIllumination", static_cast<int>(rs.scalability.globalIllumination) },
+                { "ambientOcclusion", static_cast<int>(rs.scalability.ambientOcclusion) },
+                { "reflections", static_cast<int>(rs.scalability.reflections) },
+                { "resolutionScale", static_cast<int>(rs.scalability.resolutionScale) },
+                { "postProcessing", static_cast<int>(rs.scalability.postProcessing) }
+            }}
+        };
+        return j.dump();
+    }
+
+    bool EditorHostLayer::SetRenderSettingsJson(const char *jsonStr)
+    {
+        if (!m_SceneRenderer || !jsonStr || !*jsonStr)
+            return false;
+
+        try
+        {
+            auto j = nlohmann::json::parse(jsonStr);
+            auto &rs = m_SceneRenderer->sceneRenderSettings;
+
+            if (j.contains("showBoundingBox")) rs.showBoundingBox = j["showBoundingBox"].get<bool>();
+            if (j.contains("showPhysicsCollider")) rs.showPhysicsCollider = j["showPhysicsCollider"].get<bool>();
+            if (j.contains("showEntityNames")) rs.showEntityNames = j["showEntityNames"].get<bool>();
+            if (j.contains("showGIProbes")) rs.showGIProbes = j["showGIProbes"].get<bool>();
+            if (j.contains("showNavMesh")) rs.showNavMesh = j["showNavMesh"].get<bool>();
+            if (j.contains("renderEnvironment")) rs.renderEnvironment = j["renderEnvironment"].get<bool>();
+            if (j.contains("giModeOverride")) rs.giModeOverride = j["giModeOverride"].get<int>();
+            if (j.contains("aoModeOverride")) rs.aoModeOverride = j["aoModeOverride"].get<int>();
+            if (j.contains("enableDepthPrepass")) rs.enableDepthPrepass = j["enableDepthPrepass"].get<bool>();
+            if (j.contains("enableGPUCulling")) rs.enableGPUCulling = j["enableGPUCulling"].get<bool>();
+            if (j.contains("enableSpecularAA")) rs.enableSpecularAA = j["enableSpecularAA"].get<bool>();
+            if (j.contains("enableSSR")) rs.enableSSR = j["enableSSR"].get<bool>();
+            if (j.contains("enableBloom")) rs.enableBloom = j["enableBloom"].get<bool>();
+            if (j.contains("ssrIntensity")) rs.ssrIntensity = glm::clamp(j["ssrIntensity"].get<float>(), 0.0f, 3.0f);
+            if (j.contains("ssrMaxRoughness")) rs.ssrMaxRoughness = glm::clamp(j["ssrMaxRoughness"].get<float>(), 0.0f, 1.0f);
+            if (j.contains("ssrResolutionScale")) rs.ssrResolutionScale = glm::clamp(j["ssrResolutionScale"].get<float>(), 0.25f, 1.0f);
+            if (j.contains("ssrMaxSteps")) rs.ssrMaxSteps = std::clamp(j["ssrMaxSteps"].get<uint32_t>(), 4u, 128u);
+            if (j.contains("ssrBinarySearchSteps")) rs.ssrBinarySearchSteps = std::clamp(j["ssrBinarySearchSteps"].get<uint32_t>(), 0u, 16u);
+            if (j.contains("gtaoResolutionScale")) rs.gtaoResolutionScale = glm::clamp(j["gtaoResolutionScale"].get<float>(), 0.25f, 1.0f);
+            if (j.contains("gtaoSliceCount")) rs.gtaoSliceCount = std::clamp(j["gtaoSliceCount"].get<uint32_t>(), 1u, 8u);
+            if (j.contains("gtaoStepsPerSlice")) rs.gtaoStepsPerSlice = std::clamp(j["gtaoStepsPerSlice"].get<uint32_t>(), 1u, 16u);
+            if (j.contains("gtaoDenoiseRadius")) rs.gtaoDenoiseRadius = std::clamp(j["gtaoDenoiseRadius"].get<uint32_t>(), 0u, 8u);
+            if (j.contains("gtaoUpsampleMode")) rs.gtaoUpsampleMode = std::min(j["gtaoUpsampleMode"].get<uint32_t>(), 2u);
+            if (j.contains("bloomResolutionScale")) rs.bloomResolutionScale = glm::clamp(j["bloomResolutionScale"].get<float>(), 0.25f, 1.0f);
+            if (j.contains("bloomMaxIterations")) rs.bloomMaxIterations = std::clamp(j["bloomMaxIterations"].get<int>(), 1, 8);
+            if (j.contains("sampleMethod")) rs.sampleMethod = static_cast<SampleMethod>(std::clamp(j["sampleMethod"].get<int>(), 0, 3));
+            if (j.contains("renderScale")) rs.renderScale = glm::clamp(j["renderScale"].get<float>(), 0.25f, 1.0f);
+            if (j.contains("shadowQuality")) rs.shadowQuality = static_cast<ShadowMapQuality>(std::clamp(j["shadowQuality"].get<int>(), 0, 3));
+            if (j.contains("fillMode")) rs.fillMode = static_cast<nri::FillMode>(std::clamp(j["fillMode"].get<int>(), 0, 1));
+            if (j.contains("taaBlendFactor")) rs.taaProperties.blendFactor = glm::clamp(j["taaBlendFactor"].get<float>(), 0.01f, 0.99f);
+            if (j.contains("msaaSamples")) rs.msaaProperties.sampleCount = std::clamp(j["msaaSamples"].get<uint32_t>(), 1u, 8u);
+            if (j.contains("fxaaEdgeThreshold")) rs.fxaaProperties.edgeThreshold = glm::clamp(j["fxaaEdgeThreshold"].get<float>(), 0.01f, 0.5f);
+            if (j.contains("gridEnabled3D")) rs.worldGrid3D.enabled = j["gridEnabled3D"].get<bool>();
+            if (j.contains("gridCellSize3D")) rs.worldGrid3D.cellSize = glm::clamp(j["gridCellSize3D"].get<float>(), 0.05f, 10.0f);
+
+            if (j.contains("scalability") && j["scalability"].is_object())
+            {
+                const auto &sc = j["scalability"];
+                auto clampScal = [](int v) { return static_cast<ScalabilityLevel>(std::clamp(v, 0, 3)); };
+                if (sc.contains("shadows")) rs.scalability.shadows = clampScal(sc["shadows"].get<int>());
+                if (sc.contains("globalIllumination")) rs.scalability.globalIllumination = clampScal(sc["globalIllumination"].get<int>());
+                if (sc.contains("ambientOcclusion")) rs.scalability.ambientOcclusion = static_cast<AOMode>(std::clamp(sc["ambientOcclusion"].get<int>(), 0, 2));
+                if (sc.contains("reflections")) rs.scalability.reflections = clampScal(sc["reflections"].get<int>());
+                if (sc.contains("resolutionScale")) rs.scalability.resolutionScale = clampScal(sc["resolutionScale"].get<int>());
+                if (sc.contains("postProcessing")) rs.scalability.postProcessing = clampScal(sc["postProcessing"].get<int>());
+                if (sc.contains("overall") && sc["overall"].get<int>() <= 3)
+                {
+                    rs.ApplyIndividualScalability();
+                }
+            }
+
+            if (Ref<Scene> active = GetActiveScene())
+            {
+                rs.SyncToScene(active.get(), &m_EditorCamera);
+            }
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+    std::string EditorHostLayer::GetRendererStatsJson() const
+    {
+        if (!m_SceneRenderer)
+            return "{}";
+
+        const auto &timings = m_SceneRenderer->GetLastGPUTimingsMs();
+        const auto &stats = Renderer::Stats;
+
+        nlohmann::json gpuTimingsJson = nlohmann::json::array();
+        double totalGpuMs = 0.0;
+        for (const auto &[name, ms] : timings)
+        {
+            gpuTimingsJson.push_back({ { "name", name }, { "ms", ms } });
+            totalGpuMs += ms;
+        }
+
+        nlohmann::json pipelinesJson = nlohmann::json::array();
+        for (const auto &[name, count] : stats.pipelineCounts)
+        {
+            pipelinesJson.push_back({ { "name", name }, { "count", count } });
+        }
+
+        nlohmann::json bindingsJson = nlohmann::json::array();
+        for (const auto &[name, count] : stats.bindingSetCounts)
+        {
+            bindingsJson.push_back({ { "name", name }, { "count", count } });
+        }
+
+        nlohmann::json j = {
+            { "totalGpuMs", totalGpuMs },
+            { "drawCalls", stats.drawCallCount },
+            { "shadowDrawCalls", stats.shadowDrawCallCount },
+            { "staticMeshes", stats.staticMeshCount },
+            { "skeletalMeshes", stats.skeletalMeshCount },
+            { "indicesSubmitted", stats.indexCount3D },
+            { "quads2D", stats.quadCount },
+            { "lines2D", stats.lineCount },
+            { "circles2D", stats.circleCount },
+            { "textGlyphs2D", stats.textCount },
+            { "pointLights2D", stats.pointLight2dCount },
+            { "gpuVertexBufferBytes", stats.gpuVertexBufferBytes },
+            { "gpuIndexBufferBytes", stats.gpuIndexBufferBytes },
+            { "gpuConstantBufferBytes", stats.gpuConstantBufferBytes },
+            { "gpuTimings", gpuTimingsJson },
+            { "pipelines", pipelinesJson },
+            { "bindingSets", bindingsJson }
+        };
+        return j.dump();
+    }
+
+    bool EditorHostLayer::StartGIBake()
+    {
+        Ref<Scene> activeScene = GetActiveScene();
+        if (!activeScene || !m_ActiveProject || m_GIBaker.IsBaking())
+            return false;
+
+        Entity bakeVolume;
+        auto view = activeScene->registry->view<IrradianceVolumeComponent>();
+        for (entt::entity e : view)
+        {
+            bakeVolume = Entity(e, activeScene.get());
+            break;
+        }
+        if (!bakeVolume.IsValid())
+        {
+            m_LastGIError = "No IrradianceVolumeComponent in active scene";
+            return false;
+        }
+
+        const std::string sceneName = m_CurrentSceneFilepath.empty() ? "Scene" : m_CurrentSceneFilepath.stem().string();
+        const std::filesystem::path bakedDir = m_ActiveProject->GetDirectory() / "Baked" / sceneName;
+        std::filesystem::create_directories(bakedDir);
+        const std::filesystem::path output = bakedDir / (std::to_string(static_cast<uint64_t>(bakeVolume.GetUUID())) + ".igi");
+
+        m_LastGIError.clear();
+        return m_GIBaker.StartBake(activeScene.get(), activeScene->GetAssetManager(), bakeVolume, output);
+    }
+
+    bool EditorHostLayer::BakeReflectionProbes()
+    {
+        Ref<Scene> activeScene = GetActiveScene();
+        if (!activeScene || !m_ActiveProject || m_GIBaker.IsBaking())
+            return false;
+
+        const std::string sceneName = m_CurrentSceneFilepath.empty() ? "Scene" : m_CurrentSceneFilepath.stem().string();
+        const std::filesystem::path bakedDir = m_ActiveProject->GetDirectory() / "Baked" / sceneName;
+        std::filesystem::create_directories(bakedDir);
+
+        const bool ok = m_GIBaker.BakeReflectionProbes(
+            activeScene.get(),
+            activeScene->GetAssetManager(),
+            m_SceneRenderer ? m_SceneRenderer->GetIrradianceVolume().get() : nullptr,
+            bakedDir);
+        if (m_SceneRenderer)
+        {
+            m_SceneRenderer->ClearReflectionProbeSet();
+        }
+        if (ok)
+        {
+            activeScene->SetDirtyFlag(true);
+            BumpSceneRevision();
+        }
+        return ok;
+    }
+
+    bool EditorHostLayer::ClearGIBakedData()
+    {
+        Ref<Scene> activeScene = GetActiveScene();
+        if (!activeScene || m_GIBaker.IsBaking())
+            return false;
+
+        for (entt::entity e : activeScene->registry->view<IrradianceVolumeComponent>())
+        {
+            auto &vol = activeScene->registry->get<IrradianceVolumeComponent>(e);
+            vol.bakedAssetPath.clear();
+            vol.bakeHash = 0;
+        }
+        for (entt::entity e : activeScene->registry->view<ReflectionProbeComponent>())
+        {
+            auto &rp = activeScene->registry->get<ReflectionProbeComponent>(e);
+            rp.bakedAssetPath.clear();
+            rp.bakeHash = 0;
+        }
+        if (m_SceneRenderer)
+        {
+            m_SceneRenderer->ClearIrradianceVolume();
+            m_SceneRenderer->ClearReflectionProbeSet();
+        }
+        activeScene->SetDirtyFlag(true);
+        BumpSceneRevision();
+        return true;
+    }
+
+    void EditorHostLayer::CancelGIBake()
+    {
+        if (m_GIBaker.IsBaking())
+        {
+            m_GIBaker.CancelBake();
+        }
+    }
+
+    std::string EditorHostLayer::GetGIStatusJson() const
+    {
+        Ref<Scene> activeScene = m_ActiveScene ? m_ActiveScene : (m_ActiveProject ? m_ActiveProject->LockActiveScene() : nullptr);
+        bool hasVolume = false;
+        bool outOfDate = false;
+        int probeCount = 0;
+        if (activeScene && activeScene->registry)
+        {
+            hasVolume = !activeScene->registry->view<IrradianceVolumeComponent>().empty();
+            outOfDate = hasVolume && IsSceneGIOutOfDate(activeScene.get());
+            probeCount = static_cast<int>(activeScene->registry->view<ReflectionProbeComponent>().size());
+        }
+        nlohmann::json j = {
+            { "hasVolume", hasVolume },
+            { "reflectionProbeCount", probeCount },
+            { "outOfDate", outOfDate },
+            { "isBaking", m_GIBaker.IsBaking() },
+            { "progress", m_GIBaker.GetProgress() },
+            { "completedProbes", m_GIBaker.GetCompletedProbes() },
+            { "totalProbes", m_GIBaker.GetTotalProbes() },
+            { "finishedOk", m_GIBaker.DidFinishSuccessfully() },
+            { "lastError", m_LastGIError }
+        };
+        return j.dump();
     }
 }

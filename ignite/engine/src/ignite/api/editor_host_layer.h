@@ -9,6 +9,7 @@
 #include "ignite/scene/entity.hpp"
 
 #include "ignite/graphics/gizmo/gizmo.hpp"
+#include "ignite/graphics/gi/gi_baker.hpp"
 
 namespace ignite
 {
@@ -103,6 +104,24 @@ namespace ignite
 
         void OnOpenProject();
 
+        // M3 Camera / Game Viewport Extensions
+        bool FocusSelectedEntity();
+        void SetCameraViewPreset(int preset);
+        std::string GetCameraSettingsJson() const;
+        bool SetCameraSettingsJson(const char *jsonStr);
+        void SetUseGameCamera(bool enabled) { m_UseGameCamera = enabled; }
+        bool GetUseGameCamera() const { return m_UseGameCamera; }
+
+        // M4 Render Settings, Stats & GI Extensions
+        std::string GetRenderSettingsJson() const;
+        bool SetRenderSettingsJson(const char *jsonStr);
+        std::string GetRendererStatsJson() const;
+        bool StartGIBake();
+        bool BakeReflectionProbes();
+        bool ClearGIBakedData();
+        void CancelGIBake();
+        std::string GetGIStatusJson() const;
+
     private:
 
         void DrawGizmo();
@@ -134,6 +153,8 @@ namespace ignite
 
         // Camera & Gizmo
         EditorCamera m_EditorCamera;
+        EditorCamera m_EditorPlayCamera;
+        bool m_UseGameCamera = false;
         uint32_t m_Width = 1280;
         uint32_t m_Height = 720;
         uint32_t m_LastAppliedRTWidth = 0;
@@ -157,6 +178,10 @@ namespace ignite
         glm::ivec2 m_LastClickPos{ 0, 0 };
         bool m_MultiSelect = false;
         bool m_RenderedToBackBuffer = false;
+
+        // M4 GI Baking
+        GIBaker m_GIBaker;
+        std::string m_LastGIError;
     };
 }
 

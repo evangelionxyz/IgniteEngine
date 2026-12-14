@@ -1,0 +1,309 @@
+#![allow(dead_code)]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{
+    App, Context, ElementId, Entity, FocusHandle, IntoElement, ParentElement, Styled,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+};
+
+use crate::engine::EngineBridge;
+use crate::ui::controls::{ButtonSize, ButtonVariant, segmented_pill, ui_badge, ui_button};
+use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::text_input::TextInput;
+use crate::ui::theme::{
+    ACCENT_PREFAB, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_MONO, FONT_UI, HEADER_BG, PANEL_BG,
+    RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
+    TEXT_SECONDARY, c, font_sm, font_xs,
+};
+
+pub struct AssetRegistryPanel {
+    engine: Rc<RefCell<EngineBridge>>,
+    search_input: Option<Entity<TextInput>>,
+    type_filter: &'static str,
+    scroll_handle: UniformListScrollHandle,
+}
+
+impl AssetRegistryPanel {
+    pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
+        Self {
+            engine,
+            search_input: None,
+            type_filter: "All",
+            scroll_handle: UniformListScrollHandle::new(),
+        }
+    }
+
+    pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
+        self.search_input
+            .as_ref()
+            .map(|e| vec![e.read(cx).focus_handle.clone()])
+            .unwrap_or_default()
+    }
+
+    fn ensure_search(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
+        if let Some(ent) = &self.search_input {
+            return ent.clone();
+        }
+        let ent = cx.new(|cx| {
+            TextInput::new("Filter registry by path or handle...", cx)
+                .with_leading_icon(Icon::Search)
+                .with_clearable(true)
+                .with_compact(true)
+        });
+        self.search_input = Some(ent.clone());
+        ent
+    }
+
+    pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let search_ent = self.ensure_search(cx);
+        let query = search_ent.read(cx).value.trim().to_ascii_lowercase();
+        let search_el = search_ent.update(cx, |ti, cx| ti.render_input(window, cx));
+
+        let raw_items = self.engine.borrow().asset_registry_list_json();
+        let total_count = raw_items.len();
+
+        #[derive(Clone)]
+        struct RegRow {
+            handle: u64,
+            path: String,
+            asset_type: String,
+            loaded: bool,
+        }
+
+        let rows: Vec<RegRow> = raw_items
+            .into_iter()
+            .filter_map(|v| {
+                let handle = v.get("handle")?.as_u64()?;
+                let path = v.get("path")?.as_str()?.to_string();
+                let asset_type = v.get("type")?.as_str()?.to_string();
+                let loaded = v.get("loaded").and_then(|b| b.as_bool()).unwrap_or(false);
+                if self.type_filter != "All"
+                    && !asset_type
+                        .to_ascii_lowercase()
+                        .contains(&self.type_filter.to_ascii_lowercase())
+                {
+                    return None;
+                }
+                if !query.is_empty()
+                    && !path.to_ascii_lowercase().contains(&query)
+                    && !format!("{handle}").contains(&query)
+                {
+                    return None;
+                }
+                Some(RegRow {
+                    handle,
+                    path,
+                    asset_type,
+                    loaded,
+                })
+            })
+            .collect();
+
+        let eng_list = self.engine.clone();
+        let rows_rc = Rc::new(rows);
+        let list_len = rows_rc.len();
+
+        div()
+            .id("asset-registry-panel")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c(PANEL_BG))
+            .font_family(FONT_UI)
+            // Header
+            .child(
+                div()
+                    .h(px(30.0))
+                    .px_2()
+                    .bg(c(HEADER_BG))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(lucide_icon(Icon::Package, 13.0, ACCENT_PREFAB))
+                            .child(
+                                div()
+                                    .text_size(font_sm())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT))
+                                    .child("Asset Registry"),
+                            )
+                            .child(ui_badge(format!("{list_len} / {total_count}"), Some(STATUS_INFO))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().w(px(190.0)).child(search_el))
+                            .child(
+                                ui_button(
+                                    "ar-refresh",
+                                    "Refresh",
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Xs,
+                                    Some(Icon::RefreshCw),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.engine.borrow().asset_manager_refresh();
+                                    cx.notify();
+                                })),
+                            ),
+                    ),
+            )
+            // Type filter strip
+            .child(
+                div()
+                    .h(px(26.0))
+                    .px_2()
+                    .bg(c(SURFACE))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children(
+                        [
+                            "All", "Scene", "Prefab", "StaticMesh", "Material", "Texture",
+                            "Audio", "Lua",
+                        ]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, lbl)| {
+                            let filter = *lbl;
+                            segmented_pill(("ar-flt", i), filter, None, self.type_filter == filter)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.type_filter = filter;
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+            )
+            // Virtualized list
+            .child(div().flex_1().min_h_0().p_1().child(if list_len == 0 {
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child("No matching assets in registry.")
+                    .into_any_element()
+            } else {
+                uniform_list("ar-list", list_len, move |range, _, _| {
+                    range
+                        .map(|idx| {
+                            let row = &rows_rc[idx];
+                            let h = row.handle;
+                            let e_re = eng_list.clone();
+                            let e_del = eng_list.clone();
+                            div()
+                                .id(ElementId::Name(format!("ar-row-{idx}").into()))
+                                .h(px(26.0))
+                                .px_2()
+                                .rounded(px(RADIUS_SM))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .bg(c(if idx % 2 == 0 { PANEL_BG } else { SURFACE }))
+                                .hover(|s| s.bg(c(BTN_HOVER)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(6.0))
+                                                .h(px(6.0))
+                                                .rounded(px(3.0))
+                                                .bg(c(if row.loaded {
+                                                    STATUS_SUCCESS
+                                                } else {
+                                                    STATUS_WARNING
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(font_xs())
+                                                .text_color(c(TEXT))
+                                                .truncate()
+                                                .child(row.path.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(font_xs())
+                                                .font_family(FONT_MONO)
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(format!("{h:#x}")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(ui_badge(row.asset_type.clone(), None))
+                                        .child(
+                                            div()
+                                                .id(ElementId::Name(format!("ar-re-{idx}").into()))
+                                                .h(px(18.0))
+                                                .px_1p5()
+                                                .rounded(px(RADIUS_SM))
+                                                .bg(c(BTN_BG))
+                                                .hover(|s| s.bg(c(BTN_HOVER)))
+                                                .text_size(font_xs())
+                                                .text_color(c(TEXT_SECONDARY))
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .on_click(move |_, _, cx| {
+                                                    e_re.borrow().reimport_asset(h);
+                                                    cx.refresh_windows();
+                                                })
+                                                .child("Reimport"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(ElementId::Name(format!("ar-del-{idx}").into()))
+                                                .w(px(18.0))
+                                                .h(px(18.0))
+                                                .rounded(px(RADIUS_SM))
+                                                .bg(c(BTN_BG))
+                                                .hover(|s| s.bg(c(BTN_HOVER)))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .on_click(move |_, _, cx| {
+                                                    e_del.borrow().delete_asset(h);
+                                                    cx.refresh_windows();
+                                                })
+                                                .child(lucide_icon(Icon::Trash2, 10.0, TEXT_SECONDARY)),
+                                        ),
+                                )
+                                .into_any_element()
+                        })
+                        .collect()
+                })
+                .size_full()
+                .track_scroll(&self.scroll_handle)
+                .into_any_element()
+            }))
+    }
+}

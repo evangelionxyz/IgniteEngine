@@ -29,6 +29,85 @@ struct EntityMeta {
     name: String,
     parent_uuid: u64,
     is_active: bool,
+    is_folder: bool,
+    is_prefab: bool,
+    has_mesh: bool,
+    child_count: usize,
+}
+
+fn build_create_submenu(
+    engine: Rc<RefCell<EngineBridge>>,
+    inspector_target: Rc<RefCell<InspectorTarget>>,
+    parent_uid: u64,
+) -> Vec<MenuItem> {
+    let make_item = |label: &'static str, preset: &'static str, icon: Icon| {
+        let eng = engine.clone();
+        let tgt = inspector_target.clone();
+        MenuItem::action(label, move |_, cx| {
+            if let Some(id) = eng.borrow_mut().create_entity_preset(preset, parent_uid) {
+                *tgt.borrow_mut() = InspectorTarget::Entity(id);
+            }
+            cx.refresh_windows();
+        })
+        .with_icon(icon, None)
+    };
+
+    vec![
+        make_item("Empty Entity", "Empty", Icon::Dot),
+        make_item("Folder", "Folder", Icon::FolderPlus),
+        MenuItem::Separator,
+        MenuItem::submenu(
+            "3D Primitives",
+            vec![
+                make_item("Cube", "Cube", Icon::Box),
+                make_item("Sphere", "Sphere", Icon::Globe),
+                make_item("UV Sphere", "UVSphere", Icon::Globe),
+                make_item("Icosphere", "Icosphere", Icon::Globe),
+                make_item("Plane", "Plane", Icon::Square),
+                make_item("Cylinder", "Cylinder", Icon::Box),
+                make_item("Capsule", "Capsule", Icon::Box),
+                make_item("Cone", "Cone", Icon::Box),
+                make_item("Torus", "Torus", Icon::Globe),
+            ],
+        )
+        .with_icon(Icon::Box, Some(ACCENT_MESH)),
+        MenuItem::submenu(
+            "2D Objects",
+            vec![
+                make_item("Sprite 2D", "Sprite2D", Icon::Image),
+                make_item("Circle 2D", "Circle2D", Icon::Dot),
+                make_item("Point Light 2D", "PointLight2D", Icon::Lightbulb),
+                make_item("Text", "Text", Icon::Pencil),
+            ],
+        )
+        .with_icon(Icon::Image, Some(ACCENT_PREFAB)),
+        MenuItem::submenu(
+            "Lighting & Environment",
+            vec![
+                make_item("Directional Light", "DirectionalLight", Icon::Sun),
+                make_item("Point Light", "PointLight", Icon::Lightbulb),
+                make_item("Spot Light", "SpotLight", Icon::Zap),
+                make_item("World Environment", "WorldEnvironment", Icon::Globe),
+                make_item("Irradiance Volume", "IrradianceVolume", Icon::Box),
+                make_item("Reflection Probe", "ReflectionProbe", Icon::Sparkles),
+                make_item("Decal", "Decal", Icon::Layers),
+            ],
+        )
+        .with_icon(Icon::Sun, Some(STATUS_WARNING)),
+        MenuItem::submenu(
+            "Gameplay & World",
+            vec![
+                make_item("Camera", "Camera", Icon::Camera),
+                make_item("Audio Source", "AudioSource", Icon::Volume2),
+                make_item("Audio Listener", "AudioListener", Icon::Volume2),
+                make_item("Particle System", "ParticleSystem", Icon::Flame),
+                make_item("Terrain", "Terrain", Icon::Map),
+                make_item("NavMesh", "NavMesh", Icon::Grid2x2),
+                make_item("Widget", "Widget", Icon::LayoutGrid),
+            ],
+        )
+        .with_icon(Icon::Map, Some(ACCENT_ENVIRONMENT)),
+    ]
 }
 
 pub struct HierarchyPanel {
@@ -145,6 +224,7 @@ impl HierarchyPanel {
         let tgt_select = self.inspector_target.clone();
         let st_select = self.tree_state.clone();
 
+        let st_ctx_sel = self.tree_state.clone();
         let st_collapse = self.tree_state.clone();
         let eng_focus = self.engine.clone();
         let eng_drop = self.engine.clone();
@@ -206,8 +286,9 @@ impl HierarchyPanel {
                 }
                 cx.refresh_windows();
             }),
-            on_activate: Rc::new(move |_uid, _, cx| {
-                eng_focus.borrow().focus_on_position([0.0, 0.0, 0.0]);
+            on_activate: Rc::new(move |uid, _, cx| {
+                eng_focus.borrow_mut().select_entity(Some(uid));
+                let _ = eng_focus.borrow().focus_selected_entity();
                 cx.refresh_windows();
             }),
             on_context_menu: Rc::new(move |opt_uid, pos, window, cx| {
@@ -215,6 +296,7 @@ impl HierarchyPanel {
                 let tgt = tgt_ctx.clone();
                 let ov = ov_ctx.clone();
                 let meta = meta_ctx.clone();
+                let sel_ids: Vec<u64> = st_ctx_sel.borrow().selected.iter().copied().collect();
 
                 let items = if let Some(uid) = opt_uid {
                     let info = meta.get(&uid).cloned();
@@ -223,9 +305,10 @@ impl HierarchyPanel {
                         .map(|m| m.name.clone())
                         .unwrap_or_else(|| "Entity".to_string());
                     let is_active = info.as_ref().map(|m| m.is_active).unwrap_or(true);
+                    let is_folder = info.as_ref().map(|m| m.is_folder).unwrap_or(false);
+                    let is_prefab = info.as_ref().map(|m| m.is_prefab).unwrap_or(false);
+                    let has_mesh = info.as_ref().map(|m| m.has_mesh).unwrap_or(false);
 
-                    let e_child = eng.clone();
-                    let t_child = tgt.clone();
                     let e_fld = eng.clone();
                     let t_fld = tgt.clone();
                     let e_dup = eng.clone();
@@ -236,23 +319,92 @@ impl HierarchyPanel {
                     let e_act = eng.clone();
                     let e_del = eng.clone();
                     let t_del = tgt.clone();
+                    let e_grp = eng.clone();
+                    let t_grp = tgt.clone();
+                    let grp_ids = if sel_ids.len() > 1 { sel_ids.clone() } else { vec![uid] };
+                    let e_ungrp = eng.clone();
+                    let t_ungrp = tgt.clone();
+                    let e_ext = eng.clone();
+                    let e_p_create = eng.clone();
+                    let e_p_apply = eng.clone();
+                    let e_p_rev = eng.clone();
+                    let e_p_unp = eng.clone();
 
-                    vec![
-                        MenuItem::action("Create Child Entity", move |_, cx| {
-                            if let Some(id) = e_child.borrow_mut().create_entity("Entity", uid) {
-                                *t_child.borrow_mut() = InspectorTarget::Entity(id);
-                            }
-                            cx.refresh_windows();
-                        })
-                        .with_icon(Icon::Plus, None),
+                    let mut list = vec![
+                        MenuItem::submenu("Create Child", build_create_submenu(eng.clone(), tgt.clone(), uid))
+                            .with_icon(Icon::Plus, None),
                         MenuItem::action("Create Child Folder", move |_, cx| {
-                            if let Some(id) = e_fld.borrow_mut().create_entity("Folder", uid) {
+                            if let Some(id) = e_fld.borrow_mut().create_folder(uid, "Folder") {
                                 *t_fld.borrow_mut() = InspectorTarget::Entity(id);
                             }
                             cx.refresh_windows();
                         })
                         .with_icon(Icon::FolderPlus, None),
                         MenuItem::Separator,
+                        MenuItem::action("Group in Folder", move |_, cx| {
+                            if let Some(id) = e_grp.borrow_mut().group_in_folder(&grp_ids) {
+                                *t_grp.borrow_mut() = InspectorTarget::Entity(id);
+                            }
+                            cx.refresh_windows();
+                        })
+                        .with_icon(Icon::FolderPlus, Some(ACCENT_FOLDER)),
+                    ];
+
+                    if is_folder {
+                        list.push(
+                            MenuItem::action("Ungroup Folder", move |_, cx| {
+                                if e_ungrp.borrow_mut().ungroup_folder(uid) {
+                                    *t_ungrp.borrow_mut() = InspectorTarget::None;
+                                }
+                                cx.refresh_windows();
+                            })
+                            .with_icon(Icon::FolderOpen, Some(ACCENT_FOLDER)),
+                        );
+                    }
+                    if has_mesh {
+                        list.push(
+                            MenuItem::action("Extract Mesh Parts", move |_, cx| {
+                                e_ext.borrow().extract_mesh_parts(uid);
+                                cx.refresh_windows();
+                            })
+                            .with_icon(Icon::Layers, Some(ACCENT_MESH)),
+                        );
+                    }
+
+                    let mut prefab_items = vec![
+                        MenuItem::action("Create Prefab from Entity", move |_, cx| {
+                            let dest = e_p_create.borrow().project_asset_directory().unwrap_or_default();
+                            let _ = e_p_create.borrow().create_prefab_from_entity(uid, &dest);
+                            cx.refresh_windows();
+                        })
+                        .with_icon(Icon::Package, Some(ACCENT_PREFAB)),
+                    ];
+                    if is_prefab {
+                        prefab_items.push(
+                            MenuItem::action("Apply Changes to Prefab", move |_, cx| {
+                                e_p_apply.borrow().apply_prefab(uid);
+                                cx.refresh_windows();
+                            })
+                            .with_icon(Icon::Check, Some(ACCENT_PREFAB)),
+                        );
+                        prefab_items.push(
+                            MenuItem::action("Revert to Prefab", move |_, cx| {
+                                e_p_rev.borrow().revert_prefab(uid);
+                                cx.refresh_windows();
+                            })
+                            .with_icon(Icon::RefreshCw, None),
+                        );
+                        prefab_items.push(
+                            MenuItem::action("Unpack Prefab", move |_, cx| {
+                                e_p_unp.borrow().unpack_prefab(uid);
+                                cx.refresh_windows();
+                            })
+                            .with_icon(Icon::Trash2, None),
+                        );
+                    }
+                    list.push(MenuItem::submenu("Prefab", prefab_items).with_icon(Icon::Package, Some(ACCENT_PREFAB)));
+                    list.push(MenuItem::Separator);
+                    list.push(
                         MenuItem::action("Duplicate", move |_, cx| {
                             if let Some(id) = e_dup.borrow_mut().duplicate_entity(uid) {
                                 *t_dup.borrow_mut() = InspectorTarget::Entity(id);
@@ -261,6 +413,8 @@ impl HierarchyPanel {
                         })
                         .with_icon(Icon::Copy, None)
                         .with_shortcut("Ctrl+D"),
+                    );
+                    list.push(
                         MenuItem::action("Rename...", move |win, cx| {
                             HierarchyPanel::open_rename_modal(
                                 e_ren.clone(),
@@ -273,11 +427,13 @@ impl HierarchyPanel {
                         })
                         .with_icon(Icon::Pencil, None)
                         .with_shortcut("F2"),
-                        MenuItem::toggle("Active", is_active, move |_, cx| {
-                            e_act.borrow().set_entity_active(uid, !is_active);
-                            cx.refresh_windows();
-                        }),
-                        MenuItem::Separator,
+                    );
+                    list.push(MenuItem::toggle("Active", is_active, move |_, cx| {
+                        e_act.borrow().set_entity_active(uid, !is_active);
+                        cx.refresh_windows();
+                    }));
+                    list.push(MenuItem::Separator);
+                    list.push(
                         MenuItem::action("Delete", move |_, cx| {
                             if e_del.borrow_mut().delete_entity(uid) {
                                 *t_del.borrow_mut() = InspectorTarget::None;
@@ -287,28 +443,23 @@ impl HierarchyPanel {
                         .with_icon(Icon::Trash2, None)
                         .with_shortcut("Del")
                         .destructive(),
-                    ]
+                    );
+                    list
                 } else {
-                    let e_ent = eng.clone();
-                    let t_ent = tgt.clone();
                     let e_fld = eng.clone();
                     let t_fld = tgt.clone();
-                    vec![
-                        MenuItem::action("Create Empty Entity", move |_, cx| {
-                            if let Some(id) = e_ent.borrow_mut().create_entity("Entity", 0) {
-                                *t_ent.borrow_mut() = InspectorTarget::Entity(id);
-                            }
-                            cx.refresh_windows();
-                        })
-                        .with_icon(Icon::Plus, None),
-                        MenuItem::action("Create Folder", move |_, cx| {
-                            if let Some(id) = e_fld.borrow_mut().create_entity("Folder", 0) {
+                    let mut list = build_create_submenu(eng.clone(), tgt.clone(), 0);
+                    list.push(MenuItem::Separator);
+                    list.push(
+                        MenuItem::action("Create Root Folder", move |_, cx| {
+                            if let Some(id) = e_fld.borrow_mut().create_folder(0, "Folder") {
                                 *t_fld.borrow_mut() = InspectorTarget::Entity(id);
                             }
                             cx.refresh_windows();
                         })
                         .with_icon(Icon::FolderPlus, None),
-                    ]
+                    );
+                    list
                 };
 
                 let _ = window;
@@ -316,18 +467,23 @@ impl HierarchyPanel {
                 cx.refresh_windows();
             }),
             on_drop: Some(Rc::new(move |dragged_ids, target_uid, drop_pos, _, cx| {
-                let new_parent = match drop_pos {
-                    crate::ui::tree_view::DropPosition::Inside => target_uid,
-                    crate::ui::tree_view::DropPosition::Above
-                    | crate::ui::tree_view::DropPosition::Below => meta_drop
-                        .get(&target_uid)
-                        .map(|m| m.parent_uuid)
-                        .unwrap_or(0),
+                let drop_code = match drop_pos {
+                    crate::ui::tree_view::DropPosition::Above => 0,
+                    crate::ui::tree_view::DropPosition::Inside => 1,
+                    crate::ui::tree_view::DropPosition::Below => 2,
                 };
                 let eng = eng_drop.borrow();
                 for id in dragged_ids {
-                    if id != new_parent {
-                        eng.reparent_entity(id, new_parent);
+                    if id != target_uid {
+                        if !eng.reorder_relative_to(id, target_uid, drop_code) {
+                            let new_parent = meta_drop
+                                .get(&target_uid)
+                                .map(|m| m.parent_uuid)
+                                .unwrap_or(0);
+                            if id != new_parent {
+                                eng.reparent_entity(id, new_parent);
+                            }
+                        }
                     }
                 }
                 cx.refresh_windows();
@@ -430,8 +586,9 @@ impl HierarchyPanel {
                             .child(
                                 icon_button("hier-add-folder", Icon::FolderPlus, false, 20.0)
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        let parent = this.engine.borrow().selected_entity.unwrap_or(0);
                                         if let Some(id) =
-                                            this.engine.borrow_mut().create_entity("Folder", 0)
+                                            this.engine.borrow_mut().create_folder(parent, "Folder")
                                         {
                                             *this.inspector_target.borrow_mut() =
                                                 InspectorTarget::Entity(id);
@@ -442,19 +599,19 @@ impl HierarchyPanel {
                             .child(
                                 ui_button(
                                     "hier-add-entity",
-                                    "Entity",
+                                    "Create",
                                     ButtonVariant::Secondary,
                                     ButtonSize::Xs,
                                     Some(Icon::Plus),
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
                                     let parent = this.engine.borrow().selected_entity.unwrap_or(0);
-                                    if let Some(id) =
-                                        this.engine.borrow_mut().create_entity("Entity", parent)
-                                    {
-                                        *this.inspector_target.borrow_mut() =
-                                            InspectorTarget::Entity(id);
-                                    }
+                                    let items = build_create_submenu(
+                                        this.engine.clone(),
+                                        this.inspector_target.clone(),
+                                        parent,
+                                    );
+                                    this.overlay.borrow_mut().open_context_menu(ev.position(), items);
                                     cx.notify();
                                 })),
                             )
@@ -530,12 +687,24 @@ fn flatten_tree(
         } else {
             node.name.clone()
         };
+        let has_comp = |name: &str| {
+            node.components
+                .iter()
+                .any(|c| c.get("type").and_then(|v| v.as_str()) == Some(name))
+        };
+        let is_folder = !node.children.is_empty() && node.components.len() <= 1;
+        let is_prefab = has_comp("Prefab");
+        let has_mesh = has_comp("StaticMesh") || has_comp("SkeletalMesh");
         meta.insert(
             node.raw_id,
             EntityMeta {
                 name: name.clone(),
                 parent_uuid,
                 is_active: node.is_active,
+                is_folder,
+                is_prefab,
+                has_mesh,
+                child_count: node.children.len(),
             },
         );
         if !filter_query.is_empty() && !node_matches_filter(node, filter_query) {
@@ -544,7 +713,15 @@ fn flatten_tree(
         let has_children = !node.children.is_empty();
         let is_collapsed = filter_query.is_empty() && collapsed.contains(&node.raw_id);
         let (icon, tint) = entity_icon_and_tint(node);
-        let badge = if node.is_active { None } else { Some("off".to_string()) };
+        let badge = if !node.is_active {
+            Some("off".to_string())
+        } else if is_folder {
+            Some(format!("{}", node.children.len()))
+        } else if is_prefab {
+            Some("Prefab".to_string())
+        } else {
+            None
+        };
 
         out.push(TreeRow {
             id: node.raw_id,

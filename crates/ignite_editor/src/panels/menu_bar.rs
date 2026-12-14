@@ -91,6 +91,12 @@ pub enum MenuCommand {
     CreateDirectionalLight,
     CreatePointLight,
     CreateSpotLight,
+    BakeGI,
+    BakeReflectionProbes,
+    ClearGIBakedData,
+    CancelGIBake,
+    OpenProjectSettings,
+    OpenAssetImporter,
     BuildScript,
     RebuildScript,
 }
@@ -192,6 +198,10 @@ pub fn build_top_menu_items(
             MenuItem::action("Close Project", cb(MenuCommand::CloseProject))
                 .enabled(info.has_project),
             MenuItem::Separator,
+            MenuItem::action("Import Mesh / Asset...", cb(MenuCommand::OpenAssetImporter))
+                .with_icon(Icon::FilePlus, None)
+                .enabled(info.has_project),
+            MenuItem::Separator,
             MenuItem::action("Exit", cb(MenuCommand::Exit))
                 .with_icon(Icon::X, None)
                 .with_shortcut("Alt+F4"),
@@ -221,6 +231,10 @@ pub fn build_top_menu_items(
                 MenuItem::action("Delete Selection", cb(MenuCommand::DeleteSelected))
                     .with_icon(Icon::Trash2, None)
                     .with_shortcut("Del"),
+                MenuItem::Separator,
+                MenuItem::action("Project Settings...", cb(MenuCommand::OpenProjectSettings))
+                    .with_icon(Icon::Settings, None)
+                    .enabled(info.has_project),
             ]
         }
         TopMenu::View => {
@@ -347,6 +361,16 @@ pub fn build_top_menu_items(
                 ],
             )
             .with_icon(Icon::Sun, None),
+            MenuItem::Separator,
+            MenuItem::Header("Global Illumination".into()),
+            MenuItem::action("Bake GI (Irradiance Volumes)", cb(MenuCommand::BakeGI))
+                .with_icon(Icon::Sun, None),
+            MenuItem::action("Bake Reflection Probes", cb(MenuCommand::BakeReflectionProbes))
+                .with_icon(Icon::Sparkles, None),
+            MenuItem::action("Clear Baked GI Data", cb(MenuCommand::ClearGIBakedData))
+                .with_icon(Icon::Trash2, None),
+            MenuItem::action("Cancel GI Bake", cb(MenuCommand::CancelGIBake))
+                .with_icon(Icon::X, None),
         ],
         TopMenu::Script => vec![
             MenuItem::action("Build C#/Lua Scripts", cb(MenuCommand::BuildScript))
@@ -383,6 +407,7 @@ pub fn render_menu_bar_overlay(
     let current_top = *active_top_menu.borrow();
 
     let eng_play = engine.clone();
+    let eng_sim = engine.clone();
     let eng_pause = engine.clone();
     let eng_step = engine.clone();
     let eng_stop = engine.clone();
@@ -512,6 +537,13 @@ pub fn render_menu_bar_overlay(
                                 cx.refresh_windows();
                             }),
                     )
+                    .child(
+                        ui_button("tb-simulate", "Simulate", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::Activity))
+                            .on_click(move |_, _, cx| {
+                                eng_sim.borrow().scene_simulate();
+                                cx.refresh_windows();
+                            }),
+                    )
                 })
                 .when(scene_state != SceneState::Edit, |this| {
                     this.child(
@@ -625,6 +657,7 @@ pub fn render_menu_bar<V: 'static>(
         )
     };
     let eng_play = engine.clone();
+    let _eng_sim = engine.clone();
     let eng_pause = engine.clone();
     let eng_step = engine.clone();
     let eng_stop = engine.clone();

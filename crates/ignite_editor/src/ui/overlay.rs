@@ -22,6 +22,7 @@ pub struct DragGhostState {
     pub icon: Icon,
     pub label: String,
     pub count: usize,
+    pub asset_path: Option<String>,
 }
 
 #[derive(Default)]

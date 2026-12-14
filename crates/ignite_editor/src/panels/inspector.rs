@@ -11,7 +11,13 @@ use gpui::{
 };
 use serde_json::Value;
 
-use crate::engine::{comp_type_from_str, EngineBridge, HierarchyNodeJson, ADDABLE_COMPONENTS};
+use crate::engine::{
+    ADDABLE_COMPONENTS, EngineBridge, HierarchyNodeJson, comp_type_from_str,
+    count_entities_in_tree, find_entity_in_tree,
+};
+use crate::panels::inspector_components::{
+    ALL_INSPECTABLE_COMPONENTS, render_extended_component_body,
+};
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{
     collapsible_card, color_swatch, icon_button, segmented_pill, ui_badge, ui_button, ui_switch,
@@ -52,6 +58,9 @@ pub struct InspectorPanel {
     overlay: Rc<RefCell<OverlayState>>,
     collapsed_components: HashSet<String>,
     show_add_component: bool,
+    locked_uuid: Option<u64>,
+    add_comp_search: Option<Entity<TextInput>>,
+    on_spawn_inspector: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     active_scrub: Rc<RefCell<Option<ActiveScrub>>>,
     numeric_editor: Rc<RefCell<Option<(String, Entity<InlineNumericEditor>)>>>,
     name_input: Option<(u64, String, Entity<TextInput>)>,
@@ -68,10 +77,31 @@ impl InspectorPanel {
             overlay: Rc::new(RefCell::new(OverlayState::default())),
             collapsed_components: HashSet::new(),
             show_add_component: false,
+            locked_uuid: None,
+            add_comp_search: None,
+            on_spawn_inspector: None,
             active_scrub: Rc::new(RefCell::new(None)),
             numeric_editor: Rc::new(RefCell::new(None)),
             name_input: None,
         }
+    }
+
+    pub fn set_on_spawn(&mut self, cb: Rc<dyn Fn(&mut Window, &mut App)>) {
+        self.on_spawn_inspector = Some(cb);
+    }
+
+    fn ensure_add_comp_search(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
+        if let Some(ent) = &self.add_comp_search {
+            return ent.clone();
+        }
+        let ent = cx.new(|cx| {
+            TextInput::new("Search components...", cx)
+                .with_leading_icon(Icon::Search)
+                .with_clearable(true)
+                .with_compact(true)
+        });
+        self.add_comp_search = Some(ent.clone());
+        ent
     }
 
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
@@ -179,44 +209,63 @@ impl InspectorPanel {
 
     pub fn render_panel(
         &mut self,
-        selected_entity: Option<&HierarchyNodeJson>,
+        hierarchy: &[HierarchyNodeJson],
+        selected_uuid: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let target = self.inspector_target.borrow().clone();
-        let subtitle = match &target {
-            InspectorTarget::None => "Nothing Selected",
-            InspectorTarget::Entity(_) => "Entity",
-            InspectorTarget::Asset(_) => "Asset",
+        let effective_uuid = self.locked_uuid.or(match target {
+            InspectorTarget::Entity(uid) => Some(uid),
+            InspectorTarget::None => selected_uuid,
+            InspectorTarget::Asset(_) => selected_uuid,
+        });
+        let resolved_node = effective_uuid.and_then(|id| find_entity_in_tree(hierarchy, id).cloned());
+        let is_locked = self.locked_uuid.is_some();
+
+        let (subtitle, body): (String, AnyElement) = if is_locked {
+            if let Some(node) = resolved_node.as_ref() {
+                (
+                    format!("Locked: {}", node.name),
+                    self.render_entity_inspector(node, window, cx),
+                )
+            } else {
+                (
+                    "Locked (missing)".to_string(),
+                    div()
+                        .p_4()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child("Locked entity no longer exists in scene.")
+                        .into_any_element(),
+                )
+            }
+        } else {
+            match &target {
+                InspectorTarget::Entity(_) | InspectorTarget::None => {
+                    if let Some(node) = resolved_node.as_ref() {
+                        ("Entity".to_string(), self.render_entity_inspector(node, window, cx))
+                    } else {
+                        (
+                            "Nothing Selected".to_string(),
+                            div()
+                                .p_4()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_MUTED))
+                                .child("Select an entity or asset to inspect.")
+                                .into_any_element(),
+                        )
+                    }
+                }
+                InspectorTarget::Asset(path) => (
+                    "Asset".to_string(),
+                    self.render_asset_inspector(path, cx),
+                ),
+            }
         };
 
-        let body: AnyElement = match &target {
-            InspectorTarget::Entity(_) => {
-                if let Some(node) = selected_entity {
-                    self.render_entity_inspector(node, window, cx)
-                } else {
-                    div()
-                        .p_4()
-                        .text_size(font_xs())
-                        .text_color(c(TEXT_MUTED))
-                        .child("Select an entity in Viewport or Hierarchy.")
-                        .into_any_element()
-                }
-            }
-            InspectorTarget::Asset(path) => self.render_asset_inspector(path, cx),
-            InspectorTarget::None => {
-                if let Some(node) = selected_entity {
-                    self.render_entity_inspector(node, window, cx)
-                } else {
-                    div()
-                        .p_4()
-                        .text_size(font_xs())
-                        .text_color(c(TEXT_MUTED))
-                        .child("Select an entity or asset to inspect.")
-                        .into_any_element()
-                }
-            }
-        };
+        let lock_target_uid = resolved_node.as_ref().map(|n| n.raw_id);
+        let spawn_cb = self.on_spawn_inspector.clone();
 
         let scrub_move = self.active_scrub.clone();
         let self_move = self.active_scrub.clone();
@@ -275,7 +324,31 @@ impl InspectorPanel {
                                     .child("Inspector"),
                             ),
                     )
-                    .child(ui_badge(subtitle, None)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(ui_badge(subtitle, None))
+                            .child(
+                                icon_button("insp-lock-btn", Icon::Lock, is_locked, 20.0).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if this.locked_uuid.is_some() {
+                                            this.locked_uuid = None;
+                                        } else if let Some(uid) = lock_target_uid {
+                                            this.locked_uuid = Some(uid);
+                                        }
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .when_some(spawn_cb, |d, cb| {
+                                d.child(
+                                    icon_button("insp-spawn-btn", Icon::Plus, false, 20.0)
+                                        .on_click(move |_, win, cx| cb(win, cx)),
+                                )
+                            }),
+                    ),
             )
             // Scroll body
             .child(
@@ -404,12 +477,94 @@ impl InspectorPanel {
         let name_ent = self.sync_name_input(uuid, &name, window, cx);
         let name_input_el = name_ent.update(cx, |ti, cx| ti.render_input(window, cx));
         let eng_active = self.engine.clone();
+        let is_folder = !node.children.is_empty() && node.components.len() <= 1;
+        let subtree_count = count_entities_in_tree(&node.children);
+
+        // Merge serialized components with any dynamically added C++ components
+        let mut all_comps = node.components.clone();
+        let existing_types: HashSet<String> = all_comps
+            .iter()
+            .filter_map(|c| c.get("type").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
+        {
+            let eng = self.engine.borrow();
+            for &(ctype, dname, cid) in ALL_INSPECTABLE_COMPONENTS {
+                if !existing_types.contains(ctype) && eng.has_component(uuid, cid) {
+                    all_comps.push(serde_json::json!({
+                        "type": ctype,
+                        "displayName": dname,
+                    }));
+                }
+            }
+        }
+
+        let (add_search_el, add_query) = if self.show_add_component {
+            let s_ent = self.ensure_add_comp_search(cx);
+            let q = s_ent.read(cx).value.trim().to_ascii_lowercase();
+            let el = s_ent.update(cx, |ti, cx| ti.render_input(window, cx));
+            (Some(el), q)
+        } else {
+            (None, String::new())
+        };
+
+        let categories = [
+            "Core", "Camera", "UI", "Lighting", "Mesh", "World", "VFX", "2D", "Physics", "Audio",
+            "AI", "Network", "Scripting",
+        ];
 
         div()
             .p_2()
             .flex()
             .flex_col()
             .gap_2()
+            // Folder Summary Card when inspecting a Folder
+            .when(is_folder, |this| {
+                let eng_ungrp = self.engine.clone();
+                let tgt_ungrp = self.inspector_target.clone();
+                this.child(
+                    div()
+                        .p_2()
+                        .rounded(px(RADIUS_MD))
+                        .bg(c(SURFACE))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(lucide_icon(Icon::FolderOpen, 14.0, STATUS_WARNING))
+                                .child(
+                                    div()
+                                        .text_size(font_xs())
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child(format!(
+                                            "Folder: {} direct / {} total children",
+                                            node.children.len(),
+                                            subtree_count
+                                        )),
+                                ),
+                        )
+                        .child(
+                            ui_button(
+                                "insp-ungroup-folder",
+                                "Ungroup",
+                                ButtonVariant::Secondary,
+                                ButtonSize::Xs,
+                                Some(Icon::FolderOpen),
+                            )
+                            .on_click(move |_, _, cx| {
+                                if eng_ungrp.borrow_mut().ungroup_folder(uuid) {
+                                    *tgt_ungrp.borrow_mut() = InspectorTarget::None;
+                                }
+                                cx.refresh_windows();
+                            }),
+                        ),
+                )
+            })
             // Rounded Entity Header Card
             .child(
                 div()
@@ -507,52 +662,122 @@ impl InspectorPanel {
                             ),
                     ),
             )
-            // Add Component picker card
+            // Searchable Categorized Add Component Popover
             .when(self.show_add_component, |this| {
+                let eng_has = self.engine.borrow();
+                let cat_blocks: Vec<AnyElement> = categories
+                    .iter()
+                    .filter_map(|&cat| {
+                        let matching: Vec<(usize, &'static str, i32, bool)> = ADDABLE_COMPONENTS
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, (label, c_cat, _))| {
+                                *c_cat == cat
+                                    && (add_query.is_empty()
+                                        || label.to_ascii_lowercase().contains(&add_query)
+                                        || cat.to_ascii_lowercase().contains(&add_query))
+                            })
+                            .map(|(idx, (lbl, _, cid))| {
+                                let attached = existing_types.iter().any(|t| comp_type_from_str(t) == Some(*cid))
+                                    || eng_has.has_component(uuid, *cid);
+                                (idx, *lbl, *cid, attached)
+                            })
+                            .collect();
+                        if matching.is_empty() {
+                            return None;
+                        }
+                        Some(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_size(font_xs())
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(cat),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .children(matching.into_iter().map(
+                                            |(idx, label, cid, attached)| {
+                                                div()
+                                                    .id(("add-comp-item", idx))
+                                                    .h(px(20.0))
+                                                    .px_1p5()
+                                                    .rounded(px(RADIUS_SM))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .bg(c(BTN_BG))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_SUBTLE))
+                                                    .text_size(font_xs())
+                                                    .text_color(c(if attached {
+                                                        TEXT_MUTED
+                                                    } else {
+                                                        TEXT_SECONDARY
+                                                    }))
+                                                    .when(!attached, |d| {
+                                                        d.cursor_pointer()
+                                                            .hover(|s| {
+                                                                s.bg(c(BTN_HOVER))
+                                                                    .border_color(c(BORDER_STRONG))
+                                                                    .text_color(c(TEXT))
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.engine
+                                                                        .borrow()
+                                                                        .add_component(uuid, cid);
+                                                                    this.show_add_component = false;
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                    })
+                                                    .child(label)
+                                                    .when(attached, |d| {
+                                                        d.child(ui_badge("Added", None))
+                                                    })
+                                            },
+                                        )),
+                                )
+                                .into_any_element(),
+                        )
+                    })
+                    .collect();
+                drop(eng_has);
+
                 this.child(
                     div()
-                        .p_1p5()
+                        .p_2()
                         .rounded(px(RADIUS_MD))
                         .bg(c(POPOVER_BG))
                         .border_1()
                         .border_color(c(BORDER))
                         .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .children(ADDABLE_COMPONENTS.iter().enumerate().map(
-                            |(idx, (label, comp_id))| {
-                                let cid = *comp_id;
-                                div()
-                                    .id(("add-comp-item", idx))
-                                    .h(px(20.0))
-                                    .px_2()
-                                    .rounded(px(RADIUS_SM))
-                                    .flex()
-                                    .items_center()
-                                    .bg(c(BTN_BG))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .cursor_pointer()
-                                    .hover(|s| {
-                                        s.bg(c(BTN_HOVER))
-                                            .border_color(c(BORDER_STRONG))
-                                            .text_color(c(TEXT))
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.engine.borrow().add_component(uuid, cid);
-                                        this.show_add_component = false;
-                                        cx.notify();
-                                    }))
-                                    .child(*label)
-                            },
-                        )),
+                        .flex_col()
+                        .gap_1p5()
+                        .when_some(add_search_el, |d, el| d.child(el))
+                        .child(
+                            div()
+                                .id("add-comp-cat-scroll")
+                                .max_h(px(260.0))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .children(cat_blocks),
+                        ),
                 )
             })
             // Component cards
             .children(
-                node.components
+                all_comps
                     .iter()
                     .enumerate()
                     .map(|(idx, comp)| self.render_component_card(uuid, idx, comp, window, cx)),
@@ -1718,6 +1943,11 @@ impl InspectorPanel {
                     .into_any_element()
             }
             _ => {
+                if let Some(ext) =
+                    render_extended_component_body(&self.engine, &self.overlay, uuid, comp_type)
+                {
+                    return ext;
+                }
                 let mut rows = Vec::new();
                 if let Some(obj) = comp.as_object() {
                     for (k, v) in obj {
@@ -2177,22 +2407,31 @@ fn component_icon_and_accent(comp_type: &str) -> (Icon, u32) {
     match comp_type {
         "Transform" => (Icon::Move, ACCENT_PREFAB),
         "Camera" => (Icon::Camera, ACCENT_CAMERA),
-        "DirectionalLight" | "PointLight" | "SpotLight" | "PointLight2D" => {
-            (Icon::Sun, STATUS_WARNING)
-        }
-        "StaticMesh" | "SkeletalMesh" => (Icon::Box, ACCENT_MESH),
-        "Sprite2D" | "Circle2D" => (Icon::Image, ACCENT_MATERIAL),
+        "DirectionalLight" | "PointLight" | "SpotLight" | "PointLight2D" | "IrradianceVolume"
+        | "ReflectionProbe" => (Icon::Sun, STATUS_WARNING),
+        "StaticMesh" | "SkeletalMesh" | "Decal" => (Icon::Box, ACCENT_MESH),
+        "Sprite2D" | "Circle2D" | "Animator2D" => (Icon::Image, ACCENT_MATERIAL),
         "Rigidbody"
         | "Rigidbody2D"
         | "BoxCollider"
         | "SphereCollider"
         | "CapsuleCollider"
+        | "PlaneCollider"
+        | "MeshCollider"
+        | "HeightFieldCollider"
+        | "PhysicsJoint"
+        | "Vehicle"
+        | "Ragdoll"
         | "BoxCollider2D"
         | "CircleCollider2D"
         | "CharacterController" => (Icon::Shield, ACCENT_PHYSICS),
-        "AudioSource" => (Icon::Volume2, ACCENT_AUDIO),
-        "WorldEnvironment" => (Icon::Globe, ACCENT_ENVIRONMENT),
-        "LuaScript" | "Script" | "CSharpScript" => (Icon::Code, ACCENT_SCRIPT_LUA),
+        "AudioSource" | "AudioListener" => (Icon::Volume2, ACCENT_AUDIO),
+        "WorldEnvironment" | "Terrain" => (Icon::Globe, ACCENT_ENVIRONMENT),
+        "LuaScript" | "Script" | "CSharpScript" | "BehaviorTree" => (Icon::Code, ACCENT_SCRIPT_LUA),
+        "ParticleSystem" => (Icon::Flame, STATUS_WARNING),
+        "NavMesh" | "NavAgent" => (Icon::Map, ACCENT_ENVIRONMENT),
+        "Prefab" => (Icon::Package, ACCENT_PREFAB),
+        "NetworkIdentity" => (Icon::Radio, ACCENT_CAMERA),
         _ => (Icon::Layers, TEXT_SECONDARY),
     }
 }

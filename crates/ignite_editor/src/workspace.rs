@@ -11,23 +11,30 @@ use gpui::{
 
 use crate::engine::{
     ADDABLE_COMPONENTS, EngineBridge, HierarchyNodeJson, SceneState, count_entities_in_tree,
-    find_entity_in_tree, get_or_init_engine,
+    get_or_init_engine,
 };
 use crate::layout_persistence::{
     EditorWindowsState, load_and_apply_editor_states, load_editor_layout, save_editor_layout,
     save_editor_states,
 };
+use crate::panels::asset_importer::{AssetImporterState, render_asset_importer_modal};
+use crate::panels::asset_registry::AssetRegistryPanel;
 use crate::panels::console::ConsolePanel;
 use crate::panels::content_browser::ContentBrowserPanel;
+use crate::panels::game_viewport::GameViewportPanel;
 use crate::panels::hierarchy::HierarchyPanel;
 use crate::panels::inspector::{InspectorPanel, InspectorTarget};
 use crate::panels::menu_bar::{
     MenuBarOverlayContext, MenuCommand, MenuTriggerBounds, TopMenu, new_menu_trigger_bounds,
     render_menu_bar_overlay,
 };
+use crate::panels::network_panel::NetworkPanel;
+use crate::panels::project_settings::{ProjectSettingsState, render_project_settings_modal};
+use crate::panels::scene_renderer::SceneRendererPanel;
+use crate::panels::status_bar::render_status_bar;
 use crate::panels::viewport::ViewportPanel;
 use crate::ui::context_menu::MenuItem;
-use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
+use crate::ui::controls::icon_button;
 use crate::ui::dock::{
     DockDropZone, DockNode, EditorLayoutConfig, PanelId, SplitAxis, WorkspaceLayout,
 };
@@ -35,9 +42,9 @@ use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
 use crate::ui::overlay::{DragGhostState, OverlayState, render_overlay_layer};
 use crate::ui::theme::{
-    ACCENT_NETWORK, ACCENT_PREFAB, ACCENT_WIDGET, BG, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG,
+    ACCENT_PREFAB, BG, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG,
     BTN_HOVER, DROP_HIGHLIGHT, DROP_LINE, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_MD, RADIUS_SM,
-    SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, WORKSPACE_BAR_H, c, ca, font_md, font_sm, font_xs,
+    SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, WORKSPACE_BAR_H, c, ca, font_xs,
 };
 
 #[derive(Clone, Debug)]
@@ -63,7 +70,13 @@ pub struct EditorWorkspace {
     inspector_target: Rc<RefCell<InspectorTarget>>,
     hierarchy_panel: Entity<HierarchyPanel>,
     viewport_panel: Entity<ViewportPanel>,
+    game_viewport_panel: Entity<GameViewportPanel>,
+    scene_renderer_panel: Entity<SceneRendererPanel>,
+    asset_registry_panel: Entity<AssetRegistryPanel>,
+    network_panel: Entity<NetworkPanel>,
     console_panel: Entity<ConsolePanel>,
+    project_settings_state: Rc<RefCell<ProjectSettingsState>>,
+    asset_importer_state: Rc<RefCell<AssetImporterState>>,
     inspectors: HashMap<u8, Entity<InspectorPanel>>,
     content_browsers: HashMap<u8, Entity<ContentBrowserPanel>>,
     shared_surface: Option<WindowsSharedSurface>,
@@ -112,13 +125,28 @@ impl EditorWorkspace {
             con.set_overlay(overlay.clone());
             con
         });
+        let game_viewport_panel = cx.new(|_| GameViewportPanel::new(engine.clone()));
+        let scene_renderer_panel = cx.new(|_| SceneRendererPanel::new(engine.clone()));
+        let asset_registry_panel = cx.new(|_| AssetRegistryPanel::new(engine.clone()));
+        let network_panel = cx.new(|_| NetworkPanel::new(engine.clone()));
+        let project_settings_state = Rc::new(RefCell::new(ProjectSettingsState::default()));
+        let asset_importer_state = Rc::new(RefCell::new(AssetImporterState::default()));
 
         let mut inspectors = HashMap::new();
+        let ws_weak_i0 = cx.entity().downgrade();
         inspectors.insert(
             0,
             cx.new(|_| {
                 let mut insp = InspectorPanel::new(engine.clone(), inspector_target.clone());
                 insp.set_overlay(overlay.clone());
+                let w = ws_weak_i0.clone();
+                insp.set_on_spawn(Rc::new(move |win, cx| {
+                    if let Some(ws) = w.upgrade() {
+                        ws.update(cx, |this, cx| {
+                            this.execute_command(MenuCommand::AddInspector, win, cx);
+                        });
+                    }
+                }));
                 insp
             }),
         );
@@ -129,6 +157,7 @@ impl EditorWorkspace {
             cx.new(|_| {
                 let mut cb = ContentBrowserPanel::new(engine.clone(), inspector_target.clone());
                 cb.set_overlay(overlay.clone());
+                cb.set_importer(asset_importer_state.clone());
                 cb.sync_project_root();
                 cb
             }),
@@ -183,7 +212,13 @@ impl EditorWorkspace {
             inspector_target,
             hierarchy_panel,
             viewport_panel,
+            game_viewport_panel,
+            scene_renderer_panel,
+            asset_registry_panel,
+            network_panel,
             console_panel,
+            project_settings_state,
+            asset_importer_state,
             inspectors,
             content_browsers,
             shared_surface: None,
@@ -237,9 +272,17 @@ impl EditorWorkspace {
         if let Some(ent) = self.inspectors.get(&slot) {
             return ent.clone();
         }
+        let ws_weak = cx.entity().downgrade();
         let ent = cx.new(|_| {
             let mut insp = InspectorPanel::new(self.engine.clone(), self.inspector_target.clone());
             insp.set_overlay(self.overlay.clone());
+            insp.set_on_spawn(Rc::new(move |win, cx| {
+                if let Some(ws) = ws_weak.upgrade() {
+                    ws.update(cx, |this, cx| {
+                        this.execute_command(MenuCommand::AddInspector, win, cx);
+                    });
+                }
+            }));
             insp
         });
         self.inspectors.insert(slot, ent.clone());
@@ -258,6 +301,7 @@ impl EditorWorkspace {
             let mut cb =
                 ContentBrowserPanel::new(self.engine.clone(), self.inspector_target.clone());
             cb.set_overlay(self.overlay.clone());
+            cb.set_importer(self.asset_importer_state.clone());
             cb.sync_project_root();
             cb
         });
@@ -640,26 +684,46 @@ impl EditorWorkspace {
             MenuCommand::CreateDirectionalLight => {
                 let cid = ADDABLE_COMPONENTS
                     .iter()
-                    .find(|(lbl, _)| *lbl == "Directional Light")
-                    .map(|(_, id)| *id)
-                    .unwrap_or(14);
+                    .find(|(lbl, _, _)| *lbl == "Directional Light")
+                    .map(|(_, _, id)| *id)
+                    .unwrap_or(13);
                 self.create_light_entity("Directional Light", cid);
             }
             MenuCommand::CreatePointLight => {
                 let cid = ADDABLE_COMPONENTS
                     .iter()
-                    .find(|(lbl, _)| *lbl == "Point Light")
-                    .map(|(_, id)| *id)
-                    .unwrap_or(28);
+                    .find(|(lbl, _, _)| *lbl == "Point Light")
+                    .map(|(_, _, id)| *id)
+                    .unwrap_or(27);
                 self.create_light_entity("Point Light", cid);
             }
             MenuCommand::CreateSpotLight => {
                 let cid = ADDABLE_COMPONENTS
                     .iter()
-                    .find(|(lbl, _)| *lbl == "Spot Light")
-                    .map(|(_, id)| *id)
-                    .unwrap_or(29);
+                    .find(|(lbl, _, _)| *lbl == "Spot Light")
+                    .map(|(_, _, id)| *id)
+                    .unwrap_or(28);
                 self.create_light_entity("Spot Light", cid);
+            }
+            MenuCommand::BakeGI => {
+                self.engine.borrow().start_gi_bake();
+            }
+            MenuCommand::BakeReflectionProbes => {
+                self.engine.borrow().bake_reflection_probes();
+            }
+            MenuCommand::ClearGIBakedData => {
+                self.engine.borrow().clear_gi_baked_data();
+            }
+            MenuCommand::CancelGIBake => {
+                self.engine.borrow().cancel_gi_bake();
+            }
+            MenuCommand::OpenProjectSettings => {
+                self.project_settings_state.borrow_mut().is_open = true;
+            }
+            MenuCommand::OpenAssetImporter => {
+                self.asset_importer_state
+                    .borrow_mut()
+                    .open(None, &self.engine.borrow());
             }
             MenuCommand::BuildScript | MenuCommand::RebuildScript => {
                 let rebuild = matches!(cmd, MenuCommand::RebuildScript);
@@ -796,7 +860,27 @@ impl EditorWorkspace {
                     cx.notify();
                 }
                 "f" => {
-                    self.engine.borrow().focus_on_position([0.0, 0.0, 0.0]);
+                    if !self.engine.borrow().focus_selected_entity() {
+                        self.engine.borrow().focus_on_position([0.0, 0.0, 0.0]);
+                    }
+                    cx.notify();
+                }
+                "f5" => {
+                    let st = self.engine.borrow().scene_state();
+                    if st == SceneState::Edit {
+                        self.engine.borrow().scene_play();
+                    } else {
+                        self.engine.borrow().scene_stop();
+                    }
+                    cx.notify();
+                }
+                "f6" => {
+                    let st = self.engine.borrow().scene_state();
+                    if st == SceneState::Edit {
+                        self.engine.borrow().scene_simulate();
+                    } else {
+                        self.engine.borrow().scene_stop();
+                    }
                     cx.notify();
                 }
                 "delete" => {
@@ -1057,11 +1141,9 @@ impl EditorWorkspace {
             }
             PanelId::Inspector(slot) => {
                 let selected_uuid = self.engine.borrow().selected_entity;
-                let selected_entity = selected_uuid
-                    .and_then(|id| find_entity_in_tree(&self.hierarchy_cache, id).cloned());
                 let insp = self.ensure_inspector(slot, cx);
                 insp.update(cx, |ip, cx| {
-                    ip.render_panel(selected_entity.as_ref(), window, cx)
+                    ip.render_panel(&self.hierarchy_cache, selected_uuid, window, cx)
                         .into_any_element()
                 })
             }
@@ -1072,111 +1154,20 @@ impl EditorWorkspace {
             PanelId::Console => self
                 .console_panel
                 .update(cx, |cp, cx| cp.render_panel(window, cx).into_any_element()),
-            PanelId::SceneRenderer => self.render_placeholder_panel(
-                Icon::Sparkles,
-                "Scene Renderer",
-                "Render pipeline debug flags, shadow cascades, bloom, AO, and FSR2 settings (M4).",
-                ACCENT_WIDGET,
-                None,
-            ),
-            PanelId::GameViewport => self.render_placeholder_panel(
-                Icon::Play,
-                "Game Viewport",
-                "Detached runtime game preview target in Play / Simulate mode (M4).",
-                ACCENT_PREFAB,
-                Some((
-                    "Play Scene",
-                    Rc::new(cx.listener(|this, _, _, cx| {
-                        this.engine.borrow().scene_play();
-                        cx.notify();
-                    })),
-                )),
-            ),
-            PanelId::Network => self.render_placeholder_panel(
-                Icon::Radio,
-                "Network",
-                "Server/client session inspector, RPC monitor, and replicated entity table (M5).",
-                ACCENT_NETWORK,
-                None,
-            ),
-            PanelId::AssetRegistry => self.render_placeholder_panel(
-                Icon::Package,
-                "Asset Registry",
-                "Engine AssetManager index, import metadata, and cache state (M5).",
-                ACCENT_PREFAB,
-                Some((
-                    "Refresh Assets",
-                    Rc::new(cx.listener(|this, _, _, cx| {
-                        this.engine.borrow().asset_manager_refresh();
-                        this.sync_all_content_browsers(cx);
-                        cx.notify();
-                    })),
-                )),
-            ),
+            PanelId::SceneRenderer => self.scene_renderer_panel.update(cx, |sr, cx| {
+                sr.render_panel(window, cx).into_any_element()
+            }),
+            PanelId::GameViewport => self.game_viewport_panel.update(cx, |gv, cx| {
+                gv.render_panel(self.shared_surface, window, cx)
+                    .into_any_element()
+            }),
+            PanelId::Network => self.network_panel.update(cx, |np, cx| {
+                np.render_panel(window, cx).into_any_element()
+            }),
+            PanelId::AssetRegistry => self.asset_registry_panel.update(cx, |ar, cx| {
+                ar.render_panel(window, cx).into_any_element()
+            }),
         }
-    }
-
-    fn render_placeholder_panel(
-        &self,
-        ico: Icon,
-        title: &'static str,
-        desc: &'static str,
-        accent: u32,
-        action: Option<(
-            &'static str,
-            Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>,
-        )>,
-    ) -> AnyElement {
-        div()
-            .size_full()
-            .bg(c(PANEL_BG))
-            .p_6()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(
-                div()
-                    .w(px(42.0))
-                    .h(px(42.0))
-                    .rounded(px(RADIUS_MD))
-                    .bg(c(SURFACE))
-                    .border_1()
-                    .border_color(c(BORDER))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(lucide_icon(ico, 20.0, accent)),
-            )
-            .child(
-                div()
-                    .text_size(font_md())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(c(TEXT))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .max_w(px(320.0))
-                    .text_center()
-                    .text_size(font_sm())
-                    .text_color(c(TEXT_MUTED))
-                    .child(desc),
-            )
-            .when_some(action, |d, (btn_label, handler)| {
-                d.child(
-                    ui_button(
-                        title,
-                        btn_label,
-                        ButtonVariant::Secondary,
-                        ButtonSize::Sm,
-                        Some(ico),
-                    )
-                    .on_click(move |ev, win, cx| handler(ev, win, cx)),
-                )
-            })
-            .into_any_element()
     }
 
     fn render_dock_node(
@@ -1494,7 +1485,33 @@ impl Render for EditorWorkspace {
         let workspace_strip_el = self.render_workspace_strip(cx);
         let root_node = self.active_workspace().root.clone();
         let dock_el = self.render_dock_node(&root_node, Vec::new(), window, cx);
+        let status_bar_el = render_status_bar(
+            &self.engine,
+            &self.inspector_target,
+            count_entities_in_tree(&self.hierarchy_cache),
+            window,
+            cx,
+        );
         let overlay_el = render_overlay_layer(&self.overlay, window.viewport_size(), window, cx);
+        let project_settings_el = render_project_settings_modal(
+            &self.engine,
+            &self.overlay,
+            &self.project_settings_state,
+            window,
+            cx,
+        );
+        let ws_weak_imp = cx.entity().downgrade();
+        let asset_importer_el = render_asset_importer_modal(
+            &self.engine,
+            &self.asset_importer_state,
+            Rc::new(move |cx| {
+                if let Some(ws) = ws_weak_imp.upgrade() {
+                    ws.update(cx, |this, cx| this.sync_all_content_browsers(cx));
+                }
+            }),
+            window,
+            cx,
+        );
 
         div()
             .id("editor-root")
@@ -1548,6 +1565,7 @@ impl Render for EditorWorkspace {
                             icon: tdrag.panel.icon(),
                             label: tdrag.panel.title(),
                             count: 1,
+                            asset_path: None,
                         });
                         this.active_tab_drag = Some(tdrag);
                         cx.notify();
@@ -1555,10 +1573,21 @@ impl Render for EditorWorkspace {
                         this.active_tab_drag = Some(tdrag);
                     }
                 }
+                if let Some(ghost) = this.overlay.borrow_mut().drag_ghost.as_mut() {
+                    if ghost.asset_path.is_some() {
+                        ghost.position = ev.position;
+                    }
+                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    {
+                        let mut ov = this.overlay.borrow_mut();
+                        if ov.drag_ghost.as_ref().is_some_and(|g| g.asset_path.is_some()) {
+                            ov.drag_ghost = None;
+                        }
+                    }
                     let insp_list: Vec<_> = this.inspectors.values().cloned().collect();
                     for insp in insp_list {
                         insp.update(cx, |ip, cx| {
@@ -1590,6 +1619,9 @@ impl Render for EditorWorkspace {
             .child(menu_bar_el)
             .child(workspace_strip_el)
             .child(div().flex_1().min_h_0().p_1().child(dock_el))
+            .child(status_bar_el)
+            .when_some(project_settings_el, |this, el| this.child(el))
+            .when_some(asset_importer_el, |this, el| this.child(el))
             .when_some(overlay_el, |this, el| this.child(el))
     }
 }

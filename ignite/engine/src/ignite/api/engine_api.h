@@ -213,6 +213,90 @@ IGN_API const char *Ignite_Editor_GetRedoName();
 IGN_API bool     Ignite_Window_IsVsyncEnabled();
 IGN_API void     Ignite_Window_SetVsyncEnabled(bool enabled);
 
+// ======================================
+// M3 Hierarchy, Prefab, Camera & Game Viewport Extensions
+// ======================================
+IGN_API uint64_t    Ignite_Scene_CreateFolder(uint64_t parentUuid, const char *name);
+IGN_API uint64_t    Ignite_Scene_CreateEntityPreset(const char *presetType, uint64_t parentUuid);
+IGN_API bool        Ignite_Scene_ReorderRelativeTo(uint64_t entityUuid, uint64_t targetUuid, int dropPos);
+IGN_API uint64_t    Ignite_Scene_GroupInFolder(const uint64_t *uuids, uint32_t count);
+IGN_API bool        Ignite_Scene_UngroupFolder(uint64_t folderUuid);
+IGN_API bool        Ignite_Scene_ExtractMeshParts(uint64_t entityUuid);
+
+IGN_API uint64_t    Ignite_Prefab_Instantiate(const char *assetPath, uint64_t parentUuid);
+IGN_API const char *Ignite_Prefab_CreateFromEntity(uint64_t entityUuid, const char *destDir);
+IGN_API bool        Ignite_Prefab_Apply(uint64_t entityUuid);
+IGN_API bool        Ignite_Prefab_Revert(uint64_t entityUuid);
+IGN_API bool        Ignite_Prefab_Unpack(uint64_t entityUuid);
+
+IGN_API bool        Ignite_Camera_FocusSelected();
+IGN_API void        Ignite_Camera_SetViewPreset(int preset);
+IGN_API const char *Ignite_Camera_GetSettingsJson();
+IGN_API bool        Ignite_Camera_SetSettingsJson(const char *json);
+IGN_API uint64_t    Ignite_Viewport_DropAsset(const char *assetPath, float screenX, float screenY);
+
+IGN_API bool        Ignite_GameViewport_HasPrimaryCamera();
+IGN_API void        Ignite_GameViewport_SetUsePrimaryCamera(bool enabled);
+IGN_API bool        Ignite_GameViewport_GetUsePrimaryCamera();
+IGN_API const char *Ignite_GameViewport_GetPrimaryCameraInfoJson();
+
+// ======================================
+// M4 Render Settings, Scalability, Shaders & GI Extensions
+// ======================================
+IGN_API const char *Ignite_SceneRenderer_GetSettingsJson();
+IGN_API bool        Ignite_SceneRenderer_SetSettingsJson(const char *json);
+IGN_API bool        Ignite_SceneRenderer_ApplyScalabilityPreset(int level);
+IGN_API const char *Ignite_SceneRenderer_GetStatsJson();
+IGN_API const char *Ignite_Shader_ListJson();
+IGN_API bool        Ignite_Shader_Recompile(const char *nameOrPath);
+IGN_API int         Ignite_Shader_RecompileAll();
+IGN_API bool        Ignite_GI_StartBake();
+IGN_API bool        Ignite_GI_BakeReflectionProbes();
+IGN_API bool        Ignite_GI_ClearBakedData();
+IGN_API void        Ignite_GI_CancelBake();
+IGN_API const char *Ignite_GI_GetStatusJson();
+IGN_API float       Ignite_Engine_GetLastFPS();
+
+// ======================================
+// M5 Project Settings, Asset Registry, Network & Undo History Extensions
+// ======================================
+IGN_API const char *Ignite_Project_GetSettingsJson();
+IGN_API bool        Ignite_Project_SetSettingsJson(const char *json);
+IGN_API bool        Ignite_Project_SetDefaultScene(uint64_t handle);
+IGN_API const char *Ignite_AssetRegistry_ListJson();
+IGN_API const char *Ignite_Network_GetStatsJson();
+IGN_API const char *Ignite_Network_GetChatJson();
+IGN_API bool        Ignite_Network_Connect(const char *host, uint16_t port);
+IGN_API void        Ignite_Network_Disconnect();
+IGN_API bool        Ignite_Network_StartServer(uint16_t port);
+IGN_API void        Ignite_Network_StopServer();
+IGN_API bool        Ignite_Network_SendChat(const char *message);
+IGN_API bool        Ignite_Network_SetSimulation(float latencyMs, float packetLossPct, float jitterMs);
+IGN_API const char *Ignite_Editor_GetUndoHistoryJson();
+
+// ======================================
+// M6 Thumbnails, Asset CRUD & Importer Extensions
+// ======================================
+IGN_API int         Ignite_Asset_GetThumbnailRGBA(uint64_t handle, uint8_t *outPixels, int maxBytes, int *outWidth, int *outHeight);
+IGN_API uint64_t    Ignite_Asset_Create(const char *assetType, const char *destDir, const char *name);
+IGN_API uint64_t    Ignite_Asset_Duplicate(uint64_t handle);
+IGN_API bool        Ignite_Asset_Delete(uint64_t handle);
+IGN_API bool        Ignite_Asset_Rename(uint64_t handle, const char *newName);
+IGN_API bool        Ignite_Asset_Move(uint64_t handle, const char *destDir);
+IGN_API bool        Ignite_Asset_Reimport(uint64_t handle);
+IGN_API bool        Ignite_Asset_CreateFolder(const char *parentDir, const char *name);
+IGN_API bool        Ignite_Asset_DeleteFolder(const char *folderPath);
+IGN_API const char *Ignite_Importer_InspectFile(const char *filepath);
+IGN_API bool        Ignite_Importer_ImportMesh(const char *sourcePath, const char *destDir, const char *optionsJson);
+
+// ======================================
+// M7 Generic Component JSON Inspector Extensions
+// ======================================
+IGN_API bool        Ignite_Entity_HasComponent(uint64_t uuid, int componentType);
+IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType);
+IGN_API bool        Ignite_Component_SetJson(uint64_t uuid, int componentType, const char *json);
+IGN_API bool        Ignite_Component_Action(uint64_t uuid, int componentType, const char *action, const char *argJson);
+
 #ifdef __cplusplus
 }
 #endif
