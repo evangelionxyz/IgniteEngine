@@ -13,7 +13,7 @@ extern "C" {
 
 struct IgniteAppConfig
 {
-    void *nativeWindowHandle;   // HWND on Windows (e.g. Avalonia window or child control)
+    void *nativeWindowHandle;   // HWND on Windows (optional; nullptr when using offscreen shared surface)
     uint32_t width;
     uint32_t height;
     bool offscreen;
@@ -21,12 +21,27 @@ struct IgniteAppConfig
     bool enableDebug;
 };
 
+struct IgniteSharedSurfaceInfo
+{
+    void *sharedTextureHandle;  // Win32 NT HANDLE for ID3D11Device1::OpenSharedResource1
+    void *sharedFenceHandle;    // Win32 NT HANDLE for ID3D11Device5::OpenSharedFence
+    uint64_t fenceValue;
+    uint64_t surfaceGeneration;
+    uint32_t width;
+    uint32_t height;
+    uint32_t dxgiFormat;
+    uint32_t bufferIndex;
+};
+
+// Call BEFORE Ignite_Init when the host (GPUI) owns the OS message loop.
+IGN_API void Ignite_SetHostOwnsMessageLoop(bool hostOwns);
 IGN_API bool Ignite_Init(const IgniteAppConfig *config);
 IGN_API void Ignite_Tick(float deltaTime);
 IGN_API void Ignite_Resize(uint32_t width, uint32_t height);
 IGN_API void Ignite_Shutdown();
 IGN_API void *Ignite_GetNativeWindow();
 IGN_API void *Ignite_GetSharedTextureHandle();
+IGN_API bool Ignite_Viewport_GetSharedSurfaceInfo(IgniteSharedSurfaceInfo *outInfo);
 IGN_API bool Ignite_ReadbackViewportPixels(void *outBuffer, uint32_t bufferSize);
 
 typedef void (*IgniteLogCallback)(int level, const char *message);
@@ -78,6 +93,22 @@ IGN_API uint64_t Ignite_Viewport_GetSelectedEntity();
 
 typedef void (*IgniteEntitySelectedCallback)(uint64_t uuid, bool isMultiSelect);
 IGN_API void     Ignite_Viewport_SetEntitySelectedCallback(IgniteEntitySelectedCallback callback);
+
+// ======================================
+// Gizmo & Snapping API
+// ======================================
+IGN_API void     Ignite_Viewport_SetGizmoOperation(int op);
+IGN_API int      Ignite_Viewport_GetGizmoOperation();
+IGN_API void     Ignite_Viewport_CycleGizmoOperation();
+IGN_API void     Ignite_Viewport_SetGizmoMode(int mode);
+IGN_API int      Ignite_Viewport_GetGizmoMode();
+IGN_API void     Ignite_Viewport_SetSnapEnabled(bool enabled);
+IGN_API bool     Ignite_Viewport_GetSnapEnabled();
+IGN_API void     Ignite_Viewport_SetSnapValue(int op, float value);
+IGN_API float    Ignite_Viewport_GetSnapValue(int op);
+
+typedef void (*IgniteGizmoOperationChangedCallback)(int op);
+IGN_API void     Ignite_Viewport_SetGizmoOperationChangedCallback(IgniteGizmoOperationChangedCallback callback);
 
 // ======================================
 // Scene API
@@ -142,6 +173,17 @@ IGN_API void     Ignite_Input_InjectKeyEvent(int sdlKeycode, bool isDown, uint16
 IGN_API void     Ignite_Input_InjectMouseButton(int button, bool isDown, float x, float y);
 IGN_API void     Ignite_Input_InjectMouseMove(float x, float y);
 IGN_API void     Ignite_Input_InjectMouseScroll(float xOffset, float yOffset);
+IGN_API void     Ignite_Input_ResetMouseTracking();
+
+// ======================================
+// Editor Undo/Redo & Window Settings API
+// ======================================
+IGN_API bool     Ignite_Editor_Undo();
+IGN_API bool     Ignite_Editor_Redo();
+IGN_API bool     Ignite_Editor_CanUndo();
+IGN_API bool     Ignite_Editor_CanRedo();
+IGN_API bool     Ignite_Window_IsVsyncEnabled();
+IGN_API void     Ignite_Window_SetVsyncEnabled(bool enabled);
 
 #ifdef __cplusplus
 }

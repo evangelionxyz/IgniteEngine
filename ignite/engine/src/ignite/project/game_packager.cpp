@@ -152,12 +152,10 @@ namespace ignite
             if (ext == ".exe")
                 return true; // Runtime/Server exes are copied explicitly under target names
 
-            static constexpr std::array<const char *, 15> kExcludedPrefixes = {
+            static constexpr std::array<const char *, 13> kExcludedPrefixes = {
                 "ignite.editor",
                 "ignite.test",
                 "ignite.managed.test",
-                "avalonia",
-                "dock.avalonia",
                 "skiasharp",
                 "svg.",
                 "excss",

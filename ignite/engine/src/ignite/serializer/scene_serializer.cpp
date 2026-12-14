@@ -659,6 +659,10 @@ namespace ignite
             entry.id = static_cast<uint64_t>(idComp.uuid);
             entry.name = idComp.name;
             entry.parent = static_cast<uint64_t>(idComp.parent);
+            if (entity.HasComponent<RenderingComponent>())
+            {
+                entry.isActive = entity.GetComponent<RenderingComponent>().visible;
+            }
 
             // Transform
             if (entity.HasComponent<TransformComponent>())

@@ -241,8 +241,21 @@ namespace ignite
         virtual RenderTarget *GetCurrentBackBufferRenderTarget() = 0;
         virtual RenderTarget *GetBackBufferRenderTarget(uint32_t index) = 0;
 
+        struct SharedSurfaceInfo
+        {
+            void *sharedTextureHandle = nullptr;
+            void *sharedFenceHandle = nullptr;
+            uint64_t fenceValue = 0;
+            uint64_t surfaceGeneration = 0;
+            uint32_t width = 0;
+            uint32_t height = 0;
+            uint32_t dxgiFormat = 0;
+            uint32_t bufferIndex = 0;
+        };
+
         bool IsOffscreen() const { return m_DeviceParameters.offscreen; }
         virtual void *GetSharedBackBufferHandle() { return nullptr; }
+        virtual bool GetSharedBackBufferInfo(SharedSurfaceInfo &outInfo) { (void)outInfo; return false; }
         virtual bool ReadbackBackBuffer(void *outPixels, size_t bufferSize) { return false; }
 
         virtual void Destroy();

@@ -6,6 +6,8 @@ members = [
     "ignite_ecs",
     "ignite_serial",
     "ignite_project",
+    "ignite_engine_sys",
+    "ignite_editor",
 ]
 default-members = ["ignite_core"]
 
