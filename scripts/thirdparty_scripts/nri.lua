@@ -53,6 +53,7 @@ project "NRI"
     }
 
     if IncludeDir["FIDELITYFX_API"] then
+        filter "system:windows"
         includedirs {
             "%{IncludeDir.FIDELITYFX_API}",
             "%{IncludeDir.FIDELITYFX_UPSCALERS}",
@@ -60,6 +61,7 @@ project "NRI"
         defines {
             "NRI_ENABLE_FFX_SDK=1",
         }
+        filter {}
     end
 
     defines {
