@@ -15,6 +15,7 @@ pub enum PanelId {
     GameViewport,
     Network,
     AssetRegistry,
+    AssetEditor(u64),
 }
 
 impl PanelId {
@@ -31,6 +32,7 @@ impl PanelId {
             PanelId::GameViewport => "Game".to_string(),
             PanelId::Network => "Network".to_string(),
             PanelId::AssetRegistry => "Asset Registry".to_string(),
+            PanelId::AssetEditor(h) => format!("Asset {h:x}"),
         }
     }
 
@@ -45,7 +47,12 @@ impl PanelId {
             PanelId::GameViewport => Icon::Play,
             PanelId::Network => Icon::Radio,
             PanelId::AssetRegistry => Icon::Package,
+            PanelId::AssetEditor(_) => Icon::SquarePen,
         }
+    }
+
+    pub fn is_ephemeral(&self) -> bool {
+        matches!(self, PanelId::AssetEditor(_))
     }
 
     pub fn can_close(&self) -> bool {
@@ -476,6 +483,57 @@ impl DockNode {
                     first.node.add_panel_fallback(panel)
                 } else {
                     false
+                }
+            }
+        }
+    }
+
+    /// Adds `new_tab` into the tab group that contains `anchor` (falling back to `add_panel_fallback`),
+    /// and focuses it. Used to dock Asset Editor tabs into the main center tab group alongside Viewport.
+    pub fn open_tab_with(&mut self, anchor: PanelId, new_tab: PanelId) -> bool {
+        if self.focus_panel(new_tab) {
+            return true;
+        }
+        if self.insert_into_anchor_group(anchor, new_tab) {
+            return true;
+        }
+        self.add_panel_fallback(new_tab)
+    }
+
+    fn insert_into_anchor_group(&mut self, anchor: PanelId, new_tab: PanelId) -> bool {
+        match self {
+            DockNode::Tabs { tabs, active, .. } => {
+                if tabs.contains(&anchor) {
+                    tabs.push(new_tab);
+                    *active = tabs.len() - 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            DockNode::Split { children, .. } => children
+                .iter_mut()
+                .any(|c| c.node.insert_into_anchor_group(anchor, new_tab)),
+        }
+    }
+
+    /// Removes ephemeral panels (like AssetEditor tabs) before saving `EditorLayout.ign`.
+    pub fn strip_ephemeral(&mut self) {
+        self.strip_ephemeral_raw();
+        self.prune();
+    }
+
+    fn strip_ephemeral_raw(&mut self) {
+        match self {
+            DockNode::Tabs { tabs, active, .. } => {
+                tabs.retain(|t| !t.is_ephemeral());
+                if !tabs.is_empty() && *active >= tabs.len() {
+                    *active = tabs.len() - 1;
+                }
+            }
+            DockNode::Split { children, .. } => {
+                for ch in children.iter_mut() {
+                    ch.node.strip_ephemeral_raw();
                 }
             }
         }

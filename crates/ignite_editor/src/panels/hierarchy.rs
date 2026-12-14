@@ -16,6 +16,10 @@ use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
 use crate::ui::overlay::OverlayState;
+use crate::ui::popover::{
+    PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, new_trigger_bounds_map,
+    track_trigger_bounds,
+};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_FOLDER, ACCENT_MESH, ACCENT_PHYSICS,
@@ -115,6 +119,7 @@ pub struct HierarchyPanel {
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
     tree_state: Rc<RefCell<TreeState>>,
+    trigger_bounds: TriggerBoundsMap,
     search_input: Option<Entity<TextInput>>,
     last_synced_selection: Option<u64>,
     anchor_uid: Option<u64>,
@@ -130,6 +135,7 @@ impl HierarchyPanel {
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
             tree_state: Rc::new(RefCell::new(TreeState::default())),
+            trigger_bounds: new_trigger_bounds_map(),
             search_input: None,
             last_synced_selection: None,
             anchor_uid: None,
@@ -240,6 +246,9 @@ impl HierarchyPanel {
         let meta_key = meta_rc.clone();
         let tgt_key = self.inspector_target.clone();
 
+        let eng_vis = self.engine.clone();
+        let meta_vis = meta_rc.clone();
+
         let callbacks = TreeCallbacks {
             on_select: Rc::new(move |uid, ctrl, shift, _, cx| {
                 let mut st = st_select.borrow_mut();
@@ -286,6 +295,11 @@ impl HierarchyPanel {
                 }
                 cx.refresh_windows();
             }),
+            on_toggle_visibility: Some(Rc::new(move |uid, _, cx| {
+                let cur_active = meta_vis.get(&uid).map(|m| m.is_active).unwrap_or(true);
+                eng_vis.borrow().set_entity_active(uid, !cur_active);
+                cx.refresh_windows();
+            })),
             on_activate: Rc::new(move |uid, _, cx| {
                 eng_focus.borrow_mut().select_entity(Some(uid));
                 let _ = eng_focus.borrow().focus_selected_entity();
@@ -604,6 +618,8 @@ impl HierarchyPanel {
                                     ButtonSize::Xs,
                                     Some(Icon::Plus),
                                 )
+                                .relative()
+                                .child(track_trigger_bounds("hier-create", self.trigger_bounds.clone()))
                                 .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
                                     let parent = this.engine.borrow().selected_entity.unwrap_or(0);
                                     let items = build_create_submenu(
@@ -611,7 +627,16 @@ impl HierarchyPanel {
                                         this.inspector_target.clone(),
                                         parent,
                                     );
-                                    this.overlay.borrow_mut().open_context_menu(ev.position(), items);
+                                    let bounds = get_trigger_bounds(
+                                        &this.trigger_bounds,
+                                        "hier-create",
+                                        ev.position(),
+                                    );
+                                    this.overlay.borrow_mut().open_anchored_menu(
+                                        bounds,
+                                        PopoverPlacement::BottomEnd,
+                                        items,
+                                    );
                                     cx.notify();
                                 })),
                             )
@@ -733,6 +758,7 @@ fn flatten_tree(
             has_children,
             is_collapsed,
             is_dimmed: !node.is_active,
+            is_visible: Some(node.is_active),
             accent_label: None,
         });
 

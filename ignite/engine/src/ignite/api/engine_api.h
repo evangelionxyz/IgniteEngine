@@ -239,6 +239,9 @@ IGN_API bool        Ignite_GameViewport_HasPrimaryCamera();
 IGN_API void        Ignite_GameViewport_SetUsePrimaryCamera(bool enabled);
 IGN_API bool        Ignite_GameViewport_GetUsePrimaryCamera();
 IGN_API const char *Ignite_GameViewport_GetPrimaryCameraInfoJson();
+IGN_API void        Ignite_GameViewport_SetActive(bool active);
+IGN_API void        Ignite_GameViewport_Resize(uint32_t width, uint32_t height);
+IGN_API bool        Ignite_GameViewport_GetSharedSurfaceInfo(IgniteSharedSurfaceInfo *outInfo);
 
 // ======================================
 // M4 Render Settings, Scalability, Shaders & GI Extensions
@@ -296,6 +299,22 @@ IGN_API bool        Ignite_Entity_HasComponent(uint64_t uuid, int componentType)
 IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType);
 IGN_API bool        Ignite_Component_SetJson(uint64_t uuid, int componentType, const char *json);
 IGN_API bool        Ignite_Component_Action(uint64_t uuid, int componentType, const char *action, const char *argJson);
+
+// ======================================
+// M8/M9 Hosted Asset Editors API
+// ======================================
+IGN_API bool        Ignite_AssetEditor_Open(uint64_t handle);
+IGN_API bool        Ignite_AssetEditor_Close(uint64_t handle, bool save);
+IGN_API bool        Ignite_AssetEditor_Save(uint64_t handle);
+IGN_API const char *Ignite_AssetEditor_GetStateJson(uint64_t handle);
+IGN_API bool        Ignite_AssetEditor_SetStateJson(uint64_t handle, const char *json);
+IGN_API bool        Ignite_AssetEditor_Action(uint64_t handle, const char *action, const char *payloadJson);
+IGN_API bool        Ignite_AssetEditor_Undo(uint64_t handle);
+IGN_API bool        Ignite_AssetEditor_Redo(uint64_t handle);
+IGN_API const char *Ignite_AssetEditor_GetUndoInfoJson(uint64_t handle);
+IGN_API void        Ignite_AssetEditor_ResizePreview(uint64_t handle, uint32_t width, uint32_t height);
+IGN_API bool        Ignite_AssetEditor_GetPreviewSurfaceInfo(uint64_t handle, IgniteSharedSurfaceInfo *outInfo);
+IGN_API void        Ignite_AssetEditor_PreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons);
 
 #ifdef __cplusplus
 }

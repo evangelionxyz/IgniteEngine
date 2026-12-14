@@ -1,3 +1,4 @@
+pub mod asset_editors;
 pub mod asset_importer;
 pub mod asset_registry;
 pub mod console;

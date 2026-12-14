@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::scrollbar::uniform_list_scrollbar;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_CAMERA, BTN_BG, BTN_HOVER, DROP_LINE, FONT_UI, PANEL_BG, PRIMARY_BG, PRIMARY_FG,
@@ -49,6 +50,7 @@ pub struct TreeRow {
     pub has_children: bool,
     pub is_collapsed: bool,
     pub is_dimmed: bool,
+    pub is_visible: Option<bool>,
     pub accent_label: Option<u32>,
 }
 
@@ -128,6 +130,7 @@ impl TreeState {
 pub struct TreeCallbacks {
     pub on_select: Rc<dyn Fn(u64, bool, bool, &mut Window, &mut App)>,
     pub on_toggle_collapse: Rc<dyn Fn(u64, &mut Window, &mut App)>,
+    pub on_toggle_visibility: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
     pub on_activate: Rc<dyn Fn(u64, &mut Window, &mut App)>,
     pub on_context_menu: Rc<dyn Fn(Option<u64>, Point<Pixels>, &mut Window, &mut App)>,
     pub on_drop: Option<Rc<dyn Fn(Vec<u64>, u64, DropPosition, &mut Window, &mut App)>>,
@@ -228,6 +231,7 @@ pub fn render_tree_view(
             let cb_select_left = cbs_list.on_select.clone();
             let cb_select_right = cbs_list.on_select.clone();
             let cb_toggle = cbs_list.on_toggle_collapse.clone();
+            let cb_toggle_vis = cbs_list.on_toggle_visibility.clone();
             let cb_activate = cbs_list.on_activate.clone();
             let cb_ctx = cbs_list.on_context_menu.clone();
             let cb_drop_down = cbs_list.on_drop.clone();
@@ -236,10 +240,10 @@ pub fn render_tree_view(
             let mut item = div()
                 .id(("tree-row", idx))
                 .relative()
+                .w_full()
                 .h(px(ROW_H))
-                .mx_1()
-                .pl(indent)
-                .pr_1p5()
+                .pl(px(4.0))
+                .pr_2()
                 .rounded(px(RADIUS_SM))
                 .flex()
                 .items_center()
@@ -352,6 +356,48 @@ pub fn render_tree_view(
                             .bg(c(ACCENT_CAMERA)),
                     )
                 })
+                // Optional left-side visibility eye toggle
+                .when_some(row.is_visible, |d, visible| {
+                    let cb_vis = cb_toggle_vis.clone();
+                    let eye_col = if is_selected {
+                        PRIMARY_FG
+                    } else if visible {
+                        TEXT_SECONDARY
+                    } else {
+                        TEXT_DISABLED
+                    };
+                    d.child(
+                        div()
+                            .id(("tree-vis", idx))
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .rounded(px(RADIUS_XS))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| {
+                                s.bg(if is_selected {
+                                    c_alpha(PRIMARY_FG, 0x22)
+                                } else {
+                                    c(BTN_HOVER).into()
+                                })
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, window, cx| {
+                                if let Some(cb) = &cb_vis {
+                                    cb(uid, window, cx);
+                                }
+                            })
+                            .child(lucide_icon(
+                                if visible { Icon::Eye } else { Icon::EyeOff },
+                                12.0,
+                                eye_col,
+                            )),
+                    )
+                })
+                // Depth indent spacer (placed after fixed left-side eye toggle)
+                .child(div().w(indent).flex_shrink_0())
                 // Expand/collapse chevron
                 .child(if row.has_children {
                     div()
@@ -436,7 +482,9 @@ pub fn render_tree_view(
 
     let on_ctx_bg = cbs.on_context_menu.clone();
     let state_clear_drag = state.clone();
+    let v_scrollbar = uniform_list_scrollbar("tree-sb", &scroll_handle);
     div()
+        .relative()
         .size_full()
         .py_1()
         .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
@@ -449,6 +497,7 @@ pub fn render_tree_view(
             st.drop_target = None;
         })
         .child(list_el)
+        .when_some(v_scrollbar, |d, sb| d.child(sb))
         .into_any_element()
 }
 

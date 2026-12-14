@@ -648,6 +648,32 @@ namespace ignite
                     m_LastValidSharedSurfaceInfo.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM);
                     m_LastValidSharedSurfaceInfo.bufferIndex = m_LastPresentedBufferIndex;
                 }
+
+                for (auto &[auxId, aux] : m_AuxSharedSurfaces)
+                {
+                    (void)auxId;
+                    if (!aux.renderedThisFrame || aux.sharedHandles.empty())
+                        continue;
+
+                    if (aux.writeIndex < aux.fenceValues.size())
+                    {
+                        aux.fenceValues[aux.writeIndex] = signalValue;
+                    }
+                    aux.lastPresentedIndex = aux.writeIndex;
+                    aux.hasPresented = true;
+                    aux.renderedThisFrame = false;
+                    if (aux.lastPresentedIndex < aux.sharedHandles.size())
+                    {
+                        aux.lastValidInfo.sharedTextureHandle = (void *)aux.sharedHandles[aux.lastPresentedIndex];
+                        aux.lastValidInfo.sharedFenceHandle = (void *)m_SharedFenceHandle;
+                        aux.lastValidInfo.fenceValue = signalValue;
+                        aux.lastValidInfo.surfaceGeneration = aux.generation;
+                        aux.lastValidInfo.width = aux.width;
+                        aux.lastValidInfo.height = aux.height;
+                        aux.lastValidInfo.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM);
+                        aux.lastValidInfo.bufferIndex = aux.lastPresentedIndex;
+                    }
+                }
             }
 #endif
             m_FrameIndex++;
@@ -2555,6 +2581,7 @@ namespace ignite
 
         if (immediateRelease)
         {
+            DestroyAllAuxSharedSurfaces();
             for (auto &retired : m_RetiredOffscreenSets)
             {
                 retired.renderTargets.clear();
@@ -2677,6 +2704,373 @@ namespace ignite
         }
 #endif
         (void)outInfo;
+        return false;
+    }
+
+    bool DeviceManager_VK::CreateOrResizeAuxSharedSurface(uint32_t id, uint32_t width, uint32_t height)
+    {
+#ifdef PLATFORM_WINDOWS
+        if (!m_DeviceParameters.offscreen || !m_VulkanDevice || !m_Device)
+            return false;
+
+        if (!m_UseSharedOffscreenInterop && !InitWindowsSharedInterop())
+            return false;
+        if (!m_UseSharedOffscreenInterop)
+            return false;
+
+        const uint32_t clampedW = std::max(1u, width);
+        const uint32_t clampedH = std::max(1u, height);
+
+        auto existingIt = m_AuxSharedSurfaces.find(id);
+        if (existingIt != m_AuxSharedSurfaces.end())
+        {
+            if (existingIt->second.width == clampedW && existingIt->second.height == clampedH
+                && !existingIt->second.renderTargets.empty())
+            {
+                return true;
+            }
+            // Retire existing buffers safely before recreating at new size
+            if (!existingIt->second.sharedHandles.empty())
+            {
+                RetiredOffscreenSet retired{};
+                retired.retireAtFrame = m_FrameIndex + 4;
+                retired.renderTargets = std::move(existingIt->second.renderTargets);
+                retired.backBufferRTVs = std::move(existingIt->second.backBufferRTVs);
+                retired.backBufferTextures = std::move(existingIt->second.backBufferTextures);
+                retired.depthDSVs = std::move(existingIt->second.depthDSVs);
+                retired.depthTextures = std::move(existingIt->second.depthTextures);
+                retired.depthMemories = std::move(existingIt->second.depthMemories);
+                retired.vkImages = std::move(existingIt->second.vkImages);
+                retired.vkMemories = std::move(existingIt->second.vkMemories);
+                retired.sharedHandles = std::move(existingIt->second.sharedHandles);
+                retired.d3d11Textures = std::move(existingIt->second.d3d11Textures);
+                m_RetiredOffscreenSets.push_back(std::move(retired));
+            }
+        }
+
+        AuxSharedSurface &surf = m_AuxSharedSurfaces[id];
+        const SharedSurfaceInfo prevValid = surf.lastValidInfo;
+        surf = AuxSharedSurface{};
+        surf.width = clampedW;
+        surf.height = clampedH;
+        surf.generation = ++m_NextAuxSurfaceGeneration;
+        surf.lastValidInfo = prevValid;
+
+        constexpr uint32_t count = AuxSharedSurface::kBufferCount;
+        surf.renderTargets.resize(count);
+        surf.backBufferRTVs.resize(count, nullptr);
+        surf.backBufferTextures.resize(count, nullptr);
+        surf.depthDSVs.resize(count, nullptr);
+        surf.depthTextures.resize(count, nullptr);
+        surf.depthMemories.resize(count, nullptr);
+        surf.vkImages.resize(count, nullptr);
+        surf.vkMemories.resize(count, nullptr);
+        surf.sharedHandles.resize(count, nullptr);
+        surf.d3d11Textures.resize(count);
+        surf.fenceValues.assign(count, 0);
+
+        const vk::Format vkFormat = static_cast<vk::Format>(nriConvertNRIFormatToVK(m_DeviceParameters.swapChainFormat));
+        const vk::ImageUsageFlags imageUsage =
+            vk::ImageUsageFlagBits::eColorAttachment |
+            vk::ImageUsageFlagBits::eTransferSrc |
+            vk::ImageUsageFlagBits::eTransferDst |
+            vk::ImageUsageFlagBits::eSampled;
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            D3D11_TEXTURE2D_DESC texDesc{};
+            texDesc.Width = clampedW;
+            texDesc.Height = clampedH;
+            texDesc.MipLevels = 1;
+            texDesc.ArraySize = 1;
+            texDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            texDesc.SampleDesc = { 1, 0 };
+            texDesc.Usage = D3D11_USAGE_DEFAULT;
+            texDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            texDesc.CPUAccessFlags = 0;
+            texDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+
+            HRESULT hr = m_InteropD3D11Device->CreateTexture2D(&texDesc, nullptr, &surf.d3d11Textures[i]);
+            if (FAILED(hr) || !surf.d3d11Textures[i])
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+
+            Microsoft::WRL::ComPtr<IDXGIResource1> dxgiResource;
+            hr = surf.d3d11Textures[i].As(&dxgiResource);
+            if (FAILED(hr) || !dxgiResource)
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+
+            hr = dxgiResource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &surf.sharedHandles[i]);
+            if (FAILED(hr) || !surf.sharedHandles[i])
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+
+            vk::ExternalMemoryImageCreateInfo extImageInfo{};
+            extImageInfo.handleTypes = vk::ExternalMemoryHandleTypeFlagBits::eD3D11Texture;
+
+            vk::ImageCreateInfo imageInfo{};
+            imageInfo.pNext = &extImageInfo;
+            imageInfo.imageType = vk::ImageType::e2D;
+            imageInfo.format = vkFormat;
+            imageInfo.extent = vk::Extent3D{ clampedW, clampedH, 1 };
+            imageInfo.mipLevels = 1;
+            imageInfo.arrayLayers = 1;
+            imageInfo.samples = vk::SampleCountFlagBits::e1;
+            imageInfo.tiling = vk::ImageTiling::eOptimal;
+            imageInfo.usage = imageUsage;
+            imageInfo.sharingMode = vk::SharingMode::eExclusive;
+            imageInfo.initialLayout = vk::ImageLayout::eUndefined;
+
+            if (m_VulkanDevice.createImage(&imageInfo, nullptr, &surf.vkImages[i]) != vk::Result::eSuccess)
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+
+            const vk::MemoryRequirements memReqs = m_VulkanDevice.getImageMemoryRequirements(surf.vkImages[i]);
+            vk::MemoryWin32HandlePropertiesKHR handleProps{};
+            if (m_VulkanDevice.getMemoryWin32HandlePropertiesKHR(vk::ExternalMemoryHandleTypeFlagBits::eD3D11Texture, surf.sharedHandles[i], &handleProps) != vk::Result::eSuccess)
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+
+            const uint32_t typeMask = memReqs.memoryTypeBits & handleProps.memoryTypeBits;
+            uint32_t memoryTypeIndex = UINT32_MAX;
+            for (uint32_t bit = 0; bit < 32; ++bit)
+            {
+                if ((typeMask & (1u << bit)) != 0)
+                {
+                    memoryTypeIndex = bit;
+                    break;
+                }
+            }
+            if (memoryTypeIndex == UINT32_MAX)
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+
+            vk::MemoryDedicatedAllocateInfo dedicatedInfo{};
+            dedicatedInfo.image = surf.vkImages[i];
+
+            vk::ImportMemoryWin32HandleInfoKHR importMemInfo{};
+            importMemInfo.pNext = &dedicatedInfo;
+            importMemInfo.handleType = vk::ExternalMemoryHandleTypeFlagBits::eD3D11Texture;
+            importMemInfo.handle = surf.sharedHandles[i];
+
+            vk::MemoryAllocateInfo allocInfo{};
+            allocInfo.pNext = &importMemInfo;
+            allocInfo.allocationSize = memReqs.size;
+            allocInfo.memoryTypeIndex = memoryTypeIndex;
+
+            if (m_VulkanDevice.allocateMemory(&allocInfo, nullptr, &surf.vkMemories[i]) != vk::Result::eSuccess)
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+            m_VulkanDevice.bindImageMemory(surf.vkImages[i], surf.vkMemories[i], 0);
+
+            nri::TextureVKDesc texVKDesc{};
+            texVKDesc.vkImage = (uint64_t)(VkImage)surf.vkImages[i];
+            texVKDesc.vkFormat = (int32_t)vkFormat;
+            texVKDesc.vkImageType = (int32_t)VK_IMAGE_TYPE_2D;
+            texVKDesc.vkImageUsageFlags = static_cast<uint32_t>(imageUsage);
+            texVKDesc.width = static_cast<nri::Dim_t>(clampedW);
+            texVKDesc.height = static_cast<nri::Dim_t>(clampedH);
+            texVKDesc.depth = 1;
+            texVKDesc.mipNum = 1;
+            texVKDesc.layerNum = 1;
+            texVKDesc.sampleNum = 1;
+            if (m_WrapperVK.CreateTextureVK(*m_Device, texVKDesc, surf.backBufferTextures[i]) != nri::Result::SUCCESS)
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+
+            nri::TextureViewDesc rtvDesc{};
+            rtvDesc.texture = surf.backBufferTextures[i];
+            rtvDesc.type = nri::TextureView::COLOR_ATTACHMENT;
+            rtvDesc.format = m_DeviceParameters.swapChainFormat;
+            rtvDesc.mipNum = 1;
+            rtvDesc.layerNum = 1;
+            if (m_NRI.CreateTextureView(rtvDesc, surf.backBufferRTVs[i]) != nri::Result::SUCCESS)
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+
+            nri::TextureDesc depthDesc{};
+            depthDesc.type = nri::TextureType::TEXTURE_2D;
+            depthDesc.usage = nri::TextureUsageBits::DEPTH_STENCIL_ATTACHMENT;
+            depthDesc.format = nri::Format::D32_SFLOAT;
+            depthDesc.width = static_cast<nri::Dim_t>(clampedW);
+            depthDesc.height = static_cast<nri::Dim_t>(clampedH);
+            depthDesc.depth = 1;
+            depthDesc.mipNum = 1;
+            depthDesc.layerNum = 1;
+            depthDesc.sampleNum = 1;
+            if (m_NRI.CreateTexture(*m_Device, depthDesc, surf.depthTextures[i]) != nri::Result::SUCCESS)
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+
+            nri::ResourceGroupDesc depthResGroup{};
+            depthResGroup.textureNum = 1;
+            depthResGroup.textures = &surf.depthTextures[i];
+            depthResGroup.memoryLocation = nri::MemoryLocation::DEVICE;
+            if (m_HelperNRI.AllocateAndBindMemory(*m_Device, depthResGroup, &surf.depthMemories[i]) != nri::Result::SUCCESS)
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+
+            nri::TextureViewDesc dsvDesc{};
+            dsvDesc.texture = surf.depthTextures[i];
+            dsvDesc.type = nri::TextureView::DEPTH_STENCIL_ATTACHMENT;
+            dsvDesc.format = nri::Format::D32_SFLOAT;
+            dsvDesc.mipNum = 1;
+            dsvDesc.layerNum = 1;
+            if (m_NRI.CreateTextureView(dsvDesc, surf.depthDSVs[i]) != nri::Result::SUCCESS)
+            {
+                DestroyAuxSharedSurface(id);
+                return false;
+            }
+
+            RenderTargetCreateInfo rtDesc;
+            rtDesc.width = clampedW;
+            rtDesc.height = clampedH;
+            rtDesc.attachments = {
+                FramebufferAttachments {
+                    .name = "[AuxColor " + std::to_string(id) + "_" + std::to_string(i) + "]",
+                    .format = m_DeviceParameters.swapChainFormat,
+                    .state = nri::Layout::PRESENT,
+                    .nativeObjectPtr = surf.backBufferTextures[i],
+                    .isNativeObject = true,
+                    .nativeObjectType = 2
+                },
+                FramebufferAttachments {
+                    .name = "[AuxDepth " + std::to_string(id) + "_" + std::to_string(i) + "]",
+                    .format = nri::Format::D32_SFLOAT,
+                    .state = nri::Layout::DEPTH_STENCIL_ATTACHMENT,
+                    .nativeObjectPtr = surf.depthTextures[i],
+                    .isNativeObject = true,
+                    .nativeObjectType = 2
+                }
+            };
+            surf.renderTargets[i] = RenderTarget::Create(rtDesc, "[Aux RT " + std::to_string(id) + "_" + std::to_string(i) + "]");
+        }
+        return true;
+#else
+        (void)id; (void)width; (void)height;
+        return false;
+#endif
+    }
+
+    void DeviceManager_VK::DestroyAuxSharedSurface(uint32_t id)
+    {
+#ifdef PLATFORM_WINDOWS
+        auto it = m_AuxSharedSurfaces.find(id);
+        if (it == m_AuxSharedSurfaces.end())
+            return;
+
+        WaitForIdle();
+        AuxSharedSurface &surf = it->second;
+        surf.renderTargets.clear();
+        for (auto &rtv : surf.backBufferRTVs) { if (rtv) m_NRI.DestroyDescriptor(rtv); }
+        for (auto &tex : surf.backBufferTextures) { if (tex) m_NRI.DestroyTexture(tex); }
+        for (auto &dsv : surf.depthDSVs) { if (dsv) m_NRI.DestroyDescriptor(dsv); }
+        for (auto &tex : surf.depthTextures) { if (tex) m_NRI.DestroyTexture(tex); }
+        for (auto &mem : surf.depthMemories) { if (mem) m_NRI.FreeMemory(mem); }
+        for (auto &img : surf.vkImages) { if (img && m_VulkanDevice) m_VulkanDevice.destroyImage(img); }
+        for (auto &mem : surf.vkMemories) { if (mem && m_VulkanDevice) m_VulkanDevice.freeMemory(mem); }
+        for (auto &h : surf.sharedHandles) { if (h) CloseHandle(h); }
+        m_AuxSharedSurfaces.erase(it);
+#else
+        (void)id;
+#endif
+    }
+
+    void DeviceManager_VK::DestroyAllAuxSharedSurfaces()
+    {
+#ifdef PLATFORM_WINDOWS
+        std::vector<uint32_t> ids;
+        ids.reserve(m_AuxSharedSurfaces.size());
+        for (const auto &kv : m_AuxSharedSurfaces)
+            ids.push_back(kv.first);
+        for (uint32_t id : ids)
+            DestroyAuxSharedSurface(id);
+#endif
+    }
+
+    Ref<RenderTarget> DeviceManager_VK::GetAuxSharedSurfaceRenderTarget(uint32_t id)
+    {
+#ifdef PLATFORM_WINDOWS
+        auto it = m_AuxSharedSurfaces.find(id);
+        if (it == m_AuxSharedSurfaces.end() || it->second.renderTargets.empty())
+            return nullptr;
+
+        AuxSharedSurface &surf = it->second;
+        surf.writeIndex = (surf.writeIndex + 1) % static_cast<uint32_t>(surf.renderTargets.size());
+        if (m_SharedFenceSemaphore && surf.writeIndex < surf.fenceValues.size())
+        {
+            const uint64_t waitVal = surf.fenceValues[surf.writeIndex];
+            if (waitVal > 0)
+            {
+                vk::SemaphoreWaitInfo waitInfo{};
+                waitInfo.semaphoreCount = 1;
+                waitInfo.pSemaphores = &m_SharedFenceSemaphore;
+                waitInfo.pValues = &waitVal;
+                (void)m_VulkanDevice.waitSemaphores(waitInfo, UINT64_MAX);
+            }
+        }
+        surf.renderedThisFrame = true;
+        return surf.renderTargets[surf.writeIndex];
+#else
+        (void)id;
+        return nullptr;
+#endif
+    }
+
+    bool DeviceManager_VK::GetAuxSharedSurfaceInfo(uint32_t id, SharedSurfaceInfo &outInfo)
+    {
+#ifdef PLATFORM_WINDOWS
+        auto it = m_AuxSharedSurfaces.find(id);
+        if (it == m_AuxSharedSurfaces.end() || !m_UseSharedOffscreenInterop)
+            return false;
+
+        const AuxSharedSurface &surf = it->second;
+        if (!surf.hasPresented)
+        {
+            if (surf.lastValidInfo.sharedTextureHandle != nullptr)
+            {
+                outInfo = surf.lastValidInfo;
+                return true;
+            }
+            return false;
+        }
+        if (surf.lastPresentedIndex < surf.sharedHandles.size())
+        {
+            outInfo.sharedTextureHandle = (void *)surf.sharedHandles[surf.lastPresentedIndex];
+            outInfo.sharedFenceHandle = (void *)m_SharedFenceHandle;
+            outInfo.fenceValue = (surf.lastPresentedIndex < surf.fenceValues.size()) ? surf.fenceValues[surf.lastPresentedIndex] : 0;
+            outInfo.surfaceGeneration = surf.generation;
+            outInfo.width = surf.width;
+            outInfo.height = surf.height;
+            outInfo.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM);
+            outInfo.bufferIndex = surf.lastPresentedIndex;
+            return outInfo.sharedTextureHandle != nullptr;
+        }
+#endif
+        (void)id; (void)outInfo;
         return false;
     }
 

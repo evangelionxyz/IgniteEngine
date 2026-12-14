@@ -4,19 +4,20 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, ElementId, IntoElement, ParentElement, Styled, Window, div, prelude::*,
-    px,
+    AnyElement, Context, ElementId, IntoElement, ParentElement, ScrollHandle, Styled, Window, div,
+    prelude::*, px,
 };
 
 use crate::engine::EngineBridge;
 use crate::ui::controls::{
     ButtonSize, ButtonVariant, collapsible_card, segmented_pill, ui_badge, ui_button, ui_switch,
 };
-use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::icons::Icon;
+use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
     ACCENT_WIDGET, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM,
     STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c,
-    font_sm, font_xs,
+    font_xs,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +29,7 @@ enum RendererTab {
 
 pub struct SceneRendererPanel {
     engine: Rc<RefCell<EngineBridge>>,
+    scroll_handle: ScrollHandle,
     tab: RendererTab,
 }
 
@@ -35,6 +37,7 @@ impl SceneRendererPanel {
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
             engine,
+            scroll_handle: ScrollHandle::new(),
             tab: RendererTab::Settings,
         }
     }
@@ -107,12 +110,12 @@ impl SceneRendererPanel {
                     ),
             )
             // Scrollable body
-            .child(
+            .child(scroll_area(
+                "sr-scroll-body",
+                &self.scroll_handle,
+                AxisMode::Both,
                 div()
-                    .id("sr-scroll-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
+                    .min_w(px(260.0))
                     .p_2()
                     .flex()
                     .flex_col()
@@ -122,7 +125,7 @@ impl SceneRendererPanel {
                         RendererTab::Statistics => self.render_stats_tab(),
                         RendererTab::Shaders => self.render_shaders_tab(cx),
                     }),
-            )
+            ))
     }
 
     fn render_settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {

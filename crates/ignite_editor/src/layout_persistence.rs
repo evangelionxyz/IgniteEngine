@@ -90,7 +90,12 @@ pub fn save_editor_layout(project_dir: Option<&str>, config: &EditorLayoutConfig
         let _ = std::fs::create_dir_all(parent);
     }
 
-    match serde_json::to_string_pretty(config) {
+    let mut sanitized = config.clone();
+    for ws in &mut sanitized.workspaces {
+        ws.root.strip_ephemeral();
+    }
+
+    match serde_json::to_string_pretty(&sanitized) {
         Ok(json_str) => {
             if let Err(e) = std::fs::write(&p, json_str) {
                 log::warn!("Failed to write EditorLayout '{}': {e}", p.display());

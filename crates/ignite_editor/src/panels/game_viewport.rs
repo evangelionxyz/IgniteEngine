@@ -2,18 +2,23 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, Window, WindowsSharedSurface, div,
     prelude::*, px, surface,
 };
 
-use crate::engine::{EngineBridge,};
-use crate::ui::controls::{segmented_pill,};
-use crate::ui::icons::{Icon,};
+use crate::engine::EngineBridge;
+use crate::ui::context_menu::MenuItem;
+use crate::ui::controls::segmented_pill;
+use crate::ui::icons::Icon;
+use crate::ui::overlay::OverlayState;
+use crate::ui::popover::{
+    PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, new_trigger_bounds_map, ui_combo_box,
+};
 use crate::ui::theme::{
-    BG, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM,
-    SURFACE, TEXT_MUTED, c, font_xs,
+    BG, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,26 +66,60 @@ impl AspectPreset {
 
 pub struct GameViewportPanel {
     engine: Rc<RefCell<EngineBridge>>,
+    overlay: Rc<RefCell<OverlayState>>,
+    trigger_bounds: TriggerBoundsMap,
     pub aspect: AspectPreset,
     pub last_size: Rc<RefCell<(f32, f32)>>,
+    pending_resize: Rc<RefCell<Option<((u32, u32), Instant)>>>,
+    applied_size: Rc<RefCell<(u32, u32)>>,
 }
 
 impl GameViewportPanel {
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
             engine,
-            aspect: AspectPreset::Ratio16x9,
-            last_size: Rc::new(RefCell::new((1280.0, 720.0))),
+            overlay: Rc::new(RefCell::new(OverlayState::default())),
+            trigger_bounds: new_trigger_bounds_map(),
+            aspect: AspectPreset::Free,
+            last_size: Rc::new(RefCell::new((640.0, 360.0))),
+            pending_resize: Rc::new(RefCell::new(None)),
+            applied_size: Rc::new(RefCell::new((0, 0))),
         }
+    }
+
+    pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
+        self.overlay = overlay;
+    }
+
+    pub fn take_ready_resize(
+        &self,
+        now: Instant,
+        is_dragging_splitter: bool,
+    ) -> Option<(u32, u32)> {
+        if is_dragging_splitter {
+            return None;
+        }
+        let pending = *self.pending_resize.borrow();
+        if let Some((target_size, at)) = pending {
+            if now.duration_since(at) >= Duration::from_millis(90) {
+                *self.pending_resize.borrow_mut() = None;
+                let cur = *self.applied_size.borrow();
+                if target_size != cur {
+                    *self.applied_size.borrow_mut() = target_size;
+                    return Some(target_size);
+                }
+            }
+        }
+        None
     }
 
     pub fn render_panel(
         &mut self,
         shared_surface: Option<WindowsSharedSurface>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (has_cam, use_cam, cam_name, cam_fov, scene_state) = {
+        let (has_cam, use_cam, cam_name, cam_fov, _scene_state) = {
             let eng = self.engine.borrow();
             let info = eng.primary_camera_info_json();
             let has_cam = info
@@ -103,35 +142,64 @@ impl GameViewportPanel {
         };
 
         let last_size_ref = self.last_size.clone();
+        let pending_resize = self.pending_resize.clone();
+        let applied_size = self.applied_size.clone();
+        let scale_factor = window.scale_factor();
+
         let (avail_w, avail_h) = *self.last_size.borrow();
         let (target_w, target_h) = match self.aspect.ratio() {
-            None => (avail_w.max(64.0), avail_h.max(64.0)),
+            None => (avail_w.max(32.0), avail_h.max(32.0)),
             Some(r) => {
-                let w = avail_w.max(64.0);
-                let h = avail_h.max(64.0);
+                let w = avail_w.max(32.0);
+                let h = avail_h.max(32.0);
                 if (w / h) > r {
-                    ((h * r).max(64.0), h)
+                    ((h * r).max(32.0), h)
                 } else {
-                    (w, (w / r).max(64.0))
+                    (w, (w / r).max(32.0))
                 }
             }
         };
 
-        let surf_el: AnyElement = if let Some(shared) = shared_surface {
+        let surf_el: AnyElement = if !has_cam {
             div()
-                .w(px(target_w))
-                .h(px(target_h))
-                .rounded(px(RADIUS_SM))
-                .overflow_hidden()
-                .border_1()
-                .border_color(c(BORDER_SUBTLE))
-                .child(surface(shared).size_full())
-                .into_any_element()
-        } else {
-            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_size(font_xs())
                 .text_color(c(TEXT_MUTED))
-                .child("Waiting for render target...")
+                .child("No Primary Camera in Scene")
+                .into_any_element()
+        } else if !use_cam {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(font_xs())
+                .text_color(c(TEXT_MUTED))
+                .child("Game Camera Preview Paused")
+                .into_any_element()
+        } else if let Some(shared) = shared_surface {
+            if self.aspect == AspectPreset::Free {
+                surface(shared).size_full().into_any_element()
+            } else {
+                div()
+                    .w(px(target_w))
+                    .h(px(target_h))
+                    .overflow_hidden()
+                    .child(surface(shared).size_full())
+                    .into_any_element()
+            }
+        } else {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(font_xs())
+                .text_color(c(TEXT_MUTED))
+                .child("Preparing Game Camera Render Target...")
                 .into_any_element()
         };
 
@@ -141,18 +209,23 @@ impl GameViewportPanel {
             "No Primary Camera".to_string()
         };
 
+        let aspect_for_resize = self.aspect;
+        let view_ent = cx.entity().clone();
+        let tb_aspect = self.trigger_bounds.clone();
+
         div()
             .id("game-viewport-panel")
             .p_0()
+            .m_0()
             .size_full()
             .flex()
             .flex_col()
             .bg(c(BG))
             .font_family(FONT_UI)
-            // Compact toolbar
+            // Compact toolbar directly flush above the surface (no gap/padding below)
             .child(
                 div()
-                    .h(px(30.0))
+                    .h(px(28.0))
                     .px_2()
                     .bg(c(HEADER_BG))
                     .border_b_1()
@@ -164,41 +237,52 @@ impl GameViewportPanel {
                     .child(
                         div()
                             .text_size(font_xs())
-                            .child(camera_label)
+                            .text_color(c(TEXT_SECONDARY))
+                            .truncate()
+                            .child(camera_label),
                     )
-                    // Aspect Ratio Presets
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_0p5()
-                            .p(px(2.0))
-                            .rounded(px(RADIUS_SM))
-                            .bg(c(SURFACE))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .children(AspectPreset::ALL.iter().enumerate().map(|(i, preset)| {
-                                let p = *preset;
-                                segmented_pill(
-                                    ("game-aspect", i),
-                                    p.label(),
+                            .gap_1p5()
+                            .child(
+                                ui_combo_box(
+                                    "game-aspect-combo",
+                                    format!("Aspect: {}", self.aspect.label()),
+                                    Some(Icon::Maximize2),
+                                    false,
                                     None,
-                                    self.aspect == p,
+                                    "gv-aspect",
+                                    tb_aspect,
                                 )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.aspect = p;
-                                        cx.notify();
-                                    },
-                                ))
-                            })),
-                    )
-                    // Primary camera toggle & quick play/stop
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
+                                .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                                    let bounds = get_trigger_bounds(
+                                        &this.trigger_bounds,
+                                        "gv-aspect",
+                                        ev.position(),
+                                    );
+                                    let items: Vec<MenuItem> = AspectPreset::ALL
+                                        .iter()
+                                        .map(|preset| {
+                                            let p = *preset;
+                                            let v = view_ent.clone();
+                                            MenuItem::toggle(p.label(), this.aspect == p, move |_, cx| {
+                                                v.update(cx, |gv, cx| {
+                                                    gv.aspect = p;
+                                                    cx.notify();
+                                                });
+                                            })
+                                        })
+                                        .collect();
+                                    this.overlay.borrow_mut().open_anchored_menu(
+                                        bounds,
+                                        PopoverPlacement::BottomEnd,
+                                        items,
+                                    );
+                                    cx.notify();
+                                })),
+                            )
                             .child(
                                 segmented_pill(
                                     "game-use-cam",
@@ -210,15 +294,18 @@ impl GameViewportPanel {
                                     this.engine.borrow().set_use_primary_camera(!use_cam);
                                     cx.notify();
                                 })),
-                            )
+                            ),
                     ),
             )
-            // Letterboxed viewport frame
+            // Full-bleed viewport frame (zero padding or margin around surface)
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .w_full()
+                    .p_0()
+                    .m_0()
                     .bg(c(PANEL_BG))
                     .flex()
                     .items_center()
@@ -229,9 +316,33 @@ impl GameViewportPanel {
                         gpui::canvas(
                             move |bounds, _, _| bounds,
                             move |bounds, _, _, _| {
-                                let w = f32::from(bounds.size.width) - 16.0;
-                                let h = f32::from(bounds.size.height) - 16.0;
-                                *last_size_ref.borrow_mut() = (w.max(64.0), h.max(64.0));
+                                let w = f32::from(bounds.size.width).max(32.0);
+                                let h = f32::from(bounds.size.height).max(32.0);
+                                *last_size_ref.borrow_mut() = (w, h);
+
+                                let (tw, th) = match aspect_for_resize.ratio() {
+                                    None => (w, h),
+                                    Some(r) => {
+                                        if (w / h) > r {
+                                            ((h * r).max(32.0), h)
+                                        } else {
+                                            (w, (w / r).max(32.0))
+                                        }
+                                    }
+                                };
+                                let phys_w = (tw * scale_factor).round().max(32.0) as u32;
+                                let phys_h = (th * scale_factor).round().max(32.0) as u32;
+                                let target = (phys_w, phys_h);
+                                if target != *applied_size.borrow() {
+                                    let mut pending = pending_resize.borrow_mut();
+                                    let needs_update = pending
+                                        .as_ref()
+                                        .map(|(sz, _)| *sz != target)
+                                        .unwrap_or(true);
+                                    if needs_update {
+                                        *pending = Some((target, Instant::now()));
+                                    }
+                                }
                             },
                         )
                         .absolute()

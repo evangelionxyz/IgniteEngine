@@ -12,13 +12,14 @@ use gpui::{
 use crate::engine::{EngineBridge, LogEntry};
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
-use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::icons::Icon;
 use crate::ui::overlay::OverlayState;
+use crate::ui::scrollbar::uniform_list_scrollbar;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_MONO, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM,
-    RADIUS_XS, STATUS_ERROR, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT,
-    TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_sm, font_xs,
+    RADIUS_XS, STATUS_ERROR, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT_MUTED,
+    TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 
 pub struct ConsolePanel {
@@ -179,14 +180,6 @@ impl ConsolePanel {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .child(lucide_icon(Icon::Terminal, 13.0, TEXT_SECONDARY))
-                            .child(
-                                div()
-                                    .text_size(font_sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT))
-                                    .child("Console"),
-                            )
                             .child(div().w(px(160.0)).child(search_el)),
                     )
                     .child(
@@ -250,7 +243,7 @@ impl ConsolePanel {
                     ),
             )
             // Virtualized log body
-            .child(div().flex_1().min_h_0().p_1().child(if row_count == 0 {
+            .child(div().relative().flex_1().min_h_0().p_1().child(if row_count == 0 {
                 div()
                     .size_full()
                     .flex()
@@ -261,39 +254,47 @@ impl ConsolePanel {
                     .child("No matching console messages.")
                     .into_any_element()
             } else {
-                uniform_list("console-ulist", row_count, move |range, _, _| {
-                    range
-                        .map(|vis_idx| {
-                            let idx = row_count - 1 - vis_idx;
-                            let (entry, dup_count) = &rows_rc[idx];
-                            let (short_lvl, badge_hex, msg_col) = match entry.level {
-                                0 => ("TRC", TEXT_MUTED, TEXT_MUTED),
-                                1 => ("DBG", TEXT_MUTED, TEXT_MUTED),
-                                3 => ("WARN", STATUS_WARNING, STATUS_WARNING),
-                                4 => ("ERR", STATUS_ERROR, STATUS_ERROR),
-                                5 => ("CRIT", STATUS_ERROR, STATUS_ERROR),
-                                _ => ("INFO", STATUS_SUCCESS, TEXT_SECONDARY),
-                            };
-                            let full_line = format!("[{short_lvl}] {}", entry.message);
-                            let ov_ctx = ov_base.clone();
-                            let eng_ctx = eng_clear.clone();
-                            render_log_row(
-                                vis_idx,
-                                short_lvl,
-                                &entry.message,
-                                *dup_count,
-                                badge_hex,
-                                msg_col,
-                                full_line,
-                                ov_ctx,
-                                eng_ctx,
-                            )
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        uniform_list("console-ulist", row_count, move |range, _, _| {
+                            range
+                                .map(|vis_idx| {
+                                    let idx = row_count - 1 - vis_idx;
+                                    let (entry, dup_count) = &rows_rc[idx];
+                                    let (short_lvl, badge_hex, msg_col) = match entry.level {
+                                        0 => ("TRC", TEXT_MUTED, TEXT_MUTED),
+                                        1 => ("DBG", TEXT_MUTED, TEXT_MUTED),
+                                        3 => ("WARN", STATUS_WARNING, STATUS_WARNING),
+                                        4 => ("ERR", STATUS_ERROR, STATUS_ERROR),
+                                        5 => ("CRIT", STATUS_ERROR, STATUS_ERROR),
+                                        _ => ("INFO", STATUS_SUCCESS, TEXT_SECONDARY),
+                                    };
+                                    let full_line = format!("[{short_lvl}] {}", entry.message);
+                                    let ov_ctx = ov_base.clone();
+                                    let eng_ctx = eng_clear.clone();
+                                    render_log_row(
+                                        vis_idx,
+                                        short_lvl,
+                                        &entry.message,
+                                        *dup_count,
+                                        badge_hex,
+                                        msg_col,
+                                        full_line,
+                                        ov_ctx,
+                                        eng_ctx,
+                                    )
+                                })
+                                .collect()
                         })
-                        .collect()
-                })
-                .size_full()
-                .track_scroll(&self.scroll_handle)
-                .into_any_element()
+                        .size_full()
+                        .track_scroll(&self.scroll_handle),
+                    )
+                    .when_some(uniform_list_scrollbar("con-sb", &self.scroll_handle), |d, sb| {
+                        d.child(sb)
+                    })
+                    .into_any_element()
             }))
     }
 }

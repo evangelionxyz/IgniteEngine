@@ -682,6 +682,24 @@ impl EngineBridge {
         }
     }
 
+    pub fn get_snap_value(&self, op: i32) -> f32 {
+        if self.initialized {
+            unsafe { Ignite_Viewport_GetSnapValue(op) }
+        } else {
+            match op {
+                1 => 15.0,
+                2 => 0.25,
+                _ => 0.5,
+            }
+        }
+    }
+
+    pub fn set_snap_value(&self, op: i32, value: f32) {
+        if self.initialized {
+            unsafe { Ignite_Viewport_SetSnapValue(op, value) };
+        }
+    }
+
     // ---- Selection & Entities ----
     pub fn pick_entity(&mut self, x: f32, y: f32, double_click: bool, shift: bool) -> u64 {
         if !self.initialized {
@@ -1357,6 +1375,39 @@ impl EngineBridge {
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
+    pub fn game_viewport_set_active(&self, active: bool) {
+        if self.initialized {
+            unsafe { Ignite_GameViewport_SetActive(active) };
+        }
+    }
+
+    pub fn game_viewport_resize(&self, width: u32, height: u32) {
+        if self.initialized {
+            unsafe { Ignite_GameViewport_Resize(width.max(32), height.max(32)) };
+        }
+    }
+
+    pub fn game_viewport_shared_surface(&self) -> Option<WindowsSharedSurface> {
+        if !self.initialized {
+            return None;
+        }
+        let mut info = IgniteSharedSurfaceInfo::default();
+        if unsafe { Ignite_GameViewport_GetSharedSurfaceInfo(&mut info) }
+            && !info.sharedTextureHandle.is_null()
+        {
+            Some(WindowsSharedSurface {
+                texture_handle: info.sharedTextureHandle as usize,
+                fence_handle: info.sharedFenceHandle as usize,
+                fence_value: info.fenceValue,
+                generation: info.surfaceGeneration,
+                width: info.width,
+                height: info.height,
+            })
+        } else {
+            None
+        }
+    }
+
     // ======================================
     // M4 Render Settings, Scalability, Shaders & GI
     // ======================================
@@ -1607,6 +1658,94 @@ impl EngineBridge {
         let Ok(c_act) = CString::new(action) else { return false };
         let Ok(c_arg) = CString::new(arg.to_string()) else { return false };
         self.initialized && unsafe { Ignite_Component_Action(uuid, comp_type, c_act.as_ptr(), c_arg.as_ptr()) }
+    }
+
+    // ======================================
+    // M8/M9 Hosted Asset Editors
+    // ======================================
+    pub fn asset_editor_open(&self, handle: u64) -> bool {
+        self.initialized && unsafe { Ignite_AssetEditor_Open(handle) }
+    }
+
+    pub fn asset_editor_close(&self, handle: u64, save: bool) -> bool {
+        self.initialized && unsafe { Ignite_AssetEditor_Close(handle, save) }
+    }
+
+    pub fn asset_editor_save(&self, handle: u64) -> bool {
+        self.initialized && unsafe { Ignite_AssetEditor_Save(handle) }
+    }
+
+    pub fn asset_editor_state_json(&self, handle: u64) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_AssetEditor_GetStateJson(handle) })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn asset_editor_set_state_json(&self, handle: u64, value: &serde_json::Value) -> bool {
+        let Ok(c_json) = CString::new(value.to_string()) else { return false };
+        self.initialized && unsafe { Ignite_AssetEditor_SetStateJson(handle, c_json.as_ptr()) }
+    }
+
+    pub fn asset_editor_action(&self, handle: u64, action: &str, payload: &serde_json::Value) -> bool {
+        let Ok(c_act) = CString::new(action) else { return false };
+        let Ok(c_pay) = CString::new(payload.to_string()) else { return false };
+        self.initialized && unsafe { Ignite_AssetEditor_Action(handle, c_act.as_ptr(), c_pay.as_ptr()) }
+    }
+
+    pub fn asset_editor_undo(&self, handle: u64) -> bool {
+        self.initialized && unsafe { Ignite_AssetEditor_Undo(handle) }
+    }
+
+    pub fn asset_editor_redo(&self, handle: u64) -> bool {
+        self.initialized && unsafe { Ignite_AssetEditor_Redo(handle) }
+    }
+
+    pub fn asset_editor_undo_info_json(&self, handle: u64) -> serde_json::Value {
+        cstr_to_string(unsafe { Ignite_AssetEditor_GetUndoInfoJson(handle) })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn asset_editor_resize_preview(&self, handle: u64, width: u32, height: u32) {
+        if self.initialized {
+            unsafe { Ignite_AssetEditor_ResizePreview(handle, width.max(64), height.max(64)) };
+        }
+    }
+
+    pub fn asset_editor_preview_surface(&self, handle: u64) -> Option<WindowsSharedSurface> {
+        if !self.initialized {
+            return None;
+        }
+        let mut info = IgniteSharedSurfaceInfo::default();
+        if unsafe { Ignite_AssetEditor_GetPreviewSurfaceInfo(handle, &mut info) }
+            && !info.sharedTextureHandle.is_null()
+        {
+            Some(WindowsSharedSurface {
+                texture_handle: info.sharedTextureHandle as usize,
+                fence_handle: info.sharedFenceHandle as usize,
+                fence_value: info.fenceValue,
+                generation: info.surfaceGeneration,
+                width: info.width,
+                height: info.height,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn asset_editor_preview_input(
+        &self,
+        handle: u64,
+        event_type: i32,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+        buttons: i32,
+    ) {
+        if self.initialized {
+            unsafe { Ignite_AssetEditor_PreviewInput(handle, event_type, x, y, dx, dy, buttons) };
+        }
     }
 }
 

@@ -2451,6 +2451,41 @@ IGN_API const char *Ignite_GameViewport_GetPrimaryCameraInfoJson()
     return s_JsonResultBuffer.c_str();
 }
 
+IGN_API void Ignite_GameViewport_SetActive(bool active)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->SetGameViewportActive(active);
+}
+
+IGN_API void Ignite_GameViewport_Resize(uint32_t width, uint32_t height)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->ResizeGameViewport(width, height);
+}
+
+IGN_API bool Ignite_GameViewport_GetSharedSurfaceInfo(IgniteSharedSurfaceInfo *outInfo)
+{
+    if (!outInfo)
+        return false;
+    ignite::DeviceManager *dm = ignite::DeviceManager::GetInstance();
+    if (!dm)
+        return false;
+
+    ignite::DeviceManager::SharedSurfaceInfo info{};
+    if (!dm->GetAuxSharedSurfaceInfo(1, info))
+        return false;
+
+    outInfo->sharedTextureHandle = info.sharedTextureHandle;
+    outInfo->sharedFenceHandle = info.sharedFenceHandle;
+    outInfo->fenceValue = info.fenceValue;
+    outInfo->surfaceGeneration = info.surfaceGeneration;
+    outInfo->width = info.width;
+    outInfo->height = info.height;
+    outInfo->dxgiFormat = info.dxgiFormat;
+    outInfo->bufferIndex = info.bufferIndex;
+    return true;
+}
+
 // ======================================
 // M4 Render Settings, Scalability, Shaders & GI
 // ======================================
@@ -4195,6 +4230,97 @@ IGN_API bool Ignite_Component_Action(uint64_t uuid, int componentType, const cha
         return Ignite_GI_BakeReflectionProbes();
     }
     return false;
+}
+
+// ======================================
+// M8/M9 Hosted Asset Editors API
+// ======================================
+
+IGN_API bool Ignite_AssetEditor_Open(uint64_t handle)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->OpenAssetEditor(handle) : false;
+}
+
+IGN_API bool Ignite_AssetEditor_Close(uint64_t handle, bool save)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->CloseAssetEditor(handle, save) : false;
+}
+
+IGN_API bool Ignite_AssetEditor_Save(uint64_t handle)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->SaveAssetEditor(handle) : false;
+}
+
+IGN_API const char *Ignite_AssetEditor_GetStateJson(uint64_t handle)
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetAssetEditorStateJson(handle) : "{}";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_AssetEditor_SetStateJson(uint64_t handle, const char *json)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->SetAssetEditorStateJson(handle, json) : false;
+}
+
+IGN_API bool Ignite_AssetEditor_Action(uint64_t handle, const char *action, const char *payloadJson)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->AssetEditorAction(handle, action, payloadJson) : false;
+}
+
+IGN_API bool Ignite_AssetEditor_Undo(uint64_t handle)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->UndoAssetEditor(handle) : false;
+}
+
+IGN_API bool Ignite_AssetEditor_Redo(uint64_t handle)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->RedoAssetEditor(handle) : false;
+}
+
+IGN_API const char *Ignite_AssetEditor_GetUndoInfoJson(uint64_t handle)
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetAssetEditorUndoInfoJson(handle)
+        : R"({"canUndo":false,"canRedo":false,"undoCount":0,"redoCount":0,"memoryBytes":0})";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API void Ignite_AssetEditor_ResizePreview(uint64_t handle, uint32_t width, uint32_t height)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->ResizeAssetEditorPreview(handle, width, height);
+}
+
+IGN_API bool Ignite_AssetEditor_GetPreviewSurfaceInfo(uint64_t handle, IgniteSharedSurfaceInfo *outInfo)
+{
+    if (!outInfo || !s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+    ignite::DeviceManager::SharedSurfaceInfo info{};
+    if (!s_EmbeddedApp->GetEditorHostLayer()->GetAssetEditorPreviewSurfaceInfo(handle, info))
+        return false;
+    outInfo->sharedTextureHandle = info.sharedTextureHandle;
+    outInfo->sharedFenceHandle = info.sharedFenceHandle;
+    outInfo->fenceValue = info.fenceValue;
+    outInfo->surfaceGeneration = info.surfaceGeneration;
+    outInfo->width = info.width;
+    outInfo->height = info.height;
+    outInfo->dxgiFormat = info.dxgiFormat;
+    outInfo->bufferIndex = info.bufferIndex;
+    return true;
+}
+
+IGN_API void Ignite_AssetEditor_PreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->HandleAssetEditorPreviewInput(handle, eventType, x, y, dx, dy, buttons);
 }
 
 }

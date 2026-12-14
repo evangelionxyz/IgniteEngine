@@ -1,3 +1,4 @@
+pub mod canvases;
 pub mod color_picker;
 pub mod context_menu;
 pub mod controls;
@@ -6,6 +7,8 @@ pub mod icons;
 pub mod modal;
 pub mod numeric_input;
 pub mod overlay;
+pub mod popover;
+pub mod scrollbar;
 pub mod text_input;
 pub mod theme;
 pub mod tree_view;

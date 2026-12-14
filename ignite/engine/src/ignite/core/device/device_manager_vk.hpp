@@ -6,6 +6,7 @@
 
 #include <string>
 #include <vector>
+#include <unordered_map>
 #include <unordered_set>
 #include <memory>
 
@@ -63,6 +64,11 @@ namespace ignite
         bool GetSharedBackBufferInfo(SharedSurfaceInfo &outInfo) override;
         bool ReadbackBackBuffer(void *outPixels, size_t bufferSize) override;
 
+        bool CreateOrResizeAuxSharedSurface(uint32_t id, uint32_t width, uint32_t height) override;
+        void DestroyAuxSharedSurface(uint32_t id) override;
+        Ref<RenderTarget> GetAuxSharedSurfaceRenderTarget(uint32_t id) override;
+        bool GetAuxSharedSurfaceInfo(uint32_t id, SharedSurfaceInfo &outInfo) override;
+
         const char *GetRendererString() const override;
         bool IsDepthClampSupported() const override { return m_DepthClampSupported; }
         bool IsMultiViewportSupported() const override { return m_MultiViewportSupported; }
@@ -86,6 +92,7 @@ namespace ignite
         void DestroySwapChain();
         bool CreateOffscreenBuffers();
         void DestroyOffscreenBuffers(bool immediateRelease = true);
+        void DestroyAllAuxSharedSurfaces();
         void ReleaseExpiredOffscreenSets();
 #ifdef PLATFORM_WINDOWS
         bool InitWindowsSharedInterop();
@@ -270,6 +277,33 @@ namespace ignite
             std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> d3d11Textures;
         };
         std::vector<RetiredOffscreenSet> m_RetiredOffscreenSets;
+
+        struct AuxSharedSurface
+        {
+            static constexpr uint32_t kBufferCount = 3;
+            uint32_t width = 0;
+            uint32_t height = 0;
+            uint64_t generation = 0;
+            uint32_t writeIndex = 0;
+            uint32_t lastPresentedIndex = 0;
+            bool renderedThisFrame = false;
+            bool hasPresented = false;
+            SharedSurfaceInfo lastValidInfo{};
+
+            std::vector<Ref<RenderTarget>> renderTargets;
+            std::vector<nri::Descriptor *> backBufferRTVs;
+            std::vector<nri::Texture *> backBufferTextures;
+            std::vector<nri::Descriptor *> depthDSVs;
+            std::vector<nri::Texture *> depthTextures;
+            std::vector<nri::Memory *> depthMemories;
+            std::vector<vk::Image> vkImages;
+            std::vector<vk::DeviceMemory> vkMemories;
+            std::vector<HANDLE> sharedHandles;
+            std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> d3d11Textures;
+            std::vector<uint64_t> fenceValues;
+        };
+        std::unordered_map<uint32_t, AuxSharedSurface> m_AuxSharedSurfaces;
+        uint64_t m_NextAuxSurfaceGeneration = 1;
 #endif
 
         // Vulkan synchronization

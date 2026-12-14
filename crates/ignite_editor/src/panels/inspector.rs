@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Styled, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle, Styled,
+    Window,
 };
 use serde_json::Value;
 
@@ -28,6 +29,7 @@ use crate::ui::numeric_input::{
     format_compact_float, render_axis_tag, render_numeric_box, InlineNumericEditor,
 };
 use crate::ui::overlay::OverlayState;
+use crate::ui::scrollbar::{scroll_area, AxisMode};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     c, font_md, font_sm, font_xs, ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_MATERIAL,
@@ -56,6 +58,7 @@ pub struct InspectorPanel {
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
+    scroll_handle: ScrollHandle,
     collapsed_components: HashSet<String>,
     show_add_component: bool,
     locked_uuid: Option<u64>,
@@ -75,6 +78,7 @@ impl InspectorPanel {
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
+            scroll_handle: ScrollHandle::new(),
             collapsed_components: HashSet::new(),
             show_add_component: false,
             locked_uuid: None,
@@ -351,14 +355,12 @@ impl InspectorPanel {
                     ),
             )
             // Scroll body
-            .child(
-                div()
-                    .id("inspector-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
+            .child(scroll_area(
+                "inspector-scroll",
+                &self.scroll_handle,
+                AxisMode::Both,
+                body,
+            ))
     }
 
     fn render_asset_inspector(&self, path: &PathBuf, cx: &mut Context<Self>) -> AnyElement {

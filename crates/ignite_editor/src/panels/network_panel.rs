@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, ElementId, Entity, FocusHandle, IntoElement, ParentElement, Styled, Window, div,
-    prelude::*, px,
+    App, Context, ElementId, Entity, FocusHandle, IntoElement, ParentElement, ScrollHandle, Styled,
+    Window, div, prelude::*, px,
 };
 
 use crate::engine::EngineBridge;
@@ -13,6 +13,7 @@ use crate::ui::controls::{
     ButtonSize, ButtonVariant, collapsible_card, ui_badge, ui_button,
 };
 use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_NETWORK, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM,
@@ -22,6 +23,7 @@ use crate::ui::theme::{
 
 pub struct NetworkPanel {
     engine: Rc<RefCell<EngineBridge>>,
+    scroll_handle: ScrollHandle,
     host_input: Option<Entity<TextInput>>,
     port_input: Option<Entity<TextInput>>,
     chat_input: Option<Entity<TextInput>>,
@@ -31,6 +33,7 @@ impl NetworkPanel {
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
             engine,
+            scroll_handle: ScrollHandle::new(),
             host_input: None,
             port_input: None,
             chat_input: None,
@@ -175,16 +178,17 @@ impl NetworkPanel {
                     .child(ui_badge(status_label, Some(status_col))),
             )
             .child(
-                div()
-                    .id("net-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(collapsible_card(
+                scroll_area(
+                    "net-scroll",
+                    &self.scroll_handle,
+                    AxisMode::Both,
+                    div()
+                        .min_w(px(280.0))
+                        .p_2()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().flex_shrink_0().child(collapsible_card(
                         "net-session",
                         "Session & Transport",
                         Icon::Radio,
@@ -274,8 +278,8 @@ impl NetworkPanel {
                                     }),
                             )
                             .into_any_element(),
-                    ))
-                    .child(collapsible_card(
+                    )))
+                    .child(div().flex_shrink_0().child(collapsible_card(
                         "net-stats-card",
                         "Statistics & Emulation",
                         Icon::Activity,
@@ -350,8 +354,8 @@ impl NetworkPanel {
                                     ),
                             )
                             .into_any_element(),
-                    ))
-                    .child(collapsible_card(
+                    )))
+                    .child(div().flex_shrink_0().child(collapsible_card(
                         "net-chat-card",
                         "Session Chat",
                         Icon::Terminal,
@@ -409,7 +413,8 @@ impl NetworkPanel {
                                     }),
                             )
                             .into_any_element(),
-                    )),
+                    ))),
+                ),
             )
     }
 }

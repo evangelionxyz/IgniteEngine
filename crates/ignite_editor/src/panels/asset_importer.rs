@@ -158,6 +158,7 @@ pub fn render_asset_importer_modal(
     Some(
         div()
             .id("asset-importer-backdrop")
+            .occlude()
             .absolute()
             .inset_0()
             .bg(gpui::rgba(0x00000088))
@@ -165,12 +166,21 @@ pub fn render_asset_importer_modal(
             .items_center()
             .justify_center()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
                 st_bg.borrow_mut().is_open = false;
                 cx.refresh_windows();
             })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .id("asset-importer-modal")
+                    .occlude()
                     .w(px(580.0))
                     .rounded(px(RADIUS_LG))
                     .bg(c(PANEL_BG))

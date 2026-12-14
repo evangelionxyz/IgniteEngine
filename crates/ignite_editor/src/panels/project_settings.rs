@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, MouseButton, ParentElement, Styled, Window, div, prelude::*, px,
+    AnyElement, App, ElementId, MouseButton, ParentElement, ScrollHandle, Styled, Window, div,
+    prelude::*, px,
 };
 
 use crate::engine::EngineBridge;
@@ -14,6 +15,7 @@ use crate::ui::controls::{
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
 use crate::ui::overlay::OverlayState;
+use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
     ACCENT_PHYSICS, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
     PRIMARY_BG, PRIMARY_FG, RADIUS_LG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, SURFACE, TEXT,
@@ -31,6 +33,7 @@ pub enum ProjectSettingsTab {
 pub struct ProjectSettingsState {
     pub is_open: bool,
     pub tab: ProjectSettingsTab,
+    pub scroll_handle: ScrollHandle,
 }
 
 impl Default for ProjectSettingsTab {
@@ -46,9 +49,9 @@ pub fn render_project_settings_modal(
     _window: &mut Window,
     _cx: &mut App,
 ) -> Option<AnyElement> {
-    let (is_open, tab) = {
+    let (is_open, tab, scroll_handle) = {
         let st = state.borrow();
-        (st.is_open, st.tab)
+        (st.is_open, st.tab, st.scroll_handle.clone())
     };
     if !is_open {
         return None;
@@ -76,6 +79,7 @@ pub fn render_project_settings_modal(
     Some(
         div()
             .id("project-settings-backdrop")
+            .occlude()
             .absolute()
             .inset_0()
             .bg(gpui::rgba(0x00000088))
@@ -83,12 +87,21 @@ pub fn render_project_settings_modal(
             .items_center()
             .justify_center()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
                 st_bg.borrow_mut().is_open = false;
                 cx.refresh_windows();
             })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .id("project-settings-modal")
+                    .occlude()
                     .w(px(720.0))
                     .h(px(520.0))
                     .rounded(px(RADIUS_LG))
@@ -203,15 +216,12 @@ pub fn render_project_settings_modal(
                             ),
                     )
                     // Body
-                    .child(
-                        div()
-                            .id("ps-body-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .p_3()
-                            .child(body),
-                    ),
+                    .child(scroll_area(
+                        "ps-body-scroll",
+                        &scroll_handle,
+                        AxisMode::Both,
+                        div().p_3().child(body),
+                    )),
             )
             .into_any_element(),
     )

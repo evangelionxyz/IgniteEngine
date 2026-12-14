@@ -390,6 +390,9 @@ unsafe extern "C" {
     pub fn Ignite_GameViewport_SetUsePrimaryCamera(enabled: bool);
     pub fn Ignite_GameViewport_GetUsePrimaryCamera() -> bool;
     pub fn Ignite_GameViewport_GetPrimaryCameraInfoJson() -> *const c_char;
+    pub fn Ignite_GameViewport_SetActive(active: bool);
+    pub fn Ignite_GameViewport_Resize(width: u32, height: u32);
+    pub fn Ignite_GameViewport_GetSharedSurfaceInfo(out_info: *mut IgniteSharedSurfaceInfo) -> bool;
 
     // M4 Render Settings, Scalability, Shaders & GI Extensions
     pub fn Ignite_SceneRenderer_GetSettingsJson() -> *const c_char;
@@ -445,6 +448,28 @@ unsafe extern "C" {
     pub fn Ignite_Component_GetJson(uuid: u64, component_type: c_int) -> *const c_char;
     pub fn Ignite_Component_SetJson(uuid: u64, component_type: c_int, json: *const c_char) -> bool;
     pub fn Ignite_Component_Action(uuid: u64, component_type: c_int, action: *const c_char, arg_json: *const c_char) -> bool;
+
+    // M8/M9 Hosted Asset Editors API
+    pub fn Ignite_AssetEditor_Open(handle: u64) -> bool;
+    pub fn Ignite_AssetEditor_Close(handle: u64, save: bool) -> bool;
+    pub fn Ignite_AssetEditor_Save(handle: u64) -> bool;
+    pub fn Ignite_AssetEditor_GetStateJson(handle: u64) -> *const c_char;
+    pub fn Ignite_AssetEditor_SetStateJson(handle: u64, json: *const c_char) -> bool;
+    pub fn Ignite_AssetEditor_Action(handle: u64, action: *const c_char, payload_json: *const c_char) -> bool;
+    pub fn Ignite_AssetEditor_Undo(handle: u64) -> bool;
+    pub fn Ignite_AssetEditor_Redo(handle: u64) -> bool;
+    pub fn Ignite_AssetEditor_GetUndoInfoJson(handle: u64) -> *const c_char;
+    pub fn Ignite_AssetEditor_ResizePreview(handle: u64, width: u32, height: u32);
+    pub fn Ignite_AssetEditor_GetPreviewSurfaceInfo(handle: u64, out_info: *mut IgniteSharedSurfaceInfo) -> bool;
+    pub fn Ignite_AssetEditor_PreviewInput(
+        handle: u64,
+        event_type: c_int,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+        buttons: c_int,
+    );
 }
 
 #[cfg(test)]

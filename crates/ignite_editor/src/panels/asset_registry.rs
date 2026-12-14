@@ -11,6 +11,7 @@ use gpui::{
 use crate::engine::EngineBridge;
 use crate::ui::controls::{ButtonSize, ButtonVariant, segmented_pill, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::scrollbar::uniform_list_scrollbar;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_PREFAB, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_MONO, FONT_UI, HEADER_BG, PANEL_BG,
@@ -23,6 +24,7 @@ pub struct AssetRegistryPanel {
     search_input: Option<Entity<TextInput>>,
     type_filter: &'static str,
     scroll_handle: UniformListScrollHandle,
+    on_open_asset: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
 }
 
 impl AssetRegistryPanel {
@@ -32,7 +34,12 @@ impl AssetRegistryPanel {
             search_input: None,
             type_filter: "All",
             scroll_handle: UniformListScrollHandle::new(),
+            on_open_asset: None,
         }
+    }
+
+    pub fn set_on_open_asset(&mut self, cb: Rc<dyn Fn(u64, &mut Window, &mut App)>) {
+        self.on_open_asset = Some(cb);
     }
 
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
@@ -200,110 +207,140 @@ impl AssetRegistryPanel {
                     .child("No matching assets in registry.")
                     .into_any_element()
             } else {
-                uniform_list("ar-list", list_len, move |range, _, _| {
-                    range
-                        .map(|idx| {
-                            let row = &rows_rc[idx];
-                            let h = row.handle;
-                            let e_re = eng_list.clone();
-                            let e_del = eng_list.clone();
-                            div()
-                                .id(ElementId::Name(format!("ar-row-{idx}").into()))
-                                .h(px(26.0))
-                                .px_2()
-                                .rounded(px(RADIUS_SM))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .bg(c(if idx % 2 == 0 { PANEL_BG } else { SURFACE }))
-                                .hover(|s| s.bg(c(BTN_HOVER)))
-                                .child(
+                    let open_cb_list = self.on_open_asset.clone();
+                    div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        uniform_list("ar-list", list_len, move |range, _, _| {
+                            range
+                                .map(|idx| {
+                                    let row = &rows_rc[idx];
+                                    let h = row.handle;
+                                    let e_re = eng_list.clone();
+                                    let e_del = eng_list.clone();
+                                    let open_cb = open_cb_list.clone();
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
+                                        .id(ElementId::Name(format!("ar-row-{idx}").into()))
+                                        .h(px(26.0))
+                                        .px_2()
+                                        .rounded(px(RADIUS_SM))
                                         .flex()
                                         .items_center()
+                                        .justify_between()
                                         .gap_2()
-                                        .child(
-                                            div()
-                                                .w(px(6.0))
-                                                .h(px(6.0))
-                                                .rounded(px(3.0))
-                                                .bg(c(if row.loaded {
-                                                    STATUS_SUCCESS
-                                                } else {
-                                                    STATUS_WARNING
-                                                })),
-                                        )
+                                        .bg(c(if idx % 2 == 0 { PANEL_BG } else { SURFACE }))
+                                        .hover(|s| s.bg(c(BTN_HOVER)))
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_size(font_xs())
-                                                .text_color(c(TEXT))
-                                                .truncate()
-                                                .child(row.path.clone()),
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .w(px(6.0))
+                                                        .h(px(6.0))
+                                                        .rounded(px(3.0))
+                                                        .bg(c(if row.loaded {
+                                                            STATUS_SUCCESS
+                                                        } else {
+                                                            STATUS_WARNING
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_size(font_xs())
+                                                        .text_color(c(TEXT))
+                                                        .truncate()
+                                                        .child(row.path.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(font_xs())
+                                                        .font_family(FONT_MONO)
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child(format!("{h:#x}")),
+                                                ),
                                         )
                                         .child(
                                             div()
-                                                .text_size(font_xs())
-                                                .font_family(FONT_MONO)
-                                                .text_color(c(TEXT_MUTED))
-                                                .child(format!("{h:#x}")),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(ui_badge(row.asset_type.clone(), None))
-                                        .child(
-                                            div()
-                                                .id(ElementId::Name(format!("ar-re-{idx}").into()))
-                                                .h(px(18.0))
-                                                .px_1p5()
-                                                .rounded(px(RADIUS_SM))
-                                                .bg(c(BTN_BG))
-                                                .hover(|s| s.bg(c(BTN_HOVER)))
-                                                .text_size(font_xs())
-                                                .text_color(c(TEXT_SECONDARY))
                                                 .flex()
                                                 .items_center()
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    e_re.borrow().reimport_asset(h);
-                                                    cx.refresh_windows();
+                                                .gap_1()
+                                                .child(ui_badge(row.asset_type.clone(), None))
+                                                .when_some(open_cb, |d, cb| {
+                                                    d.child(
+                                                        div()
+                                                            .id(ElementId::Name(format!("ar-ed-{idx}").into()))
+                                                            .h(px(18.0))
+                                                            .px_1p5()
+                                                            .rounded(px(RADIUS_SM))
+                                                            .bg(c(BTN_BG))
+                                                            .hover(|s| s.bg(c(BTN_HOVER)))
+                                                            .text_size(font_xs())
+                                                            .text_color(c(TEXT))
+                                                            .flex()
+                                                            .items_center()
+                                                            .cursor_pointer()
+                                                            .on_click(move |_, win, cx| {
+                                                                cb(h, win, cx);
+                                                            })
+                                                            .child("Edit"),
+                                                    )
                                                 })
-                                                .child("Reimport"),
+                                                .child(
+                                                    div()
+                                                        .id(ElementId::Name(format!("ar-re-{idx}").into()))
+                                                        .h(px(18.0))
+                                                        .px_1p5()
+                                                        .rounded(px(RADIUS_SM))
+                                                        .bg(c(BTN_BG))
+                                                        .hover(|s| s.bg(c(BTN_HOVER)))
+                                                        .text_size(font_xs())
+                                                        .text_color(c(TEXT_SECONDARY))
+                                                        .flex()
+                                                        .items_center()
+                                                        .cursor_pointer()
+                                                        .on_click(move |_, _, cx| {
+                                                            e_re.borrow().reimport_asset(h);
+                                                            cx.refresh_windows();
+                                                        })
+                                                        .child("Reimport"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(ElementId::Name(format!("ar-del-{idx}").into()))
+                                                        .w(px(18.0))
+                                                        .h(px(18.0))
+                                                        .rounded(px(RADIUS_SM))
+                                                        .bg(c(BTN_BG))
+                                                        .hover(|s| s.bg(c(BTN_HOVER)))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .on_click(move |_, _, cx| {
+                                                            e_del.borrow().delete_asset(h);
+                                                            cx.refresh_windows();
+                                                        })
+                                                        .child(lucide_icon(Icon::Trash2, 10.0, TEXT_SECONDARY)),
+                                                ),
                                         )
-                                        .child(
-                                            div()
-                                                .id(ElementId::Name(format!("ar-del-{idx}").into()))
-                                                .w(px(18.0))
-                                                .h(px(18.0))
-                                                .rounded(px(RADIUS_SM))
-                                                .bg(c(BTN_BG))
-                                                .hover(|s| s.bg(c(BTN_HOVER)))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    e_del.borrow().delete_asset(h);
-                                                    cx.refresh_windows();
-                                                })
-                                                .child(lucide_icon(Icon::Trash2, 10.0, TEXT_SECONDARY)),
-                                        ),
-                                )
-                                .into_any_element()
+                                        .into_any_element()
+                                })
+                                .collect()
                         })
-                        .collect()
-                })
-                .size_full()
-                .track_scroll(&self.scroll_handle)
-                .into_any_element()
+                        .size_full()
+                        .track_scroll(&self.scroll_handle),
+                    )
+                    .when_some(uniform_list_scrollbar("ar-sb", &self.scroll_handle), |d, sb| {
+                        d.child(sb)
+                    })
+                    .into_any_element()
             }))
     }
 }

@@ -1,11 +1,11 @@
 #![allow(dead_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, ElementId, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
+    App, Bounds, Context, ElementId, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     ScrollEvent, Styled, Window, WindowsSharedSurface, div, prelude::*, px, surface,
 };
@@ -19,24 +19,104 @@ use crate::ui::controls::{
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::numeric_input::format_compact_float;
 use crate::ui::overlay::OverlayState;
-use crate::ui::theme::{
-    ACCENT_CAMERA, BG, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, PANEL_BG, POPOVER_BG,
-    RADIUS_MD, RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
-    shadow_hud, shadow_popover,
+use crate::ui::popover::{
+    AnchoredPopoverState, PopoverPlacement, TriggerBoundsMap, get_trigger_bounds,
+    new_trigger_bounds_map, track_trigger_bounds, ui_combo_box,
 };
+use crate::ui::theme::{
+    ACCENT_CAMERA, BG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, PANEL_BG, RADIUS_MD, RADIUS_SM,
+    SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs, shadow_hud,
+};
+
+#[cfg(target_os = "windows")]
+mod win_cursor {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct POINT {
+        pub x: i32,
+        pub y: i32,
+    }
+
+    unsafe extern "system" {
+        pub fn ShowCursor(bShow: i32) -> i32;
+        pub fn GetCursorPos(lpPoint: *mut POINT) -> i32;
+        pub fn SetCursorPos(X: i32, Y: i32) -> i32;
+    }
+
+    pub fn get_cursor_pos() -> Option<(i32, i32)> {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) } != 0 {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+
+    pub fn set_cursor_pos(x: i32, y: i32) {
+        unsafe {
+            let _ = SetCursorPos(x, y);
+        }
+    }
+
+    pub fn hide_cursor() {
+        unsafe {
+            for _ in 0..8 {
+                if ShowCursor(0) < 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    pub fn show_cursor() {
+        unsafe {
+            for _ in 0..8 {
+                if ShowCursor(1) >= 0 {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win_cursor {
+    pub fn get_cursor_pos() -> Option<(i32, i32)> {
+        None
+    }
+    pub fn set_cursor_pos(_x: i32, _y: i32) {}
+    pub fn hide_cursor() {}
+    pub fn show_cursor() {}
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CamDragState {
+    button: u8,
+    anchor_screen: (i32, i32),
+    start_local: Point<Pixels>,
+    virtual_local: (f32, f32),
+    cursor_hidden: bool,
+}
 
 pub struct ViewportPanel {
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
+    modal_blocking: Rc<Cell<bool>>,
+    trigger_bounds: TriggerBoundsMap,
     last_bounds: Rc<RefCell<Bounds<Pixels>>>,
     pending_resize: Rc<RefCell<Option<((u32, u32), Instant)>>>,
     applied_size: Rc<RefCell<(u32, u32)>>,
     last_scroll_delta: Rc<RefCell<(f32, f32)>>,
     right_down_pos: Rc<RefCell<Option<Point<Pixels>>>>,
+    cam_drag: Rc<RefCell<Option<CamDragState>>>,
     pub is_dragging_splitter: bool,
-    pub show_camera_settings: bool,
-    pub show_scalability: bool,
+}
+
+impl Drop for ViewportPanel {
+    fn drop(&mut self) {
+        self.release_cam_drag();
+    }
 }
 
 impl ViewportPanel {
@@ -49,19 +129,41 @@ impl ViewportPanel {
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
+            modal_blocking: Rc::new(Cell::new(false)),
+            trigger_bounds: new_trigger_bounds_map(),
             last_bounds: Rc::new(RefCell::new(Bounds::default())),
             pending_resize: Rc::new(RefCell::new(None)),
             applied_size: Rc::new(RefCell::new((0, 0))),
             last_scroll_delta: Rc::new(RefCell::new((0.0, 0.0))),
             right_down_pos: Rc::new(RefCell::new(None)),
+            cam_drag: Rc::new(RefCell::new(None)),
             is_dragging_splitter: false,
-            show_camera_settings: false,
-            show_scalability: false,
         }
     }
 
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
+    }
+
+    pub fn set_modal_blocking(&mut self, flag: Rc<Cell<bool>>) {
+        self.modal_blocking = flag;
+    }
+
+    pub fn is_camera_dragging(&self) -> bool {
+        self.cam_drag.borrow().is_some()
+    }
+
+    fn is_input_blocked(&self) -> bool {
+        self.modal_blocking.get() || self.overlay.borrow().has_blocking_overlay()
+    }
+
+    pub fn release_cam_drag(&self) {
+        if let Some(drag) = self.cam_drag.borrow_mut().take() {
+            if drag.cursor_hidden {
+                win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
+                win_cursor::show_cursor();
+            }
+        }
     }
 
     pub fn take_ready_resize(
@@ -174,31 +276,116 @@ impl ViewportPanel {
         cx.notify();
     }
 
+    fn toggle_snap_popover(&self, fallback: Point<Pixels>, cx: &mut Context<Self>) {
+        let already_open = self
+            .overlay
+            .borrow()
+            .anchored_popover
+            .as_ref()
+            .is_some_and(|p| p.tag == "vp-snap");
+        if already_open {
+            self.overlay.borrow_mut().close_anchored_popover();
+            cx.notify();
+            return;
+        }
+        let bounds = get_trigger_bounds(&self.trigger_bounds, "vp-snap-more", fallback);
+        let eng = self.engine.clone();
+        self.overlay.borrow_mut().open_anchored_popover(AnchoredPopoverState {
+            tag: "vp-snap".to_string(),
+            trigger: bounds,
+            placement: PopoverPlacement::BottomStart,
+            width: 248.0,
+            est_height: 196.0,
+            gap: 4.0,
+            renderer: Rc::new(move |_, _| render_snap_popover_content(&eng)),
+        });
+        cx.notify();
+    }
+
+    fn toggle_camera_settings_popover(&self, fallback: Point<Pixels>, cx: &mut Context<Self>) {
+        let already_open = self
+            .overlay
+            .borrow()
+            .anchored_popover
+            .as_ref()
+            .is_some_and(|p| p.tag == "vp-cam-cfg");
+        if already_open {
+            self.overlay.borrow_mut().close_anchored_popover();
+            cx.notify();
+            return;
+        }
+        let bounds = get_trigger_bounds(&self.trigger_bounds, "vp-cam-cfg", fallback);
+        let eng = self.engine.clone();
+        self.overlay.borrow_mut().open_anchored_popover(AnchoredPopoverState {
+            tag: "vp-cam-cfg".to_string(),
+            trigger: bounds,
+            placement: PopoverPlacement::BottomEnd,
+            width: 248.0,
+            est_height: 235.0,
+            gap: 4.0,
+            renderer: Rc::new(move |_, _| render_camera_settings_popover_content(&eng)),
+        });
+        cx.notify();
+    }
+
+    fn toggle_scalability_popover(&self, fallback: Point<Pixels>, cx: &mut Context<Self>) {
+        let already_open = self
+            .overlay
+            .borrow()
+            .anchored_popover
+            .as_ref()
+            .is_some_and(|p| p.tag == "vp-quality");
+        if already_open {
+            self.overlay.borrow_mut().close_anchored_popover();
+            cx.notify();
+            return;
+        }
+        let bounds = get_trigger_bounds(&self.trigger_bounds, "vp-quality", fallback);
+        let eng = self.engine.clone();
+        self.overlay.borrow_mut().open_anchored_popover(AnchoredPopoverState {
+            tag: "vp-quality".to_string(),
+            trigger: bounds,
+            placement: PopoverPlacement::BottomEnd,
+            width: 256.0,
+            est_height: 190.0,
+            gap: 4.0,
+            renderer: Rc::new(move |_, _| render_scalability_popover_content(&eng)),
+        });
+        cx.notify();
+    }
+
     pub fn render_with_surface(
         &mut self,
         shared_surface: Option<WindowsSharedSurface>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        if self.modal_blocking.get() {
+            self.release_cam_drag();
+        }
+
         let last_bounds = self.last_bounds.clone();
         let pending_resize = self.pending_resize.clone();
         let applied_size = self.applied_size.clone();
-        let (nav_mode, gizmo_op, gizmo_mode, snap_enabled, _fps, engine_vp_w, engine_vp_h) = {
+        let (nav_mode, gizmo_op, gizmo_mode, snap_enabled, engine_vp_w, engine_vp_h) = {
             let eng = self.engine.borrow();
             (
                 eng.nav_mode,
                 eng.gizmo_op,
                 eng.gizmo_mode,
                 eng.snap_enabled,
-                eng.fps,
                 eng.viewport_width,
                 eng.viewport_height,
             )
         };
 
-        let eng_orbit = self.engine.clone();
-        let eng_fly = self.engine.clone();
-        let eng_2d = self.engine.clone();
+        let active_popover_tag = self
+            .overlay
+            .borrow()
+            .anchored_popover
+            .as_ref()
+            .map(|p| p.tag.clone());
+
         let eng_sel = self.engine.clone();
         let eng_move = self.engine.clone();
         let eng_rot = self.engine.clone();
@@ -208,18 +395,6 @@ impl ViewportPanel {
         let eng_space = self.engine.clone();
         let eng_snap = self.engine.clone();
         let eng_focus = self.engine.clone();
-        let eng_reset = self.engine.clone();
-        let eng_inertia = self.engine.clone();
-        let cam_settings = if self.show_camera_settings {
-            Some(self.engine.borrow().camera_settings_json())
-        } else {
-            None
-        };
-        let scal_settings = if self.show_scalability {
-            Some(self.engine.borrow().render_settings_json())
-        } else {
-            None
-        };
 
         let scale_factor = window.scale_factor();
         let (vp_w, vp_h) = if let Some(s) = shared_surface {
@@ -243,6 +418,16 @@ impl ViewportPanel {
         };
 
         let glass_bg = c_alpha(PANEL_BG, 0xDC);
+        let cam_mode_label = match nav_mode {
+            1 => "Fly",
+            2 => "2D",
+            _ => "Orbit",
+        };
+        let cam_mode_icon = match nav_mode {
+            1 => Icon::Wind,
+            2 => Icon::Square,
+            _ => Icon::Globe,
+        };
 
         div()
             .id("viewport-panel")
@@ -254,6 +439,9 @@ impl ViewportPanel {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    if this.is_input_blocked() {
+                        return;
+                    }
                     if !ev.modifiers.alt && !this.engine.borrow().is_gizmo_being_used() {
                         let bounds = *this.last_bounds.borrow();
                         let (lx, ly) = Self::local_coords(&bounds, ev.position);
@@ -285,6 +473,9 @@ impl ViewportPanel {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                    if this.is_input_blocked() {
+                        return;
+                    }
                     let bounds = *this.last_bounds.borrow();
                     let (lx, ly) = Self::local_coords(&bounds, ev.position);
                     let sf = window.scale_factor();
@@ -296,9 +487,11 @@ impl ViewportPanel {
                         .and_then(|g| g.asset_path.clone())
                     {
                         this.overlay.borrow_mut().drag_ghost = None;
-                        if let Some(id) =
-                            this.engine.borrow_mut().drop_asset_in_viewport(&asset_path, lx * sf, ly * sf)
-                        {
+                        if let Some(id) = this.engine.borrow_mut().drop_asset_in_viewport(
+                            &asset_path,
+                            lx * sf,
+                            ly * sf,
+                        ) {
                             *this.inspector_target.borrow_mut() = InspectorTarget::Entity(id);
                         }
                         cx.refresh_windows();
@@ -312,9 +505,23 @@ impl ViewportPanel {
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(|this, ev: &MouseDownEvent, window, _cx| {
+                    if this.is_input_blocked() {
+                        return;
+                    }
                     let bounds = *this.last_bounds.borrow();
                     let (lx, ly) = Self::local_coords(&bounds, ev.position);
                     let sf = window.scale_factor();
+                    if !this.engine.borrow().is_gizmo_being_used() {
+                        if let Some(anchor_screen) = win_cursor::get_cursor_pos() {
+                            *this.cam_drag.borrow_mut() = Some(CamDragState {
+                                button: 2,
+                                anchor_screen,
+                                start_local: ev.position,
+                                virtual_local: (lx * sf, ly * sf),
+                                cursor_hidden: false,
+                            });
+                        }
+                    }
                     this.engine.borrow().inject_mouse_move(lx * sf, ly * sf);
                     this.engine
                         .borrow()
@@ -324,22 +531,45 @@ impl ViewportPanel {
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(|this, ev: &MouseUpEvent, window, _cx| {
-                    let bounds = *this.last_bounds.borrow();
-                    let (lx, ly) = Self::local_coords(&bounds, ev.position);
-                    let sf = window.scale_factor();
-                    this.engine.borrow().inject_mouse_move(lx * sf, ly * sf);
-                    this.engine
-                        .borrow()
-                        .inject_mouse_button(2, false, lx * sf, ly * sf);
+                    let was_dragging = this.cam_drag.borrow().is_some_and(|d| d.button == 2);
+                    let virtual_xy = this.cam_drag.borrow().map(|d| d.virtual_local);
+                    if was_dragging {
+                        this.release_cam_drag();
+                    }
+                    if this.is_input_blocked() && !was_dragging {
+                        return;
+                    }
+                    let (vx, vy) = virtual_xy.unwrap_or_else(|| {
+                        let bounds = *this.last_bounds.borrow();
+                        let (lx, ly) = Self::local_coords(&bounds, ev.position);
+                        let sf = window.scale_factor();
+                        (lx * sf, ly * sf)
+                    });
+                    this.engine.borrow().inject_mouse_move(vx, vy);
+                    this.engine.borrow().inject_mouse_button(2, false, vx, vy);
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, window, _cx| {
+                    if this.is_input_blocked() {
+                        return;
+                    }
                     *this.right_down_pos.borrow_mut() = Some(ev.position);
                     let bounds = *this.last_bounds.borrow();
                     let (lx, ly) = Self::local_coords(&bounds, ev.position);
                     let sf = window.scale_factor();
+                    if !this.engine.borrow().is_gizmo_being_used() {
+                        if let Some(anchor_screen) = win_cursor::get_cursor_pos() {
+                            *this.cam_drag.borrow_mut() = Some(CamDragState {
+                                button: 3,
+                                anchor_screen,
+                                start_local: ev.position,
+                                virtual_local: (lx * sf, ly * sf),
+                                cursor_hidden: false,
+                            });
+                        }
+                    }
                     this.engine.borrow().inject_mouse_move(lx * sf, ly * sf);
                     this.engine
                         .borrow()
@@ -349,30 +579,86 @@ impl ViewportPanel {
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseUpEvent, window, cx| {
-                    let bounds = *this.last_bounds.borrow();
-                    let (lx, ly) = Self::local_coords(&bounds, ev.position);
-                    let sf = window.scale_factor();
-                    this.engine.borrow().inject_mouse_move(lx * sf, ly * sf);
-                    this.engine
-                        .borrow()
-                        .inject_mouse_button(3, false, lx * sf, ly * sf);
+                    let drag_snapshot = *this.cam_drag.borrow();
+                    let was_dragging = drag_snapshot.is_some_and(|d| d.button == 3);
+                    let was_hidden = drag_snapshot.is_some_and(|d| d.cursor_hidden);
+                    if was_dragging {
+                        this.release_cam_drag();
+                    }
+                    let (vx, vy) = drag_snapshot.map(|d| d.virtual_local).unwrap_or_else(|| {
+                        let bounds = *this.last_bounds.borrow();
+                        let (lx, ly) = Self::local_coords(&bounds, ev.position);
+                        let sf = window.scale_factor();
+                        (lx * sf, ly * sf)
+                    });
+                    this.engine.borrow().inject_mouse_move(vx, vy);
+                    this.engine.borrow().inject_mouse_button(3, false, vx, vy);
+
                     let down_pos = this.right_down_pos.borrow_mut().take();
-                    if let Some(p0) = down_pos {
-                        let dx = f32::from(ev.position.x - p0.x);
-                        let dy = f32::from(ev.position.y - p0.y);
-                        if (dx * dx + dy * dy) <= 16.0 {
-                            this.open_viewport_context_menu(ev.position, cx);
+                    if !this.is_input_blocked() && !was_hidden {
+                        if let Some(p0) = down_pos {
+                            let dx = f32::from(ev.position.x - p0.x);
+                            let dy = f32::from(ev.position.y - p0.y);
+                            if (dx * dx + dy * dy) <= 16.0 {
+                                this.open_viewport_context_menu(ev.position, cx);
+                            }
                         }
                     }
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _cx| {
+                if this.is_input_blocked() {
+                    this.release_cam_drag();
+                    return;
+                }
+                let cam_drag_snap = *this.cam_drag.borrow();
+                if let Some(drag) = cam_drag_snap {
+                    if let Some((cur_x, cur_y)) = win_cursor::get_cursor_pos() {
+                        let dx = (cur_x - drag.anchor_screen.0) as f32;
+                        let dy = (cur_y - drag.anchor_screen.1) as f32;
+                        let moved_local_x = f32::from(ev.position.x - drag.start_local.x);
+                        let moved_local_y = f32::from(ev.position.y - drag.start_local.y);
+
+                        if !drag.cursor_hidden {
+                            if (dx * dx + dy * dy) > 6.25
+                                || (moved_local_x * moved_local_x + moved_local_y * moved_local_y)
+                                    > 6.25
+                            {
+                                let next_virtual = (drag.virtual_local.0 + dx, drag.virtual_local.1 + dy);
+                                win_cursor::hide_cursor();
+                                win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
+                                *this.cam_drag.borrow_mut() = Some(CamDragState {
+                                    cursor_hidden: true,
+                                    virtual_local: next_virtual,
+                                    ..drag
+                                });
+                                this.engine
+                                    .borrow()
+                                    .inject_mouse_move(next_virtual.0, next_virtual.1);
+                            }
+                        } else if dx != 0.0 || dy != 0.0 {
+                            let next_virtual = (drag.virtual_local.0 + dx, drag.virtual_local.1 + dy);
+                            win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
+                            *this.cam_drag.borrow_mut() = Some(CamDragState {
+                                virtual_local: next_virtual,
+                                ..drag
+                            });
+                            this.engine
+                                .borrow()
+                                .inject_mouse_move(next_virtual.0, next_virtual.1);
+                        }
+                        return;
+                    }
+                }
                 let bounds = *this.last_bounds.borrow();
                 let (lx, ly) = Self::local_coords(&bounds, ev.position);
                 let sf = window.scale_factor();
                 this.engine.borrow().inject_mouse_move(lx * sf, ly * sf);
             }))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, _cx| {
+                if this.is_input_blocked() {
+                    return;
+                }
                 let delta = ev.delta.pixel_delta(px(32.0));
                 let dx = (f32::from(delta.x) / 32.0).clamp(-3.0, 3.0);
                 let dy = (f32::from(delta.y) / 32.0).clamp(-3.0, 3.0);
@@ -384,13 +670,21 @@ impl ViewportPanel {
                 this.engine.borrow().inject_mouse_scroll(dx, dy);
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, _cx| {
+                if this.is_input_blocked() {
+                    return;
+                }
                 if let Some(code) = gpui_key_to_sdl(&ev.keystroke.key) {
-                    this.engine.borrow().inject_key(code, true, 0, false);
+                    let mods = gpui_mods_to_sdl(&ev.keystroke.modifiers);
+                    this.engine.borrow().inject_key(code, true, mods, ev.is_held);
                 }
             }))
             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _cx| {
+                if this.modal_blocking.get() {
+                    return;
+                }
                 if let Some(code) = gpui_key_to_sdl(&ev.keystroke.key) {
-                    this.engine.borrow().inject_key(code, false, 0, false);
+                    let mods = gpui_mods_to_sdl(&ev.keystroke.modifiers);
+                    this.engine.borrow().inject_key(code, false, mods, false);
                 }
             }))
             .child(shared_surface_view)
@@ -445,28 +739,44 @@ impl ViewportPanel {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(
-                        segmented_pill("hud-orbit", "Orbit", None, nav_mode == 0).on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                eng_orbit.borrow_mut().set_navigation_mode(0);
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        segmented_pill("hud-fly", "Fly", None, nav_mode == 1).on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                eng_fly.borrow_mut().set_navigation_mode(1);
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        segmented_pill("hud-2d", "2D", None, nav_mode == 2).on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                eng_2d.borrow_mut().set_navigation_mode(2);
-                                cx.notify();
-                            }),
-                        ),
+                        ui_combo_box(
+                            "hud-cam-mode",
+                            cam_mode_label,
+                            Some(cam_mode_icon),
+                            false,
+                            None,
+                            "vp-cam-mode",
+                            self.trigger_bounds.clone(),
+                        )
+                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                            let bounds = get_trigger_bounds(
+                                &this.trigger_bounds,
+                                "vp-cam-mode",
+                                ev.position(),
+                            );
+                            let modes = [
+                                ("Orbit Camera", 0, Icon::Globe),
+                                ("Fly Camera (RMB + WASD)", 1, Icon::Wind),
+                                ("2D Ortho Camera", 2, Icon::Square),
+                            ];
+                            let items: Vec<MenuItem> = modes
+                                .into_iter()
+                                .map(|(lbl, mode_id, ico)| {
+                                    let eng = this.engine.clone();
+                                    MenuItem::toggle(lbl, nav_mode == mode_id, move |_, cx| {
+                                        let _ = ico;
+                                        eng.borrow_mut().set_navigation_mode(mode_id);
+                                        cx.refresh_windows();
+                                    })
+                                })
+                                .collect();
+                            this.overlay.borrow_mut().open_anchored_menu(
+                                bounds,
+                                PopoverPlacement::BottomStart,
+                                items,
+                            );
+                            cx.notify();
+                        })),
                     )
                     .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
                     .child(
@@ -527,7 +837,9 @@ impl ViewportPanel {
                             gizmo_mode == 1,
                         )
                         .on_click(cx.listener(move |_, _, _, cx| {
-                            eng_space.borrow_mut().set_gizmo_mode(if gizmo_mode == 1 { 0 } else { 1 });
+                            eng_space
+                                .borrow_mut()
+                                .set_gizmo_mode(if gizmo_mode == 1 { 0 } else { 1 });
                             cx.notify();
                         })),
                     )
@@ -537,9 +849,22 @@ impl ViewportPanel {
                                 eng_snap.borrow_mut().set_snap_enabled(!snap_enabled);
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        icon_button(
+                            "hud-snap-more",
+                            Icon::Ellipsis,
+                            active_popover_tag.as_deref() == Some("vp-snap"),
+                            20.0,
+                        )
+                        .relative()
+                        .child(track_trigger_bounds("vp-snap-more", self.trigger_bounds.clone()))
+                        .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                            this.toggle_snap_popover(ev.position(), cx);
+                        })),
                     ),
             )
-            // Top-right floating HUD (View Presets + Focus + Camera Settings)
+            // Top-right floating HUD (View Presets + Focus + Camera Settings + Quality)
             .child(
                 div()
                     .absolute()
@@ -558,12 +883,14 @@ impl ViewportPanel {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(
-                        ui_button(
+                        ui_combo_box(
                             "hud-view-presets",
                             "View",
-                            ButtonVariant::Ghost,
-                            ButtonSize::Xs,
                             Some(Icon::Eye),
+                            false,
+                            None,
+                            "vp-view-presets",
+                            self.trigger_bounds.clone(),
                         )
                         .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
                             let presets = [
@@ -585,7 +912,16 @@ impl ViewportPanel {
                                     })
                                 })
                                 .collect();
-                            this.overlay.borrow_mut().open_context_menu(ev.position(), items);
+                            let bounds = get_trigger_bounds(
+                                &this.trigger_bounds,
+                                "vp-view-presets",
+                                ev.position(),
+                            );
+                            this.overlay.borrow_mut().open_anchored_menu(
+                                bounds,
+                                PopoverPlacement::BottomEnd,
+                                items,
+                            );
                             cx.notify();
                         })),
                     )
@@ -600,257 +936,39 @@ impl ViewportPanel {
                         ),
                     )
                     .child(
-                        icon_button("hud-cam-cfg", Icon::Settings, self.show_camera_settings, 20.0)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_camera_settings = !this.show_camera_settings;
-                                if this.show_camera_settings {
-                                    this.show_scalability = false;
-                                }
-                                cx.notify();
-                            })),
+                        icon_button(
+                            "hud-cam-cfg",
+                            Icon::Settings,
+                            active_popover_tag.as_deref() == Some("vp-cam-cfg"),
+                            20.0,
+                        )
+                        .relative()
+                        .child(track_trigger_bounds("vp-cam-cfg", self.trigger_bounds.clone()))
+                        .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                            this.toggle_camera_settings_popover(ev.position(), cx);
+                        })),
                     )
                     .child(
-                        segmented_pill("hud-scal-btn", "Quality", Some(Icon::Sparkles), self.show_scalability)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_scalability = !this.show_scalability;
-                                if this.show_scalability {
-                                    this.show_camera_settings = false;
-                                }
-                                cx.notify();
-                            })),
+                        segmented_pill(
+                            "hud-scal-btn",
+                            "Quality",
+                            Some(Icon::Sparkles),
+                            active_popover_tag.as_deref() == Some("vp-quality"),
+                        )
+                        .relative()
+                        .child(track_trigger_bounds("vp-quality", self.trigger_bounds.clone()))
+                        .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                            this.toggle_scalability_popover(ev.position(), cx);
+                        })),
                     ),
             )
-            // Floating Scalability Popover
-            .when_some(scal_settings, |this, rs| {
-                let overall = rs
-                    .get("scalability")
-                    .and_then(|s| s.get("overall"))
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(2) as i32;
-                let sample_method = rs.get("sampleMethod").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
-                let ao_mode = rs.get("aoModeOverride").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
-                let ssr = rs.get("enableSSR").and_then(|v| v.as_bool()).unwrap_or(true);
-                let bloom = rs.get("enableBloom").and_then(|v| v.as_bool()).unwrap_or(true);
-                let eng_ssr = self.engine.clone();
-                let eng_bloom = self.engine.clone();
-
-                this.child(
-                    div()
-                        .id("scalability-popover")
-                        .absolute()
-                        .top(px(40.0))
-                        .right_2()
-                        .w(px(248.0))
-                        .p_2p5()
-                        .rounded(px(RADIUS_MD))
-                        .bg(c(POPOVER_BG))
-                        .border_1()
-                        .border_color(c(BORDER))
-                        .shadow(shadow_popover())
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .pb_1()
-                                .border_b_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .text_size(font_xs())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(c(TEXT))
-                                .child(lucide_icon(Icon::Sparkles, 12.0, ACCENT_CAMERA))
-                                .child("Quality & Scalability"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT_SECONDARY))
-                                .child("Preset")
-                                .child(div().flex().gap_1().children(
-                                    ["Low", "Med", "High", "Ultra"].iter().enumerate().map(|(i, lbl)| {
-                                        let eng = self.engine.clone();
-                                        segmented_pill(("vp-scal", i), *lbl, None, overall == i as i32)
-                                            .on_click(move |_, _, cx| {
-                                                eng.borrow().apply_scalability_preset(i as i32);
-                                                cx.refresh_windows();
-                                            })
-                                    }),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT_SECONDARY))
-                                .child("AA")
-                                .child(div().flex().gap_1().children(
-                                    ["Off", "MSAA", "FXAA", "TAA"].iter().enumerate().map(|(i, lbl)| {
-                                        let eng = self.engine.clone();
-                                        segmented_pill(("vp-aa", i), *lbl, None, sample_method == i as i32)
-                                            .on_click(move |_, _, cx| {
-                                                eng.borrow().set_render_settings_json(&serde_json::json!({ "sampleMethod": i }));
-                                                cx.refresh_windows();
-                                            })
-                                    }),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT_SECONDARY))
-                                .child("AO")
-                                .child(div().flex().gap_1().children(
-                                    [("Auto", -1), ("Off", 0), ("SSAO", 1), ("GTAO", 2)].iter().enumerate().map(|(i, (lbl, m))| {
-                                        let eng = self.engine.clone();
-                                        let mode = *m;
-                                        segmented_pill(("vp-ao", i), *lbl, None, ao_mode == mode)
-                                            .on_click(move |_, _, cx| {
-                                                eng.borrow().set_render_settings_json(&serde_json::json!({ "aoModeOverride": mode }));
-                                                cx.refresh_windows();
-                                            })
-                                    }),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT_SECONDARY))
-                                .child("Screen-Space Reflections")
-                                .child(ui_switch("vp-ssr-sw", ssr, move |_, cx| {
-                                    eng_ssr.borrow().set_render_settings_json(&serde_json::json!({ "enableSSR": !ssr }));
-                                    cx.refresh_windows();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT_SECONDARY))
-                                .child("Bloom")
-                                .child(ui_switch("vp-bloom-sw", bloom, move |_, cx| {
-                                    eng_bloom.borrow().set_render_settings_json(&serde_json::json!({ "enableBloom": !bloom }));
-                                    cx.refresh_windows();
-                                })),
-                        ),
-                )
-            })
-            // Floating Camera Settings Popover
-            .when_some(cam_settings, |this, cs| {
-                let fov = cs.get("fov").and_then(|v| v.as_f64()).unwrap_or(60.0) as f32;
-                let fly = cs.get("flySpeed").and_then(|v| v.as_f64()).unwrap_or(10.0) as f32;
-                let mouse_sens = cs.get("mouseSensitivity").and_then(|v| v.as_f64()).unwrap_or(0.002) as f32;
-                let zoom_sens = cs.get("zoomSensitivity").and_then(|v| v.as_f64()).unwrap_or(1.5) as f32;
-                let inertia = cs.get("enableInertia").and_then(|v| v.as_bool()).unwrap_or(true);
-                let near_p = cs.get("nearPlane").and_then(|v| v.as_f64()).unwrap_or(0.1) as f32;
-                let far_p = cs.get("farPlane").and_then(|v| v.as_f64()).unwrap_or(1000.0) as f32;
-                let e_reset = eng_reset.clone();
-
-                this.child(
-                    div()
-                        .id("cam-settings-popover")
-                        .absolute()
-                        .top(px(40.0))
-                        .right_2()
-                        .w(px(236.0))
-                        .p_2p5()
-                        .rounded(px(RADIUS_MD))
-                        .bg(c(POPOVER_BG))
-                        .border_1()
-                        .border_color(c(BORDER))
-                        .shadow(shadow_popover())
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .pb_1()
-                                .border_b_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .text_size(font_xs())
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(c(TEXT))
-                                        .child(lucide_icon(Icon::Camera, 12.0, ACCENT_CAMERA))
-                                        .child("Camera Settings"),
-                                )
-                                .child(
-                                    ui_button("cam-reset-btn", "Reset", ButtonVariant::Ghost, ButtonSize::Xs, Some(Icon::RefreshCw))
-                                        .on_click(move |_, _, cx| {
-                                            e_reset.borrow().reset_camera();
-                                            cx.refresh_windows();
-                                        }),
-                                ),
-                        )
-                        .child(cam_step_row("FOV", fov, 5.0, 20.0, 120.0, "deg", cx, |val| {
-                            serde_json::json!({ "fov": val })
-                        }))
-                        .child(cam_step_row("Fly Speed", fly, 2.0, 1.0, 100.0, "m/s", cx, |val| {
-                            serde_json::json!({ "flySpeed": val })
-                        }))
-                        .child(cam_step_row("Mouse Sens", mouse_sens * 1000.0, 0.5, 0.5, 20.0, "", cx, |val| {
-                            serde_json::json!({ "mouseSensitivity": val / 1000.0 })
-                        }))
-                        .child(cam_step_row("Zoom Speed", zoom_sens, 0.25, 0.2, 10.0, "", cx, |val| {
-                            serde_json::json!({ "zoomSensitivity": val })
-                        }))
-                        .child(cam_step_row("Near Clip", near_p, 0.05, 0.01, 10.0, "", cx, |val| {
-                            serde_json::json!({ "nearPlane": val })
-                        }))
-                        .child(cam_step_row("Far Clip", far_p, 250.0, 50.0, 20000.0, "", cx, |val| {
-                            serde_json::json!({ "farPlane": val })
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT_SECONDARY))
-                                .child("Camera Inertia")
-                                .child({
-                                    let eng_sw = eng_inertia.clone();
-                                    ui_switch("cam-inertia", inertia, move |_, cx| {
-                                        eng_sw.borrow().set_camera_settings_json(&serde_json::json!({ "enableInertia": !inertia }));
-                                        cx.refresh_windows();
-                                    })
-                                }),
-                        ),
-                )
-            })
             // Bottom Left - Viewport Resolution
             .child(
                 div()
                     .absolute()
                     .bottom_2()
                     .left_2()
-                    .h(px(28.0))
+                    .h(px(26.0))
                     .px_1p5()
                     .rounded(px(RADIUS_MD))
                     .bg(glass_bg)
@@ -873,6 +991,472 @@ impl ViewportPanel {
     }
 }
 
+fn render_snap_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpui::AnyElement {
+    let (move_snap, rot_snap, scale_snap, snap_on) = {
+        let eng = engine.borrow();
+        (
+            eng.get_snap_value(0),
+            eng.get_snap_value(1),
+            eng.get_snap_value(2),
+            eng.snap_enabled,
+        )
+    };
+    let eng_sw = engine.clone();
+    let e_m = engine.clone();
+    let e_r = engine.clone();
+    let e_s = engine.clone();
+
+    div()
+        .p_2p5()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pb_1()
+                .border_b_1()
+                .border_color(c(BORDER_SUBTLE))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(font_xs())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(c(TEXT))
+                        .child(lucide_icon(Icon::Magnet, 12.0, ACCENT_CAMERA))
+                        .child("Grid & Transform Snap"),
+                )
+                .child(ui_switch("snap-pop-enable", snap_on, move |_, cx| {
+                    eng_sw.borrow_mut().set_snap_enabled(!snap_on);
+                    cx.refresh_windows();
+                })),
+        )
+        .child(snap_row(
+            "Translate",
+            0,
+            move_snap,
+            0.25,
+            0.05,
+            100.0,
+            "m",
+            &[0.1, 0.25, 0.5, 1.0, 2.0],
+            e_m,
+        ))
+        .child(snap_row(
+            "Rotate",
+            1,
+            rot_snap,
+            5.0,
+            1.0,
+            180.0,
+            "deg",
+            &[5.0, 15.0, 30.0, 45.0, 90.0],
+            e_r,
+        ))
+        .child(snap_row(
+            "Scale",
+            2,
+            scale_snap,
+            0.05,
+            0.05,
+            10.0,
+            "x",
+            &[0.1, 0.25, 0.5, 1.0],
+            e_s,
+        ))
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn snap_row(
+    label: &'static str,
+    op: i32,
+    val: f32,
+    step: f32,
+    min_v: f32,
+    max_v: f32,
+    unit: &'static str,
+    presets: &'static [f32],
+    engine: Rc<RefCell<EngineBridge>>,
+) -> gpui::AnyElement {
+    let e_dec = engine.clone();
+    let e_inc = engine.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(step_mini_btn(
+                            ElementId::Name(format!("snap-dec-{op}").into()),
+                            "-",
+                            move |_, _, cx| {
+                                let next = (val - step).clamp(min_v, max_v);
+                                e_dec.borrow().set_snap_value(op, next);
+                                cx.refresh_windows();
+                            },
+                        ))
+                        .child(
+                            div()
+                                .w(px(56.0))
+                                .h(px(18.0))
+                                .rounded(px(RADIUS_SM))
+                                .bg(c(SURFACE))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT))
+                                .child(format!("{} {unit}", format_compact_float(val))),
+                        )
+                        .child(step_mini_btn(
+                            ElementId::Name(format!("snap-inc-{op}").into()),
+                            "+",
+                            move |_, _, cx| {
+                                let next = (val + step).clamp(min_v, max_v);
+                                e_inc.borrow().set_snap_value(op, next);
+                                cx.refresh_windows();
+                            },
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(presets.iter().enumerate().map(|(i, &p)| {
+                    let e_p = engine.clone();
+                    let active = (val - p).abs() < 0.005;
+                    segmented_pill(
+                        ElementId::Name(format!("snap-pre-{op}-{i}").into()),
+                        format_compact_float(p),
+                        None,
+                        active,
+                    )
+                    .on_click(move |_, _, cx| {
+                        e_p.borrow().set_snap_value(op, p);
+                        cx.refresh_windows();
+                    })
+                })),
+        )
+        .into_any_element()
+}
+
+fn render_scalability_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpui::AnyElement {
+    let rs = engine.borrow().render_settings_json();
+    let overall = rs
+        .get("scalability")
+        .and_then(|s| s.get("overall"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(2) as i32;
+    let sample_method = rs.get("sampleMethod").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
+    let ao_mode = rs
+        .get("aoModeOverride")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(-1) as i32;
+    let ssr = rs.get("enableSSR").and_then(|v| v.as_bool()).unwrap_or(true);
+    let bloom = rs.get("enableBloom").and_then(|v| v.as_bool()).unwrap_or(true);
+    let eng_ssr = engine.clone();
+    let eng_bloom = engine.clone();
+
+    div()
+        .p_2p5()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .pb_1()
+                .border_b_1()
+                .border_color(c(BORDER_SUBTLE))
+                .text_size(font_xs())
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(c(TEXT))
+                .child(lucide_icon(Icon::Sparkles, 12.0, ACCENT_CAMERA))
+                .child("Quality & Scalability"),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child("Preset")
+                .child(div().flex().gap_1().children(
+                    ["Low", "Med", "High", "Ultra"]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, lbl)| {
+                            let eng = engine.clone();
+                            segmented_pill(("vp-scal", i), *lbl, None, overall == i as i32)
+                                .on_click(move |_, _, cx| {
+                                    eng.borrow().apply_scalability_preset(i as i32);
+                                    cx.refresh_windows();
+                                })
+                        }),
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child("AA")
+                .child(div().flex().gap_1().children(
+                    ["Off", "MSAA", "FXAA", "TAA"]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, lbl)| {
+                            let eng = engine.clone();
+                            segmented_pill(("vp-aa", i), *lbl, None, sample_method == i as i32)
+                                .on_click(move |_, _, cx| {
+                                    eng.borrow().set_render_settings_json(
+                                        &serde_json::json!({ "sampleMethod": i }),
+                                    );
+                                    cx.refresh_windows();
+                                })
+                        }),
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child("AO")
+                .child(div().flex().gap_1().children(
+                    [("Auto", -1), ("Off", 0), ("SSAO", 1), ("GTAO", 2)]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (lbl, m))| {
+                            let eng = engine.clone();
+                            let mode = *m;
+                            segmented_pill(("vp-ao", i), *lbl, None, ao_mode == mode).on_click(
+                                move |_, _, cx| {
+                                    eng.borrow().set_render_settings_json(
+                                        &serde_json::json!({ "aoModeOverride": mode }),
+                                    );
+                                    cx.refresh_windows();
+                                },
+                            )
+                        }),
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child("Screen-Space Reflections")
+                .child(ui_switch("vp-ssr-sw", ssr, move |_, cx| {
+                    eng_ssr
+                        .borrow()
+                        .set_render_settings_json(&serde_json::json!({ "enableSSR": !ssr }));
+                    cx.refresh_windows();
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child("Bloom")
+                .child(ui_switch("vp-bloom-sw", bloom, move |_, cx| {
+                    eng_bloom
+                        .borrow()
+                        .set_render_settings_json(&serde_json::json!({ "enableBloom": !bloom }));
+                    cx.refresh_windows();
+                })),
+        )
+        .into_any_element()
+}
+
+fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpui::AnyElement {
+    let cs = engine.borrow().camera_settings_json();
+    let fov = cs.get("fov").and_then(|v| v.as_f64()).unwrap_or(60.0) as f32;
+    let fly = cs.get("flySpeed").and_then(|v| v.as_f64()).unwrap_or(10.0) as f32;
+    let mouse_sens = cs
+        .get("mouseSensitivity")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.002) as f32;
+    let zoom_sens = cs
+        .get("zoomSensitivity")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.5) as f32;
+    let inertia = cs
+        .get("enableInertia")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let near_p = cs.get("nearPlane").and_then(|v| v.as_f64()).unwrap_or(0.1) as f32;
+    let far_p = cs
+        .get("farPlane")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1000.0) as f32;
+    let e_reset = engine.clone();
+    let e_in = engine.clone();
+
+    div()
+        .p_2p5()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pb_1()
+                .border_b_1()
+                .border_color(c(BORDER_SUBTLE))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(font_xs())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(c(TEXT))
+                        .child(lucide_icon(Icon::Camera, 12.0, ACCENT_CAMERA))
+                        .child("Camera Settings"),
+                )
+                .child(
+                    ui_button(
+                        "cam-reset-btn",
+                        "Reset",
+                        ButtonVariant::Ghost,
+                        ButtonSize::Xs,
+                        Some(Icon::RefreshCw),
+                    )
+                    .on_click(move |_, _, cx| {
+                        e_reset.borrow().reset_camera();
+                        cx.refresh_windows();
+                    }),
+                ),
+        )
+        .child(cam_step_row("FOV", fov, 5.0, 20.0, 120.0, "deg", engine.clone(), |val| {
+            serde_json::json!({ "fov": val })
+        }))
+        .child(cam_step_row(
+            "Fly Speed",
+            fly,
+            2.0,
+            1.0,
+            100.0,
+            "m/s",
+            engine.clone(),
+            |val| serde_json::json!({ "flySpeed": val }),
+        ))
+        .child(cam_step_row(
+            "Mouse Sens",
+            mouse_sens * 1000.0,
+            0.5,
+            0.5,
+            20.0,
+            "",
+            engine.clone(),
+            |val| serde_json::json!({ "mouseSensitivity": val / 1000.0 }),
+        ))
+        .child(cam_step_row(
+            "Zoom Speed",
+            zoom_sens,
+            0.25,
+            0.2,
+            10.0,
+            "",
+            engine.clone(),
+            |val| serde_json::json!({ "zoomSensitivity": val }),
+        ))
+        .child(cam_step_row(
+            "Near Clip",
+            near_p,
+            0.05,
+            0.01,
+            10.0,
+            "",
+            engine.clone(),
+            |val| serde_json::json!({ "nearPlane": val }),
+        ))
+        .child(cam_step_row(
+            "Far Clip",
+            far_p,
+            250.0,
+            50.0,
+            20000.0,
+            "",
+            engine.clone(),
+            |val| serde_json::json!({ "farPlane": val }),
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child("Camera Inertia")
+                .child(ui_switch("cam-inertia", inertia, move |_, cx| {
+                    e_in.borrow()
+                        .set_camera_settings_json(&serde_json::json!({ "enableInertia": !inertia }));
+                    cx.refresh_windows();
+                })),
+        )
+        .into_any_element()
+}
+
+fn step_mini_btn(
+    id: ElementId,
+    label: &'static str,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(18.0))
+        .h(px(18.0))
+        .rounded(px(RADIUS_SM))
+        .bg(c(BTN_BG))
+        .hover(|s| s.bg(c(BTN_HOVER)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(font_xs())
+        .text_color(c(TEXT))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(label)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn cam_step_row<F>(
     label: &'static str,
     val: f32,
@@ -880,7 +1464,7 @@ fn cam_step_row<F>(
     min_v: f32,
     max_v: f32,
     unit: &'static str,
-    cx: &mut Context<ViewportPanel>,
+    engine: Rc<RefCell<EngineBridge>>,
     build_json: F,
 ) -> gpui::AnyElement
 where
@@ -888,6 +1472,8 @@ where
 {
     let b_dec = build_json.clone();
     let b_inc = build_json;
+    let e_dec = engine.clone();
+    let e_inc = engine;
     div()
         .h(px(22.0))
         .flex()
@@ -905,27 +1491,15 @@ where
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("cam-dec-{label}").into()))
-                        .w(px(18.0))
-                        .h(px(18.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(c(BTN_BG))
-                        .hover(|s| s.bg(c(BTN_HOVER)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(font_xs())
-                        .text_color(c(TEXT))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let next = (val - step).clamp(min_v, max_v);
-                            this.engine.borrow().set_camera_settings_json(&b_dec(next));
-                            cx.notify();
-                        }))
-                        .child("-"),
-                )
+                .child(step_mini_btn(
+                    ElementId::Name(format!("cam-dec-{label}").into()),
+                    "-",
+                    move |_, _, cx| {
+                        let next = (val - step).clamp(min_v, max_v);
+                        e_dec.borrow().set_camera_settings_json(&b_dec(next));
+                        cx.refresh_windows();
+                    },
+                ))
                 .child(
                     div()
                         .w(px(58.0))
@@ -943,83 +1517,59 @@ where
                             format!("{} {unit}", format_compact_float(val))
                         }),
                 )
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("cam-inc-{label}").into()))
-                        .w(px(18.0))
-                        .h(px(18.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(c(BTN_BG))
-                        .hover(|s| s.bg(c(BTN_HOVER)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(font_xs())
-                        .text_color(c(TEXT))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let next = (val + step).clamp(min_v, max_v);
-                            this.engine.borrow().set_camera_settings_json(&b_inc(next));
-                            cx.notify();
-                        }))
-                        .child("+"),
-                ),
+                .child(step_mini_btn(
+                    ElementId::Name(format!("cam-inc-{label}").into()),
+                    "+",
+                    move |_, _, cx| {
+                        let next = (val + step).clamp(min_v, max_v);
+                        e_inc.borrow().set_camera_settings_json(&b_inc(next));
+                        cx.refresh_windows();
+                    },
+                )),
         )
         .into_any_element()
 }
 
+pub fn gpui_mods_to_sdl(mods: &gpui::Modifiers) -> u16 {
+    let mut mask = 0u16;
+    if mods.shift {
+        mask |= 0x0001; // SDL_KMOD_LSHIFT
+    }
+    if mods.control {
+        mask |= 0x0040; // SDL_KMOD_LCTRL
+    }
+    if mods.alt {
+        mask |= 0x0100; // SDL_KMOD_LALT
+    }
+    mask
+}
+
+/// Converts a GPUI key name into an SDL3 `SDL_Keycode` matching `ignite/core/input/key_codes.hpp`.
 pub fn gpui_key_to_sdl(key: &str) -> Option<i32> {
     let k = key.to_ascii_lowercase();
+    if k.len() == 1 {
+        let ch = k.as_bytes()[0];
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            return Some(ch as i32);
+        }
+    }
     match k.as_str() {
-        "a" => Some(4),
-        "b" => Some(5),
-        "c" => Some(6),
-        "d" => Some(7),
-        "e" => Some(8),
-        "f" => Some(9),
-        "g" => Some(10),
-        "h" => Some(11),
-        "i" => Some(12),
-        "j" => Some(13),
-        "k" => Some(14),
-        "l" => Some(15),
-        "m" => Some(16),
-        "n" => Some(17),
-        "o" => Some(18),
-        "p" => Some(19),
-        "q" => Some(20),
-        "r" => Some(21),
-        "s" => Some(22),
-        "t" => Some(23),
-        "u" => Some(24),
-        "v" => Some(25),
-        "w" => Some(26),
-        "x" => Some(27),
-        "y" => Some(28),
-        "z" => Some(29),
-        "1" => Some(30),
-        "2" => Some(31),
-        "3" => Some(32),
-        "4" => Some(33),
-        "5" => Some(34),
-        "6" => Some(35),
-        "7" => Some(36),
-        "8" => Some(37),
-        "9" => Some(38),
-        "0" => Some(39),
-        "return" | "enter" => Some(40),
-        "escape" => Some(41),
-        "backspace" => Some(42),
-        "tab" => Some(43),
-        "space" => Some(44),
-        "delete" => Some(76),
-        "right" => Some(79),
-        "left" => Some(80),
-        "down" => Some(81),
-        "up" => Some(82),
-        "shift" | "lshift" => Some(225),
-        "control" | "lctrl" => Some(224),
-        "alt" | "lalt" => Some(226),
+        "return" | "enter" => Some(0x0D),
+        "escape" => Some(0x1B),
+        "backspace" => Some(0x08),
+        "tab" => Some(0x09),
+        "space" | " " => Some(0x20),
+        "delete" => Some(0x7F),
+        "right" => Some(0x4000_004F_u32 as i32),
+        "left" => Some(0x4000_0050_u32 as i32),
+        "down" => Some(0x4000_0051_u32 as i32),
+        "up" => Some(0x4000_0052_u32 as i32),
+        "control" | "lctrl" => Some(0x4000_00E0_u32 as i32),
+        "shift" | "lshift" => Some(0x4000_00E1_u32 as i32),
+        "alt" | "lalt" => Some(0x4000_00E2_u32 as i32),
+        "rctrl" => Some(0x4000_00E4_u32 as i32),
+        "rshift" => Some(0x4000_00E5_u32 as i32),
+        "ralt" => Some(0x4000_00E6_u32 as i32),
         _ => None,
     }
 }

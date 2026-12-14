@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, Point, Styled, Window, canvas, div, prelude::*, px,
+    ParentElement, Pixels, Styled, Window, canvas, div, prelude::*, px,
 };
 
 use crate::engine::{EngineBridge, SceneState};
@@ -14,6 +14,7 @@ use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::dock::PanelId;
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::OverlayState;
+use crate::ui::popover::PopoverPlacement;
 use crate::ui::theme::{
     BORDER, BORDER_SUBTLE, BTN_ACTIVE, BTN_BG, BTN_HOVER, DANGER_BG, DANGER_HOVER, DANGER_TEXT,
     FONT_UI, HEADER_BG, PRIMARY_BG, PRIMARY_FG, RADIUS_MD, RADIUS_SM, STATUS_SUCCESS,
@@ -483,14 +484,17 @@ pub fn render_menu_bar_overlay(
                                 *top_click.borrow_mut() = None;
                             } else {
                                 let b = bounds_click.borrow()[idx];
-                                let anchor = if f32::from(b.size.height) > 0.0 {
-                                    Point::new(b.origin.x, b.origin.y + b.size.height + px(2.0))
-                                } else {
-                                    Point::new(ev.position.x, px(30.0))
-                                };
                                 let items =
                                     build_top_menu_items(menu, &info_click, disp_click.clone());
-                                ov_click.borrow_mut().open_context_menu(anchor, items);
+                                if f32::from(b.size.height) > 0.0 {
+                                    ov_click.borrow_mut().open_anchored_menu(
+                                        b,
+                                        PopoverPlacement::BottomStart,
+                                        items,
+                                    );
+                                } else {
+                                    ov_click.borrow_mut().open_context_menu(ev.position, items);
+                                }
                                 *top_click.borrow_mut() = Some(menu);
                             }
                             cx.refresh_windows();
@@ -502,13 +506,13 @@ pub fn render_menu_bar_overlay(
                             {
                                 let b = bounds_hover.borrow()[idx];
                                 if f32::from(b.size.height) > 0.0 {
-                                    let anchor = Point::new(
-                                        b.origin.x,
-                                        b.origin.y + b.size.height + px(2.0),
-                                    );
                                     let items =
                                         build_top_menu_items(menu, &info_hover, disp_hover.clone());
-                                    ov_hover.borrow_mut().open_context_menu(anchor, items);
+                                    ov_hover.borrow_mut().open_anchored_menu(
+                                        b,
+                                        PopoverPlacement::BottomStart,
+                                        items,
+                                    );
                                     *top_hover.borrow_mut() = Some(menu);
                                     cx.refresh_windows();
                                 }
