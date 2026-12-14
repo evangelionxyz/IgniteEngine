@@ -16,6 +16,9 @@ Texture2D debugTexture : register(t6);
 Texture2D<uint> objectIDTexture : register(t7);
 Texture2D taaHistoryTexture : register(t8);
 Texture2D gizmoTexture : register(t9);
+Texture2D autoExposureTexture : register(t10);
+Texture3D<float4> volumetricFogTexture : register(t11);
+Texture2D volumetricCloudTexture : register(t12);
 
 SamplerState linearSampler : register(s0);
 
@@ -50,6 +53,14 @@ cbuffer CompositePostProcess : register(b0)
 
     float4x4 projectionInv;
     float4x4 taaReprojection;
+
+    float4 colorGradingParams0; // x=temp, y=tint, z=contrast, w=saturation
+    float4 colorGradingLift;    // xyz=lift, w=vibrance
+    float4 colorGradingGamma;   // xyz=gammaColor, w=lutIntensity
+    float4 colorGradingGain;    // xyz=gain, w=enabled
+    float4 volumetricFogParams; // x=enabled, y=maxDist, z=nearZ, w=lightShaftIntensity
+    float4 volumetricCloudParams; // x=enabled, y=bottomAlt, z=topAlt, w=cameraPosY
+    float4 volumetricCloudViewUp; // xyz=viewInvRow1
 }
 
 float3 SampleSceneWithChromAb(float2 uv)
@@ -245,6 +256,57 @@ float4 main(VSOutput input) : SV_Target
         }
     }
 
+    const bool hasVolumetricFog = (volumetricFogParams.x > 0.5f);
+    if (hasVolumetricFog)
+    {
+        if (!depthSampled)
+        {
+            centerDepth = depthTexture.SampleLevel(linearSampler, input.uv, 0.0f).r;
+            depthSampled = true;
+        }
+        float nearZ = max(volumetricFogParams.z, 0.05f);
+        float maxDist = max(volumetricFogParams.y, nearZ + 1.0f);
+        float rawDist = (centerDepth >= 0.99999f) ? maxDist : CalculateViewDistance(centerDepth, input.uv);
+        float sliceZ = saturate(log(clamp(rawDist, nearZ, maxDist) / nearZ) / log(maxDist / nearZ));
+        float4 vfog = volumetricFogTexture.SampleLevel(linearSampler, float3(input.uv, sliceZ), 0.0f);
+        sceneColor = sceneColor * vfog.a + vfog.rgb;
+    }
+
+    if (volumetricCloudParams.x > 0.5f)
+    {
+        float4 vcloud = volumetricCloudTexture.SampleLevel(linearSampler, input.uv, 0.0f);
+        float cloudVis = 1.0f;
+        if (!depthSampled)
+        {
+            uint2 depthDims;
+            depthTexture.GetDimensions(depthDims.x, depthDims.y);
+            int2 depthCoord = clamp(int2(input.uv * float2(depthDims)), int2(0, 0), max(int2(depthDims) - 1, int2(0, 0)));
+            centerDepth = depthTexture.Load(int3(depthCoord, 0)).r;
+            depthSampled = true;
+        }
+        if (centerDepth < 0.99999f)
+        {
+            float4 clipSpace = float4(input.uv.x * 2.0f - 1.0f, 1.0f - input.uv.y * 2.0f, centerDepth, 1.0f);
+            float4 viewSpace = mul(projectionInv, clipSpace);
+            viewSpace.xyz /= max(abs(viewSpace.w), 1e-6f);
+            float geomWorldY = volumetricCloudParams.w + dot(viewSpace.xyz, volumetricCloudViewUp.xyz);
+            float bottomAlt = volumetricCloudParams.y;
+            float topAlt = volumetricCloudParams.z;
+            if (volumetricCloudParams.w < bottomAlt)
+            {
+                // Camera is below clouds: opaque geometry below cloud base completely occludes clouds (pixel-exact, zero halo)
+                cloudVis = saturate((geomWorldY - bottomAlt) / max(topAlt - bottomAlt, 1.0f));
+            }
+            else if (volumetricCloudParams.w > topAlt)
+            {
+                // Camera is above clouds: opaque geometry above cloud top completely occludes clouds
+                cloudVis = saturate((topAlt - geomWorldY) / max(topAlt - bottomAlt, 1.0f));
+            }
+        }
+        float trans = lerp(1.0f, vcloud.a, cloudVis);
+        sceneColor = sceneColor * trans + vcloud.rgb * cloudVis;
+    }
+
     float3 bloomContribution = 0.0f;
     if (flags.x > 0.5f)
     {
@@ -262,114 +324,10 @@ float4 main(VSOutput input) : SV_Target
         sceneColor = lerp(sceneColor, vignetteColor.rgb, vignetteAmount);
     }
 
-    // Apply tonemapping
-    float3 tonemappedScene = ApplyTonemap(sceneColor, tonemapMode, exposure, gamma);
-
-    if (taaActive && taaParams.z > 0.5f)
-    {
-        float2 sceneTexSize;
-        sceneTexture.GetDimensions(sceneTexSize.x, sceneTexSize.y);
-        float2 sceneTexelSize = 1.0f / max(sceneTexSize, float2(1.0f, 1.0f));
-
-        if (!depthSampled)
-            centerDepth = depthTexture.SampleLevel(linearSampler, input.uv, 0.0f).r;
-
-        // Dilated closest-depth lookup across 3x3 cross to stabilize silhouette edges
-        float closestDepth = centerDepth;
-        float2 closestUV = input.uv;
-        static const int2 kCross[4] = { int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1) };
-        [unroll]
-        for (int c = 0; c < 4; ++c)
-        {
-            float2 cUV = saturate(input.uv + float2(kCross[c]) * sceneTexelSize);
-            float d = depthTexture.SampleLevel(linearSampler, cUV, 0.0f).r;
-            if (d < closestDepth)
-            {
-                closestDepth = d;
-                closestUV = cUV;
-            }
-        }
-
-        // Camera depth reprojection using dilated closest-depth velocity vector
-        float4 currClip = float4(closestUV.x * 2.0f - 1.0f, 1.0f - closestUV.y * 2.0f, closestDepth, 1.0f);
-        float4 prevClip = mul(taaReprojection, currClip);
-        float2 historyUV = input.uv;
-        bool validHistoryUV = (prevClip.w > 1e-5f);
-        if (validHistoryUV)
-        {
-            float2 prevNdc = prevClip.xy / prevClip.w;
-            float2 prevClosestUV = float2(prevNdc.x * 0.5f + 0.5f, 0.5f - prevNdc.y * 0.5f);
-            float2 velocityUV = prevClosestUV - closestUV;
-            historyUV = input.uv + velocityUV;
-            validHistoryUV = all(historyUV >= 0.0f) && all(historyUV <= 1.0f);
-        }
-
-        if (validHistoryUV)
-        {
-            float2 historyTexSize;
-            taaHistoryTexture.GetDimensions(historyTexSize.x, historyTexSize.y);
-            float3 historyColor = SampleHistoryCatmullRom(historyUV, historyTexSize);
-
-            // Compute 3x3 YCoCg variance and min/max bounds around the exact current texel
-            // without pre-blurring the current frame (pre-blurring + 8-bit history causes oil-painting softness).
-            float3 centerRGB = saturate(tonemappedScene);
-            float3 centerYCoCg = RGBToYCoCg(centerRGB);
-            float3 m1 = centerYCoCg;
-            float3 m2 = centerYCoCg * centerYCoCg;
-            float3 minYCoCg = centerYCoCg;
-            float3 maxYCoCg = centerYCoCg;
-
-            const bool hasChromAb = (flags.w >= 0.5f);
-            [unroll]
-            for (int ny = -1; ny <= 1; ++ny)
-            {
-                [unroll]
-                for (int nx = -1; nx <= 1; ++nx)
-                {
-                    if (nx == 0 && ny == 0)
-                        continue;
-
-                    float2 nUV = saturate(input.uv + float2(nx, ny) * sceneTexelSize);
-                    float3 nScene = hasChromAb
-                        ? SampleSceneWithChromAb(nUV)
-                        : sceneTexture.SampleLevel(linearSampler, nUV, 0.0f).rgb;
-                    float3 nLinear = nScene + bloomContribution;
-                    float3 nTonemapped = saturate(ApplyTonemap(nLinear, tonemapMode, exposure, gamma));
-                    float3 sYCoCg = RGBToYCoCg(nTonemapped);
-
-                    m1 += sYCoCg;
-                    m2 += sYCoCg * sYCoCg;
-                    minYCoCg = min(minYCoCg, sYCoCg);
-                    maxYCoCg = max(maxYCoCg, sYCoCg);
-                }
-            }
-
-            float3 mu = m1 * (1.0f / 9.0f);
-            float3 sigma = sqrt(max(m2 * (1.0f / 9.0f) - mu * mu, float3(0.0f, 0.0f, 0.0f)));
-            sigma = max(sigma, float3(0.001f, 0.0005f, 0.0005f));
-
-            float motionPixels = length((historyUV - input.uv) * historyTexSize);
-            float varianceGamma = lerp(1.25f, 0.75f, saturate(motionPixels * 0.5f));
-            float3 clipMin = max(minYCoCg, mu - varianceGamma * sigma);
-            float3 clipMax = min(maxYCoCg, mu + varianceGamma * sigma);
-
-            float3 historyYCoCg = RGBToYCoCg(historyColor);
-            float3 clippedYCoCg = ClipAABB(clipMin, clipMax, historyYCoCg, mu);
-            float3 clampedHistory = saturate(YCoCgToRGB(clippedYCoCg));
-
-            // Boost current-frame weight under motion while honoring low user blendFactor at rest,
-            // using Karis luma weighting to suppress specular flicker without blurring fine detail.
-            float baseWeight = saturate(taaParams.y);
-            float motionResponse = saturate(motionPixels * 0.05f);
-            float alpha = max(baseWeight, lerp(baseWeight, max(baseWeight, 0.30f), motionResponse));
-
-            float currLuma = dot(centerRGB, float3(0.2126f, 0.7152f, 0.0722f));
-            float histLuma = dot(clampedHistory, float3(0.2126f, 0.7152f, 0.0722f));
-            float wCurr = alpha / (1.0f + currLuma);
-            float wHist = (1.0f - alpha) / (1.0f + histLuma);
-            tonemappedScene = saturate((centerRGB * wCurr + clampedHistory * wHist) / max(wCurr + wHist, 1e-5f));
-        }
-    }
+    // Apply Color Grading & Tonemapping
+    float adaptedExposure = autoExposureTexture.Load(int3(0, 0, 0)).r;
+    sceneColor = ApplyColorGrading(sceneColor, colorGradingParams0, colorGradingLift, colorGradingGamma, colorGradingGain);
+    float3 tonemappedScene = ApplyTonemap(sceneColor, tonemapMode, exposure * adaptedExposure, gamma);
 
     // padding_fog carries packed overlay presence bits (bit0=UI, bit1=Debug, bit2=Gizmo).
     // When 0, fall back to legacy always-sample behavior (backwards compatible); when > 0, bit3 (8) marks bitmask active.

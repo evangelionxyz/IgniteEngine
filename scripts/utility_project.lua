@@ -22,6 +22,10 @@ project "Project Generator"
 		"%{wks.location}/.github/workflows/ci.yml",
 	}
 
+	removefiles {
+		"%{wks.location}/ignite/editorv2/**.lua",
+	}
+
 	filter "system:windows"
 		prebuildcommands {
 			-- "premake5 vs2026 --file=%{wks.location}/scripts/premake5.lua",

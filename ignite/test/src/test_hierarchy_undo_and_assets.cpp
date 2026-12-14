@@ -12,10 +12,7 @@
 #include "ignite/graphics/objects/mesh.hpp"
 #include "ignite/graphics/renderer.hpp"
 #include "ignite/graphics/texture.hpp"
-#include "ignite/graphics/ui/widget_button.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
-#include "ignite/graphics/ui/widget_container.hpp"
-#include "ignite/graphics/ui/widget_label.hpp"
 #include "ignite/project/project.hpp"
 #include "ignite/scene/component.hpp"
 #include "ignite/scene/entity.hpp"
@@ -484,31 +481,34 @@ TEST(WidgetCanvasUndo, DeterministicStringRoundTrip)
 {
     Ref<WidgetCanvas> canvas = CreateRef<WidgetCanvas>(nullptr);
     canvas->SetName("MainHUD");
-    WidgetContainer *root = canvas->CreateRoot(1280, 720);
-    const WidgetID btnId = canvas->AddButton(root, "Start");
-    const WidgetID lblId = canvas->AddLabel(root, "Title");
-    ASSERT_GT(btnId, 0);
-    ASSERT_GT(lblId, 0);
+    canvas->SetScaleMode(WidgetScaleMode::ScaleToReferenceResolution);
+    canvas->SetReferenceResolution({ 1280, 720 });
+    canvas->SetRmlSource("<rml><body><button id=\"start_btn\">Start</button></body></rml>");
+    canvas->SetRmlStyleSheet("#start_btn { color: #ffffff; }");
 
     const std::string snapBefore = canvas->SerializeToString();
     ASSERT_FALSE(snapBefore.empty());
 
     // Mutate canvas
-    Ref<WidgetButton> btn = canvas->GetItems().at(btnId)->As<WidgetButton>();
-    ASSERT_NE(btn, nullptr);
-    btn->label->text = "Resume";
-    const WidgetID imgId = canvas->AddImage(root);
+    canvas->SetScaleMode(WidgetScaleMode::ConstantPixelSize);
+    canvas->SetReferenceResolution({ 1920, 1080 });
+    canvas->SetRmlSource("<rml><body><button id=\"resume_btn\">Resume</button></body></rml>");
+    canvas->GetChildWidgets().push_back({ AssetHandle(999ULL), true, false });
     const std::string snapAfter = canvas->SerializeToString();
     EXPECT_NE(snapBefore, snapAfter);
 
     // Restore snapBefore (Undo)
     ASSERT_TRUE(canvas->DeserializeFromString(snapBefore));
-    EXPECT_EQ(canvas->GetItems().count(imgId), 0u);
-    EXPECT_EQ(canvas->GetItems().at(btnId)->As<WidgetButton>()->label->text, "Start");
+    EXPECT_EQ(canvas->GetScaleMode(), WidgetScaleMode::ScaleToReferenceResolution);
+    EXPECT_EQ(canvas->GetReferenceResolution(), glm::uvec2(1280, 720));
+    EXPECT_TRUE(canvas->GetChildWidgets().empty());
+    EXPECT_TRUE(canvas->HasRmlElementId("start_btn"));
 
     // Restore snapAfter (Redo)
     ASSERT_TRUE(canvas->DeserializeFromString(snapAfter));
-    EXPECT_EQ(canvas->GetItems().count(imgId), 1u);
-    EXPECT_EQ(canvas->GetItems().at(btnId)->As<WidgetButton>()->label->text, "Resume");
+    EXPECT_EQ(canvas->GetScaleMode(), WidgetScaleMode::ConstantPixelSize);
+    EXPECT_EQ(canvas->GetReferenceResolution(), glm::uvec2(1920, 1080));
+    EXPECT_EQ(canvas->GetChildWidgets().size(), 1u);
+    EXPECT_TRUE(canvas->HasRmlElementId("resume_btn"));
 }
 

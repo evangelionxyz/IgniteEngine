@@ -314,6 +314,17 @@ namespace ignite
                 ImGui::Checkbox("Import Vertex Colors", &opts.importVertexColors);
                 ImGui::Checkbox("Compute Normals If Missing", &opts.computeNormalsIfMissing);
                 ImGui::Checkbox("Compute Tangents", &opts.computeTangents);
+                ImGui::Separator();
+                ImGui::Checkbox("Optimize Mesh (meshoptimizer)", &opts.optimizeMesh);
+                ImGui::Checkbox("Generate LODs", &opts.generateLODs);
+                if (opts.generateLODs)
+                {
+                    int lodCount = static_cast<int>(opts.lodCount);
+                    if (ImGui::SliderInt("LOD Count", &lodCount, 1, 8))
+                    {
+                        opts.lodCount = static_cast<uint32_t>(std::clamp(lodCount, 1, 8));
+                    }
+                }
                 ImGui::TreePop();
             }
         };

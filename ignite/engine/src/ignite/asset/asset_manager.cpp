@@ -1573,6 +1573,10 @@ namespace ignite
             TrackMeshSourceAsset(handle);
         }
 
+        // Do not kick off a hot-reload on top of an asset whose initial load is still in flight.
+        if (IsAssetLoading(handle))
+            return;
+
         ReloadAssetAsync(handle);
     }
 

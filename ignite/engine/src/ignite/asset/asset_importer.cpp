@@ -31,7 +31,6 @@
 #include "ignite/animation/animator/animator_controller.hpp"
 #include "ignite/animation/animator/animator_controller_2d.hpp"
 
-#include "ignite/graphics/ui/widget.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/prefab.hpp"
@@ -448,6 +447,7 @@ namespace ignite
         { AssetType::SpriteSheet, AssetImporter::ImportSpriteSheet },
         { AssetType::Font, AssetImporter::ImportFont },
         { AssetType::Widget, AssetImporter::ImportWidget },
+        { AssetType::RmlDocument, AssetImporter::ImportRmlDocument },
         { AssetType::Skeleton, AssetImporter::ImportSkeleton },
         { AssetType::SkeletalAnimation, AssetImporter::ImportSkeletalAnimation },
         { AssetType::AnimationMontage, AssetImporter::ImportAnimationMontage },
@@ -543,6 +543,24 @@ namespace ignite
             widget->SetReadyFlag(true);
         }
 
+        return widget;
+    }
+
+    Ref<WidgetCanvas> AssetImporter::ImportRmlDocument(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
+    {
+        (void)assetManager;
+        if (!std::filesystem::exists(metadata.filepath))
+        {
+            LOG_ERROR("File does not exists {0}", metadata.filepath.generic_string());
+            return nullptr;
+        }
+
+        Ref<WidgetCanvas> widget = CreateRef<WidgetCanvas>(nullptr);
+        widget->handle = handle;
+        widget->SetName(metadata.filepath.stem().string());
+        widget->SetRmlDocumentPath(metadata.filepath.generic_string());
+        widget->SetDirtyFlag(false);
+        widget->SetReadyFlag(true);
         return widget;
     }
 
@@ -1028,6 +1046,22 @@ namespace ignite
                 }
             }
 
+            {
+                MeshLODSettings lodSettings = MeshLODSettings::Default();
+                lodSettings.optimizeOnImport = importOpts.optimizeMesh;
+                lodSettings.autoGenerateLODs = importOpts.generateLODs;
+                lodSettings.lodCount = std::clamp(importOpts.lodCount, 1u, 8u);
+                asset->SetLODSettings(lodSettings);
+                if (importOpts.optimizeMesh)
+                {
+                    asset->OptimizeMesh();
+                }
+                else if (importOpts.generateLODs && lodSettings.lodCount > 1)
+                {
+                    asset->GenerateLODs(&lodSettings);
+                }
+            }
+
             prepareMeshGpuAndMaterials(asset);
             assetManager->SuppressWatchPath(meshBinaryPath);
             asset->Serialize(meshBinaryPath);
@@ -1353,6 +1387,22 @@ namespace ignite
             }
         }
 
+        {
+            MeshLODSettings lodSettings = MeshLODSettings::Default();
+            lodSettings.optimizeOnImport = importOpts.optimizeMesh;
+            lodSettings.autoGenerateLODs = importOpts.generateLODs;
+            lodSettings.lodCount = std::clamp(importOpts.lodCount, 1u, 8u);
+            asset->SetLODSettings(lodSettings);
+            if (importOpts.optimizeMesh)
+            {
+                asset->OptimizeMesh();
+            }
+            else if (importOpts.generateLODs && lodSettings.lodCount > 1)
+            {
+                asset->GenerateLODs(&lodSettings);
+            }
+        }
+
         prepareMeshGpuAndMaterials(asset);
         assetManager->SuppressWatchPath(meshBinaryPath);
         asset->Serialize(meshBinaryPath);
@@ -1416,11 +1466,33 @@ namespace ignite
 
     Ref<SkeletalAnimation> AssetImporter::ImportSkeletalAnimation(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
     {
-        Ref<SkeletalAnimation> asset = SkeletalAnimation::Deserialize(metadata.filepath);
+        Ref<SkeletalAnimation> asset;
+        std::string ext = metadata.filepath.extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (ext == ".fbx")
+        {
+            MeshImportOptions opts{};
+            opts.importAllAnimations = true;
+            Ref<Skeleton> skel = CreateRef<Skeleton>();
+            std::vector<Ref<SkeletalAnimation>> clips;
+            FBXMeshLoader::LoadSkeletonOnly(metadata.filepath.string(), skel, assetManager, opts);
+            FBXMeshLoader::LoadAnimationsOnly(metadata.filepath.string(), skel, clips, assetManager, opts);
+            if (!clips.empty())
+            {
+                asset = clips[0];
+            }
+        }
+        else
+        {
+            asset = SkeletalAnimation::Deserialize(metadata.filepath);
+        }
+
         if (asset)
         {
             asset->handle = handle;
             asset->SetSkeletonHandle(asset->GetSkeletonHandle());
+            asset->SetReadyFlag(true);
+            asset->SetDirtyFlag(false);
         }
         return asset;
     }

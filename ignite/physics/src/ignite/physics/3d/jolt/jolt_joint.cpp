@@ -10,6 +10,8 @@
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <Jolt/Physics/Constraints/ConeConstraint.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
+#include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 
 #include "ignite/core/logger.hpp"
 
@@ -284,6 +286,49 @@ namespace ignite::physics
 				coneSettings->mTwistAxis2 = joltAxis2;
 				coneSettings->mHalfConeAngle = glm::clamp(glm::radians(desc.halfConeAngle), 0.0f, JPH::JPH_PI);
 				settings = coneSettings;
+				break;
+			}
+			case JointType::SwingTwist:
+			{
+				auto *stSettings = new JPH::SwingTwistConstraintSettings();
+				stSettings->mSpace = JPH::EConstraintSpace::WorldSpace;
+				stSettings->mPosition1 = GlmToJoltRVec3(worldPoint1);
+				stSettings->mTwistAxis1 = joltAxis1;
+				stSettings->mPlaneAxis1 = joltNormal1;
+				stSettings->mPosition2 = GlmToJoltRVec3(worldPoint2);
+				stSettings->mTwistAxis2 = joltAxis2;
+				stSettings->mPlaneAxis2 = joltNormal2;
+				stSettings->mNormalHalfConeAngle = glm::clamp(glm::radians(desc.halfConeAngle), 0.0f, JPH::JPH_PI);
+				stSettings->mPlaneHalfConeAngle = glm::clamp(glm::radians(desc.planeHalfConeAngle), 0.0f, JPH::JPH_PI);
+				stSettings->mTwistMinAngle = glm::clamp(glm::radians(desc.twistMinAngle), -JPH::JPH_PI, 0.0f);
+				stSettings->mTwistMaxAngle = glm::clamp(glm::radians(desc.twistMaxAngle), 0.0f, JPH::JPH_PI);
+				stSettings->mMaxFrictionTorque = std::max(0.0f, desc.maxFriction);
+				settings = stSettings;
+				break;
+			}
+			case JointType::SixDOF:
+			{
+				auto *sixSettings = new JPH::SixDOFConstraintSettings();
+				sixSettings->mSpace = JPH::EConstraintSpace::WorldSpace;
+				sixSettings->mPosition1 = GlmToJoltRVec3(worldPoint1);
+				sixSettings->mAxisX1 = joltAxis1;
+				sixSettings->mAxisY1 = joltNormal1;
+				sixSettings->mPosition2 = GlmToJoltRVec3(worldPoint2);
+				sixSettings->mAxisX2 = joltAxis2;
+				sixSettings->mAxisY2 = joltNormal2;
+				sixSettings->MakeFixedAxis(JPH::SixDOFConstraintSettings::EAxis::TranslationX);
+				sixSettings->MakeFixedAxis(JPH::SixDOFConstraintSettings::EAxis::TranslationY);
+				sixSettings->MakeFixedAxis(JPH::SixDOFConstraintSettings::EAxis::TranslationZ);
+				if (desc.enableLimits)
+				{
+					const float minR = glm::clamp(glm::radians(desc.twistMinAngle), -JPH::JPH_PI, 0.0f);
+					const float maxR = glm::clamp(glm::radians(desc.twistMaxAngle), 0.0f, JPH::JPH_PI);
+					const float cone = glm::clamp(glm::radians(desc.halfConeAngle), 0.0f, JPH::JPH_PI);
+					sixSettings->SetLimitedAxis(JPH::SixDOFConstraintSettings::EAxis::RotationX, minR, maxR);
+					sixSettings->SetLimitedAxis(JPH::SixDOFConstraintSettings::EAxis::RotationY, -cone, cone);
+					sixSettings->SetLimitedAxis(JPH::SixDOFConstraintSettings::EAxis::RotationZ, -cone, cone);
+				}
+				settings = sixSettings;
 				break;
 			}
 		}

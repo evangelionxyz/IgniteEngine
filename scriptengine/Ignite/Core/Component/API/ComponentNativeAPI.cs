@@ -449,6 +449,25 @@ public static class ComponentNativeAPI
         public IntPtr WidgetComponent_SetButtonInteractable;
         public IntPtr WidgetComponent_IsButtonHovered;
         public IntPtr WidgetComponent_SetButtonColors;
+
+        // AudioListenerComponent & AudioSourceComponent 3D extensions
+        public IntPtr AudioListenerComponent_GetEnabled;
+        public IntPtr AudioListenerComponent_SetEnabled;
+        public IntPtr AudioListenerComponent_GetPrimary;
+        public IntPtr AudioListenerComponent_SetPrimary;
+        public IntPtr AudioListenerComponent_GetDopplerScale;
+        public IntPtr AudioListenerComponent_SetDopplerScale;
+        public IntPtr AudioListenerComponent_GetDistanceFactor;
+        public IntPtr AudioListenerComponent_SetDistanceFactor;
+        public IntPtr AudioListenerComponent_GetRolloffScale;
+        public IntPtr AudioListenerComponent_SetRolloffScale;
+
+        public IntPtr AudioSourceComponent_GetSpatial;
+        public IntPtr AudioSourceComponent_SetSpatial;
+        public IntPtr AudioSourceComponent_GetMinDistance;
+        public IntPtr AudioSourceComponent_SetMinDistance;
+        public IntPtr AudioSourceComponent_GetMaxDistance;
+        public IntPtr AudioSourceComponent_SetMaxDistance;
     }
 
     public struct Funcs

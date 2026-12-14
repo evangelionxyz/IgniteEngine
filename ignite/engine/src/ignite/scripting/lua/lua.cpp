@@ -11,10 +11,7 @@
 #include "ignite/audio/fmod_sound.hpp"
 #include "ignite/graphics/renderer.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
-#include "ignite/graphics/ui/widget.hpp"
-#include "ignite/graphics/ui/widget_button.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
-#include "ignite/graphics/ui/widget_label.hpp"
 #include "ignite/net/network_manager.hpp"
 #include "ignite/physics/2d/physics_2d.hpp"
 #include "ignite/physics/2d/physics_2d_component.hpp"
@@ -849,10 +846,21 @@ namespace ignite::lua
                     FMOD_MODE mode = sound->GetMode();
                     mode = c.loop ? ((mode & ~FMOD_LOOP_OFF) | FMOD_LOOP_NORMAL) : ((mode & ~FMOD_LOOP_NORMAL) | FMOD_LOOP_OFF);
                     sound->SetMode(mode);
+                    sound->SetSpatial(c.spatial);
+                    if (c.spatial && entity.HasComponent<TransformComponent>())
+                    {
+                        sound->Set3DMinMaxDistance(c.minDistance, c.maxDistance);
+                        sound->Set3DAttributes(entity.GetComponent<TransformComponent>().world.translation, glm::vec3(0.0f));
+                    }
                     sound->Play();
                     sound->SetVolume(c.volume);
                     sound->SetPitch(c.pitch);
                     sound->SetPan(c.pan);
+                    if (c.spatial && entity.HasComponent<TransformComponent>())
+                    {
+                        sound->Set3DMinMaxDistance(c.minDistance, c.maxDistance);
+                        sound->Set3DAttributes(entity.GetComponent<TransformComponent>().world.translation, glm::vec3(0.0f));
+                    }
                 }
             }
             return 0;
@@ -953,6 +961,32 @@ namespace ignite::lua
                 auto &pc = entity.GetComponent<ParticleSystemComponent>();
                 pc.isPlaying = true;
                 pc.system = nullptr; // forces recreation & buffer reset on next frame
+            }
+            return 0;
+        }
+
+        int NavAgentSetTarget(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const glm::vec3 target = ReadVector(state, 2);
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<NavAgentComponent>())
+            {
+                auto &ag = entity.GetComponent<NavAgentComponent>();
+                ag.targetPosition = target;
+                ag.hasTarget = true;
+            }
+            return 0;
+        }
+
+        int NavAgentClearTarget(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<NavAgentComponent>())
+            {
+                auto &ag = entity.GetComponent<NavAgentComponent>();
+                ag.hasTarget = false;
             }
             return 0;
         }
@@ -1561,15 +1595,12 @@ namespace ignite::lua
             return scene->GetAssetManager()->GetAsset<WidgetCanvas>(wc.widgetHandle);
         }
 
-        Ref<IWidgetItem> FindLuaWidgetItem(const Ref<WidgetCanvas> &canvas, const char *name, Ref<WidgetCanvas> *outOwner = nullptr)
+        Ref<WidgetCanvas> FindLuaRmlCanvasForElement(const Ref<WidgetCanvas> &canvas, const char *id)
         {
-            if (!canvas || !name || !*name)
+            if (!canvas || !id || !*id)
                 return nullptr;
-            if (Ref<IWidgetItem> item = canvas->FindItemByName(name))
-            {
-                if (outOwner) *outOwner = canvas;
-                return item;
-            }
+            if (canvas->HasRmlDocument() && canvas->HasRmlElementId(id))
+                return canvas;
             if (AssetManager *am = AssetManager::GetInstance())
             {
                 for (const WidgetChildEntry &child : canvas->GetChildWidgets())
@@ -1578,12 +1609,12 @@ namespace ignite::lua
                         continue;
                     if (Ref<WidgetCanvas> cc = am->GetAsset<WidgetCanvas>(child.handle))
                     {
-                        if (Ref<IWidgetItem> item = FindLuaWidgetItem(cc, name, outOwner))
-                            return item;
+                        if (Ref<WidgetCanvas> found = FindLuaRmlCanvasForElement(cc, id))
+                            return found;
                     }
                 }
             }
-            return nullptr;
+            return canvas->HasRmlDocument() ? canvas : nullptr;
         }
 
         int WidgetSetVisible(lua_State *state)
@@ -1592,17 +1623,9 @@ namespace ignite::lua
             const char *name = luaL_checkstring(state, 2);
             const bool visible = lua_toboolean(state, 3) != 0;
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
             {
                 canvas->SetRmlElementVisible(name, visible);
-                return 0;
-            }
-            Ref<WidgetCanvas> owner;
-            if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
-            {
-                item->SetVisible(visible);
-                if (owner && owner->GetRoot()) owner->GetRoot()->MarkLayoutDirty();
             }
             return 0;
         }
@@ -1612,14 +1635,8 @@ namespace ignite::lua
             auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
             const char *name = luaL_checkstring(state, 2);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
-            {
-                lua_pushboolean(state, canvas->GetRmlElementVisible(name));
-                return 1;
-            }
-            Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name);
-            lua_pushboolean(state, item ? item->IsVisible() : 0);
+            Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name);
+            lua_pushboolean(state, (canvas && canvas->HasRmlElementId(name)) ? canvas->GetRmlElementVisible(name) : 0);
             return 1;
         }
 
@@ -1629,29 +1646,26 @@ namespace ignite::lua
             const char *name = luaL_checkstring(state, 2);
             const char *text = luaL_checkstring(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
             {
                 canvas->SetRmlElementText(name, text);
-                return 0;
-            }
-            Ref<WidgetCanvas> owner;
-            if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
-            {
-                if (item->GetWidgetType() == WidgetType::Label)
-                {
-                    item->As<WidgetLabel>()->text = text;
-                }
-                else if (item->GetWidgetType() == WidgetType::Button)
-                {
-                    auto btn = item->As<WidgetButton>();
-                    if (btn->label) btn->label->text = text;
-                }
-                item->MarkLayoutDirty();
-                item->MarkPaintDirty();
-                if (owner && owner->GetRoot()) owner->GetRoot()->MarkLayoutDirty();
             }
             return 0;
+        }
+
+        int WidgetGetText(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const char *name = luaL_checkstring(state, 2);
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
+            {
+                const std::string text = canvas->GetRmlElementText(name);
+                lua_pushlstring(state, text.data(), text.size());
+                return 1;
+            }
+            lua_pushstring(state, "");
+            return 1;
         }
 
         int WidgetSetColor(lua_State *state)
@@ -1660,21 +1674,9 @@ namespace ignite::lua
             const char *name = luaL_checkstring(state, 2);
             const glm::vec4 color = ReadVec4(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
             {
                 canvas->SetRmlElementColor(name, color);
-                return 0;
-            }
-            Ref<WidgetCanvas> owner;
-            if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
-            {
-                if (item->GetWidgetType() == WidgetType::Label)
-                    item->As<WidgetLabel>()->style.color = color;
-                else
-                    item->baseStyle.backgroundColor = color;
-                item->MarkPaintDirty();
-                if (owner && owner->GetRoot()) owner->GetRoot()->MarkPaintDirty();
             }
             return 0;
         }
@@ -1685,17 +1687,9 @@ namespace ignite::lua
             const char *name = luaL_checkstring(state, 2);
             const glm::vec2 sz = ReadVec2(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
             {
                 canvas->SetRmlElementSize(name, sz);
-                return 0;
-            }
-            Ref<WidgetCanvas> owner;
-            if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
-            {
-                item->SetSize(sz);
-                if (owner && owner->GetRoot()) owner->GetRoot()->MarkLayoutDirty();
             }
             return 0;
         }
@@ -1706,17 +1700,9 @@ namespace ignite::lua
             const char *name = luaL_checkstring(state, 2);
             const glm::vec2 pos = ReadVec2(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity);
-            if (canvas && canvas->HasRmlDocument() && canvas->HasRmlElementId(name))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), name))
             {
                 canvas->SetRmlElementPosition(name, pos);
-                return 0;
-            }
-            Ref<WidgetCanvas> owner;
-            if (Ref<IWidgetItem> item = FindLuaWidgetItem(canvas, name, &owner))
-            {
-                item->SetPosition(pos);
-                if (owner && owner->GetRoot()) owner->GetRoot()->MarkLayoutDirty();
             }
             return 0;
         }
@@ -1728,7 +1714,7 @@ namespace ignite::lua
             const char *prop = luaL_checkstring(state, 3);
             const char *val = luaL_checkstring(state, 4);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), id))
             {
                 canvas->SetRmlElementStyle(id, prop, val);
             }
@@ -1742,7 +1728,7 @@ namespace ignite::lua
             const char *cls = luaL_checkstring(state, 3);
             const bool active = lua_toboolean(state, 4) != 0;
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), id))
             {
                 canvas->SetRmlElementClass(id, cls, active);
             }
@@ -1755,7 +1741,7 @@ namespace ignite::lua
             const char *id = luaL_checkstring(state, 2);
             const char *rml = luaL_checkstring(state, 3);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), id))
             {
                 canvas->SetRmlElementInnerRml(id, rml);
             }
@@ -1769,7 +1755,7 @@ namespace ignite::lua
             const char *attr = luaL_checkstring(state, 3);
             const char *val = luaL_checkstring(state, 4);
             Entity entity = ResolveEntity(ref->scene, ref->id);
-            if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), id))
             {
                 canvas->SetRmlElementAttribute(id, attr, val);
             }
@@ -1796,7 +1782,6 @@ namespace ignite::lua
             if (Ref<WidgetCanvas> canvas = GetLuaWidgetCanvas(ref->scene, entity))
             {
                 canvas->SetEnabled(enabled);
-                if (canvas->GetRoot()) canvas->GetRoot()->MarkLayoutDirty();
             }
             return 0;
         }
@@ -2009,6 +1994,7 @@ namespace ignite::lua
         if (name == "StaticMesh") { type = ComponentType::StaticMesh; return true; }
         if (name == "SkeletalMesh") { type = ComponentType::SkeletalMesh; return true; }
         if (name == "AudioSource") { type = ComponentType::AudioSource; return true; }
+        if (name == "AudioListener" || name == "AudioListenerComponent") { type = ComponentType::AudioListener; return true; }
         if (name == "Camera") { type = ComponentType::Camera; return true; }
         if (name == "DirectionalLight") { type = ComponentType::DirectionalLight; return true; }
         if (name == "PointLight") { type = ComponentType::PointLight; return true; }
@@ -2024,6 +2010,8 @@ namespace ignite::lua
         if (name == "NetworkIdentity") { type = ComponentType::NetworkIdentity; return true; }
         if (name == "PhysicsJoint" || name == "Joint") { type = ComponentType::PhysicsJoint; return true; }
         if (name == "ParticleSystem" || name == "Particle") { type = ComponentType::ParticleSystem; return true; }
+        if (name == "NavAgent") { type = ComponentType::NavAgent; return true; }
+        if (name == "Ragdoll") { type = ComponentType::Ragdoll; return true; }
         return false;
     }
 
@@ -2043,6 +2031,7 @@ namespace ignite::lua
         case ComponentType::StaticMesh:          return entity.HasComponent<StaticMeshComponent>();
         case ComponentType::SkeletalMesh:        return entity.HasComponent<SkeletalMeshComponent>();
         case ComponentType::AudioSource:         return entity.HasComponent<AudioSourceComponent>();
+        case ComponentType::AudioListener:       return entity.HasComponent<AudioListenerComponent>();
         case ComponentType::Camera:              return entity.HasComponent<CameraComponent>();
         case ComponentType::DirectionalLight:    return entity.HasComponent<DirectionalLightComponent>();
         case ComponentType::PointLight:          return entity.HasComponent<PointLightComponent>();
@@ -2058,6 +2047,8 @@ namespace ignite::lua
         case ComponentType::NetworkIdentity:     return entity.HasComponent<NetworkIdentityComponent>();
         case ComponentType::PhysicsJoint:        return entity.HasComponent<PhysicsJointComponent>();
         case ComponentType::ParticleSystem:      return entity.HasComponent<ParticleSystemComponent>();
+        case ComponentType::NavAgent:            return entity.HasComponent<NavAgentComponent>();
+        case ComponentType::Ragdoll:             return entity.HasComponent<RagdollComponent>();
         }
         return false;
     }
@@ -2115,6 +2106,7 @@ namespace ignite::lua
         case ComponentType::StaticMesh:          PushNewComponentRef<StaticMeshComponent>(state, ref->scene, ref->id, type, entity); return 1;
         case ComponentType::SkeletalMesh:        PushNewComponentRef<SkeletalMeshComponent>(state, ref->scene, ref->id, type, entity); return 1;
         case ComponentType::AudioSource:         PushNewComponentRef<AudioSourceComponent>(state, ref->scene, ref->id, type, entity); return 1;
+        case ComponentType::AudioListener:       PushNewComponentRef<AudioListenerComponent>(state, ref->scene, ref->id, type, entity); return 1;
         case ComponentType::Camera:              PushNewComponentRef<CameraComponent>(state, ref->scene, ref->id, type, entity); return 1;
         case ComponentType::DirectionalLight:    PushNewComponentRef<DirectionalLightComponent>(state, ref->scene, ref->id, type, entity); return 1;
         case ComponentType::PointLight:          PushNewComponentRef<PointLightComponent>(state, ref->scene, ref->id, type, entity); return 1;
@@ -2140,6 +2132,8 @@ namespace ignite::lua
             PushNewComponentRef<ParticleSystemComponent>(state, ref->scene, ref->id, type, entity);
             return 1;
         }
+        case ComponentType::NavAgent:            PushNewComponentRef<NavAgentComponent>(state, ref->scene, ref->id, type, entity); return 1;
+        case ComponentType::Ragdoll:             PushNewComponentRef<RagdollComponent>(state, ref->scene, ref->id, type, entity); return 1;
         }
         lua_pushnil(state);
         return 1;
@@ -2171,6 +2165,7 @@ namespace ignite::lua
         case ComponentType::StaticMesh:          if (entity.HasComponent<StaticMeshComponent>()) entity.RemoveComponent<StaticMeshComponent>(); break;
         case ComponentType::SkeletalMesh:        if (entity.HasComponent<SkeletalMeshComponent>()) entity.RemoveComponent<SkeletalMeshComponent>(); break;
         case ComponentType::AudioSource:         if (entity.HasComponent<AudioSourceComponent>()) entity.RemoveComponent<AudioSourceComponent>(); break;
+        case ComponentType::AudioListener:       if (entity.HasComponent<AudioListenerComponent>()) entity.RemoveComponent<AudioListenerComponent>(); break;
         case ComponentType::Camera:              if (entity.HasComponent<CameraComponent>()) entity.RemoveComponent<CameraComponent>(); break;
         case ComponentType::DirectionalLight:    if (entity.HasComponent<DirectionalLightComponent>()) entity.RemoveComponent<DirectionalLightComponent>(); break;
         case ComponentType::PointLight:          if (entity.HasComponent<PointLightComponent>()) entity.RemoveComponent<PointLightComponent>(); break;
@@ -2186,6 +2181,8 @@ namespace ignite::lua
         case ComponentType::NetworkIdentity:     if (entity.HasComponent<NetworkIdentityComponent>()) entity.RemoveComponent<NetworkIdentityComponent>(); break;
         case ComponentType::PhysicsJoint:        if (entity.HasComponent<PhysicsJointComponent>()) entity.RemoveComponent<PhysicsJointComponent>(); break;
         case ComponentType::ParticleSystem:      if (entity.HasComponent<ParticleSystemComponent>()) entity.RemoveComponent<ParticleSystemComponent>(); break;
+        case ComponentType::NavAgent:            if (entity.HasComponent<NavAgentComponent>()) entity.RemoveComponent<NavAgentComponent>(); break;
+        case ComponentType::Ragdoll:             if (entity.HasComponent<RagdollComponent>()) entity.RemoveComponent<RagdollComponent>(); break;
         }
         return 0;
     }
@@ -2476,6 +2473,8 @@ namespace ignite::lua
             if (strcmp(key, "state_elapsed") == 0) { lua_pushnumber(state, c.stateElapsed); return 1; }
             if (strcmp(key, "state_normalized") == 0) { lua_pushnumber(state, c.stateNormalized); return 1; }
             if (strcmp(key, "unique_animator") == 0) { lua_pushboolean(state, c.uniqueAnimator); return 1; }
+            if (strcmp(key, "has_root_motion") == 0) { lua_pushboolean(state, c.hasLastRootMotion); return 1; }
+            if (strcmp(key, "root_motion_delta") == 0) { PushVector(state, c.lastRootMotionDelta); return 1; }
             if (strcmp(key, "set_float") == 0) { lua_pushcfunction(state, SkeletalSetFloat); return 1; }
             if (strcmp(key, "set_bool") == 0) { lua_pushcfunction(state, SkeletalSetBool); return 1; }
             if (strcmp(key, "set_int") == 0) { lua_pushcfunction(state, SkeletalSetInt); return 1; }
@@ -2494,6 +2493,9 @@ namespace ignite::lua
             if (strcmp(key, "pan") == 0) { lua_pushnumber(state, c.pan); return 1; }
             if (strcmp(key, "loop") == 0) { lua_pushboolean(state, c.loop); return 1; }
             if (strcmp(key, "play_on_start") == 0) { lua_pushboolean(state, c.playOnStart); return 1; }
+            if (strcmp(key, "spatial") == 0) { lua_pushboolean(state, c.spatial); return 1; }
+            if (strcmp(key, "min_distance") == 0) { lua_pushnumber(state, c.minDistance); return 1; }
+            if (strcmp(key, "max_distance") == 0) { lua_pushnumber(state, c.maxDistance); return 1; }
             if (strcmp(key, "is_playing") == 0)
             {
                 auto sound = GetAudioSound(ref->scene, c);
@@ -2510,6 +2512,16 @@ namespace ignite::lua
             if (strcmp(key, "stop") == 0) { lua_pushcfunction(state, AudioSourceStop); return 1; }
             if (strcmp(key, "pause") == 0) { lua_pushcfunction(state, AudioSourcePause); return 1; }
             if (strcmp(key, "resume") == 0) { lua_pushcfunction(state, AudioSourceResume); return 1; }
+            break;
+        }
+        case ComponentType::AudioListener:
+        {
+            auto &c = entity.GetComponent<AudioListenerComponent>();
+            if (strcmp(key, "enabled") == 0) { lua_pushboolean(state, c.enabled); return 1; }
+            if (strcmp(key, "primary") == 0) { lua_pushboolean(state, c.primary); return 1; }
+            if (strcmp(key, "doppler_scale") == 0) { lua_pushnumber(state, c.dopplerScale); return 1; }
+            if (strcmp(key, "distance_factor") == 0) { lua_pushnumber(state, c.distanceFactor); return 1; }
+            if (strcmp(key, "rolloff_scale") == 0) { lua_pushnumber(state, c.rolloffScale); return 1; }
             break;
         }
         case ComponentType::Camera:
@@ -2620,6 +2632,7 @@ namespace ignite::lua
             if (strcmp(key, "set_visible") == 0) { lua_pushcfunction(state, WidgetSetVisible); return 1; }
             if (strcmp(key, "is_visible") == 0) { lua_pushcfunction(state, WidgetIsVisible); return 1; }
             if (strcmp(key, "set_text") == 0) { lua_pushcfunction(state, WidgetSetText); return 1; }
+            if (strcmp(key, "get_text") == 0) { lua_pushcfunction(state, WidgetGetText); return 1; }
             if (strcmp(key, "set_color") == 0) { lua_pushcfunction(state, WidgetSetColor); return 1; }
             if (strcmp(key, "set_size") == 0) { lua_pushcfunction(state, WidgetSetSize); return 1; }
             if (strcmp(key, "set_position") == 0) { lua_pushcfunction(state, WidgetSetPosition); return 1; }
@@ -2702,6 +2715,35 @@ namespace ignite::lua
             if (strcmp(key, "stop") == 0) { lua_pushcfunction(state, ParticleStop); return 1; }
             if (strcmp(key, "restart") == 0) { lua_pushcfunction(state, ParticleRestart); return 1; }
             if (strcmp(key, "set_preset") == 0) { lua_pushcfunction(state, ParticleSetPreset); return 1; }
+            break;
+        }
+        case ComponentType::NavAgent:
+        {
+            auto &c = entity.GetComponent<NavAgentComponent>();
+            if (strcmp(key, "radius") == 0) { lua_pushnumber(state, c.radius); return 1; }
+            if (strcmp(key, "height") == 0) { lua_pushnumber(state, c.height); return 1; }
+            if (strcmp(key, "max_speed") == 0) { lua_pushnumber(state, c.maxSpeed); return 1; }
+            if (strcmp(key, "acceleration") == 0) { lua_pushnumber(state, c.acceleration); return 1; }
+            if (strcmp(key, "stopping_distance") == 0) { lua_pushnumber(state, c.stoppingDistance); return 1; }
+            if (strcmp(key, "auto_rotate") == 0) { lua_pushboolean(state, c.autoRotate); return 1; }
+            if (strcmp(key, "use_root_motion") == 0) { lua_pushboolean(state, c.useRootMotion); return 1; }
+            if (strcmp(key, "angular_speed") == 0) { lua_pushnumber(state, c.angularSpeed); return 1; }
+            if (strcmp(key, "draw_debug") == 0) { lua_pushboolean(state, c.drawDebug); return 1; }
+            if (strcmp(key, "has_target") == 0) { lua_pushboolean(state, c.hasTarget); return 1; }
+            if (strcmp(key, "target_position") == 0) { PushVector(state, c.targetPosition); return 1; }
+            if (strcmp(key, "velocity") == 0) { PushVector(state, c.runtimeVelocity); return 1; }
+            if (strcmp(key, "desired_velocity") == 0) { PushVector(state, c.desiredVelocity); return 1; }
+            if (strcmp(key, "remaining_distance") == 0) { lua_pushnumber(state, c.remainingDistance); return 1; }
+            if (strcmp(key, "set_target") == 0) { lua_pushcfunction(state, NavAgentSetTarget); return 1; }
+            if (strcmp(key, "clear_target") == 0) { lua_pushcfunction(state, NavAgentClearTarget); return 1; }
+            break;
+        }
+        case ComponentType::Ragdoll:
+        {
+            auto &c = entity.GetComponent<RagdollComponent>();
+            if (strcmp(key, "active") == 0) { lua_pushboolean(state, c.active); return 1; }
+            if (strcmp(key, "blend_weight") == 0) { lua_pushnumber(state, c.blendWeight); return 1; }
+            if (strcmp(key, "total_mass") == 0) { lua_pushnumber(state, c.totalMass); return 1; }
             break;
         }
         }
@@ -2908,6 +2950,35 @@ namespace ignite::lua
                 return 0;
             }
             if (strcmp(key, "play_on_start") == 0) { c.playOnStart = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "spatial") == 0)
+            {
+                c.spatial = lua_toboolean(state, 3) != 0;
+                if (sound) sound->SetSpatial(c.spatial);
+                return 0;
+            }
+            if (strcmp(key, "min_distance") == 0)
+            {
+                c.minDistance = std::max(0.01f, static_cast<float>(luaL_checknumber(state, 3)));
+                if (c.maxDistance < c.minDistance) c.maxDistance = c.minDistance;
+                if (sound) sound->Set3DMinMaxDistance(c.minDistance, c.maxDistance);
+                return 0;
+            }
+            if (strcmp(key, "max_distance") == 0)
+            {
+                c.maxDistance = std::max(c.minDistance, static_cast<float>(luaL_checknumber(state, 3)));
+                if (sound) sound->Set3DMinMaxDistance(c.minDistance, c.maxDistance);
+                return 0;
+            }
+            break;
+        }
+        case ComponentType::AudioListener:
+        {
+            auto &c = entity.GetComponent<AudioListenerComponent>();
+            if (strcmp(key, "enabled") == 0) { c.enabled = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "primary") == 0) { c.primary = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "doppler_scale") == 0) { c.dopplerScale = std::max(0.0f, static_cast<float>(luaL_checknumber(state, 3))); return 0; }
+            if (strcmp(key, "distance_factor") == 0) { c.distanceFactor = std::max(0.001f, static_cast<float>(luaL_checknumber(state, 3))); return 0; }
+            if (strcmp(key, "rolloff_scale") == 0) { c.rolloffScale = std::max(0.0f, static_cast<float>(luaL_checknumber(state, 3))); return 0; }
             break;
         }
         case ComponentType::StaticMesh:
@@ -3117,6 +3188,30 @@ namespace ignite::lua
             if (strcmp(key, "end_size") == 0) { c.settings.endSize = ReadVec2(state, 3); return 0; }
             if (strcmp(key, "spawn_radius") == 0) { c.settings.spawnRadius = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
             if (strcmp(key, "velocity_alignment") == 0) { c.settings.velocityAlignment = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            break;
+        }
+        case ComponentType::NavAgent:
+        {
+            auto &c = entity.GetComponent<NavAgentComponent>();
+            if (strcmp(key, "radius") == 0) { c.radius = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "height") == 0) { c.height = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "max_speed") == 0) { c.maxSpeed = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "acceleration") == 0) { c.acceleration = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "stopping_distance") == 0) { c.stoppingDistance = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "auto_rotate") == 0) { c.autoRotate = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "use_root_motion") == 0) { c.useRootMotion = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "angular_speed") == 0) { c.angularSpeed = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "draw_debug") == 0) { c.drawDebug = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "has_target") == 0) { c.hasTarget = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "target_position") == 0) { c.targetPosition = ReadVector(state, 3); return 0; }
+            break;
+        }
+        case ComponentType::Ragdoll:
+        {
+            auto &c = entity.GetComponent<RagdollComponent>();
+            if (strcmp(key, "active") == 0) { c.active = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "blend_weight") == 0) { c.blendWeight = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "total_mass") == 0) { c.totalMass = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
             break;
         }
         }

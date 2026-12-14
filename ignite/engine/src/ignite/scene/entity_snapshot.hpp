@@ -64,6 +64,7 @@ namespace ignite
         std::optional<IrradianceVolumeComponent> irradianceVolume;
         std::optional<ReflectionProbeComponent>  reflectionProbe;
         std::optional<AudioSourceComponent>      audioSource;
+        std::optional<AudioListenerComponent>    audioListener;
         std::optional<ScriptComponent>         script;
         std::optional<LuaScriptComponent>      luaScript;
 
@@ -171,7 +172,16 @@ namespace ignite
             snap.reflectionProbe = entity.GetComponent<ReflectionProbeComponent>();
 
         if (entity.HasComponent<AudioSourceComponent>())
+        {
             snap.audioSource = entity.GetComponent<AudioSourceComponent>();
+            snap.audioSource->runtimeHasPrevPos = false;
+        }
+
+        if (entity.HasComponent<AudioListenerComponent>())
+        {
+            snap.audioListener = entity.GetComponent<AudioListenerComponent>();
+            snap.audioListener->runtimeHasPrevPos = false;
+        }
 
         if (entity.HasComponent<ScriptComponent>())
             snap.script = entity.GetComponent<ScriptComponent>();
@@ -298,6 +308,9 @@ namespace ignite
 
         if (snap.audioSource)
             e.AddOrReplaceComponent<AudioSourceComponent>(*snap.audioSource);
+
+        if (snap.audioListener)
+            e.AddOrReplaceComponent<AudioListenerComponent>(*snap.audioListener);
 
         if (snap.script)
             e.AddOrReplaceComponent<ScriptComponent>(*snap.script);

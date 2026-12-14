@@ -978,4 +978,75 @@ namespace ignite
             ++i;
         }
     }
+
+    void AnimatorEditor::DrawAnimatorControllerLayersTab(const Ref<AnimatorController> &animator, AssetManager *assetManager)
+    {
+        if (!animator || !assetManager)
+            return;
+
+        if (ImGui::Button("+ Add Layer##ac_add_layer", ImVec2(-1.0f, 0.0f)))
+        {
+            AnimLayer layer;
+            layer.name = std::format("Layer {}", animator->layers.size() + 1);
+            animator->layers.push_back(std::move(layer));
+            animator->SetDirtyFlag(true);
+        }
+
+        for (size_t i = 0; i < animator->layers.size(); )
+        {
+            AnimLayer &layer = animator->layers[i];
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::Separator();
+
+            bool removeLayer = false;
+            char nameBuf[128] = {};
+            std::strncpy(nameBuf, layer.name.c_str(), sizeof(nameBuf) - 1);
+            if (ImGui::InputText("Name##layer_name", nameBuf, sizeof(nameBuf)))
+            {
+                layer.name = nameBuf;
+                animator->SetDirtyFlag(true);
+            }
+
+            if (ImGui::Checkbox("Enabled##layer_en", &layer.enabled))
+                animator->SetDirtyFlag(true);
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Loop##layer_loop", &layer.loop))
+                animator->SetDirtyFlag(true);
+
+            const char *blendModes[] = { "Override", "Additive" };
+            int bmIdx = static_cast<int>(layer.blendMode);
+            if (ImGui::Combo("Blend Mode##layer_bm", &bmIdx, blendModes, IM_ARRAYSIZE(blendModes)))
+            {
+                layer.blendMode = static_cast<AnimLayerBlendMode>(bmIdx);
+                animator->SetDirtyFlag(true);
+            }
+
+            if (ImGui::SliderFloat("Weight##layer_w", &layer.weight, 0.0f, 1.0f))
+                animator->SetDirtyFlag(true);
+
+            AssetHandle clipH = layer.clipHandle;
+            const std::string clipLabel = (clipH != AssetHandle(0)) ? assetManager->GetAssetDisplayName(clipH) : "Drop Animation Clip";
+            if (UI::DrawAssetDropTarget("Clip", clipLabel.c_str(), { AssetType::SkeletalAnimation }, &clipH, assetManager))
+            {
+                layer.clipHandle = clipH;
+                animator->SetDirtyFlag(true);
+            }
+
+            ImGui::TextDisabled("Masked Joints: %zu (0 = Full Body)", layer.maskedJoints.size());
+
+            if (ImGui::Button("Remove Layer##layer_rm", ImVec2(-1.0f, 0.0f)))
+                removeLayer = true;
+
+            ImGui::PopID();
+            if (removeLayer)
+            {
+                animator->layers.erase(animator->layers.begin() + static_cast<ptrdiff_t>(i));
+                animator->SetDirtyFlag(true);
+            }
+            else
+            {
+                ++i;
+            }
+        }
+    }
 }

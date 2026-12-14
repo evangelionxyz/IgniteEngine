@@ -42,8 +42,10 @@ namespace ignite
         void UpdateSphericalPosition();
         void HandleOrbit(float deltaTime);
         void HandleFly(float deltaTime);
+        void HandleFlyAltOrbit(float deltaTime, const glm::vec3 &orbitPivot, bool hasOrbitPivot);
         void HandlePan(float deltaTime);
         void HandleZoom(float deltaTime);
+        bool IsAltOrbitActive() const { return m_AltOrbitActive; }
         void ApplyInertia(float deltaTime);
         void UpdateCameraPosition(float deltaTime);
 
@@ -93,7 +95,8 @@ namespace ignite
         float m_FocusDistance = 1.0f;
         float m_FocusSpeed = 8.0f;
         bool m_FocusActive = false;
-        NavigationMode m_NavigationMode = NavigationMode::Orbit;
+        bool m_AltOrbitActive = false;
+        NavigationMode m_NavigationMode = NavigationMode::Fly;
         EditorViewPreset m_ViewPreset = EditorViewPreset::Perspective;
 
         std::string m_Name;

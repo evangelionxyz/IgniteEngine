@@ -495,7 +495,7 @@ namespace ignite
             mainCB.fullRes = glm::vec2(static_cast<float>(m_FullWidth), static_cast<float>(m_FullHeight));
             mainCB.halfRes = glm::uvec2(m_HalfWidth, m_HalfHeight);
             mainCB.maxDepthMip = (m_DepthMipCount > 0u) ? (m_DepthMipCount - 1u) : 0u;
-            mainCB.noiseIndex = settings.taaProperties.enable ? static_cast<uint32_t>(taaFrameIndex % 64u) : 0u;
+            mainCB.noiseIndex = settings.sampleMethod == SampleMethod::TAA ? static_cast<uint32_t>(taaFrameIndex % 64u) : 0u;
             mainCB.effectRadius = radius;
             mainCB.falloffRange = 0.615f;
             mainCB.radiusMultiplier = 1.457f;

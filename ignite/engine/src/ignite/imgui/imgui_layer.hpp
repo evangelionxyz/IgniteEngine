@@ -14,6 +14,7 @@
 #include "ignite/core/buffer.hpp"
 
 #include <SDL3/SDL.h>
+#include <mutex>
 
 namespace ignite
 {
@@ -56,6 +57,7 @@ namespace ignite
         void BeginFrame();
         void EndFrame(RenderTarget *framebuffer, bool clearTarget = false);
         void RenderPlatformWindows();
+        void SyncImeOnMainThread();
 
         void PollEvent(const SDL_Event &event);
 
@@ -90,6 +92,14 @@ namespace ignite
 
         ImGuiStyle m_OriginalStyle;
         float m_CurrentDPIScale = 1.0f;
+
+        static void PlatformSetImeData(ImGuiContext *ctx, ImGuiViewport *viewport, ImGuiPlatformImeData *data);
+
+        std::mutex m_ImeMutex;
+        ImGuiPlatformImeData m_PendingImeData = {};
+        bool m_PendingImeDirty = false;
+        SDL_Window *m_ImeWindow = nullptr;
+        static ImGuiLayer *s_ImeInstance;
     };
 }
 

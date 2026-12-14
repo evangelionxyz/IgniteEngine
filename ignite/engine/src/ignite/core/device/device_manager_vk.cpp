@@ -270,10 +270,31 @@ namespace ignite
             return false;
         }
 
+        if (nriGetInterface(*m_Device, NRI_INTERFACE(nri::UpscalerInterface), &m_UpscalerNRI) == nri::Result::SUCCESS)
+        {
+            m_HasUpscalerInterface = true;
+            LOG_INFO("[Vulkan Device] NRI UpscalerInterface ready (FSR supported: {})",
+                m_UpscalerNRI.IsUpscalerSupported(*m_Device, nri::UpscalerType::FSR));
+        }
+        else
+        {
+            m_HasUpscalerInterface = false;
+            LOG_WARN("[Vulkan Device] NRI UpscalerInterface unavailable");
+        }
+
         if (m_NRI.GetQueue(*m_Device, nri::QueueType::GRAPHICS, 0, m_NriGraphicsQueue) != nri::Result::SUCCESS)
         {
             LOG_ERROR("Failed to get NRI graphics queue");
             return false;
+        }
+
+        if (m_DeviceParameters.enableComputeQueue)
+        {
+            m_NRI.GetQueue(*m_Device, nri::QueueType::COMPUTE, 0, m_NriComputeQueue);
+        }
+        if (m_DeviceParameters.enableCopyQueue)
+        {
+            m_NRI.GetQueue(*m_Device, nri::QueueType::COPY, 0, m_NriCopyQueue);
         }
 
         const auto &devDesc = m_NRI.GetDeviceDesc(*m_Device);
@@ -1533,6 +1554,8 @@ namespace ignite
             .setFragmentStoresAndAtomics(supportedFeatures.fragmentStoresAndAtomics)
             .setDualSrcBlend(supportedFeatures.dualSrcBlend)
             .setVertexPipelineStoresAndAtomics(supportedFeatures.vertexPipelineStoresAndAtomics)
+            .setMultiDrawIndirect(supportedFeatures.multiDrawIndirect)
+            .setDrawIndirectFirstInstance(supportedFeatures.drawIndirectFirstInstance)
             .setDepthClamp(m_DepthClampSupported)
             .setMultiViewport(m_MultiViewportSupported);
 
@@ -1566,6 +1589,7 @@ namespace ignite
             .setVulkanMemoryModel(vulkan12PhysicalFeatures.vulkanMemoryModel)
             .setVulkanMemoryModelDeviceScope(vulkan12PhysicalFeatures.vulkanMemoryModelDeviceScope)
             .setStorageBuffer8BitAccess(vulkan12PhysicalFeatures.storageBuffer8BitAccess)
+            .setDrawIndirectCount(vulkan12PhysicalFeatures.drawIndirectCount)
             .setBufferDeviceAddress(accelStructSupported ? vulkan12PhysicalFeatures.bufferDeviceAddress : VK_FALSE);
 
         if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1)

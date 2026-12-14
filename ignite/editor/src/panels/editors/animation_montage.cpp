@@ -18,7 +18,7 @@
 namespace ignite
 {
     void AnimationMontageEditor::Draw(const Ref<AnimationMontage> &montage, AssetManager *assetManager,
-        UI::EditorSceneData &sceneData, AnimationMontageEditorState &state, float deltaTime)
+        UI::EditorSceneData &sceneData, AnimationMontageEditorState &state, float deltaTime, bool showInspectorInline)
     {
         if (!montage || !assetManager)
             return;
@@ -68,7 +68,8 @@ namespace ignite
         state.previewColumnWidth = std::clamp(state.previewColumnWidth, minLeftWidth, maxLeftWidth);
 
         // ==== Left Column: Viewport + Timeline ====
-        ImGui::BeginChild("##montage_left", ImVec2(state.previewColumnWidth, 0.0f), ImGuiChildFlags_None);
+        const float leftColWidth = showInspectorInline ? state.previewColumnWidth : 0.0f;
+        ImGui::BeginChild("##montage_left", ImVec2(leftColWidth, 0.0f), ImGuiChildFlags_None);
         {
             const float minViewportH = 120.0f;
             const float minTimelineH = 100.0f;
@@ -142,6 +143,9 @@ namespace ignite
         }
         ImGui::EndChild();
 
+        if (!showInspectorInline)
+            return;
+
         // Horizontal splitter
         ImGui::SameLine(0.0f, 0.0f);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.20f, 0.20f, 1.0f));
@@ -163,6 +167,30 @@ namespace ignite
 
         // ==== Right Column: Settings, Notify Callbacks, Body Part Selector ====
         ImGui::BeginChild("##montage_right", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
+        {
+            DrawInspector(montage, assetManager, state);
+        }
+        ImGui::EndChild();
+    }
+
+    void AnimationMontageEditor::DrawInspector(const Ref<AnimationMontage> &montage, AssetManager *assetManager,
+        AnimationMontageEditorState &state)
+    {
+        if (!montage || !assetManager)
+            return;
+
+        Ref<SkeletalAnimation> linkedAnim = nullptr;
+        if (montage->GetAnimationHandle() != AssetHandle(0))
+            linkedAnim = assetManager->GetAsset<SkeletalAnimation>(montage->GetAnimationHandle());
+
+        Ref<Skeleton> skeleton = nullptr;
+        if (montage->GetSkeletonHandle() != AssetHandle(0))
+            skeleton = assetManager->GetAsset<Skeleton>(montage->GetSkeletonHandle());
+
+        const float totalDuration = (linkedAnim && linkedAnim->duration > 0.0f)
+            ? linkedAnim->duration / std::max(linkedAnim->ticksPerSeconds, 0.0001f)
+            : 0.0f;
+
         {
             if (ImGui::BeginTabBar("##montage_tabs"))
             {
@@ -337,6 +365,5 @@ namespace ignite
                 ImGui::EndTabBar();
             }
         }
-        ImGui::EndChild();
     }
 }

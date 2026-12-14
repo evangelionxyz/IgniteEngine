@@ -9,6 +9,7 @@
 #include "panels/content_browser_panel.hpp"
 #include "panels/asset_importer_panel.hpp"
 #include "panels/asset_editor_panel.hpp"
+#include "panels/inspector/inspector_panel.hpp"
 #include "ignite/asset/asset_worker.hpp"
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/asset_importer.hpp"
@@ -140,6 +141,7 @@ namespace ignite
         app->PushLayer(m_AssetEditorPanel);
 
         AddContentBrowserPanel();
+        AddInspectorPanel();
 
         AssetWorker::SetStatusCallback([this](std::string_view status, float progress)
         {
@@ -240,6 +242,128 @@ namespace ignite
         if (m_ActiveProject)
         {
             panel->LoadProjectFiles();
+        }
+    }
+
+    void EditorLayer::AddInspectorPanel()
+    {
+        if (GetOpenInspectorCount() >= InspectorPanel::kMaxInspectorPanels)
+        {
+            return;
+        }
+
+        const uint32_t panelId = m_NextInspectorPanelId++;
+        const uint32_t panelNumber = GetOpenInspectorCount() + 1;
+        const std::string panelTitle = panelNumber == 1
+            ? std::format("Inspector###Inspector_{}", panelId)
+            : std::format("Inspector {}###Inspector_{}", panelNumber, panelId);
+
+        auto panel = new InspectorPanel(panelTitle.c_str(), this);
+        panel->SetTarget(m_ActiveInspectorTarget);
+        Application::GetInstance()->PushLayer(panel);
+
+        m_InspectorPanels.push_back(panel);
+    }
+
+    void EditorLayer::QueueAddInspectorPanel()
+    {
+        if ((GetOpenInspectorCount() + m_PendingInspectorPanelsToAdd) < InspectorPanel::kMaxInspectorPanels)
+        {
+            ++m_PendingInspectorPanelsToAdd;
+        }
+    }
+
+    void EditorLayer::UnregisterInspectorPanel(InspectorPanel *panel)
+    {
+        if (!panel)
+            return;
+        auto it = std::ranges::find(m_InspectorPanels, panel);
+        if (it != m_InspectorPanels.end())
+        {
+            m_InspectorPanels.erase(it);
+        }
+        m_InspectorPanelsPendingRemoval.erase(panel);
+    }
+
+    uint32_t EditorLayer::GetOpenInspectorCount() const
+    {
+        uint32_t openCount = 0;
+        for (InspectorPanel *panel : m_InspectorPanels)
+        {
+            if (panel && panel->IsOpen())
+            {
+                ++openCount;
+            }
+        }
+        return openCount;
+    }
+
+    bool EditorLayer::HasFocusedInspectorPanel() const
+    {
+        for (InspectorPanel *panel : m_InspectorPanels)
+        {
+            if (panel && panel->IsOpen() && panel->IsFocused())
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool EditorLayer::IsAnyInspectorInteractingWithAsset(AssetHandle handle) const
+    {
+        if (handle == AssetHandle(0))
+            return false;
+        for (InspectorPanel *panel : m_InspectorPanels)
+        {
+            if (panel && panel->IsOpen() && panel->WasInteractingWithAsset(handle))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool EditorLayer::IsAnyInspectorShowingAsset(AssetHandle handle) const
+    {
+        if (handle == AssetHandle(0))
+            return false;
+        for (const InspectorPanel *panel : m_InspectorPanels)
+        {
+            if (panel && panel->IsInspectingAsset(handle))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void EditorLayer::SetActiveInspectorEntity(UUID entityUUID)
+    {
+        m_ActiveInspectorTarget = InspectorTarget::ForEntity(entityUUID);
+    }
+
+    void EditorLayer::SetActiveInspectorAsset(AssetHandle assetHandle)
+    {
+        if (assetHandle != AssetHandle(0))
+        {
+            m_ActiveInspectorTarget = InspectorTarget::ForAsset(assetHandle);
+        }
+    }
+
+    void EditorLayer::ClearActiveInspectorTargetIfAsset(AssetHandle assetHandle)
+    {
+        if (m_ActiveInspectorTarget.kind == InspectorTargetKind::AssetEditor && m_ActiveInspectorTarget.assetHandle == assetHandle)
+        {
+            if (m_ScenePanel)
+            {
+                Entity sel = m_ScenePanel->GetSelectedEntity();
+                m_ActiveInspectorTarget = sel.IsValid() ? InspectorTarget::ForEntity(sel.GetUUID()) : InspectorTarget{};
+            }
+            else
+            {
+                m_ActiveInspectorTarget = {};
+            }
         }
     }
 
@@ -348,6 +472,37 @@ namespace ignite
                 AddContentBrowserPanel();
                 --m_PendingContentBrowserPanelsToAdd;
             }
+        }
+
+        // Manage multi-instance Inspector panels (up to InspectorPanel::kMaxInspectorPanels = 10)
+        for (int i = static_cast<int>(m_InspectorPanels.size()) - 1; i >= 0; --i)
+        {
+            InspectorPanel *panel = m_InspectorPanels[static_cast<size_t>(i)];
+            if (panel == nullptr)
+            {
+                m_InspectorPanels.erase(m_InspectorPanels.begin() + i);
+                continue;
+            }
+
+            if (!panel->IsOpen())
+            {
+                if (m_InspectorPanelsPendingRemoval.insert(panel).second)
+                {
+                    if (auto it = std::ranges::find(m_InspectorPanels, panel);
+                        it != m_InspectorPanels.end())
+                    {
+                        m_InspectorPanels.erase(it);
+                        Application::GetInstance()->PopLayer(panel);
+                    }
+                    m_InspectorPanelsPendingRemoval.erase(panel);
+                }
+            }
+        }
+
+        while (m_PendingInspectorPanelsToAdd > 0 && GetOpenInspectorCount() < InspectorPanel::kMaxInspectorPanels)
+        {
+            AddInspectorPanel();
+            --m_PendingInspectorPanelsToAdd;
         }
 
         AssetManager::GetInstance()->OnUpdate(deltaTime);
@@ -1235,6 +1390,10 @@ namespace ignite
                 {
                     m_SceneRenderer->sceneRenderSettings.showGIProbes = !m_SceneRenderer->sceneRenderSettings.showGIProbes;
                 }
+                if (ImGui::MenuItem("Show NavMesh", nullptr, m_SceneRenderer->sceneRenderSettings.showNavMesh))
+                {
+                    m_SceneRenderer->sceneRenderSettings.showNavMesh = !m_SceneRenderer->sceneRenderSettings.showNavMesh;
+                }
 
                 if (ImGui::BeginMenu("Debug Mode"))
                 {
@@ -1317,6 +1476,12 @@ namespace ignite
                 if (ImGui::MenuItem("Add Content Browser", nullptr, false, canAddContentBrowser))
                 {
                     ++m_PendingContentBrowserPanelsToAdd;
+                }
+
+                const bool canAddInspector = (GetOpenInspectorCount() + m_PendingInspectorPanelsToAdd) < InspectorPanel::kMaxInspectorPanels;
+                if (ImGui::MenuItem("Add Inspector", nullptr, false, canAddInspector))
+                {
+                    ++m_PendingInspectorPanelsToAdd;
                 }
 
                 ImGui::MenuItem("UI Showcase", nullptr, &m_State.uiShowcaseWindow);
@@ -1535,6 +1700,14 @@ namespace ignite
             }
             ImGui::EndDisabled();
 
+            ImGui::SameLine();
+            ImGui::BeginDisabled((GetOpenInspectorCount() + m_PendingInspectorPanelsToAdd) >= InspectorPanel::kMaxInspectorPanels);
+            if (UI::Button("Inspector", UI::ButtonVariant::Outline, UI::ButtonSize::Small, ImVec2(0.0f, 24.0f), ICON_LC_PLUS))
+            {
+                ++m_PendingInspectorPanelsToAdd;
+            }
+            ImGui::EndDisabled();
+
             if (m_ActiveScene && m_ActiveProject && !m_State.isLoading && m_CachedAllSceneAssetsReady && IsSceneGIOutOfDate(m_ActiveScene.get()))
             {
                 ImGui::SameLine();
@@ -1713,7 +1886,7 @@ namespace ignite
                 }
                 ImGui::EndChild();
                 ImGui::PopStyleVar(2);
-                
+
 
                 ImGui::Separator();
                 if (ImGui::BeginChild("ScrollingRegion", ImVec2(0, 0), false, ImGuiWindowFlags_HorizontalScrollbar))
@@ -2363,6 +2536,8 @@ namespace ignite
         {
             SetActiveScene(playScene);
             m_ActiveScene->OnStart(ESceneState::Play);
+            if (m_SceneRenderer)
+                m_SceneRenderer->ResetTemporalHistory();
         }
     }
 
@@ -2377,6 +2552,8 @@ namespace ignite
         InputSystem::ResetCursorState();
 
         SetActiveScene(m_EditorScene);
+        if (m_SceneRenderer)
+            m_SceneRenderer->ResetTemporalHistory();
     }
 
     void EditorLayer::OnSceneSimulate()
@@ -2406,6 +2583,8 @@ namespace ignite
         {
             SetActiveScene(simScene);
             m_ActiveScene->OnStart(ESceneState::Simulate);
+            if (m_SceneRenderer)
+                m_SceneRenderer->ResetTemporalHistory();
         }
     }
 
@@ -2885,127 +3064,121 @@ namespace ignite
     void EditorLayer::UIProjectCreation()
     {
         ImGui::SetNextWindowSizeConstraints({ 640.0f, 320.0f }, { 640.0f, 320.0f });
-        if (!ImGui::BeginPopupModal("New Project", nullptr, ImGuiWindowFlags_NoResize))
+        if (ImGui::BeginPopupModal("New Project", nullptr, ImGuiWindowFlags_NoResize))
         {
-            return;
-        }
+            ImGui::Text("Create a brand new project");
+            ImGui::Separator();
 
-        ImGui::Text("Create a brand new project");
-        ImGui::Separator();
+            static char nameBuffer[128] = { };
 
-        static char nameBuffer[128] = {};
-
-        // Use a simple two-column table for labels and controls
-        if (ImGui::BeginTable("proj_create_table", 2, ImGuiTableFlags_SizingStretchProp))
-        {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text("Project Name");
-            ImGui::TableNextColumn();
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::InputText("##ProjectName", nameBuffer, sizeof(nameBuffer)))
+            // Use a simple two-column table for labels and controls
+            if (ImGui::BeginTable("proj_create_table", 2, ImGuiTableFlags_SizingStretchProp))
             {
-                m_State.projectCreateInfo.name = std::string(nameBuffer);
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("Project Name");
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-1);
+                if (ImGui::InputText("##ProjectName", nameBuffer, sizeof(nameBuffer)))
+                {
+                    m_State.projectCreateInfo.name = std::string(nameBuffer);
+                }
+
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("Location");
+                ImGui::TableNextColumn();
+
+                // Path input with Browse button
+                ImGui::PushItemWidth(-120);
+                std::string pathStr = m_State.projectCreateInfo.filepath.generic_string();
+
+                std::array<char, 1024> pathBuf = { };
+                if (!pathStr.empty())
+                {
+                    strncpy(pathBuf.data(), pathStr.c_str(), sizeof(pathBuf) - 1);
+                }
+
+                if (ImGui::InputText("##ProjectLocation", pathBuf.data(), sizeof(pathBuf)))
+                {
+                    m_State.projectCreateInfo.filepath = pathBuf.data();
+                }
+
+                ImGui::PopItemWidth();
+                ImGui::SameLine();
+                if (ImGui::Button("Browse"))
+                {
+                    std::string filepath = FileDialogs::SelectFolder();
+                    if (!filepath.empty())
+                    {
+                        m_State.projectCreateInfo.filepath = std::filesystem::path(filepath) / m_State.projectCreateInfo.name;
+                    }
+                }
+
+                ImGui::EndTable();
             }
 
             ImGui::Spacing();
+            ImGui::TextWrapped("Note: A sample `Game.cs` will only be created when no scripts exist for the project. Existing user scripts will not be overwritten.");
 
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text("Location");
-            ImGui::TableNextColumn();
+            // Actions
+            const bool isProjectPathValid = !m_State.projectCreateInfo.filepath.empty() && !m_State.projectCreateInfo.name.empty();
 
-            // Path input with Browse button
-            ImGui::PushItemWidth(-120);
-            std::string pathStr = m_State.projectCreateInfo.filepath.generic_string();
+            ImGui::Separator();
 
-            std::array<char, 1024> pathBuf = {};
-            if (!pathStr.empty())
+            ImGui::Spacing();
+
+            ImGui::BeginDisabled(!isProjectPathValid);
+            ImGui::SameLine(ImGui::GetWindowWidth() - 220);
+            if (ImGui::Button("Create", ImVec2(100, 0)))
             {
-                strncpy(pathBuf.data(), pathStr.c_str(), sizeof(pathBuf) - 1);
-            }
-
-            if (ImGui::InputText("##ProjectLocation", pathBuf.data(), sizeof(pathBuf)))
-            {
-                m_State.projectCreateInfo.filepath = pathBuf.data();
-            }
-
-            ImGui::PopItemWidth();
-            ImGui::SameLine();
-            if (ImGui::Button("Browse"))
-            {
-                std::string filepath = FileDialogs::SelectFolder();
-                if (!filepath.empty())
+                // Close current project before creating new one
+                if (m_ActiveProject)
                 {
-                    m_State.projectCreateInfo.filepath = std::filesystem::path(filepath) / m_State.projectCreateInfo.name;
+                    CloseProject();
                 }
-            }
 
-            ImGui::EndTable();
-        }
+                const std::string projName = m_State.projectCreateInfo.name;
+                const std::filesystem::path parentDir = m_State.projectCreateInfo.filepath.parent_path();
 
-        ImGui::Spacing();
-        ImGui::TextWrapped("Note: A sample `Game.cs` will only be created when no scripts exist for the project. Existing user scripts will not be overwritten.");
-
-        ImGui::Spacing();
-
-        // Actions
-        const bool isProjectPathValid = !m_State.projectCreateInfo.filepath.empty() && !m_State.projectCreateInfo.name.empty();
-
-        ImGui::Separator();
-
-        ImGui::Spacing();
-
-        ImGui::BeginDisabled(!isProjectPathValid);
-        ImGui::SameLine(ImGui::GetWindowWidth() - 220);
-        if (ImGui::Button("Create", ImVec2(100, 0)))
-        {
-            // Close current project before creating new one
-            if (m_ActiveProject)
-            {
-                CloseProject();
-            }
-
-            const std::string projName = m_State.projectCreateInfo.name;
-            const std::filesystem::path parentDir = m_State.projectCreateInfo.filepath.parent_path();
-
-            AssetWorker::SubmitJob([this, projName, parentDir]()
-            {
-                if (Ref<Project> newProject = Project::New(projName, parentDir))
+                AssetWorker::SubmitJob([ this, projName, parentDir ]()
                 {
-                    // Submit to main thread to sync
-                    Application::SubmitToMainThread([this, newProject]()
+                    if (Ref<Project> newProject = Project::New(projName, parentDir))
                     {
-                        m_ActiveProject = newProject;
-                        m_CurrentProjectFilepath = newProject->GetFilepath();
+                        // Submit to main thread to sync
+                        Application::SubmitToMainThread([ this, newProject ]()
+                        {
+                            m_ActiveProject = newProject;
+                            m_CurrentProjectFilepath = newProject->GetFilepath();
 
-                        // clear modal inputs
-                        m_State.projectCreateInfo.filepath.clear();
-                        m_State.projectCreateInfo.name.clear();
-                        memset(nameBuffer, 0, sizeof(nameBuffer));
+                            // clear modal inputs
+                            m_State.projectCreateInfo.filepath.clear();
+                            m_State.projectCreateInfo.name.clear();
+                            memset(nameBuffer, 0, sizeof(nameBuffer));
 
-                        OnOpenProject();
-                    });
-                }
-            });
+                            OnOpenProject();
+                        });
+                    }
+                });
 
-            ImGui::CloseCurrentPopup();
+                ImGui::CloseCurrentPopup();
+            }
+
+            ImGui::EndDisabled();
+
+            ImGui::SameLine(ImGui::GetWindowWidth() - 110);
+            if (ImGui::Button("Cancel", ImVec2(100, 0)))
+            {
+                m_State.projectCreateInfo.filepath.clear();
+                m_State.projectCreateInfo.name.clear();
+                memset(nameBuffer, 0, sizeof(nameBuffer));
+                ImGui::CloseCurrentPopup();
+            }
+
+            ImGui::EndPopup();
         }
-
-        ImGui::EndDisabled();
-
-        ImGui::SameLine(ImGui::GetWindowWidth() - 110);
-        if (ImGui::Button("Cancel", ImVec2(100, 0)))
-        {
-            m_State.projectCreateInfo.filepath.clear();
-            m_State.projectCreateInfo.name.clear();
-            memset(nameBuffer, 0, sizeof(nameBuffer));
-            ImGui::CloseCurrentPopup();
-        }
-
-        ImGui::EndPopup();
     }
 
     void EditorLayer::UISettings()
@@ -3690,6 +3863,7 @@ namespace ignite
                 UI::DrawCheckbox("Bounding Box", &renderSettings.showBoundingBox);
                 UI::DrawCheckbox("Physics Collider", &renderSettings.showPhysicsCollider);
                 UI::DrawCheckbox("Entity Names", &renderSettings.showEntityNames);
+                UI::DrawCheckbox("NavMesh Overlay", &renderSettings.showNavMesh);
                 ImGui::TreePop();
             }
 
@@ -3705,13 +3879,16 @@ namespace ignite
                         settingsChanged = true;
                     }
 
-                    if (renderSettings.sampleMethod == SampleMethod::TAA)
+                    switch (renderSettings.sampleMethod)
                     {
+                    case SampleMethod::NONE:
+                    default: break;
+
+                    case SampleMethod::TAA:
                         if (UI::DrawFloatControl("Blend Factor", &renderSettings.taaProperties.blendFactor, 0.01f, 0.02f, 1.0f, 0.10f))
                             settingsChanged = true;
-                    }
-                    else if (renderSettings.sampleMethod == SampleMethod::MSAA)
-                    {
+                        break;
+                    case SampleMethod::MSAA:
                         if (UI::DrawIntControl("Samples", &renderSettings.msaaProperties.sampleCount, 1, 2, 8))
                         {
                             if (renderSettings.msaaProperties.sampleCount <= 2) renderSettings.msaaProperties.sampleCount = 2;
@@ -3719,15 +3896,15 @@ namespace ignite
                             else renderSettings.msaaProperties.sampleCount = 8;
                             settingsChanged = true;
                         }
-                    }
-                    else if (renderSettings.sampleMethod == SampleMethod::FXAA)
-                    {
+                        break;
+                    case SampleMethod::FXAA:
                         if (UI::DrawFloatControl("Subpixel Quality", &renderSettings.fxaaProperties.subpixQuality, 0.02f, 0.0f, 1.0f, 0.75f))
                             settingsChanged = true;
                         if (UI::DrawFloatControl("Edge Threshold", &renderSettings.fxaaProperties.edgeThreshold, 0.01f, 0.063f, 0.333f, 0.125f))
                             settingsChanged = true;
                         if (UI::DrawFloatControl("Min Threshold", &renderSettings.fxaaProperties.edgeThresholdMin, 0.005f, 0.015f, 0.0833f, 0.0417f))
                             settingsChanged = true;
+                        break;
                     }
 
                     if (settingsChanged)
@@ -3745,6 +3922,7 @@ namespace ignite
                 {
                     if (UI::DrawFloatControl("Factor", &renderSettings.renderScale, 0.025f, 0.25f, 1.0f, 1.0f))
                         settingsChanged = true;
+
                     if (UI::DrawButtonWithColumn("", "Apply"))
                     {
                         m_State.gameplayRequestToResize = true;
@@ -3756,11 +3934,23 @@ namespace ignite
 
                 if (ImGui::TreeNodeEx("Shading"))
                 {
-                    static const char *renderModeLabels[] = {
-                        "Color", "Diffuse", "Normals", "Metallic", "Roughness",
-                        "Subsurface", "Transmission", "Coat", "Fuzz",
-                        "GI Diffuse", "GI Specular", "AO", "Probe Weights"
+                    static const char *renderModeLabels[] =
+                    {
+                        "Color",
+                        "Diffuse",
+                        "Normals",
+                        "Metallic",
+                        "Roughness",
+                        "Subsurface",
+                        "Transmission",
+                        "Coat",
+                        "Fuzz",
+                        "GI Diffuse",
+                        "GI Specular",
+                        "AO",
+                        "Probe Weights"
                     };
+
                     static const char *debugShadowLabels[] = { "Off", "Cascade Colors", "Shadow Term" };
                     static const char *tonemapLabels[] = { "Reinhard", "Uncharted2", "ACES Filmic" };
                     static const char *fillModeLabels[]{ "Solid", "Wireframe" };

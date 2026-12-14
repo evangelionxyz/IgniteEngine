@@ -15,8 +15,11 @@ namespace ignite
 
     void BatchBuilder::Submit(const BatchKey &key, nri::Buffer *vertexBuffer, nri::Buffer *indexBuffer,
         const Ref<BindingSet> &meshBindingSet, const Ref<BindingSet> &materialBindingSet, const Ref<GraphicsPipeline> &pipeline,
-        uint32_t indexCount, uint32_t objectIndex, uint32_t vertexStride, float distSq)
+        uint32_t indexCount, uint32_t objectIndex, uint32_t vertexStride, float distSq, const AABB *worldAABB)
     {
+        const AABB defaultAABB = AABB::FromMinMax(glm::vec3(-1e6f), glm::vec3(1e6f));
+        const AABB resolvedAABB = worldAABB ? *worldAABB : defaultAABB;
+
         auto it = m_Map.find(key);
         if (it == m_Map.end())
         {
@@ -30,12 +33,14 @@ namespace ignite
             batch.indexCount = indexCount;
             batch.sortDistSq = distSq;
             batch.objectIndices.push_back(objectIndex);
+            batch.instanceAABBs.push_back(resolvedAABB);
             m_Map.emplace(key, std::move(batch));
         }
         else
         {
             it->second.sortDistSq = std::min(it->second.sortDistSq, distSq);
             it->second.objectIndices.push_back(objectIndex);
+            it->second.instanceAABBs.push_back(resolvedAABB);
         }
     }
 

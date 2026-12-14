@@ -63,7 +63,36 @@ namespace ignite
         {
             Scope<filewatch::FileWatch<std::string>> watcher;
             uint32_t refCount = 0;
+            fs::file_time_type startedAt{};
         };
+
+        struct FileFingerprint
+        {
+            fs::file_time_type writeTime{};
+            uintmax_t fileSize = 0;
+
+            bool operator==(const FileFingerprint &other) const = default;
+        };
+
+        bool ReadFileFingerprint(const fs::path &path, FileFingerprint &out)
+        {
+            std::error_code ec;
+            const fs::file_time_type writeTime = fs::last_write_time(path, ec);
+            if (ec)
+                return false;
+            const uintmax_t size = fs::file_size(path, ec);
+            if (ec)
+                return false;
+            out.writeTime = writeTime;
+            out.fileSize = size;
+            return true;
+        }
+
+        bool ShouldSkipSeedDirectory(const fs::path &dirPath)
+        {
+            const std::string name = ToLower(dirPath.filename().string());
+            return name == ".git" || name == ".vs" || name == ".cache" || name == "bin" || name == "obj";
+        }
 
         struct PendingEvent
         {
@@ -80,7 +109,7 @@ namespace ignite
 
             std::vector<std::shared_ptr<Subscription>> subscriptions;
             std::unordered_map<std::string, PendingEvent> pending;
-            std::unordered_map<std::string, fs::file_time_type> lastWriteTimes;
+            std::unordered_map<std::string, FileFingerprint> lastFingerprints;
 
             // Declared last: destroyed first, while the mutex is still alive for any
             // in-flight raw callback that is waiting on it.
@@ -175,6 +204,54 @@ namespace ignite
             sub->extensions = std::move(extensions);
             sub->callback = std::move(callback);
 
+            // Collect baseline fingerprints before taking state.mutex so directory scanning
+            // never blocks the OS watcher callback thread.
+            std::vector<std::pair<std::string, FileFingerprint>> initialFingerprints;
+            if (!isDirectory)
+            {
+                FileFingerprint fp;
+                if (ReadFileFingerprint(absolute, fp))
+                    initialFingerprints.emplace_back(sub->key, fp);
+            }
+            else
+            {
+                fs::recursive_directory_iterator it(directory, fs::directory_options::skip_permission_denied, ec);
+                fs::recursive_directory_iterator end;
+                while (!ec && it != end)
+                {
+                    const fs::directory_entry &entry = *it;
+                    std::error_code entryEc;
+                    if (entry.is_directory(entryEc) && !entryEc)
+                    {
+                        if (ShouldSkipSeedDirectory(entry.path()))
+                            it.disable_recursion_pending();
+                    }
+                    else if (entry.is_regular_file(entryEc) && !entryEc)
+                    {
+                        const fs::path &entryPath = entry.path();
+                        bool extMatch = sub->extensions.empty();
+                        if (!extMatch)
+                        {
+                            const std::string ext = ToLower(entryPath.extension().string());
+                            extMatch = std::find(sub->extensions.begin(), sub->extensions.end(), ext) != sub->extensions.end();
+                        }
+                        if (extMatch)
+                        {
+                            FileFingerprint fp;
+                            if (ReadFileFingerprint(entryPath, fp))
+                                initialFingerprints.emplace_back(MakeKey(entryPath), fp);
+                        }
+                    }
+
+                    it.increment(ec);
+                    if (ec)
+                    {
+                        ec.clear();
+                        break;
+                    }
+                }
+            }
+
             State &state = GetState();
             std::lock_guard lock(state.mutex);
 
@@ -182,6 +259,7 @@ namespace ignite
             if (dirIt == state.directories.end())
             {
                 DirectoryWatch directoryWatch;
+                directoryWatch.startedAt = fs::file_time_type::clock::now();
                 try
                 {
                     directoryWatch.watcher = CreateScope<filewatch::FileWatch<std::string>>(directory.string(),
@@ -200,12 +278,10 @@ namespace ignite
             }
             dirIt->second.refCount++;
 
-            // Baseline for the "did the file really change" check
-            if (!isDirectory)
+            // Baseline for the "did the file really change" check (both single-file and directory watches)
+            for (const auto &[fpKey, fp] : initialFingerprints)
             {
-                const fs::file_time_type writeTime = fs::last_write_time(absolute, ec);
-                if (!ec)
-                    state.lastWriteTimes.try_emplace(sub->key, writeTime);
+                state.lastFingerprints.try_emplace(fpKey, fp);
             }
 
             sub->token = ++state.lastToken;
@@ -257,7 +333,7 @@ namespace ignite
                 const bool stillWatched = std::any_of(state.subscriptions.begin(), state.subscriptions.end(),
                     [&sub](const std::shared_ptr<Subscription> &other) { return !other->isDirectory && other->key == sub->key; });
                 if (!stillWatched)
-                    state.lastWriteTimes.erase(sub->key);
+                    state.lastFingerprints.erase(sub->key);
             }
         }
     }
@@ -298,22 +374,45 @@ namespace ignite
                 if (!fs::exists(path, ec) || ec)
                 {
                     type = FileChangeType::Removed;
-                    state.lastWriteTimes.erase(key);
+                    state.lastFingerprints.erase(key);
                 }
                 else
                 {
                     if (type == FileChangeType::Removed)
                         type = FileChangeType::Modified;
 
-                    const fs::file_time_type writeTime = fs::last_write_time(path, ec);
-                    if (!ec)
+                    FileFingerprint fp;
+                    if (ReadFileFingerprint(path, fp))
                     {
-                        auto [timeIt, inserted] = state.lastWriteTimes.try_emplace(key, writeTime);
+                        auto [fpIt, inserted] = state.lastFingerprints.try_emplace(key, fp);
                         if (!inserted)
                         {
-                            if (timeIt->second == writeTime)
+                            if (fpIt->second == fp)
                                 continue; // access/attribute notification, content did not change
-                            timeIt->second = writeTime;
+                            fpIt->second = fp;
+                        }
+                        else if (type == FileChangeType::Modified)
+                        {
+                            // Unseen file receiving a Modified notification (not Added): if its write time
+                            // predates all matching directory watches by >2s, it is a spurious read/metadata event.
+                            bool hasMatchingDirWatch = false;
+                            bool predatesAllWatches = true;
+                            for (const std::shared_ptr<Subscription> &sub : state.subscriptions)
+                            {
+                                if (sub->isDirectory && Matches(*sub, key))
+                                {
+                                    hasMatchingDirWatch = true;
+                                    auto dirIt = state.directories.find(sub->directoryKey);
+                                    if (dirIt == state.directories.end()
+                                        || fp.writeTime + std::chrono::seconds(2) >= dirIt->second.startedAt)
+                                    {
+                                        predatesAllWatches = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (hasMatchingDirWatch && predatesAllWatches)
+                                continue;
                         }
                     }
                 }
@@ -352,7 +451,7 @@ namespace ignite
             directories.swap(state.directories);
             subscriptions.swap(state.subscriptions);
             state.pending.clear();
-            state.lastWriteTimes.clear();
+            state.lastFingerprints.clear();
         }
 
         for (const std::shared_ptr<Subscription> &sub : subscriptions)

@@ -38,15 +38,6 @@ namespace ignite
     class CascadedShadowMap;
     class WorldEnvironment;
 
-    enum class SampleMethod : uint8_t
-    {
-        NONE = 0,
-        TAA,
-        MSAA,
-        FXAA,
-        None = NONE
-    };
-
     enum class ScalabilityLevel : uint8_t
     {
         Low = 0,
@@ -114,11 +105,13 @@ namespace ignite
         bool showPhysicsCollider = false;
         bool showEntityNames = false;
         bool showGIProbes = false;
+        bool showNavMesh = false;
         bool renderEnvironment = true;
 
         int giModeOverride = -1;     // -1 = Volume default, 0 = Off, 1 = Fast, 2 = LeakResistant
         int aoModeOverride = -1;     // -1 = Camera PostProcessing, 0 = Off, 1 = LegacySSAO, 2 = GTAO
         bool enableDepthPrepass = true;
+        bool enableGPUCulling = true;
         bool enableSpecularAA = true;
         bool enableSSR = true;
         bool enableBloom = true;
@@ -142,7 +135,6 @@ namespace ignite
         TAAProperties taaProperties;   // Current-frame weight; lower is smoother, higher is more responsive
         MSAAProperties msaaProperties; // Requested MSAA sample count for compatible render paths
         FXAAProperties fxaaProperties; // Tunable FXAA quality/threshold parameters
-        bool enableFXAA = true;
         float renderScale = 1.0f;
 
         GraphicsScalability scalability;
@@ -154,7 +146,7 @@ namespace ignite
         {
             worldGrid2D.enableZAxis = false;
             worldGrid2D.gridSize = 100.0f;
-            SetSampleMethod(SampleMethod::FXAA);
+            sampleMethod = SampleMethod::FXAA;
         }
 
         void ApplyOverallScalability(ScalabilityLevel level);
@@ -164,15 +156,6 @@ namespace ignite
         void SyncFromDirectionalLight(uint32_t shadowResolution);
         bool SerializeToFile(const std::filesystem::path &filepath) const;
         bool DeserializeFromFile(const std::filesystem::path &filepath);
-
-        void SetSampleMethod(SampleMethod method)
-        {
-            sampleMethod = method;
-            enableFXAA = (method == SampleMethod::FXAA);
-            fxaaProperties.enable = enableFXAA;
-            msaaProperties.enable = (method == SampleMethod::MSAA);
-            taaProperties.enable = (method == SampleMethod::TAA);
-        }
     };
 
     struct DebugGrid_GPUData
@@ -217,6 +200,22 @@ namespace ignite
 
         glm::mat4 projectionInv = glm::mat4(1.0f);
         glm::mat4 taaReprojection = glm::mat4(1.0f); // prevUnjitteredViewProj * inv(currUnjitteredViewProj)
+
+        // Color Grading & Volumetric Fog
+        glm::vec4 colorGradingParams0 = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f); // x=temp, y=tint, z=contrast, w=saturation
+        glm::vec4 colorGradingLift = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);    // xyz=lift, w=vibrance
+        glm::vec4 colorGradingGamma = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);   // xyz=gammaColor, w=lutIntensity
+        glm::vec4 colorGradingGain = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);    // xyz=gain, w=enabled
+        glm::vec4 volumetricFogParams = glm::vec4(0.0f, 120.0f, 0.0f, 0.0f); // x=enabled, y=maxDist, z=volumeBindlessIdx, w=lightShaftIntensity
+        glm::vec4 volumetricCloudParams = glm::vec4(0.0f); // x=enabled, y=bottomAlt, z=topAlt, w=cameraPosY
+        glm::vec4 volumetricCloudViewUp = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f); // xyz=viewInvRow1 (world up in view space)
+    };
+
+    struct TAAResolve_GPUData
+    {
+        glm::vec4 taaParams = glm::vec4(0.0f); // x=enableTAA, y=currentFrameWeight, z=historyValid, w=0
+        glm::vec4 taaJitter = glm::vec4(0.0f); // xy=currJitterUV, zw=prevJitterUV
+        glm::mat4 taaReprojection = glm::mat4(1.0f);
     };
 
     struct FXAA_GPUData

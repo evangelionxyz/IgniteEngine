@@ -455,6 +455,25 @@ namespace ignite
         void (*WidgetComponent_SetButtonInteractable)(uint64_t entityID, const char *buttonName, bool interactable);
         void (*WidgetComponent_IsButtonHovered)(uint64_t entityID, const char *buttonName, bool *result);
         void (*WidgetComponent_SetButtonColors)(uint64_t entityID, const char *buttonName, const glm::vec4 *normalColor, const glm::vec4 *hoverColor, const glm::vec4 *pressedColor);
+
+        // AudioListenerComponent & AudioSourceComponent 3D extensions
+        void (*AudioListenerComponent_GetEnabled)(uint64_t entityID, bool *result);
+        void (*AudioListenerComponent_SetEnabled)(uint64_t entityID, bool value);
+        void (*AudioListenerComponent_GetPrimary)(uint64_t entityID, bool *result);
+        void (*AudioListenerComponent_SetPrimary)(uint64_t entityID, bool value);
+        void (*AudioListenerComponent_GetDopplerScale)(uint64_t entityID, float *result);
+        void (*AudioListenerComponent_SetDopplerScale)(uint64_t entityID, float value);
+        void (*AudioListenerComponent_GetDistanceFactor)(uint64_t entityID, float *result);
+        void (*AudioListenerComponent_SetDistanceFactor)(uint64_t entityID, float value);
+        void (*AudioListenerComponent_GetRolloffScale)(uint64_t entityID, float *result);
+        void (*AudioListenerComponent_SetRolloffScale)(uint64_t entityID, float value);
+
+        void (*AudioSourceComponent_GetSpatial)(uint64_t entityID, bool *result);
+        void (*AudioSourceComponent_SetSpatial)(uint64_t entityID, bool value);
+        void (*AudioSourceComponent_GetMinDistance)(uint64_t entityID, float *result);
+        void (*AudioSourceComponent_SetMinDistance)(uint64_t entityID, float value);
+        void (*AudioSourceComponent_GetMaxDistance)(uint64_t entityID, float *result);
+        void (*AudioSourceComponent_SetMaxDistance)(uint64_t entityID, float value);
     };
 
     class ComponentScriptGlue

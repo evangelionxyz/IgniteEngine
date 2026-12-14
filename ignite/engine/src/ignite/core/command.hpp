@@ -26,7 +26,7 @@ namespace ignite
         CommandState_Renaming
     };
 
-    class ICommand
+    class IGN_API ICommand
     {
     public:
         virtual ~ICommand() = default;

@@ -445,6 +445,75 @@ namespace ignite
         data.dirty = true;
     }
 
+    bool TerrainBuilder::ApplyHoleBrush(
+        TerrainData &data,
+        const TerrainBrush &brush,
+        glm::vec2 localXZ,
+        bool fillRestore,
+        const std::vector<uint8_t> *alphaData,
+        uint32_t alphaW,
+        uint32_t alphaH)
+    {
+        if (data.resolution < 2 || data.worldSize <= 0.0f)
+            return false;
+
+        const uint32_t res = data.resolution;
+        if (data.holeMask.size() != static_cast<size_t>(res) * res)
+            data.holeMask.assign(static_cast<size_t>(res) * res, 0u);
+
+        const float halfSize = data.worldSize * 0.5f;
+        const float cellSize = data.worldSize / static_cast<float>(res - 1u);
+        const float radius = std::max(cellSize * 0.5f, brush.radius);
+
+        const int minX = std::max(0, static_cast<int>(std::floor((localXZ.x - radius + halfSize) / cellSize)));
+        const int maxX = std::min(static_cast<int>(res) - 1, static_cast<int>(std::ceil((localXZ.x + radius + halfSize) / cellSize)));
+        const int minZ = std::max(0, static_cast<int>(std::floor((localXZ.y - radius + halfSize) / cellSize)));
+        const int maxZ = std::min(static_cast<int>(res) - 1, static_cast<int>(std::ceil((localXZ.y + radius + halfSize) / cellSize)));
+
+        if (minX > maxX || minZ > maxZ)
+            return false;
+
+        const uint8_t targetVal = fillRestore ? 0u : 255u;
+        bool modified = false;
+
+        for (int z = minZ; z <= maxZ; ++z)
+        {
+            const float wz = -halfSize + static_cast<float>(z) * cellSize;
+            for (int x = minX; x <= maxX; ++x)
+            {
+                const float wx = -halfSize + static_cast<float>(x) * cellSize;
+                const float dist = glm::length(glm::vec2(wx - localXZ.x, wz - localXZ.y));
+                if (dist > radius)
+                    continue;
+
+                if (alphaData && alphaW > 0 && alphaH > 0)
+                {
+                    const float u = std::clamp((wx - localXZ.x) / (2.0f * radius) + 0.5f, 0.0f, 1.0f);
+                    const float v = std::clamp((wz - localXZ.y) / (2.0f * radius) + 0.5f, 0.0f, 1.0f);
+                    const uint32_t ax = std::min(alphaW - 1u, static_cast<uint32_t>(u * static_cast<float>(alphaW - 1u)));
+                    const uint32_t az = std::min(alphaH - 1u, static_cast<uint32_t>(v * static_cast<float>(alphaH - 1u)));
+                    if ((*alphaData)[static_cast<size_t>(az) * alphaW + ax] < 64u)
+                        continue;
+                }
+
+                const size_t idx = static_cast<size_t>(z) * res + static_cast<size_t>(x);
+                if (data.holeMask[idx] != targetVal)
+                {
+                    data.holeMask[idx] = targetVal;
+                    modified = true;
+                }
+            }
+        }
+
+        if (modified)
+        {
+            data.MarkHeightDirty(static_cast<uint32_t>(minX), static_cast<uint32_t>(minZ),
+                                 static_cast<uint32_t>(maxX), static_cast<uint32_t>(maxZ));
+            data.dirty = true;
+        }
+        return modified;
+    }
+
     void TerrainBuilder::Generate()
     {
 #ifndef IGN_PLATFORM_ANDROID

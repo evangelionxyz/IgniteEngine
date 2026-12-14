@@ -16,10 +16,10 @@
 #include "ignite/graphics/gi/gi_baker.hpp"
 #include "ignite/graphics/texture.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
-#include "ignite/graphics/ui/widget.hpp"
-#include "ignite/graphics/ui/widget_button.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
-#include "ignite/graphics/ui/widget_label.hpp"
+#include <RmlUi/Core/Context.h>
+#include <RmlUi/Core/Element.h>
+#include <RmlUi/Core/ElementDocument.h>
 #include "ignite/net/network_manager.hpp"
 #include "ignite/physics/2d/physics_2d_component.hpp"
 #include "ignite/physics/3d/physics_3d.hpp"
@@ -166,6 +166,7 @@ namespace ignite
             if (e.HasComponent<TextComponent>()) comps.push_back("Text");
             if (e.HasComponent<WidgetComponent>()) comps.push_back("Widget");
             if (e.HasComponent<AudioSourceComponent>()) comps.push_back("AudioSource");
+            if (e.HasComponent<AudioListenerComponent>()) comps.push_back("AudioListener");
             if (e.HasComponent<LuaScriptComponent>()) comps.push_back("LuaScript");
             if (e.HasComponent<ScriptComponent>()) comps.push_back("Script");
             if (e.HasComponent<NetworkIdentityComponent>()) comps.push_back("NetworkIdentity");
@@ -733,6 +734,20 @@ namespace ignite
                 if (props.contains("pan")) as.pan = props["pan"].get<float>();
                 if (props.contains("loop")) as.loop = props["loop"].get<bool>();
                 if (props.contains("play_on_start")) as.playOnStart = props["play_on_start"].get<bool>();
+                if (props.contains("spatial")) as.spatial = props["spatial"].get<bool>();
+                if (props.contains("min_distance")) as.minDistance = std::max(0.01f, props["min_distance"].get<float>());
+                if (props.contains("max_distance")) as.maxDistance = std::max(as.minDistance, props["max_distance"].get<float>());
+                return true;
+            }
+
+            if (type == "AudioListener" || type == "Audio Listener")
+            {
+                auto &al = e.HasComponent<AudioListenerComponent>() ? e.GetComponent<AudioListenerComponent>() : e.AddComponent<AudioListenerComponent>();
+                if (props.contains("enabled")) al.enabled = props["enabled"].get<bool>();
+                if (props.contains("primary")) al.primary = props["primary"].get<bool>();
+                if (props.contains("doppler_scale")) al.dopplerScale = std::max(0.0f, props["doppler_scale"].get<float>());
+                if (props.contains("distance_factor")) al.distanceFactor = std::max(0.001f, props["distance_factor"].get<float>());
+                if (props.contains("rolloff_scale")) al.rolloffScale = std::max(0.0f, props["rolloff_scale"].get<float>());
                 return true;
             }
 
@@ -1730,6 +1745,7 @@ namespace ignite
             else if (type == "SphereCollider" && e.HasComponent<SphereColliderComponent>()) e.RemoveComponent<SphereColliderComponent>();
             else if (type == "CapsuleCollider" && e.HasComponent<CapsuleColliderComponent>()) e.RemoveComponent<CapsuleColliderComponent>();
             else if (type == "AudioSource" && e.HasComponent<AudioSourceComponent>()) e.RemoveComponent<AudioSourceComponent>();
+            else if ((type == "AudioListener" || type == "Audio Listener") && e.HasComponent<AudioListenerComponent>()) e.RemoveComponent<AudioListenerComponent>();
             else if (type == "LuaScript" && e.HasComponent<LuaScriptComponent>()) e.RemoveComponent<LuaScriptComponent>();
             else if (type == "NetworkIdentity" && e.HasComponent<NetworkIdentityComponent>()) e.RemoveComponent<NetworkIdentityComponent>();
             else if (type == "Text" && e.HasComponent<TextComponent>()) e.RemoveComponent<TextComponent>();
@@ -1908,9 +1924,10 @@ namespace ignite
                 if (cmd.contains("show_colliders")) ctx.sceneRenderer->sceneRenderSettings.showPhysicsCollider = cmd["show_colliders"].get<bool>();
                 if (cmd.contains("show_bounds")) ctx.sceneRenderer->sceneRenderSettings.showBoundingBox = cmd["show_bounds"].get<bool>();
                 if (cmd.contains("show_entity_names")) ctx.sceneRenderer->sceneRenderSettings.showEntityNames = cmd["show_entity_names"].get<bool>();
+                if (cmd.contains("show_navmesh")) ctx.sceneRenderer->sceneRenderSettings.showNavMesh = cmd["show_navmesh"].get<bool>();
                 if (cmd.contains("fxaa"))
                 {
-                    ctx.sceneRenderer->SetSampleMethod(cmd["fxaa"].get<bool>() ? SampleMethod::FXAA : SampleMethod::None);
+                    ctx.sceneRenderer->SetSampleMethod(cmd["fxaa"].get<bool>() ? SampleMethod::FXAA : SampleMethod::NONE);
                 }
                 auto parseScalability = [](const nlohmann::ordered_json &val, ScalabilityLevel &out) -> bool
                 {
@@ -1970,9 +1987,11 @@ namespace ignite
                     ctx.sceneRenderer->sceneRenderSettings.SerializeToFile(ctx.project->GetDirectory() / "GameSettings.ign");
                 }
             }
-            if (ctx.camera)
+            auto applyCameraPP = [&](ICamera *cam)
             {
-                auto &pp = ctx.camera->postProcessing;
+                if (!cam)
+                    return;
+                auto &pp = cam->postProcessing;
                 if (cmd.contains("bloom")) pp.enableBloom = cmd["bloom"].get<bool>();
                 if (cmd.contains("bloom_intensity")) pp.bloomIntensity = cmd["bloom_intensity"].get<float>();
                 if (cmd.contains("ssao")) pp.enableSSAO = cmd["ssao"].get<bool>();
@@ -1981,15 +2000,42 @@ namespace ignite
                 if (cmd.contains("ao_intensity")) pp.aoIntensity = cmd["ao_intensity"].get<float>();
                 if (cmd.contains("ao_bias")) pp.aoBias = cmd["ao_bias"].get<float>();
                 if (cmd.contains("ao_power")) pp.aoPower = cmd["ao_power"].get<float>();
-                if (cmd.contains("dof")) ctx.camera->lens.enabledDOF = cmd["dof"].get<bool>();
-                if (cmd.contains("exposure")) ctx.camera->lens.exposure = cmd["exposure"].get<float>();
-                if (cmd.contains("gamma")) ctx.camera->lens.gamma = cmd["gamma"].get<float>();
+                if (cmd.contains("dof")) cam->lens.enabledDOF = cmd["dof"].get<bool>();
+                if (cmd.contains("exposure")) cam->lens.exposure = cmd["exposure"].get<float>();
+                if (cmd.contains("gamma")) cam->lens.gamma = cmd["gamma"].get<float>();
+                if (cmd.contains("auto_exposure")) pp.autoExposure.enabled = cmd["auto_exposure"].get<bool>();
+                if (cmd.contains("auto_exposure_min_ev")) pp.autoExposure.minEV = cmd["auto_exposure_min_ev"].get<float>();
+                if (cmd.contains("auto_exposure_max_ev")) pp.autoExposure.maxEV = cmd["auto_exposure_max_ev"].get<float>();
+                if (cmd.contains("auto_exposure_speed_up")) pp.autoExposure.adaptSpeedUp = cmd["auto_exposure_speed_up"].get<float>();
+                if (cmd.contains("auto_exposure_speed_down")) pp.autoExposure.adaptSpeedDown = cmd["auto_exposure_speed_down"].get<float>();
+                if (cmd.contains("auto_exposure_compensation")) pp.autoExposure.exposureCompensation = cmd["auto_exposure_compensation"].get<float>();
+                if (cmd.contains("upscaling_mode") && cmd["upscaling_mode"].is_string())
+                {
+                    const std::string um = cmd["upscaling_mode"].get<std::string>();
+                    if (um == "taau") pp.upscalingMode = UpscalingMode::TAAU;
+                    else if (um == "fsr1") pp.upscalingMode = UpscalingMode::FSR1;
+                    else if (um == "fsr3" || um == "fsr") pp.upscalingMode = UpscalingMode::FSR3;
+                    else pp.upscalingMode = UpscalingMode::Off;
+                }
+                if (cmd.contains("upscale_sharpness")) pp.upscaleSharpness = cmd["upscale_sharpness"].get<float>();
                 if (cmd.contains("tonemap_mode") && cmd["tonemap_mode"].is_string())
                 {
                     const std::string tm = cmd["tonemap_mode"].get<std::string>();
                     if (tm == "uncharted2") pp.tonemapMode = TonemapMode::Uncharted2;
                     else if (tm == "filmic" || tm == "aces" || tm == "aces_filmic") pp.tonemapMode = TonemapMode::Filmic;
+                    else if (tm == "agx") pp.tonemapMode = TonemapMode::AgX;
+                    else if (tm == "pbr_neutral") pp.tonemapMode = TonemapMode::PBRNeutral;
                     else pp.tonemapMode = TonemapMode::Reinhard;
+                }
+            };
+            applyCameraPP(ctx.camera);
+            if (ctx.scene)
+            {
+                if (Entity primaryCam = ctx.scene->GetPrimaryCamera(); primaryCam && primaryCam.HasComponent<CameraComponent>())
+                {
+                    ICamera *primaryPtr = &primaryCam.GetComponent<CameraComponent>().camera;
+                    if (primaryPtr != ctx.camera)
+                        applyCameraPP(primaryPtr);
                 }
             }
             if (ctx.scene && ctx.scene->registry)
@@ -2253,6 +2299,29 @@ namespace ignite
             return res;
         }
 
+        if (action == "bake_navmesh")
+        {
+            if (!ctx.scene || !ctx.scene->registry) { res["error"] = "No active scene"; return res; }
+            size_t bakedCount = 0;
+            size_t totalNodes = 0;
+            auto nmView = ctx.scene->registry->view<NavMeshComponent>();
+            for (entt::entity e : nmView)
+            {
+                if (ctx.scene->BakeNavMesh(Entity{ e, ctx.scene }))
+                {
+                    ++bakedCount;
+                    const auto &nmc = nmView.get<NavMeshComponent>(e);
+                    if (nmc.navMesh)
+                        totalNodes += nmc.navMesh->GetNodeCount();
+                }
+            }
+            res["ok"] = bakedCount > 0;
+            res["data"] = { { "baked_volumes", bakedCount }, { "total_nodes", totalNodes } };
+            if (bakedCount == 0)
+                res["error"] = "No NavMeshComponent baked (missing NavMesh volume or walkable geometry)";
+            return res;
+        }
+
         if (action == "get_gpu_timings")
         {
             if (!ctx.sceneRenderer)
@@ -2504,46 +2573,44 @@ namespace ignite
             if (!ctx.scene) { res["error"] = "No active scene"; return res; }
             nlohmann::ordered_json itemsJson = nlohmann::ordered_json::array();
 
-            std::function<void(const Ref<IWidgetItem> &)> collectItems = [&](const Ref<IWidgetItem> &item)
+            if (GameUISystem::IsRmlInitialized())
             {
-                if (!item) return;
-                nlohmann::ordered_json ij;
-                ij["id"] = item->id;
-                ij["name"] = item->name;
-                ij["type"] = static_cast<int>(item->GetWidgetType());
-                ij["visible"] = item->IsEffectivelyVisible();
-                ij["world_rect"] = { item->worldRect.min.x, item->worldRect.min.y, item->worldRect.max.x, item->worldRect.max.y };
-                ij["center"] = { (item->worldRect.min.x + item->worldRect.max.x) * 0.5f, (item->worldRect.min.y + item->worldRect.max.y) * 0.5f };
-                if (item->GetWidgetType() == WidgetType::Button)
+                std::lock_guard<std::recursive_mutex> lock(GameUISystem::GetRmlMutex());
+                if (Rml::Context *rmlCtx = GameUISystem::GetPrimaryContext())
                 {
-                    auto btn = item->As<WidgetButton>();
-                    ij["hovered"] = btn->hovered;
-                    ij["pressed"] = btn->pressed;
-                    ij["interactable"] = btn->interactable;
-                    ij["text"] = btn->label ? btn->label->text : "";
-                }
-                else if (item->GetWidgetType() == WidgetType::Label)
-                {
-                    ij["text"] = item->As<WidgetLabel>()->text;
-                }
-                itemsJson.push_back(std::move(ij));
-                for (const auto &child : item->children)
-                    collectItems(child);
-            };
-
-            if (Ref<WidgetCanvas> rootWidget = ctx.scene->GetRootWidget())
-            {
-                if (rootWidget->GetRoot())
-                    collectItems(rootWidget->GetRoot()->As<IWidgetItem>());
-                if (auto *am = AssetManager::GetInstance())
-                {
-                    for (const WidgetChildEntry &child : rootWidget->GetChildWidgets())
+                    std::function<void(Rml::Element *)> collectRml = [&](Rml::Element *el)
                     {
-                        if (!child.enabled || child.handle == AssetHandle(0)) continue;
-                        if (Ref<WidgetCanvas> cc = am->GetAsset<WidgetCanvas>(child.handle))
+                        if (!el)
+                            return;
+
+                        if (!el->GetId().empty() || el->GetTagName() == "button" || el->GetTagName() == "input")
                         {
-                            if (cc->GetRoot())
-                                collectItems(cc->GetRoot()->As<IWidgetItem>());
+                            const Rml::Vector2f absPos = el->GetAbsoluteOffset(Rml::BoxArea::Border);
+                            const Rml::Vector2f boxSize = el->GetBox().GetSize(Rml::BoxArea::Border);
+                            nlohmann::ordered_json ij;
+                            ij["id"] = el->GetId();
+                            ij["tag"] = el->GetTagName();
+                            ij["visible"] = el->IsVisible();
+                            ij["hovered"] = el->IsPseudoClassSet("hover");
+                            ij["world_rect"] = { absPos.x, absPos.y, absPos.x + boxSize.x, absPos.y + boxSize.y };
+                            ij["center"] = { absPos.x + boxSize.x * 0.5f, absPos.y + boxSize.y * 0.5f };
+                            ij["text"] = el->GetInnerRML();
+                            itemsJson.push_back(std::move(ij));
+                        }
+
+                        const int childCount = el->GetNumChildren();
+                        for (int i = 0; i < childCount; ++i)
+                        {
+                            collectRml(el->GetChild(i));
+                        }
+                    };
+
+                    const int docCount = rmlCtx->GetNumDocuments();
+                    for (int d = 0; d < docCount; ++d)
+                    {
+                        if (Rml::ElementDocument *doc = rmlCtx->GetDocument(d))
+                        {
+                            collectRml(doc);
                         }
                     }
                 }

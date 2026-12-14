@@ -24,7 +24,8 @@ namespace ignite
     class BlendSpaceEditor
     {
     public:
-        static void DrawBlendSpaceEditor(const Ref<BlendSpace> &blendSpace, AssetManager *assetManager, BlendSpaceEditorState &state);
+        static void DrawBlendSpaceEditor(const Ref<BlendSpace> &blendSpace, AssetManager *assetManager, BlendSpaceEditorState &state, bool showInspectorInline = true);
+        static void DrawInspector(const Ref<BlendSpace> &blendSpace, AssetManager *assetManager, BlendSpaceEditorState &state);
     };
 }
 

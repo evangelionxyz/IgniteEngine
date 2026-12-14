@@ -24,7 +24,8 @@ namespace ignite
         None = 0,
         Sculpt,
         Paint,
-        Foliage
+        Foliage,
+        Hole
     };
 
     struct TerrainBrushPreview
@@ -48,6 +49,7 @@ namespace ignite
         bool hasHeights = false;
         bool hasSplat = false;
         bool hasFoliage = false;
+        bool hasHoles = false;
 
         std::vector<float> beforeHeights;
         std::vector<float> afterHeights;
@@ -57,6 +59,8 @@ namespace ignite
         std::vector<uint8_t> afterSplat1;
         std::vector<uint8_t> beforeFoliage;
         std::vector<uint8_t> afterFoliage;
+        std::vector<uint8_t> beforeHoles;
+        std::vector<uint8_t> afterHoles;
     };
 
     class IGN_API TerrainStrokeCommand final : public ICommand

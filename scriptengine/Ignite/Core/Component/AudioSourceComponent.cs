@@ -57,6 +57,36 @@ public class AudioSourceComponent : IComponent
         set => ComponentInternalCalls.AudioSourceComponent_SetLoop(Entity!.ID, value);
     }
 
+    public bool Spatial
+    {
+        get
+        {
+            ComponentInternalCalls.AudioSourceComponent_GetSpatial(Entity!.ID, out bool result);
+            return result;
+        }
+        set => ComponentInternalCalls.AudioSourceComponent_SetSpatial(Entity!.ID, value);
+    }
+
+    public float MinDistance
+    {
+        get
+        {
+            ComponentInternalCalls.AudioSourceComponent_GetMinDistance(Entity!.ID, out float result);
+            return result;
+        }
+        set => ComponentInternalCalls.AudioSourceComponent_SetMinDistance(Entity!.ID, value);
+    }
+
+    public float MaxDistance
+    {
+        get
+        {
+            ComponentInternalCalls.AudioSourceComponent_GetMaxDistance(Entity!.ID, out float result);
+            return result;
+        }
+        set => ComponentInternalCalls.AudioSourceComponent_SetMaxDistance(Entity!.ID, value);
+    }
+
     public void Play() => ComponentInternalCalls.AudioSourceComponent_Play(Entity!.ID);
     public void Stop() => ComponentInternalCalls.AudioSourceComponent_Stop(Entity!.ID);
     public void Pause() => ComponentInternalCalls.AudioSourceComponent_Pause(Entity!.ID);

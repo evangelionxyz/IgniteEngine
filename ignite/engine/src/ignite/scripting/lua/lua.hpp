@@ -34,6 +34,7 @@ namespace ignite::lua
         StaticMesh,
         SkeletalMesh,
         AudioSource,
+        AudioListener,
         Camera,
         DirectionalLight,
         PointLight,
@@ -48,7 +49,9 @@ namespace ignite::lua
         Widget,
         NetworkIdentity,
         PhysicsJoint,
-        ParticleSystem
+        ParticleSystem,
+        NavAgent,
+        Ragdoll
     };
 
     struct EntityRef

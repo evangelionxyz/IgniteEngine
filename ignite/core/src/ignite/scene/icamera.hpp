@@ -15,7 +15,16 @@ namespace ignite
 {
     enum class ProjectionType
     {
-        Orthographic = 0, Perspective = 1
+        Orthographic = 0,
+        Perspective = 1
+    };
+
+    enum class SampleMethod : uint8_t
+    {
+        NONE = 0,
+        TAA = 1,
+        MSAA = 2,
+        FXAA = 3
     };
 
     enum class TonemapMode
@@ -23,6 +32,43 @@ namespace ignite
         Reinhard = 0,
         Uncharted2 = 1,
         Filmic = 2,
+        AgX = 3,
+        PBRNeutral = 4,
+    };
+
+    enum class UpscalingMode : int
+    {
+        Off = 0,
+        TAAU = 1,
+        FSR1 = 2,
+        FSR3 = 3,
+    };
+
+    struct ColorGradingSettings
+    {
+        bool enabled = true;
+        float exposure = 1.0f;
+        float gamma = 2.2f;
+        float temperature = 0.0f; // [-1, 1] cool .. warm
+        float tint = 0.0f;        // [-1, 1] green .. magenta
+        float contrast = 1.0f;    // [0, 2]
+        float saturation = 1.0f;  // [0, 2]
+        float vibrance = 0.0f;    // [-1, 1]
+        glm::vec3 lift = glm::vec3(1.0f);       // Shadows multiplier
+        glm::vec3 gammaColor = glm::vec3(1.0f); // Midtones power
+        glm::vec3 gain = glm::vec3(1.0f);       // Highlights multiplier
+        uint64_t lutTextureHandle = 0;
+        float lutIntensity = 0.0f;
+    };
+
+    struct AutoExposureSettings
+    {
+        bool enabled = false;
+        float minEV = -4.0f;
+        float maxEV = 8.0f;
+        float adaptSpeedUp = 3.0f;
+        float adaptSpeedDown = 1.5f;
+        float exposureCompensation = 0.0f; // EV bias
     };
 
     enum class AOMode : int
@@ -50,21 +96,19 @@ namespace ignite
         bool rightButtonDown = false;
     };
 
+    // Sample method properties
     struct TAAProperties
     {
-        bool enable = false;
         float blendFactor = 0.10f; // Current-frame weight; lower is smoother, higher is more responsive
     };
 
     struct MSAAProperties
     {
-        bool enable = false;
         int sampleCount = 4; // Requested MSAA sample count for compatible render paths
     };
 
     struct FXAAProperties
     {
-        bool enable = true;
         float subpixQuality = 0.75f;      // 0.0 (sharp) .. 1.0 (soft subpixel AA)
         float edgeThreshold = 0.125f;     // 0.063 (high) .. 0.333 (low)
         float edgeThresholdMin = 0.0417f; // Minimum luma delta to process edges
@@ -78,7 +122,6 @@ namespace ignite
         bool enableBloom = false;
         bool enableSSAO = true; // HBAO-compatible ambient occlusion toggle
         bool debugSSAO = false; // Visualize raw AO buffer
-        bool enableFXAA = false; // Fast Approximate Anti-Aliasing
 
         // Bloom
         float bloomIntensity = 1.5f;
@@ -105,12 +148,20 @@ namespace ignite
         float aoPower = 1.0f;       // curve/power for contrast
 
 		// Anti-aliasing
+        SampleMethod sampleMethod = SampleMethod::FXAA;
 		TAAProperties taaProperties;   // Current-frame weight; lower is smoother, higher is more responsive
 		MSAAProperties msaaProperties; // Requested MSAA sample count for compatible render paths
-		float renderScale = 1.0f;      // Internal scene resolution scale, composite remains native size
+        FXAAProperties fxaaProperties;
 
-		// Tonemapping
+        // Upscaling
+        float renderScale = 1.0f;      // Internal scene resolution scale, composite remains native size
+		UpscalingMode upscalingMode = UpscalingMode::Off;
+		float upscaleSharpness = 0.25f;
+
+		// Tonemapping, Color Grading & Auto-Exposure
 		TonemapMode tonemapMode = TonemapMode::Filmic;
+		ColorGradingSettings colorGrading;
+		AutoExposureSettings autoExposure;
     };
 
     struct CameraLens

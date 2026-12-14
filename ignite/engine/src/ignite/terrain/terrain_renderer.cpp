@@ -20,7 +20,12 @@ namespace ignite
         uint32_t chunkResX,
         uint32_t chunkResZ,
         uint32_t lodLevel,
-        std::vector<uint32_t> &outIndices)
+        std::vector<uint32_t> &outIndices,
+        uint8_t coarseNeighborMask,
+        const TerrainData *holeData,
+        uint32_t startX,
+        uint32_t startZ,
+        bool buildSkirts)
     {
         outIndices.clear();
         if (chunkResX < 2 || chunkResZ < 2)
@@ -36,31 +41,258 @@ namespace ignite
         for (uint32_t z = 0; z < chunkResZ - 1u; z += effStride) zs.push_back(z);
         zs.push_back(chunkResZ - 1u);
 
-        outIndices.reserve((xs.size() - 1u) * (zs.size() - 1u) * 6u);
+        const size_t nx = xs.size();
+        const size_t nz = zs.size();
 
-        for (size_t iz = 0; iz + 1 < zs.size(); ++iz)
+        auto remapVertex = [&](size_t ix, size_t iz) -> uint32_t
+        {
+            uint32_t rx = xs[ix];
+            uint32_t rz = zs[iz];
+
+            if (iz == 0 && (coarseNeighborMask & TerrainEdge_North) && (ix & 1u) != 0 && (ix + 1u) < nx)
+                rx = xs[ix - 1u];
+            else if (iz == nz - 1u && (coarseNeighborMask & TerrainEdge_South) && (ix & 1u) != 0 && (ix + 1u) < nx)
+                rx = xs[ix - 1u];
+
+            if (ix == 0 && (coarseNeighborMask & TerrainEdge_West) && (iz & 1u) != 0 && (iz + 1u) < nz)
+                rz = zs[iz - 1u];
+            else if (ix == nx - 1u && (coarseNeighborMask & TerrainEdge_East) && (iz & 1u) != 0 && (iz + 1u) < nz)
+                rz = zs[iz - 1u];
+
+            return rz * chunkResX + rx;
+        };
+
+        auto emitTri = [&](uint32_t a, uint32_t b, uint32_t c)
+        {
+            if (a == b || b == c || a == c)
+                return;
+            outIndices.push_back(a);
+            outIndices.push_back(b);
+            outIndices.push_back(c);
+        };
+
+        const size_t skirtReserve = buildSkirts ? ((nx + nz) * 12u) : 0u;
+        outIndices.reserve((nx - 1u) * (nz - 1u) * 6u + skirtReserve);
+
+        for (size_t iz = 0; iz + 1 < nz; ++iz)
         {
             const uint32_t z0 = zs[iz];
             const uint32_t z1 = zs[iz + 1];
-            for (size_t ix = 0; ix + 1 < xs.size(); ++ix)
+            for (size_t ix = 0; ix + 1 < nx; ++ix)
             {
                 const uint32_t x0 = xs[ix];
                 const uint32_t x1 = xs[ix + 1];
 
-                const uint32_t i0 = z0 * chunkResX + x0;
-                const uint32_t i1 = z0 * chunkResX + x1;
-                const uint32_t i2 = z1 * chunkResX + x1;
-                const uint32_t i3 = z1 * chunkResX + x0;
+                if (holeData &&
+                    (holeData->IsHole(startX + x0, startZ + z0) ||
+                     holeData->IsHole(startX + x1, startZ + z0) ||
+                     holeData->IsHole(startX + x0, startZ + z1) ||
+                     holeData->IsHole(startX + x1, startZ + z1)))
+                {
+                    continue;
+                }
 
-                outIndices.push_back(i0);
-                outIndices.push_back(i2);
-                outIndices.push_back(i1);
+                const uint32_t i0 = remapVertex(ix, iz);
+                const uint32_t i1 = remapVertex(ix + 1, iz);
+                const uint32_t i2 = remapVertex(ix + 1, iz + 1);
+                const uint32_t i3 = remapVertex(ix, iz + 1);
 
-                outIndices.push_back(i0);
-                outIndices.push_back(i3);
-                outIndices.push_back(i2);
+                emitTri(i0, i2, i1);
+                emitTri(i0, i3, i2);
             }
         }
+
+        if (buildSkirts)
+        {
+            const uint32_t northBase = chunkResX * chunkResZ;
+            const uint32_t southBase = northBase + chunkResX;
+            const uint32_t westBase = southBase + chunkResX;
+            const uint32_t eastBase = westBase + chunkResZ;
+
+            for (size_t ix = 0; ix + 1 < nx; ++ix)
+            {
+                const uint32_t s0 = remapVertex(ix, 0);
+                const uint32_t s1 = remapVertex(ix + 1, 0);
+                if (s0 != s1)
+                {
+                    const uint32_t lx0 = s0 % chunkResX;
+                    const uint32_t lx1 = s1 % chunkResX;
+                    if (!holeData || (!holeData->IsHole(startX + lx0, startZ) && !holeData->IsHole(startX + lx1, startZ)))
+                    {
+                        const uint32_t k0 = northBase + lx0;
+                        const uint32_t k1 = northBase + lx1;
+                        emitTri(s0, s1, k1);
+                        emitTri(s0, k1, k0);
+                    }
+                }
+
+                const uint32_t b0 = remapVertex(ix, nz - 1);
+                const uint32_t b1 = remapVertex(ix + 1, nz - 1);
+                if (b0 != b1)
+                {
+                    const uint32_t lx0 = b0 % chunkResX;
+                    const uint32_t lx1 = b1 % chunkResX;
+                    const uint32_t gz = startZ + (chunkResZ - 1u);
+                    if (!holeData || (!holeData->IsHole(startX + lx0, gz) && !holeData->IsHole(startX + lx1, gz)))
+                    {
+                        const uint32_t k0 = southBase + lx0;
+                        const uint32_t k1 = southBase + lx1;
+                        emitTri(b1, b0, k0);
+                        emitTri(b1, k0, k1);
+                    }
+                }
+            }
+
+            for (size_t iz = 0; iz + 1 < nz; ++iz)
+            {
+                const uint32_t s0 = remapVertex(0, iz);
+                const uint32_t s1 = remapVertex(0, iz + 1);
+                if (s0 != s1)
+                {
+                    const uint32_t lz0 = s0 / chunkResX;
+                    const uint32_t lz1 = s1 / chunkResX;
+                    if (!holeData || (!holeData->IsHole(startX, startZ + lz0) && !holeData->IsHole(startX, startZ + lz1)))
+                    {
+                        const uint32_t k0 = westBase + lz0;
+                        const uint32_t k1 = westBase + lz1;
+                        emitTri(s1, s0, k0);
+                        emitTri(s1, k0, k1);
+                    }
+                }
+
+                const uint32_t e0 = remapVertex(nx - 1, iz);
+                const uint32_t e1 = remapVertex(nx - 1, iz + 1);
+                if (e0 != e1)
+                {
+                    const uint32_t lz0 = e0 / chunkResX;
+                    const uint32_t lz1 = e1 / chunkResX;
+                    const uint32_t gx = startX + (chunkResX - 1u);
+                    if (!holeData || (!holeData->IsHole(gx, startZ + lz0) && !holeData->IsHole(gx, startZ + lz1)))
+                    {
+                        const uint32_t k0 = eastBase + lz0;
+                        const uint32_t k1 = eastBase + lz1;
+                        emitTri(e0, e1, k1);
+                        emitTri(e0, k1, k0);
+                    }
+                }
+            }
+        }
+    }
+
+    void TerrainRenderer::RelaxChunkLODs(std::vector<uint32_t> &chunkLods, uint32_t chunkCount)
+    {
+        if (chunkCount <= 1u || chunkLods.size() < static_cast<size_t>(chunkCount) * chunkCount)
+            return;
+
+        for (uint32_t pass = 0; pass < chunkCount; ++pass)
+        {
+            bool changed = false;
+            for (uint32_t z = 0; z < chunkCount; ++z)
+            {
+                for (uint32_t x = 0; x < chunkCount; ++x)
+                {
+                    uint32_t &self = chunkLods[static_cast<size_t>(z) * chunkCount + x];
+                    if (x > 0)
+                    {
+                        const uint32_t nb = chunkLods[static_cast<size_t>(z) * chunkCount + (x - 1u)];
+                        if (self > nb + 1u) { self = nb + 1u; changed = true; }
+                    }
+                    if (x + 1u < chunkCount)
+                    {
+                        const uint32_t nb = chunkLods[static_cast<size_t>(z) * chunkCount + (x + 1u)];
+                        if (self > nb + 1u) { self = nb + 1u; changed = true; }
+                    }
+                    if (z > 0)
+                    {
+                        const uint32_t nb = chunkLods[static_cast<size_t>(z - 1u) * chunkCount + x];
+                        if (self > nb + 1u) { self = nb + 1u; changed = true; }
+                    }
+                    if (z + 1u < chunkCount)
+                    {
+                        const uint32_t nb = chunkLods[static_cast<size_t>(z + 1u) * chunkCount + x];
+                        if (self > nb + 1u) { self = nb + 1u; changed = true; }
+                    }
+                }
+            }
+            if (!changed)
+                break;
+        }
+    }
+
+    uint8_t TerrainRenderer::ComputeCoarseNeighborMask(
+        uint32_t gridX,
+        uint32_t gridZ,
+        uint32_t chunkCount,
+        const std::vector<uint32_t> &chunkLods)
+    {
+        if (chunkCount == 0 || chunkLods.size() < static_cast<size_t>(chunkCount) * chunkCount)
+            return TerrainEdge_None;
+
+        const uint32_t self = chunkLods[static_cast<size_t>(gridZ) * chunkCount + gridX];
+        uint8_t mask = TerrainEdge_None;
+        if (gridZ > 0 && chunkLods[static_cast<size_t>(gridZ - 1u) * chunkCount + gridX] > self)
+            mask |= TerrainEdge_North;
+        if (gridZ + 1u < chunkCount && chunkLods[static_cast<size_t>(gridZ + 1u) * chunkCount + gridX] > self)
+            mask |= TerrainEdge_South;
+        if (gridX > 0 && chunkLods[static_cast<size_t>(gridZ) * chunkCount + (gridX - 1u)] > self)
+            mask |= TerrainEdge_West;
+        if (gridX + 1u < chunkCount && chunkLods[static_cast<size_t>(gridZ) * chunkCount + (gridX + 1u)] > self)
+            mask |= TerrainEdge_East;
+        return mask;
+    }
+
+    void TerrainRenderer::GetOrBuildStitchedLODBuffer(
+        nri::CommandBuffer *cmd,
+        const TerrainComponent &comp,
+        TerrainChunk &chunk,
+        uint32_t lodLevel,
+        uint8_t coarseNeighborMask,
+        Ref<IndexBuffer> &outIB,
+        uint32_t &outCount)
+    {
+        if (coarseNeighborMask == 0u)
+        {
+            outIB = chunk.lodIndexBuffers[lodLevel] ? chunk.lodIndexBuffers[lodLevel] : chunk.primitive->indexBuffer;
+            outCount = chunk.lodIndexBuffers[lodLevel] ? chunk.lodIndexCounts[lodLevel] : (outIB ? outIB->GetCount() : 0u);
+            return;
+        }
+
+        const uint64_t key = (static_cast<uint64_t>(lodLevel) << 8) | coarseNeighborMask;
+        auto it = chunk.stitchIndexBuffers.find(key);
+        if (it != chunk.stitchIndexBuffers.end() && it->second)
+        {
+            outIB = it->second;
+            outCount = chunk.stitchIndexCounts[key];
+            return;
+        }
+
+        const uint32_t chunkResX = chunk.endX - chunk.startX + 1u;
+        const uint32_t chunkResZ = chunk.endZ - chunk.startZ + 1u;
+        std::vector<uint32_t> indices;
+        BuildChunkLODIndices(
+            chunkResX, chunkResZ, lodLevel, indices,
+            coarseNeighborMask, comp.data.get(), chunk.startX, chunk.startZ, comp.skirtDepth > 0.0f);
+
+        if (indices.empty())
+        {
+            outIB = nullptr;
+            outCount = 0;
+            return;
+        }
+
+        if (cmd)
+        {
+            Ref<IndexBuffer> ib = IndexBuffer::Create(indices.size() * sizeof(uint32_t), "TerrainStitchedLODIB");
+            ib->SetData(cmd, indices.data(), indices.size() * sizeof(uint32_t));
+            chunk.stitchIndexBuffers[key] = ib;
+            chunk.stitchIndexCounts[key] = static_cast<uint32_t>(indices.size());
+            outIB = ib;
+            outCount = static_cast<uint32_t>(indices.size());
+            return;
+        }
+
+        outIB = chunk.lodIndexBuffers[lodLevel] ? chunk.lodIndexBuffers[lodLevel] : chunk.primitive->indexBuffer;
+        outCount = chunk.lodIndexBuffers[lodLevel] ? chunk.lodIndexCounts[lodLevel] : (outIB ? outIB->GetCount() : 0u);
     }
 
     uint32_t TerrainRenderer::SelectChunkLOD(
@@ -114,7 +346,9 @@ namespace ignite
         const uint32_t chunkResZ = endZ - startZ + 1u;
 
         outVertices.clear();
-        outVertices.reserve(static_cast<size_t>(chunkResX) * static_cast<size_t>(chunkResZ));
+        const size_t surfaceCount = static_cast<size_t>(chunkResX) * static_cast<size_t>(chunkResZ);
+        const bool addSkirts = comp.skirtDepth > 0.0f;
+        outVertices.reserve(surfaceCount + (addSkirts ? 2u * (chunkResX + chunkResZ) : 0u));
 
         for (uint32_t z = startZ; z <= endZ; ++z)
         {
@@ -147,6 +381,21 @@ namespace ignite
 
                 outVertices.push_back(vert);
             }
+        }
+
+        if (addSkirts)
+        {
+            auto appendSkirtVert = [&](uint32_t lx, uint32_t lz)
+            {
+                VertexMeshStatic sv = outVertices[static_cast<size_t>(lz) * chunkResX + lx];
+                sv.position.y -= comp.skirtDepth;
+                outVertices.push_back(sv);
+            };
+
+            for (uint32_t lx = 0; lx < chunkResX; ++lx) appendSkirtVert(lx, 0);
+            for (uint32_t lx = 0; lx < chunkResX; ++lx) appendSkirtVert(lx, chunkResZ - 1u);
+            for (uint32_t lz = 0; lz < chunkResZ; ++lz) appendSkirtVert(0, lz);
+            for (uint32_t lz = 0; lz < chunkResZ; ++lz) appendSkirtVert(chunkResX - 1u, lz);
         }
     }
 
@@ -196,6 +445,9 @@ namespace ignite
 
     void TerrainRenderer::UploadGPUTextures(TerrainComponent &comp, bool uploadHeight, bool uploadSplat, bool uploadFoliage)
     {
+        if (!uploadHeight && !uploadSplat && !uploadFoliage)
+            return;
+
         auto *dm = DeviceManager::GetInstance();
         if (!dm || !dm->GetDevice() || !comp.data)
             return;
@@ -279,7 +531,7 @@ namespace ignite
                 PopulateChunkVertices(comp, startX, endX, startZ, endZ, vertices);
 
                 std::vector<uint32_t> lod0Indices;
-                BuildChunkLODIndices(chunkResX, chunkResZ, 0u, lod0Indices);
+                BuildChunkLODIndices(chunkResX, chunkResZ, 0u, lod0Indices, 0u, comp.data.get(), startX, startZ, comp.skirtDepth > 0.0f);
 
                 TerrainChunk chunk;
                 chunk.gridX = cx;
@@ -322,7 +574,7 @@ namespace ignite
                 for (uint32_t lod = 1; lod < lodCount; ++lod)
                 {
                     std::vector<uint32_t> lodIndices;
-                    BuildChunkLODIndices(chunkResX, chunkResZ, lod, lodIndices);
+                    BuildChunkLODIndices(chunkResX, chunkResZ, lod, lodIndices, 0u, comp.data.get(), startX, startZ, comp.skirtDepth > 0.0f);
                     chunk.lodIndexCounts[lod] = static_cast<uint32_t>(lodIndices.size());
                     if (cmd && !lodIndices.empty())
                     {
@@ -390,6 +642,29 @@ namespace ignite
                             chunk.primitive->vertices.data(),
                             chunk.primitive->vertices.size() * sizeof(VertexMeshStatic));
                     }
+
+                    const uint32_t chunkResX = chunk.endX - chunk.startX + 1u;
+                    const uint32_t chunkResZ = chunk.endZ - chunk.startZ + 1u;
+                    const uint32_t lodCount = std::min(std::max(1u, comp.lodLevels), kMaxTerrainLods);
+                    for (uint32_t lod = 0; lod < lodCount; ++lod)
+                    {
+                        std::vector<uint32_t> lodIndices;
+                        BuildChunkLODIndices(chunkResX, chunkResZ, lod, lodIndices, 0u, comp.data.get(), chunk.startX, chunk.startZ, comp.skirtDepth > 0.0f);
+                        chunk.lodIndexCounts[lod] = static_cast<uint32_t>(lodIndices.size());
+                        if (cmd && !lodIndices.empty())
+                        {
+                            if (!chunk.lodIndexBuffers[lod])
+                                chunk.lodIndexBuffers[lod] = IndexBuffer::Create(lodIndices.size() * sizeof(uint32_t), "TerrainLODIndexBuffer");
+                            chunk.lodIndexBuffers[lod]->SetData(cmd, lodIndices.data(), lodIndices.size() * sizeof(uint32_t));
+                            if (lod == 0)
+                            {
+                                chunk.primitive->indices = std::move(lodIndices);
+                                chunk.primitive->indexBuffer = chunk.lodIndexBuffers[0];
+                            }
+                        }
+                    }
+                    chunk.stitchIndexBuffers.clear();
+                    chunk.stitchIndexCounts.clear();
                 }
                 chunk.gpuBuffersDirty = false;
                 chunk.boundsDirty = false;
@@ -413,5 +688,24 @@ namespace ignite
         }
 
         UpdateDirtyChunks(cmd, comp);
+    }
+
+    void TerrainRenderer::UpdateTileStreaming(TerrainComponent &comp, const glm::vec3 &cameraLocalPos, const std::filesystem::path &terPath)
+    {
+        if (!comp.enableTileStreaming || !comp.data)
+            return;
+
+        const uint32_t tilesX = comp.data->GetTileCountX();
+        const uint32_t tilesZ = comp.data->GetTileCountZ();
+        if (tilesX != m_ConfiguredTilesX || tilesZ != m_ConfiguredTilesZ)
+        {
+            TerrainStreamingConfig cfg;
+            cfg.tileSize = std::max(1u, comp.data->tileSize);
+            m_TileStreamer.Configure(cfg, tilesX, tilesZ);
+            m_ConfiguredTilesX = tilesX;
+            m_ConfiguredTilesZ = tilesZ;
+        }
+
+        m_TileStreamer.Update(*comp.data, terPath, cameraLocalPos, nullptr);
     }
 }

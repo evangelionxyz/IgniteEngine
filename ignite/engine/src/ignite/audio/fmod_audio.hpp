@@ -7,6 +7,7 @@
 #include <fmod.hpp>
 #include <fmod_common.h>
 #include <fmod_errors.h>
+#include <glm/glm.hpp>
 
 #include <string>
 #include <unordered_map>
@@ -29,6 +30,13 @@ namespace ignite
 
         static void SetMasterVolume(float volume);
         static void MuteMaster(bool mute);
+
+        static void SetListenerAttributes(const glm::vec3 &position, const glm::vec3 &velocity, const glm::vec3 &forward, const glm::vec3 &up);
+        static void Set3DSettings(float dopplerScale, float distanceFactor, float rolloffScale);
+        static glm::vec3 GetListenerPosition();
+        static glm::vec3 GetListenerVelocity();
+        static glm::vec3 GetListenerForward();
+        static glm::vec3 GetListenerUp();
 
         static void Update();
 

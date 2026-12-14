@@ -29,37 +29,50 @@ namespace ignite::UI
 
                 if (ImGui::TreeNodeEx("Anti Aliasing"))
                 {
-                    if (ImGui::TreeNodeEx("TAA", ImGuiTreeNodeFlags_DefaultOpen))
+                    static const char *sampleMethods[] = { "NONE", "TAA", "MSAA", "FXAA" };
+                    auto index = static_cast<int>(pp.sampleMethod);
+                    if (UI::DrawComboBox("Method", sampleMethods, IM_ARRAYSIZE(sampleMethods), &index))
                     {
-                        UI::DrawCheckbox("Enable", &pp.taaProperties.enable);
-                        UI::DrawFloatControl("Blend Factor", &pp.taaProperties.blendFactor, 0.025f, 0.01f, 1.0f, 1.0f);
-                        ImGui::TreePop();
+                        pp.sampleMethod = static_cast<SampleMethod>(index);
                     }
 
-                    if (ImGui::TreeNodeEx("MSAA", ImGuiTreeNodeFlags_DefaultOpen))
+                    switch (pp.sampleMethod)
                     {
-                        UI::DrawCheckbox("Enable", &pp.msaaProperties.enable);
+                    case SampleMethod::NONE:
+                    default: break;
+                    case SampleMethod::FXAA:
+                        UI::DrawFloatControl("Subpixel Quality", &pp.fxaaProperties.subpixQuality, 0.02f, 0.0f, 1.0f, 0.75f);
+                        UI::DrawFloatControl("Edge Threshold", &pp.fxaaProperties.edgeThreshold, 0.01f, 0.063f, 0.333f, 0.125f);
+                        UI::DrawFloatControl("Min Threshold", &pp.fxaaProperties.edgeThresholdMin, 0.005f, 0.015f, 0.0833f, 0.0417f);
+                        break;
+                    case SampleMethod::TAA:
+                        UI::DrawFloatControl("Blend Factor", &pp.taaProperties.blendFactor, 0.025f, 0.01f, 1.0f, 1.0f);
+                        break;
+                    case SampleMethod::MSAA:
                         UI::DrawIntControl("Samples", &pp.msaaProperties.sampleCount, 1, 1, 16);
-                        ImGui::TextDisabled("Requires resolved MSAA render targets in this preview path.");
-                        ImGui::TreePop();
+                        break;
                     }
 
                     UI::DrawFloatControl("Render Scale", &pp.renderScale, 0.01f, 0.25f, 1.0f, 1.0f);
                     ImGui::TreePop();
                 }
 
-                // Tonemapping & Color correction
-                if (ImGui::TreeNodeEx("Color Correction"))
+                // Tonemapping & Color Grading
+                if (ImGui::TreeNodeEx("Color Grading"))
                 {
-                    const char *tonemapModes[] = { "Reinhard", "Uncharted 2", "Filmic" };
+                    const char *tonemapModes[] = { "Reinhard", "Uncharted 2", "ACES Filmic", "AgX", "PBR Neutral" };
                     int currentTonemap = static_cast<int>(pp.tonemapMode);
                     if (UI::DrawComboBox("Tonemap Mode", tonemapModes, std::size(tonemapModes), &currentTonemap))
                     {
                         pp.tonemapMode = static_cast<TonemapMode>(currentTonemap);
                     }
-                    // TODO: Add these controls back in when we have a proper color grading system
-                    // UI::DrawFloatControl("Exposure", &pp.exposure, 0.025f, 0.0f, 10.0f, 1.0f);
-                    // UI::DrawFloatControl("Gamma", &pp.gamma, 0.025f, 0.1f, 5.0f, 2.2f);
+                    UI::DrawSwitch("Enable Color Grading", &pp.colorGrading.enabled);
+                    UI::DrawFloatControl("Exposure", &pp.colorGrading.exposure, 0.025f, 0.05f, 10.0f, 1.0f);
+                    UI::DrawFloatControl("Gamma", &pp.colorGrading.gamma, 0.025f, 0.1f, 5.0f, 2.2f);
+                    UI::DrawFloatControl("Contrast", &pp.colorGrading.contrast, 0.01f, 0.0f, 2.0f, 1.0f);
+                    UI::DrawFloatControl("Saturation", &pp.colorGrading.saturation, 0.01f, 0.0f, 2.0f, 1.0f);
+                    UI::DrawFloatControl("Temperature", &pp.colorGrading.temperature, 0.01f, -1.0f, 1.0f, 0.0f);
+                    UI::DrawFloatControl("Tint", &pp.colorGrading.tint, 0.01f, -1.0f, 1.0f, 0.0f);
                     ImGui::TreePop();
                 }
 
@@ -123,13 +136,20 @@ namespace ignite::UI
 	void AssetEditorData::UpdateCamera(float deltaTime)
 	{
 		sceneData.camera.UpdateMouseState();
-		sceneData.camera.mouse.scroll = { ImGui::GetIO().MouseWheelH, ImGui::GetIO().MouseWheel };
 
 		if (sceneData.viewportHovered)
 		{
+			sceneData.camera.mouse.scroll = {
+				static_cast<int>(std::round(ImGui::GetIO().MouseWheelH)),
+				static_cast<int>(std::round(ImGui::GetIO().MouseWheel))
+			};
 			sceneData.camera.HandleOrbit(deltaTime);
 			sceneData.camera.HandlePan(deltaTime);
 			sceneData.camera.HandleZoom(deltaTime);
+		}
+		else
+		{
+			sceneData.camera.mouse.scroll = { 0, 0 };
 		}
 
 		sceneData.camera.ApplyInertia(deltaTime);

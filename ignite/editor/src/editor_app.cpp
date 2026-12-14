@@ -37,10 +37,17 @@ namespace ignite
         createInfo.useGui = true;
         createInfo.maximized = true;
 
+        bool hasAgentAutomation = false;
+        bool explicitNoMaximize = false;
         for (int i = 1; i < args.count; ++i)
         {
             const std::string_view arg(args[i]);
-            if (arg == "--nogui" || arg == "--headless")
+            if (arg == "--command-script" || arg.rfind("--command-script=", 0) == 0
+                || arg == "--watch-command-file" || arg.rfind("--watch-command-file=", 0) == 0)
+            {
+                hasAgentAutomation = true;
+            }
+            else if (arg == "--nogui" || arg == "--headless")
             {
                 createInfo.useGui = false;
                 createInfo.offscreen = true;
@@ -49,10 +56,28 @@ namespace ignite
             {
                 createInfo.offscreen = true;
             }
-            else if (arg == "--windowed")
+            else if (arg == "--maximized")
+            {
+                createInfo.maximized = true;
+                explicitNoMaximize = false;
+            }
+            else if (arg == "--no-maximize")
             {
                 createInfo.maximized = false;
+                explicitNoMaximize = true;
             }
+            else if (arg == "--windowed")
+            {
+                if (!hasAgentAutomation)
+                {
+                    createInfo.maximized = false;
+                }
+            }
+        }
+
+        if (hasAgentAutomation && !createInfo.offscreen && !explicitNoMaximize)
+        {
+            createInfo.maximized = true;
         }
 
         // vulkan by default

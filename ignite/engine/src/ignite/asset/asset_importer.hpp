@@ -105,6 +105,7 @@ namespace ignite
         static Ref<SpriteSheet> ImportSpriteSheet(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<Font> ImportFont(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<WidgetCanvas> ImportWidget(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
+        static Ref<WidgetCanvas> ImportRmlDocument(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<Skeleton> ImportSkeleton(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<SkeletalAnimation> ImportSkeletalAnimation(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<AnimationMontage> ImportAnimationMontage(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);

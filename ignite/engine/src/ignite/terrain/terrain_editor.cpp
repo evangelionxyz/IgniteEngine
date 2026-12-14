@@ -128,6 +128,22 @@ namespace ignite
                 m_Data->MarkFoliageDirty(startX, startZ, std::min(startX + diff.width - 1u, splatRes - 1u),
                                          std::min(startZ + diff.height - 1u, splatRes - 1u));
             }
+
+            if (diff.hasHoles && res > 0)
+            {
+                if (m_Data->holeMask.size() != static_cast<size_t>(res) * res)
+                    m_Data->holeMask.assign(static_cast<size_t>(res) * res, 0u);
+                const auto &src = useAfter ? diff.afterHoles : diff.beforeHoles;
+                for (uint32_t lz = 0; lz < diff.height && (startZ + lz) < res; ++lz)
+                {
+                    for (uint32_t lx = 0; lx < diff.width && (startX + lx) < res; ++lx)
+                    {
+                        m_Data->holeMask[static_cast<size_t>(startZ + lz) * res + (startX + lx)] =
+                            src[static_cast<size_t>(lz) * diff.width + lx];
+                    }
+                }
+                m_Data->MarkHeightDirty(startX, startZ, endX, endZ);
+            }
         }
 
         if (m_HasSparseDiff)
@@ -157,6 +173,7 @@ namespace ignite
             total += d.beforeHeights.size() * sizeof(float) * 2u;
             total += (d.beforeSplat0.size() + d.beforeSplat1.size()) * 2u;
             total += d.beforeFoliage.size() * 2u;
+            total += d.beforeHoles.size() * 2u;
         }
         total += (m_BeforeSparse.size() + m_AfterSparse.size()) * sizeof(FoliageSparseInstance);
         return total;
@@ -294,6 +311,19 @@ namespace ignite
                         }
                     }
                 }
+                else if (toolMode == TerrainToolMode::Hole && res > 0)
+                {
+                    diff.hasHoles = true;
+                    diff.beforeHoles.resize(static_cast<size_t>(diff.width) * diff.height, 0u);
+                    for (uint32_t lz = 0; lz < diff.height; ++lz)
+                    {
+                        for (uint32_t lx = 0; lx < diff.width; ++lx)
+                        {
+                            diff.beforeHoles[static_cast<size_t>(lz) * diff.width + lx] =
+                                data.IsHole(startX + lx, startZ + lz) ? 255u : 0u;
+                        }
+                    }
+                }
 
                 m_ActiveTileSnapshots.emplace(key, std::move(diff));
             }
@@ -357,6 +387,11 @@ namespace ignite
                 }
             }
             return TerrainBuilder::ApplyFoliageBrush(*comp.data, brush, localXZ, dt, invert);
+        }
+        if (toolMode == TerrainToolMode::Hole)
+        {
+            const bool fillRestore = invert || (brush.mode == BrushMode::Erase);
+            return TerrainBuilder::ApplyHoleBrush(*comp.data, brush, localXZ, fillRestore);
         }
 
         return false;
@@ -482,6 +517,18 @@ namespace ignite
                     }
                 }
             }
+            if (diff.hasHoles)
+            {
+                diff.afterHoles.resize(diff.beforeHoles.size(), 0u);
+                for (uint32_t lz = 0; lz < diff.height; ++lz)
+                {
+                    for (uint32_t lx = 0; lx < diff.width; ++lx)
+                    {
+                        diff.afterHoles[static_cast<size_t>(lz) * diff.width + lx] =
+                            m_StrokeData->IsHole(startX + lx, startZ + lz) ? 255u : 0u;
+                    }
+                }
+            }
 
             diffs.push_back(std::move(diff));
         }
@@ -492,6 +539,7 @@ namespace ignite
             std::string cmdName = "Terrain Sculpt Stroke";
             if (toolMode == TerrainToolMode::Paint) cmdName = "Terrain Paint Stroke";
             else if (toolMode == TerrainToolMode::Foliage) cmdName = "Terrain Foliage Stroke";
+            else if (toolMode == TerrainToolMode::Hole) cmdName = "Terrain Hole Stroke";
 
             CommandManager::AddCommand(CreateScope<TerrainStrokeCommand>(
                 cmdName,

@@ -67,7 +67,8 @@ project "Ignite.Engine"
         "%{IncludeDir.LUA}",
         "%{IncludeDir.FASTSIMD_CONFIG}",
         "%{IncludeDir.RMLUI}",
-        "%{IncludeDir.RMLUI_BACKENDS}"
+        "%{IncludeDir.RMLUI_BACKENDS}",
+        "%{IncludeDir.MESHOPTIMIZER}"
     }
 
     libdirs { "%{cfg.targetdir}" }
@@ -93,6 +94,7 @@ project "Ignite.Engine"
         "MochiSharp.Native",
         "UmbraShaderCompiler",
         "RmlUi",
+        "meshoptimizer",
     }
 
     defines {

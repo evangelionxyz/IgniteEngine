@@ -79,7 +79,38 @@ namespace ignite
 
         // Root motion
         glm::vec3 rootMotionDelta = glm::vec3(0.0f);
+        glm::quat rootMotionRotationDelta = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
         bool hasRootMotion = false;
+
+        // Per-layer elapsed times for additive / override layers
+        std::vector<float> layerElapsedTimes;
+
+        // Runtime montage playback state
+        AssetHandle activeMontageHandle = AssetHandle(0);
+        float montageElapsed = 0.0f;
+        float montageBlendIn = 0.15f;
+        float montageBlendOut = 0.15f;
+        float montageWeight = 1.0f;
+        bool montageLoop = false;
+        std::vector<std::string> triggeredMontageNotifies;
+
+        void PlayMontage(AssetHandle montageHandle, float blendIn = 0.15f, float blendOut = 0.15f, float weight = 1.0f, bool loop = false)
+        {
+            activeMontageHandle = montageHandle;
+            montageElapsed = 0.0f;
+            montageBlendIn = blendIn;
+            montageBlendOut = blendOut;
+            montageWeight = weight;
+            montageLoop = loop;
+            triggeredMontageNotifies.clear();
+        }
+
+        void StopMontage()
+        {
+            activeMontageHandle = AssetHandle(0);
+            montageElapsed = 0.0f;
+            triggeredMontageNotifies.clear();
+        }
 
         // BlendSpace per-instance smoothing state.
         // Smoothed input advances toward the raw animator param values each frame
@@ -89,11 +120,29 @@ namespace ignite
         glm::vec2 blendSpaceVelocity = glm::vec2(0.0f);
     };
 
+    enum class AnimLayerBlendMode : uint8_t
+    {
+        Override = 0,
+        Additive = 1
+    };
+
+    struct IGN_API AnimLayer
+    {
+        std::string name = "Layer";
+        AssetHandle clipHandle = AssetHandle(0);
+        float weight = 1.0f;
+        AnimLayerBlendMode blendMode = AnimLayerBlendMode::Override;
+        std::vector<int32_t> maskedJoints; // Empty = all joints
+        bool loop = true;
+        bool enabled = true;
+    };
+
     class IGN_API AnimatorController : public Animator, public Asset
     {
     public:
         std::string defaultState;
         std::unordered_map<std::string, AnimState> states;
+        std::vector<AnimLayer> layers;
 
         virtual ~AnimatorController() override;
 

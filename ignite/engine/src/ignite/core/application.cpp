@@ -23,6 +23,7 @@
 #include "input/input_system.hpp"
 #include "ignite/asset/asset_manager.hpp"
 #include "ignite/graphics/texture.hpp"
+#include "ignite/graphics/texture_streamer.hpp"
 
 #include "ignite/core/core.hpp"
 #include "ignite/core/log.hpp"
@@ -432,7 +433,7 @@ namespace ignite
             if (Texture::HasPendingUploads())
             {
                 IGN_PROFILE_SCOPE("RenderThread::TextureAsyncUploads");
-                Texture::ProcessAsyncUploads();
+                TextureStreamer::ProcessFrame();
             }
 
             // Begin frame
@@ -600,7 +601,7 @@ namespace ignite
             if (Texture::HasPendingUploads())
             {
                 IGN_PROFILE_SCOPE("RenderThread::TextureAsyncUploads");
-                Texture::ProcessAsyncUploads();
+                TextureStreamer::ProcessFrame();
             }
 
             // Collect worker command lists with minimal lock hold.
@@ -809,6 +810,11 @@ namespace ignite
                         });
 
                         m_RenderComplete = false;
+                    }
+
+                    if (m_CreateInfo.useGui && m_ImGuiLayer)
+                    {
+                        m_ImGuiLayer->SyncImeOnMainThread();
                     }
 
                     bool presented = false;

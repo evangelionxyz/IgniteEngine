@@ -213,6 +213,20 @@ namespace ignite
         return index;
     }
 
+    void BindlessSystem::UpdateTexture(uint32_t index, nri::Descriptor* textureDescriptor)
+    {
+        if (index == 0 || index == 0xFFFFFFFF || !textureDescriptor) return;
+
+        std::lock_guard<std::mutex> lock(s_Mutex);
+        if (!s_Initialized) return;
+
+        std::erase_if(s_PendingWrites, [index](const PendingWrite &write)
+        {
+            return write.index == index;
+        });
+        s_PendingWrites.push_back({ index, textureDescriptor });
+    }
+
     void BindlessSystem::UnregisterTexture(uint32_t index)
     {
         if (index == 0 || index == 0xFFFFFFFF) return;

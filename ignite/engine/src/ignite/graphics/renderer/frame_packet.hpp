@@ -44,6 +44,7 @@ namespace ignite
         const StaticMeshComponent *component = nullptr;
         uint32_t firstObjectIndexOffset = 0;
         uint32_t instanceCount = 0;
+        uint32_t selectedLOD = 0;
         bool isStatic = true;
         bool castShadow = true;
         bool receiveShadow = true;
@@ -94,9 +95,11 @@ namespace ignite
         bool hasDirectionalShadow = false;
     };
 
+    class Frustum;
+
     // Optimal per-frame render packet extracted once per camera/frame.
     // Keeps contiguous SoA arrays for SIMD frustum culling and reuses heap capacity across frames.
-    struct FramePacket
+    struct IGN_API FramePacket
     {
         // Camera & view state
         glm::mat4 view{ 1.0f };
@@ -164,6 +167,8 @@ namespace ignite
                 visibilityScratch.reserve(std::max(staticCount, skelCount));
             }
         }
+
+        static void CullAABBsParallel(const Frustum &frustum, const std::vector<AABB> &aabbs, std::vector<uint8_t> &outVisible, uint32_t minParallelCount = 256);
     };
 }
 

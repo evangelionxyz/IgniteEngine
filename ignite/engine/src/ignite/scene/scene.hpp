@@ -12,6 +12,8 @@
 #include "ignite/animation/animator/animator_controller.hpp"
 #include "ignite/core/signal_bus.hpp"
 #include "ignite/core/signals/asset_signal.hpp"
+#include "ignite/scripting/script_scheduler.hpp"
+#include "ignite/ai/nav_crowd.hpp"
 #include "ignite/asset/asset.hpp"
 
 #include <unordered_map>
@@ -142,6 +144,8 @@ namespace ignite
         void OnComponentAdded(Entity entity, T &comp);
 
         Entity GetPrimaryCamera();
+        Entity GetPrimaryAudioListener();
+        void UpdateAudio(float deltaTime);
         inline Project *GetProject() { return m_Project; }
         lua::ScriptRuntime * GetLuaScriptRuntime() const { return m_LuaScriptRuntime.get(); }
         inline AssetManager *GetAssetManager() { return m_AssetManager; }
@@ -163,8 +167,13 @@ namespace ignite
         SceneRenderer *GetSceneRenderer() { return m_SceneRenderer; }
         Environment *GetEnvironment() const;
         WorldEnvironment *GetActiveWorldEnvironment() const;
-		physics::Physics2D *GetPhysics2D() { return m_Physics2D; }
+        physics::Physics2D *GetPhysics2D() { return m_Physics2D; }
         physics::Physics3D *GetPhysics3D() { return m_Physics3D; }
+
+        ScriptScheduler &GetScriptScheduler() { return m_ScriptScheduler; }
+        NavCrowd &GetNavCrowd() { return m_NavCrowd; }
+        bool BakeNavMesh(Entity navMeshEntity);
+        void UpdateGameplaySystems(float deltaTime);
 
         void CreatePhysics2DBody(Entity entity) const;
         void DestroyPhysics2DBody(Entity entity) const;
@@ -173,6 +182,11 @@ namespace ignite
         void PreloadReferencedAssets();
         SceneAssetLoadProgress GetAssetLoadProgress() const;
         bool IsReadyToPlay() const;
+
+        // World Partition sub-scene streaming mount/unmount
+        std::vector<UUID> MergeSubScene(const Ref<Scene> &subScene, UUID cellId);
+        uint32_t UnloadSubScene(UUID cellId);
+        bool IsCellMounted(UUID cellId) const;
 
         float timeInSeconds = 0.0f;
         bool showDebugEntityNames = false;
@@ -211,6 +225,7 @@ namespace ignite
         uint64_t m_StepFrame = 0;
         SignalToken m_AssetChangeToken = kInvalidSignalToken;
         ESceneState m_State = ESceneState::Stop;
+        std::unordered_map<UUID, std::vector<UUID>> m_StreamedCellEntities;
         ESceneState m_PreviousState = ESceneState::Stop;
 
         std::unordered_map<AssetHandle, Ref<Asset>> m_LoadedAssets;
@@ -222,6 +237,9 @@ namespace ignite
         std::vector<DebugTextWorldItem> m_DebugWorldTexts;
         std::vector<DebugTextScreenItem> m_DebugScreenTexts;
         std::vector<DebugLineItem> m_DebugLines;
+
+        ScriptScheduler m_ScriptScheduler;
+        NavCrowd m_NavCrowd;
 
         friend class SceneManager;
     };

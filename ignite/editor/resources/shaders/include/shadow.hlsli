@@ -134,7 +134,8 @@ static float SampleCascadePCF(CascadesShadows csm, Texture2DArray shadowMap, Sam
     float bias = biasMeters * ndcPerMeter;
     float compareDepth = shadowDepth - bias;
 
-    if (csm.softShadows == 0 || cascadeIdx >= 3)
+    int qualityLevel = (csm.padding > 0.5f) ? (int(csm.padding + 0.5f) & 15) : 2;
+    if (csm.softShadows == 0 || cascadeIdx >= 3 || qualityLevel == 0)
     {
         float visibility = SampleCascadeBilinearPCF(shadowMap, shadowSampler, shadowUV, cascadeIdx, compareDepth, ts);
         return saturate(lerp(1.0f, visibility, csm.shadowStrength));
@@ -144,21 +145,22 @@ static float SampleCascadePCF(CascadesShadows csm, Texture2DArray shadowMap, Sam
     float cascadeScale = 1.0f / (1.0f + float(cascadeIdx) * 0.45f);
     float filterRadius = clamp(csm.pcfRadius, 0.5f, 8.0f) * cascadeScale;
 
-    // 8-tap IGN-rotated Poisson bilinear PCF (32 continuous depth comparisons per pixel)
+    // 4-tap (Medium) or 8-tap (High/Ultra) IGN-rotated Poisson bilinear PCF
     float angle = InterleavedGradientNoise(screenPos) * 6.2831853f;
     float s = sin(angle);
     float c = cos(angle);
     float2 radiusUV = float2(ts, ts) * filterRadius;
 
+    int tapCount = (qualityLevel <= 1) ? 4 : 8;
+    int tapStep = (qualityLevel <= 1) ? 4 : 2;
     float visibility = 0.0f;
-    [unroll]
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < tapCount; ++i)
     {
-        float2 p = k_PoissonDisk[i * 2];
+        float2 p = k_PoissonDisk[i * tapStep];
         float2 rot = float2(p.x * c - p.y * s, p.x * s + p.y * c) * radiusUV;
         visibility += SampleCascadeBilinearPCF(shadowMap, shadowSampler, saturate(shadowUV + rot), cascadeIdx, compareDepth, ts);
     }
-    visibility *= 0.125f;
+    visibility /= float(tapCount);
 
     return saturate(lerp(1.0f, visibility, csm.shadowStrength));
 }
@@ -213,7 +215,9 @@ static float SampleLocalPointOrSpotShadow(
     float lightRange,
     float3 worldPos,
     float3 N,
-    float2 screenPos)
+    float2 screenPos,
+    float localShadowRes = 1024.0f,
+    int shadowQualityLevel = 2)
 {
     if (shadowParams.x < -0.5f || lightRange <= 1e-4f || shadowParams.w <= 0.001f)
     {
@@ -238,7 +242,8 @@ static float SampleLocalPointOrSpotShadow(
 
     float3 rawDir = rawToWorld / rawDist;
     float ndl = saturate(dot(N, -rawDir));
-    float worldTexel = (2.0f * rawDist) / 1024.0f;
+    float res = max(localShadowRes, 64.0f);
+    float worldTexel = (2.0f * rawDist) / res;
     float3 shadowWorldPos = worldPos + N * (worldTexel * (0.75f + 1.25f * (1.0f - ndl)));
 
     float3 toWorld = shadowWorldPos - lightPos;
@@ -259,7 +264,7 @@ static float SampleLocalPointOrSpotShadow(
     float sliceF = float(sliceIndex);
 
     float vis = 1.0f;
-    if (pcfRadius <= 1e-4f)
+    if (pcfRadius <= 1e-4f || shadowQualityLevel <= 0)
     {
         float sVis = hasStaticCube ? (((normDist - bias) <= staticCubes.SampleLevel(samp, float4(dir, sliceF), 0.0f).r) ? 1.0f : 0.0f) : 1.0f;
         float dVis = (sVis > 0.5f && hasDynamicCube) ? (((normDist - bias) <= dynamicCubes.SampleLevel(samp, float4(dir, sliceF), 0.0f).r) ? 1.0f : 0.0f) : 1.0f;
@@ -274,20 +279,18 @@ static float SampleLocalPointOrSpotShadow(
         float s = sin(angle);
         float c = cos(angle);
 
+        int tapCount = (shadowQualityLevel == 1) ? 4 : ((shadowQualityLevel == 2) ? 8 : 16);
+        int tapStep = (shadowQualityLevel == 1) ? 4 : ((shadowQualityLevel == 2) ? 2 : 1);
         float accum = 0.0f;
-        [unroll]
-        for (int i = 0; i < 16; ++i)
+        for (int i = 0; i < tapCount; ++i)
         {
-            float2 p = k_PoissonDisk[i];
+            float2 p = k_PoissonDisk[i * tapStep];
             float2 rot = float2(p.x * c - p.y * s, p.x * s + p.y * c) * tapScale;
             float3 sampleDir = normalize(dir + T * rot.x + B * rot.y);
             float tapNormDist = normDist;
             float tapNdl = dot(N, -sampleDir);
             if (ndl > 1e-4f && tapNdl > ndl)
             {
-                // Intersect sampleDir with receiver tangent plane through shadowWorldPos:
-                // t_plane = dist * (N . -dir) / (N . -sampleDir).
-                // Only shrink (tapNdl > ndl) so outward taps on curved/grazing surfaces never overshoot.
                 tapNormDist = normDist * clamp(ndl / tapNdl, 0.2f, 1.0f);
             }
             float compareDist = tapNormDist - bias;
@@ -295,7 +298,7 @@ static float SampleLocalPointOrSpotShadow(
             float dVis = (sVis > 0.5f && hasDynamicCube) ? ((compareDist <= dynamicCubes.SampleLevel(samp, float4(sampleDir, sliceF), 0.0f).r) ? 1.0f : 0.0f) : 1.0f;
             accum += min(sVis, dVis);
         }
-        vis = accum * 0.0625f;
+        vis = accum / float(tapCount);
     }
 
     return saturate(lerp(1.0f, vis, strength));

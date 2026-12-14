@@ -242,12 +242,12 @@ namespace ignite::tests
         camera.postProcessing.aoRadius = 1.0f;
         camera.postProcessing.aoIntensity = 1.5f;
         camera.postProcessing.aoPower = 1.0f;
-        camera.postProcessing.taaProperties.enable = false;
+        camera.postProcessing.sampleMethod = SampleMethod::NONE;
 
         Ref<SceneRenderer> sceneRenderer = CreateRef<SceneRenderer>();
         sceneRenderer->SetActiveScene(scene);
         sceneRenderer->sceneRenderSettings.enableDepthPrepass = true;
-        sceneRenderer->sceneRenderSettings.enableFXAA = true;
+        sceneRenderer->sceneRenderSettings.sampleMethod = SampleMethod::FXAA;
         sceneRenderer->sceneRenderSettings.aoModeOverride = static_cast<int>(AOMode::GTAO);
 
         Renderer *renderer = Application::GetInstance()->GetRenderer();

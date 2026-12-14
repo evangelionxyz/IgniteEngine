@@ -22,6 +22,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_one() -> f32 {
+    1.0
+}
+
+fn default_audio_max_dist() -> f32 {
+    50.0
+}
+
 // -------------------------------------------------
 // Transform Component
 // -------------------------------------------------
@@ -906,6 +914,12 @@ pub struct AudioSourceComponentSerial {
     pub play_on_start: bool,
     #[serde(rename = "Loop", default)]
     pub loop_audio: bool,
+    #[serde(rename = "Spatial", default)]
+    pub spatial: bool,
+    #[serde(rename = "MinDistance", default = "default_one")]
+    pub min_distance: f32,
+    #[serde(rename = "MaxDistance", default = "default_audio_max_dist")]
+    pub max_distance: f32,
     #[serde(rename = "DSPs", default)]
     pub dsps: Vec<DspSerial>,
 }
@@ -919,7 +933,36 @@ impl Default for AudioSourceComponentSerial {
             pan: 0.0,
             play_on_start: false,
             loop_audio: false,
+            spatial: false,
+            min_distance: 1.0,
+            max_distance: 50.0,
             dsps: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioListenerComponentSerial {
+    #[serde(rename = "Enabled", default = "default_true")]
+    pub enabled: bool,
+    #[serde(rename = "Primary", default = "default_true")]
+    pub primary: bool,
+    #[serde(rename = "DopplerScale", default = "default_one")]
+    pub doppler_scale: f32,
+    #[serde(rename = "DistanceFactor", default = "default_one")]
+    pub distance_factor: f32,
+    #[serde(rename = "RolloffScale", default = "default_one")]
+    pub rolloff_scale: f32,
+}
+
+impl Default for AudioListenerComponentSerial {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            primary: true,
+            doppler_scale: 1.0,
+            distance_factor: 1.0,
+            rolloff_scale: 1.0,
         }
     }
 }

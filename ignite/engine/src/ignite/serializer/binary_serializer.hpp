@@ -733,6 +733,17 @@ namespace ignite
 
             std::memcpy(buffer.data() + dirOffset, directory.data(), totalTiles * sizeof(TerrainTileDirectoryEntry));
 
+            const bool hasAnyHole = !terrain->holeMask.empty() &&
+                std::any_of(terrain->holeMask.begin(), terrain->holeMask.end(), [](uint8_t v) { return v != 0; });
+            if (hasAnyHole)
+            {
+                constexpr uint32_t kHoleMagic = 0x4C4F4854u; // "THOL"
+                const uint32_t holeCount = static_cast<uint32_t>(terrain->holeMask.size());
+                AppendRaw(buffer, kHoleMagic);
+                AppendRaw(buffer, holeCount);
+                AppendBytes(buffer, terrain->holeMask.data(), terrain->holeMask.size());
+            }
+
             if (!filepath.empty())
             {
                 std::error_code ec;
@@ -1049,11 +1060,13 @@ namespace ignite
             terrain->foliageMask.assign(static_cast<size_t>(splatRes) * splatRes, 255u);
             terrain->sparseFoliage.clear();
 
+            uint64_t maxTileEndOffset = 0;
             for (uint32_t tz = 0; tz < tilesZ; ++tz)
             {
                 for (uint32_t tx = 0; tx < tilesX; ++tx)
                 {
                     const auto &entry = directory[static_cast<size_t>(tz) * tilesX + tx];
+                    maxTileEndOffset = std::max(maxTileEndOffset, entry.fileOffset + static_cast<uint64_t>(entry.compressedBytes));
                     inFile.seekg(static_cast<std::streamoff>(entry.fileOffset), std::ios::beg);
                     std::vector<std::byte> compBuf(entry.compressedBytes);
                     if (!ReadRaw(inFile, compBuf.data(), entry.compressedBytes))
@@ -1121,6 +1134,22 @@ namespace ignite
                         if (!readMem(terrain->sparseFoliage.data() + oldSz, sparseCount * sizeof(FoliageSparseInstance)))
                             return nullptr;
                     }
+                }
+            }
+
+            if (maxTileEndOffset > 0)
+                inFile.seekg(static_cast<std::streamoff>(maxTileEndOffset), std::ios::beg);
+
+            uint32_t tailMagic = 0;
+            if (ReadRaw(inFile, &tailMagic) && tailMagic == 0x4C4F4854u)
+            {
+                uint32_t holeCount = 0;
+                if (ReadRaw(inFile, &holeCount) && holeCount > 0 && holeCount <= 16777216u)
+                {
+                    terrain->holeMask.resize(holeCount);
+                    inFile.read(reinterpret_cast<char *>(terrain->holeMask.data()), static_cast<std::streamsize>(holeCount));
+                    if (inFile.gcount() != static_cast<std::streamsize>(holeCount))
+                        terrain->holeMask.clear();
                 }
             }
 
@@ -1231,6 +1260,77 @@ namespace ignite
                 AppendRaw(buffer, prefabHandle);
             }
 
+            // Optional LOD settings + per-instance LOD index buffers ("MLOD")
+            const MeshLODSettings &lodSettings = mesh->GetLODSettings();
+            bool hasExtraLods = false;
+            for (const auto &meshInst : mesh->GetMeshInstances())
+            {
+                if (meshInst && meshInst->GetPrimitive() && !meshInst->GetPrimitive()->lods.empty())
+                {
+                    hasExtraLods = true;
+                    break;
+                }
+            }
+            if (hasExtraLods || lodSettings.lodCount != 4 || lodSettings.lodBias != 0.0f || lodSettings.forcedLOD != -1 || !lodSettings.autoGenerateLODs || !lodSettings.optimizeOnImport)
+            {
+                constexpr uint32_t kMeshLODMagic = 0x444F4C4Du; // "MLOD"
+                constexpr uint32_t kMeshLODVersion = 1u;
+                AppendRaw(buffer, kMeshLODMagic);
+                AppendRaw(buffer, kMeshLODVersion);
+
+                const uint8_t autoGen = lodSettings.autoGenerateLODs ? 1u : 0u;
+                const uint8_t optImport = lodSettings.optimizeOnImport ? 1u : 0u;
+                AppendRaw(buffer, autoGen);
+                AppendRaw(buffer, optImport);
+                AppendRaw(buffer, lodSettings.lodCount);
+                AppendRaw(buffer, lodSettings.lodBias);
+                AppendRaw(buffer, lodSettings.forcedLOD);
+
+                const uint32_t cfgCount = static_cast<uint32_t>(lodSettings.levels.size());
+                AppendRaw(buffer, cfgCount);
+                for (const MeshLODGenConfig &cfg : lodSettings.levels)
+                {
+                    AppendRaw(buffer, cfg.targetRatio);
+                    AppendRaw(buffer, cfg.screenSizeThreshold);
+                    AppendRaw(buffer, cfg.maxError);
+                    const uint8_t sloppy = cfg.allowSloppyFallback ? 1u : 0u;
+                    AppendRaw(buffer, sloppy);
+                }
+
+                const auto &instances = mesh->GetMeshInstances();
+                const uint32_t instCount = static_cast<uint32_t>(instances.size());
+                AppendRaw(buffer, instCount);
+                for (const auto &inst : instances)
+                {
+                    if (!inst || !inst->GetPrimitive())
+                    {
+                        const uint32_t zero = 0u;
+                        AppendRaw(buffer, zero);
+                        continue;
+                    }
+
+                    const auto &lods = inst->GetPrimitive()->lods;
+                    const uint32_t extraLodCount = static_cast<uint32_t>(lods.size());
+                    AppendRaw(buffer, extraLodCount);
+                    for (const MeshLODLevel &lvl : lods)
+                    {
+                        AppendRaw(buffer, lvl.screenSizeThreshold);
+                        AppendRaw(buffer, lvl.targetRatio);
+                        AppendRaw(buffer, lvl.maxError);
+                        AppendRaw(buffer, lvl.achievedError);
+                        const uint8_t sloppy = lvl.allowSloppyFallback ? 1u : 0u;
+                        AppendRaw(buffer, sloppy);
+
+                        const uint32_t lodIndexCount = static_cast<uint32_t>(lvl.indices.size());
+                        AppendRaw(buffer, lodIndexCount);
+                        if (lodIndexCount > 0)
+                        {
+                            AppendBytes(buffer, lvl.indices.data(), lodIndexCount * sizeof(uint32_t));
+                        }
+                    }
+                }
+            }
+
             std::ofstream of(filepath, std::ios::binary);
             of.write(reinterpret_cast<const char *>(buffer.data()), buffer.size());
             of.close();
@@ -1332,14 +1432,18 @@ namespace ignite
                 }
             }
 
-            // Optional hierarchy + prefab tail ("HMSH")
+            // Optional tail chunks ("HMSH", "MLOD")
             constexpr uint32_t kHierarchyMagic = 0x48534D48u;
+            constexpr uint32_t kMeshLODMagic = 0x444F4C4Du;
             uint32_t tailMagic = 0;
-            if (ReadRaw(inFile, &tailMagic) && tailMagic == kHierarchyMagic)
+            while (ReadRaw(inFile, &tailMagic))
             {
-                uint32_t nodeCount = 0;
-                if (ReadRaw(inFile, &nodeCount))
+                if (tailMagic == kHierarchyMagic)
                 {
+                    uint32_t nodeCount = 0;
+                    if (!ReadRaw(inFile, &nodeCount))
+                        break;
+
                     std::vector<MeshHierarchyNode> hierarchyNodes;
                     hierarchyNodes.reserve(nodeCount);
                     for (uint32_t h = 0; h < nodeCount; ++h)
@@ -1365,12 +1469,92 @@ namespace ignite
                         hierarchyNodes.push_back(std::move(hNode));
                     }
                     mesh->SetHierarchyNodes(hierarchyNodes);
-                }
 
-                uint64_t prefabHandle = 0;
-                if (ReadRaw(inFile, &prefabHandle) && prefabHandle != 0)
+                    uint64_t prefabHandle = 0;
+                    if (ReadRaw(inFile, &prefabHandle) && prefabHandle != 0)
+                    {
+                        mesh->SetPrefabHandle(AssetHandle(prefabHandle));
+                    }
+                }
+                else if (tailMagic == kMeshLODMagic)
                 {
-                    mesh->SetPrefabHandle(AssetHandle(prefabHandle));
+                    uint32_t version = 0;
+                    if (!ReadRaw(inFile, &version) || version != 1u)
+                        break;
+
+                    MeshLODSettings settings = MeshLODSettings::Default();
+                    uint8_t autoGen = 1u;
+                    uint8_t optImport = 1u;
+                    if (!ReadRaw(inFile, &autoGen)) break;
+                    if (!ReadRaw(inFile, &optImport)) break;
+                    settings.autoGenerateLODs = (autoGen != 0u);
+                    settings.optimizeOnImport = (optImport != 0u);
+                    if (!ReadRaw(inFile, &settings.lodCount)) break;
+                    if (!ReadRaw(inFile, &settings.lodBias)) break;
+                    if (!ReadRaw(inFile, &settings.forcedLOD)) break;
+
+                    uint32_t cfgCount = 0;
+                    if (!ReadRaw(inFile, &cfgCount)) break;
+                    settings.levels.clear();
+                    settings.levels.reserve(cfgCount);
+                    for (uint32_t c = 0; c < cfgCount; ++c)
+                    {
+                        MeshLODGenConfig cfg{};
+                        uint8_t sloppy = 1u;
+                        if (!ReadRaw(inFile, &cfg.targetRatio)) break;
+                        if (!ReadRaw(inFile, &cfg.screenSizeThreshold)) break;
+                        if (!ReadRaw(inFile, &cfg.maxError)) break;
+                        if (!ReadRaw(inFile, &sloppy)) break;
+                        cfg.allowSloppyFallback = (sloppy != 0u);
+                        settings.levels.push_back(cfg);
+                    }
+                    mesh->SetLODSettings(settings);
+
+                    uint32_t instCount = 0;
+                    if (!ReadRaw(inFile, &instCount)) break;
+                    const auto &instances = mesh->GetMeshInstances();
+                    for (uint32_t instIdx = 0; instIdx < instCount; ++instIdx)
+                    {
+                        uint32_t extraLodCount = 0;
+                        if (!ReadRaw(inFile, &extraLodCount)) break;
+                        Ref<MeshPrimitive<VertexType_T>> prim = (instIdx < instances.size() && instances[instIdx])
+                            ? instances[instIdx]->GetPrimitive()
+                            : nullptr;
+
+                        if (prim)
+                        {
+                            prim->lods.clear();
+                            prim->lods.reserve(extraLodCount);
+                        }
+
+                        for (uint32_t l = 0; l < extraLodCount; ++l)
+                        {
+                            MeshLODLevel lvl;
+                            uint8_t sloppy = 1u;
+                            uint32_t lodIndexCount = 0;
+                            if (!ReadRaw(inFile, &lvl.screenSizeThreshold)) break;
+                            if (!ReadRaw(inFile, &lvl.targetRatio)) break;
+                            if (!ReadRaw(inFile, &lvl.maxError)) break;
+                            if (!ReadRaw(inFile, &lvl.achievedError)) break;
+                            if (!ReadRaw(inFile, &sloppy)) break;
+                            lvl.allowSloppyFallback = (sloppy != 0u);
+                            if (!ReadRaw(inFile, &lodIndexCount)) break;
+                            if (lodIndexCount > 0)
+                            {
+                                lvl.indices.resize(lodIndexCount);
+                                if (!ReadRaw(inFile, lvl.indices.data(), lodIndexCount * sizeof(uint32_t)))
+                                    break;
+                            }
+                            if (prim)
+                            {
+                                prim->lods.push_back(std::move(lvl));
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    break;
                 }
             }
 

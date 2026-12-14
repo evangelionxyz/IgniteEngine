@@ -22,6 +22,15 @@ namespace ignite::physics
 			return;
 		}
 
+		if (desc.holeMask.size() == m_Heights.size())
+		{
+			for (size_t i = 0; i < m_Heights.size(); ++i)
+			{
+				if (desc.holeMask[i] >= 128)
+					m_Heights[i] = JPH::HeightFieldShapeConstants::cNoCollisionValue;
+			}
+		}
+
 		JPH::HeightFieldShapeSettings shapeSettings(
 			m_Heights.data(),
 			JPH::Vec3(m_Center.x, m_Center.y, m_Center.z),

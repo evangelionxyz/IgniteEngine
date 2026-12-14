@@ -949,19 +949,42 @@ namespace ignite
         {
         public:
             explicit StaticMeshSnapshot(const StaticMesh &mesh)
+                : lodSettings(mesh.GetLODSettings())
             {
                 const auto &instances = mesh.GetMeshInstances();
                 materialHandles.reserve(instances.size());
+                instanceLods.reserve(instances.size());
                 for (const auto &inst : instances)
                 {
                     materialHandles.push_back(inst ? inst->GetMaterialAssetHandle() : AssetHandle(0));
+                    std::vector<std::vector<uint32_t>> lods;
+                    if (inst && inst->GetPrimitive())
+                    {
+                        for (const auto &lvl : inst->GetPrimitive()->lods)
+                            lods.push_back(lvl.indices);
+                    }
+                    instanceLods.push_back(std::move(lods));
                 }
             }
 
             bool Equals(const IAssetSnapshot &other) const override
             {
                 const auto *o = dynamic_cast<const StaticMeshSnapshot *>(&other);
-                return o && materialHandles == o->materialHandles;
+                if (!o || materialHandles != o->materialHandles || instanceLods != o->instanceLods)
+                    return false;
+                if (lodSettings.lodCount != o->lodSettings.lodCount ||
+                    lodSettings.lodBias != o->lodSettings.lodBias ||
+                    lodSettings.forcedLOD != o->lodSettings.forcedLOD ||
+                    lodSettings.levels.size() != o->lodSettings.levels.size())
+                    return false;
+                for (size_t i = 0; i < lodSettings.levels.size(); ++i)
+                {
+                    if (lodSettings.levels[i].targetRatio != o->lodSettings.levels[i].targetRatio ||
+                        lodSettings.levels[i].screenSizeThreshold != o->lodSettings.levels[i].screenSizeThreshold ||
+                        lodSettings.levels[i].maxError != o->lodSettings.levels[i].maxError)
+                        return false;
+                }
+                return true;
             }
 
             void Apply(UI::AssetEditorData &assetData) const override
@@ -969,23 +992,49 @@ namespace ignite
                 if (!assetData.asset) return;
                 if (Ref<StaticMesh> mesh = assetData.asset->As<StaticMesh>())
                 {
+                    mesh->SetLODSettings(lodSettings);
                     const auto &instances = mesh->GetMeshInstances();
                     for (size_t i = 0; i < instances.size() && i < materialHandles.size(); ++i)
                     {
                         if (instances[i])
+                        {
                             instances[i]->SetMaterial(materialHandles[i]);
+                            if (i < instanceLods.size() && instances[i]->GetPrimitive())
+                            {
+                                auto &prim = instances[i]->GetPrimitive();
+                                prim->lods.resize(instanceLods[i].size());
+                                for (size_t l = 0; l < instanceLods[i].size(); ++l)
+                                {
+                                    prim->lods[l].indices = instanceLods[i][l];
+                                    if (l < lodSettings.levels.size())
+                                    {
+                                        prim->lods[l].targetRatio = lodSettings.levels[l].targetRatio;
+                                        prim->lods[l].screenSizeThreshold = lodSettings.levels[l].screenSizeThreshold;
+                                        prim->lods[l].maxError = lodSettings.levels[l].maxError;
+                                    }
+                                    prim->lods[l].indexBuffer.reset();
+                                }
+                            }
+                        }
                     }
+                    mesh->InvalidateGPUBuffers();
                     mesh->NotifyChange();
                 }
             }
 
             size_t GetMemoryUsage() const override
             {
-                return sizeof(*this) + materialHandles.capacity() * sizeof(AssetHandle);
+                size_t bytes = sizeof(*this) + materialHandles.capacity() * sizeof(AssetHandle);
+                for (const auto &inst : instanceLods)
+                    for (const auto &l : inst)
+                        bytes += l.capacity() * sizeof(uint32_t);
+                return bytes;
             }
 
         private:
+            MeshLODSettings lodSettings;
             std::vector<AssetHandle> materialHandles;
+            std::vector<std::vector<std::vector<uint32_t>>> instanceLods;
         };
 
         // 12. SkeletalMesh

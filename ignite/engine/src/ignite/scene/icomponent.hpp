@@ -51,6 +51,13 @@ namespace ignite
         CompType_LuaScript,
         CompType_IrradianceVolume,
         CompType_ReflectionProbe,
+        CompType_AudioListener,
+        CompType_Vehicle,
+        CompType_Ragdoll,
+        CompType_NavMesh,
+        CompType_NavAgent,
+        CompType_BehaviorTree,
+        CompType_Decal,
 
         CompType_COUNT
     };

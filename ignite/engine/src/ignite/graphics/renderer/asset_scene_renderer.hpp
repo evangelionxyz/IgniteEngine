@@ -33,6 +33,14 @@ namespace ignite
         void SetEnvironmentTexture(AssetHandle textureHandle);
 
         void SetBoneTransforms(const std::vector<glm::mat4> &boneTransforms);
+        void SetPreviewForcedLOD(int32_t lod) { m_PreviewForcedLOD = lod; }
+        int32_t GetPreviewForcedLOD() const { return m_PreviewForcedLOD; }
+        void SetPreviewWireframe(bool enabled) { m_PreviewWireframe = enabled; }
+        bool IsPreviewWireframe() const { return m_PreviewWireframe; }
+        uint32_t GetLastPreviewLOD() const { return m_LastPreviewLOD; }
+        float GetLastPreviewScreenSize() const { return m_LastPreviewScreenSize; }
+        uint32_t GetLastPreviewTriangleCount() const { return m_LastPreviewTriangleCount; }
+        uint32_t GetLastPreviewVertexCount() const { return m_LastPreviewVertexCount; }
         void SetPreviewWidget(const Ref<WidgetCanvas> &widget);
         void SetPreviewMouseState(uint32_t mouseX, uint32_t mouseY, bool hovered);
         void SetPreviewCanvasTransform(uint32_t canvasWidth, uint32_t canvasHeight, const glm::vec2 &pan, float zoom);
@@ -68,15 +76,16 @@ namespace ignite
         PreviewFrameUniforms *EnsureFrameUniforms(FrameContext *frameContext);
 
         void DrawEnvironment(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt, PreviewFrameUniforms &uniforms);
-        void DrawPreviewStaticMesh(nri::CommandBuffer *cmd, RenderTarget *rt, FrameContext *frameContext, PreviewFrameUniforms &uniforms);
-        void DrawPreviewSkeletalMesh(nri::CommandBuffer *cmd, RenderTarget *rt, FrameContext *frameContext, PreviewFrameUniforms &uniforms);
+        void DrawPreviewStaticMesh(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt, FrameContext *frameContext, PreviewFrameUniforms &uniforms);
+        void DrawPreviewSkeletalMesh(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt, FrameContext *frameContext, PreviewFrameUniforms &uniforms);
 
         template<typename MeshT>
-        void DrawPreviewMeshImpl(const Ref<MeshT> &mesh, nri::CommandBuffer *cmd, RenderTarget *rt,
+        void DrawPreviewMeshImpl(const Ref<MeshT> &mesh, nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt,
             FrameContext *frameContext, PreviewFrameUniforms &uniforms,
             const char *vertexShaderPath, const char *pixelShaderPath, EBindingLayout meshBindingLayout,
             std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &opaqueCache,
-            std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &transparentCache);
+            std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &transparentCache,
+            std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &wireframeCache);
 
         void CompositePass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt, Ref<Texture> sceneTexture, Ref<Texture> uiTexture, Ref<Texture> gizmoTexture, ConstantBuffer &postProcessBuffer);
 
@@ -100,12 +109,20 @@ namespace ignite
         // (static uses mesh_static.hlsl; skeletal uses mesh_anim.hlsl).
         std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_StaticGeometryPipelineCache;
         std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_StaticTransparentPipelineCache;
+        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_StaticWireframePipelineCache;
         std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_SkeletalGeometryPipelineCache;
         std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_SkeletalTransparentPipelineCache;
+        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_SkeletalWireframePipelineCache;
         std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_EnvironmentPipelineCache;
         std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_CompositePipelineCache;
 
         std::vector<glm::mat4> m_BoneTransforms;
+        int32_t  m_PreviewForcedLOD         = -1;
+        bool     m_PreviewWireframe         = false;
+        uint32_t m_LastPreviewLOD           = 0;
+        float    m_LastPreviewScreenSize    = 1.0f;
+        uint32_t m_LastPreviewTriangleCount = 0;
+        uint32_t m_LastPreviewVertexCount   = 0;
         uint32_t m_PreviewMouseX       = 0;
         uint32_t m_PreviewMouseY       = 0;
         bool     m_PreviewMouseHovered = false;

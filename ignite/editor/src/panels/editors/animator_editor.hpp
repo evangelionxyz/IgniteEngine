@@ -56,6 +56,7 @@ namespace ignite
         static void DrawAnimatorControllerInspectorTab(const Ref<AnimatorController> &animator, AssetManager *assetManager, AnimatorControllerEditorState &ui);
         static void DrawAnimatorControllerConditions(const Ref<AnimatorController> &animator, AnimatorControllerEditorState &ui);
         static void DrawAnimatorControllerParamsTab(const Ref<AnimatorController> &animator);
+        static void DrawAnimatorControllerLayersTab(const Ref<AnimatorController> &animator, AssetManager *assetManager);
     };
 }
 

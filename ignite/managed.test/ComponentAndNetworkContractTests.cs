@@ -31,6 +31,7 @@ public class ComponentAndNetworkContractTests
         typeof(TextComponent),
         typeof(AnimatorComponent),
         typeof(AudioSourceComponent),
+        typeof(AudioListenerComponent),
         typeof(WidgetComponent),
         typeof(Sprite2DComponent),
         typeof(Circle2DComponent),
@@ -104,6 +105,8 @@ public class ComponentAndNetworkContractTests
         Assert.That(typeof(PlaneColliderComponent).GetProperty(nameof(PlaneColliderComponent.Scale)), Is.Not.Null);
         Assert.That(typeof(TextComponent).GetProperty(nameof(TextComponent.ScreenSpace)), Is.Not.Null);
         Assert.That(typeof(TextComponent).GetProperty(nameof(TextComponent.FontSize)), Is.Not.Null);
+        Assert.That(typeof(AudioListenerComponent).GetProperty(nameof(AudioListenerComponent.Primary)), Is.Not.Null);
+        Assert.That(typeof(AudioSourceComponent).GetProperty(nameof(AudioSourceComponent.Spatial)), Is.Not.Null);
     }
 
     [Test]
@@ -191,7 +194,7 @@ public class ComponentAndNetworkContractTests
     {
         // Verify CoreNativeAPI.API and ComponentNativeAPI.API have only IntPtr sequential fields
         FieldInfo[] coreFields = typeof(CoreNativeAPI.API).GetFields(BindingFlags.Public | BindingFlags.Instance);
-        Assert.That(coreFields.Length, Is.EqualTo(45));
+        Assert.That(coreFields.Length, Is.EqualTo(48));
         Assert.That(coreFields.All(f => f.FieldType == typeof(IntPtr)), Is.True);
 
         int coreExpectedBytes = coreFields.Length * IntPtr.Size;

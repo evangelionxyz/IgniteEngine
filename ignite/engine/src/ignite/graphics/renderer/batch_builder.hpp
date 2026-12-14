@@ -14,6 +14,7 @@
 #include "ignite/graphics/binding_set.hpp"
 #include "ignite/graphics/graphics_pipeline.hpp"
 #include "ignite/graphics/vertex_data.hpp"
+#include "ignite/math/aabb.hpp"
 
 namespace ignite
 {
@@ -71,6 +72,7 @@ namespace ignite
 
         // Per-instance object indices (indices into the global Mesh_GPUData StructuredBuffer)
         std::vector<uint32_t> objectIndices;
+        std::vector<AABB> instanceAABBs;
 
         uint32_t GetInstanceCount() const { return static_cast<uint32_t>(objectIndices.size()); }
     };
@@ -87,7 +89,7 @@ namespace ignite
         /// Submit one instance to a batch identified by key.
         void Submit(const BatchKey &key, nri::Buffer *vertexBuffer, nri::Buffer *indexBuffer,
             const Ref<BindingSet> &meshBindingSet, const Ref<BindingSet> &materialBindingSet, const Ref<GraphicsPipeline> &pipeline,
-            uint32_t indexCount, uint32_t objectIndex, uint32_t vertexStride = sizeof(VertexMeshStatic), float distSq = 0.0f);
+            uint32_t indexCount, uint32_t objectIndex, uint32_t vertexStride = sizeof(VertexMeshStatic), float distSq = 0.0f, const AABB *worldAABB = nullptr);
 
         /// Sorts and flattens the internal map into the final batch vector.
         void Finalize(bool sortFrontToBack = false);

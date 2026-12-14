@@ -15,6 +15,8 @@
 #include "jolt_height_field_collider.hpp"
 #include "jolt_character_controller.hpp"
 #include "jolt_joint.hpp"
+#include "jolt_vehicle.hpp"
+#include "jolt_debug_renderer.hpp"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Math/Real.h>
@@ -28,6 +30,8 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyActivationListener.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/GroupFilter.h>
+#include <Jolt/Physics/Collision/CollisionGroup.h>
 
 #include <mutex>
 #include <array>
@@ -61,6 +65,19 @@ namespace ignite::physics
 			if (settings)
 			{
 				return settings->CanLayersCollide(static_cast<uint32_t>(inObject1), static_cast<uint32_t>(inObject2));
+			}
+			return true;
+		}
+	};
+
+	class JoltSameGroupIgnoreFilter final : public JPH::GroupFilter
+	{
+	public:
+		virtual bool CanCollide(const JPH::CollisionGroup &inGroup1, const JPH::CollisionGroup &inGroup2) const override
+		{
+			if (inGroup1.GetGroupID() != 0 && inGroup1.GetGroupID() == inGroup2.GetGroupID())
+			{
+				return false;
 			}
 			return true;
 		}
@@ -128,6 +145,7 @@ namespace ignite::physics
 			ev.type = CollisionEventType::Enter;
 			ev.userDataA = bodyA.GetUserData();
 			ev.userDataB = bodyB.GetUserData();
+			ev.isTrigger = bodyA.IsSensor() || bodyB.IsSensor();
 			JPH::Vec3 pt = manifold.GetWorldSpaceContactPointOn1(0);
 			ev.contactPoint = { pt.GetX(), pt.GetY(), pt.GetZ() };
 			ev.contactNormal = { manifold.mWorldSpaceNormal.GetX(), manifold.mWorldSpaceNormal.GetY(), manifold.mWorldSpaceNormal.GetZ() };
@@ -138,7 +156,7 @@ namespace ignite::physics
 			);
 
 			std::lock_guard<std::mutex> lock(m_EventMutex);
-			m_ActiveContactUserData[key] = { ev.userDataA, ev.userDataB };
+			m_ActiveContactUserData[key] = ActiveContactInfo{ ev.userDataA, ev.userDataB, ev.isTrigger };
 			m_PendingEvents.push_back(ev);
 		}
 
@@ -148,6 +166,7 @@ namespace ignite::physics
 			ev.type = CollisionEventType::Stay;
 			ev.userDataA = bodyA.GetUserData();
 			ev.userDataB = bodyB.GetUserData();
+			ev.isTrigger = bodyA.IsSensor() || bodyB.IsSensor();
 			JPH::Vec3 pt = manifold.GetWorldSpaceContactPointOn1(0);
 			ev.contactPoint = { pt.GetX(), pt.GetY(), pt.GetZ() };
 			ev.contactNormal = { manifold.mWorldSpaceNormal.GetX(), manifold.mWorldSpaceNormal.GetY(), manifold.mWorldSpaceNormal.GetZ() };
@@ -168,8 +187,9 @@ namespace ignite::physics
 			std::lock_guard<std::mutex> lock(m_EventMutex);
 			if (auto it = m_ActiveContactUserData.find(key); it != m_ActiveContactUserData.end())
 			{
-				ev.userDataA = it->second.first;
-				ev.userDataB = it->second.second;
+				ev.userDataA = it->second.userDataA;
+				ev.userDataB = it->second.userDataB;
+				ev.isTrigger = it->second.isTrigger;
 				m_ActiveContactUserData.erase(it);
 			}
 			m_PendingEvents.push_back(ev);
@@ -221,9 +241,16 @@ namespace ignite::physics
 			return SubShapePairKey{ b1, s1, b2, s2 };
 		}
 
+		struct ActiveContactInfo
+		{
+			uint64_t userDataA = 0;
+			uint64_t userDataB = 0;
+			bool isTrigger = false;
+		};
+
 		std::mutex m_EventMutex;
 		std::vector<CollisionEvent> m_PendingEvents;
-		std::unordered_map<SubShapePairKey, std::pair<uint64_t, uint64_t>, SubShapePairKeyHash> m_ActiveContactUserData;
+		std::unordered_map<SubShapePairKey, ActiveContactInfo, SubShapePairKeyHash> m_ActiveContactUserData;
 	};
 
 	class JoltBodyActivationListener : public JPH::BodyActivationListener
@@ -281,6 +308,7 @@ namespace ignite::physics
 		virtual Ref<PhysicsHeightFieldCollider> CreateHeightFieldCollider(const HeightFieldColliderDesc &desc) override;
 
 		virtual Ref<PhysicsCharacterController> CreateCharacterController(const CharacterControllerDesc &desc, uint64_t userData) override;
+		virtual Ref<PhysicsVehicle> CreateVehicle(const VehicleDesc &desc, const Ref<PhysicsDynamicActor> &chassisBody) override;
 
 		virtual Ref<PhysicsJoint> CreateJoint(
 			const JointDesc &desc,
@@ -298,11 +326,19 @@ namespace ignite::physics
 		virtual void DestroyCollider(Ref<PhysicsCollider> collider) override;
 		virtual void DestroyCharacterController(Ref<PhysicsCharacterController> character) override;
 		virtual void DestroyJoint(Ref<PhysicsJoint> joint) override;
+		virtual void DestroyVehicle(Ref<PhysicsVehicle> vehicle) override;
 
 		virtual bool Raycast(const Ray &ray, RaycastHit &outHit, float maxDistance = 1000.0f, uint32_t layerMask = 0xFFFFFFFF) override;
+		virtual bool RaycastAll(const Ray &ray, std::vector<RaycastHit> &outHits, float maxDistance = 1000.0f, uint32_t layerMask = 0xFFFFFFFF) override;
+		virtual bool SphereCast(const glm::vec3 &origin, float radius, const glm::vec3 &direction, RaycastHit &outHit, float maxDistance = 1000.0f, uint32_t layerMask = 0xFFFFFFFF) override;
+		virtual bool OverlapSphere(const glm::vec3 &center, float radius, std::vector<uint64_t> &outUserData, uint32_t layerMask = 0xFFFFFFFF) override;
+		virtual bool OverlapBox(const glm::vec3 &center, const glm::vec3 &halfExtents, const glm::quat &rotation, std::vector<uint64_t> &outUserData, uint32_t layerMask = 0xFFFFFFFF) override;
 
 		virtual std::vector<CollisionEvent> DrainCollisionEvents() override;
 		virtual std::vector<BodyActivationEvent> DrainActivationEvents() override;
+
+		virtual void DrawDebug(const std::function<void(const glm::vec3 &, const glm::vec3 &, const glm::vec4 &)> &drawLineFn,
+			const PhysicsDebugDrawSettings &settings = {}) override;
 
 		JPH::PhysicsSystem *GetPhysicsSystem() { return &m_PhysicsSystem; }
 		JPH::BodyInterface *GetBodyInterface() const;
@@ -321,11 +357,16 @@ namespace ignite::physics
 		JoltBroadPhaseLayerInterfaceImpl m_BroadPhaseLayer;
 		JoltObjectVsBroadPhaseLayerFilterImpl m_ObjectVsBroadPhaseLayerFilter;
 		JoltObjectLayerPairFilterImpl m_ObjectLayerPairFilter;
+		JPH::Ref<JoltSameGroupIgnoreFilter> m_GroupFilter;
 
 		std::vector<Ref<PhysicsDynamicActor>> m_DynamicBodies;
 		std::vector<Ref<PhysicsStaticActor>> m_StaticBodies;
 		std::vector<Ref<PhysicsCharacterController>> m_CharacterControllers;
 		std::vector<Ref<PhysicsJoint>> m_Joints;
+		std::vector<Ref<PhysicsVehicle>> m_Vehicles;
+#ifdef JPH_DEBUG_RENDERER
+		Scope<JoltDebugRenderer> m_DebugRenderer;
+#endif
 	};
 }
 

@@ -60,8 +60,8 @@ namespace ignite
                 ...capturedArgs = std::forward<Args>(args)]() mutable
                 {
                     return std::invoke(
-                        std::move<F>(func),
-                        std::move<Args>(capturedArgs)...
+                        std::move(func),
+                        std::move(capturedArgs)...
                     );
                 }
             );
