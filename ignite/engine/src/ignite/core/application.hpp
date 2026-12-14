@@ -140,9 +140,9 @@ namespace ignite
         Scope<Window> m_Window;
         Scope<CommandManager> m_CommandManager;
         LayerStack m_LayerStack;
-        ImGuiLayer *m_ImGuiLayer;
-        EditorInputSystem *m_EditorInputSystem;
-        GameInputSystem *m_GameInputSystem;
+        ImGuiLayer *m_ImGuiLayer = nullptr;
+        EditorInputSystem *m_EditorInputSystem = nullptr;
+        GameInputSystem *m_GameInputSystem = nullptr;
         Renderer *m_Renderer;
         AssetManager *m_AssetManager;
 

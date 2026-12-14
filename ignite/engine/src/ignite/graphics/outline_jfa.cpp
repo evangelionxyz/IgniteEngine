@@ -153,6 +153,16 @@ namespace ignite
 
     void OutlineJFA::CreateOutputTexture(uint32_t width, uint32_t height)
     {
+        if (width == 0 || height == 0)
+            return;
+
+        if (m_JFAPing && m_JFAPong && m_OutputTexture
+            && m_OutputTexture->GetWidth() == width
+            && m_OutputTexture->GetHeight() == height)
+        {
+            return;
+        }
+
         if (m_JFAPing || m_JFAPong || m_OutputTexture)
         {
             if (auto *dm = DeviceManager::GetInstance(); dm && dm->GetDevice())

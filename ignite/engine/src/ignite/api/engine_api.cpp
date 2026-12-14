@@ -3,6 +3,7 @@
 #include "ignite_pch.hpp"
 #include "engine_api.h"
 #include "ignite/core/application.hpp"
+#include "ignite/core/command.hpp"
 #include "ignite/core/layer.hpp"
 #include "ignite/graphics/window.hpp"
 #include "ignite/core/device/device_manager.hpp"
@@ -21,20 +22,27 @@
 #include "ignite/serializer/scene_serializer.hpp"
 
 #include "native_embedded_app.h"
-#include "avalonia_layer.h"
+#include "editor_host_layer.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtx/quaternion.hpp>
+#include <SDL3/SDL_hints.h>
+#include <imgui.h>
 
 static ignite::NativeEmbeddedApp *s_EmbeddedApp = nullptr;
+static bool s_HasLastInjectedMouse = false;
+static float s_LastInjectedMouseX = 0.0f;
+static float s_LastInjectedMouseY = 0.0f;
 
-// Static string buffers for returning strings to C#
+// Static string buffers for returning strings to host
 static std::string s_ProjectNameBuffer;
 static std::string s_ProjectDirBuffer;
 static std::string s_ProjectFilePathBuffer;
 static std::string s_ProjectAssetDirBuffer;
 static std::string s_SceneHierarchyBuffer;
 static std::string s_SceneFilePathBuffer;
+static std::string s_UndoNameBuffer;
+static std::string s_RedoNameBuffer;
 
 namespace helper
 {
@@ -42,9 +50,9 @@ namespace helper
     {
         Ref<ignite::Scene> sc;
 
-        if (s_EmbeddedApp && s_EmbeddedApp->GetAvaloniaLayer())
+        if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
         {
-            sc = s_EmbeddedApp->GetAvaloniaLayer()->GetActiveScene();
+            sc = s_EmbeddedApp->GetEditorHostLayer()->GetActiveScene();
         }
 
         if (Ref<ignite::Project> activeProject = ignite::Project::GetActive(); !sc)
@@ -58,6 +66,11 @@ namespace helper
 
 extern "C"
 {
+IGN_API void Ignite_SetHostOwnsMessageLoop(bool hostOwns)
+{
+    SDL_SetHint(SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP, hostOwns ? "0" : "1");
+}
+
 IGN_API bool Ignite_Init(const IgniteAppConfig *config)
 {
     if (s_EmbeddedApp)
@@ -73,7 +86,7 @@ IGN_API bool Ignite_Init(const IgniteAppConfig *config)
     createInfo.height = config ? config->height : 720;
     createInfo.offscreen = config ? config->offscreen : false;
     createInfo.nativeWindowHandle = config ? config->nativeWindowHandle : nullptr;
-    createInfo.useGui = true; // Avalonia manages UI
+    createInfo.useGui = false; // GPUI hosts UI; EditorHostLayer updates Gizmo with explicit InputSystem state
 
     if (config)
     {
@@ -133,6 +146,30 @@ IGN_API void *Ignite_GetSharedTextureHandle()
     return nullptr;
 }
 
+IGN_API bool Ignite_Viewport_GetSharedSurfaceInfo(IgniteSharedSurfaceInfo *outInfo)
+{
+    if (!outInfo)
+        return false;
+
+    ignite::DeviceManager *dm = ignite::DeviceManager::GetInstance();
+    if (!dm)
+        return false;
+
+    ignite::DeviceManager::SharedSurfaceInfo info{};
+    if (!dm->GetSharedBackBufferInfo(info))
+        return false;
+
+    outInfo->sharedTextureHandle = info.sharedTextureHandle;
+    outInfo->sharedFenceHandle = info.sharedFenceHandle;
+    outInfo->fenceValue = info.fenceValue;
+    outInfo->surfaceGeneration = info.surfaceGeneration;
+    outInfo->width = info.width;
+    outInfo->height = info.height;
+    outInfo->dxgiFormat = info.dxgiFormat;
+    outInfo->bufferIndex = info.bufferIndex;
+    return true;
+}
+
 IGN_API bool Ignite_ReadbackViewportPixels(void *outBuffer, uint32_t bufferSize)
 {
     ignite::DeviceManager *dm = ignite::DeviceManager::GetInstance();
@@ -163,9 +200,9 @@ IGN_API bool Ignite_Project_New(const char *name, const char *parentDirectory)
     std::thread t([&]() {
         Ref<ignite::Project> proj = ignite::Project::New(nameStr, dirStr);
         success = (proj != nullptr);
-        if (success && s_EmbeddedApp && s_EmbeddedApp->GetAvaloniaLayer())
+        if (success && s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
         {
-            s_EmbeddedApp->GetAvaloniaLayer()->OnOpenProject();
+            s_EmbeddedApp->GetEditorHostLayer()->OnOpenProject();
         }
     });
 
@@ -188,7 +225,7 @@ IGN_API bool Ignite_Project_Open(const char *filepath)
         success = (project != nullptr);
         if (success)
         {
-            s_EmbeddedApp->GetAvaloniaLayer()->OnOpenProject();
+            s_EmbeddedApp->GetEditorHostLayer()->OnOpenProject();
         }
     });
 
@@ -296,6 +333,92 @@ IGN_API int Ignite_Camera_GetNavigationMode()
     if (s_EmbeddedApp)
         return s_EmbeddedApp->GetCameraNavigationMode();
     return 0;
+}
+
+IGN_API bool Ignite_Camera_GetState(IgniteCameraState *outState)
+{
+    if (!outState || !s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+
+    auto &cam = s_EmbeddedApp->GetEditorHostLayer()->GetEditorCamera();
+    outState->translation[0] = cam.position.x;
+    outState->translation[1] = cam.position.y;
+    outState->translation[2] = cam.position.z;
+    outState->yaw = cam.yaw;
+    outState->pitch = cam.pitch;
+    outState->fov = cam.fov;
+    outState->farPlane = cam.farPlane;
+    outState->nearPlane = cam.nearPlane;
+    outState->orthoSize = cam.orthoSize;
+    outState->distance = cam.GetDistance();
+    const glm::vec3 &target = cam.GetTarget();
+    outState->focusTarget[0] = target.x;
+    outState->focusTarget[1] = target.y;
+    outState->focusTarget[2] = target.z;
+    outState->projectionType = static_cast<int32_t>(cam.projectionType);
+    return true;
+}
+
+IGN_API bool Ignite_Camera_SetState(const IgniteCameraState *state)
+{
+    if (!state || !s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+
+    auto *host = s_EmbeddedApp->GetEditorHostLayer();
+    auto &cam = host->GetEditorCamera();
+    cam.position = glm::vec3(state->translation[0], state->translation[1], state->translation[2]);
+    cam.yaw = state->yaw;
+    cam.pitch = state->pitch;
+    cam.fov = state->fov;
+    cam.farPlane = state->farPlane;
+    cam.nearPlane = state->nearPlane;
+    cam.orthoSize = state->orthoSize;
+    cam.SetDistance(state->distance);
+    cam.SetTarget(glm::vec3(state->focusTarget[0], state->focusTarget[1], state->focusTarget[2]));
+    cam.projectionType = static_cast<ignite::ProjectionType>(state->projectionType);
+    cam.UpdateCameraPosition(0.0f);
+    cam.UpdateView();
+    return true;
+}
+
+IGN_API bool Ignite_SceneRenderer_GetDebugFlags(bool *showBoundingBox, bool *showPhysicsCollider, bool *showEntityNames)
+{
+    if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+    auto sr = s_EmbeddedApp->GetEditorHostLayer()->GetSceneRenderer();
+    if (!sr)
+        return false;
+    if (showBoundingBox) *showBoundingBox = sr->sceneRenderSettings.showBoundingBox;
+    if (showPhysicsCollider) *showPhysicsCollider = sr->sceneRenderSettings.showPhysicsCollider;
+    if (showEntityNames) *showEntityNames = sr->sceneRenderSettings.showEntityNames;
+    return true;
+}
+
+IGN_API bool Ignite_SceneRenderer_SetDebugFlags(bool showBoundingBox, bool showPhysicsCollider, bool showEntityNames)
+{
+    if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+    auto sr = s_EmbeddedApp->GetEditorHostLayer()->GetSceneRenderer();
+    if (!sr)
+        return false;
+    sr->sceneRenderSettings.showBoundingBox = showBoundingBox;
+    sr->sceneRenderSettings.showPhysicsCollider = showPhysicsCollider;
+    sr->sceneRenderSettings.showEntityNames = showEntityNames;
+    return true;
+}
+
+IGN_API bool Ignite_GameSettings_Load()
+{
+    if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+    return s_EmbeddedApp->GetEditorHostLayer()->LoadGameSettings();
+}
+
+IGN_API bool Ignite_GameSettings_Save()
+{
+    if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+    return s_EmbeddedApp->GetEditorHostLayer()->SaveGameSettings();
 }
 
 // ======================================
@@ -458,9 +581,21 @@ IGN_API void Ignite_Viewport_SetGizmoOperationChangedCallback(IgniteGizmoOperati
         s_EmbeddedApp->SetGizmoOperationChangedCallback(callback);
 }
 
+IGN_API bool Ignite_Viewport_IsGizmoBeingUsed()
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        return s_EmbeddedApp->GetEditorHostLayer()->IsGizmoBeingUsed();
+    return false;
+}
+
 // ======================================
 // Scene API
 // ======================================
+
+IGN_API uint64_t Ignite_Scene_GetRevision()
+{
+    return ignite::EditorHostLayer::GetSceneRevision();
+}
 
 IGN_API const char *Ignite_Scene_DeserializeHierarchyJson(const char *filepath)
 {
@@ -565,6 +700,7 @@ IGN_API uint64_t Ignite_Entity_Create(const char *name, uint64_t parentUuid)
     }
 
     scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
     return static_cast<uint64_t>(newEntity.GetUUID());
 }
 
@@ -581,6 +717,7 @@ IGN_API bool Ignite_Entity_Delete(uint64_t uuid)
     ignite::SceneManager::DestroyEntity(scene.get(), ignite::UUID(uuid));
     scene->UpdateTransforms(0.0f);
     scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
     return true;
 }
 
@@ -603,6 +740,7 @@ IGN_API bool Ignite_Entity_Rename(uint64_t uuid, const char *newName)
 
     ignite::SceneManager::RenameEntity(scene.get(), entity, newName);
     scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
     return true;
 }
 
@@ -634,6 +772,7 @@ IGN_API bool Ignite_Entity_Reparent(uint64_t entityUuid, uint64_t newParentUuid)
         }
         scene->UpdateTransforms(0.0f);
         scene->SetDirtyFlag(true);
+        ignite::EditorHostLayer::BumpSceneRevision();
         return true;
     }
     else
@@ -647,6 +786,7 @@ IGN_API bool Ignite_Entity_Reparent(uint64_t entityUuid, uint64_t newParentUuid)
         {
             scene->UpdateTransforms(0.0f);
             scene->SetDirtyFlag(true);
+            ignite::EditorHostLayer::BumpSceneRevision();
         }
         return success;
     }
@@ -671,6 +811,7 @@ IGN_API uint64_t Ignite_Entity_Duplicate(uint64_t uuid)
     {
         scene->UpdateTransforms(0.0f);
         scene->SetDirtyFlag(true);
+        ignite::EditorHostLayer::BumpSceneRevision();
         return static_cast<uint64_t>(duplicated.GetUUID());
     }
     return 0;
@@ -701,6 +842,7 @@ IGN_API bool Ignite_Entity_SetActive(uint64_t uuid, bool active)
     }
 
     scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
     return true;
 }
 
@@ -725,6 +867,7 @@ IGN_API bool Ignite_Entity_SetTransform(uint64_t uuid, float px, float py, float
 
     scene->UpdateTransforms(0.0f);
     scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
     return true;
 }
 
@@ -865,6 +1008,7 @@ IGN_API bool Ignite_Entity_AddComponent(uint64_t uuid, int componentType)
     }
 
     scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
     return true;
 }
 
@@ -973,6 +1117,7 @@ IGN_API bool Ignite_Entity_RemoveComponent(uint64_t uuid, int componentType)
     }
 
     scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
     return true;
 }
 
@@ -1337,13 +1482,13 @@ IGN_API void Ignite_Input_InjectKeyEvent(int sdlKeycode, bool isDown, uint16_t m
         if (isDown)
         {
             ignite::KeyPressedEvent e(static_cast<KeyCode>(sdlKeycode), repeat ? 1 : 0);
-            e.SetSource(ignite::EventSource::Editor);
+            e.SetSource(ignite::EventSource::Viewport);
             app->OnEvent(e);
         }
         else
         {
             ignite::KeyReleasedEvent e(static_cast<KeyCode>(sdlKeycode));
-            e.SetSource(ignite::EventSource::Editor);
+            e.SetSource(ignite::EventSource::Viewport);
             app->OnEvent(e);
         }
     }
@@ -1351,10 +1496,29 @@ IGN_API void Ignite_Input_InjectKeyEvent(int sdlKeycode, bool isDown, uint16_t m
 
 IGN_API void Ignite_Input_InjectMouseButton(int button, bool isDown, float x, float y)
 {
+    if (isDown)
+    {
+        s_LastInjectedMouseX = x;
+        s_LastInjectedMouseY = y;
+        s_HasLastInjectedMouse = true;
+    }
+
     if (auto *activeInput = ignite::InputSystem::GetActiveSystem())
     {
         activeInput->SetMousePosition(static_cast<int>(x), static_cast<int>(y));
         activeInput->SetMouseButton(static_cast<MouseCode>(button), isDown);
+    }
+
+    if (ImGui::GetCurrentContext() != nullptr)
+    {
+        ImGuiIO &io = ImGui::GetIO();
+        io.AddMousePosEvent(x, y);
+        int imguiBtn = -1;
+        if (button == 1) imguiBtn = 0;       // Left
+        else if (button == 2) imguiBtn = 2;  // Middle
+        else if (button == 3) imguiBtn = 1;  // Right
+        if (imguiBtn >= 0)
+            io.AddMouseButtonEvent(imguiBtn, isDown);
     }
 
     if (auto *app = ignite::Application::GetInstance())
@@ -1362,13 +1526,13 @@ IGN_API void Ignite_Input_InjectMouseButton(int button, bool isDown, float x, fl
         if (isDown)
         {
             ignite::MouseButtonPressedEvent e(static_cast<MouseCode>(button));
-            e.SetSource(ignite::EventSource::Editor);
+            e.SetSource(ignite::EventSource::Viewport);
             app->OnEvent(e);
         }
         else
         {
             ignite::MouseButtonReleasedEvent e(static_cast<MouseCode>(button));
-            e.SetSource(ignite::EventSource::Editor);
+            e.SetSource(ignite::EventSource::Viewport);
             app->OnEvent(e);
         }
     }
@@ -1379,23 +1543,130 @@ IGN_API void Ignite_Input_InjectMouseMove(float x, float y)
     if (auto *activeInput = ignite::InputSystem::GetActiveSystem())
     {
         activeInput->SetMousePosition(static_cast<int>(x), static_cast<int>(y));
+        if (s_HasLastInjectedMouse)
+        {
+            activeInput->AddMouseDelta(x - s_LastInjectedMouseX, y - s_LastInjectedMouseY);
+        }
+        s_LastInjectedMouseX = x;
+        s_LastInjectedMouseY = y;
+        s_HasLastInjectedMouse = true;
+    }
+
+    if (ImGui::GetCurrentContext() != nullptr)
+    {
+        ImGui::GetIO().AddMousePosEvent(x, y);
     }
 
     if (auto *app = ignite::Application::GetInstance())
     {
         ignite::MouseMovedEvent e(static_cast<int>(x), static_cast<int>(y));
-        e.SetSource(ignite::EventSource::Editor);
+        e.SetSource(ignite::EventSource::Viewport);
         app->OnEvent(e);
     }
 }
 
 IGN_API void Ignite_Input_InjectMouseScroll(float xOffset, float yOffset)
 {
+    if (ImGui::GetCurrentContext() != nullptr)
+    {
+        ImGui::GetIO().AddMouseWheelEvent(xOffset, yOffset);
+    }
+
     if (auto *app = ignite::Application::GetInstance())
     {
         ignite::MouseScrolledEvent e(xOffset, yOffset);
-        e.SetSource(ignite::EventSource::Editor);
+        e.SetSource(ignite::EventSource::Viewport);
         app->OnEvent(e);
+    }
+}
+
+IGN_API void Ignite_Input_ResetMouseTracking()
+{
+    s_HasLastInjectedMouse = false;
+}
+
+// ======================================
+// Editor Undo/Redo & Window Settings API
+// ======================================
+IGN_API bool Ignite_Editor_Undo()
+{
+    if (auto *cmd = ignite::Application::GetCommandManager())
+    {
+        const bool ok = cmd->Undo();
+        if (ok)
+            ignite::EditorHostLayer::BumpSceneRevision();
+        return ok;
+    }
+    return false;
+}
+
+IGN_API bool Ignite_Editor_Redo()
+{
+    if (auto *cmd = ignite::Application::GetCommandManager())
+    {
+        const bool ok = cmd->Redo();
+        if (ok)
+            ignite::EditorHostLayer::BumpSceneRevision();
+        return ok;
+    }
+    return false;
+}
+
+IGN_API bool Ignite_Editor_CanUndo()
+{
+    if (auto *cmd = ignite::Application::GetCommandManager())
+    {
+        return cmd->CanUndo();
+    }
+    return false;
+}
+
+IGN_API bool Ignite_Editor_CanRedo()
+{
+    if (auto *cmd = ignite::Application::GetCommandManager())
+    {
+        return cmd->CanRedo();
+    }
+    return false;
+}
+
+IGN_API const char *Ignite_Editor_GetUndoName()
+{
+    s_UndoNameBuffer.clear();
+    if (auto *cmd = ignite::Application::GetCommandManager())
+    {
+        s_UndoNameBuffer = cmd->GetSceneHistory().GetUndoName();
+    }
+    return s_UndoNameBuffer.c_str();
+}
+
+IGN_API const char *Ignite_Editor_GetRedoName()
+{
+    s_RedoNameBuffer.clear();
+    if (auto *cmd = ignite::Application::GetCommandManager())
+    {
+        s_RedoNameBuffer = cmd->GetSceneHistory().GetRedoName();
+    }
+    return s_RedoNameBuffer.c_str();
+}
+
+IGN_API bool Ignite_Window_IsVsyncEnabled()
+{
+    if (auto *dm = ignite::DeviceManager::GetInstance())
+    {
+        return dm->IsVsyncEnabled();
+    }
+    return false;
+}
+
+IGN_API void Ignite_Window_SetVsyncEnabled(bool enabled)
+{
+    if (auto *dm = ignite::DeviceManager::GetInstance())
+    {
+        if (enabled)
+            dm->EnableVsync();
+        else
+            dm->DisableVsync();
     }
 }
 

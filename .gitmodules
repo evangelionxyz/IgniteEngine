@@ -79,3 +79,6 @@
 [submodule "thirdparty/OpenSubdiv"]
 	path = thirdparty/OpenSubdiv
 	url = https://github.com/evangelionxyz/OpenSubdiv.git
+[submodule "thirdparty/gpui"]
+	path = thirdparty/gpui
+	url = https://github.com/evangelionxyz/gpui.git

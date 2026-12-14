@@ -425,6 +425,39 @@ namespace ignite
 
     bool DeviceManager_DX12::CreateSwapChain()
     {
+        if (m_DeviceParameters.offscreen)
+        {
+            if (m_DeviceParameters.swapChainFormat == nri::Format::RGBA8_SRGB)
+                m_DeviceParameters.swapChainFormat = nri::Format::BGRA8_SRGB;
+            else if (m_DeviceParameters.swapChainFormat == nri::Format::RGBA8_UNORM)
+                m_DeviceParameters.swapChainFormat = nri::Format::BGRA8_UNORM;
+
+            ZeroMemory(&m_SwapChainDesc, sizeof(m_SwapChainDesc));
+            m_SwapChainDesc.Width = std::max(1u, m_DeviceParameters.backBufferWidth);
+            m_SwapChainDesc.Height = std::max(1u, m_DeviceParameters.backBufferHeight);
+            m_SwapChainDesc.SampleDesc.Count = 1;
+            m_SwapChainDesc.SampleDesc.Quality = 0;
+            m_SwapChainDesc.BufferUsage = m_DeviceParameters.swapChainUsage;
+            m_SwapChainDesc.BufferCount = std::max(1u, m_DeviceParameters.swapChainBufferCount);
+            m_SwapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+            m_SwapChainDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+
+            if (!CreateRenderTargets())
+                return false;
+
+            const HRESULT hr = m_Device12->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&m_FrameFence));
+            HR_RETURN(hr);
+
+            const HRESULT shHr = m_Device12->CreateSharedHandle(m_FrameFence.Get(), nullptr, GENERIC_ALL, nullptr, &m_SharedFenceHandle);
+            HR_RETURN(shHr);
+
+            for (UINT bufferIndex = 0; bufferIndex < m_SwapChainDesc.BufferCount; bufferIndex++)
+            {
+                m_FrameFenceEvents.push_back(CreateEvent(nullptr, false, true, nullptr));
+            }
+            return true;
+        }
+
         UINT windowStyle = m_DeviceParameters.startFullscreen
             ? (WS_POPUP | WS_SYSMENU | WS_VISIBLE) : m_DeviceParameters.startMaximized
             ? (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
@@ -555,6 +588,11 @@ namespace ignite
         m_SrvDescHeap = nullptr;
 
         m_FrameFence = nullptr;
+        if (m_SharedFenceHandle)
+        {
+            CloseHandle(m_SharedFenceHandle);
+            m_SharedFenceHandle = nullptr;
+        }
         m_SwapChain = nullptr;
         m_GraphicsQueue = nullptr;
         m_ComputeQueue = nullptr;
@@ -572,10 +610,56 @@ namespace ignite
         m_DepthBufferMemories.resize(bufferCount, nullptr);
         m_DepthBufferDSVs.resize(bufferCount, nullptr);
 
+        if (m_DeviceParameters.offscreen)
+        {
+            ++m_OffscreenSurfaceGeneration;
+            m_OffscreenSharedHandles.assign(bufferCount, nullptr);
+            m_OffscreenBufferFenceValues.assign(bufferCount, 0);
+            m_OffscreenBufferIndex = 0;
+            m_LastPresentedBufferIndex = 0;
+            m_HasPresentedCurrentGeneration = false;
+        }
+
         for (UINT n = 0; n < bufferCount; n++)
         {
-            const HRESULT hr = m_SwapChain->GetBuffer(n, IID_PPV_ARGS(&m_SwapChainBuffers[n]));
-            HR_RETURN(hr);
+            if (m_DeviceParameters.offscreen)
+            {
+                D3D12_HEAP_PROPERTIES heapProps{};
+                heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+                D3D12_RESOURCE_DESC resDesc{};
+                resDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                resDesc.Width = std::max(1u, m_DeviceParameters.backBufferWidth);
+                resDesc.Height = std::max(1u, m_DeviceParameters.backBufferHeight);
+                resDesc.DepthOrArraySize = 1;
+                resDesc.MipLevels = 1;
+                resDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                resDesc.SampleDesc.Count = 1;
+                resDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+                resDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+
+                const HRESULT hr = m_Device12->CreateCommittedResource(
+                    &heapProps,
+                    D3D12_HEAP_FLAG_SHARED,
+                    &resDesc,
+                    D3D12_RESOURCE_STATE_PRESENT,
+                    nullptr,
+                    IID_PPV_ARGS(&m_SwapChainBuffers[n]));
+                HR_RETURN(hr);
+
+                const HRESULT shHr = m_Device12->CreateSharedHandle(
+                    m_SwapChainBuffers[n].Get(),
+                    nullptr,
+                    GENERIC_ALL,
+                    nullptr,
+                    &m_OffscreenSharedHandles[n]);
+                HR_RETURN(shHr);
+            }
+            else
+            {
+                const HRESULT hr = m_SwapChain->GetBuffer(n, IID_PPV_ARGS(&m_SwapChainBuffers[n]));
+                HR_RETURN(hr);
+            }
 
             // Wrap D3D12 swapchain backbuffer into NRI texture
             nri::TextureD3D12Desc texDesc{};
@@ -748,6 +832,12 @@ namespace ignite
         }
         m_DepthBufferMemories.clear();
 
+        for (auto h : m_OffscreenSharedHandles)
+        {
+            if (h) CloseHandle(h);
+        }
+        m_OffscreenSharedHandles.clear();
+        m_OffscreenBufferFenceValues.clear();
         m_SwapChainBuffers.clear();
     }
 
@@ -755,7 +845,19 @@ namespace ignite
     {
         ReleaseRenderTargets();
 
-        if (!m_Device || !m_SwapChain)
+        if (!m_Device)
+            return;
+
+        if (m_DeviceParameters.offscreen)
+        {
+            m_SwapChainDesc.Width = std::max(1u, m_DeviceParameters.backBufferWidth);
+            m_SwapChainDesc.Height = std::max(1u, m_DeviceParameters.backBufferHeight);
+            const bool created = CreateRenderTargets();
+            LOG_ASSERT(created, "CreateRenderTarget failed");
+            return;
+        }
+
+        if (!m_SwapChain)
             return;
 
         const HRESULT hr = m_SwapChain->ResizeBuffers(m_DeviceParameters.swapChainBufferCount,
@@ -772,6 +874,15 @@ namespace ignite
     {
         if (m_DeviceParameters.headlessDevice)
             return true;
+
+        if (m_DeviceParameters.offscreen)
+        {
+            if (m_SwapChainBuffers.empty())
+                return false;
+            m_OffscreenBufferIndex = (m_OffscreenBufferIndex + 1) % static_cast<uint32_t>(m_SwapChainBuffers.size());
+            const DWORD waitResult = WaitForSingleObject(m_FrameFenceEvents[m_OffscreenBufferIndex], INFINITE);
+            return waitResult == WAIT_OBJECT_0;
+        }
 
         DXGI_SWAP_CHAIN_DESC1 newSwapChainDesc;
         DXGI_SWAP_CHAIN_FULLSCREEN_DESC newFullScreenDesc;
@@ -844,6 +955,8 @@ namespace ignite
 
     uint32_t DeviceManager_DX12::GetCurrentBackBufferIndex()
     {
+        if (m_DeviceParameters.offscreen)
+            return m_OffscreenBufferIndex;
         return m_SwapChain ? m_SwapChain->GetCurrentBackBufferIndex() : 0;
     }
 
@@ -866,7 +979,26 @@ namespace ignite
 
     bool DeviceManager_DX12::Present()
     {
-        if (m_DeviceParameters.headlessDevice || !m_SwapChain)
+        if (m_DeviceParameters.headlessDevice)
+            return true;
+
+        if (m_DeviceParameters.offscreen)
+        {
+            const UINT bufferIndex = m_OffscreenBufferIndex;
+            const uint64_t signalValue = m_FrameCount++;
+            if (bufferIndex < m_FrameFenceEvents.size() && m_FrameFenceEvents[bufferIndex])
+            {
+                m_FrameFence->SetEventOnCompletion(signalValue, m_FrameFenceEvents[bufferIndex]);
+                m_GraphicsQueue->Signal(m_FrameFence.Get(), signalValue);
+            }
+            if (bufferIndex < m_OffscreenBufferFenceValues.size())
+                m_OffscreenBufferFenceValues[bufferIndex] = signalValue;
+            m_LastPresentedBufferIndex = bufferIndex;
+            m_HasPresentedCurrentGeneration = true;
+            return true;
+        }
+
+        if (!m_SwapChain)
             return true;
 
         const UINT bufferIndex = m_SwapChain->GetCurrentBackBufferIndex();
@@ -892,6 +1024,32 @@ namespace ignite
         m_FrameCount++;
 
         return SUCCEEDED(hr);
+    }
+
+    void *DeviceManager_DX12::GetSharedBackBufferHandle()
+    {
+        if (m_DeviceParameters.offscreen && m_HasPresentedCurrentGeneration && m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
+            return m_OffscreenSharedHandles[m_LastPresentedBufferIndex];
+        return nullptr;
+    }
+
+    bool DeviceManager_DX12::GetSharedBackBufferInfo(SharedSurfaceInfo &outInfo)
+    {
+        if (m_DeviceParameters.offscreen && m_HasPresentedCurrentGeneration && m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
+        {
+            outInfo.sharedTextureHandle = m_OffscreenSharedHandles[m_LastPresentedBufferIndex];
+            outInfo.sharedFenceHandle = m_SharedFenceHandle;
+            outInfo.fenceValue = (m_LastPresentedBufferIndex < m_OffscreenBufferFenceValues.size())
+                ? m_OffscreenBufferFenceValues[m_LastPresentedBufferIndex]
+                : 0;
+            outInfo.surfaceGeneration = m_OffscreenSurfaceGeneration;
+            outInfo.width = m_DeviceParameters.backBufferWidth;
+            outInfo.height = m_DeviceParameters.backBufferHeight;
+            outInfo.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM);
+            outInfo.bufferIndex = m_LastPresentedBufferIndex;
+            return outInfo.sharedTextureHandle != nullptr;
+        }
+        return false;
     }
 
     void DeviceManager_DX12::Destroy()

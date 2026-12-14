@@ -1,0 +1,2277 @@
+#![allow(dead_code)]
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui::{
+    div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Styled, Window,
+};
+use serde_json::Value;
+
+use crate::engine::{comp_type_from_str, EngineBridge, HierarchyNodeJson, ADDABLE_COMPONENTS};
+use crate::ui::context_menu::MenuItem;
+use crate::ui::controls::{
+    collapsible_card, color_swatch, icon_button, segmented_pill, ui_badge, ui_button, ui_switch,
+    ButtonSize, ButtonVariant,
+};
+use crate::ui::icons::{lucide_icon, Icon};
+use crate::ui::numeric_input::{
+    format_compact_float, render_axis_tag, render_numeric_box, InlineNumericEditor,
+};
+use crate::ui::overlay::OverlayState;
+use crate::ui::text_input::TextInput;
+use crate::ui::theme::{
+    c, font_md, font_sm, font_xs, ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_MATERIAL,
+    ACCENT_MESH, ACCENT_PHYSICS, ACCENT_PREFAB, ACCENT_SCRIPT_LUA, AXIS_W, AXIS_X, AXIS_Y, AXIS_Z,
+    BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
+    POPOVER_BG, RADIUS_MD, RADIUS_SM, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY,
+};
+
+#[derive(Clone, Debug)]
+pub enum InspectorTarget {
+    None,
+    Entity(u64),
+    Asset(PathBuf),
+}
+
+struct ActiveScrub {
+    key: String,
+    start_x: f32,
+    start_val: f32,
+    step: f32,
+    did_drag: bool,
+    apply: Rc<dyn Fn(f32)>,
+}
+
+pub struct InspectorPanel {
+    engine: Rc<RefCell<EngineBridge>>,
+    inspector_target: Rc<RefCell<InspectorTarget>>,
+    overlay: Rc<RefCell<OverlayState>>,
+    collapsed_components: HashSet<String>,
+    show_add_component: bool,
+    active_scrub: Rc<RefCell<Option<ActiveScrub>>>,
+    numeric_editor: Rc<RefCell<Option<(String, Entity<InlineNumericEditor>)>>>,
+    name_input: Option<(u64, String, Entity<TextInput>)>,
+}
+
+impl InspectorPanel {
+    pub fn new(
+        engine: Rc<RefCell<EngineBridge>>,
+        inspector_target: Rc<RefCell<InspectorTarget>>,
+    ) -> Self {
+        Self {
+            engine,
+            inspector_target,
+            overlay: Rc::new(RefCell::new(OverlayState::default())),
+            collapsed_components: HashSet::new(),
+            show_add_component: false,
+            active_scrub: Rc::new(RefCell::new(None)),
+            numeric_editor: Rc::new(RefCell::new(None)),
+            name_input: None,
+        }
+    }
+
+    pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
+        self.overlay = overlay;
+    }
+
+    pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut out = Vec::new();
+        if let Some((_, _, ent)) = &self.name_input {
+            out.push(ent.read(cx).focus_handle.clone());
+        }
+        if let Some((_, num_ent)) = &*self.numeric_editor.borrow() {
+            out.push(num_ent.read(cx).focus_handle.clone());
+        }
+        out
+    }
+
+    pub fn handle_root_mouse_move(&self, pos: Point<Pixels>, cx: &mut App) {
+        let mut scrub_ref = self.active_scrub.borrow_mut();
+        if let Some(scrub) = scrub_ref.as_mut() {
+            let dx = f32::from(pos.x) - scrub.start_x;
+            if !scrub.did_drag && dx.abs() >= 3.0 {
+                scrub.did_drag = true;
+            }
+            if scrub.did_drag {
+                let next = scrub.start_val + dx * scrub.step;
+                (scrub.apply)(next);
+                cx.refresh_windows();
+            }
+        }
+    }
+
+    pub fn handle_root_mouse_up(&self, window: &mut Window, cx: &mut App) -> bool {
+        let finished = self.active_scrub.borrow_mut().take();
+        if let Some(scrub) = finished {
+            if !scrub.did_drag {
+                let key = scrub.key.clone();
+                let apply = scrub.apply.clone();
+                let ent = cx.new(|cx| {
+                    InlineNumericEditor::new(
+                        key.clone(),
+                        scrub.start_val,
+                        false,
+                        None,
+                        Rc::new(move |val, _| apply(val)),
+                        window,
+                        cx,
+                    )
+                });
+                *self.numeric_editor.borrow_mut() = Some((key, ent));
+            }
+            cx.refresh_windows();
+            return true;
+        }
+        false
+    }
+
+    fn sync_name_input(
+        &mut self,
+        uuid: u64,
+        current_name: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextInput> {
+        let need_rebuild = match &self.name_input {
+            Some((prev_id, prev_synced, ent)) => {
+                if *prev_id != uuid {
+                    true
+                } else if prev_synced != current_name
+                    && !ent.read(cx).focus_handle.is_focused(window)
+                {
+                    ent.update(cx, |ti, _| ti.set_value(current_name.to_string()));
+                    false
+                } else {
+                    false
+                }
+            }
+            None => true,
+        };
+
+        if let Some((_, prev_synced, ent)) = &mut self.name_input {
+            if !need_rebuild {
+                *prev_synced = current_name.to_string();
+                return ent.clone();
+            }
+        }
+
+        let eng = self.engine.clone();
+        let init_name = current_name.to_string();
+        let ent = cx.new(|cx| {
+            TextInput::new("Entity name", cx)
+                .with_value(init_name)
+                .with_compact(true)
+                .on_submit(move |val, _, cx| {
+                    let clean = val.trim();
+                    if !clean.is_empty() {
+                        eng.borrow().rename_entity(uuid, clean);
+                        cx.refresh_windows();
+                    }
+                })
+        });
+        self.name_input = Some((uuid, current_name.to_string(), ent.clone()));
+        ent
+    }
+
+    pub fn render_panel(
+        &mut self,
+        selected_entity: Option<&HierarchyNodeJson>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let target = self.inspector_target.borrow().clone();
+        let subtitle = match &target {
+            InspectorTarget::None => "Nothing Selected",
+            InspectorTarget::Entity(_) => "Entity",
+            InspectorTarget::Asset(_) => "Asset",
+        };
+
+        let body: AnyElement = match &target {
+            InspectorTarget::Entity(_) => {
+                if let Some(node) = selected_entity {
+                    self.render_entity_inspector(node, window, cx)
+                } else {
+                    div()
+                        .p_4()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child("Select an entity in Viewport or Hierarchy.")
+                        .into_any_element()
+                }
+            }
+            InspectorTarget::Asset(path) => self.render_asset_inspector(path, cx),
+            InspectorTarget::None => {
+                if let Some(node) = selected_entity {
+                    self.render_entity_inspector(node, window, cx)
+                } else {
+                    div()
+                        .p_4()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child("Select an entity or asset to inspect.")
+                        .into_any_element()
+                }
+            }
+        };
+
+        let scrub_move = self.active_scrub.clone();
+        let self_move = self.active_scrub.clone();
+        let num_move = scrub_move;
+        let _ = num_move;
+
+        div()
+            .id("inspector-panel")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c(PANEL_BG))
+            .font_family(FONT_UI)
+            .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                let mut scrub_ref = self_move.borrow_mut();
+                if let Some(scrub) = scrub_ref.as_mut() {
+                    let dx = f32::from(ev.position.x) - scrub.start_x;
+                    if !scrub.did_drag && dx.abs() >= 3.0 {
+                        scrub.did_drag = true;
+                    }
+                    if scrub.did_drag {
+                        let next = scrub.start_val + dx * scrub.step;
+                        (scrub.apply)(next);
+                        cx.refresh_windows();
+                    }
+                }
+            })
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.handle_root_mouse_up(window, cx);
+                }),
+            )
+            // Panel header
+            .child(
+                div()
+                    .h(px(30.0))
+                    .px_2p5()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .bg(c(HEADER_BG))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(lucide_icon(Icon::SlidersHorizontal, 13.0, ACCENT_CAMERA))
+                            .child(
+                                div()
+                                    .text_size(font_sm())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT))
+                                    .child("Inspector"),
+                            ),
+                    )
+                    .child(ui_badge(subtitle, None)),
+            )
+            // Scroll body
+            .child(
+                div()
+                    .id("inspector-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+    }
+
+    fn render_asset_inspector(&self, path: &PathBuf, cx: &mut Context<Self>) -> AnyElement {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let is_dir = path.is_dir();
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let size_str = if is_dir {
+            "Folder".to_string()
+        } else if let Ok(meta) = std::fs::metadata(path) {
+            let b = meta.len();
+            if b < 1024 {
+                format!("{b} B")
+            } else if b < 1024 * 1024 {
+                format!("{:.1} KB", b as f64 / 1024.0)
+            } else {
+                format!("{:.2} MB", b as f64 / (1024.0 * 1024.0))
+            }
+        } else {
+            "Unknown".to_string()
+        };
+        let type_label = if is_dir {
+            "Directory".to_string()
+        } else if ext.is_empty() {
+            "File".to_string()
+        } else {
+            format!(".{ext}")
+        };
+        let path_str = path.to_string_lossy().into_owned();
+        let open_path = path_str.clone();
+
+        div()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .p_2p5()
+                    .rounded(px(RADIUS_MD))
+                    .bg(c(SURFACE))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .child(lucide_icon(
+                                        if is_dir { Icon::Folder } else { Icon::File },
+                                        14.0,
+                                        ACCENT_CAMERA,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(font_md())
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(c(TEXT))
+                                            .truncate()
+                                            .child(name),
+                                    ),
+                            )
+                            .child(ui_badge(type_label, Some(ACCENT_CAMERA))),
+                    )
+                    .child(kv_row("Size", size_str))
+                    .child(kv_row("Path", path_str)),
+            )
+            .when(ext == "ixscene", |this| {
+                this.child(
+                    ui_button(
+                        "inspector-open-scene",
+                        "Open Scene",
+                        ButtonVariant::Primary,
+                        ButtonSize::Sm,
+                        Some(Icon::Globe),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.engine.borrow_mut().scene_open(&open_path);
+                        *this.inspector_target.borrow_mut() = InspectorTarget::None;
+                        cx.notify();
+                    })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_entity_inspector(
+        &mut self,
+        node: &HierarchyNodeJson,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let uuid = node.raw_id;
+        let is_active = node.is_active;
+        let name = if node.name.is_empty() {
+            format!("Entity {uuid}")
+        } else {
+            node.name.clone()
+        };
+
+        let name_ent = self.sync_name_input(uuid, &name, window, cx);
+        let name_input_el = name_ent.update(cx, |ti, cx| ti.render_input(window, cx));
+        let eng_active = self.engine.clone();
+
+        div()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            // Rounded Entity Header Card
+            .child(
+                div()
+                    .p_2p5()
+                    .rounded(px(RADIUS_MD))
+                    .bg(c(SURFACE))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    // Name Input & Entity Active Switcher
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_1()
+                            .items_center()
+                            .child(name_input_el)
+                            .child(ui_switch(
+                                "inspector-active-toggle",
+                                is_active,
+                                move |_, cx| {
+                                    eng_active.borrow().set_entity_active(uuid, !is_active);
+                                    cx.refresh_windows();
+                                },
+                            )
+                        ),
+                    )
+                    // UUID
+                    .child(
+                        div()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("UUID: {uuid}")),
+                            )
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                ui_button(
+                                    "inspector-add-comp-btn",
+                                    "Add Component",
+                                    if self.show_add_component {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    ButtonSize::Xs,
+                                    Some(Icon::Plus),
+                                )
+                                .flex_1()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.show_add_component = !this.show_add_component;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                icon_button("inspector-dup-btn", Icon::Copy, false, 20.0).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(new_id) =
+                                            this.engine.borrow_mut().duplicate_entity(uuid)
+                                        {
+                                            *this.inspector_target.borrow_mut() =
+                                                InspectorTarget::Entity(new_id);
+                                        }
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                ui_button(
+                                    "inspector-del-btn",
+                                    "",
+                                    ButtonVariant::Destructive,
+                                    ButtonSize::IconSm,
+                                    Some(Icon::Trash2),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if this.engine.borrow_mut().delete_entity(uuid) {
+                                            *this.inspector_target.borrow_mut() =
+                                                InspectorTarget::None;
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+            // Add Component picker card
+            .when(self.show_add_component, |this| {
+                this.child(
+                    div()
+                        .p_1p5()
+                        .rounded(px(RADIUS_MD))
+                        .bg(c(POPOVER_BG))
+                        .border_1()
+                        .border_color(c(BORDER))
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(ADDABLE_COMPONENTS.iter().enumerate().map(
+                            |(idx, (label, comp_id))| {
+                                let cid = *comp_id;
+                                div()
+                                    .id(("add-comp-item", idx))
+                                    .h(px(20.0))
+                                    .px_2()
+                                    .rounded(px(RADIUS_SM))
+                                    .flex()
+                                    .items_center()
+                                    .bg(c(BTN_BG))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.bg(c(BTN_HOVER))
+                                            .border_color(c(BORDER_STRONG))
+                                            .text_color(c(TEXT))
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.engine.borrow().add_component(uuid, cid);
+                                        this.show_add_component = false;
+                                        cx.notify();
+                                    }))
+                                    .child(*label)
+                            },
+                        )),
+                )
+            })
+            // Component cards
+            .children(
+                node.components
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, comp)| self.render_component_card(uuid, idx, comp, window, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_component_card(
+        &self,
+        uuid: u64,
+        idx: usize,
+        comp: &Value,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let comp_type = comp
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown");
+        let display_name = comp
+            .get("displayName")
+            .and_then(|v| v.as_str())
+            .unwrap_or(comp_type)
+            .to_string();
+        let collapse_key = format!("{uuid}:{comp_type}");
+        let is_collapsed = self.collapsed_components.contains(&collapse_key);
+        let can_remove = comp_type != "Transform" && comp_type_from_str(comp_type).is_some();
+        let comp_type_id = comp_type_from_str(comp_type).unwrap_or(0);
+        let (ico, accent) = component_icon_and_accent(comp_type);
+
+        let body = if is_collapsed {
+            div().into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .child(self.render_component_body(uuid, comp_type, comp, cx))
+                .into_any_element()
+        };
+
+        let view_toggle = cx.entity().clone();
+        let key_toggle = collapse_key.clone();
+        let on_menu: Option<Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>> = if can_remove {
+            let eng = self.engine.clone();
+            let ov = self.overlay.clone();
+            let key_m = collapse_key.clone();
+            let view_m = cx.entity().clone();
+            Some(Rc::new(move |pos, _, cx| {
+                let eng_rm = eng.clone();
+                let view_col = view_m.clone();
+                let key_col = key_m.clone();
+                let items = vec![
+                    MenuItem::action(
+                        if is_collapsed { "Expand" } else { "Collapse" },
+                        move |_, cx| {
+                            view_col.update(cx, |panel, cx| {
+                                if !panel.collapsed_components.remove(&key_col) {
+                                    panel.collapsed_components.insert(key_col.clone());
+                                }
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    MenuItem::Separator,
+                    MenuItem::action("Remove Component", move |_, cx| {
+                        eng_rm.borrow().remove_component(uuid, comp_type_id);
+                        cx.refresh_windows();
+                    })
+                    .with_icon(Icon::Trash2, None)
+                    .destructive(),
+                ];
+                ov.borrow_mut().open_context_menu(pos, items);
+                cx.refresh_windows();
+            }))
+        } else {
+            None
+        };
+
+        collapsible_card(
+            ("comp-hdr", idx),
+            display_name,
+            ico,
+            accent,
+            is_collapsed,
+            move |_, cx| {
+                view_toggle.update(cx, |panel, cx| {
+                    if !panel.collapsed_components.remove(&key_toggle) {
+                        panel.collapsed_components.insert(key_toggle.clone());
+                    }
+                    cx.notify();
+                });
+            },
+            on_menu,
+            body,
+        )
+    }
+
+    fn render_component_body(
+        &self,
+        uuid: u64,
+        comp_type: &str,
+        comp: &Value,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match comp_type {
+            "Transform" => {
+                let pos = json_vec3(comp, "position", [0.0, 0.0, 0.0]);
+                let rot = json_vec3(comp, "rotation", [0.0, 0.0, 0.0]);
+                let scale = json_vec3(comp, "scale", [1.0, 1.0, 1.0]);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Position",
+                        "tr_p",
+                        pos,
+                        [0.0, 0.0, 0.0],
+                        0.05,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_entity_transform(uuid, v, rot, scale);
+                            }
+                        },
+                    ))
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Rotation",
+                        "tr_r",
+                        rot,
+                        [0.0, 0.0, 0.0],
+                        0.5,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_entity_transform(uuid, pos, v, scale);
+                            }
+                        },
+                    ))
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Scale",
+                        "tr_s",
+                        scale,
+                        [1.0, 1.0, 1.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_entity_transform(uuid, pos, rot, v);
+                            }
+                        },
+                    ))
+                    .into_any_element()
+            }
+            "Camera" => {
+                let is_persp = json_bool(comp, "isPerspective", true);
+                let fov = json_f32(comp, "fov", 45.0);
+                let near = json_f32(comp, "near", 0.1);
+                let far = json_f32(comp, "far", 1000.0);
+                let ortho = json_f32(comp, "orthoSize", 10.0);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.segmented_pair(
+                        "Projection",
+                        "cam_proj",
+                        "Perspective",
+                        "Orthographic",
+                        is_persp,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |next| {
+                                eng.borrow().set_camera(uuid, next, fov, near, far, ortho);
+                            }
+                        },
+                    ))
+                    .child(self.float_row(uuid, "FOV", "cam_fov", fov, 0.25, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_camera(
+                                uuid,
+                                is_persp,
+                                v.clamp(10.0, 140.0),
+                                near,
+                                far,
+                                ortho,
+                            );
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Near", "cam_near", near, 0.01, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow()
+                                .set_camera(uuid, is_persp, fov, v.max(0.001), far, ortho);
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Far", "cam_far", far, 1.0, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_camera(
+                                uuid,
+                                is_persp,
+                                fov,
+                                near,
+                                v.max(near + 1.0),
+                                ortho,
+                            );
+                        }
+                    }))
+                    .when(!is_persp, |this| {
+                        this.child(self.float_row(
+                            uuid,
+                            "Ortho Size",
+                            "cam_ortho",
+                            ortho,
+                            0.1,
+                            cx,
+                            {
+                                let eng = eng.clone();
+                                move |v| {
+                                    eng.borrow().set_camera(
+                                        uuid,
+                                        is_persp,
+                                        fov,
+                                        near,
+                                        far,
+                                        v.max(0.1),
+                                    );
+                                }
+                            },
+                        ))
+                    })
+                    .into_any_element()
+            }
+            "DirectionalLight" => {
+                let color = json_vec4(comp, "color", [1.0, 1.0, 1.0, 1.0]);
+                let intensity = json_f32(comp, "intensity", 1.0);
+                let shadow_dist = json_f32(comp, "shadowDistance", 100.0);
+                let cast = json_bool(comp, "castShadows", true);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.color_row("Color", "dl_col", color, true, {
+                        let eng = eng.clone();
+                        move |c| {
+                            eng.borrow().set_directional_light(
+                                uuid,
+                                c,
+                                intensity,
+                                shadow_dist,
+                                cast,
+                            );
+                        }
+                    }))
+                    .child(
+                        self.float_row(uuid, "Intensity", "dl_i", intensity, 0.05, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_directional_light(
+                                    uuid,
+                                    color,
+                                    v.max(0.0),
+                                    shadow_dist,
+                                    cast,
+                                );
+                            }
+                        }),
+                    )
+                    .child(
+                        self.float_row(uuid, "Shadow Dist", "dl_s", shadow_dist, 0.5, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_directional_light(
+                                    uuid,
+                                    color,
+                                    intensity,
+                                    v.max(1.0),
+                                    cast,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Cast Shadows", "dl_cast", cast, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().set_directional_light(
+                                uuid,
+                                color,
+                                intensity,
+                                shadow_dist,
+                                b,
+                            );
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "PointLight" => {
+                let color = json_vec4(comp, "color", [1.0, 1.0, 1.0, 1.0]);
+                let intensity = json_f32(comp, "intensity", 1.0);
+                let range = json_f32(comp, "range", 10.0);
+                let enabled = json_bool(comp, "enabled", true);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.color_row("Color", "pl_col", color, true, {
+                        let eng = eng.clone();
+                        move |c| {
+                            eng.borrow()
+                                .set_point_light(uuid, c, intensity, range, enabled);
+                        }
+                    }))
+                    .child(
+                        self.float_row(uuid, "Intensity", "pl_i", intensity, 0.05, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_point_light(
+                                    uuid,
+                                    color,
+                                    v.max(0.0),
+                                    range,
+                                    enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.float_row(uuid, "Range", "pl_r", range, 0.1, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_point_light(
+                                uuid,
+                                color,
+                                intensity,
+                                v.max(0.1),
+                                enabled,
+                            );
+                        }
+                    }))
+                    .child(self.bool_row("Enabled", "pl_en", enabled, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow()
+                                .set_point_light(uuid, color, intensity, range, b);
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "SpotLight" => {
+                let color = json_vec4(comp, "color", [1.0, 1.0, 1.0, 1.0]);
+                let intensity = json_f32(comp, "intensity", 1.0);
+                let range = json_f32(comp, "range", 10.0);
+                let inner = json_f32(comp, "innerCone", 12.5);
+                let outer = json_f32(comp, "outerCone", 17.5);
+                let enabled = json_bool(comp, "enabled", true);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.color_row("Color", "sl_col", color, true, {
+                        let eng = eng.clone();
+                        move |c| {
+                            eng.borrow()
+                                .set_spot_light(uuid, c, intensity, range, inner, outer, enabled);
+                        }
+                    }))
+                    .child(
+                        self.float_row(uuid, "Intensity", "sl_i", intensity, 0.05, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_spot_light(
+                                    uuid,
+                                    color,
+                                    v.max(0.0),
+                                    range,
+                                    inner,
+                                    outer,
+                                    enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.float_row(uuid, "Range", "sl_r", range, 0.1, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_spot_light(
+                                uuid,
+                                color,
+                                intensity,
+                                v.max(0.1),
+                                inner,
+                                outer,
+                                enabled,
+                            );
+                        }
+                    }))
+                    .child(
+                        self.float_row(uuid, "Inner Cone", "sl_in", inner, 0.25, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_spot_light(
+                                    uuid,
+                                    color,
+                                    intensity,
+                                    range,
+                                    v.clamp(0.0, outer),
+                                    outer,
+                                    enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(
+                        self.float_row(uuid, "Outer Cone", "sl_out", outer, 0.25, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_spot_light(
+                                    uuid,
+                                    color,
+                                    intensity,
+                                    range,
+                                    inner,
+                                    v.max(inner),
+                                    enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Enabled", "sl_en", enabled, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow()
+                                .set_spot_light(uuid, color, intensity, range, inner, outer, b);
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "PointLight2D" => {
+                let color = json_vec4(comp, "color", [1.0, 1.0, 1.0, 1.0]);
+                let radius = json_f32(comp, "radius", 5.0);
+                let intensity = json_f32(comp, "intensity", 1.0);
+                let enabled = json_bool(comp, "enabled", true);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.color_row("Color", "pl2_col", color, true, {
+                        let eng = eng.clone();
+                        move |c| {
+                            eng.borrow()
+                                .set_point_light_2d(uuid, c, radius, intensity, enabled);
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Radius", "pl2_r", radius, 0.1, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_point_light_2d(
+                                uuid,
+                                color,
+                                v.max(0.1),
+                                intensity,
+                                enabled,
+                            );
+                        }
+                    }))
+                    .child(
+                        self.float_row(uuid, "Intensity", "pl2_i", intensity, 0.05, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_point_light_2d(
+                                    uuid,
+                                    color,
+                                    radius,
+                                    v.max(0.0),
+                                    enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Enabled", "pl2_en", enabled, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow()
+                                .set_point_light_2d(uuid, color, radius, intensity, b);
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "Sprite2D" => {
+                let color = json_vec4(comp, "color", [1.0, 1.0, 1.0, 1.0]);
+                let tiling = json_vec2(comp, "tiling", [1.0, 1.0]);
+                let flip_x = json_bool(comp, "flipX", false);
+                let flip_y = json_bool(comp, "flipY", false);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.color_row("Tint", "sp_col", color, true, {
+                        let eng = eng.clone();
+                        move |c| {
+                            eng.borrow().set_sprite_2d(uuid, c, tiling, flip_x, flip_y);
+                        }
+                    }))
+                    .child(
+                        self.vec2_scrub(uuid, "Tiling", "sp_t", tiling, [1.0, 1.0], 0.05, cx, {
+                            let eng = eng.clone();
+                            move |t| {
+                                eng.borrow().set_sprite_2d(uuid, color, t, flip_x, flip_y);
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Flip X", "sp_fx", flip_x, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().set_sprite_2d(uuid, color, tiling, b, flip_y);
+                        }
+                    }))
+                    .child(self.bool_row("Flip Y", "sp_fy", flip_y, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().set_sprite_2d(uuid, color, tiling, flip_x, b);
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "Circle2D" => {
+                let color = json_vec4(comp, "color", [1.0, 1.0, 1.0, 1.0]);
+                let thickness = json_f32(comp, "thickness", 1.0);
+                let fade = json_f32(comp, "fade", 0.005);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.color_row("Color", "ci_col", color, true, {
+                        let eng = eng.clone();
+                        move |c| {
+                            eng.borrow().set_circle_2d(uuid, c, thickness, fade);
+                        }
+                    }))
+                    .child(
+                        self.float_row(uuid, "Thickness", "ci_th", thickness, 0.01, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow()
+                                    .set_circle_2d(uuid, color, v.clamp(0.0, 1.0), fade);
+                            }
+                        }),
+                    )
+                    .child(self.float_row(uuid, "Fade", "ci_fd", fade, 0.005, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow()
+                                .set_circle_2d(uuid, color, thickness, v.clamp(0.0, 1.0));
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "Rigidbody" => {
+                let body_type = json_i32(comp, "bodyType", 0);
+                let mass = json_f32(comp, "mass", 1.0);
+                let lin_d = json_f32(comp, "linearDamping", 0.05);
+                let ang_d = json_f32(comp, "angularDamping", 0.05);
+                let fric = json_f32(comp, "friction", 0.5);
+                let rest = json_f32(comp, "restitution", 0.0);
+                let grav = json_bool(comp, "useGravity", true);
+                let eng = self.engine.clone();
+                let type_label = match body_type {
+                    1 => "Kinematic",
+                    2 => "Dynamic",
+                    _ => "Static",
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.cycle_row("Body Type", type_label, "rb_bt", cx, {
+                        let eng = eng.clone();
+                        move || {
+                            let next = (body_type + 1) % 3;
+                            eng.borrow()
+                                .set_rigidbody(uuid, next, mass, lin_d, ang_d, fric, rest, grav);
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Mass", "rb_m", mass, 0.1, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_rigidbody(
+                                uuid,
+                                body_type,
+                                v.max(0.01),
+                                lin_d,
+                                ang_d,
+                                fric,
+                                rest,
+                                grav,
+                            );
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Friction", "rb_f", fric, 0.02, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_rigidbody(
+                                uuid,
+                                body_type,
+                                mass,
+                                lin_d,
+                                ang_d,
+                                v.clamp(0.0, 1.0),
+                                rest,
+                                grav,
+                            );
+                        }
+                    }))
+                    .child(
+                        self.float_row(uuid, "Restitution", "rb_r", rest, 0.02, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_rigidbody(
+                                    uuid,
+                                    body_type,
+                                    mass,
+                                    lin_d,
+                                    ang_d,
+                                    fric,
+                                    v.clamp(0.0, 1.0),
+                                    grav,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Use Gravity", "rb_g", grav, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow()
+                                .set_rigidbody(uuid, body_type, mass, lin_d, ang_d, fric, rest, b);
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "Rigidbody2D" => {
+                let body_type = json_i32(comp, "bodyType", 0);
+                let grav_scale = json_f32(comp, "gravityScale", 1.0);
+                let lin_d = json_f32(comp, "linearDamping", 0.0);
+                let ang_d = json_f32(comp, "angularDamping", 0.0);
+                let fixed_rot = json_bool(comp, "fixedRotation", false);
+                let awake = json_bool(comp, "isAwake", true);
+                let enabled = json_bool(comp, "isEnabled", true);
+                let eng = self.engine.clone();
+                let type_label = match body_type {
+                    1 => "Kinematic",
+                    2 => "Dynamic",
+                    _ => "Static",
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.cycle_row("Body Type", type_label, "rb2_bt", cx, {
+                        let eng = eng.clone();
+                        move || {
+                            let next = (body_type + 1) % 3;
+                            eng.borrow().set_rigidbody_2d(
+                                uuid, next, grav_scale, lin_d, ang_d, fixed_rot, awake, enabled,
+                            );
+                        }
+                    }))
+                    .child(
+                        self.float_row(uuid, "Gravity Scale", "rb2_gs", grav_scale, 0.05, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_rigidbody_2d(
+                                    uuid, body_type, v, lin_d, ang_d, fixed_rot, awake, enabled,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Fixed Rotation", "rb2_fr", fixed_rot, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().set_rigidbody_2d(
+                                uuid, body_type, grav_scale, lin_d, ang_d, b, awake, enabled,
+                            );
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "BoxCollider" => {
+                let center = json_vec3(comp, "center", [0.0, 0.0, 0.0]);
+                let size = json_vec3(comp, "size", [1.0, 1.0, 1.0]);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Center",
+                        "bc_c",
+                        center,
+                        [0.0, 0.0, 0.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_box_collider(uuid, v, size);
+                            }
+                        },
+                    ))
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Size",
+                        "bc_s",
+                        size,
+                        [1.0, 1.0, 1.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_box_collider(uuid, center, v);
+                            }
+                        },
+                    ))
+                    .into_any_element()
+            }
+            "SphereCollider" => {
+                let center = json_vec3(comp, "center", [0.0, 0.0, 0.0]);
+                let radius = json_f32(comp, "radius", 0.5);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Center",
+                        "sc_c",
+                        center,
+                        [0.0, 0.0, 0.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_sphere_collider(uuid, v, radius);
+                            }
+                        },
+                    ))
+                    .child(self.float_row(uuid, "Radius", "sc_r", radius, 0.02, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_sphere_collider(uuid, center, v.max(0.01));
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "CapsuleCollider" => {
+                let center = json_vec3(comp, "center", [0.0, 0.0, 0.0]);
+                let radius = json_f32(comp, "radius", 0.5);
+                let height = json_f32(comp, "height", 1.0);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.vec3_scrub(
+                        uuid,
+                        "Center",
+                        "cc_c",
+                        center,
+                        [0.0, 0.0, 0.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_capsule_collider(uuid, v, radius, height);
+                            }
+                        },
+                    ))
+                    .child(self.float_row(uuid, "Radius", "cc_r", radius, 0.02, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow()
+                                .set_capsule_collider(uuid, center, v.max(0.01), height);
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Height", "cc_h", height, 0.02, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow()
+                                .set_capsule_collider(uuid, center, radius, v.max(0.01));
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "BoxCollider2D" => {
+                let offset = json_vec2(comp, "offset", [0.0, 0.0]);
+                let size = json_vec2(comp, "size", [0.5, 0.5]);
+                let density = json_f32(comp, "density", 1.0);
+                let friction = json_f32(comp, "friction", 0.5);
+                let restitution = json_f32(comp, "restitution", 0.0);
+                let is_sensor = json_bool(comp, "isSensor", false);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.vec2_scrub(
+                        uuid,
+                        "Offset",
+                        "bc2_o",
+                        offset,
+                        [0.0, 0.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_box_collider_2d(
+                                    uuid,
+                                    v,
+                                    size,
+                                    density,
+                                    friction,
+                                    restitution,
+                                    is_sensor,
+                                );
+                            }
+                        },
+                    ))
+                    .child(
+                        self.vec2_scrub(uuid, "Size", "bc2_s", size, [0.5, 0.5], 0.02, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_box_collider_2d(
+                                    uuid,
+                                    offset,
+                                    v,
+                                    density,
+                                    friction,
+                                    restitution,
+                                    is_sensor,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.bool_row("Sensor", "bc2_sen", is_sensor, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().set_box_collider_2d(
+                                uuid,
+                                offset,
+                                size,
+                                density,
+                                friction,
+                                restitution,
+                                b,
+                            );
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "CircleCollider2D" => {
+                let center = json_vec2(comp, "center", [0.0, 0.0]);
+                let radius = json_f32(comp, "radius", 0.5);
+                let density = json_f32(comp, "density", 1.0);
+                let friction = json_f32(comp, "friction", 0.5);
+                let restitution = json_f32(comp, "restitution", 0.0);
+                let is_sensor = json_bool(comp, "isSensor", false);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.vec2_scrub(
+                        uuid,
+                        "Center",
+                        "cc2_c",
+                        center,
+                        [0.0, 0.0],
+                        0.02,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_circle_collider_2d(
+                                    uuid,
+                                    v,
+                                    radius,
+                                    density,
+                                    friction,
+                                    restitution,
+                                    is_sensor,
+                                );
+                            }
+                        },
+                    ))
+                    .child(self.float_row(uuid, "Radius", "cc2_r", radius, 0.02, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_circle_collider_2d(
+                                uuid,
+                                center,
+                                v.max(0.01),
+                                density,
+                                friction,
+                                restitution,
+                                is_sensor,
+                            );
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "CharacterController" => {
+                let radius = json_f32(comp, "radius", 0.35);
+                let height = json_f32(comp, "height", 1.8);
+                let step = json_f32(comp, "maxStepHeight", 0.35);
+                let slope = json_f32(comp, "maxSlopeAngle", 45.0);
+                let mass = json_f32(comp, "mass", 70.0);
+                let friction = json_f32(comp, "friction", 0.5);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.float_row(uuid, "Radius", "ch_r", radius, 0.01, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_character_controller(
+                                uuid,
+                                v.max(0.05),
+                                height,
+                                step,
+                                slope,
+                                mass,
+                                friction,
+                            );
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Height", "ch_h", height, 0.02, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_character_controller(
+                                uuid,
+                                radius,
+                                v.max(0.1),
+                                step,
+                                slope,
+                                mass,
+                                friction,
+                            );
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Mass", "ch_m", mass, 0.5, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_character_controller(
+                                uuid,
+                                radius,
+                                height,
+                                step,
+                                slope,
+                                v.max(1.0),
+                                friction,
+                            );
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "AudioSource" => {
+                let volume = json_f32(comp, "volume", 1.0);
+                let pitch = json_f32(comp, "pitch", 1.0);
+                let pan = json_f32(comp, "pan", 0.0);
+                let play_on_start = json_bool(comp, "playOnStart", false);
+                let loop_audio = json_bool(comp, "loop", false);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(self.float_row(uuid, "Volume", "au_v", volume, 0.02, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_audio_source(
+                                uuid,
+                                v.clamp(0.0, 4.0),
+                                pitch,
+                                pan,
+                                play_on_start,
+                                loop_audio,
+                            );
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Pitch", "au_p", pitch, 0.02, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_audio_source(
+                                uuid,
+                                volume,
+                                v.clamp(0.1, 4.0),
+                                pan,
+                                play_on_start,
+                                loop_audio,
+                            );
+                        }
+                    }))
+                    .child(self.bool_row("Play On Start", "au_pos", play_on_start, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow()
+                                .set_audio_source(uuid, volume, pitch, pan, b, loop_audio);
+                        }
+                    }))
+                    .child(self.bool_row("Loop", "au_lp", loop_audio, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().set_audio_source(
+                                uuid,
+                                volume,
+                                pitch,
+                                pan,
+                                play_on_start,
+                                b,
+                            );
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "WorldEnvironment" => {
+                let exposure = json_f32(comp, "exposure", 1.0);
+                let gamma = json_f32(comp, "gamma", 2.2);
+                let ambient = json_f32(comp, "ambient", 0.15);
+                let fog_density = json_f32(comp, "fogDensity", 0.0);
+                let fog_color = json_vec4(comp, "fogColor", [0.5, 0.6, 0.7, 1.0]);
+                let fog_start = json_f32(comp, "fogStart", 10.0);
+                let fog_end = json_f32(comp, "fogEnd", 100.0);
+                let eng = self.engine.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        self.float_row(uuid, "Exposure", "we_exp", exposure, 0.02, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_world_environment(
+                                    uuid,
+                                    v.max(0.01),
+                                    gamma,
+                                    ambient,
+                                    fog_density,
+                                    fog_color,
+                                    fog_start,
+                                    fog_end,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.float_row(uuid, "Gamma", "we_gam", gamma, 0.02, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            eng.borrow().set_world_environment(
+                                uuid,
+                                exposure,
+                                v.max(0.1),
+                                ambient,
+                                fog_density,
+                                fog_color,
+                                fog_start,
+                                fog_end,
+                            );
+                        }
+                    }))
+                    .child(
+                        self.float_row(uuid, "Ambient", "we_amb", ambient, 0.01, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_world_environment(
+                                    uuid,
+                                    exposure,
+                                    gamma,
+                                    v.max(0.0),
+                                    fog_density,
+                                    fog_color,
+                                    fog_start,
+                                    fog_end,
+                                );
+                            }
+                        }),
+                    )
+                    .child(
+                        self.float_row(uuid, "Fog Density", "we_fg", fog_density, 0.005, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().set_world_environment(
+                                    uuid,
+                                    exposure,
+                                    gamma,
+                                    ambient,
+                                    v.max(0.0),
+                                    fog_color,
+                                    fog_start,
+                                    fog_end,
+                                );
+                            }
+                        }),
+                    )
+                    .child(self.color_row("Fog Color", "we_fgc", fog_color, false, {
+                        let eng = eng.clone();
+                        move |c| {
+                            eng.borrow().set_world_environment(
+                                uuid,
+                                exposure,
+                                gamma,
+                                ambient,
+                                fog_density,
+                                c,
+                                fog_start,
+                                fog_end,
+                            );
+                        }
+                    }))
+                    .into_any_element()
+            }
+            "LuaScript" => {
+                let path = comp
+                    .get("scriptPath")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("(none)");
+                let mut rows = vec![kv_row("Script", path.to_string())];
+                if let Some(fields) = comp.get("fields").and_then(|f| f.as_object()) {
+                    for (k, v) in fields {
+                        let val_str = v
+                            .get("value")
+                            .map(|val| val.to_string())
+                            .unwrap_or_else(|| "null".to_string());
+                        rows.push(kv_row(k.clone(), val_str));
+                    }
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(rows)
+                    .into_any_element()
+            }
+            _ => {
+                let mut rows = Vec::new();
+                if let Some(obj) = comp.as_object() {
+                    for (k, v) in obj {
+                        if k == "type" || k == "displayName" {
+                            continue;
+                        }
+                        rows.push(kv_row(k.clone(), v.to_string()));
+                    }
+                }
+                if rows.is_empty() {
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child("No editable properties.")
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(rows)
+                        .into_any_element()
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn vec2_scrub(
+        &self,
+        uuid: u64,
+        label: &'static str,
+        id_prefix: &'static str,
+        v: [f32; 2],
+        default_v: [f32; 2],
+        step: f32,
+        cx: &mut Context<Self>,
+        apply: impl Fn([f32; 2]) + 'static,
+    ) -> AnyElement {
+        let apply = Rc::new(apply);
+        let a0 = apply.clone();
+        let a1 = apply;
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(self.axis_chip(
+                        uuid,
+                        id_prefix,
+                        0,
+                        "X",
+                        AXIS_X,
+                        v[0],
+                        default_v[0],
+                        step,
+                        cx,
+                        move |nx| a0([nx, v[1]]),
+                    ))
+                    .child(self.axis_chip(
+                        uuid,
+                        id_prefix,
+                        1,
+                        "Y",
+                        AXIS_Y,
+                        v[1],
+                        default_v[1],
+                        step,
+                        cx,
+                        move |ny| a1([v[0], ny]),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn vec3_scrub(
+        &self,
+        uuid: u64,
+        label: &'static str,
+        id_prefix: &'static str,
+        v: [f32; 3],
+        default_v: [f32; 3],
+        step: f32,
+        cx: &mut Context<Self>,
+        apply: impl Fn([f32; 3]) + 'static,
+    ) -> AnyElement {
+        let apply = Rc::new(apply);
+        let a0 = apply.clone();
+        let a1 = apply.clone();
+        let a2 = apply;
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(self.axis_chip(
+                        uuid,
+                        id_prefix,
+                        0,
+                        "X",
+                        AXIS_X,
+                        v[0],
+                        default_v[0],
+                        step,
+                        cx,
+                        move |nx| a0([nx, v[1], v[2]]),
+                    ))
+                    .child(self.axis_chip(
+                        uuid,
+                        id_prefix,
+                        1,
+                        "Y",
+                        AXIS_Y,
+                        v[1],
+                        default_v[1],
+                        step,
+                        cx,
+                        move |ny| a1([v[0], ny, v[2]]),
+                    ))
+                    .child(self.axis_chip(
+                        uuid,
+                        id_prefix,
+                        2,
+                        "Z",
+                        AXIS_Z,
+                        v[2],
+                        default_v[2],
+                        step,
+                        cx,
+                        move |nz| a2([v[0], v[1], nz]),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn axis_chip(
+        &self,
+        uuid: u64,
+        id_prefix: &'static str,
+        axis_idx: usize,
+        axis_label: &'static str,
+        axis_hex: u32,
+        value: f32,
+        default_val: f32,
+        step: f32,
+        cx: &mut Context<Self>,
+        apply: impl Fn(f32) + 'static,
+    ) -> AnyElement {
+        let apply = Rc::new(apply);
+        let apply_reset = apply.clone();
+        let num_el = self.numeric_field_el(uuid, id_prefix, axis_idx, value, step, cx, apply);
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(1.0))
+            .child(render_axis_tag(axis_label, axis_hex, move |_, cx| {
+                apply_reset(default_val);
+                cx.refresh_windows();
+            }))
+            .child(num_el)
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn float_row(
+        &self,
+        uuid: u64,
+        label: &'static str,
+        id_prefix: &'static str,
+        value: f32,
+        step: f32,
+        cx: &mut Context<Self>,
+        apply: impl Fn(f32) + 'static,
+    ) -> AnyElement {
+        let apply = Rc::new(apply);
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .w(px(110.0))
+                    .child(self.numeric_field_el(uuid, id_prefix, 0, value, step, cx, apply)),
+            )
+            .into_any_element()
+    }
+
+    fn numeric_field_el(
+        &self,
+        uuid: u64,
+        id_prefix: &'static str,
+        axis_idx: usize,
+        value: f32,
+        step: f32,
+        cx: &mut Context<Self>,
+        apply: Rc<dyn Fn(f32)>,
+    ) -> AnyElement {
+        let field_key = format!("{uuid}:{id_prefix}:{axis_idx}");
+        let active_scrub = self.active_scrub.clone();
+        let editor_ref = self.numeric_editor.clone();
+
+        let (is_editing, editing_info, focus_handle, key_cb) = {
+            let guard = editor_ref.borrow();
+            if let Some((active_key, ent)) = guard.as_ref() {
+                if active_key == &field_key {
+                    let ed = ent.read(cx);
+                    let info = Some((ed.text.clone(), ed.cursor, ed.selected_all));
+                    let fh = Some(ed.focus_handle.clone());
+                    let ent_kd = ent.clone();
+                    let ed_ref_kd = editor_ref.clone();
+                    let kd: Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)> =
+                        Rc::new(move |ev, _, cx| {
+                            let mut finished = false;
+                            ent_kd.update(cx, |ed, cx| {
+                                ed.handle_key_down(ev, cx, |_, _| {
+                                    finished = true;
+                                });
+                            });
+                            if finished {
+                                *ed_ref_kd.borrow_mut() = None;
+                                cx.refresh_windows();
+                            }
+                        });
+                    (true, info, fh, Some(kd))
+                } else {
+                    (false, None, None, None)
+                }
+            } else {
+                (false, None, None, None)
+            }
+        };
+
+        let display_val = format_compact_float(value);
+        let editor_ref_click = self.numeric_editor.clone();
+        let fk_down = field_key.clone();
+
+        render_numeric_box(
+            (id_prefix, axis_idx),
+            display_val,
+            is_editing,
+            editing_info.as_ref().map(|(t, c, s)| (t.as_str(), *c, *s)),
+            move |ev: &MouseDownEvent, _, _| {
+                if !is_editing {
+                    *editor_ref_click.borrow_mut() = None;
+                    *active_scrub.borrow_mut() = Some(ActiveScrub {
+                        key: fk_down.clone(),
+                        start_x: f32::from(ev.position.x),
+                        start_val: value,
+                        step,
+                        did_drag: false,
+                        apply: apply.clone(),
+                    });
+                }
+            },
+            key_cb,
+            focus_handle,
+        )
+    }
+
+    fn color_row(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        color: [f32; 4],
+        with_alpha: bool,
+        apply: impl Fn([f32; 4]) + 'static,
+    ) -> AnyElement {
+        let apply = Rc::new(apply);
+        let ov = self.overlay.clone();
+        let r_u8 = (color[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let g_u8 = (color[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let b_u8 = (color[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_size(font_xs())
+                            .text_color(c(TEXT_MUTED))
+                            .child(format!("#{r_u8:02X}{g_u8:02X}{b_u8:02X}")),
+                    )
+                    .child(color_swatch(id, color, move |pos, _, cx| {
+                        let apply_cb = apply.clone();
+                        ov.borrow_mut().open_color_picker(
+                            pos,
+                            color,
+                            with_alpha,
+                            Rc::new(move |next_rgba, _| {
+                                apply_cb(next_rgba);
+                            }),
+                            cx,
+                        );
+                        cx.refresh_windows();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn bool_row(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        current: bool,
+        apply: impl Fn(bool) + 'static,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(ui_switch(id, current, move |_, cx| {
+                apply(!current);
+                cx.refresh_windows();
+            }))
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn segmented_pair(
+        &self,
+        label: &'static str,
+        id_prefix: &'static str,
+        true_lbl: &'static str,
+        false_lbl: &'static str,
+        current: bool,
+        cx: &mut Context<Self>,
+        apply: impl Fn(bool) + 'static,
+    ) -> AnyElement {
+        let apply = Rc::new(apply);
+        let a_t = apply.clone();
+        let a_f = apply;
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .p(px(2.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(c(PANEL_BG))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(
+                        segmented_pill((id_prefix, 0usize), true_lbl, None, current).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                a_t(true);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        segmented_pill((id_prefix, 1usize), false_lbl, None, !current).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                a_f(false);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn cycle_row(
+        &self,
+        label: &'static str,
+        current_text: &'static str,
+        id: &'static str,
+        cx: &mut Context<Self>,
+        apply: impl Fn() + 'static,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(
+                ui_button(
+                    id,
+                    current_text,
+                    ButtonVariant::Secondary,
+                    ButtonSize::Xs,
+                    None,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    apply();
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
+    }
+}
+
+fn component_icon_and_accent(comp_type: &str) -> (Icon, u32) {
+    match comp_type {
+        "Transform" => (Icon::Move, ACCENT_PREFAB),
+        "Camera" => (Icon::Camera, ACCENT_CAMERA),
+        "DirectionalLight" | "PointLight" | "SpotLight" | "PointLight2D" => {
+            (Icon::Sun, STATUS_WARNING)
+        }
+        "StaticMesh" | "SkeletalMesh" => (Icon::Box, ACCENT_MESH),
+        "Sprite2D" | "Circle2D" => (Icon::Image, ACCENT_MATERIAL),
+        "Rigidbody"
+        | "Rigidbody2D"
+        | "BoxCollider"
+        | "SphereCollider"
+        | "CapsuleCollider"
+        | "BoxCollider2D"
+        | "CircleCollider2D"
+        | "CharacterController" => (Icon::Shield, ACCENT_PHYSICS),
+        "AudioSource" => (Icon::Volume2, ACCENT_AUDIO),
+        "WorldEnvironment" => (Icon::Globe, ACCENT_ENVIRONMENT),
+        "LuaScript" | "Script" | "CSharpScript" => (Icon::Code, ACCENT_SCRIPT_LUA),
+        _ => (Icon::Layers, TEXT_SECONDARY),
+    }
+}
+
+fn kv_row(key: impl Into<String>, val: impl Into<String>) -> AnyElement {
+    let key: String = key.into();
+    let val: String = val.into();
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .text_size(font_xs())
+        .child(div().text_color(c(TEXT_MUTED)).child(key))
+        .child(div().text_color(c(TEXT_SECONDARY)).truncate().child(val))
+        .into_any_element()
+}
+
+fn json_f32(comp: &Value, key: &str, default: f32) -> f32 {
+    comp.get(key)
+        .and_then(|v| v.as_f64())
+        .map(|f| f as f32)
+        .unwrap_or(default)
+}
+
+fn json_i32(comp: &Value, key: &str, default: i32) -> i32 {
+    comp.get(key)
+        .and_then(|v| v.as_i64())
+        .map(|i| i as i32)
+        .unwrap_or(default)
+}
+
+fn json_bool(comp: &Value, key: &str, default: bool) -> bool {
+    comp.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
+}
+
+fn json_vec2(comp: &Value, key: &str, default: [f32; 2]) -> [f32; 2] {
+    let Some(arr) = comp.get(key).and_then(|v| v.as_array()) else {
+        return default;
+    };
+    if arr.len() < 2 {
+        return default;
+    }
+    [
+        arr[0].as_f64().unwrap_or(default[0] as f64) as f32,
+        arr[1].as_f64().unwrap_or(default[1] as f64) as f32,
+    ]
+}
+
+fn json_vec3(comp: &Value, key: &str, default: [f32; 3]) -> [f32; 3] {
+    let Some(arr) = comp.get(key).and_then(|v| v.as_array()) else {
+        return default;
+    };
+    if arr.len() < 3 {
+        return default;
+    }
+    [
+        arr[0].as_f64().unwrap_or(default[0] as f64) as f32,
+        arr[1].as_f64().unwrap_or(default[1] as f64) as f32,
+        arr[2].as_f64().unwrap_or(default[2] as f64) as f32,
+    ]
+}
+
+fn json_vec4(comp: &Value, key: &str, default: [f32; 4]) -> [f32; 4] {
+    let Some(arr) = comp.get(key).and_then(|v| v.as_array()) else {
+        return default;
+    };
+    if arr.len() < 4 {
+        return default;
+    }
+    [
+        arr[0].as_f64().unwrap_or(default[0] as f64) as f32,
+        arr[1].as_f64().unwrap_or(default[1] as f64) as f32,
+        arr[2].as_f64().unwrap_or(default[2] as f64) as f32,
+        arr[3].as_f64().unwrap_or(default[3] as f64) as f32,
+    ]
+}
+
+#[allow(dead_code)]
+fn _unused_import_guard() {
+    let _ = AXIS_W;
+}

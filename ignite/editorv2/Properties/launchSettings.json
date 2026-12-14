@@ -1,8 +1,0 @@
-{
-  "profiles": {
-    "Ignite.EditorV2": {
-      "commandName": "Project",
-      "nativeDebugging": true
-    }
-  }
-}

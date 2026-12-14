@@ -1,0 +1,425 @@
+#![allow(dead_code)]
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Styled, Window, div, prelude::*, px,
+};
+
+use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::theme::{
+    ACCENT_CAMERA, BORDER, BORDER_STRONG, BTN_HOVER, FONT_UI, INPUT_BG, INPUT_HOVER, PRIMARY_BG,
+    RADIUS_SM, TEXT, TEXT_DISABLED, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_sm, font_xs,
+};
+
+pub struct TextInput {
+    pub value: String,
+    pub placeholder: String,
+    pub focus_handle: FocusHandle,
+    pub cursor: usize,          // byte index on char boundary
+    pub selection_anchor: Option<usize>,
+    pub leading_icon: Option<Icon>,
+    pub clearable: bool,
+    pub monospace: bool,
+    pub compact: bool,
+    pub select_all_on_focus: bool,
+    on_change: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    on_submit: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    on_cancel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+impl TextInput {
+    pub fn new(placeholder: impl Into<String>, cx: &mut Context<Self>) -> Self {
+        Self {
+            value: String::new(),
+            placeholder: placeholder.into(),
+            focus_handle: cx.focus_handle(),
+            cursor: 0,
+            selection_anchor: None,
+            leading_icon: None,
+            clearable: false,
+            monospace: false,
+            compact: false,
+            select_all_on_focus: false,
+            on_change: None,
+            on_submit: None,
+            on_cancel: None,
+        }
+    }
+
+    pub fn with_value(mut self, value: impl Into<String>) -> Self {
+        self.value = value.into();
+        self.cursor = self.value.len();
+        self
+    }
+
+    pub fn with_leading_icon(mut self, icon: Icon) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
+    pub fn with_clearable(mut self, clearable: bool) -> Self {
+        self.clearable = clearable;
+        self
+    }
+
+    pub fn with_monospace(mut self, mono: bool) -> Self {
+        self.monospace = mono;
+        self
+    }
+
+    pub fn with_compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    pub fn on_change(
+        mut self,
+        cb: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Rc::new(cb));
+        self
+    }
+
+    pub fn on_submit(
+        mut self,
+        cb: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_submit = Some(Rc::new(cb));
+        self
+    }
+
+    pub fn on_cancel(mut self, cb: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_cancel = Some(Rc::new(cb));
+        self
+    }
+
+    pub fn set_value(&mut self, value: impl Into<String>) {
+        let next = value.into();
+        if self.value != next {
+            self.value = next;
+            self.cursor = self.value.len();
+            self.selection_anchor = None;
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        if !self.value.is_empty() {
+            self.selection_anchor = Some(0);
+            self.cursor = self.value.len();
+        }
+    }
+
+    fn selected_range(&self) -> Option<Range<usize>> {
+        let anchor = self.selection_anchor?;
+        if anchor == self.cursor {
+            return None;
+        }
+        let start = anchor.min(self.cursor).min(self.value.len());
+        let end = anchor.max(self.cursor).min(self.value.len());
+        Some(start..end)
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        if let Some(range) = self.selected_range() {
+            self.value.replace_range(range.clone(), "");
+            self.cursor = range.start;
+            self.selection_anchor = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn insert_str(&mut self, s: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_selection();
+        let idx = self.cursor.min(self.value.len());
+        self.value.insert_str(idx, s);
+        self.cursor = idx + s.len();
+        self.selection_anchor = None;
+        self.emit_change(window, cx);
+    }
+
+    fn emit_change(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(cb) = &self.on_change {
+            let val = self.value.clone();
+            cb(&val, window, cx);
+        }
+    }
+
+    fn prev_char_boundary(&self, idx: usize) -> usize {
+        if idx == 0 {
+            return 0;
+        }
+        let mut p = idx.saturating_sub(1).min(self.value.len());
+        while p > 0 && !self.value.is_char_boundary(p) {
+            p -= 1;
+        }
+        p
+    }
+
+    fn next_char_boundary(&self, idx: usize) -> usize {
+        if idx >= self.value.len() {
+            return self.value.len();
+        }
+        let mut p = idx + 1;
+        while p < self.value.len() && !self.value.is_char_boundary(p) {
+            p += 1;
+        }
+        p
+    }
+
+    fn move_cursor(&mut self, next: usize, extend: bool) {
+        if extend {
+            if self.selection_anchor.is_none() {
+                self.selection_anchor = Some(self.cursor);
+            }
+        } else {
+            self.selection_anchor = None;
+        }
+        self.cursor = next.min(self.value.len());
+    }
+
+    pub fn handle_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = &ev.keystroke.modifiers;
+        let key = ev.keystroke.key.as_str();
+        cx.stop_propagation();
+
+        if mods.control {
+            match key {
+                "a" => {
+                    self.select_all();
+                    cx.notify();
+                    return;
+                }
+                "c" => {
+                    let text = self
+                        .selected_range()
+                        .map(|r| self.value[r].to_string())
+                        .unwrap_or_else(|| self.value.clone());
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    return;
+                }
+                "x" => {
+                    if let Some(r) = self.selected_range() {
+                        let cut = self.value[r].to_string();
+                        cx.write_to_clipboard(ClipboardItem::new_string(cut));
+                        self.delete_selection();
+                        self.emit_change(window, cx);
+                        cx.notify();
+                    }
+                    return;
+                }
+                "v" => {
+                    if let Some(item) = cx.read_from_clipboard() {
+                        if let Some(text) = item.text() {
+                            let clean = text.replace(['\r', '\n'], "");
+                            self.insert_str(&clean, window, cx);
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        match key {
+            "enter" => {
+                if let Some(cb) = &self.on_submit {
+                    let val = self.value.clone();
+                    cb(&val, window, cx);
+                }
+                cx.notify();
+            }
+            "escape" => {
+                if let Some(cb) = &self.on_cancel {
+                    cb(window, cx);
+                }
+                cx.notify();
+            }
+            "backspace" => {
+                if !self.delete_selection() && self.cursor > 0 {
+                    let prev = self.prev_char_boundary(self.cursor);
+                    self.value.replace_range(prev..self.cursor, "");
+                    self.cursor = prev;
+                }
+                self.emit_change(window, cx);
+                cx.notify();
+            }
+            "delete" => {
+                if !self.delete_selection() && self.cursor < self.value.len() {
+                    let next = self.next_char_boundary(self.cursor);
+                    self.value.replace_range(self.cursor..next, "");
+                }
+                self.emit_change(window, cx);
+                cx.notify();
+            }
+            "left" => {
+                let next = self.prev_char_boundary(self.cursor);
+                self.move_cursor(next, mods.shift);
+                cx.notify();
+            }
+            "right" => {
+                let next = self.next_char_boundary(self.cursor);
+                self.move_cursor(next, mods.shift);
+                cx.notify();
+            }
+            "home" => {
+                self.move_cursor(0, mods.shift);
+                cx.notify();
+            }
+            "end" => {
+                self.move_cursor(self.value.len(), mods.shift);
+                cx.notify();
+            }
+            _ => {
+                if !mods.control && !mods.alt {
+                    if let Some(ch) = &ev.keystroke.key_char {
+                        if !ch.is_empty() && ch.chars().all(|c| !c.is_control()) {
+                            self.insert_str(ch, window, cx);
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn render_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let focused = self.focus_handle.is_focused(window);
+        let h = if self.compact { 22.0 } else { 26.0 };
+        let show_clear = self.clearable && !self.value.is_empty();
+        let is_empty = self.value.is_empty();
+
+        let content_el: AnyElement = if is_empty && !focused {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(c(TEXT_DISABLED))
+                .child(self.placeholder.clone())
+                .into_any_element()
+        } else if !focused {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(c(TEXT))
+                .child(self.value.clone())
+                .into_any_element()
+        } else if let Some(sel) = self.selected_range() {
+            let before = self.value[..sel.start].to_string();
+            let mid = self.value[sel.start..sel.end].to_string();
+            let after = self.value[sel.end..].to_string();
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .when(!before.is_empty(), |d| d.child(before))
+                .child(
+                    div()
+                        .bg(c_alpha(ACCENT_CAMERA, 0x55))
+                        .text_color(c(TEXT))
+                        .child(mid),
+                )
+                .when(!after.is_empty(), |d| d.child(after))
+                .into_any_element()
+        } else {
+            let cur = self.cursor.min(self.value.len());
+            let before = self.value[..cur].to_string();
+            let after = self.value[cur..].to_string();
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .when(!before.is_empty(), |d| d.child(before))
+                .child(div().w(px(1.5)).h(px(13.0)).bg(c(PRIMARY_BG)))
+                .when(!after.is_empty(), |d| d.child(after))
+                .into_any_element()
+        };
+
+        div()
+            .id(&self.focus_handle)
+            .track_focus(&self.focus_handle)
+            .h(px(h))
+            .w_full()
+            .px_2()
+            .rounded(px(RADIUS_SM))
+            .bg(c(if focused { INPUT_HOVER } else { INPUT_BG }))
+            .border_1()
+            .border_color(c(if focused { ACCENT_CAMERA } else { BORDER }))
+            .hover(|s| if focused { s } else { s.border_color(c(BORDER_STRONG)) })
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .cursor_text()
+            .when(!self.monospace, |d| d.font_family(FONT_UI))
+            .when(self.monospace, |d| d.font_family(crate::ui::theme::FONT_MONO))
+            .text_size(if self.compact { font_xs() } else { font_sm() })
+            .text_color(c(TEXT))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let was_focused = this.focus_handle.is_focused(window);
+                    window.focus(&this.focus_handle, cx);
+                    if !was_focused && this.select_all_on_focus {
+                        this.select_all();
+                    } else if ev.click_count >= 2 {
+                        this.select_all();
+                    } else {
+                        this.cursor = this.value.len();
+                        this.selection_anchor = None;
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .when_some(self.leading_icon, |d, ico| {
+                d.child(lucide_icon(ico, 12.0, TEXT_MUTED))
+            })
+            .child(content_el)
+            .when(show_clear, |d| {
+                d.child(
+                    div()
+                        .id("clear-input-btn")
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .rounded(px(RADIUS_SM))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(BTN_HOVER)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.value.clear();
+                            this.cursor = 0;
+                            this.selection_anchor = None;
+                            this.emit_change(window, cx);
+                            cx.notify();
+                        }))
+                        .child(lucide_icon(Icon::X, 11.0, TEXT_SECONDARY)),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Focusable for TextInput {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}

@@ -18,6 +18,12 @@
 #include <Extensions/NRIWrapperVK.h>
 #include <Extensions/NRIHelper.h>
 
+#ifdef PLATFORM_WINDOWS
+    #include <d3d11_4.h>
+    #include <dxgi1_6.h>
+    #include <wrl/client.h>
+#endif
+
 #define VK_NO_PROTOTYPES
 #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
 #include <vulkan/vulkan.hpp>
@@ -54,6 +60,7 @@ namespace ignite
         bool Present() override;
 
         void *GetSharedBackBufferHandle() override;
+        bool GetSharedBackBufferInfo(SharedSurfaceInfo &outInfo) override;
         bool ReadbackBackBuffer(void *outPixels, size_t bufferSize) override;
 
         const char *GetRendererString() const override;
@@ -78,7 +85,12 @@ namespace ignite
         bool CreateVkSwapChain();
         void DestroySwapChain();
         bool CreateOffscreenBuffers();
-        void DestroyOffscreenBuffers();
+        void DestroyOffscreenBuffers(bool immediateRelease = true);
+        void ReleaseExpiredOffscreenSets();
+#ifdef PLATFORM_WINDOWS
+        bool InitWindowsSharedInterop();
+        void DestroyWindowsSharedInterop();
+#endif
         void CreateDescriptorPool();
 
         //
@@ -220,6 +232,45 @@ namespace ignite
         std::vector<nri::Memory *> m_DepthBufferMemories;
         std::vector<nri::Descriptor *> m_DepthBufferDSVs;
         std::vector<nri::Memory *> m_OffscreenColorMemories;
+
+#ifdef PLATFORM_WINDOWS
+        // Windows D3D11 <-> Vulkan shared offscreen interop
+        Microsoft::WRL::ComPtr<ID3D11Device> m_InteropD3D11Device;
+        Microsoft::WRL::ComPtr<ID3D11Device5> m_InteropD3D11Device5;
+        Microsoft::WRL::ComPtr<ID3D11Fence> m_InteropD3D11Fence;
+        HANDLE m_SharedFenceHandle = nullptr;
+        vk::Semaphore m_SharedFenceSemaphore;
+        uint64_t m_SharedFenceValue = 0;
+        uint64_t m_OffscreenSurfaceGeneration = 0;
+        uint32_t m_LastPresentedBufferIndex = 0;
+        bool m_UseSharedOffscreenInterop = false;
+        bool m_WindowsInteropAttempted = false;
+
+        std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> m_OffscreenD3D11Textures;
+        std::vector<HANDLE> m_OffscreenSharedHandles;
+        std::vector<vk::Image> m_OffscreenVkImages;
+        std::vector<vk::DeviceMemory> m_OffscreenVkMemories;
+        std::vector<uint64_t> m_OffscreenBufferFenceValues;
+        bool m_HasPresentedCurrentGeneration = false;
+        SharedSurfaceInfo m_LastValidSharedSurfaceInfo{};
+
+        struct RetiredOffscreenSet
+        {
+            uint64_t retireAtFrame = 0;
+            std::vector<Ref<RenderTarget>> renderTargets;
+            std::vector<nri::Descriptor *> backBufferRTVs;
+            std::vector<nri::Texture *> backBufferTextures;
+            std::vector<nri::Memory *> colorMemories;
+            std::vector<nri::Descriptor *> depthDSVs;
+            std::vector<nri::Texture *> depthTextures;
+            std::vector<nri::Memory *> depthMemories;
+            std::vector<vk::Image> vkImages;
+            std::vector<vk::DeviceMemory> vkMemories;
+            std::vector<HANDLE> sharedHandles;
+            std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> d3d11Textures;
+        };
+        std::vector<RetiredOffscreenSet> m_RetiredOffscreenSets;
+#endif
 
         // Vulkan synchronization
         std::vector<vk::Semaphore> m_AcquireSemaphores;

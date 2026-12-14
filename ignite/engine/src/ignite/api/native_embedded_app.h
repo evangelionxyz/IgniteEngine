@@ -8,7 +8,7 @@
 
 namespace ignite
 {
-    class AvaloniaLayer;
+    class EditorHostLayer;
     class Scene;
 
     class NativeEmbeddedApp final : public Application
@@ -67,10 +67,10 @@ namespace ignite
         float GetSnapValue(int op) const;
         void SetGizmoOperationChangedCallback(void (*callback)(int op));
 
-        AvaloniaLayer *GetAvaloniaLayer() { return m_AvaloniaLayer; }
+        EditorHostLayer *GetEditorHostLayer() { return m_EditorHostLayer; }
 
     private:
-        AvaloniaLayer *m_AvaloniaLayer = nullptr;
+        EditorHostLayer *m_EditorHostLayer = nullptr;
     };
 }
 

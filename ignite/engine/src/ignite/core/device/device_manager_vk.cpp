@@ -185,16 +185,20 @@ namespace ignite
             optionalExtensions.device.insert(name);
         }
 
-        if (!m_DeviceParameters.headlessDevice && !m_DeviceParameters.offscreen)
+        if (!m_DeviceParameters.headlessDevice)
         {
 #ifndef IGN_PLATFORM_ANDROID
             // Need to adjust the swap chain format before creating the device because it affects physical device selection
+            // and matches D3D11/DXGI BGRA8_UNORM for Windows shared offscreen interop.
             if (m_DeviceParameters.swapChainFormat == nri::Format::RGBA8_SRGB)
                 m_DeviceParameters.swapChainFormat = nri::Format::BGRA8_SRGB;
             else if (m_DeviceParameters.swapChainFormat == nri::Format::RGBA8_UNORM)
                 m_DeviceParameters.swapChainFormat = nri::Format::BGRA8_UNORM;
 #endif
+        }
 
+        if (!m_DeviceParameters.headlessDevice && !m_DeviceParameters.offscreen)
+        {
             CHECK(CreateWindowSurface())
         }
 
@@ -338,7 +342,10 @@ namespace ignite
 
         if (m_DeviceParameters.offscreen)
         {
-            DestroyOffscreenBuffers();
+            DestroyOffscreenBuffers(true);
+#ifdef PLATFORM_WINDOWS
+            DestroyWindowsSharedInterop();
+#endif
         }
         else
         {
@@ -505,10 +512,28 @@ namespace ignite
 
         if (m_DeviceParameters.offscreen)
         {
+#ifdef PLATFORM_WINDOWS
+            ReleaseExpiredOffscreenSets();
+#endif
             if (m_BackBufferTextures.empty())
                 return false;
 
             m_SwapChainIndex = (m_SwapChainIndex + 1) % m_BackBufferTextures.size();
+
+#ifdef PLATFORM_WINDOWS
+            if (m_UseSharedOffscreenInterop && m_SharedFenceSemaphore && m_SwapChainIndex < m_OffscreenBufferFenceValues.size())
+            {
+                const uint64_t waitValue = m_OffscreenBufferFenceValues[m_SwapChainIndex];
+                if (waitValue > 0)
+                {
+                    vk::SemaphoreWaitInfo waitInfo{};
+                    waitInfo.semaphoreCount = 1;
+                    waitInfo.pSemaphores = &m_SharedFenceSemaphore;
+                    waitInfo.pValues = &waitValue;
+                    (void)m_VulkanDevice.waitSemaphores(waitInfo, UINT64_MAX);
+                }
+            }
+#endif
             return true;
         }
 
@@ -586,6 +611,45 @@ namespace ignite
 
         if (m_DeviceParameters.offscreen)
         {
+#ifdef PLATFORM_WINDOWS
+            if (m_UseSharedOffscreenInterop && m_SharedFenceSemaphore)
+            {
+                ++m_SharedFenceValue;
+                const uint64_t signalValue = m_SharedFenceValue;
+
+                vk::TimelineSemaphoreSubmitInfo timelineInfo{};
+                timelineInfo.signalSemaphoreValueCount = 1;
+                timelineInfo.pSignalSemaphoreValues = &signalValue;
+
+                vk::SubmitInfo submitInfo{};
+                submitInfo.pNext = &timelineInfo;
+                submitInfo.signalSemaphoreCount = 1;
+                submitInfo.pSignalSemaphores = &m_SharedFenceSemaphore;
+
+                {
+                    std::lock_guard<std::mutex> queueLock(GPUUploadSync::GetQueueMutex());
+                    (void)m_GraphicsQueue.submit(1, &submitInfo, vk::Fence());
+                }
+
+                if (m_SwapChainIndex < m_OffscreenBufferFenceValues.size())
+                {
+                    m_OffscreenBufferFenceValues[m_SwapChainIndex] = signalValue;
+                }
+                m_LastPresentedBufferIndex = m_SwapChainIndex;
+                m_HasPresentedCurrentGeneration = true;
+                if (m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
+                {
+                    m_LastValidSharedSurfaceInfo.sharedTextureHandle = (void *)m_OffscreenSharedHandles[m_LastPresentedBufferIndex];
+                    m_LastValidSharedSurfaceInfo.sharedFenceHandle = (void *)m_SharedFenceHandle;
+                    m_LastValidSharedSurfaceInfo.fenceValue = signalValue;
+                    m_LastValidSharedSurfaceInfo.surfaceGeneration = m_OffscreenSurfaceGeneration;
+                    m_LastValidSharedSurfaceInfo.width = m_DeviceParameters.backBufferWidth;
+                    m_LastValidSharedSurfaceInfo.height = m_DeviceParameters.backBufferHeight;
+                    m_LastValidSharedSurfaceInfo.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM);
+                    m_LastValidSharedSurfaceInfo.bufferIndex = m_LastPresentedBufferIndex;
+                }
+            }
+#endif
             m_FrameIndex++;
             return true;
         }
@@ -1341,6 +1405,15 @@ namespace ignite
     bool DeviceManager_VK::CreateVkDevice()
     {
         optionalExtensions.device.insert(VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
+#ifdef PLATFORM_WINDOWS
+        if (m_DeviceParameters.offscreen)
+        {
+            optionalExtensions.device.insert(VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
+            optionalExtensions.device.insert(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+            optionalExtensions.device.insert(VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME);
+            optionalExtensions.device.insert(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);
+        }
+#endif
 
         // figure out which optional extensions are supported
         auto deviceExtensions = m_VulkanPhysicalDevice.enumerateDeviceExtensionProperties();
@@ -1993,9 +2066,160 @@ namespace ignite
         }
     }
 
+#ifdef PLATFORM_WINDOWS
+    bool DeviceManager_VK::InitWindowsSharedInterop()
+    {
+        if (m_WindowsInteropAttempted)
+            return m_UseSharedOffscreenInterop;
+
+        m_WindowsInteropAttempted = true;
+        m_UseSharedOffscreenInterop = false;
+
+        if (!IsVulkanDeviceExtensionEnabled(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME) ||
+            !IsVulkanDeviceExtensionEnabled(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME))
+        {
+            LOG_WARN("[DeviceManager_VK] Win32 external memory/semaphore extensions unavailable; falling back to standard offscreen buffers");
+            return false;
+        }
+
+        // Match the Vulkan physical device adapter LUID so D3D11 and Vulkan share the exact same GPU.
+        vk::PhysicalDeviceIDProperties idProps{};
+        vk::PhysicalDeviceProperties2 props2{};
+        props2.pNext = &idProps;
+        m_VulkanPhysicalDevice.getProperties2(&props2);
+
+        Microsoft::WRL::ComPtr<IDXGIFactory4> dxgiFactory;
+        HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&dxgiFactory));
+        if (FAILED(hr) || !dxgiFactory)
+        {
+            LOG_WARN("[DeviceManager_VK] Failed to create IDXGIFactory4 for shared offscreen interop (hr=0x{:08X})", (uint32_t)hr);
+            return false;
+        }
+
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        if (idProps.deviceLUIDValid)
+        {
+            LUID luid{};
+            static_assert(sizeof(LUID) == sizeof(idProps.deviceLUID));
+            memcpy(&luid, idProps.deviceLUID.data(), sizeof(LUID));
+            hr = dxgiFactory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter));
+        }
+        if (FAILED(hr) || !adapter)
+        {
+            hr = dxgiFactory->EnumAdapters1(0, &adapter);
+        }
+        if (FAILED(hr) || !adapter)
+        {
+            LOG_WARN("[DeviceManager_VK] Failed to find matching DXGI adapter for shared offscreen interop");
+            return false;
+        }
+
+        const D3D_FEATURE_LEVEL featureLevels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3d11Context;
+        hr = D3D11CreateDevice(
+            adapter.Get(),
+            D3D_DRIVER_TYPE_UNKNOWN,
+            nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            featureLevels,
+            _countof(featureLevels),
+            D3D11_SDK_VERSION,
+            &m_InteropD3D11Device,
+            nullptr,
+            &d3d11Context);
+        if (FAILED(hr) || !m_InteropD3D11Device)
+        {
+            LOG_WARN("[DeviceManager_VK] Failed to create D3D11 interop device (hr=0x{:08X})", (uint32_t)hr);
+            DestroyWindowsSharedInterop();
+            return false;
+        }
+
+        hr = m_InteropD3D11Device.As(&m_InteropD3D11Device5);
+        if (FAILED(hr) || !m_InteropD3D11Device5)
+        {
+            LOG_WARN("[DeviceManager_VK] ID3D11Device5 unavailable for shared fence interop (hr=0x{:08X})", (uint32_t)hr);
+            DestroyWindowsSharedInterop();
+            return false;
+        }
+
+        hr = m_InteropD3D11Device5->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&m_InteropD3D11Fence));
+        if (FAILED(hr) || !m_InteropD3D11Fence)
+        {
+            LOG_WARN("[DeviceManager_VK] Failed to create shared D3D11 fence (hr=0x{:08X})", (uint32_t)hr);
+            DestroyWindowsSharedInterop();
+            return false;
+        }
+
+        hr = m_InteropD3D11Fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &m_SharedFenceHandle);
+        if (FAILED(hr) || !m_SharedFenceHandle)
+        {
+            LOG_WARN("[DeviceManager_VK] Failed to create shared fence NT handle (hr=0x{:08X})", (uint32_t)hr);
+            DestroyWindowsSharedInterop();
+            return false;
+        }
+
+        vk::SemaphoreTypeCreateInfo semTypeInfo{};
+        semTypeInfo.semaphoreType = vk::SemaphoreType::eTimeline;
+        semTypeInfo.initialValue = 0;
+
+        vk::SemaphoreCreateInfo semInfo{};
+        semInfo.pNext = &semTypeInfo;
+
+        const vk::Result semRes = m_VulkanDevice.createSemaphore(&semInfo, nullptr, &m_SharedFenceSemaphore);
+        if (semRes != vk::Result::eSuccess || !m_SharedFenceSemaphore)
+        {
+            LOG_WARN("[DeviceManager_VK] Failed to create Vulkan timeline semaphore ({})", vk::to_string(semRes));
+            DestroyWindowsSharedInterop();
+            return false;
+        }
+
+        vk::ImportSemaphoreWin32HandleInfoKHR importSemInfo{};
+        importSemInfo.semaphore = m_SharedFenceSemaphore;
+        importSemInfo.handleType = vk::ExternalSemaphoreHandleTypeFlagBits::eD3D12Fence;
+        importSemInfo.handle = m_SharedFenceHandle;
+
+        const vk::Result importRes = m_VulkanDevice.importSemaphoreWin32HandleKHR(&importSemInfo);
+        if (importRes != vk::Result::eSuccess)
+        {
+            LOG_WARN("[DeviceManager_VK] Failed to import shared D3D11 fence into Vulkan ({})", vk::to_string(importRes));
+            DestroyWindowsSharedInterop();
+            return false;
+        }
+
+        m_SharedFenceValue = 0;
+        m_UseSharedOffscreenInterop = true;
+        LOG_INFO("[DeviceManager_VK] Initialized Windows D3D11 <-> Vulkan shared offscreen texture & fence interop");
+        return true;
+    }
+
+    void DeviceManager_VK::DestroyWindowsSharedInterop()
+    {
+        if (m_SharedFenceSemaphore && m_VulkanDevice)
+        {
+            m_VulkanDevice.destroySemaphore(m_SharedFenceSemaphore);
+            m_SharedFenceSemaphore = nullptr;
+        }
+        if (m_SharedFenceHandle)
+        {
+            CloseHandle(m_SharedFenceHandle);
+            m_SharedFenceHandle = nullptr;
+        }
+        m_InteropD3D11Fence.Reset();
+        m_InteropD3D11Device5.Reset();
+        m_InteropD3D11Device.Reset();
+        m_UseSharedOffscreenInterop = false;
+    }
+#endif
+
     bool DeviceManager_VK::CreateOffscreenBuffers()
     {
-        DestroyOffscreenBuffers();
+        DestroyOffscreenBuffers(false);
+
+#ifdef PLATFORM_WINDOWS
+        InitWindowsSharedInterop();
+        ++m_OffscreenSurfaceGeneration;
+        m_HasPresentedCurrentGeneration = false;
+#endif
 
         uint32_t width = std::max(1u, m_DeviceParameters.backBufferWidth);
         uint32_t height = std::max(1u, m_DeviceParameters.backBufferHeight);
@@ -2008,33 +2232,195 @@ namespace ignite
         m_DepthBufferDSVs.resize(bufferCount, nullptr);
         m_OffscreenColorMemories.resize(bufferCount, nullptr);
 
+#ifdef PLATFORM_WINDOWS
+        if (m_UseSharedOffscreenInterop)
+        {
+            m_OffscreenD3D11Textures.resize(bufferCount);
+            m_OffscreenSharedHandles.resize(bufferCount, nullptr);
+            m_OffscreenVkImages.resize(bufferCount, nullptr);
+            m_OffscreenVkMemories.resize(bufferCount, nullptr);
+            m_OffscreenBufferFenceValues.assign(bufferCount, 0);
+            m_LastPresentedBufferIndex = 0;
+        }
+#endif
+
         for (uint32_t i = 0; i < bufferCount; ++i)
         {
-            // Color texture
-            nri::TextureDesc colorDesc{};
-            colorDesc.type = nri::TextureType::TEXTURE_2D;
-            colorDesc.usage = nri::TextureUsageBits::COLOR_ATTACHMENT;
-            if ((m_NRI.GetFormatSupport(*m_Device, m_DeviceParameters.swapChainFormat) & nri::FormatSupportBits::HOST_COPY) != 0)
+#ifdef PLATFORM_WINDOWS
+            if (m_UseSharedOffscreenInterop)
             {
-                colorDesc.usage |= nri::TextureUsageBits::HOST_TRANSFER;
+                D3D11_TEXTURE2D_DESC texDesc{};
+                texDesc.Width = width;
+                texDesc.Height = height;
+                texDesc.MipLevels = 1;
+                texDesc.ArraySize = 1;
+                texDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                texDesc.SampleDesc = { 1, 0 };
+                texDesc.Usage = D3D11_USAGE_DEFAULT;
+                texDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+                texDesc.CPUAccessFlags = 0;
+                texDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+
+                HRESULT hr = m_InteropD3D11Device->CreateTexture2D(&texDesc, nullptr, &m_OffscreenD3D11Textures[i]);
+                if (FAILED(hr) || !m_OffscreenD3D11Textures[i])
+                {
+                    LOG_ERROR("[DeviceManager_VK] CreateTexture2D shared failed (hr=0x{:08X})", (uint32_t)hr);
+                    DestroyOffscreenBuffers();
+                    m_UseSharedOffscreenInterop = false;
+                    return CreateOffscreenBuffers();
+                }
+
+                Microsoft::WRL::ComPtr<IDXGIResource1> dxgiResource;
+                hr = m_OffscreenD3D11Textures[i].As(&dxgiResource);
+                if (FAILED(hr) || !dxgiResource)
+                {
+                    DestroyOffscreenBuffers();
+                    m_UseSharedOffscreenInterop = false;
+                    return CreateOffscreenBuffers();
+                }
+
+                hr = dxgiResource->CreateSharedHandle(
+                    nullptr,
+                    DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                    nullptr,
+                    &m_OffscreenSharedHandles[i]);
+                if (FAILED(hr) || !m_OffscreenSharedHandles[i])
+                {
+                    LOG_ERROR("[DeviceManager_VK] CreateSharedHandle failed (hr=0x{:08X})", (uint32_t)hr);
+                    DestroyOffscreenBuffers();
+                    m_UseSharedOffscreenInterop = false;
+                    return CreateOffscreenBuffers();
+                }
+
+                const vk::Format vkFormat = static_cast<vk::Format>(nriConvertNRIFormatToVK(m_DeviceParameters.swapChainFormat));
+                const vk::ImageUsageFlags imageUsage =
+                    vk::ImageUsageFlagBits::eColorAttachment |
+                    vk::ImageUsageFlagBits::eTransferSrc |
+                    vk::ImageUsageFlagBits::eTransferDst |
+                    vk::ImageUsageFlagBits::eSampled;
+
+                vk::ExternalMemoryImageCreateInfo extImageInfo{};
+                extImageInfo.handleTypes = vk::ExternalMemoryHandleTypeFlagBits::eD3D11Texture;
+
+                vk::ImageCreateInfo imageInfo{};
+                imageInfo.pNext = &extImageInfo;
+                imageInfo.imageType = vk::ImageType::e2D;
+                imageInfo.format = vkFormat;
+                imageInfo.extent = vk::Extent3D{ width, height, 1 };
+                imageInfo.mipLevels = 1;
+                imageInfo.arrayLayers = 1;
+                imageInfo.samples = vk::SampleCountFlagBits::e1;
+                imageInfo.tiling = vk::ImageTiling::eOptimal;
+                imageInfo.usage = imageUsage;
+                imageInfo.sharingMode = vk::SharingMode::eExclusive;
+                imageInfo.initialLayout = vk::ImageLayout::eUndefined;
+
+                if (m_VulkanDevice.createImage(&imageInfo, nullptr, &m_OffscreenVkImages[i]) != vk::Result::eSuccess)
+                {
+                    DestroyOffscreenBuffers();
+                    m_UseSharedOffscreenInterop = false;
+                    return CreateOffscreenBuffers();
+                }
+
+                const vk::MemoryRequirements memReqs = m_VulkanDevice.getImageMemoryRequirements(m_OffscreenVkImages[i]);
+                vk::MemoryWin32HandlePropertiesKHR handleProps{};
+                if (m_VulkanDevice.getMemoryWin32HandlePropertiesKHR(
+                        vk::ExternalMemoryHandleTypeFlagBits::eD3D11Texture,
+                        m_OffscreenSharedHandles[i],
+                        &handleProps) != vk::Result::eSuccess)
+                {
+                    DestroyOffscreenBuffers();
+                    m_UseSharedOffscreenInterop = false;
+                    return CreateOffscreenBuffers();
+                }
+
+                const uint32_t typeMask = memReqs.memoryTypeBits & handleProps.memoryTypeBits;
+                uint32_t memoryTypeIndex = UINT32_MAX;
+                for (uint32_t bit = 0; bit < 32; ++bit)
+                {
+                    if ((typeMask & (1u << bit)) != 0)
+                    {
+                        memoryTypeIndex = bit;
+                        break;
+                    }
+                }
+                if (memoryTypeIndex == UINT32_MAX)
+                {
+                    DestroyOffscreenBuffers();
+                    m_UseSharedOffscreenInterop = false;
+                    return CreateOffscreenBuffers();
+                }
+
+                vk::MemoryDedicatedAllocateInfo dedicatedInfo{};
+                dedicatedInfo.image = m_OffscreenVkImages[i];
+
+                vk::ImportMemoryWin32HandleInfoKHR importMemInfo{};
+                importMemInfo.pNext = &dedicatedInfo;
+                importMemInfo.handleType = vk::ExternalMemoryHandleTypeFlagBits::eD3D11Texture;
+                importMemInfo.handle = m_OffscreenSharedHandles[i];
+
+                vk::MemoryAllocateInfo allocInfo{};
+                allocInfo.pNext = &importMemInfo;
+                allocInfo.allocationSize = memReqs.size;
+                allocInfo.memoryTypeIndex = memoryTypeIndex;
+
+                if (m_VulkanDevice.allocateMemory(&allocInfo, nullptr, &m_OffscreenVkMemories[i]) != vk::Result::eSuccess)
+                {
+                    DestroyOffscreenBuffers();
+                    m_UseSharedOffscreenInterop = false;
+                    return CreateOffscreenBuffers();
+                }
+
+                m_VulkanDevice.bindImageMemory(m_OffscreenVkImages[i], m_OffscreenVkMemories[i], 0);
+
+                nri::TextureVKDesc texVKDesc{};
+                texVKDesc.vkImage = (uint64_t)(VkImage)m_OffscreenVkImages[i];
+                texVKDesc.vkFormat = (int32_t)vkFormat;
+                texVKDesc.vkImageType = (int32_t)VK_IMAGE_TYPE_2D;
+                texVKDesc.vkImageUsageFlags = static_cast<uint32_t>(imageUsage);
+                texVKDesc.width = static_cast<nri::Dim_t>(width);
+                texVKDesc.height = static_cast<nri::Dim_t>(height);
+                texVKDesc.depth = 1;
+                texVKDesc.mipNum = 1;
+                texVKDesc.layerNum = 1;
+                texVKDesc.sampleNum = 1;
+
+                if (m_WrapperVK.CreateTextureVK(*m_Device, texVKDesc, m_BackBufferTextures[i]) != nri::Result::SUCCESS)
+                {
+                    DestroyOffscreenBuffers();
+                    m_UseSharedOffscreenInterop = false;
+                    return CreateOffscreenBuffers();
+                }
             }
-            colorDesc.format = m_DeviceParameters.swapChainFormat;
-            colorDesc.width = static_cast<nri::Dim_t>(width);
-            colorDesc.height = static_cast<nri::Dim_t>(height);
-            colorDesc.depth = 1;
-            colorDesc.mipNum = 1;
-            colorDesc.layerNum = 1;
-            colorDesc.sampleNum = 1;
+            else
+#endif
+            {
+                // Color texture (non-interop fallback)
+                nri::TextureDesc colorDesc{};
+                colorDesc.type = nri::TextureType::TEXTURE_2D;
+                colorDesc.usage = nri::TextureUsageBits::COLOR_ATTACHMENT;
+                if ((m_NRI.GetFormatSupport(*m_Device, m_DeviceParameters.swapChainFormat) & nri::FormatSupportBits::HOST_COPY) != 0)
+                {
+                    colorDesc.usage |= nri::TextureUsageBits::HOST_TRANSFER;
+                }
+                colorDesc.format = m_DeviceParameters.swapChainFormat;
+                colorDesc.width = static_cast<nri::Dim_t>(width);
+                colorDesc.height = static_cast<nri::Dim_t>(height);
+                colorDesc.depth = 1;
+                colorDesc.mipNum = 1;
+                colorDesc.layerNum = 1;
+                colorDesc.sampleNum = 1;
 
-            if (m_NRI.CreateTexture(*m_Device, colorDesc, m_BackBufferTextures[i]) != nri::Result::SUCCESS)
-                return false;
+                if (m_NRI.CreateTexture(*m_Device, colorDesc, m_BackBufferTextures[i]) != nri::Result::SUCCESS)
+                    return false;
 
-            nri::ResourceGroupDesc colorResGroup{};
-            colorResGroup.textureNum = 1;
-            colorResGroup.textures = &m_BackBufferTextures[i];
-            colorResGroup.memoryLocation = nri::MemoryLocation::DEVICE;
-            if (m_HelperNRI.AllocateAndBindMemory(*m_Device, colorResGroup, &m_OffscreenColorMemories[i]) != nri::Result::SUCCESS)
-                return false;
+                nri::ResourceGroupDesc colorResGroup{};
+                colorResGroup.textureNum = 1;
+                colorResGroup.textures = &m_BackBufferTextures[i];
+                colorResGroup.memoryLocation = nri::MemoryLocation::DEVICE;
+                if (m_HelperNRI.AllocateAndBindMemory(*m_Device, colorResGroup, &m_OffscreenColorMemories[i]) != nri::Result::SUCCESS)
+                    return false;
+            }
 
             m_NRI.SetDebugName((nri::Object *)m_BackBufferTextures[i], ("[Offscreen Color " + std::to_string(i) + "]").c_str());
             nri::TextureViewDesc rtvDesc{};
@@ -2114,9 +2500,80 @@ namespace ignite
         return true;
     }
 
-    void DeviceManager_VK::DestroyOffscreenBuffers()
+    void DeviceManager_VK::ReleaseExpiredOffscreenSets()
+    {
+#ifdef PLATFORM_WINDOWS
+        for (auto it = m_RetiredOffscreenSets.begin(); it != m_RetiredOffscreenSets.end(); )
+        {
+            if (m_FrameIndex >= it->retireAtFrame)
+            {
+                it->renderTargets.clear();
+                for (auto &rtv : it->backBufferRTVs) { if (rtv) m_NRI.DestroyDescriptor(rtv); }
+                for (auto &tex : it->backBufferTextures) { if (tex) m_NRI.DestroyTexture(tex); }
+                for (auto &mem : it->colorMemories) { if (mem) m_NRI.FreeMemory(mem); }
+                for (auto &dsv : it->depthDSVs) { if (dsv) m_NRI.DestroyDescriptor(dsv); }
+                for (auto &tex : it->depthTextures) { if (tex) m_NRI.DestroyTexture(tex); }
+                for (auto &mem : it->depthMemories) { if (mem) m_NRI.FreeMemory(mem); }
+                for (auto &img : it->vkImages) { if (img && m_VulkanDevice) m_VulkanDevice.destroyImage(img); }
+                for (auto &mem : it->vkMemories) { if (mem && m_VulkanDevice) m_VulkanDevice.freeMemory(mem); }
+                for (auto &h : it->sharedHandles) { if (h) CloseHandle(h); }
+                it->d3d11Textures.clear();
+                it = m_RetiredOffscreenSets.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+#endif
+    }
+
+    void DeviceManager_VK::DestroyOffscreenBuffers(bool immediateRelease)
     {
         WaitForIdle();
+
+#ifdef PLATFORM_WINDOWS
+        if (!immediateRelease && m_UseSharedOffscreenInterop && !m_OffscreenSharedHandles.empty())
+        {
+            RetiredOffscreenSet retired{};
+            retired.retireAtFrame = m_FrameIndex + 4;
+            retired.renderTargets = std::move(m_BackBufferRenderTargets);
+            retired.backBufferRTVs = std::move(m_BackBufferRTVs);
+            retired.backBufferTextures = std::move(m_BackBufferTextures);
+            retired.colorMemories = std::move(m_OffscreenColorMemories);
+            retired.depthDSVs = std::move(m_DepthBufferDSVs);
+            retired.depthTextures = std::move(m_DepthBufferTextures);
+            retired.depthMemories = std::move(m_DepthBufferMemories);
+            retired.vkImages = std::move(m_OffscreenVkImages);
+            retired.vkMemories = std::move(m_OffscreenVkMemories);
+            retired.sharedHandles = std::move(m_OffscreenSharedHandles);
+            retired.d3d11Textures = std::move(m_OffscreenD3D11Textures);
+            m_RetiredOffscreenSets.push_back(std::move(retired));
+            m_OffscreenBufferFenceValues.clear();
+            return;
+        }
+
+        if (immediateRelease)
+        {
+            for (auto &retired : m_RetiredOffscreenSets)
+            {
+                retired.renderTargets.clear();
+                for (auto &rtv : retired.backBufferRTVs) { if (rtv) m_NRI.DestroyDescriptor(rtv); }
+                for (auto &tex : retired.backBufferTextures) { if (tex) m_NRI.DestroyTexture(tex); }
+                for (auto &mem : retired.colorMemories) { if (mem) m_NRI.FreeMemory(mem); }
+                for (auto &dsv : retired.depthDSVs) { if (dsv) m_NRI.DestroyDescriptor(dsv); }
+                for (auto &tex : retired.depthTextures) { if (tex) m_NRI.DestroyTexture(tex); }
+                for (auto &mem : retired.depthMemories) { if (mem) m_NRI.FreeMemory(mem); }
+                for (auto &img : retired.vkImages) { if (img && m_VulkanDevice) m_VulkanDevice.destroyImage(img); }
+                for (auto &mem : retired.vkMemories) { if (mem && m_VulkanDevice) m_VulkanDevice.freeMemory(mem); }
+                for (auto &h : retired.sharedHandles) { if (h) CloseHandle(h); }
+                retired.d3d11Textures.clear();
+            }
+            m_RetiredOffscreenSets.clear();
+            m_LastValidSharedSurfaceInfo = {};
+            m_HasPresentedCurrentGeneration = false;
+        }
+#endif
 
         m_BackBufferRenderTargets.clear();
 
@@ -2155,14 +2612,72 @@ namespace ignite
             if (mem) m_NRI.FreeMemory(mem);
         }
         m_DepthBufferMemories.clear();
+
+#ifdef PLATFORM_WINDOWS
+        for (auto &img : m_OffscreenVkImages)
+        {
+            if (img && m_VulkanDevice) m_VulkanDevice.destroyImage(img);
+        }
+        m_OffscreenVkImages.clear();
+
+        for (auto &mem : m_OffscreenVkMemories)
+        {
+            if (mem && m_VulkanDevice) m_VulkanDevice.freeMemory(mem);
+        }
+        m_OffscreenVkMemories.clear();
+
+        for (auto &h : m_OffscreenSharedHandles)
+        {
+            if (h) CloseHandle(h);
+        }
+        m_OffscreenSharedHandles.clear();
+        m_OffscreenD3D11Textures.clear();
+        m_OffscreenBufferFenceValues.clear();
+#endif
     }
 
     void *DeviceManager_VK::GetSharedBackBufferHandle()
     {
+#ifdef PLATFORM_WINDOWS
+        if (m_UseSharedOffscreenInterop && m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
+        {
+            return (void *)m_OffscreenSharedHandles[m_LastPresentedBufferIndex];
+        }
+#endif
         nri::Texture *backBuffer = GetCurrentBackBuffer();
         if (!backBuffer)
             return nullptr;
         return (void*)(uintptr_t)m_NRI.GetTextureNativeObject(backBuffer);
+    }
+
+    bool DeviceManager_VK::GetSharedBackBufferInfo(SharedSurfaceInfo &outInfo)
+    {
+#ifdef PLATFORM_WINDOWS
+        if (m_UseSharedOffscreenInterop)
+        {
+            if (!m_HasPresentedCurrentGeneration && m_LastValidSharedSurfaceInfo.sharedTextureHandle != nullptr)
+            {
+                outInfo = m_LastValidSharedSurfaceInfo;
+                return true;
+            }
+            if (m_HasPresentedCurrentGeneration && m_LastPresentedBufferIndex < m_OffscreenSharedHandles.size())
+            {
+                outInfo.sharedTextureHandle = (void *)m_OffscreenSharedHandles[m_LastPresentedBufferIndex];
+                outInfo.sharedFenceHandle = (void *)m_SharedFenceHandle;
+                outInfo.fenceValue = (m_LastPresentedBufferIndex < m_OffscreenBufferFenceValues.size())
+                    ? m_OffscreenBufferFenceValues[m_LastPresentedBufferIndex]
+                    : 0;
+                outInfo.surfaceGeneration = m_OffscreenSurfaceGeneration;
+                outInfo.width = m_DeviceParameters.backBufferWidth;
+                outInfo.height = m_DeviceParameters.backBufferHeight;
+                outInfo.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM);
+                outInfo.bufferIndex = m_LastPresentedBufferIndex;
+                return outInfo.sharedTextureHandle != nullptr;
+            }
+        }
+#endif
+        (void)outInfo;
+        return false;
     }
 
     bool DeviceManager_VK::ReadbackBackBuffer(void *outPixels, size_t bufferSize)

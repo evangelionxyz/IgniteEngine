@@ -1,0 +1,534 @@
+#![allow(dead_code)]
+
+use serde::{Deserialize, Serialize};
+
+use crate::ui::icons::Icon;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PanelId {
+    Viewport,
+    Hierarchy,
+    Inspector(u8),
+    ContentBrowser(u8),
+    Console,
+    SceneRenderer,
+    GameViewport,
+    Network,
+    AssetRegistry,
+}
+
+impl PanelId {
+    pub fn title(&self) -> String {
+        match self {
+            PanelId::Viewport => "Viewport".to_string(),
+            PanelId::Hierarchy => "Hierarchy".to_string(),
+            PanelId::Inspector(0) => "Inspector".to_string(),
+            PanelId::Inspector(n) => format!("Inspector {}", n + 1),
+            PanelId::ContentBrowser(0) => "Content Browser".to_string(),
+            PanelId::ContentBrowser(n) => format!("Content Browser {}", n + 1),
+            PanelId::Console => "Console".to_string(),
+            PanelId::SceneRenderer => "Scene Renderer".to_string(),
+            PanelId::GameViewport => "Game".to_string(),
+            PanelId::Network => "Network".to_string(),
+            PanelId::AssetRegistry => "Asset Registry".to_string(),
+        }
+    }
+
+    pub fn icon(&self) -> Icon {
+        match self {
+            PanelId::Viewport => Icon::Box,
+            PanelId::Hierarchy => Icon::Layers,
+            PanelId::Inspector(_) => Icon::SlidersHorizontal,
+            PanelId::ContentBrowser(_) => Icon::FolderOpen,
+            PanelId::Console => Icon::Terminal,
+            PanelId::SceneRenderer => Icon::Sparkles,
+            PanelId::GameViewport => Icon::Play,
+            PanelId::Network => Icon::Radio,
+            PanelId::AssetRegistry => Icon::Package,
+        }
+    }
+
+    pub fn can_close(&self) -> bool {
+        !matches!(self, PanelId::Viewport)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SplitAxis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockDropZone {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DockChild {
+    pub weight: f32,
+    pub node: DockNode,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DockNode {
+    Split {
+        axis: SplitAxis,
+        children: Vec<DockChild>,
+    },
+    Tabs {
+        id: u64,
+        tabs: Vec<PanelId>,
+        active: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceLayout {
+    pub name: String,
+    pub root: DockNode,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditorLayoutConfig {
+    pub version: u32,
+    pub window_x: Option<f32>,
+    pub window_y: Option<f32>,
+    pub window_width: f32,
+    pub window_height: f32,
+    pub maximized: bool,
+    pub active_workspace: usize,
+    pub workspaces: Vec<WorkspaceLayout>,
+}
+
+impl Default for EditorLayoutConfig {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            window_x: None,
+            window_y: None,
+            window_width: 1600.0,
+            window_height: 960.0,
+            maximized: false,
+            active_workspace: 0,
+            workspaces: vec![WorkspaceLayout::default_workspace("Workspace 1")],
+        }
+    }
+}
+
+impl WorkspaceLayout {
+    pub fn default_workspace(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            root: DockNode::Split {
+                axis: SplitAxis::Horizontal,
+                children: vec![
+                    DockChild {
+                        weight: 0.18,
+                        node: DockNode::Tabs {
+                            id: 1,
+                            tabs: vec![PanelId::Hierarchy],
+                            active: 0,
+                        },
+                    },
+                    DockChild {
+                        weight: 0.58,
+                        node: DockNode::Split {
+                            axis: SplitAxis::Vertical,
+                            children: vec![
+                                DockChild {
+                                    weight: 0.72,
+                                    node: DockNode::Tabs {
+                                        id: 2,
+                                        tabs: vec![PanelId::Viewport],
+                                        active: 0,
+                                    },
+                                },
+                                DockChild {
+                                    weight: 0.28,
+                                    node: DockNode::Tabs {
+                                        id: 3,
+                                        tabs: vec![PanelId::ContentBrowser(0), PanelId::Console],
+                                        active: 0,
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                    DockChild {
+                        weight: 0.24,
+                        node: DockNode::Tabs {
+                            id: 4,
+                            tabs: vec![PanelId::Inspector(0)],
+                            active: 0,
+                        },
+                    },
+                ],
+            },
+        }
+    }
+
+    pub fn wide_viewport_workspace(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            root: DockNode::Split {
+                axis: SplitAxis::Horizontal,
+                children: vec![
+                    DockChild {
+                        weight: 0.76,
+                        node: DockNode::Split {
+                            axis: SplitAxis::Vertical,
+                            children: vec![
+                                DockChild {
+                                    weight: 0.78,
+                                    node: DockNode::Tabs {
+                                        id: 10,
+                                        tabs: vec![PanelId::Viewport],
+                                        active: 0,
+                                    },
+                                },
+                                DockChild {
+                                    weight: 0.22,
+                                    node: DockNode::Tabs {
+                                        id: 11,
+                                        tabs: vec![PanelId::ContentBrowser(0), PanelId::Console],
+                                        active: 0,
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                    DockChild {
+                        weight: 0.24,
+                        node: DockNode::Split {
+                            axis: SplitAxis::Vertical,
+                            children: vec![
+                                DockChild {
+                                    weight: 0.42,
+                                    node: DockNode::Tabs {
+                                        id: 12,
+                                        tabs: vec![PanelId::Hierarchy],
+                                        active: 0,
+                                    },
+                                },
+                                DockChild {
+                                    weight: 0.58,
+                                    node: DockNode::Tabs {
+                                        id: 13,
+                                        tabs: vec![PanelId::Inspector(0)],
+                                        active: 0,
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                ],
+            },
+        }
+    }
+}
+
+impl DockNode {
+    pub fn max_group_id(&self) -> u64 {
+        match self {
+            DockNode::Tabs { id, .. } => *id,
+            DockNode::Split { children, .. } => {
+                children.iter().map(|c| c.node.max_group_id()).max().unwrap_or(0)
+            }
+        }
+    }
+
+    pub fn contains_panel(&self, panel: PanelId) -> bool {
+        match self {
+            DockNode::Tabs { tabs, .. } => tabs.contains(&panel),
+            DockNode::Split { children, .. } => {
+                children.iter().any(|c| c.node.contains_panel(panel))
+            }
+        }
+    }
+
+    pub fn collect_panels(&self, out: &mut Vec<PanelId>) {
+        match self {
+            DockNode::Tabs { tabs, .. } => out.extend(tabs.iter().copied()),
+            DockNode::Split { children, .. } => {
+                for ch in children {
+                    ch.node.collect_panels(out);
+                }
+            }
+        }
+    }
+
+    pub fn focus_panel(&mut self, panel: PanelId) -> bool {
+        match self {
+            DockNode::Tabs { tabs, active, .. } => {
+                if let Some(pos) = tabs.iter().position(|t| *t == panel) {
+                    *active = pos;
+                    true
+                } else {
+                    false
+                }
+            }
+            DockNode::Split { children, .. } => {
+                children.iter_mut().any(|c| c.node.focus_panel(panel))
+            }
+        }
+    }
+
+    pub fn set_active_tab(&mut self, group_id: u64, index: usize) -> bool {
+        match self {
+            DockNode::Tabs { id, tabs, active } => {
+                if *id == group_id && index < tabs.len() {
+                    *active = index;
+                    true
+                } else {
+                    false
+                }
+            }
+            DockNode::Split { children, .. } => {
+                children.iter_mut().any(|c| c.node.set_active_tab(group_id, index))
+            }
+        }
+    }
+
+    pub fn remove_panel(&mut self, panel: PanelId) -> bool {
+        let removed = self.remove_panel_raw(panel);
+        if removed {
+            self.prune();
+        }
+        removed
+    }
+
+    fn remove_panel_raw(&mut self, panel: PanelId) -> bool {
+        match self {
+            DockNode::Tabs { tabs, active, .. } => {
+                if let Some(pos) = tabs.iter().position(|t| *t == panel) {
+                    tabs.remove(pos);
+                    if !tabs.is_empty() && *active >= tabs.len() {
+                        *active = tabs.len() - 1;
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            DockNode::Split { children, .. } => {
+                let mut any = false;
+                for ch in children.iter_mut() {
+                    if ch.node.remove_panel_raw(panel) {
+                        any = true;
+                    }
+                }
+                any
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        match self {
+            DockNode::Tabs { tabs, .. } => tabs.is_empty(),
+            DockNode::Split { children, .. } => children.is_empty(),
+        }
+    }
+
+    pub fn prune(&mut self) {
+        if let DockNode::Split { children, .. } = self {
+            for ch in children.iter_mut() {
+                ch.node.prune();
+            }
+            children.retain(|c| !c.node.is_empty());
+
+            // Normalize weights
+            let sum: f32 = children.iter().map(|c| c.weight.max(0.05)).sum();
+            if sum > 0.0 {
+                for ch in children.iter_mut() {
+                    ch.weight = ch.weight.max(0.05) / sum;
+                }
+            }
+
+            if children.len() == 1 {
+                let only = children.remove(0).node;
+                *self = only;
+            }
+        }
+    }
+
+    pub fn move_panel_to(
+        &mut self,
+        panel: PanelId,
+        target_group_id: u64,
+        zone: DockDropZone,
+        next_group_id: &mut u64,
+    ) -> bool {
+        // Avoid splitting a 1-tab group onto itself
+        if let Some((only_id, only_len)) = self.find_group_info(target_group_id) {
+            if only_id == target_group_id && only_len == 1 && self.group_contains(target_group_id, panel) {
+                return false;
+            }
+        }
+
+        self.remove_panel_raw(panel);
+        let inserted = self.insert_into_group(panel, target_group_id, zone, next_group_id);
+        self.prune();
+        inserted
+    }
+
+    fn find_group_info(&self, target_id: u64) -> Option<(u64, usize)> {
+        match self {
+            DockNode::Tabs { id, tabs, .. } if *id == target_id => Some((*id, tabs.len())),
+            DockNode::Split { children, .. } => {
+                for c in children {
+                    if let Some(info) = c.node.find_group_info(target_id) {
+                        return Some(info);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn group_contains(&self, target_id: u64, panel: PanelId) -> bool {
+        match self {
+            DockNode::Tabs { id, tabs, .. } if *id == target_id => tabs.contains(&panel),
+            DockNode::Split { children, .. } => children.iter().any(|c| c.node.group_contains(target_id, panel)),
+            _ => false,
+        }
+    }
+
+    pub fn insert_into_group(
+        &mut self,
+        panel: PanelId,
+        target_group_id: u64,
+        zone: DockDropZone,
+        next_group_id: &mut u64,
+    ) -> bool {
+        match self {
+            DockNode::Tabs { id, tabs, active } => {
+                if *id != target_group_id {
+                    return false;
+                }
+                if zone == DockDropZone::Center {
+                    if let Some(idx) = tabs.iter().position(|t| *t == panel) {
+                        *active = idx;
+                    } else {
+                        tabs.push(panel);
+                        *active = tabs.len() - 1;
+                    }
+                    return true;
+                }
+
+                let existing = DockNode::Tabs {
+                    id: *id,
+                    tabs: tabs.clone(),
+                    active: *active,
+                };
+                *next_group_id += 1;
+                let new_leaf = DockNode::Tabs {
+                    id: *next_group_id,
+                    tabs: vec![panel],
+                    active: 0,
+                };
+
+                let (axis, first, second) = match zone {
+                    DockDropZone::Left => (SplitAxis::Horizontal, new_leaf, existing),
+                    DockDropZone::Right => (SplitAxis::Horizontal, existing, new_leaf),
+                    DockDropZone::Top => (SplitAxis::Vertical, new_leaf, existing),
+                    DockDropZone::Bottom => (SplitAxis::Vertical, existing, new_leaf),
+                    DockDropZone::Center => unreachable!(),
+                };
+                *self = DockNode::Split {
+                    axis,
+                    children: vec![
+                        DockChild { weight: 0.5, node: first },
+                        DockChild { weight: 0.5, node: second },
+                    ],
+                };
+                true
+            }
+            DockNode::Split { children, .. } => children
+                .iter_mut()
+                .any(|c| c.node.insert_into_group(panel, target_group_id, zone, next_group_id)),
+        }
+    }
+
+    pub fn add_panel_fallback(&mut self, panel: PanelId) -> bool {
+        if self.focus_panel(panel) {
+            return true;
+        }
+        match self {
+            DockNode::Tabs { tabs, active, .. } => {
+                tabs.push(panel);
+                *active = tabs.len() - 1;
+                true
+            }
+            DockNode::Split { children, .. } => {
+                // Prefer non-viewport leaf if available
+                for c in children.iter_mut().rev() {
+                    if !c.node.contains_panel(PanelId::Viewport) && c.node.add_panel_fallback(panel) {
+                        return true;
+                    }
+                }
+                if let Some(first) = children.first_mut() {
+                    first.node.add_panel_fallback(panel)
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    pub fn adjust_split(&mut self, path: &[usize], splitter_idx: usize, delta_weight: f32) {
+        if path.is_empty() {
+            if let DockNode::Split { children, .. } = self {
+                if splitter_idx + 1 < children.len() {
+                    let total = children[splitter_idx].weight + children[splitter_idx + 1].weight;
+                    let min_w = (total * 0.15).min(0.12);
+                    let w0 = (children[splitter_idx].weight + delta_weight)
+                        .clamp(min_w, total - min_w);
+                    children[splitter_idx].weight = w0;
+                    children[splitter_idx + 1].weight = (total - w0).max(min_w);
+                }
+            }
+            return;
+        }
+        if let DockNode::Split { children, .. } = self {
+            if let Some(child) = children.get_mut(path[0]) {
+                child.node.adjust_split(&path[1..], splitter_idx, delta_weight);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dock_move_split_and_prune_roundtrip() {
+        let mut ws = WorkspaceLayout::default_workspace("Workspace 1");
+        let mut next_id = ws.root.max_group_id();
+        assert!(ws.root.contains_panel(PanelId::Console));
+        assert!(ws.root.contains_panel(PanelId::Hierarchy));
+
+        // Move Console from bottom group (3) to right of Inspector (4)
+        assert!(ws.root.move_panel_to(PanelId::Console, 4, DockDropZone::Right, &mut next_id));
+        assert!(ws.root.contains_panel(PanelId::Console));
+
+        // Remove Hierarchy -> left split collapses cleanly
+        assert!(ws.root.remove_panel(PanelId::Hierarchy));
+        assert!(!ws.root.contains_panel(PanelId::Hierarchy));
+        assert!(ws.root.contains_panel(PanelId::Viewport));
+    }
+
+    #[test]
+    fn dock_layout_config_json_roundtrip() {
+        let cfg = EditorLayoutConfig::default();
+        let json = serde_json::to_string_pretty(&cfg).unwrap();
+        let decoded: EditorLayoutConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(cfg, decoded);
+    }
+}

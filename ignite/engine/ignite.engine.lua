@@ -236,6 +236,7 @@ project "Ignite.Engine"
         systemversion "latest"
         links {
             "ignite_core.dll.lib",
+            "d3d11.lib",
             "d3d12.lib",
             "dxgi.lib",
             "d3dcompiler",
@@ -257,6 +258,7 @@ project "Ignite.Engine"
         }
         defines {
             "PLATFORM_WINDOWS",
+            "VK_USE_PLATFORM_WIN32_KHR",
             "NOMINMAX",
             "IGNITE_WITH_DX12",
             "IGNITE_WITH_VULKAN",
