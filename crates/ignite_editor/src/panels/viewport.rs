@@ -491,12 +491,12 @@ impl ViewportPanel {
                             })),
                     ),
             )
-            // Top-right camera + stats glass pill
+            // Bottom Left - Viewport Resolution
             .child(
                 div()
                     .absolute()
-                    .top_2()
-                    .right_2()
+                    .bottom_2()
+                    .left_2()
                     .h(px(28.0))
                     .px_1p5()
                     .rounded(px(RADIUS_MD))
@@ -509,36 +509,12 @@ impl ViewportPanel {
                     .gap_1p5()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        icon_button("hud-focus", Icon::Crosshair, false, 20.0).on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                eng_focus.borrow().focus_on_position([0.0, 0.0, 0.0]);
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        icon_button("hud-cam-reset", Icon::RefreshCw, false, 20.0).on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                eng_reset.borrow().reset_camera();
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(div().w(px(1.0)).h(px(14.0)).bg(c(BORDER_SUBTLE)))
-                    .child(
                         div()
                             .px_1()
                             .rounded(px(RADIUS_SM))
                             .text_size(font_xs())
                             .text_color(c(TEXT_SECONDARY))
                             .child(format!("{vp_w}x{vp_h}")),
-                    )
-                    .child(
-                        div()
-                            .px_1()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT))
-                            .child(format!("{fps:.0} FPS")),
                     ),
             )
     }

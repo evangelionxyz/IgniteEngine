@@ -273,9 +273,9 @@ pub fn build_top_menu_items(
                     cb(MenuCommand::TogglePanel(PanelId::AssetRegistry)),
                 ),
                 MenuItem::Separator,
-                MenuItem::action("+ Inspector Tab", cb(MenuCommand::AddInspector))
+                MenuItem::action("Inspector Tab", cb(MenuCommand::AddInspector))
                     .with_icon(Icon::Plus, None),
-                MenuItem::action("+ Content Browser Tab", cb(MenuCommand::AddContentBrowser))
+                MenuItem::action("Content Browser Tab", cb(MenuCommand::AddContentBrowser))
                     .with_icon(Icon::Plus, None),
                 MenuItem::Separator,
                 MenuItem::toggle("VSync", info.vsync, cb(MenuCommand::ToggleVsync)),
@@ -411,27 +411,6 @@ pub fn render_menu_bar_overlay(
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(
-                    div()
-                        .mr_1p5()
-                        .px_2()
-                        .h(px(20.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(c_alpha(STATUS_WARNING, 0x20))
-                        .border_1()
-                        .border_color(c_alpha(STATUS_WARNING, 0x50))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(lucide_icon(Icon::Flame, 11.5, STATUS_WARNING))
-                        .child(
-                            div()
-                                .text_size(font_xs())
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(c(TEXT))
-                                .child("IGNITE"),
-                        ),
-                )
                 .children(TopMenu::ALL.into_iter().map(|menu| {
                     let is_open = menu_is_open && current_top == Some(menu);
                     let idx = menu.index();

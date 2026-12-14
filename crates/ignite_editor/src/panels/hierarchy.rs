@@ -428,6 +428,18 @@ impl HierarchyPanel {
                             .items_center()
                             .gap_1()
                             .child(
+                                icon_button("hier-add-folder", Icon::FolderPlus, false, 20.0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(id) =
+                                            this.engine.borrow_mut().create_entity("Folder", 0)
+                                        {
+                                            *this.inspector_target.borrow_mut() =
+                                                InspectorTarget::Entity(id);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
                                 ui_button(
                                     "hier-add-entity",
                                     "Entity",
@@ -446,53 +458,6 @@ impl HierarchyPanel {
                                     cx.notify();
                                 })),
                             )
-                            .child(
-                                icon_button("hier-add-folder", Icon::FolderPlus, false, 20.0)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(id) =
-                                            this.engine.borrow_mut().create_entity("Folder", 0)
-                                        {
-                                            *this.inspector_target.borrow_mut() =
-                                                InspectorTarget::Entity(id);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                icon_button("hier-dup", Icon::Copy, false, 20.0).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        let sel = this.engine.borrow().selected_entity;
-                                        if let Some(uid) = sel {
-                                            if let Some(new_id) =
-                                                this.engine.borrow_mut().duplicate_entity(uid)
-                                            {
-                                                *this.inspector_target.borrow_mut() =
-                                                    InspectorTarget::Entity(new_id);
-                                            }
-                                        }
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
-                            .child(
-                                ui_button(
-                                    "hier-del",
-                                    "",
-                                    ButtonVariant::Destructive,
-                                    ButtonSize::IconSm,
-                                    Some(Icon::Trash2),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let sel = this.engine.borrow().selected_entity;
-                                    if let Some(uid) = sel {
-                                        if this.engine.borrow_mut().delete_entity(uid) {
-                                            *this.inspector_target.borrow_mut() =
-                                                InspectorTarget::None;
-                                        }
-                                    }
-                                    cx.notify();
-                                })),
-                            ),
                     ),
             )
             // Search filter row

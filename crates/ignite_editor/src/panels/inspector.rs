@@ -420,28 +420,15 @@ impl InspectorPanel {
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_1()
+                    // Name Input & Entity Active Switcher
                     .child(
                         div()
                             .flex()
+                            .flex_row()
+                            .gap_1()
                             .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(name_input_el)
-                                    .child(
-                                        div()
-                                            .text_size(font_xs())
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(format!("UUID: {uuid}")),
-                                    ),
-                            )
+                            .child(name_input_el)
                             .child(ui_switch(
                                 "inspector-active-toggle",
                                 is_active,
@@ -449,7 +436,18 @@ impl InspectorPanel {
                                     eng_active.borrow().set_entity_active(uuid, !is_active);
                                     cx.refresh_windows();
                                 },
-                            )),
+                            )
+                        ),
+                    )
+                    // UUID
+                    .child(
+                        div()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("UUID: {uuid}")),
+                            )
                     )
                     .child(
                         div()
