@@ -10,7 +10,7 @@ use gpui::{
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::dock::PanelId;
 use crate::ui::drag_number::{
-    handle_global_numeric_mouse_move, handle_global_numeric_mouse_up,
+    commit_global_numeric_edit, handle_global_numeric_mouse_move, handle_global_numeric_mouse_up,
 };
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::{
@@ -119,6 +119,9 @@ impl Render for FloatingPanelWindow {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    let _ = commit_global_numeric_edit(cx);
+                    this.workspace
+                        .update(cx, |ws, cx| ws.commit_inspector_numeric_edits(cx));
                     let mut ov = this.overlay.borrow_mut();
                     let mut changed = false;
                     if ov.context_menu.is_some() {
@@ -136,15 +139,19 @@ impl Render for FloatingPanelWindow {
                     }
                 }),
             )
-            .on_mouse_move(cx.listener(|_, ev: &MouseMoveEvent, _, cx| {
-                let _ = handle_global_numeric_mouse_move(ev.position, cx);
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                let _ = handle_global_numeric_mouse_move(ev, cx);
                 let _ = handle_global_scrollbar_mouse_move(ev.position, cx);
+                this.workspace
+                    .update(cx, |ws, cx| ws.handle_inspector_scrub_move(ev, cx));
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|_, _, window, cx| {
+                cx.listener(|this, _, window, cx| {
                     let _ = handle_global_numeric_mouse_up(window, cx);
                     let _ = handle_global_scrollbar_mouse_up(cx);
+                    this.workspace
+                        .update(cx, |ws, cx| ws.handle_inspector_scrub_up(window, cx));
                 }),
             )
             // Custom transparent title bar

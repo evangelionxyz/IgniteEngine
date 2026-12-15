@@ -87,17 +87,26 @@ pub fn render_project_settings_modal(
             .items_center()
             .justify_center()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let _ = crate::ui::drag_number::commit_global_numeric_edit(cx);
                 cx.stop_propagation();
                 st_bg.borrow_mut().is_open = false;
                 notify_editor_views(EditorViewKind::Workspace, cx);
-                                    notify_overlay_views(cx);
+                notify_overlay_views(cx);
             })
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, window, cx| {
+                let _ = crate::ui::drag_number::handle_global_numeric_mouse_up(window, cx);
+                let _ = crate::ui::scrollbar::handle_global_scrollbar_mouse_up(cx);
+                cx.stop_propagation();
+            })
             .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|ev, _, cx| {
+                let _ = crate::ui::drag_number::handle_global_numeric_mouse_move(ev, cx);
+                let _ = crate::ui::scrollbar::handle_global_scrollbar_mouse_move(ev.position, cx);
+                cx.stop_propagation();
+            })
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()

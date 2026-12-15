@@ -651,7 +651,7 @@ impl EditorWorkspace {
         cx.notify();
     }
 
-    fn inspector_panel_id(&self) -> Option<PanelId> {
+    pub(crate) fn inspector_panel_id(&self) -> Option<PanelId> {
         let mut panels = Vec::new();
         self.active_workspace().root.collect_panels(&mut panels);
         panels.into_iter().find(|p| matches!(p, PanelId::Inspector(_)))
@@ -988,7 +988,8 @@ impl EditorWorkspace {
 
         let play_sync_due = scene_state != SceneState::Edit
             && now.duration_since(self.last_play_sync) >= Duration::from_millis(160);
-        if revision_changed || play_sync_due {
+        let hierarchy_dirty = self.engine.borrow().take_hierarchy_dirty();
+        if revision_changed || hierarchy_dirty || play_sync_due {
             if revision_changed {
                 self.last_scene_revision = rev;
                 self.cached_prefab_isolation = read_prefab_isolation_tuple(&self.engine.borrow());
@@ -1053,7 +1054,7 @@ impl EditorWorkspace {
         }
 
         let hierarchy_needs_update =
-            revision_changed || play_sync_due || tick_res.selected_entity.is_some() || project_changed;
+            revision_changed || hierarchy_dirty || play_sync_due || tick_res.selected_entity.is_some() || project_changed;
         if hierarchy_needs_update {
             self.hierarchy_panel.update(cx, |_, cx| cx.notify());
             for insp in self.inspectors.values() {
@@ -1522,6 +1523,36 @@ impl EditorWorkspace {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn commit_inspector_numeric_edits(&self, cx: &mut App) {
+        let insp_list: Vec<_> = self.inspectors.values().cloned().collect();
+        for insp in insp_list {
+            insp.update(cx, |ip, cx| {
+                let _ = ip.commit_numeric_edit(cx);
+            });
+        }
+    }
+
+    pub(crate) fn handle_inspector_scrub_move(&self, ev: &MouseMoveEvent, cx: &mut App) {
+        let insp_list: Vec<_> = self
+            .inspectors
+            .values()
+            .filter(|insp| insp.read(cx).is_scrubbing())
+            .cloned()
+            .collect();
+        for insp in insp_list {
+            insp.update(cx, |ip, cx| ip.handle_root_mouse_move(ev, cx));
+        }
+    }
+
+    pub(crate) fn handle_inspector_scrub_up(&self, window: &mut Window, cx: &mut App) {
+        let insp_list: Vec<_> = self.inspectors.values().cloned().collect();
+        for insp in insp_list {
+            insp.update(cx, |ip, cx| {
+                let _ = ip.handle_root_mouse_up(window, cx);
+            });
+        }
     }
 
     fn toggle_panel(&mut self, panel: PanelId) {
@@ -2383,12 +2414,18 @@ impl Render for EditorWorkspace {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|_this, _, _, cx| {
+                cx.listener(|this, _, _, cx| {
                     let _ = commit_global_numeric_edit(cx);
+                    let insp_list: Vec<_> = this.inspectors.values().cloned().collect();
+                    for insp in insp_list {
+                        insp.update(cx, |ip, cx| {
+                            let _ = ip.commit_numeric_edit(cx);
+                        });
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if handle_global_numeric_mouse_move(ev.position, cx) {
+                if handle_global_numeric_mouse_move(ev, cx) {
                     return;
                 }
                 if handle_global_scrollbar_mouse_move(ev.position, cx) {
@@ -2402,7 +2439,7 @@ impl Render for EditorWorkspace {
                     .cloned()
                     .collect();
                 for insp in insp_list {
-                    insp.update(cx, |ip, cx| ip.handle_root_mouse_move(ev.position, cx));
+                    insp.update(cx, |ip, cx| ip.handle_root_mouse_move(ev, cx));
                 }
 
                 // 2. Drive active dock splitter drag

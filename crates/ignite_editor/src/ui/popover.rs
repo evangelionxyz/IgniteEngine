@@ -209,9 +209,22 @@ pub fn render_anchored_popover_frame(
         .border_color(c(BORDER))
         .shadow(shadow_popover())
         .font_family(FONT_UI)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            let _ = crate::ui::drag_number::commit_global_numeric_edit(cx);
+            cx.stop_propagation();
+        })
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_mouse_move(|ev, _, cx| {
+            if crate::ui::drag_number::handle_global_numeric_mouse_move(ev, cx) {
+                cx.stop_propagation();
+            }
+        })
+        .on_mouse_up(MouseButton::Left, |_, window, cx| {
+            if crate::ui::drag_number::handle_global_numeric_mouse_up(window, cx) {
+                cx.stop_propagation();
+            }
+        })
         .child(content)
         .into_any_element()
 }

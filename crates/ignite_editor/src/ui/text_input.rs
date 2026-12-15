@@ -25,6 +25,7 @@ pub struct TextInput {
     pub monospace: bool,
     pub compact: bool,
     pub select_all_on_focus: bool,
+    pub numeric_filter: Option<bool>,
     on_change: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     on_submit: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     on_cancel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
@@ -43,6 +44,7 @@ impl TextInput {
             monospace: false,
             compact: false,
             select_all_on_focus: false,
+            numeric_filter: None,
             on_change: None,
             on_submit: None,
             on_cancel: None,
@@ -73,6 +75,20 @@ impl TextInput {
     pub fn with_compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
+    }
+
+    pub fn with_numeric_filter(mut self, integer_mode: bool) -> Self {
+        self.numeric_filter = Some(integer_mode);
+        self
+    }
+
+    fn allows_char(&self, c: char) -> bool {
+        match self.numeric_filter {
+            None => !c.is_control(),
+            Some(integer_mode) => {
+                c.is_ascii_digit() || c == '-' || c == '+' || (!integer_mode && c == '.')
+            }
+        }
     }
 
     pub fn on_change(
@@ -220,9 +236,14 @@ impl TextInput {
                 "v" => {
                     if let Some(item) = cx.read_from_clipboard() {
                         if let Some(text) = item.text() {
-                            let clean = text.replace(['\r', '\n'], "");
-                            self.insert_str(&clean, window, cx);
-                            cx.notify();
+                            let clean: String = text
+                                .chars()
+                                .filter(|c| *c != '\r' && *c != '\n' && self.allows_char(*c))
+                                .collect();
+                            if !clean.is_empty() {
+                                self.insert_str(&clean, window, cx);
+                                cx.notify();
+                            }
                         }
                     }
                     return;
@@ -283,7 +304,7 @@ impl TextInput {
             _ => {
                 if !mods.control && !mods.alt {
                     if let Some(ch) = &ev.keystroke.key_char {
-                        if !ch.is_empty() && ch.chars().all(|c| !c.is_control()) {
+                        if !ch.is_empty() && ch.chars().all(|c| self.allows_char(c)) {
                             self.insert_str(ch, window, cx);
                             cx.notify();
                         }

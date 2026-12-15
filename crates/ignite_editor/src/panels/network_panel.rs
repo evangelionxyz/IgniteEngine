@@ -444,6 +444,10 @@ fn sim_btn(
 
 impl gpui::Render for NetworkPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::overlay::register_editor_view(
+            crate::ui::overlay::EditorViewKind::Network,
+            cx.entity_id(),
+        );
         self.render_panel(window, cx)
     }
 }

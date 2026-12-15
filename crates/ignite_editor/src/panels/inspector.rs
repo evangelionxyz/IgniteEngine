@@ -55,6 +55,7 @@ struct ActiveScrub {
     key: String,
     start_x: f32,
     start_val: f32,
+    last_val: f32,
     step: f32,
     did_drag: bool,
     apply: Rc<dyn Fn(f32)>,
@@ -156,25 +157,74 @@ impl InspectorPanel {
         out
     }
 
-    pub fn handle_root_mouse_move(&self, pos: Point<Pixels>, cx: &mut App) {
-        let mut scrub_ref = self.active_scrub.borrow_mut();
-        if let Some(scrub) = scrub_ref.as_mut() {
-            let dx = f32::from(pos.x) - scrub.start_x;
-            if !scrub.did_drag && dx.abs() >= 3.0 {
-                scrub.did_drag = true;
+    pub fn refresh_hierarchy_if_dirty(&self) {
+        if self.engine.borrow().take_hierarchy_dirty() {
+            let fresh = self.engine.borrow().scene_hierarchy();
+            *self.hierarchy_cache.borrow_mut() = fresh;
+        }
+    }
+
+    pub fn commit_numeric_edit(&self, cx: &mut App) -> bool {
+        let taken = self.numeric_editor.borrow_mut().take();
+        if let Some((_, ent)) = taken {
+            let parsed = ent.read(cx).parse_and_clamp();
+            let on_commit = ent.read(cx).on_commit.clone();
+            if let Some(v) = parsed {
+                on_commit(v, cx);
+                self.refresh_hierarchy_if_dirty();
             }
-            if scrub.did_drag {
-                let next = scrub.start_val + dx * scrub.step;
-                (scrub.apply)(next);
+            notify_editor_views(EditorViewKind::Inspector, cx);
+            return true;
+        }
+        false
+    }
+
+    pub fn handle_root_mouse_move(&self, ev: &MouseMoveEvent, cx: &mut App) {
+        if ev.pressed_button != Some(MouseButton::Left) {
+            let finished = self.active_scrub.borrow_mut().take();
+            if let Some(scrub) = finished {
+                if scrub.did_drag {
+                    (scrub.apply)(scrub.last_val);
+                    self.refresh_hierarchy_if_dirty();
+                }
                 notify_editor_views(EditorViewKind::Inspector, cx);
             }
+            return;
+        }
+
+        let apply_call = {
+            let mut scrub_ref = self.active_scrub.borrow_mut();
+            if let Some(scrub) = scrub_ref.as_mut() {
+                let dx = f32::from(ev.position.x) - scrub.start_x;
+                if !scrub.did_drag && dx.abs() >= 3.0 {
+                    scrub.did_drag = true;
+                }
+                if scrub.did_drag {
+                    let next = scrub.start_val + dx * scrub.step;
+                    scrub.last_val = next;
+                    Some((next, scrub.apply.clone()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some((next, apply)) = apply_call {
+            (apply)(next);
+            self.refresh_hierarchy_if_dirty();
+            notify_editor_views(EditorViewKind::Inspector, cx);
         }
     }
 
     pub fn handle_root_mouse_up(&self, window: &mut Window, cx: &mut App) -> bool {
         let finished = self.active_scrub.borrow_mut().take();
         if let Some(scrub) = finished {
-            if !scrub.did_drag {
+            if scrub.did_drag {
+                (scrub.apply)(scrub.last_val);
+                self.refresh_hierarchy_if_dirty();
+            } else {
                 let key = scrub.key.clone();
                 let apply = scrub.apply.clone();
                 let ent = cx.new(|cx| {
@@ -327,11 +377,6 @@ impl InspectorPanel {
         let lock_target_uid = resolved_node.as_ref().map(|n| n.raw_id);
         let spawn_cb = self.on_spawn_inspector.clone();
 
-        let scrub_move = self.active_scrub.clone();
-        let self_move = self.active_scrub.clone();
-        let num_move = scrub_move;
-        let _ = num_move;
-
         div()
             .id("inspector-panel")
             .size_full()
@@ -339,20 +384,18 @@ impl InspectorPanel {
             .flex_col()
             .bg(c(PANEL_BG))
             .font_family(FONT_UI)
-            .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
-                let mut scrub_ref = self_move.borrow_mut();
-                if let Some(scrub) = scrub_ref.as_mut() {
-                    let dx = f32::from(ev.position.x) - scrub.start_x;
-                    if !scrub.did_drag && dx.abs() >= 3.0 {
-                        scrub.did_drag = true;
-                    }
-                    if scrub.did_drag {
-                        let next = scrub.start_val + dx * scrub.step;
-                        (scrub.apply)(next);
-                        notify_editor_views(EditorViewKind::Inspector, cx);
-                    }
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    let _ = this.commit_numeric_edit(cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.is_scrubbing() {
+                    this.handle_root_mouse_move(ev, cx);
+                    cx.stop_propagation();
                 }
-            })
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -2383,8 +2426,8 @@ impl InspectorPanel {
                             });
                             if finished {
                                 *ed_ref_kd.borrow_mut() = None;
-                                notify_editor_views(EditorViewKind::Inspector, cx);
                             }
+                            notify_editor_views(EditorViewKind::Inspector, cx);
                         });
                     (true, info, fh, Some(kd))
                 } else {
@@ -2404,17 +2447,27 @@ impl InspectorPanel {
             display_val,
             is_editing,
             editing_info.as_ref().map(|(t, c, s)| (t.as_str(), *c, *s)),
-            move |ev: &MouseDownEvent, _, _| {
+            move |ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
                 if !is_editing {
-                    *editor_ref_click.borrow_mut() = None;
+                    let prev_edit = editor_ref_click.borrow_mut().take();
+                    if let Some((_, prev_ent)) = prev_edit {
+                        let parsed = prev_ent.read(cx).parse_and_clamp();
+                        let on_commit = prev_ent.read(cx).on_commit.clone();
+                        if let Some(v) = parsed {
+                            on_commit(v, cx);
+                        }
+                    }
                     *active_scrub.borrow_mut() = Some(ActiveScrub {
                         key: fk_down.clone(),
                         start_x: f32::from(ev.position.x),
                         start_val: value,
+                        last_val: value,
                         step,
                         did_drag: false,
                         apply: apply.clone(),
                     });
+                    notify_editor_views(EditorViewKind::Inspector, cx);
                 }
             },
             key_cb,
@@ -2717,6 +2770,7 @@ impl gpui::Render for InspectorPanel {
             self.entity_id = Some(id);
             register_editor_view(EditorViewKind::Inspector, id);
         }
+        self.refresh_hierarchy_if_dirty();
         let selected_uuid = self.engine.borrow().selected_entity;
         let hierarchy_rc = self.hierarchy_cache.clone();
         let ae_rc = self.asset_editors.clone();

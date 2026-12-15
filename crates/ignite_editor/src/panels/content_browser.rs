@@ -358,8 +358,7 @@ impl ContentBrowserPanel {
         *probes_left -= 1;
         match self.engine.borrow().get_thumbnail_rgba(handle) {
             Ok(Some((w, h, rgba))) => {
-                if let Some(buf) = image::RgbaImage::from_raw(w, h, rgba) {
-                    let ri = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]));
+                if let Some(ri) = crate::ui::rgba_to_gpui_render_image(w, h, rgba) {
                     self.thumb_cache.insert(handle, Some(ri.clone()));
                     Some(ri)
                 } else {

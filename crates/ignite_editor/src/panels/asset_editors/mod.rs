@@ -389,8 +389,7 @@ impl AssetEditorPanel {
         }
         match self.engine.borrow().asset_editor_get_texture_rgba(self.handle) {
             Ok(Some((w, h, rgba))) => {
-                if let Some(buf) = image::RgbaImage::from_raw(w, h, rgba) {
-                    let ri = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]));
+                if let Some(ri) = crate::ui::rgba_to_gpui_render_image(w, h, rgba) {
                     self.texture_preview = Some((self.handle, ri));
                 }
                 *self.texture_preview_dirty.borrow_mut() = false;
@@ -588,6 +587,10 @@ impl AssetEditorPanel {
 
 impl Render for AssetEditorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::overlay::register_editor_view(
+            crate::ui::overlay::EditorViewKind::AssetEditor,
+            cx.entity_id(),
+        );
         self.render_panel(window, cx)
     }
 }

@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, EntityId, IntoElement, MouseButton, ParentElement,
-    Pixels, Point, Render, Size, Styled, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, Entity, EntityId, IntoElement, MouseButton, MouseMoveEvent,
+    ParentElement, Pixels, Point, Render, Size, Styled, Window, div, prelude::*, px,
 };
 
 use crate::ui::color_picker::ColorPickerPopover;
@@ -31,6 +31,8 @@ pub enum EditorViewKind {
     Console,
     SceneRenderer,
     FloatingWindow,
+    Network,
+    AssetEditor,
 }
 
 thread_local! {
@@ -80,6 +82,16 @@ pub fn notify_scene_views(cx: &mut App) {
     notify_editor_views(EditorViewKind::Inspector, cx);
     notify_editor_views(EditorViewKind::Viewport, cx);
     notify_editor_views(EditorViewKind::FloatingWindow, cx);
+}
+
+pub fn notify_numeric_host_views(cx: &mut App) {
+    notify_editor_views(EditorViewKind::Workspace, cx);
+    notify_editor_views(EditorViewKind::Inspector, cx);
+    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+    notify_editor_views(EditorViewKind::Overlay, cx);
+    notify_editor_views(EditorViewKind::FloatingWindow, cx);
+    notify_editor_views(EditorViewKind::Network, cx);
+    notify_editor_views(EditorViewKind::AssetEditor, cx);
 }
 
 pub struct OverlayLayerView {
@@ -469,6 +481,16 @@ pub fn render_overlay_layer(
             .id("editor-overlay-root")
             .absolute()
             .inset_0()
+            .on_mouse_move(|ev: &MouseMoveEvent, _, cx| {
+                if crate::ui::drag_number::handle_global_numeric_mouse_move(ev, cx) {
+                    cx.stop_propagation();
+                }
+            })
+            .on_mouse_up(MouseButton::Left, |_, window, cx| {
+                if crate::ui::drag_number::handle_global_numeric_mouse_up(window, cx) {
+                    cx.stop_propagation();
+                }
+            })
             .children(children)
             .into_any_element(),
     )

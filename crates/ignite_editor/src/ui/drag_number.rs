@@ -5,10 +5,12 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ElementId, Entity, InteractiveElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Point, Render, SharedString, Styled, Window, div, prelude::*, px,
+    MouseMoveEvent, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use crate::ui::numeric_input::format_compact_float;
+use crate::ui::overlay::notify_numeric_host_views;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_CAMERA, BORDER, BORDER_STRONG, BTN_BG, BTN_HOVER, FONT_MONO, RADIUS_SM, SURFACE, TEXT,
@@ -20,6 +22,7 @@ struct GlobalScrub {
     key: String,
     start_x: f32,
     start_val: f32,
+    last_val: f32,
     init_text: String,
     step: f32,
     min_v: f32,
@@ -29,9 +32,16 @@ struct GlobalScrub {
     apply: Rc<dyn Fn(f32, &mut App)>,
 }
 
-#[derive(Clone)]
 pub struct DragNumberInputView {
     pub input: Entity<TextInput>,
+    _sub: Subscription,
+}
+
+impl DragNumberInputView {
+    pub fn new(input: Entity<TextInput>, cx: &mut gpui::Context<Self>) -> Self {
+        let _sub = cx.observe(&input, |_, _, cx| cx.notify());
+        Self { input, _sub }
+    }
 }
 
 impl Render for DragNumberInputView {
@@ -112,7 +122,7 @@ pub fn commit_global_numeric_edit(cx: &mut App) -> bool {
         if let Some(v) = parse_and_clamp(&raw, s.min_v, s.max_v, s.integer_mode) {
             (s.apply)(v, cx);
         }
-        cx.refresh_windows();
+        notify_numeric_host_views(cx);
         return true;
     }
     false
@@ -127,11 +137,22 @@ pub fn is_global_numeric_focused(window: &Window, cx: &App) -> bool {
     })
 }
 
-pub fn handle_global_numeric_mouse_move(pos: Point<Pixels>, cx: &mut App) -> bool {
+pub fn handle_global_numeric_mouse_move(ev: &MouseMoveEvent, cx: &mut App) -> bool {
+    if ev.pressed_button != Some(MouseButton::Left) {
+        let taken = GLOBAL_NUMERIC.with(|g| g.borrow_mut().active_scrub.take());
+        if let Some(s) = taken {
+            if s.did_drag {
+                (s.apply)(s.last_val, cx);
+            }
+            notify_numeric_host_views(cx);
+        }
+        return false;
+    }
+
     let apply_call = GLOBAL_NUMERIC.with(|g| {
         let mut st = g.borrow_mut();
         let scrub = st.active_scrub.as_mut()?;
-        let dx = f32::from(pos.x) - scrub.start_x;
+        let dx = f32::from(ev.position.x) - scrub.start_x;
         if dx.abs() > 3.0 {
             scrub.did_drag = true;
         }
@@ -143,13 +164,14 @@ pub fn handle_global_numeric_mouse_move(pos: Point<Pixels>, cx: &mut App) -> boo
         if scrub.integer_mode {
             next = next.round();
         }
+        scrub.last_val = next;
         Some(Some((next, scrub.apply.clone())))
     });
 
     match apply_call {
         Some(Some((next, apply))) => {
             (apply)(next, cx);
-            cx.refresh_windows();
+            notify_numeric_host_views(cx);
             true
         }
         Some(None) => true,
@@ -164,7 +186,8 @@ pub fn handle_global_numeric_mouse_up(window: &mut Window, cx: &mut App) -> bool
     };
 
     if s.did_drag {
-        cx.refresh_windows();
+        (s.apply)(s.last_val, cx);
+        notify_numeric_host_views(cx);
         return true;
     }
 
@@ -181,6 +204,7 @@ pub fn handle_global_numeric_mouse_up(window: &mut Window, cx: &mut App) -> bool
             .with_value(s.init_text.clone())
             .with_compact(true)
             .with_monospace(true)
+            .with_numeric_filter(integer_mode)
             .on_submit(move |txt, _win, cx| {
                 let is_same = GLOBAL_NUMERIC.with(|g| {
                     let mut st = g.borrow_mut();
@@ -195,7 +219,7 @@ pub fn handle_global_numeric_mouse_up(window: &mut Window, cx: &mut App) -> bool
                     if let Some(v) = parse_and_clamp(txt, min_v, max_v, integer_mode) {
                         (apply_submit)(v, cx);
                     }
-                    cx.refresh_windows();
+                    notify_numeric_host_views(cx);
                 }
             })
             .on_cancel(move |_win, cx| {
@@ -205,7 +229,7 @@ pub fn handle_global_numeric_mouse_up(window: &mut Window, cx: &mut App) -> bool
                         st.editing = None;
                     }
                 });
-                cx.refresh_windows();
+                notify_numeric_host_views(cx);
             });
         input.select_all_on_focus = true;
         input.select_all();
@@ -214,7 +238,7 @@ pub fn handle_global_numeric_mouse_up(window: &mut Window, cx: &mut App) -> bool
 
     let fh = ti.read(cx).focus_handle.clone();
     window.focus(&fh, cx);
-    let view = cx.new(|_| DragNumberInputView { input: ti.clone() });
+    let view = cx.new(|cx| DragNumberInputView::new(ti.clone(), cx));
 
     GLOBAL_NUMERIC.with(|g| {
         g.borrow_mut().editing = Some(GlobalEditSession {
@@ -227,7 +251,7 @@ pub fn handle_global_numeric_mouse_up(window: &mut Window, cx: &mut App) -> bool
             apply: s.apply,
         });
     });
-    cx.refresh_windows();
+    notify_numeric_host_views(cx);
     true
 }
 
@@ -305,6 +329,7 @@ pub fn ui_drag_number(
                     key: key_down.clone(),
                     start_x: f32::from(ev.position.x),
                     start_val: value,
+                    last_val: value,
                     init_text: init_text.clone(),
                     step: step_safe,
                     min_v,
@@ -314,7 +339,7 @@ pub fn ui_drag_number(
                     apply: apply.clone(),
                 });
             });
-            cx.refresh_windows();
+            notify_numeric_host_views(cx);
         })
         .child(display)
         .into_any_element()
@@ -340,9 +365,9 @@ fn dn_mini_btn(
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, _, cx| {
-            dismiss_global_numeric_edit();
+            let _ = commit_global_numeric_edit(cx);
             on_click(cx);
-            cx.refresh_windows();
+            notify_numeric_host_views(cx);
         })
         .child(label)
         .into_any_element()

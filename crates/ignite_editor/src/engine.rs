@@ -400,6 +400,7 @@ pub struct EngineBridge {
     asset_registry_cache: RefCell<AssetRegistryCache>,
     thumb_scratch: RefCell<Vec<u8>>,
     component_cache_epoch: Cell<u64>,
+    hierarchy_dirty: Cell<bool>,
 }
 
 impl EngineBridge {
@@ -472,6 +473,7 @@ impl EngineBridge {
             asset_registry_cache: RefCell::new(AssetRegistryCache::default()),
             thumb_scratch: RefCell::new(Vec::new()),
             component_cache_epoch: Cell::new(0),
+            hierarchy_dirty: Cell::new(false),
         }
     }
 
@@ -960,17 +962,26 @@ impl EngineBridge {
         let Ok(c_name) = CString::new(name) else {
             return false;
         };
-        self.initialized && unsafe { Ignite_Entity_Rename(uuid, c_name.as_ptr()) }
+        let ok = self.initialized && unsafe { Ignite_Entity_Rename(uuid, c_name.as_ptr()) };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_entity_active(&self, uuid: u64, active: bool) -> bool {
-        self.initialized && unsafe { Ignite_Entity_SetActive(uuid, active) }
+        let ok = self.initialized && unsafe { Ignite_Entity_SetActive(uuid, active) };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn add_component(&self, uuid: u64, comp_type: i32) -> bool {
         let ok = self.initialized && unsafe { Ignite_Entity_AddComponent(uuid, comp_type) };
         if ok {
             self.bump_component_cache_epoch();
+            self.mark_hierarchy_dirty();
         }
         ok
     }
@@ -979,6 +990,7 @@ impl EngineBridge {
         let ok = self.initialized && unsafe { Ignite_Entity_RemoveComponent(uuid, comp_type) };
         if ok {
             self.bump_component_cache_epoch();
+            self.mark_hierarchy_dirty();
         }
         ok
     }
@@ -990,13 +1002,17 @@ impl EngineBridge {
         rot: [f32; 3],
         scale: [f32; 3],
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetTransform(
                     uuid, pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], scale[0], scale[1],
                     scale[2],
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_camera(
@@ -1008,10 +1024,14 @@ impl EngineBridge {
         far: f32,
         ortho_size: f32,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetCamera(uuid, is_perspective, fov, near, far, ortho_size)
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_directional_light(
@@ -1022,7 +1042,7 @@ impl EngineBridge {
         shadow_distance: f32,
         cast_shadows: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetDirectionalLight(
                     uuid,
@@ -1034,7 +1054,11 @@ impl EngineBridge {
                     shadow_distance,
                     cast_shadows,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_point_light(
@@ -1045,12 +1069,16 @@ impl EngineBridge {
         range: f32,
         enabled: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetPointLight(
                     uuid, color[0], color[1], color[2], color[3], intensity, range, enabled,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_spot_light(
@@ -1063,7 +1091,7 @@ impl EngineBridge {
         outer_cone: f32,
         enabled: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetSpotLight(
                     uuid,
@@ -1077,7 +1105,11 @@ impl EngineBridge {
                     outer_cone,
                     enabled,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_point_light_2d(
@@ -1088,12 +1120,16 @@ impl EngineBridge {
         intensity: f32,
         enabled: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetPointLight2D(
                     uuid, color[0], color[1], color[2], color[3], radius, intensity, enabled,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_sprite_2d(
@@ -1104,13 +1140,17 @@ impl EngineBridge {
         flip_x: bool,
         flip_y: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetSprite2D(
                     uuid, color[0], color[1], color[2], color[3], tiling[0], tiling[1], flip_x,
                     flip_y,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_circle_2d(
@@ -1120,12 +1160,16 @@ impl EngineBridge {
         thickness: f32,
         fade: f32,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetCircle2D(
                     uuid, color[0], color[1], color[2], color[3], thickness, fade,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_rigidbody(
@@ -1139,7 +1183,7 @@ impl EngineBridge {
         restitution: f32,
         use_gravity: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetRigidbody(
                     uuid,
@@ -1151,7 +1195,11 @@ impl EngineBridge {
                     restitution,
                     use_gravity,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_rigidbody_2d(
@@ -1165,7 +1213,7 @@ impl EngineBridge {
         is_awake: bool,
         is_enabled: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetRigidbody2D(
                     uuid,
@@ -1177,23 +1225,35 @@ impl EngineBridge {
                     is_awake,
                     is_enabled,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_box_collider(&self, uuid: u64, center: [f32; 3], size: [f32; 3]) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetBoxCollider(
                     uuid, center[0], center[1], center[2], size[0], size[1], size[2],
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_sphere_collider(&self, uuid: u64, center: [f32; 3], radius: f32) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetSphereCollider(uuid, center[0], center[1], center[2], radius)
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_capsule_collider(
@@ -1203,12 +1263,16 @@ impl EngineBridge {
         radius: f32,
         height: f32,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetCapsuleCollider(
                     uuid, center[0], center[1], center[2], radius, height,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_box_collider_2d(
@@ -1221,7 +1285,7 @@ impl EngineBridge {
         restitution: f32,
         is_sensor: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetBoxCollider2D(
                     uuid,
@@ -1234,7 +1298,11 @@ impl EngineBridge {
                     restitution,
                     is_sensor,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_circle_collider_2d(
@@ -1247,7 +1315,7 @@ impl EngineBridge {
         restitution: f32,
         is_sensor: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetCircleCollider2D(
                     uuid,
@@ -1259,7 +1327,11 @@ impl EngineBridge {
                     restitution,
                     is_sensor,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_character_controller(
@@ -1272,7 +1344,7 @@ impl EngineBridge {
         mass: f32,
         friction: f32,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetCharacterController(
                     uuid,
@@ -1283,7 +1355,11 @@ impl EngineBridge {
                     mass,
                     friction,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_audio_source(
@@ -1295,10 +1371,14 @@ impl EngineBridge {
         play_on_start: bool,
         loop_audio: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetAudioSource(uuid, volume, pitch, pan, play_on_start, loop_audio)
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn set_world_environment(
@@ -1312,7 +1392,7 @@ impl EngineBridge {
         fog_start: f32,
         fog_end: f32,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetWorldEnvironment(
                     uuid,
@@ -1327,7 +1407,11 @@ impl EngineBridge {
                     fog_start,
                     fog_end,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     // ---- Input Injection ----
@@ -1359,7 +1443,11 @@ impl EngineBridge {
         if !self.initialized || uuid == 0 || uuid == new_parent_uuid {
             return false;
         }
-        unsafe { Ignite_Entity_Reparent(uuid, new_parent_uuid) }
+        let ok = unsafe { Ignite_Entity_Reparent(uuid, new_parent_uuid) };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     pub fn selected_entities(&self) -> Vec<u64> {
@@ -2021,6 +2109,14 @@ impl EngineBridge {
         self.component_cache_epoch.get()
     }
 
+    pub fn mark_hierarchy_dirty(&self) {
+        self.hierarchy_dirty.set(true);
+    }
+
+    pub fn take_hierarchy_dirty(&self) -> bool {
+        self.hierarchy_dirty.replace(false)
+    }
+
     fn bump_component_cache_epoch(&self) {
         self.component_cache_epoch
             .set(self.component_cache_epoch.get().wrapping_add(1));
@@ -2041,6 +2137,7 @@ impl EngineBridge {
         let ok = self.initialized && unsafe { Ignite_Component_SetJson(uuid, comp_type, c_json.as_ptr()) };
         if ok {
             self.bump_component_cache_epoch();
+            self.mark_hierarchy_dirty();
         }
         ok
     }
