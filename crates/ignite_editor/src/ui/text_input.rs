@@ -30,6 +30,7 @@ pub struct TextInput {
     pub select_all_on_focus: bool,
     pub numeric_filter: Option<bool>,
     on_change: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    on_change_with_context: Option<Rc<dyn Fn(&str, &mut Window, &mut Context<Self>)>>,
     on_submit: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     on_cancel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
@@ -50,6 +51,7 @@ impl TextInput {
             select_all_on_focus: false,
             numeric_filter: None,
             on_change: None,
+            on_change_with_context: None,
             on_submit: None,
             on_cancel: None,
         }
@@ -107,6 +109,15 @@ impl TextInput {
         cb: impl Fn(&str, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_change = Some(Rc::new(cb));
+        self
+    }
+
+    /// Registers an edit callback with access to this input's entity context.
+    pub fn on_change_with_context(
+        mut self,
+        cb: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Self {
+        self.on_change_with_context = Some(Rc::new(cb));
         self
     }
 
@@ -174,8 +185,11 @@ impl TextInput {
     }
 
     fn emit_change(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let val = self.value.clone();
         if let Some(cb) = &self.on_change {
-            let val = self.value.clone();
+            cb(&val, window, cx);
+        }
+        if let Some(cb) = &self.on_change_with_context {
             cb(&val, window, cx);
         }
     }
@@ -459,5 +473,11 @@ impl TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+impl gpui::Render for TextInput {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_input(window, cx)
     }
 }

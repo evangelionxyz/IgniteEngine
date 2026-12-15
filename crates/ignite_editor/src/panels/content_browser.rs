@@ -2,17 +2,19 @@
 
 //! Project asset browser, including folder navigation and asset actions.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use std::sync::Arc;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EntityId, FocusHandle, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, Styled,
-    UniformListScrollHandle, Window, canvas, div, img, prelude::*, px, uniform_list,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point,
+    RenderImage, Styled, UniformListScrollHandle, Window, canvas, div, img, prelude::*, px,
+    uniform_list,
 };
 
 use crate::engine::EngineBridge;
@@ -39,13 +41,16 @@ use crate::ui::theme::{
     RADIUS_XS, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 use crate::ui::tooltip::TooltipExt;
-use crate::ui::tree_view::{TreeCallbacks, TreeRow, TreeState, render_tree_view};
+use crate::ui::tree_view::{
+    DropPosition, TreeCallbacks, TreeRow, TreeState, render_tree_view,
+};
 
 #[derive(Clone, Debug)]
 struct AssetEntry {
     name: String,
     path: PathBuf,
     is_dir: bool,
+    search_key: String,
     tag: &'static str,
     icon: Icon,
     accent: u32,
@@ -78,6 +83,8 @@ pub struct ContentBrowserPanel {
     folder_tree_dirty: bool,
     grid_scroll_handle: UniformListScrollHandle,
     grid_bounds: Rc<RefCell<Bounds<Pixels>>>,
+    folder_tree_bounds: Rc<RefCell<Bounds<Pixels>>>,
+    folder_tile_bounds: Rc<RefCell<HashMap<PathBuf, Bounds<Pixels>>>>,
     tree_width: f32,
     tree_resizing: bool,
     tree_resize_last_x: f32,
@@ -85,6 +92,8 @@ pub struct ContentBrowserPanel {
     pending_reveal_scroll: Option<PathBuf>,
     trigger_bounds: TriggerBoundsMap,
     search_input: Option<Entity<TextInput>>,
+    search_query: String,
+    search_generation: Rc<Cell<u64>>,
     needs_rescan: Rc<RefCell<bool>>,
     on_open_asset: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
     last_scene_rev: u64,
@@ -121,6 +130,8 @@ impl ContentBrowserPanel {
             folder_tree_dirty: true,
             grid_scroll_handle: UniformListScrollHandle::new(),
             grid_bounds: Rc::new(RefCell::new(Bounds::default())),
+            folder_tree_bounds: Rc::new(RefCell::new(Bounds::default())),
+            folder_tile_bounds: Rc::new(RefCell::new(HashMap::new())),
             tree_width: 192.0,
             tree_resizing: false,
             tree_resize_last_x: 0.0,
@@ -128,6 +139,8 @@ impl ContentBrowserPanel {
             pending_reveal_scroll: None,
             trigger_bounds: new_trigger_bounds_map(),
             search_input: None,
+            search_query: String::new(),
+            search_generation: Rc::new(Cell::new(0)),
             needs_rescan: Rc::new(RefCell::new(false)),
             on_open_asset: None,
             last_scene_rev: 0,
@@ -161,8 +174,14 @@ impl ContentBrowserPanel {
 
     /// Navigates to the directory containing an absolute asset path and reveals it.
     pub fn reveal_asset_path(&mut self, abs_path: PathBuf, cx: &mut Context<Self>) {
+        self.search_generation
+            .set(self.search_generation.get().wrapping_add(1));
+        self.search_query.clear();
         if let Some(inp) = self.search_input.clone() {
-            inp.update(cx, |ti, _| ti.set_value(""));
+            inp.update(cx, |ti, cx| {
+                ti.set_value("");
+                cx.notify();
+            });
         }
         self.recursive = false;
         let target_dir = if abs_path.is_dir() {
@@ -247,11 +266,35 @@ impl ContentBrowserPanel {
         if let Some(ent) = &self.search_input {
             return ent.clone();
         }
+        let view = cx.entity().downgrade();
+        let search_generation = self.search_generation.clone();
         let ent = cx.new(|cx| {
             TextInput::new("Search assets...", cx)
                 .with_leading_icon(Icon::Search)
                 .with_clearable(true)
                 .with_compact(true)
+                .on_change_with_context(move |value, _, cx| {
+                    let generation = search_generation.get().wrapping_add(1);
+                    search_generation.set(generation);
+                    let query = value.trim().to_ascii_lowercase();
+                    let search_generation = search_generation.clone();
+                    let view = view.clone();
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(120))
+                            .await;
+                        if search_generation.get() != generation {
+                            return;
+                        }
+                        let _ = view.update(cx, |this, cx| {
+                            if this.search_query != query {
+                                this.search_query = query;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                })
         });
         self.search_input = Some(ent.clone());
         ent
@@ -549,8 +592,7 @@ impl ContentBrowserPanel {
         }
 
         let search_ent = self.ensure_search(cx);
-        let search_query = search_ent.read(cx).value.trim().to_ascii_lowercase();
-        let search_el = search_ent.update(cx, |ti, cx| ti.render_input(window, cx));
+        let search_query = self.search_query.clone();
 
         self.ensure_folder_tree_cache();
         let folder_rows = self.folder_tree_rows.clone();
@@ -565,7 +607,7 @@ impl ContentBrowserPanel {
             .entries
             .iter()
             .filter(|e| {
-                search_query.is_empty() || e.name.to_ascii_lowercase().contains(&search_query)
+                search_query.is_empty() || e.search_key.contains(&search_query)
             })
             .cloned()
             .collect();
@@ -577,11 +619,23 @@ impl ContentBrowserPanel {
         let view_ctx = view_entity.clone();
         let fmap_select = folder_map.clone();
         let fmap_ctx = folder_map.clone();
+        let fmap_drop = folder_map.clone();
         let ov_tree = self.overlay.clone();
         let eng_tree = self.engine.clone();
         let rescan_tree = self.needs_rescan.clone();
         let st_tree_collapse = self.tree_state.clone();
         let current_dir_opt = self.current_dir.clone();
+        let root_dir_drop = self.root_dir.clone();
+        let folder_tree_bounds_drop = self.folder_tree_bounds.clone();
+        let folder_tile_bounds_drop = self.folder_tile_bounds.clone();
+        let ov_tree_drop = ov_tree.clone();
+        let eng_tree_drop = eng_tree.clone();
+        let rescan_tree_drop = rescan_tree.clone();
+        let fmap_drop_root = fmap_drop.clone();
+        let ov_tree_root = ov_tree.clone();
+        let eng_tree_root = eng_tree.clone();
+        let rescan_tree_root = rescan_tree.clone();
+        let root_dir_drop_root = root_dir_drop.clone();
 
         let tree_callbacks = TreeCallbacks {
             on_select: Rc::new(move |uid, _, _, _, cx| {
@@ -671,8 +725,70 @@ impl ContentBrowserPanel {
                 ov_tree.borrow_mut().open_context_menu(pos, items);
                 notify_overlay_views(cx);
             }),
-            on_drop: None,
-            on_drop_root: None,
+            drop_inside_label: "Move/Copy",
+            drop_root_label: "Drop into Assets",
+            on_drop: Some(Rc::new(move |source_ids, target_id, position, window, cx| {
+                let Some(target_path) = fmap_drop.get(&target_id) else {
+                    return;
+                };
+                let target_dir = if root_dir_drop.as_ref() == Some(target_path) {
+                    target_path.clone()
+                } else {
+                    match position {
+                        DropPosition::Inside => target_path.clone(),
+                        DropPosition::Above | DropPosition::Below => {
+                            let Some(parent) = target_path.parent() else {
+                                return;
+                            };
+                            parent.to_path_buf()
+                        }
+                    }
+                };
+                let sources =
+                    folder_drag_sources(source_ids, &fmap_drop, root_dir_drop.as_deref());
+                open_move_copy_menu(
+                    sources,
+                    target_dir,
+                    eng_tree_drop.clone(),
+                    ov_tree_drop.clone(),
+                    rescan_tree_drop.clone(),
+                    window.mouse_position(),
+                    cx,
+                );
+            })),
+            on_drop_root: Some(Rc::new(move |source_ids, window, cx| {
+                let Some(root_dir) = root_dir_drop_root.as_ref() else {
+                    return;
+                };
+                let position = window.mouse_position();
+                let target_dir = folder_tile_bounds_drop
+                    .borrow()
+                    .iter()
+                    .find_map(|(path, bounds)| bounds.contains(&position).then(|| path.clone()))
+                    .or_else(|| {
+                        folder_tree_bounds_drop
+                            .borrow()
+                            .contains(&position)
+                            .then(|| root_dir.clone())
+                    });
+                let Some(target_dir) = target_dir else {
+                    return;
+                };
+                let sources = folder_drag_sources(
+                    source_ids,
+                    &fmap_drop_root,
+                    root_dir_drop_root.as_deref(),
+                );
+                open_move_copy_menu(
+                    sources,
+                    target_dir,
+                    eng_tree_root.clone(),
+                    ov_tree_root.clone(),
+                    rescan_tree_root.clone(),
+                    window.mouse_position(),
+                    cx,
+                );
+            })),
             on_rename_commit: None,
             on_rename_cancel: None,
         };
@@ -772,6 +888,8 @@ impl ContentBrowserPanel {
         }
 
         let gb_track = self.grid_bounds.clone();
+        let folder_tree_bounds_track = self.folder_tree_bounds.clone();
+        self.folder_tile_bounds.borrow_mut().clear();
 
         div()
             .size_full()
@@ -855,7 +973,7 @@ impl ContentBrowserPanel {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(div().w(px(140.0)).child(search_el))
+                            .child(div().w(px(140.0)).child(search_ent))
                             .child(
                                 icon_button("cb-rec", Icon::Layers, self.recursive, 20.0)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -973,7 +1091,7 @@ impl ContentBrowserPanel {
                             let dy = f32::from(ev.position.y - start_pos.y);
                             if (dx * dx + dy * dy) > 16.0 {
                                 this.pending_drag_tile = None;
-                                if !path.is_dir() {
+                                if path.exists() {
                                     this.overlay.borrow_mut().drag_ghost = Some(
                                         crate::ui::overlay::DragGhostState {
                                             position: ev.position,
@@ -986,11 +1104,61 @@ impl ContentBrowserPanel {
                                     notify_overlay_views(cx);
                                 }
                             }
+                        } else {
+                            let ghost_updated = {
+                                let mut overlay = this.overlay.borrow_mut();
+                                if let Some(ghost) = overlay.drag_ghost.as_mut() {
+                                    ghost.position = ev.position;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if ghost_updated {
+                                notify_overlay_views(cx);
+                            }
                         }
                     }))
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                            let ghost = this.overlay.borrow().drag_ghost.clone();
+                            if let Some(ghost) = ghost {
+                                let tree_target = {
+                                    let state = this.tree_state.borrow();
+                                    this.folder_tree_rows.iter().find_map(|row| {
+                                        let bounds = state.row_bounds.get(&row.id)?;
+                                        bounds
+                                            .contains(&ev.position)
+                                            .then(|| this.folder_tree_map.get(&row.id).cloned())
+                                            .flatten()
+                                    })
+                                };
+                                let target_dir = tree_target.or_else(|| {
+                                    this.folder_tile_bounds
+                                        .borrow()
+                                        .iter()
+                                        .find_map(|(path, bounds)| {
+                                            bounds.contains(&ev.position).then(|| path.clone())
+                                        })
+                                });
+                                if let (Some(source), Some(target_dir)) =
+                                    (ghost.asset_path.map(PathBuf::from), target_dir)
+                                {
+                                    let handle = this.resolve_handle_for_path(&source);
+                                    open_move_copy_menu(
+                                        vec![(source, handle)],
+                                        target_dir,
+                                        this.engine.clone(),
+                                        this.overlay.clone(),
+                                        this.needs_rescan.clone(),
+                                        ev.position,
+                                        cx,
+                                    );
+                                }
+                                this.overlay.borrow_mut().drag_ghost = None;
+                                notify_overlay_views(cx);
+                            }
                             this.tree_resizing = false;
                             this.pending_drag_tile = None;
                             cx.notify();
@@ -998,9 +1166,20 @@ impl ContentBrowserPanel {
                     )
                     .child(
                         div()
+                            .relative()
                             .w(px(self.tree_width))
                             .flex_shrink_0()
                             .h_full()
+                            .child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, _, _, _| {
+                                        *folder_tree_bounds_track.borrow_mut() = bounds;
+                                    },
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
                             .child(folder_tree_el),
                     )
                     .child(
@@ -1099,6 +1278,7 @@ impl ContentBrowserPanel {
                                         let rescan_grid = self.needs_rescan.clone();
                                         let open_cb_grid = self.on_open_asset.clone();
                                         let sel_path_grid = selected_path.clone();
+                                        let folder_tile_bounds = self.folder_tile_bounds.clone();
 
                                         div()
                                             .relative()
@@ -1140,6 +1320,8 @@ impl ContentBrowserPanel {
                                                                     let open_cb_ctx = open_cb_grid.clone();
                                                                     let tile_tooltip = entry.tooltip_text.clone();
                                                                     let thumb_opt = thumb_opt.clone();
+                                                                    let bounds_map = folder_tile_bounds.clone();
+                                                                    let bounds_path = path.clone();
 
                                                                     div()
                                                                         .id(("cb-tile", idx))
@@ -1441,6 +1623,20 @@ impl ContentBrowserPanel {
                                                                                 .rounded(px(RADIUS_FULL))
                                                                                 .bg(c(entry.accent)),
                                                                         )
+                                                                        .child(
+                                                                            canvas(
+                                                                                move |_, _, _| {},
+                                                                                move |bounds, _, _, _| {
+                                                                                    if is_dir {
+                                                                                        bounds_map
+                                                                                            .borrow_mut()
+                                                                                            .insert(bounds_path.clone(), bounds);
+                                                                                    }
+                                                                                },
+                                                                            )
+                                                                            .absolute()
+                                                                            .inset_0(),
+                                                                        )
                                                                 }))
                                                         })
                                                         .collect()
@@ -1587,6 +1783,7 @@ fn collect_entries_in_dir(dir: &Path, recursive: bool, out: &mut Vec<AssetEntry>
         }
         let (tag, icon, accent) = asset_visuals(&path, is_dir);
         out.push(AssetEntry {
+            search_key: name.to_ascii_lowercase(),
             name,
             path,
             is_dir,
@@ -1676,6 +1873,531 @@ fn build_asset_create_menu(
     ]
 }
 
+fn open_move_copy_menu(
+    sources: Vec<(PathBuf, u64)>,
+    target_dir: PathBuf,
+    engine: Rc<RefCell<EngineBridge>>,
+    overlay: Rc<RefCell<OverlayState>>,
+    needs_rescan: Rc<RefCell<bool>>,
+    anchor: Point<Pixels>,
+    cx: &mut App,
+) {
+    if sources.is_empty() || !target_dir.is_dir() {
+        return;
+    }
+
+    let target_label = target_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| target_dir.to_string_lossy().into_owned());
+    let make_action = |move_item: bool| {
+        let sources = sources.clone();
+        let target_dir = target_dir.clone();
+        let engine = engine.clone();
+        let needs_rescan = needs_rescan.clone();
+        let label = if move_item { "Move Here" } else { "Copy Here" };
+        let icon = if move_item { Icon::Move } else { Icon::Copy };
+        MenuItem::action(label, move |_, cx| {
+            for (source, handle) in &sources {
+                match move_or_copy_asset(&engine.borrow(), source, &target_dir, *handle, move_item)
+                {
+                    Ok(()) => {}
+                    Err(error) => {
+                        log::warn!(
+                            "[Content Browser] Could not {} '{}': {}",
+                            if move_item { "move" } else { "copy" },
+                            source.display(),
+                            error
+                        );
+                    }
+                }
+            }
+            engine.borrow().asset_manager_refresh();
+            *needs_rescan.borrow_mut() = true;
+            notify_editor_views(EditorViewKind::ContentBrowser, cx);
+            notify_editor_views(EditorViewKind::AssetRegistry, cx);
+        })
+        .with_icon(icon, None)
+    };
+    let items = vec![
+        MenuItem::Header(format!("Drop into {target_label}")),
+        make_action(true),
+        make_action(false),
+    ];
+    overlay.borrow_mut().open_context_menu(anchor, items);
+    notify_overlay_views(cx);
+}
+
+fn folder_drag_sources(
+    source_ids: Vec<u64>,
+    folder_map: &HashMap<u64, PathBuf>,
+    root_dir: Option<&Path>,
+) -> Vec<(PathBuf, u64)> {
+    let mut paths: Vec<PathBuf> = source_ids
+        .into_iter()
+        .filter_map(|id| folder_map.get(&id).cloned())
+        .filter(|path| root_dir != Some(path.as_path()))
+        .collect();
+    paths.sort_by_key(|path| path.components().count());
+    paths.dedup();
+    let mut top_level = Vec::<PathBuf>::new();
+    for path in paths {
+        if !top_level.iter().any(|parent| path.starts_with(parent)) {
+            top_level.push(path);
+        }
+    }
+    top_level.into_iter().map(|path| (path, 0)).collect()
+}
+
+fn move_or_copy_asset(
+    engine: &EngineBridge,
+    source: &Path,
+    target_dir: &Path,
+    handle: u64,
+    move_item: bool,
+) -> Result<(), String> {
+    if !target_dir.is_dir() {
+        return Err("the drop target is not a directory".to_string());
+    }
+    if std::fs::symlink_metadata(source)
+        .is_ok_and(|metadata| metadata.file_type().is_symlink())
+    {
+        return Err("symbolic links cannot be moved or copied".to_string());
+    }
+    if source.is_dir() {
+        return move_or_copy_directory(engine, source, target_dir, move_item);
+    }
+    if !source.is_file() {
+        return Err("the source is not a regular file or directory".to_string());
+    }
+    move_or_copy_file(engine, source, target_dir, handle, move_item).map(|_| ())
+}
+
+fn move_or_copy_file(
+    engine: &EngineBridge,
+    source: &Path,
+    target_dir: &Path,
+    handle: u64,
+    move_item: bool,
+) -> Result<Option<u64>, String> {
+    let source_parent = source
+        .parent()
+        .ok_or_else(|| "the source has no parent directory".to_string())?;
+    let same_directory = std::fs::canonicalize(source_parent)
+        .ok()
+        .zip(std::fs::canonicalize(target_dir).ok())
+        .is_some_and(|(source, target)| source == target);
+    if move_item && same_directory {
+        return Err("the file is already in this directory".to_string());
+    }
+
+    if handle != 0 {
+        if move_item {
+            move_registered_asset(engine, source, source_parent, target_dir, handle)?;
+            Ok(None)
+        } else {
+            copy_registered_asset(engine, source, source_parent, target_dir, handle).map(Some)
+        }
+    } else {
+        move_or_copy_unregistered_file(source, source_parent, target_dir, move_item)?;
+        Ok(None)
+    }
+}
+
+fn move_or_copy_directory(
+    engine: &EngineBridge,
+    source: &Path,
+    target_dir: &Path,
+    move_item: bool,
+) -> Result<(), String> {
+    let source_parent = source
+        .parent()
+        .ok_or_else(|| "the source directory has no parent".to_string())?;
+    let source_path = std::fs::canonicalize(source)
+        .map_err(|error| format!("could not resolve source directory: {error}"))?;
+    let target_path = std::fs::canonicalize(target_dir)
+        .map_err(|error| format!("could not resolve target directory: {error}"))?;
+    if target_path.starts_with(&source_path) {
+        return Err("a directory cannot be dropped into itself or one of its descendants".into());
+    }
+    if move_item
+        && std::fs::canonicalize(source_parent)
+            .ok()
+            .is_some_and(|parent| parent == target_path)
+    {
+        return Err("the directory is already in this folder".into());
+    }
+
+    let destination_root = unique_directory_destination(source, target_dir)?;
+    let mut directories = Vec::new();
+    let mut files = Vec::new();
+    collect_directory_contents(source, source, &mut directories, &mut files)?;
+    std::fs::create_dir(&destination_root)
+        .map_err(|error| format!("could not create destination folder: {error}"))?;
+    for relative_dir in directories {
+        if let Err(error) = std::fs::create_dir_all(destination_root.join(relative_dir)) {
+            let _ = std::fs::remove_dir_all(&destination_root);
+            return Err(format!("could not create nested destination folder: {error}"));
+        }
+    }
+
+    let mut completed = Vec::new();
+    for source_file in files {
+        let relative = source_file
+            .strip_prefix(source)
+            .map_err(|error| format!("could not resolve relative asset path: {error}"))?;
+        let destination_file = destination_root.join(relative);
+        let destination_parent = destination_file
+            .parent()
+            .ok_or_else(|| "the destination file has no parent folder".to_string())?;
+        if let Err(error) = std::fs::create_dir_all(destination_parent) {
+            rollback_directory_operation(engine, &destination_root, &completed, move_item);
+            return Err(format!("could not create destination folder: {error}"));
+        }
+        let handle = engine
+            .asset_handle_by_path(&source_file.to_string_lossy())
+            .map(|(handle, _)| handle)
+            .unwrap_or(0);
+        match move_or_copy_file(engine, &source_file, destination_parent, handle, move_item) {
+            Ok(copied_handle) => completed.push((
+                source_file,
+                destination_file,
+                handle,
+                copied_handle,
+            )),
+            Err(error) => {
+                let rollback_errors =
+                    rollback_directory_operation(engine, &destination_root, &completed, move_item);
+                return if rollback_errors.is_empty() {
+                    Err(format!("recursive operation failed: {error}"))
+                } else {
+                    Err(format!(
+                        "recursive operation failed: {error}; rollback failed: {}",
+                        rollback_errors.join("; ")
+                    ))
+                };
+            }
+        }
+    }
+
+    if move_item {
+        if let Err(error) = std::fs::remove_dir_all(source) {
+            log::warn!(
+                "[Content Browser] Moved directory contents, but could not remove '{}': {}",
+                source.display(),
+                error
+            );
+        }
+    }
+    Ok(())
+}
+
+fn collect_directory_contents(
+    root: &Path,
+    current: &Path,
+    directories: &mut Vec<PathBuf>,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(current)
+        .map_err(|error| format!("could not read '{}': {error}", current.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("could not read directory entry: {error}"))?;
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("could not inspect '{}': {error}", path.display()))?;
+        if file_type.is_symlink() {
+            return Err(format!(
+                "symbolic link '{}' prevents a safe recursive operation",
+                path.display()
+            ));
+        }
+        if file_type.is_dir() {
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|error| format!("could not resolve '{}': {error}", path.display()))?;
+            directories.push(relative.to_path_buf());
+            collect_directory_contents(root, &path, directories, files)?;
+        } else if file_type.is_file() && !is_paired_sidecar(&path) {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn is_paired_sidecar(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !name.to_ascii_lowercase().ends_with(".meta") {
+        return false;
+    }
+    let Some(asset_name) = name.get(..name.len().saturating_sub(".meta".len())) else {
+        return false;
+    };
+    path.with_file_name(asset_name).is_file()
+}
+
+fn unique_directory_destination(source: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "the directory name is not valid UTF-8".to_string())?;
+    let destination = target_dir.join(name);
+    if !destination.exists() {
+        return Ok(destination);
+    }
+    for suffix in 1.. {
+        let candidate = target_dir.join(format!("{name}_Copy{suffix}"));
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err("could not find a unique destination directory name".to_string())
+}
+
+fn rollback_directory_operation(
+    engine: &EngineBridge,
+    destination_root: &Path,
+    completed: &[(PathBuf, PathBuf, u64, Option<u64>)],
+    move_item: bool,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (source, destination, source_handle, copied_handle) in completed.iter().rev() {
+        if move_item {
+            let result = if *source_handle != 0 {
+                match source.parent() {
+                    Some(source_parent)
+                        if engine.move_asset(*source_handle, &source_parent.to_string_lossy()) =>
+                    {
+                        Ok(())
+                    }
+                    Some(_) => Err("asset manager rejected rollback".to_string()),
+                    None => Err("source asset has no parent folder".to_string()),
+                }
+            } else {
+                match (destination.parent(), source.parent()) {
+                    (Some(destination_parent), Some(source_parent)) => {
+                        move_or_copy_unregistered_file(
+                            destination,
+                            destination_parent,
+                            source_parent,
+                            true,
+                        )
+                    }
+                    _ => Err("source or destination asset has no parent folder".to_string()),
+                }
+            };
+            if let Err(error) = result {
+                errors.push(format!("'{}': {error}", source.display()));
+            }
+        } else if let Some(handle) = copied_handle {
+            if !engine.delete_asset(*handle) {
+                errors.push(format!("could not remove copied asset '{}'", destination.display()));
+            }
+        } else {
+            if let Err(error) = std::fs::remove_file(destination) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    errors.push(format!("'{}': {error}", destination.display()));
+                }
+            }
+            let sidecar = sidecar_path(destination);
+            if let Err(error) = std::fs::remove_file(&sidecar) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    errors.push(format!("'{}': {error}", sidecar.display()));
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        if let Err(error) = std::fs::remove_dir_all(destination_root) {
+            errors.push(format!(
+                "could not remove temporary destination '{}': {error}",
+                destination_root.display()
+            ));
+        }
+    }
+    errors
+}
+
+fn move_registered_asset(
+    engine: &EngineBridge,
+    source: &Path,
+    source_parent: &Path,
+    target_dir: &Path,
+    handle: u64,
+) -> Result<(), String> {
+    let filename = source
+        .file_name()
+        .ok_or_else(|| "the source has no file name".to_string())?;
+    let destination = target_dir.join(filename);
+    let renamed_stem = if asset_path_or_sidecar_exists(&destination) {
+        Some(unique_asset_stem(source, source_parent, target_dir)?)
+    } else {
+        None
+    };
+
+    if let Some(stem) = &renamed_stem {
+        if !engine.rename_asset(handle, stem) {
+            return Err("the asset could not be renamed to avoid a name collision".to_string());
+        }
+    }
+
+    if !engine.move_asset(handle, &target_dir.to_string_lossy()) {
+        if let Some(original_stem) = source.file_stem().and_then(|stem| stem.to_str()) {
+            if renamed_stem.is_some() && !engine.rename_asset(handle, original_stem) {
+                return Err("move failed and the original asset name could not be restored".to_string());
+            }
+        }
+        return Err("the asset manager rejected the move".to_string());
+    }
+    Ok(())
+}
+
+fn copy_registered_asset(
+    engine: &EngineBridge,
+    source: &Path,
+    source_parent: &Path,
+    target_dir: &Path,
+    handle: u64,
+) -> Result<u64, String> {
+    let duplicate_handle = engine
+        .duplicate_asset(handle)
+        .ok_or_else(|| "the asset manager could not duplicate this asset".to_string())?;
+    if std::fs::canonicalize(source_parent)
+        .ok()
+        .zip(std::fs::canonicalize(target_dir).ok())
+        .is_some_and(|(source, target)| source == target)
+    {
+        return Ok(duplicate_handle);
+    }
+
+    let duplicate_path = engine.project_asset_abs_path(duplicate_handle);
+    let Some(duplicate_path) = duplicate_path else {
+        engine.delete_asset(duplicate_handle);
+        return Err("the duplicated asset path could not be resolved".to_string());
+    };
+    let Some(filename) = duplicate_path.file_name() else {
+        engine.delete_asset(duplicate_handle);
+        return Err("the duplicated asset has no file name".to_string());
+    };
+    if asset_path_or_sidecar_exists(&target_dir.join(filename)) {
+        let stem = match unique_asset_stem(source, source_parent, target_dir) {
+            Ok(stem) => stem,
+            Err(error) => {
+                engine.delete_asset(duplicate_handle);
+                return Err(error);
+            }
+        };
+        if !engine.rename_asset(duplicate_handle, &stem) {
+            engine.delete_asset(duplicate_handle);
+            return Err("the copied asset could not be renamed to avoid a collision".to_string());
+        }
+    }
+    if !engine.move_asset(duplicate_handle, &target_dir.to_string_lossy()) {
+        engine.delete_asset(duplicate_handle);
+        return Err("the copied asset could not be moved to the target directory".to_string());
+    }
+    Ok(duplicate_handle)
+}
+
+fn move_or_copy_unregistered_file(
+    source: &Path,
+    source_parent: &Path,
+    target_dir: &Path,
+    move_item: bool,
+) -> Result<(), String> {
+    let filename = source
+        .file_name()
+        .ok_or_else(|| "the source has no file name".to_string())?;
+    let mut destination = target_dir.join(filename);
+    if asset_path_or_sidecar_exists(&destination) {
+        let stem = unique_asset_stem(source, source_parent, target_dir)?;
+        let mut filename = stem;
+        if let Some(extension) = source.extension() {
+            filename.push('.');
+            filename.push_str(&extension.to_string_lossy());
+        }
+        destination = target_dir.join(filename);
+    }
+
+    let source_sidecar = sidecar_path(source);
+    let destination_sidecar = sidecar_path(&destination);
+    if move_item {
+        std::fs::rename(source, &destination)
+            .map_err(|error| format!("could not move file: {error}"))?;
+        if source_sidecar.exists() {
+            if let Err(error) = std::fs::rename(&source_sidecar, &destination_sidecar) {
+                let rollback = std::fs::rename(&destination, source);
+                return Err(match rollback {
+                    Ok(()) => format!("could not move metadata sidecar: {error}"),
+                    Err(rollback_error) => format!(
+                        "could not move metadata sidecar: {error}; file rollback failed: {rollback_error}"
+                    ),
+                });
+            }
+        }
+    } else {
+        copy_file_new(source, &destination)
+            .map_err(|error| format!("could not copy file: {error}"))?;
+        if source_sidecar.exists() {
+            if let Err(error) = copy_file_new(&source_sidecar, &destination_sidecar) {
+                let _ = std::fs::remove_file(&destination);
+                let _ = std::fs::remove_file(&destination_sidecar);
+                return Err(format!("could not copy metadata sidecar: {error}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn unique_asset_stem(
+    source: &Path,
+    source_parent: &Path,
+    target_dir: &Path,
+) -> Result<String, String> {
+    let source_stem = source
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| "the source name is not valid UTF-8".to_string())?;
+    let extension = source.extension().map(|ext| ext.to_string_lossy());
+    for suffix in 1.. {
+        let candidate = format!("{source_stem}_Copy{suffix}");
+        let filename = match &extension {
+            Some(extension) => format!("{candidate}.{extension}"),
+            None => candidate.clone(),
+        };
+        if !asset_path_or_sidecar_exists(&source_parent.join(&filename))
+            && !asset_path_or_sidecar_exists(&target_dir.join(&filename))
+        {
+            return Ok(candidate);
+        }
+    }
+    Err("could not find a unique destination name".to_string())
+}
+
+fn sidecar_path(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.meta", path.to_string_lossy()))
+}
+
+fn copy_file_new(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let mut input = std::fs::File::open(source)?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    if let Err(error) = std::io::copy(&mut input, &mut output) {
+        drop(output);
+        let _ = std::fs::remove_file(destination);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn asset_path_or_sidecar_exists(path: &Path) -> bool {
+    path.exists() || sidecar_path(path).exists()
+}
+
 fn format_file_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
@@ -1704,4 +2426,91 @@ impl gpui::Render for ContentBrowserPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_panel(window, cx)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn unregistered_file_copy_and_move_avoid_collisions_and_preserve_sidecars() {
+        let root = std::env::temp_dir().join(format!(
+            "ignite_content_browser_{}_{}",
+            std::process::id(),
+            NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        let source_dir = root.join("source");
+        let target_dir = root.join("target");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+
+        let source_copy = source_dir.join("copy.txt");
+        std::fs::write(&source_copy, "copy data").unwrap();
+        std::fs::write(sidecar_path(&source_copy), "copy metadata").unwrap();
+        std::fs::write(target_dir.join("copy.txt"), "existing").unwrap();
+        move_or_copy_unregistered_file(&source_copy, &source_dir, &target_dir, false).unwrap();
+
+        let copied = target_dir.join("copy_Copy1.txt");
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "copy data");
+        assert_eq!(
+            std::fs::read_to_string(sidecar_path(&copied)).unwrap(),
+            "copy metadata"
+        );
+        assert!(source_copy.exists());
+
+        let source_move = source_dir.join("move.txt");
+        std::fs::write(&source_move, "move data").unwrap();
+        std::fs::write(sidecar_path(&source_move), "move metadata").unwrap();
+        std::fs::write(target_dir.join("move.txt"), "existing").unwrap();
+        move_or_copy_unregistered_file(&source_move, &source_dir, &target_dir, true).unwrap();
+
+        let moved = target_dir.join("move_Copy1.txt");
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "move data");
+        assert_eq!(
+            std::fs::read_to_string(sidecar_path(&moved)).unwrap(),
+            "move metadata"
+        );
+        assert!(!source_move.exists());
+        assert!(!sidecar_path(&source_move).exists());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recursive_folder_scan_keeps_empty_directories_and_skips_paired_sidecars() {
+        let root = std::env::temp_dir().join(format!(
+            "ignite_content_browser_{}_{}",
+            std::process::id(),
+            NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        let source = root.join("Folder");
+        let nested = source.join("Nested");
+        let empty = nested.join("Empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let top_asset = source.join("top.asset");
+        let nested_file = nested.join("nested.txt");
+        std::fs::write(&top_asset, "asset").unwrap();
+        std::fs::write(sidecar_path(&top_asset), "metadata").unwrap();
+        std::fs::write(&nested_file, "nested").unwrap();
+
+        let target = root.join("target");
+        std::fs::create_dir_all(target.join("Folder")).unwrap();
+        let destination = unique_directory_destination(&source, &target).unwrap();
+        assert_eq!(destination.file_name().unwrap(), "Folder_Copy1");
+
+        let mut directories = Vec::new();
+        let mut files = Vec::new();
+        collect_directory_contents(&source, &source, &mut directories, &mut files).unwrap();
+        assert!(directories.contains(&PathBuf::from("Nested")));
+        assert!(directories.contains(&PathBuf::from("Nested/Empty")));
+        assert!(files.contains(&top_asset));
+        assert!(files.contains(&nested_file));
+        assert_eq!(files.len(), 2);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
 }

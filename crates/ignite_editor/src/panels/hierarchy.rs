@@ -508,6 +508,8 @@ impl HierarchyPanel {
                 ov.borrow_mut().open_context_menu(pos, items);
                 notify_overlay_views(cx);
             }),
+            drop_inside_label: "Reparent",
+            drop_root_label: "Drop here to move to Scene Root",
             on_drop: Some(Rc::new(move |dragged_ids, target_uid, drop_pos, _, cx| {
                 let drop_code = match drop_pos {
                     crate::ui::tree_view::DropPosition::Above => 0,

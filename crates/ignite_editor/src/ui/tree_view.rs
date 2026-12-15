@@ -147,6 +147,8 @@ pub struct TreeCallbacks {
     pub on_toggle_visibility: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
     pub on_activate: Rc<dyn Fn(u64, &mut Window, &mut App)>,
     pub on_context_menu: Rc<dyn Fn(Option<u64>, Point<Pixels>, &mut Window, &mut App)>,
+    pub drop_inside_label: &'static str,
+    pub drop_root_label: &'static str,
     pub on_drop: Option<Rc<dyn Fn(Vec<u64>, u64, DropPosition, &mut Window, &mut App)>>,
     pub on_drop_root: Option<Rc<dyn Fn(Vec<u64>, &mut Window, &mut App)>>,
     pub on_rename_commit: Option<Rc<dyn Fn(u64, String, &mut Window, &mut App)>>,
@@ -215,7 +217,7 @@ pub fn render_tree_view(
         } else {
             collect_drag_and_descendants(&ordered_for_list, &depths_for_list, &dragging_set)
         };
-        let is_dragging = !dragging_set.is_empty();
+        let is_dragging = !dragging_set.is_empty() && cbs_list.on_drop.is_some();
         drop(st);
 
         for idx in range {
@@ -444,7 +446,7 @@ pub fn render_tree_view(
                         .bg(c(DROP_LINE))
                         .text_size(font_xs())
                         .text_color(c(PRIMARY_FG))
-                        .child("Reparent"),
+                        .child(cbs_list.drop_inside_label),
                 );
             } else if row_drop == Some(DropPosition::Above) {
                 item = item.child(
@@ -509,7 +511,9 @@ pub fn render_tree_view(
     let ordered_up_bg = ordered_ids;
     let depths_move_bg = row_depths.clone();
     let depths_up_bg = row_depths;
+    let cbs_move = cbs.clone();
     let cbs_up = cbs.clone();
+    let drop_root_label = cbs.drop_root_label;
     let root_drop_active = {
         let st = state.borrow();
         st.dragging_ids.is_some() && st.drop_target.is_none() && cbs.on_drop_root.is_some()
@@ -535,21 +539,24 @@ pub fn render_tree_view(
                 notify_editor_views(EditorViewKind::ContentBrowser, cx);
                 return;
             }
-            if let Some(start) = st.drag_start_pos {
-                let dx = f32::from(ev.position.x - start.x);
-                let dy = f32::from(ev.position.y - start.y);
-                if st.dragging_ids.is_none() && (dx * dx + dy * dy) > 25.0 {
-                    if let Some(anchor) = st.drag_anchor_uid {
-                        let list: Vec<u64> = if st.selected.contains(&anchor) {
-                            ordered_move_bg
-                                .iter()
-                                .copied()
-                                .filter(|id| st.selected.contains(id))
-                                .collect()
-                        } else {
-                            vec![anchor]
-                        };
-                        st.dragging_ids = Some(if list.is_empty() { vec![anchor] } else { list });
+            if cbs_move.on_drop.is_some() {
+                if let Some(start) = st.drag_start_pos {
+                    let dx = f32::from(ev.position.x - start.x);
+                    let dy = f32::from(ev.position.y - start.y);
+                    if st.dragging_ids.is_none() && (dx * dx + dy * dy) > 25.0 {
+                        if let Some(anchor) = st.drag_anchor_uid {
+                            let list: Vec<u64> = if st.selected.contains(&anchor) {
+                                ordered_move_bg
+                                    .iter()
+                                    .copied()
+                                    .filter(|id| st.selected.contains(id))
+                                    .collect()
+                            } else {
+                                vec![anchor]
+                            };
+                            st.dragging_ids =
+                                Some(if list.is_empty() { vec![anchor] } else { list });
+                        }
                     }
                 }
             }
@@ -575,7 +582,15 @@ pub fn render_tree_view(
             let cached_target = st.drop_target.take();
             let raw_hit = if dragged.is_some() {
                 resolve_drop_from_position(ev.position, &ordered_up_bg, &st.row_bounds)
-                    .or(cached_target)
+                    .or_else(|| {
+                        let px = f32::from(ev.position.x);
+                        let inside_tree_x = st.row_bounds.values().any(|bounds| {
+                            let left = f32::from(bounds.origin.x);
+                            let right = left + f32::from(bounds.size.width);
+                            px >= left && px <= right
+                        });
+                        inside_tree_x.then_some(cached_target).flatten()
+                    })
             } else {
                 None
             };
@@ -628,7 +643,7 @@ pub fn render_tree_view(
                     .text_size(font_xs())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(c(TEXT))
-                    .child("Drop here to move to Scene Root"),
+                    .child(drop_root_label),
             )
         })
         .when_some(v_scrollbar, |d, sb| d.child(sb))
@@ -641,8 +656,11 @@ fn resolve_drop_from_position(
     row_bounds: &HashMap<u64, Bounds<Pixels>>,
 ) -> Option<(u64, DropPosition)> {
     let py = f32::from(pos.y);
+    let px = f32::from(pos.x);
     let mut min_top = f32::MAX;
     let mut max_bottom = f32::MIN;
+    let mut min_left = f32::MAX;
+    let mut max_right = f32::MIN;
     let mut closest: Option<(u64, f32, Bounds<Pixels>)> = None;
 
     for &uid in ordered_ids {
@@ -655,9 +673,13 @@ fn resolve_drop_from_position(
         }
         let top = f32::from(b.origin.y);
         let bottom = top + h;
+        let left = f32::from(b.origin.x);
+        let right = left + f32::from(b.size.width);
         min_top = min_top.min(top);
         max_bottom = max_bottom.max(bottom);
-        if py >= top && py <= bottom {
+        min_left = min_left.min(left);
+        max_right = max_right.max(right);
+        if px >= left && px <= right && py >= top && py <= bottom {
             return Some((uid, compute_drop_position(py - top, h)));
         }
         let dist = if py < top { top - py } else { py - bottom };
@@ -666,7 +688,7 @@ fn resolve_drop_from_position(
         }
     }
 
-    if py >= min_top && py <= max_bottom {
+    if px >= min_left && px <= max_right && py >= min_top && py <= max_bottom {
         if let Some((uid, _, b)) = closest {
             let h = f32::from(b.size.height).max(ROW_H);
             return Some((uid, compute_drop_position(py - f32::from(b.origin.y), h)));
@@ -727,6 +749,10 @@ mod tests {
         );
         assert_eq!(
             resolve_drop_from_position(gpui::point(px(50.0), px(90.0)), &[1, 2, 3], &bounds),
+            None
+        );
+        assert_eq!(
+            resolve_drop_from_position(gpui::point(px(240.0), px(33.0)), &[1, 2, 3], &bounds),
             None
         );
 
