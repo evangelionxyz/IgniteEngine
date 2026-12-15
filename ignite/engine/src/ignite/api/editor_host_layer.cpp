@@ -4463,6 +4463,7 @@ namespace ignite
                     {
                         reimported->handle = AssetHandle(handle);
                         am->AssignAsset(AssetHandle(handle), reimported);
+                        ThumbnailGenerator::Get().InvalidateThumbnail(m_ActiveProject.get(), AssetHandle(handle), importMeta.filepath);
                         ed.asset = reimported;
                         ed.dirty = false;
                         reimported->SetDirtyFlag(false);

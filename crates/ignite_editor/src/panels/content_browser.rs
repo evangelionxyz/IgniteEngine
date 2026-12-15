@@ -76,6 +76,7 @@ pub struct ContentBrowserPanel {
     on_open_asset: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
     last_scene_rev: u64,
     scene_thumb_wait: u8,
+    pending_thumb_poll: bool,
 }
 
 impl ContentBrowserPanel {
@@ -113,6 +114,7 @@ impl ContentBrowserPanel {
             on_open_asset: None,
             last_scene_rev: 0,
             scene_thumb_wait: 0,
+            pending_thumb_poll: false,
         };
         panel.sync_project_root();
         panel
@@ -287,6 +289,10 @@ impl ContentBrowserPanel {
         0
     }
 
+    pub fn has_pending_thumbnails(&self) -> bool {
+        self.pending_thumb_poll
+    }
+
     fn get_or_poll_thumbnail(&mut self, handle: u64) -> Option<Arc<RenderImage>> {
         if handle == 0 {
             return None;
@@ -305,7 +311,10 @@ impl ContentBrowserPanel {
                     None
                 }
             }
-            Ok(None) => None, // still pending in ThumbnailGenerator
+            Ok(None) => {
+                self.pending_thumb_poll = true;
+                None // still pending in ThumbnailGenerator / AssetWorker
+            }
             Err(()) => {
                 self.thumb_cache.insert(handle, None);
                 None
@@ -609,6 +618,7 @@ impl ContentBrowserPanel {
             }
         }
 
+        self.pending_thumb_poll = false;
         let tile_metas: Vec<(AssetEntry, u64, Option<Arc<RenderImage>>, String, String)> = visible_entries
             .iter()
             .map(|e| {
@@ -1255,7 +1265,7 @@ impl ContentBrowserPanel {
                                             .justify_center()
                                             .overflow_hidden()
                                             .when_some(thumb_opt, |d, rimg| {
-                                                d.child(img(rimg).size_full().object_fit(ObjectFit::Cover))
+                                                d.child(img(rimg).size_full().object_fit(ObjectFit::Contain))
                                             })
                                             .when(!entry.is_dir && resolve_thumb_missing(asset_handle, &self.thumb_cache), |d| {
                                                 d.child(lucide_icon(

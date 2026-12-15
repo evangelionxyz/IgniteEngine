@@ -239,11 +239,16 @@ impl EditorWorkspace {
 
         let ws_weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |win, cx| {
+            let mut floats = Vec::new();
             if let Some(ws) = ws_weak.upgrade() {
                 ws.update(cx, |this, _| {
                     this.persist_all_state(Some(win));
                     this.closing = true;
+                    floats.extend(this.floating_windows.drain().map(|(_, h)| h));
                 });
+            }
+            for fh in floats {
+                let _ = fh.update(cx, |_, fw, _| fw.remove_window());
             }
             true
         });
@@ -807,6 +812,12 @@ impl EditorWorkspace {
         }
 
         self.viewport_panel.update(cx, |_, cx| cx.notify());
+        let cb_list: Vec<_> = self.content_browsers.values().cloned().collect();
+        for cb in cb_list {
+            if cb.read(cx).has_pending_thumbnails() {
+                cb.update(cx, |_, cx| cx.notify());
+            }
+        }
         let float_handles: Vec<_> = self.floating_windows.values().copied().collect();
         for fh in float_handles {
             let _ = fh.update(cx, |_, _, cx| cx.notify());

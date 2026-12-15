@@ -26,6 +26,8 @@
 #include "ignite/scene/entity_rename_command.hpp"
 #include "ignite/scene/entity_command_manager.hpp"
 #include "ignite/asset/asset_importer.hpp"
+#include "ignite/asset/asset_worker.hpp"
+#include "ignite/graphics/texture.hpp"
 #include "ignite/graphics/thumbnail_generator.hpp"
 #include "ignite/serializer/binary_serializer.hpp"
 #include "ignite/net/network_manager.hpp"
@@ -3075,7 +3077,8 @@ IGN_API int Ignite_Asset_GetThumbnailRGBA(uint64_t handle, uint8_t *outPixels, i
     const ignite::AssetHandle h(handle);
     const auto &meta = am->GetMetaData(h);
     const bool isSceneThumb = (meta.type == ignite::AssetType::Scene);
-    if (!isSceneThumb && !ignite::ThumbnailGenerator::IsSupportedAssetType(meta.type))
+    const bool isTextureThumb = (meta.type == ignite::AssetType::Texture);
+    if (!isSceneThumb && !isTextureThumb && !ignite::ThumbnailGenerator::IsSupportedAssetType(meta.type))
         return -1;
 
     std::filesystem::path fullPath = meta.filepath.is_absolute()
@@ -3114,6 +3117,76 @@ IGN_API int Ignite_Asset_GetThumbnailRGBA(uint64_t handle, uint8_t *outPixels, i
         if (s_ThumbPendingHandles.contains(handle))
             return 0;
         s_ThumbPendingHandles.insert(handle);
+    }
+
+    if (isTextureThumb)
+    {
+        ignite::AssetWorker::SubmitBackgroundJob([handle, fullPath, cachePath, srcTs]()
+        {
+            constexpr int kChannels = 4;
+            constexpr int kMaxDim = 128;
+            int srcW = 0, srcH = 0, channelsOut = 0;
+            std::vector<uint8_t> srcPixels;
+
+            if (ignite::texture_utils::IsExrFile(fullPath))
+            {
+                nri::Format fmt = nri::Format::RGBA8_UNORM;
+                ignite::texture_utils::LoadEXRTexture(fullPath, srcW, srcH, fmt, srcPixels);
+            }
+            else if (uint8_t *raw = stbi_load(fullPath.string().c_str(), &srcW, &srcH, &channelsOut, kChannels))
+            {
+                if (srcW > 0 && srcH > 0)
+                {
+                    const size_t totalBytes = static_cast<size_t>(srcW) * static_cast<size_t>(srcH) * kChannels;
+                    srcPixels.assign(raw, raw + totalBytes);
+                }
+                stbi_image_free(raw);
+            }
+
+            if (srcW > 0 && srcH > 0
+                && srcPixels.size() >= static_cast<size_t>(srcW) * static_cast<size_t>(srcH) * kChannels)
+            {
+                int destW = srcW;
+                int destH = srcH;
+                if (srcW > kMaxDim || srcH > kMaxDim)
+                {
+                    if (srcW >= srcH)
+                    {
+                        destW = kMaxDim;
+                        destH = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(srcH) * kMaxDim / srcW)));
+                    }
+                    else
+                    {
+                        destH = kMaxDim;
+                        destW = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(srcW) * kMaxDim / srcH)));
+                    }
+                }
+
+                std::vector<uint8_t> destPixels;
+                if (destW == srcW && destH == srcH)
+                {
+                    destPixels = std::move(srcPixels);
+                }
+                else
+                {
+                    destPixels.resize(static_cast<size_t>(destW) * static_cast<size_t>(destH) * kChannels);
+                    ignite::texture_utils::DownSample(srcPixels.data(), destPixels.data(), srcW, srcH, destW, destH, kChannels);
+                }
+
+                ignite::ThumbnailBinaryData bin{};
+                bin.width = static_cast<uint32_t>(destW);
+                bin.height = static_cast<uint32_t>(destH);
+                bin.channels = kChannels;
+                bin.sourceTimestamp = srcTs;
+                bin.assetHandle = handle;
+                bin.pixels = std::move(destPixels);
+                ignite::BinarySerializer::SerializeThumbnail(bin, cachePath);
+            }
+
+            std::lock_guard<std::mutex> lock(s_ThumbPendingMutex);
+            s_ThumbPendingHandles.erase(handle);
+        });
+        return 0;
     }
 
     ignite::ThumbnailRequest req;
