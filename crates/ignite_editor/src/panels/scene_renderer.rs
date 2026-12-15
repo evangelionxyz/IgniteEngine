@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Scene renderer diagnostics, rendering options, and GI controls.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -30,6 +32,7 @@ enum RendererTab {
     Shaders,
 }
 
+/// Scene renderer settings and diagnostic panel.
 pub struct SceneRendererPanel {
     entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
@@ -38,6 +41,7 @@ pub struct SceneRendererPanel {
 }
 
 impl SceneRendererPanel {
+    /// Creates a renderer panel backed by the shared engine bridge.
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
             entity_id: None,
@@ -47,10 +51,12 @@ impl SceneRendererPanel {
         }
     }
 
+    /// Reports whether the renderer diagnostics tab is selected.
     pub fn is_stats_tab(&self) -> bool {
         self.tab == RendererTab::Statistics
     }
 
+    /// Renders renderer settings, GI controls, or GPU diagnostics.
     pub fn render_panel(
         &mut self,
         _window: &mut Window,

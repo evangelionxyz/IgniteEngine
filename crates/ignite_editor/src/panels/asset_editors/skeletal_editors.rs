@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Skeletal animation, skeleton, montage, and skeletal mesh editor views.
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -29,6 +31,7 @@ use crate::ui::theme::{
     RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
+/// Transient selection and timeline state for skeletal asset editors.
 pub struct SkeletalUiState {
     pub selected_joint: Option<i64>,
     pub collapsed_joints: HashSet<i64>,
@@ -287,6 +290,7 @@ fn render_joint_tree(
         .into_any_element()
 }
 
+/// Renders skeletal mesh metadata and associated mesh settings.
 pub fn render_skeletal_mesh_editor(
     handle: u64,
     data: &Value,
@@ -391,6 +395,7 @@ pub fn render_skeletal_mesh_editor(
     }
 }
 
+/// Renders the bone hierarchy and skeleton asset controls.
 pub fn render_skeleton_editor(
     handle: u64,
     data: &Value,
@@ -620,6 +625,7 @@ pub fn render_skeleton_editor(
     }
 }
 
+/// Renders the skeletal animation clip and its timeline controls.
 pub fn render_skeletal_animation_editor(
     handle: u64,
     data: &Value,
@@ -813,6 +819,7 @@ pub fn render_skeletal_animation_editor(
     }
 }
 
+/// Renders animation montage sections and their timing properties.
 pub fn render_animation_montage_editor(
     handle: u64,
     data: &Value,
@@ -1063,6 +1070,7 @@ pub fn render_animation_montage_editor(
     }
 }
 
+/// Renders the timeline-only view for a skeletal animation asset.
 pub fn render_skeletal_timeline_only(
     handle: u64,
     data: &Value,

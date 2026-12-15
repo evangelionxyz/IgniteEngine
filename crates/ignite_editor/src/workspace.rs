@@ -1,3 +1,5 @@
+//! Main editor workspace composition, panel docking, and editor event routing.
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -85,6 +87,7 @@ fn read_prefab_isolation_tuple(eng: &EngineBridge) -> (bool, String) {
     (active, name)
 }
 
+/// Timeline panel wrapper that follows the currently selected animation asset.
 pub struct AnimTimelinePanel {
     engine: Rc<RefCell<EngineBridge>>,
     asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
@@ -92,6 +95,7 @@ pub struct AnimTimelinePanel {
 }
 
 impl AnimTimelinePanel {
+    /// Creates a timeline panel connected to the shared engine bridge.
     pub fn new(
         engine: Rc<RefCell<EngineBridge>>,
         asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
@@ -103,6 +107,7 @@ impl AnimTimelinePanel {
         }
     }
 
+    /// Changes the animation asset whose timeline is displayed.
     pub fn set_target_handle(&mut self, handle: Option<u64>) {
         self.target_handle = handle;
     }
@@ -180,6 +185,7 @@ struct ActiveTabDrag {
     hover_target: Option<DockDropTarget>,
 }
 
+/// Root GPUI view coordinating editor panels, layout, and engine state.
 pub struct EditorWorkspace {
     entity_id: EntityId,
     engine: Rc<RefCell<EngineBridge>>,
@@ -238,6 +244,7 @@ pub struct EditorWorkspace {
 }
 
 impl EditorWorkspace {
+    /// Constructs the editor workspace and optionally opens a startup project.
     pub fn new(
         window: &mut Window,
         startup_project: Option<String>,
@@ -576,6 +583,7 @@ impl EditorWorkspace {
         }
     }
 
+    /// Opens an asset in its matching editor tab, focusing an existing tab if possible.
     pub fn open_asset_editor(&mut self, handle: u64, cx: &mut Context<Self>) {
         if handle == 0 {
             return;
@@ -651,6 +659,7 @@ impl EditorWorkspace {
         cx.notify();
     }
 
+    /// Returns the visible Inspector panel identifier, if one is docked.
     pub(crate) fn inspector_panel_id(&self) -> Option<PanelId> {
         let mut panels = Vec::new();
         self.active_workspace().root.collect_panels(&mut panels);
@@ -663,6 +672,7 @@ impl EditorWorkspace {
             })
     }
 
+    /// Resolves a panel's current title, including live asset-editor names.
     pub(crate) fn panel_title_for(&self, panel: PanelId, cx: &App) -> String {
         match panel {
             PanelId::AssetEditor(h) => {
@@ -681,6 +691,7 @@ impl EditorWorkspace {
         }
     }
 
+    /// Opens a panel in a detached window while preserving its dock origin.
     pub(crate) fn float_panel(
         &mut self,
         panel: PanelId,
@@ -1525,6 +1536,7 @@ impl EditorWorkspace {
         cx.notify();
     }
 
+    /// Commits outstanding Inspector number edits before routing other input.
     pub(crate) fn commit_inspector_numeric_edits(&self, cx: &mut App) {
         let insp_list: Vec<_> = self.inspectors.values().cloned().collect();
         for insp in insp_list {
@@ -1534,6 +1546,7 @@ impl EditorWorkspace {
         }
     }
 
+    /// Routes a root-window pointer move to an active Inspector scrub.
     pub(crate) fn handle_inspector_scrub_move(&self, ev: &MouseMoveEvent, cx: &mut App) {
         let insp_list: Vec<_> = self
             .inspectors
@@ -1546,6 +1559,7 @@ impl EditorWorkspace {
         }
     }
 
+    /// Ends an Inspector scrub when the root window receives mouse-up.
     pub(crate) fn handle_inspector_scrub_up(&self, window: &mut Window, cx: &mut App) {
         let insp_list: Vec<_> = self.inspectors.values().cloned().collect();
         for insp in insp_list {
@@ -1780,6 +1794,7 @@ impl EditorWorkspace {
         )
     }
 
+    /// Dispatches a panel identifier to its corresponding panel view.
     pub(crate) fn render_panel_content(
         &mut self,
         panel: PanelId,

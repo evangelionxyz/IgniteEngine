@@ -1,10 +1,13 @@
 #![allow(dead_code)]
 
+//! Dock tree model and operations for arranging panels and tab groups.
+
 use serde::{Deserialize, Serialize};
 
 use crate::ui::icons::Icon;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Stable identifier for a built-in or asset-specific editor panel.
 pub enum PanelId {
     Viewport,
     Hierarchy,
@@ -20,6 +23,7 @@ pub enum PanelId {
 }
 
 impl PanelId {
+    /// Returns the title shown in the panel tab.
     pub fn title(&self) -> String {
         match self {
             PanelId::Viewport => "Viewport".to_string(),
@@ -38,6 +42,7 @@ impl PanelId {
         }
     }
 
+    /// Returns the icon associated with this panel.
     pub fn icon(&self) -> Icon {
         match self {
             PanelId::Viewport => Icon::Box,
@@ -54,22 +59,26 @@ impl PanelId {
         }
     }
 
+    /// Reports whether this panel is transient and should not persist in layouts.
     pub fn is_ephemeral(&self) -> bool {
         matches!(self, PanelId::AssetEditor(_))
     }
 
+    /// Reports whether the user may close this panel.
     pub fn can_close(&self) -> bool {
         !matches!(self, PanelId::Viewport)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Orientation used to divide a dock node into child regions.
 pub enum SplitAxis {
     Horizontal,
     Vertical,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Edge or center region targeted by a panel drop.
 pub enum DockDropZone {
     Left,
     Right,
@@ -79,12 +88,14 @@ pub enum DockDropZone {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Destination group or root edge for a dock-and-drop operation.
 pub enum DockDropTarget {
     Group(u64, DockDropZone),
     Root(DockDropZone),
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// Saved location metadata used to restore a panel after it is floated.
 pub struct DockOrigin {
     pub group_id: u64,
     pub tab_index: usize,
@@ -93,12 +104,14 @@ pub struct DockOrigin {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A dock-tree child and its proportional share of the parent region.
 pub struct DockChild {
     pub weight: f32,
     pub node: DockNode,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Recursive representation of split regions and tab groups in a workspace.
 pub enum DockNode {
     Split {
         axis: SplitAxis,
@@ -112,12 +125,14 @@ pub enum DockNode {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Named dock tree representing one editor workspace.
 pub struct WorkspaceLayout {
     pub name: String,
     pub root: DockNode,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Persistable editor window geometry and collection of named workspaces.
 pub struct EditorLayoutConfig {
     pub version: u32,
     pub window_x: Option<f32>,
@@ -145,6 +160,7 @@ impl Default for EditorLayoutConfig {
 }
 
 impl WorkspaceLayout {
+    /// Creates the standard layout with hierarchy, viewport, Inspector, and browser panels.
     pub fn default_workspace(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -196,6 +212,7 @@ impl WorkspaceLayout {
         }
     }
 
+    /// Creates a layout that gives the scene viewport more space.
     pub fn wide_viewport_workspace(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -257,6 +274,7 @@ impl WorkspaceLayout {
 }
 
 impl DockNode {
+    /// Returns the largest tab-group identifier present in the dock tree.
     pub fn max_group_id(&self) -> u64 {
         match self {
             DockNode::Tabs { id, .. } => *id,
@@ -266,6 +284,7 @@ impl DockNode {
         }
     }
 
+    /// Tests whether a panel appears anywhere in this workspace.
     pub fn contains_panel(&self, panel: PanelId) -> bool {
         match self {
             DockNode::Tabs { tabs, .. } => tabs.contains(&panel),
@@ -275,6 +294,7 @@ impl DockNode {
         }
     }
 
+    /// Appends all panels in tree traversal order.
     pub fn collect_panels(&self, out: &mut Vec<PanelId>) {
         match self {
             DockNode::Tabs { tabs, .. } => out.extend(tabs.iter().copied()),
@@ -286,6 +306,7 @@ impl DockNode {
         }
     }
 
+    /// Counts panel tabs, including repeated panel kinds with distinct identifiers.
     pub fn panel_count(&self) -> usize {
         match self {
             DockNode::Tabs { tabs, .. } => tabs.len(),
@@ -293,6 +314,7 @@ impl DockNode {
         }
     }
 
+    /// Appends every tab-group identifier in tree traversal order.
     pub fn collect_group_ids(&self, out: &mut Vec<u64>) {
         match self {
             DockNode::Tabs { id, .. } => out.push(*id),
@@ -304,6 +326,7 @@ impl DockNode {
         }
     }
 
+    /// Reassigns duplicate tab-group identifiers so each group is uniquely addressable.
     pub fn ensure_unique_group_ids(&mut self) {
         fn reassign(node: &mut DockNode, seen: &mut std::collections::HashSet<u64>, next_id: &mut u64) {
             match node {
@@ -329,6 +352,7 @@ impl DockNode {
         reassign(self, &mut seen, &mut next_id);
     }
 
+    /// Selects the group containing `panel` and makes that panel its active tab.
     pub fn focus_panel(&mut self, panel: PanelId) -> bool {
         match self {
             DockNode::Tabs { tabs, active, .. } => {
@@ -345,6 +369,7 @@ impl DockNode {
         }
     }
 
+    /// Changes the active tab index of the group with the supplied identifier.
     pub fn set_active_tab(&mut self, group_id: u64, index: usize) -> bool {
         match self {
             DockNode::Tabs { id, tabs, active } => {
@@ -361,6 +386,7 @@ impl DockNode {
         }
     }
 
+    /// Removes a panel from the tree and repairs affected active-tab indices.
     pub fn remove_panel(&mut self, panel: PanelId) -> bool {
         let removed = self.remove_panel_raw(panel);
         if removed {
@@ -394,6 +420,7 @@ impl DockNode {
         }
     }
 
+    /// Reports whether pruning leaves no panels in the workspace.
     pub fn is_empty(&self) -> bool {
         match self {
             DockNode::Tabs { tabs, .. } => tabs.is_empty(),
@@ -401,6 +428,7 @@ impl DockNode {
         }
     }
 
+    /// Removes empty groups and collapses redundant splits after tree mutations.
     pub fn prune(&mut self) {
         if let DockNode::Split { children, .. } = self {
             for ch in children.iter_mut() {
@@ -423,6 +451,7 @@ impl DockNode {
         }
     }
 
+    /// Moves a panel to a selected group or edge drop target.
     pub fn move_panel_to(
         &mut self,
         panel: PanelId,
@@ -448,6 +477,7 @@ impl DockNode {
         inserted
     }
 
+    /// Docks a panel against the root tree at the requested edge.
     pub fn dock_at_root(
         &mut self,
         panel: PanelId,
@@ -521,6 +551,7 @@ impl DockNode {
         true
     }
 
+    /// Captures the panel's group, tab position, siblings, and split context.
     pub fn capture_dock_origin(&self, panel: PanelId) -> Option<DockOrigin> {
         fn visit(node: &DockNode, panel: PanelId) -> Option<DockOrigin> {
             match node {
@@ -560,6 +591,7 @@ impl DockNode {
         visit(self, panel)
     }
 
+    /// Restores a previously captured panel location where the saved anchors remain.
     pub fn restore_dock_origin(
         &mut self,
         panel: PanelId,
@@ -626,6 +658,7 @@ impl DockNode {
         }
     }
 
+    /// Finds the tab-group identifier containing a panel.
     pub fn group_id_for_panel(&self, panel: PanelId) -> Option<u64> {
         match self {
             DockNode::Tabs { id, tabs, .. } => {
@@ -664,6 +697,7 @@ impl DockNode {
         }
     }
 
+    /// Inserts a panel into an existing tab group at the requested position.
     pub fn insert_into_group(
         &mut self,
         panel: PanelId,
@@ -720,6 +754,7 @@ impl DockNode {
         }
     }
 
+    /// Adds a missing panel to a suitable fallback group.
     pub fn add_panel_fallback(&mut self, panel: PanelId) -> bool {
         if self.focus_panel(panel) {
             return true;
@@ -748,6 +783,7 @@ impl DockNode {
 
     /// Adds `new_tab` into the tab group that contains `anchor` (falling back to `add_panel_fallback`),
     /// and focuses it. Used to dock Asset Editor tabs into the main center tab group alongside Viewport.
+    /// Opens `new_tab` next to `anchor` in the same tab group.
     pub fn open_tab_with(&mut self, anchor: PanelId, new_tab: PanelId) -> bool {
         if self.focus_panel(new_tab) {
             return true;
@@ -776,6 +812,7 @@ impl DockNode {
     }
 
     /// Removes ephemeral panels (like AssetEditor tabs) before saving `EditorLayout.ign`.
+    /// Removes transient panels that should not be included in saved layouts.
     pub fn strip_ephemeral(&mut self) {
         self.strip_ephemeral_raw();
         self.prune();
@@ -797,6 +834,7 @@ impl DockNode {
         }
     }
 
+    /// Adjusts the relative weight of a split using its path and splitter index.
     pub fn adjust_split(&mut self, path: &[usize], splitter_idx: usize, delta_weight: f32) {
         if path.is_empty() {
             if let DockNode::Split { children, .. } = self {

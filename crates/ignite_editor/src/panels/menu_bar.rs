@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Main menu commands, overlays, and menu-trigger geometry.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -23,6 +25,7 @@ use crate::ui::theme::{
 use crate::ui::tooltip::TooltipExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Top-level menu group displayed by the editor.
 pub enum TopMenu {
     File,
     Edit,
@@ -32,6 +35,7 @@ pub enum TopMenu {
 }
 
 impl TopMenu {
+    /// Ordered set of menus shown across the menu bar.
     pub const ALL: [TopMenu; 5] = [
         TopMenu::File,
         TopMenu::Edit,
@@ -40,6 +44,7 @@ impl TopMenu {
         TopMenu::Script,
     ];
 
+    /// Returns this menu's position in [`TopMenu::ALL`].
     pub fn index(self) -> usize {
         match self {
             TopMenu::File => 0,
@@ -50,6 +55,7 @@ impl TopMenu {
         }
     }
 
+    /// Returns the visible label for this menu.
     pub fn label(self) -> &'static str {
         match self {
             TopMenu::File => "File",
@@ -62,6 +68,7 @@ impl TopMenu {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// Command dispatched from a menu item to the workspace.
 pub enum MenuCommand {
     NewScene,
     OpenScene,
@@ -103,13 +110,16 @@ pub enum MenuCommand {
     RebuildScript,
 }
 
+/// Shared bounds recorded for the five top-level menu triggers.
 pub type MenuTriggerBounds = Rc<RefCell<[Bounds<Pixels>; 5]>>;
 
+/// Creates an empty set of tracked menu-trigger bounds.
 pub fn new_menu_trigger_bounds() -> MenuTriggerBounds {
     Rc::new(RefCell::new([Bounds::default(); 5]))
 }
 
 #[derive(Clone)]
+/// State used to enable and display menu dropdown options.
 pub struct DropdownContext {
     pub has_project: bool,
     pub can_undo: bool,
@@ -124,6 +134,7 @@ pub struct DropdownContext {
 }
 
 #[derive(Clone)]
+/// Render-time project, panel, and interaction state for menu overlays.
 pub struct MenuBarOverlayContext {
     pub has_project: bool,
     pub can_undo: bool,
@@ -167,6 +178,7 @@ impl From<&DropdownContext> for MenuBarOverlayContext {
     }
 }
 
+/// Builds the actionable menu rows for one top-level menu.
 pub fn build_top_menu_items(
     menu: TopMenu,
     info: &MenuBarOverlayContext,
@@ -390,6 +402,7 @@ pub fn build_top_menu_items(
     }
 }
 
+/// Renders the context-aware menu overlay opened from the menu bar.
 pub fn render_menu_bar_overlay(
     engine: &Rc<RefCell<EngineBridge>>,
     overlay: &Rc<RefCell<OverlayState>>,
@@ -777,6 +790,7 @@ pub fn render_menu_bar_overlay(
 }
 
 // Legacy wrapper preserved during incremental transition before workspace.rs updates in M2.
+/// Renders the editor's top-level menu bar and tracks menu trigger bounds.
 pub fn render_menu_bar<V: 'static>(
     engine: &Rc<RefCell<EngineBridge>>,
     open_menu: Option<TopMenu>,
@@ -932,6 +946,7 @@ fn transport_btn(
         .child(label)
 }
 
+/// Renders a dropdown menu and sends selected commands to the workspace.
 pub fn render_menu_dropdown<V: 'static>(
     menu: TopMenu,
     info: DropdownContext,

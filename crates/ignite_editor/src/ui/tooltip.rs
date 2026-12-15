@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Tooltip extension and hover-delay behavior for editor elements.
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -21,6 +23,7 @@ thread_local! {
     static ACTIVE_TOOLTIP: RefCell<Option<ActiveTooltip>> = const { RefCell::new(None) };
 }
 
+/// Makes a tooltip active and reports whether its displayed state changed.
 pub fn show_tooltip(tag: &str, text: &str, trigger: Bounds<Pixels>) -> bool {
     if text.is_empty() {
         return false;
@@ -41,6 +44,7 @@ pub fn show_tooltip(tag: &str, text: &str, trigger: Bounds<Pixels>) -> bool {
     })
 }
 
+/// Updates the trigger geometry if the active tooltip belongs to `tag`.
 pub fn update_tooltip_bounds_if_active(tag: &str, trigger: Bounds<Pixels>) {
     ACTIVE_TOOLTIP.with(|cell| {
         if let Some(tip) = cell.borrow_mut().as_mut() {
@@ -51,10 +55,12 @@ pub fn update_tooltip_bounds_if_active(tag: &str, trigger: Bounds<Pixels>) {
     });
 }
 
+/// Clears the active tooltip and reports whether one was present.
 pub fn clear_tooltip() -> bool {
     ACTIVE_TOOLTIP.with(|cell| cell.borrow_mut().take().is_some())
 }
 
+/// Clears the active tooltip only when it belongs to `tag`.
 pub fn clear_tooltip_tag(tag: &str) -> bool {
     ACTIVE_TOOLTIP.with(|cell| {
         let should_clear = cell.borrow().as_ref().is_some_and(|t| t.tag == tag);
@@ -67,10 +73,12 @@ pub fn clear_tooltip_tag(tag: &str) -> bool {
     })
 }
 
+/// Reports whether a tooltip is currently active.
 pub fn has_active_tooltip() -> bool {
     ACTIVE_TOOLTIP.with(|cell| cell.borrow().is_some())
 }
 
+/// Adds hover-driven tooltip behavior to a stateful GPUI element.
 pub fn with_tooltip(
     el: Stateful<gpui::Div>,
     tag: impl Into<String>,
@@ -112,7 +120,9 @@ pub fn with_tooltip(
         })
 }
 
+/// Convenience extension for adding a tooltip to a stateful GPUI element.
 pub trait TooltipExt: Sized {
+    /// Adds a tooltip to this element using a stable key and display text.
     fn with_tooltip(self, tag: impl Into<String>, text: impl Into<String>) -> Self;
 }
 
@@ -166,6 +176,7 @@ pub fn compute_tooltip_origin(
     gpui::point(px(left_x), px(centered_y))
 }
 
+/// Renders the active tooltip if its trigger has valid on-screen bounds.
 pub fn render_active_tooltip(viewport: Size<Pixels>, _cx: &App) -> Option<AnyElement> {
     let tip = ACTIVE_TOOLTIP.with(|cell| cell.borrow().clone())?;
     if f32::from(tip.trigger.size.width) <= 0.0 || f32::from(tip.trigger.size.height) <= 0.0 {

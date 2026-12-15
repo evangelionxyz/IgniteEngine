@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Shared asset-slot rendering and typed asset drag-and-drop handling.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -20,6 +22,7 @@ use crate::ui::theme::{
 };
 use crate::ui::tooltip::TooltipExt;
 
+/// Tests whether a dragged asset type is accepted by a slot's allowed types.
 pub fn drag_matches_types(
     path: &str,
     allowed_types: &[&str],
@@ -39,6 +42,7 @@ pub fn drag_matches_types(
 /// - Reveal button (`FolderOpen`) to navigate and select the asset inside Content Browser
 /// - Optional Clear button (`allow_clear`) to reset handle to `0`
 #[allow(clippy::too_many_arguments)]
+/// Renders an asset slot that accepts supported drag-and-drop assets.
 pub fn ui_asset_slot(
     id: impl Into<SharedString>,
     label: impl Into<String>,

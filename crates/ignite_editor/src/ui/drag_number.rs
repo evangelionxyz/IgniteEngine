@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Numeric text fields with drag scrubbing and shared pointer-edit tracking.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -32,12 +34,14 @@ struct GlobalScrub {
     apply: Rc<dyn Fn(f32, &mut App)>,
 }
 
+/// Text-input wrapper that supports horizontal drag-to-adjust editing.
 pub struct DragNumberInputView {
     pub input: Entity<TextInput>,
     _sub: Subscription,
 }
 
 impl DragNumberInputView {
+    /// Wraps an existing text input with numeric scrubbing behavior.
     pub fn new(input: Entity<TextInput>, cx: &mut gpui::Context<Self>) -> Self {
         let _sub = cx.observe(&input, |_, _, cx| cx.notify());
         Self { input, _sub }
@@ -109,12 +113,14 @@ fn parse_and_clamp(raw: &str, min_v: f32, max_v: f32, integer_mode: bool) -> Opt
     })
 }
 
+/// Cancels and clears the active global numeric edit.
 pub fn dismiss_global_numeric_edit() {
     GLOBAL_NUMERIC.with(|g| {
         g.borrow_mut().editing = None;
     });
 }
 
+/// Commits the active numeric edit and returns whether an edit was present.
 pub fn commit_global_numeric_edit(cx: &mut App) -> bool {
     let session = GLOBAL_NUMERIC.with(|g| g.borrow_mut().editing.take());
     if let Some(s) = session {
@@ -128,6 +134,7 @@ pub fn commit_global_numeric_edit(cx: &mut App) -> bool {
     false
 }
 
+/// Reports whether the global numeric editor currently owns focus.
 pub fn is_global_numeric_focused(window: &Window, cx: &App) -> bool {
     GLOBAL_NUMERIC.with(|g| {
         g.borrow()
@@ -137,6 +144,7 @@ pub fn is_global_numeric_focused(window: &Window, cx: &App) -> bool {
     })
 }
 
+/// Updates the active numeric value while the pointer is being dragged.
 pub fn handle_global_numeric_mouse_move(ev: &MouseMoveEvent, cx: &mut App) -> bool {
     if ev.pressed_button != Some(MouseButton::Left) {
         let taken = GLOBAL_NUMERIC.with(|g| g.borrow_mut().active_scrub.take());
@@ -179,6 +187,7 @@ pub fn handle_global_numeric_mouse_move(ev: &MouseMoveEvent, cx: &mut App) -> bo
     }
 }
 
+/// Finishes a pointer-driven numeric edit when the mouse button is released.
 pub fn handle_global_numeric_mouse_up(window: &mut Window, cx: &mut App) -> bool {
     let taken = GLOBAL_NUMERIC.with(|g| g.borrow_mut().active_scrub.take());
     let Some(s) = taken else {
@@ -257,6 +266,7 @@ pub fn handle_global_numeric_mouse_up(window: &mut Window, cx: &mut App) -> bool
 
 /// Reusable numeric drag-to-scrub & click-to-type box matching Camera component controls.
 #[allow(clippy::too_many_arguments)]
+/// Renders a drag-adjustable numeric input with the supplied range and callbacks.
 pub fn ui_drag_number(
     id: impl Into<SharedString>,
     value: f32,
@@ -375,6 +385,7 @@ fn dn_mini_btn(
 
 /// Decrement / Increment stepper whose center box ALSO supports dragging and direct keyboard editing.
 #[allow(clippy::too_many_arguments)]
+/// Renders a drag-adjustable numeric input with increment/decrement controls.
 pub fn ui_drag_number_with_steppers(
     id: impl Into<SharedString>,
     value: f32,

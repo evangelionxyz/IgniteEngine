@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Interactive 2D canvas primitives for blend-space samples and axes.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -16,6 +18,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Debug)]
+/// Blend-space sample position and its source animation asset.
 pub struct BlendSamplePoint {
     pub index: usize,
     pub pos: [f32; 2],
@@ -23,12 +26,14 @@ pub struct BlendSamplePoint {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+/// Current pointer operation on the blend-space canvas.
 pub enum BlendDragMode {
     None,
     DragSample(usize),
     PreviewCrosshair,
 }
 
+/// Selection, pointer, and preview state for a blend-space canvas.
 pub struct BlendSpaceCanvasState {
     pub bounds: Bounds<Pixels>,
     pub selected_sample: Option<usize>,
@@ -49,11 +54,13 @@ impl Default for BlendSpaceCanvasState {
     }
 }
 
+/// Owner callbacks for sample selection and coordinate changes.
 pub struct BlendSpaceCallbacks {
     pub on_select_sample: Rc<dyn Fn(usize, &mut App)>,
     pub on_move_sample: Rc<dyn Fn(usize, [f32; 2], &mut App)>,
 }
 
+/// Computes normalized inverse-distance blend weights for the preview position.
 pub fn compute_blend_weights(samples: &[BlendSamplePoint], preview: [f32; 2]) -> Vec<(usize, f32)> {
     if samples.is_empty() {
         return Vec::new();
@@ -77,6 +84,7 @@ pub fn compute_blend_weights(samples: &[BlendSamplePoint], preview: [f32; 2]) ->
     inv_d.into_iter().map(|(i, w)| (i, w / sum.max(1e-5))).collect()
 }
 
+/// Clamps a blend coordinate to the axis bounds and optionally snaps to divisions.
 pub fn snap_blend_coord(v: [f32; 2], min: [f32; 2], max: [f32; 2], divs: [i64; 2], snap: bool) -> [f32; 2] {
     let mut out = [v[0].clamp(min[0], max[0]), v[1].clamp(min[1], max[1])];
     if !snap {
@@ -91,6 +99,7 @@ pub fn snap_blend_coord(v: [f32; 2], min: [f32; 2], max: [f32; 2], divs: [i64; 2
     out
 }
 
+/// Renders the axes, sample points, and preview position for a blend space.
 pub fn render_blend_space_canvas(
     id_prefix: &'static str,
     axis_x_name: &str,

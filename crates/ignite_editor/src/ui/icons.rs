@@ -1,10 +1,13 @@
 #![allow(dead_code)]
 
+//! Icon glyph mapping and rendering for the bundled Lucide icon font.
+
 use gpui::{IntoElement, ParentElement, Styled, div, px};
 
 use crate::ui::theme::{FONT_ICONS, c};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Icon-font glyphs used throughout editor controls and panels.
 pub enum Icon {
     Activity,
     ArrowLeft,
@@ -88,6 +91,7 @@ pub enum Icon {
 }
 
 impl Icon {
+    /// Returns the icon's codepoint in the bundled Lucide font.
     pub const fn as_str(self) -> &'static str {
         match self {
             Icon::Activity => "\u{e038}",
@@ -173,6 +177,7 @@ impl Icon {
     }
 }
 
+/// Renders an icon glyph at the requested size and color.
 pub fn lucide_icon(icon: Icon, size: f32, color: u32) -> impl IntoElement {
     div()
         .font_family(FONT_ICONS)

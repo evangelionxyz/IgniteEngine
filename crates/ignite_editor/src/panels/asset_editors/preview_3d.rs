@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! State and rendering helpers for interactive 3D asset previews.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -16,6 +18,7 @@ use crate::ui::icons::Icon;
 use crate::ui::theme::{BG, BORDER_SUBTLE, PANEL_BG, RADIUS_MD, TEXT_MUTED, c, c_alpha, font_xs};
 
 #[derive(Default)]
+/// Resizable render-surface state for an asset editor's 3D preview.
 pub struct AssetPreviewState {
     pub last_bounds: Bounds<Pixels>,
     pub drag_buttons: i32,
@@ -25,6 +28,7 @@ pub struct AssetPreviewState {
 }
 
 impl AssetPreviewState {
+    /// Sends a pending preview resize to the native engine for this asset.
     pub fn flush_resize(&mut self, handle: u64, engine: &EngineBridge) {
         if let Some((sz, at)) = self.pending_resize {
             if Instant::now().duration_since(at) >= Duration::from_millis(80) {
@@ -38,6 +42,7 @@ impl AssetPreviewState {
     }
 }
 
+/// Renders an interactive 3D asset preview with camera controls.
 pub fn render_asset_preview_3d(
     id_prefix: &'static str,
     handle: u64,

@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Common editor controls such as buttons, toggles, badges, and progress bars.
+
 use std::rc::Rc;
 
 use gpui::{
@@ -15,6 +17,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Visual treatment used by [`ui_button`].
 pub enum ButtonVariant {
     Primary,
     Secondary,
@@ -24,6 +27,7 @@ pub enum ButtonVariant {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Preset dimensions and typography for [`ui_button`].
 pub enum ButtonSize {
     Xs,
     Sm,
@@ -31,6 +35,7 @@ pub enum ButtonSize {
     IconSm,
 }
 
+/// Builds a labeled button with an optional leading icon.
 pub fn ui_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<String>,
@@ -88,6 +93,7 @@ pub fn ui_button(
     el
 }
 
+/// Builds a compact icon-only button with an active-state treatment.
 pub fn icon_button(
     id: impl Into<gpui::ElementId>,
     ico: Icon,
@@ -117,6 +123,7 @@ pub fn icon_button(
         .child(lucide_icon(ico, (size_px * 0.58).max(11.0), icon_col))
 }
 
+/// Builds a compact pill used to choose among mutually exclusive options.
 pub fn segmented_pill(
     id: impl Into<gpui::ElementId>,
     label: impl Into<String>,
@@ -157,6 +164,7 @@ pub fn segmented_pill(
     d
 }
 
+/// Builds a checkbox that delegates its state change to the caller.
 pub fn ui_checkbox(
     id: impl Into<gpui::ElementId>,
     checked: bool,
@@ -187,6 +195,7 @@ pub fn ui_checkbox(
         .into_any_element()
 }
 
+/// Builds a switch-style toggle that delegates its state change to the caller.
 pub fn ui_switch(
     id: impl Into<gpui::ElementId>,
     checked: bool,
@@ -218,6 +227,7 @@ pub fn ui_switch(
         .into_any_element()
 }
 
+/// Builds a small label badge, optionally tinted with an accent color.
 pub fn ui_badge(label: impl Into<String>, accent_hex: Option<u32>) -> AnyElement {
     let text_col = accent_hex.unwrap_or(TEXT_MUTED);
     let bg_col = accent_hex
@@ -240,6 +250,7 @@ pub fn ui_badge(label: impl Into<String>, accent_hex: Option<u32>) -> AnyElement
         .into_any_element()
 }
 
+/// Builds a color swatch that reports its click position to the picker callback.
 pub fn color_swatch(
     id: impl Into<gpui::ElementId>,
     rgba_val: [f32; 4],
@@ -275,6 +286,7 @@ pub fn color_swatch(
         .into_any_element()
 }
 
+/// Builds a collapsible card with an optional contextual menu.
 pub fn collapsible_card(
     id: impl Into<gpui::ElementId>,
     title: impl Into<String>,
@@ -361,6 +373,7 @@ pub fn collapsible_card(
         .into_any_element()
 }
 
+/// Builds a progress bar, clamping the fill fraction to the inclusive range 0–1.
 pub fn progress_bar(fraction: f32, height_px: f32, accent_hex: u32) -> AnyElement {
     let pct = fraction.clamp(0.0, 1.0);
     div()

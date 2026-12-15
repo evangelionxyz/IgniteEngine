@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Shared overlay state and view registration for popovers and floating UI.
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -20,6 +22,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Category used to notify the GPUI views that depend on shared editor state.
 pub enum EditorViewKind {
     Overlay,
     Workspace,
@@ -39,6 +42,7 @@ thread_local! {
     static REGISTERED_VIEWS: RefCell<Vec<(EditorViewKind, EntityId)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Registers a view for notifications of the specified editor-state category.
 pub fn register_editor_view(kind: EditorViewKind, id: EntityId) {
     REGISTERED_VIEWS.with(|cell| {
         let mut list = cell.borrow_mut();
@@ -48,12 +52,14 @@ pub fn register_editor_view(kind: EditorViewKind, id: EntityId) {
     });
 }
 
+/// Removes a view from a category's notification list.
 pub fn unregister_editor_view(kind: EditorViewKind, id: EntityId) {
     REGISTERED_VIEWS.with(|cell| {
         cell.borrow_mut().retain(|&(k, eid)| !(k == kind && eid == id));
     });
 }
 
+/// Notifies all registered views in one category.
 pub fn notify_editor_views(kind: EditorViewKind, cx: &mut App) {
     let ids: Vec<EntityId> = REGISTERED_VIEWS.with(|cell| {
         cell.borrow()
@@ -66,16 +72,19 @@ pub fn notify_editor_views(kind: EditorViewKind, cx: &mut App) {
     }
 }
 
+/// Notifies views that render shared overlays.
 pub fn notify_overlay_views(cx: &mut App) {
     notify_editor_views(EditorViewKind::Overlay, cx);
 }
 
+/// Notifies hierarchy, Inspector, and detached panel views of selection changes.
 pub fn notify_selection_views(cx: &mut App) {
     notify_editor_views(EditorViewKind::Hierarchy, cx);
     notify_editor_views(EditorViewKind::Inspector, cx);
     notify_editor_views(EditorViewKind::FloatingWindow, cx);
 }
 
+/// Notifies views whose content depends on the active scene.
 pub fn notify_scene_views(cx: &mut App) {
     notify_editor_views(EditorViewKind::Workspace, cx);
     notify_editor_views(EditorViewKind::Hierarchy, cx);
@@ -84,6 +93,7 @@ pub fn notify_scene_views(cx: &mut App) {
     notify_editor_views(EditorViewKind::FloatingWindow, cx);
 }
 
+/// Notifies views that may host a numeric drag edit.
 pub fn notify_numeric_host_views(cx: &mut App) {
     notify_editor_views(EditorViewKind::Workspace, cx);
     notify_editor_views(EditorViewKind::Inspector, cx);
@@ -94,6 +104,7 @@ pub fn notify_numeric_host_views(cx: &mut App) {
     notify_editor_views(EditorViewKind::AssetEditor, cx);
 }
 
+/// Renders overlays in a window and unregisters itself when that view is dropped.
 pub struct OverlayLayerView {
     entity_id: EntityId,
     overlay: Rc<RefCell<OverlayState>>,
@@ -102,6 +113,7 @@ pub struct OverlayLayerView {
 }
 
 impl OverlayLayerView {
+    /// Creates and registers an overlay layer for a main or floating window.
     pub fn new(
         overlay: Rc<RefCell<OverlayState>>,
         main_window: bool,
@@ -141,6 +153,7 @@ impl Render for OverlayLayerView {
 }
 
 #[derive(Clone, Debug)]
+/// Data displayed by the cursor-following ghost during asset or entity dragging.
 pub struct DragGhostState {
     pub position: Point<Pixels>,
     pub icon: Icon,
@@ -150,6 +163,10 @@ pub struct DragGhostState {
 }
 
 #[derive(Default)]
+/// Shared state for transient menus, popovers, modals, and drag feedback.
+///
+/// Opening one transient surface clears conflicting popovers so only the
+/// intended interaction receives input.
 pub struct OverlayState {
     pub context_menu: Option<ContextMenuState>,
     pub anchored_popover: Option<AnchoredPopoverState>,
@@ -167,6 +184,7 @@ impl OverlayState {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Opens a pointer-anchored context menu and dismisses competing popovers.
     pub fn open_context_menu(&mut self, anchor: Point<Pixels>, items: Vec<MenuItem>) {
         crate::ui::tooltip::clear_tooltip();
         self.color_picker = None;
@@ -176,6 +194,7 @@ impl OverlayState {
         self.bump();
     }
 
+    /// Opens a context menu anchored to a control's bounds.
     pub fn open_anchored_menu(
         &mut self,
         trigger: Bounds<Pixels>,
@@ -190,6 +209,7 @@ impl OverlayState {
         self.bump();
     }
 
+    /// Shows an anchored popover, replacing menus and other popover surfaces.
     pub fn open_anchored_popover(&mut self, popover: AnchoredPopoverState) {
         crate::ui::tooltip::clear_tooltip();
         self.context_menu = None;
@@ -199,16 +219,19 @@ impl OverlayState {
         self.bump();
     }
 
+    /// Closes the anchored popover, if any.
     pub fn close_anchored_popover(&mut self) {
         self.anchored_popover = None;
         self.bump();
     }
 
+    /// Closes the context menu, if any.
     pub fn close_context_menu(&mut self) {
         self.context_menu = None;
         self.bump();
     }
 
+    /// Opens a modal and dismisses competing transient surfaces.
     pub fn open_modal(&mut self, modal: ModalState) {
         self.context_menu = None;
         self.anchored_popover = None;
@@ -218,11 +241,13 @@ impl OverlayState {
         self.bump();
     }
 
+    /// Closes the active modal.
     pub fn close_modal(&mut self) {
         self.modal = None;
         self.bump();
     }
 
+    /// Creates and opens a color picker initialized with the supplied RGBA value.
     pub fn open_color_picker(
         &mut self,
         anchor: Point<Pixels>,
@@ -239,12 +264,14 @@ impl OverlayState {
         self.bump();
     }
 
+    /// Closes the color picker and clears its anchor.
     pub fn close_color_picker(&mut self) {
         self.color_picker = None;
         self.color_picker_anchor = None;
         self.bump();
     }
 
+    /// Dismisses all popovers and menus without closing a modal.
     pub fn dismiss_popovers(&mut self) {
         self.context_menu = None;
         self.anchored_popover = None;
@@ -253,6 +280,7 @@ impl OverlayState {
         self.bump();
     }
 
+    /// Dismisses the topmost active overlay and reports whether one was closed.
     pub fn dismiss_top(&mut self) -> bool {
         if self.context_menu.is_some() {
             self.context_menu = None;
@@ -278,6 +306,7 @@ impl OverlayState {
         false
     }
 
+    /// Reports whether an active overlay should block interaction with the editor.
     pub fn has_blocking_overlay(&self) -> bool {
         self.context_menu.is_some()
             || self.anchored_popover.is_some()
@@ -286,6 +315,7 @@ impl OverlayState {
     }
 }
 
+/// Composes the active overlay surfaces in display order.
 pub fn render_overlay_layer(
     overlay: &Rc<RefCell<OverlayState>>,
     viewport: Size<Pixels>,

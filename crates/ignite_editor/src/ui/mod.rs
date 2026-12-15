@@ -1,3 +1,5 @@
+//! Reusable GPUI widgets and interaction primitives used by editor panels.
+
 pub mod asset_slot;
 pub mod canvases;
 pub mod color_picker;
@@ -17,6 +19,8 @@ pub mod tooltip;
 pub mod tree_view;
 
 /// Converts an RGBA8 pixel buffer into a GPUI `RenderImage` (which expects BGRA8).
+///
+/// Returns `None` when the dimensions do not match the supplied pixel buffer.
 pub fn rgba_to_gpui_render_image(
     width: u32,
     height: u32,

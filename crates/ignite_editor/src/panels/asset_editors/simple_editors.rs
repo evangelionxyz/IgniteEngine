@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Lightweight editors for texture, scriptable-object, and terrain assets.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,6 +28,7 @@ use crate::ui::theme::{
     SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
+/// Renders the editable properties of a 2D material asset.
 pub fn render_material_2d_editor(
     handle: u64,
     data: &Value,
@@ -130,6 +133,7 @@ pub fn render_material_2d_editor(
     )
 }
 
+/// Renders a texture asset preview and its sampling/import settings.
 pub fn render_texture_editor(
     handle: u64,
     data: &Value,
@@ -423,6 +427,7 @@ pub fn render_texture_editor(
     )
 }
 
+/// Renders the editable fields of a terrain-data asset.
 pub fn render_terrain_data_editor(
     handle: u64,
     data: &Value,
@@ -518,6 +523,7 @@ pub fn render_terrain_data_editor(
     )
 }
 
+/// Renders serialized fields for a scriptable-object asset.
 pub fn render_scriptable_object_editor(
     handle: u64,
     data: &Value,

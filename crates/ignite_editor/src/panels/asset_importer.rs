@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Modal workflows for importing assets into the active project.
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -22,6 +24,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Debug)]
+/// Import options currently selected for an external mesh source.
 pub struct MeshImportOptionsState {
     pub as_skeletal: bool,
     pub import_scale: f32,
@@ -61,6 +64,7 @@ impl Default for MeshImportOptionsState {
 }
 
 #[derive(Default)]
+/// Modal state and source/destination paths for an asset import operation.
 pub struct AssetImporterState {
     pub is_open: bool,
     pub source_path: Option<PathBuf>,
@@ -71,6 +75,7 @@ pub struct AssetImporterState {
 }
 
 impl AssetImporterState {
+    /// Opens the importer and refreshes its destination from the active project.
     pub fn open(&mut self, dest_dir: Option<PathBuf>, engine: &EngineBridge) {
         self.is_open = true;
         if dest_dir.is_some() {
@@ -81,6 +86,7 @@ impl AssetImporterState {
         self.status_message = None;
     }
 
+    /// Selects a source file and refreshes format-specific import options.
     pub fn set_source(&mut self, path: PathBuf, engine: &EngineBridge) {
         let info = engine.inspect_mesh_file(&path.to_string_lossy());
         if let Some(skel) = info.get("isSkinned").and_then(|v| v.as_bool()) {
@@ -92,6 +98,7 @@ impl AssetImporterState {
     }
 }
 
+/// Renders the import dialog and applies its selected options on confirmation.
 pub fn render_asset_importer_modal(
     engine: &Rc<RefCell<EngineBridge>>,
     state: &Rc<RefCell<AssetImporterState>>,

@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Popover positioning, trigger bounds, and dismissal helpers.
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -16,6 +18,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Preferred alignment of a popover relative to its trigger bounds.
 pub enum PopoverPlacement {
     BottomStart,
     BottomEnd,
@@ -25,19 +28,22 @@ pub enum PopoverPlacement {
     LeftStart,
 }
 
+/// Shared map of measured UI trigger bounds keyed by stable string identifiers.
 pub type TriggerBoundsMap = Rc<RefCell<HashMap<String, Bounds<Pixels>>>>;
 
+/// Creates an empty trigger-bounds map for one editor view.
 pub fn new_trigger_bounds_map() -> TriggerBoundsMap {
     Rc::new(RefCell::new(HashMap::new()))
 }
 
+/// Looks up a trigger's bounds or returns a small fallback at `fallback`.
 pub fn get_trigger_bounds(map: &TriggerBoundsMap, key: &str, fallback: Point<Pixels>) -> Bounds<Pixels> {
     map.borrow().get(key).copied().unwrap_or_else(|| {
         Bounds::new(fallback, gpui::size(px(1.0), px(1.0)))
     })
 }
 
-/// Zero-layout overlay canvas that records the painted screen bounds of its parent trigger element.
+/// Wraps an element and records its screen bounds for a later popover placement.
 pub fn track_trigger_bounds(key: impl Into<String>, map: TriggerBoundsMap) -> AnyElement {
     let key_str = key.into();
     canvas(
@@ -120,6 +126,7 @@ pub fn compute_popover_origin(
 }
 
 #[derive(Clone)]
+/// Contents and trigger information for an anchored popover.
 pub struct AnchoredPopoverState {
     pub tag: String,
     pub trigger: Bounds<Pixels>,
@@ -130,7 +137,7 @@ pub struct AnchoredPopoverState {
     pub renderer: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>,
 }
 
-/// Reusable rounded combo-box button with chevron and automatic trigger-bounds tracking.
+/// Renders a combo-box button that tracks its bounds for popover placement.
 pub fn ui_combo_box(
     id: impl Into<ElementId>,
     label: impl Into<String>,

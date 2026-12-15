@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Material asset property editing controls.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -23,6 +25,7 @@ use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{ACCENT_MATERIAL, PANEL_BG, c};
 use crate::ui::context_menu::MenuItem;
 
+/// Renders editable properties for a material asset.
 pub fn render_material_editor(
     handle: u64,
     data: &Value,

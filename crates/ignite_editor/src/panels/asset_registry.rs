@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Asset registry browsing and metadata display.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -22,6 +24,7 @@ use crate::ui::theme::{
     TEXT_SECONDARY, c, font_sm, font_xs,
 };
 
+/// Panel that lists registered assets and opens them in their editor.
 pub struct AssetRegistryPanel {
     entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
@@ -32,6 +35,7 @@ pub struct AssetRegistryPanel {
 }
 
 impl AssetRegistryPanel {
+    /// Creates an asset registry panel backed by the shared engine bridge.
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
             entity_id: None,
@@ -43,10 +47,12 @@ impl AssetRegistryPanel {
         }
     }
 
+    /// Sets the callback used to open a selected asset.
     pub fn set_on_open_asset(&mut self, cb: Rc<dyn Fn(u64, &mut Window, &mut App)>) {
         self.on_open_asset = Some(cb);
     }
 
+    /// Returns focus targets exposed by this panel.
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         self.search_input
             .as_ref()
@@ -68,6 +74,7 @@ impl AssetRegistryPanel {
         ent
     }
 
+    /// Renders the registry table and its asset actions.
     pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.entity_id.is_none() {
             let id = cx.entity_id();

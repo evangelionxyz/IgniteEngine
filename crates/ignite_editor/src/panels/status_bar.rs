@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Workspace status bar elements and engine activity indicators.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -16,6 +18,7 @@ use crate::ui::theme::{
 };
 use crate::ui::tooltip::TooltipExt;
 
+/// Status bar state for project, scene, FPS, and bake information.
 pub struct StatusBarPanel {
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
@@ -27,6 +30,7 @@ pub struct StatusBarPanel {
 }
 
 impl StatusBarPanel {
+    /// Creates a status bar panel connected to shared engine and overlay state.
     pub fn new(
         engine: Rc<RefCell<EngineBridge>>,
         inspector_target: Rc<RefCell<InspectorTarget>>,
@@ -53,6 +57,7 @@ impl StatusBarPanel {
         }
     }
 
+    /// Refreshes the displayed snapshot from current engine and project state.
     pub fn sync_snapshot(
         &mut self,
         entity_count: usize,
@@ -98,6 +103,7 @@ impl gpui::Render for StatusBarPanel {
     }
 }
 
+/// Renders the editor's bottom status bar from a status panel snapshot.
 pub fn render_status_bar(
     engine: &Rc<RefCell<EngineBridge>>,
     inspector_target: &Rc<RefCell<InspectorTarget>>,

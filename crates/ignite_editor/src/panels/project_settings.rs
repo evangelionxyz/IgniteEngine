@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Project settings modal and serialized settings controls.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -23,6 +25,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Section currently selected in the project settings modal.
 pub enum ProjectSettingsTab {
     Physics,
     Server,
@@ -30,6 +33,7 @@ pub enum ProjectSettingsTab {
 }
 
 #[derive(Default)]
+/// Current tab and transient edit state for project settings.
 pub struct ProjectSettingsState {
     pub is_open: bool,
     pub tab: ProjectSettingsTab,
@@ -42,6 +46,7 @@ impl Default for ProjectSettingsTab {
     }
 }
 
+/// Renders project settings and routes edits through the engine bridge.
 pub fn render_project_settings_modal(
     engine: &Rc<RefCell<EngineBridge>>,
     overlay: &Rc<RefCell<OverlayState>>,

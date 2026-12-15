@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Inspector panel routing for scene entities and asset editor targets.
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -44,6 +46,7 @@ use crate::ui::theme::{
 use crate::ui::tooltip::TooltipExt;
 
 #[derive(Clone, Debug)]
+/// Target whose editable properties are currently shown in the Inspector.
 pub enum InspectorTarget {
     None,
     Entity(u64),
@@ -61,6 +64,7 @@ struct ActiveScrub {
     apply: Rc<dyn Fn(f32)>,
 }
 
+/// Inspector that renders components for scene entities or asset editors.
 pub struct InspectorPanel {
     entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
@@ -84,6 +88,7 @@ pub struct InspectorPanel {
 }
 
 impl InspectorPanel {
+    /// Creates an Inspector connected to the engine and shared scene target.
     pub fn new(
         engine: Rc<RefCell<EngineBridge>>,
         inspector_target: Rc<RefCell<InspectorTarget>>,
@@ -111,6 +116,7 @@ impl InspectorPanel {
         }
     }
 
+    /// Shares hierarchy and asset-editor caches with this panel.
     pub fn set_shared_caches(
         &mut self,
         hierarchy_cache: Rc<RefCell<Vec<HierarchyNodeJson>>>,
@@ -120,10 +126,12 @@ impl InspectorPanel {
         self.asset_editors = asset_editors;
     }
 
+    /// Reports whether a numeric field is currently being scrubbed.
     pub fn is_scrubbing(&self) -> bool {
         self.active_scrub.borrow().is_some()
     }
 
+    /// Sets the callback used to spawn a related editor or asset.
     pub fn set_on_spawn(&mut self, cb: Rc<dyn Fn(&mut Window, &mut App)>) {
         self.on_spawn_inspector = Some(cb);
     }
@@ -142,10 +150,12 @@ impl InspectorPanel {
         ent
     }
 
+    /// Connects the Inspector to workspace overlay state.
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
     }
 
+    /// Returns focus targets exposed by this panel.
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         let mut out = Vec::new();
         if let Some((_, _, ent)) = &self.name_input {
@@ -157,6 +167,7 @@ impl InspectorPanel {
         out
     }
 
+    /// Refreshes the shared hierarchy snapshot when the engine marks it dirty.
     pub fn refresh_hierarchy_if_dirty(&self) {
         if self.engine.borrow().take_hierarchy_dirty() {
             let fresh = self.engine.borrow().scene_hierarchy();
@@ -164,6 +175,7 @@ impl InspectorPanel {
         }
     }
 
+    /// Commits the active numeric edit and reports whether it was handled.
     pub fn commit_numeric_edit(&self, cx: &mut App) -> bool {
         let taken = self.numeric_editor.borrow_mut().take();
         if let Some((_, ent)) = taken {
@@ -179,6 +191,7 @@ impl InspectorPanel {
         false
     }
 
+    /// Routes a root-level pointer move to an active numeric scrub.
     pub fn handle_root_mouse_move(&self, ev: &MouseMoveEvent, cx: &mut App) {
         if ev.pressed_button != Some(MouseButton::Left) {
             let finished = self.active_scrub.borrow_mut().take();
@@ -218,6 +231,7 @@ impl InspectorPanel {
         }
     }
 
+    /// Finishes an active numeric scrub on pointer release.
     pub fn handle_root_mouse_up(&self, window: &mut Window, cx: &mut App) -> bool {
         let finished = self.active_scrub.borrow_mut().take();
         if let Some(scrub) = finished {
@@ -294,6 +308,7 @@ impl InspectorPanel {
         ent
     }
 
+    /// Renders the active target's component or asset property controls.
     pub fn render_panel(
         &mut self,
         hierarchy: &[HierarchyNodeJson],

@@ -1,3 +1,8 @@
+//! Application entry point for the GPUI-based Ignite Editor.
+//!
+//! Startup arguments can select a project with `--project <path>`, while
+//! native engine shutdown is deferred until the GPUI event loop has exited.
+
 mod engine;
 mod floating_window;
 mod layout_persistence;

@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Animator-controller state and graph editor rendering.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -26,6 +28,7 @@ use crate::ui::theme::{
     TEXT, TEXT_MUTED, c, font_xs,
 };
 
+/// Transient graph state for an animator-controller editor.
 pub struct AnimatorUiState {
     pub graph: Rc<RefCell<NodeGraphState>>,
     pub right_tab: usize,
@@ -48,6 +51,7 @@ impl Default for AnimatorUiState {
     }
 }
 
+/// Renders the animator-controller graph and its state/transition controls.
 pub fn render_animator_controller_editor(
     handle: u64,
     data: &Value,

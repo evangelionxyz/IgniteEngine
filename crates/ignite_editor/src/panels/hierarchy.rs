@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Scene hierarchy panel for entity selection and hierarchy editing.
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -118,6 +120,7 @@ fn build_create_submenu(
     ]
 }
 
+/// Scene tree panel for selecting, renaming, and rearranging entities.
 pub struct HierarchyPanel {
     entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
@@ -132,6 +135,7 @@ pub struct HierarchyPanel {
 }
 
 impl HierarchyPanel {
+    /// Creates a hierarchy panel backed by shared scene and selection state.
     pub fn new(
         engine: Rc<RefCell<EngineBridge>>,
         inspector_target: Rc<RefCell<InspectorTarget>>,
@@ -150,14 +154,17 @@ impl HierarchyPanel {
         }
     }
 
+    /// Shares the latest hierarchy snapshot with the panel.
     pub fn set_hierarchy_cache(&mut self, cache: Rc<RefCell<Vec<HierarchyNodeJson>>>) {
         self.hierarchy_cache = cache;
     }
 
+    /// Connects the panel to workspace overlay state.
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
     }
 
+    /// Returns focus targets exposed by this panel.
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         self.search_input
             .as_ref()
@@ -179,6 +186,7 @@ impl HierarchyPanel {
         ent
     }
 
+    /// Opens a rename prompt for the requested entity.
     pub fn open_rename_modal(
         engine: Rc<RefCell<EngineBridge>>,
         overlay: Rc<RefCell<OverlayState>>,
@@ -208,6 +216,7 @@ impl HierarchyPanel {
         notify_overlay_views(cx);
     }
 
+    /// Renders the entity tree and its selection and hierarchy actions.
     pub fn render_panel(
         &mut self,
         hierarchy: &[HierarchyNodeJson],

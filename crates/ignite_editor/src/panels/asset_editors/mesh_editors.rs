@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Static and skeletal mesh asset inspection and editing controls.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -25,6 +27,7 @@ use crate::ui::theme::{
     ACCENT_MATERIAL, ACCENT_MESH, PANEL_BG, SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
+/// Renders the inspection and import settings for a static mesh asset.
 pub fn render_static_mesh_editor(
     handle: u64,
     data: &Value,

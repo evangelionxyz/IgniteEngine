@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Shared JSON accessors and formatting helpers for asset editors.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -15,6 +17,7 @@ use crate::ui::theme::{
     BTN_BG, BTN_HOVER, RADIUS_SM, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
+/// Applies a JSON patch to an asset editor and refreshes the displayed state.
 pub fn apply_asset_patch(
     engine: &Rc<RefCell<EngineBridge>>,
     handle: u64,
@@ -25,6 +28,7 @@ pub fn apply_asset_patch(
     cx.refresh_windows();
 }
 
+/// Builds a collapsible asset-editor card using the shared editor styling.
 pub fn ae_card(
     id: &'static str,
     title: &'static str,
@@ -47,6 +51,7 @@ pub fn ae_card(
         .into_any_element()
 }
 
+/// Renders a label/value row for asset metadata.
 pub fn ae_kv_row(label: impl Into<String>, val: impl Into<String>) -> AnyElement {
     div()
         .h(px(20.0))
@@ -60,6 +65,7 @@ pub fn ae_kv_row(label: impl Into<String>, val: impl Into<String>) -> AnyElement
         .into_any_element()
 }
 
+/// Renders a labeled switch row for a boolean asset property.
 pub fn ae_switch_row(
     id: impl Into<ElementId>,
     label: impl Into<String>,
@@ -79,6 +85,7 @@ pub fn ae_switch_row(
         .into_any_element()
 }
 
+/// Renders a labeled RGBA color field and its picker action.
 pub fn ae_color_row(
     id: impl Into<ElementId>,
     label: &'static str,
@@ -115,6 +122,7 @@ pub fn ae_color_row(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Renders a labeled float control with step-based editing.
 pub fn ae_float_step_row(
     id_prefix: &'static str,
     label: &'static str,
@@ -151,6 +159,7 @@ pub fn ae_float_step_row(
         .into_any_element()
 }
 
+/// Renders a labeled integer control with step-based editing.
 pub fn ae_int_step_row(
     id_prefix: &'static str,
     label: &'static str,
@@ -186,6 +195,7 @@ pub fn ae_int_step_row(
         .into_any_element()
 }
 
+/// Renders a row of mutually exclusive pill choices.
 pub fn ae_pill_choice_row<F>(
     id_prefix: &'static str,
     label: &'static str,
@@ -251,22 +261,27 @@ fn mini_btn(
         .child(label)
 }
 
+/// Reads a JSON number as `f32`, returning `default` when absent or invalid.
 pub fn json_f32(v: &serde_json::Value, key: &str, default: f32) -> f32 {
     v.get(key).and_then(|x| x.as_f64()).map(|x| x as f32).unwrap_or(default)
 }
 
+/// Reads a JSON integer as `i64`, returning `default` when absent or invalid.
 pub fn json_i64(v: &serde_json::Value, key: &str, default: i64) -> i64 {
     v.get(key).and_then(|x| x.as_i64()).unwrap_or(default)
 }
 
+/// Reads a JSON integer as `u64`, returning `default` when absent or invalid.
 pub fn json_u64(v: &serde_json::Value, key: &str, default: u64) -> u64 {
     v.get(key).and_then(|x| x.as_u64()).unwrap_or(default)
 }
 
+/// Reads a JSON boolean, returning `default` when absent or invalid.
 pub fn json_bool(v: &serde_json::Value, key: &str, default: bool) -> bool {
     v.get(key).and_then(|x| x.as_bool()).unwrap_or(default)
 }
 
+/// Reads a JSON string, returning `default` when absent or invalid.
 pub fn json_str(v: &serde_json::Value, key: &str, default: &str) -> String {
     v.get(key)
         .and_then(|x| x.as_str())
@@ -274,6 +289,7 @@ pub fn json_str(v: &serde_json::Value, key: &str, default: &str) -> String {
         .to_string()
 }
 
+/// Reads a four-element JSON number array as an RGBA vector.
 pub fn json_vec4(v: &serde_json::Value, key: &str, default: [f32; 4]) -> [f32; 4] {
     v.get(key)
         .and_then(|x| x.as_array())
@@ -288,6 +304,7 @@ pub fn json_vec4(v: &serde_json::Value, key: &str, default: [f32; 4]) -> [f32; 4
         .unwrap_or(default)
 }
 
+/// Reads a two-element JSON number array as a vector.
 pub fn json_vec2(v: &serde_json::Value, key: &str, default: [f32; 2]) -> [f32; 2] {
     v.get(key)
         .and_then(|x| x.as_array())

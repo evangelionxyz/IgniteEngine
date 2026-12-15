@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Reusable hierarchical tree view rows and expansion state.
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -20,6 +22,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Drop location within a tree row.
 pub enum DropPosition {
     Above,
     Inside,
@@ -41,6 +44,7 @@ pub fn compute_drop_position(local_y: f32, row_h: f32) -> DropPosition {
 }
 
 #[derive(Clone, Debug)]
+/// Display and hierarchy metadata for one row in a tree view.
 pub struct TreeRow {
     pub id: u64,
     pub label: String,
@@ -55,6 +59,7 @@ pub struct TreeRow {
     pub accent_label: Option<u32>,
 }
 
+/// Mutable interaction state shared by rows in one tree view.
 pub struct TreeState {
     pub collapsed: HashSet<u64>,
     pub selected: HashSet<u64>,
@@ -90,6 +95,7 @@ impl Default for TreeState {
 }
 
 impl TreeState {
+    /// Replaces the selection with one optional item and resets the range anchor.
     pub fn set_single_selection(&mut self, id: Option<u64>) {
         self.selected.clear();
         if let Some(uid) = id {
@@ -99,6 +105,7 @@ impl TreeState {
         self.anchor_selected = id;
     }
 
+    /// Toggles one item in the selection and updates the primary selection.
     pub fn toggle_selection(&mut self, id: u64) {
         if self.selected.contains(&id) {
             self.selected.remove(&id);
@@ -112,6 +119,7 @@ impl TreeState {
         }
     }
 
+    /// Selects the inclusive row range between the anchor and target identifiers.
     pub fn range_select(&mut self, rows: &[TreeRow], target_id: u64) {
         let Some(anchor) = self.anchor_selected else {
             self.set_single_selection(Some(target_id));
@@ -132,6 +140,7 @@ impl TreeState {
     }
 }
 
+/// Callbacks supplied by the owner for tree selection, editing, and drag/drop.
 pub struct TreeCallbacks {
     pub on_select: Rc<dyn Fn(u64, bool, bool, &mut Window, &mut App)>,
     pub on_toggle_collapse: Rc<dyn Fn(u64, &mut Window, &mut App)>,
@@ -144,6 +153,7 @@ pub struct TreeCallbacks {
     pub on_rename_cancel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
+/// Renders a virtualized tree view and routes row interactions to its owner.
 pub fn render_tree_view(
     id: impl Into<gpui::ElementId>,
     rows: Vec<TreeRow>,

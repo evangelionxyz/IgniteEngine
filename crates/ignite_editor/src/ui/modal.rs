@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Shared modal dialog shell and action layout.
+
 use std::rc::Rc;
 
 use gpui::{
@@ -15,6 +17,7 @@ use crate::ui::theme::{
     TEXT_MUTED, TEXT_SECONDARY, c, ca, font_md, font_sm, shadow_modal,
 };
 
+/// Content and callbacks for a confirmation or text-prompt modal.
 pub struct ModalState {
     pub title: String,
     pub message: String,
@@ -26,6 +29,7 @@ pub struct ModalState {
 }
 
 impl ModalState {
+    /// Builds a confirmation modal with explicit confirm and cancel callbacks.
     pub fn confirm(
         title: impl Into<String>,
         message: impl Into<String>,
@@ -44,6 +48,7 @@ impl ModalState {
         }
     }
 
+    /// Builds a prompt modal whose submit callback receives the entered text.
     pub fn prompt(
         title: impl Into<String>,
         message: impl Into<String>,
@@ -76,6 +81,7 @@ impl ModalState {
     }
 }
 
+/// Renders the active modal and its dismissible backdrop.
 pub fn render_modal(
     modal: &ModalState,
     on_close: Rc<dyn Fn(&mut Window, &mut App)>,

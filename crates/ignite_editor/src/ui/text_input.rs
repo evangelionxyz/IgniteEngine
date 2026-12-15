@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Styled text input with editor-specific focus and validation behavior.
+
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -14,6 +16,7 @@ use crate::ui::theme::{
     RADIUS_SM, TEXT, TEXT_DISABLED, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_sm, font_xs,
 };
 
+/// Text input with selection, clipboard, and optional numeric-only editing.
 pub struct TextInput {
     pub value: String,
     pub placeholder: String,
@@ -32,6 +35,7 @@ pub struct TextInput {
 }
 
 impl TextInput {
+    /// Creates an empty input with the supplied placeholder.
     pub fn new(placeholder: impl Into<String>, cx: &mut Context<Self>) -> Self {
         Self {
             value: String::new(),
@@ -51,32 +55,38 @@ impl TextInput {
         }
     }
 
+    /// Sets the initial value and places the cursor at its end.
     pub fn with_value(mut self, value: impl Into<String>) -> Self {
         self.value = value.into();
         self.cursor = self.value.len();
         self
     }
 
+    /// Adds a leading icon to the input.
     pub fn with_leading_icon(mut self, icon: Icon) -> Self {
         self.leading_icon = Some(icon);
         self
     }
 
+    /// Enables or disables the inline clear control.
     pub fn with_clearable(mut self, clearable: bool) -> Self {
         self.clearable = clearable;
         self
     }
 
+    /// Selects a monospace font for the input text.
     pub fn with_monospace(mut self, mono: bool) -> Self {
         self.monospace = mono;
         self
     }
 
+    /// Selects the compact-height presentation.
     pub fn with_compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
     }
 
+    /// Restricts accepted characters to signed integer or decimal input.
     pub fn with_numeric_filter(mut self, integer_mode: bool) -> Self {
         self.numeric_filter = Some(integer_mode);
         self
@@ -91,6 +101,7 @@ impl TextInput {
         }
     }
 
+    /// Registers a callback for edits to the text value.
     pub fn on_change(
         mut self,
         cb: impl Fn(&str, &mut Window, &mut App) + 'static,
@@ -99,6 +110,7 @@ impl TextInput {
         self
     }
 
+    /// Registers a callback invoked when the user submits the input.
     pub fn on_submit(
         mut self,
         cb: impl Fn(&str, &mut Window, &mut App) + 'static,
@@ -107,11 +119,13 @@ impl TextInput {
         self
     }
 
+    /// Registers a callback invoked when the user cancels the input.
     pub fn on_cancel(mut self, cb: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_cancel = Some(Rc::new(cb));
         self
     }
 
+    /// Replaces the text and resets the cursor and selection.
     pub fn set_value(&mut self, value: impl Into<String>) {
         let next = value.into();
         if self.value != next {
@@ -121,6 +135,7 @@ impl TextInput {
         }
     }
 
+    /// Selects the entire current value.
     pub fn select_all(&mut self) {
         if !self.value.is_empty() {
             self.selection_anchor = Some(0);
@@ -198,6 +213,7 @@ impl TextInput {
         self.cursor = next.min(self.value.len());
     }
 
+    /// Handles keyboard editing and submit/cancel shortcuts.
     pub fn handle_key_down(
         &mut self,
         ev: &KeyDownEvent,
@@ -314,6 +330,7 @@ impl TextInput {
         }
     }
 
+    /// Renders the input field and its optional icon and clear control.
     pub fn render_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let focused = self.focus_handle.is_focused(window);
         let h = if self.compact { 22.0 } else { 26.0 };

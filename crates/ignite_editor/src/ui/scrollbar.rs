@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Custom scrollbar state and global drag handling.
+
 use std::cell::RefCell;
 
 use gpui::{
@@ -13,6 +15,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Axis or axes enabled in a custom scroll area.
 pub enum AxisMode {
     Vertical,
     Horizontal,
@@ -70,6 +73,7 @@ pub fn handle_global_scrollbar_mouse_up(cx: &mut App) -> bool {
     was
 }
 
+/// Reports whether a custom scrollbar is currently being dragged.
 pub fn is_dragging_scrollbar() -> bool {
     ACTIVE_SCROLLBAR_DRAG.with(|d| d.borrow().is_some())
 }
@@ -119,7 +123,7 @@ pub fn scroll_area(
         .into_any_element()
 }
 
-/// Overlay vertical scrollbar for `uniform_list` panels.
+/// Renders a vertical scrollbar for a GPUI uniform list.
 pub fn uniform_list_scrollbar(
     id: impl Into<ElementId>,
     handle: &UniformListScrollHandle,
@@ -129,7 +133,7 @@ pub fn uniform_list_scrollbar(
     v_bar
 }
 
-/// Overlay vertical + horizontal scrollbars for an existing `ScrollHandle` without wrapping.
+/// Renders selected overlay scrollbars for an existing scroll handle.
 pub fn overlay_scrollbars(
     id: impl Into<ElementId>,
     handle: &ScrollHandle,

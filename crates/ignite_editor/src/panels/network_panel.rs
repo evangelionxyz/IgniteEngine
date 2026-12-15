@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Multiplayer connection, server, and network simulation controls.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -22,6 +24,7 @@ use crate::ui::theme::{
     font_sm, font_xs,
 };
 
+/// Panel for connecting to a server and configuring multiplayer simulation.
 pub struct NetworkPanel {
     engine: Rc<RefCell<EngineBridge>>,
     scroll_handle: ScrollHandle,
@@ -31,6 +34,7 @@ pub struct NetworkPanel {
 }
 
 impl NetworkPanel {
+    /// Creates a network panel backed by the shared engine bridge.
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
             engine,
@@ -41,6 +45,7 @@ impl NetworkPanel {
         }
     }
 
+    /// Returns focus targets exposed by this panel.
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         let mut out = Vec::new();
         if let Some(e) = &self.host_input {
@@ -79,6 +84,7 @@ impl NetworkPanel {
         }
     }
 
+    /// Renders the network connection, server, and simulation controls.
     pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_inputs(cx);
 

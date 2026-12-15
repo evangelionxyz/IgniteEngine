@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Editing controls and canvas rendering for 2D animations and controllers.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -27,6 +29,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Default)]
+/// Transient canvas state for 2D animation and controller editors.
 pub struct Anim2DUiState {
     pub playing: bool,
     pub selected_frame: usize,
@@ -36,6 +39,7 @@ pub struct Anim2DUiState {
     pub graph: Rc<RefCell<NodeGraphState>>,
 }
 
+/// Renders the animation clip editor, including keyframe controls.
 pub fn render_animation_2d_editor(
     handle: u64,
     data: &Value,
@@ -405,6 +409,7 @@ pub fn render_animation_2d_editor(
     }
 }
 
+/// Renders the 2D animator controller state and transitions.
 pub fn render_animator_controller_2d_editor(
     handle: u64,
     data: &Value,

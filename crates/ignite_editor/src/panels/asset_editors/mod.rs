@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Asset-specific editing views and shared editor dispatch.
+
 pub mod anim2d_editors;
 pub mod animator_editor;
 pub mod blend_space_editor;
@@ -17,6 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Region of an asset editor that can receive focus or render independently.
 pub enum AssetEditorPart {
     Canvas,
     Inspector,
@@ -64,6 +67,7 @@ use crate::ui::theme::{
 };
 use crate::ui::tooltip::TooltipExt;
 
+/// Coordinates the canvas, preview, timeline, and Inspector for one asset.
 pub struct AssetEditorPanel {
     pub handle: u64,
     pub engine: Rc<RefCell<EngineBridge>>,
@@ -87,6 +91,7 @@ pub struct AssetEditorPanel {
 }
 
 impl AssetEditorPanel {
+    /// Creates an asset editor panel for a registered asset handle.
     pub fn new(
         handle: u64,
         engine: Rc<RefCell<EngineBridge>>,
@@ -115,25 +120,30 @@ impl AssetEditorPanel {
         }
     }
 
+    /// Sets the Inspector target associated with this asset tab.
     pub fn set_inspector_target(&mut self, target: Rc<RefCell<InspectorTarget>>) {
         self.inspector_target = Some(target);
     }
 
+    /// Saves the current asset state and refreshes the panel.
     pub fn trigger_save(&self, cx: &mut Context<Self>) {
         self.engine.borrow().asset_editor_save(self.handle);
         cx.notify();
     }
 
+    /// Applies one undo step to the asset editor's history.
     pub fn trigger_undo(&self, cx: &mut Context<Self>) {
         self.engine.borrow().asset_editor_undo(self.handle);
         cx.notify();
     }
 
+    /// Applies one redo step to the asset editor's history.
     pub fn trigger_redo(&self, cx: &mut Context<Self>) {
         self.engine.borrow().asset_editor_redo(self.handle);
         cx.notify();
     }
 
+    /// Renders the selected asset editor and its toolbars.
     pub fn render_panel(
         &mut self,
         window: &mut Window,
@@ -346,6 +356,7 @@ impl AssetEditorPanel {
             .into_any_element()
     }
 
+    /// Renders the asset-specific Inspector sidebar.
     pub fn render_inspector_sidebar(
         &mut self,
         window: &mut Window,
@@ -359,6 +370,7 @@ impl AssetEditorPanel {
         self.render_editor_part(AssetEditorPart::Inspector, &data, &asset_type, window, cx)
     }
 
+    /// Renders a dedicated animation timeline when the asset supports one.
     pub fn render_dedicated_timeline(
         &mut self,
         _window: &mut Window,

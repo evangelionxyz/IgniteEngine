@@ -1,3 +1,5 @@
+//! Floating panel windows used when editor panels are detached from the dock.
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -25,6 +27,7 @@ use crate::ui::theme::{
 use crate::ui::tooltip::TooltipExt;
 use crate::workspace::EditorWorkspace;
 
+/// A GPUI window hosting a detached editor panel.
 pub struct FloatingPanelWindow {
     entity_id: EntityId,
     pub panel: PanelId,
@@ -38,6 +41,7 @@ pub struct FloatingPanelWindow {
 }
 
 impl FloatingPanelWindow {
+    /// Creates a floating window for the requested panel and initial bounds.
     pub fn new(
         panel: PanelId,
         workspace: Entity<EditorWorkspace>,

@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Project asset browser, including folder navigation and asset actions.
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -53,6 +55,7 @@ struct AssetEntry {
     tooltip_text: String,
 }
 
+/// Project asset browser with navigation, import, and file-management actions.
 pub struct ContentBrowserPanel {
     entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
@@ -91,6 +94,7 @@ pub struct ContentBrowserPanel {
 }
 
 impl ContentBrowserPanel {
+    /// Creates a browser rooted at the active project directory.
     pub fn new(
         engine: Rc<RefCell<EngineBridge>>,
         inspector_target: Rc<RefCell<InspectorTarget>>,
@@ -135,22 +139,27 @@ impl ContentBrowserPanel {
         panel
     }
 
+    /// Enables or disables polling for GPU thumbnail updates.
     pub fn set_allow_thumb_poll(&mut self, allow: bool) {
         self.allow_thumb_poll = allow;
     }
 
+    /// Connects the browser to shared overlay state.
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
     }
 
+    /// Sets the callback used to open a selected asset.
     pub fn set_on_open_asset(&mut self, cb: Rc<dyn Fn(u64, &mut Window, &mut App)>) {
         self.on_open_asset = Some(cb);
     }
 
+    /// Connects the shared asset importer state to this browser.
     pub fn set_importer(&mut self, importer: Rc<RefCell<AssetImporterState>>) {
         self.importer_state = Some(importer);
     }
 
+    /// Navigates to the directory containing an absolute asset path and reveals it.
     pub fn reveal_asset_path(&mut self, abs_path: PathBuf, cx: &mut Context<Self>) {
         if let Some(inp) = self.search_input.clone() {
             inp.update(cx, |ti, _| ti.set_value(""));
@@ -188,6 +197,7 @@ impl ContentBrowserPanel {
         cx.notify();
     }
 
+    /// Changes the current directory and records the navigation history.
     pub fn navigate_to(&mut self, dir: PathBuf) {
         if self.current_dir.as_ref() == Some(&dir) {
             return;
@@ -203,6 +213,7 @@ impl ContentBrowserPanel {
         self.rescan();
     }
 
+    /// Navigates to the preceding directory in the browser history.
     pub fn go_back(&mut self) {
         if let Some(prev) = self.nav_back.pop() {
             if let Some(cur) = self.current_dir.take() {
@@ -213,6 +224,7 @@ impl ContentBrowserPanel {
         }
     }
 
+    /// Navigates to the next directory in the browser history.
     pub fn go_forward(&mut self) {
         if let Some(next) = self.nav_forward.pop() {
             if let Some(cur) = self.current_dir.take() {
@@ -223,6 +235,7 @@ impl ContentBrowserPanel {
         }
     }
 
+    /// Returns focus targets exposed by this panel.
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         self.search_input
             .as_ref()
@@ -244,6 +257,7 @@ impl ContentBrowserPanel {
         ent
     }
 
+    /// Reconciles the browser root with the currently open project.
     pub fn sync_project_root(&mut self) {
         let next_root = {
             let eng = self.engine.borrow();
@@ -260,10 +274,12 @@ impl ContentBrowserPanel {
         }
     }
 
+    /// Returns the number of entries in the current directory listing.
     pub fn entry_count(&self) -> usize {
         self.entries.len()
     }
 
+    /// Rescans the current directory and refreshes the browser entries.
     pub fn rescan(&mut self) {
         self.entries.clear();
         self.path_to_handle.clear();
@@ -336,6 +352,7 @@ impl ContentBrowserPanel {
         0
     }
 
+    /// Reports whether thumbnail generation or polling still has pending work.
     pub fn has_pending_thumbnails(&self) -> bool {
         self.pending_thumb_poll
     }
@@ -398,6 +415,7 @@ impl ContentBrowserPanel {
         (rows, map)
     }
 
+    /// Opens a prompt for creating a folder in the current directory.
     pub fn open_new_folder_modal(
         parent_dir: PathBuf,
         engine: Rc<RefCell<EngineBridge>>,
@@ -432,6 +450,7 @@ impl ContentBrowserPanel {
         notify_overlay_views(cx);
     }
 
+    /// Opens a prompt for renaming the selected asset or folder.
     pub fn open_rename_asset_modal(
         path: PathBuf,
         engine: Rc<RefCell<EngineBridge>>,
@@ -472,6 +491,7 @@ impl ContentBrowserPanel {
         notify_overlay_views(cx);
     }
 
+    /// Opens a confirmation prompt before deleting the selected item.
     pub fn open_delete_asset_modal(
         path: PathBuf,
         is_dir: bool,
@@ -508,6 +528,7 @@ impl ContentBrowserPanel {
         notify_overlay_views(cx);
     }
 
+    /// Renders the directory listing, navigation controls, and asset actions.
     pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.entity_id.is_none() {
             let id = cx.entity_id();

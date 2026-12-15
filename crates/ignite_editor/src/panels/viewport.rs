@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Scene viewport input, camera navigation, and shared-surface presentation.
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -36,17 +38,22 @@ use crate::ui::tooltip::TooltipExt;
 mod win_cursor {
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
+    /// Windows screen coordinates used by the cursor-position bridge.
     pub struct POINT {
         pub x: i32,
         pub y: i32,
     }
 
     unsafe extern "system" {
+        /// Shows or hides the Windows system cursor.
         pub fn ShowCursor(bShow: i32) -> i32;
+        /// Reads the current cursor position in screen coordinates.
         pub fn GetCursorPos(lpPoint: *mut POINT) -> i32;
+        /// Moves the Windows cursor to screen coordinates.
         pub fn SetCursorPos(X: i32, Y: i32) -> i32;
     }
 
+    /// Reads the current cursor position in screen coordinates.
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) } != 0 {
@@ -56,12 +63,14 @@ mod win_cursor {
         }
     }
 
+    /// Moves the cursor to screen coordinates.
     pub fn set_cursor_pos(x: i32, y: i32) {
         unsafe {
             let _ = SetCursorPos(x, y);
         }
     }
 
+    /// Hides the system cursor.
     pub fn hide_cursor() {
         unsafe {
             for _ in 0..8 {
@@ -72,6 +81,7 @@ mod win_cursor {
         }
     }
 
+    /// Restores the system cursor visibility.
     pub fn show_cursor() {
         unsafe {
             for _ in 0..8 {
@@ -85,11 +95,15 @@ mod win_cursor {
 
 #[cfg(not(target_os = "windows"))]
 mod win_cursor {
+    /// Reads the cursor position when this platform exposes cursor APIs.
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
         None
     }
+    /// Moves the cursor when this platform exposes cursor APIs.
     pub fn set_cursor_pos(_x: i32, _y: i32) {}
+    /// Hides the cursor when supported by the current platform.
     pub fn hide_cursor() {}
+    /// Shows the cursor when supported by the current platform.
     pub fn show_cursor() {}
 }
 
@@ -103,6 +117,7 @@ struct CamDragState {
     cursor_hidden: bool,
 }
 
+/// Scene viewport that forwards input and displays the engine's shared surface.
 pub struct ViewportPanel {
     entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
@@ -131,6 +146,7 @@ impl Drop for ViewportPanel {
 }
 
 impl ViewportPanel {
+    /// Creates a scene viewport with shared engine and frame-state references.
     pub fn new(
         engine: Rc<RefCell<EngineBridge>>,
         inspector_target: Rc<RefCell<InspectorTarget>>,
@@ -157,6 +173,7 @@ impl ViewportPanel {
         }
     }
 
+    /// Updates the viewport's latest frame and input snapshot.
     pub fn set_frame_state(
         &mut self,
         surface: Option<WindowsSharedSurface>,
@@ -168,14 +185,17 @@ impl ViewportPanel {
         self.prefab_isolation = prefab_isolation;
     }
 
+    /// Connects the viewport to workspace overlay state.
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
     }
 
+    /// Sets whether an open modal should block viewport input.
     pub fn set_modal_blocking(&mut self, flag: Rc<Cell<bool>>) {
         self.modal_blocking = flag;
     }
 
+    /// Reports whether camera navigation currently owns a pointer drag.
     pub fn is_camera_dragging(&self) -> bool {
         self.cam_drag.borrow().is_some()
     }
@@ -184,6 +204,7 @@ impl ViewportPanel {
         self.modal_blocking.get() || self.overlay.borrow().has_blocking_overlay()
     }
 
+    /// Releases camera drag tracking after the interaction ends.
     pub fn release_cam_drag(&self) {
         if let Some(drag) = self.cam_drag.borrow_mut().take() {
             if drag.cursor_hidden {
@@ -194,6 +215,7 @@ impl ViewportPanel {
         }
     }
 
+    /// Returns a debounced viewport resize request when ready to apply.
     pub fn take_ready_resize(
         &self,
         now: Instant,
@@ -389,6 +411,7 @@ impl ViewportPanel {
         cx.notify();
     }
 
+    /// Renders the viewport using a shared native surface and input handlers.
     pub fn render_with_surface(
         &mut self,
         shared_surface: Option<WindowsSharedSurface>,
@@ -1766,6 +1789,7 @@ where
         .into_any_element()
 }
 
+/// Converts GPUI modifier flags to SDL modifier bits.
 pub fn gpui_mods_to_sdl(mods: &gpui::Modifiers) -> u16 {
     let mut mask = 0u16;
     if mods.shift {
@@ -1781,6 +1805,7 @@ pub fn gpui_mods_to_sdl(mods: &gpui::Modifiers) -> u16 {
 }
 
 /// Converts a GPUI key name into an SDL3 `SDL_Keycode` matching `ignite/core/input/key_codes.hpp`.
+/// Converts a GPUI key name to the matching SDL key code when supported.
 pub fn gpui_key_to_sdl(key: &str) -> Option<i32> {
     let k = key.to_ascii_lowercase();
     if k.len() == 1 {

@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Color picker state, popover UI, and RGB/HSV conversion helpers.
+
 use std::rc::Rc;
 
 use gpui::{
@@ -12,8 +14,10 @@ use crate::ui::theme::{
     RADIUS_MD, RADIUS_SM, RADIUS_XS, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs, shadow_popover,
 };
 
+/// Marker state for creating a color-picker entity in GPUI.
 pub struct ColorPickerState;
 
+/// Stateful RGBA picker popover that reports changes to its owner.
 pub struct ColorPickerPopover {
     pub hue: f32,        // 0..360
     pub sat: f32,        // 0..1
@@ -35,6 +39,7 @@ enum DragTarget {
 }
 
 impl ColorPickerPopover {
+    /// Creates a picker initialized to `initial` and optionally exposes alpha.
     pub fn new(
         initial: [f32; 4],
         with_alpha: bool,
@@ -56,6 +61,7 @@ impl ColorPickerPopover {
         }
     }
 
+    /// Returns the current color as normalized red, green, blue, and alpha channels.
     pub fn rgba(&self) -> [f32; 4] {
         let (r, g, b) = hsv_to_rgb(self.hue, self.sat, self.val);
         [r, g, b, self.alpha]
@@ -88,6 +94,7 @@ impl ColorPickerPopover {
         self.emit(cx);
     }
 
+    /// Renders the hue, saturation/value, and optional alpha controls.
     pub fn render_popover(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let [r, g, b, a] = self.rgba();
         let r8 = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -394,6 +401,7 @@ impl ColorPickerPopover {
     }
 }
 
+/// Converts normalized RGB channels to hue, saturation, and value.
 pub fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
@@ -412,6 +420,7 @@ pub fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     (h, s, max)
 }
 
+/// Converts hue, saturation, and value to normalized RGB channels.
 pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     let c = v * s;
     let x = c * (1.0 - (((h / 60.0) % 2.0) - 1.0).abs());

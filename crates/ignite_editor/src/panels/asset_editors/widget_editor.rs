@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Widget canvas editor state and rendering.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -25,6 +27,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Default)]
+/// Transient selection and layout state for the widget canvas editor.
 pub struct WidgetUiState {
     pub right_tab: usize,
     pub selected_child: usize,
@@ -72,6 +75,7 @@ fn render_dom_nodes(nodes: &[Value], depth: usize) -> Vec<AnyElement> {
     out
 }
 
+/// Renders the widget canvas and its selected-widget properties.
 pub fn render_widget_editor(
     handle: u64,
     data: &Value,

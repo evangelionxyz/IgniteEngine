@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Shared colors, typography, spacing, and styling primitives for editor UI.
+
 use std::borrow::Cow;
 use std::path::PathBuf;
 
@@ -95,34 +97,42 @@ pub const ROW_H: f32 = 22.0;
 pub const CONTROL_H_SM: f32 = 22.0;
 pub const CONTROL_H_MD: f32 = 26.0;
 
+/// Converts a packed RGB color into a GPUI color.
 pub fn c(hex: u32) -> Rgba {
     rgb(hex)
 }
 
+/// Converts a packed RGBA color into a GPUI color.
 pub fn ca(hex_rgba: u32) -> Rgba {
     rgba(hex_rgba)
 }
 
+/// Converts a packed RGB color and separate alpha byte into a GPUI color.
 pub fn c_alpha(hex: u32, alpha: u8) -> Rgba {
     rgba((hex << 8) | (alpha as u32))
 }
 
+/// Returns the extra-small theme font size in GPUI pixels.
 pub fn font_xs() -> Pixels {
     px(FONT_XS)
 }
 
+/// Returns the small theme font size in GPUI pixels.
 pub fn font_sm() -> Pixels {
     px(FONT_SM)
 }
 
+/// Returns the medium theme font size in GPUI pixels.
 pub fn font_md() -> Pixels {
     px(FONT_MD)
 }
 
+/// Returns the large theme font size in GPUI pixels.
 pub fn font_lg() -> Pixels {
     px(FONT_LG)
 }
 
+/// Returns the shared shadow style for popovers.
 pub fn shadow_popover() -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: hsla(0.0, 0.0, 0.0, 0.45),
@@ -133,6 +143,7 @@ pub fn shadow_popover() -> Vec<BoxShadow> {
     }]
 }
 
+/// Returns the shared shadow style for modal dialogs.
 pub fn shadow_modal() -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: hsla(0.0, 0.0, 0.0, 0.65),
@@ -143,6 +154,7 @@ pub fn shadow_modal() -> Vec<BoxShadow> {
     }]
 }
 
+/// Returns the shared shadow style for HUD overlays.
 pub fn shadow_hud() -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: hsla(0.0, 0.0, 0.0, 0.35),
@@ -168,6 +180,7 @@ fn find_fonts_dir() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_dir())
 }
 
+/// Loads the bundled UI and icon fonts into the GPUI text system when available.
 pub fn load_editor_fonts(cx: &App) {
     let Some(fonts_dir) = find_fonts_dir() else {
         log::warn!("Could not locate resources/fonts directory for Geist/Lucide fonts.");

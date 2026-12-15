@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Sprite-sheet frame selection and atlas editing UI.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -25,6 +27,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+/// Pointer operation currently active in the sprite-sheet canvas.
 pub enum SpriteDragMode {
     None,
     Pan,
@@ -33,6 +36,7 @@ pub enum SpriteDragMode {
     ResizeHandle(usize, u8),
 }
 
+/// Transient selection, zoom, and drag state for a sprite-sheet editor.
 pub struct SpriteSheetUiState {
     pub zoom: f32,
     pub pan: [f32; 2],
@@ -155,6 +159,7 @@ fn handle_uvs(uv0: [f32; 2], uv1: [f32; 2]) -> [[f32; 2]; 8] {
     ]
 }
 
+/// Renders a sprite sheet with frame selection and atlas editing controls.
 pub fn render_sprite_sheet_editor(
     handle: u64,
     data: &Value,

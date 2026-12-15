@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Timeline canvas primitives for animation keyframes and playback position.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -17,12 +19,14 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Kind of time marker drawn on the animation timeline.
 pub enum TimelineMarkerKind {
     EventDiamond,
     NotifyCircle,
 }
 
 #[derive(Clone, Debug)]
+/// Labeled marker positioned at a timeline time.
 pub struct TimelineMarker {
     pub index: usize,
     pub time: f32,
@@ -32,6 +36,7 @@ pub struct TimelineMarker {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+/// Pointer interaction currently active on the timeline.
 pub enum TimelineDrag {
     None,
     ScrubPlayhead,
@@ -39,6 +44,7 @@ pub enum TimelineDrag {
 }
 
 #[derive(Default)]
+/// Selection, playhead, and pointer state for an animation timeline.
 pub struct AnimTimelineState {
     pub bounds: Bounds<Pixels>,
     pub drag: TimelineDrag,
@@ -52,6 +58,7 @@ impl Default for TimelineDrag {
     }
 }
 
+/// Callbacks for timeline selection, scrubbing, and playback actions.
 pub struct AnimTimelineCallbacks {
     pub on_scrub: Rc<dyn Fn(f32, &mut App)>,
     pub on_toggle_play: Rc<dyn Fn(&mut App)>,
@@ -62,6 +69,7 @@ pub struct AnimTimelineCallbacks {
     pub on_move_marker: Rc<dyn Fn(usize, f32, &mut App)>,
 }
 
+/// Renders a timeline with markers, selection, and an interactive playhead.
 pub fn render_anim_timeline(
     id_prefix: &'static str,
     current_time: f32,

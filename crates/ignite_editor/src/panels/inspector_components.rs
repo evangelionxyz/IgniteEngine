@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Component-specific Inspector rendering and editing helpers.
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -21,6 +23,7 @@ use crate::ui::theme::{
     TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
+/// Component type identifiers and labels supported by the Inspector.
 pub const ALL_INSPECTABLE_COMPONENTS: &[(&str, &str, i32)] = &[
     ("Rendering", "Rendering", 2),
     ("Widget", "Widget UI", 6),
@@ -68,6 +71,7 @@ pub const ALL_INSPECTABLE_COMPONENTS: &[(&str, &str, i32)] = &[
     ("AudioSource", "Audio Source", 23),
 ];
 
+/// Renders the extended component-specific fields for a scene entity.
 pub fn render_extended_component_body(
     engine: &Rc<RefCell<EngineBridge>>,
     overlay: &Rc<RefCell<OverlayState>>,

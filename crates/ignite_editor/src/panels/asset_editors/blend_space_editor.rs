@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Blend-space asset editing and point manipulation.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -27,6 +29,7 @@ use crate::ui::theme::{
     TEXT_MUTED, c, font_xs,
 };
 
+/// Transient selection and canvas state for a blend-space editor.
 pub struct BlendSpaceUiState {
     pub canvas: Rc<RefCell<BlendSpaceCanvasState>>,
     pub selected_sample: usize,
@@ -41,6 +44,7 @@ impl Default for BlendSpaceUiState {
     }
 }
 
+/// Renders blend-space axes, sample configuration, and interactive canvas.
 pub fn render_blend_space_editor(
     handle: u64,
     data: &Value,

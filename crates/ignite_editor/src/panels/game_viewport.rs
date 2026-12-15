@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Runtime game-view panel backed by the engine's primary camera surface.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -22,6 +24,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Common fixed or native-aspect display formats for the game viewport.
 pub enum AspectPreset {
     Free,
     Ratio16x9,
@@ -32,6 +35,7 @@ pub enum AspectPreset {
 }
 
 impl AspectPreset {
+    /// All aspect choices offered by the game viewport.
     pub const ALL: [AspectPreset; 6] = [
         AspectPreset::Free,
         AspectPreset::Ratio16x9,
@@ -41,6 +45,7 @@ impl AspectPreset {
         AspectPreset::Ratio1x1,
     ];
 
+    /// Returns the visible label for this aspect preset.
     pub fn label(self) -> &'static str {
         match self {
             AspectPreset::Free => "Free",
@@ -52,6 +57,7 @@ impl AspectPreset {
         }
     }
 
+    /// Returns the width-to-height ratio, or `None` for the native aspect.
     pub fn ratio(self) -> Option<f32> {
         match self {
             AspectPreset::Free => None,
@@ -64,6 +70,7 @@ impl AspectPreset {
     }
 }
 
+/// Displays the running game's primary-camera output in the editor.
 pub struct GameViewportPanel {
     engine: Rc<RefCell<EngineBridge>>,
     overlay: Rc<RefCell<OverlayState>>,
@@ -76,6 +83,7 @@ pub struct GameViewportPanel {
 }
 
 impl GameViewportPanel {
+    /// Creates a game viewport connected to the engine bridge.
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
             engine,
@@ -89,14 +97,17 @@ impl GameViewportPanel {
         }
     }
 
+    /// Replaces the shared render surface presented by the viewport.
     pub fn set_shared_surface(&mut self, surface: Option<WindowsSharedSurface>) {
         self.shared_surface = surface;
     }
 
+    /// Connects the viewport to the workspace's shared overlay state.
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
     }
 
+    /// Returns a debounced resize request once its delay has elapsed.
     pub fn take_ready_resize(
         &self,
         now: Instant,
@@ -119,6 +130,7 @@ impl GameViewportPanel {
         None
     }
 
+    /// Renders the game surface with aspect-ratio and camera controls.
     pub fn render_panel(
         &mut self,
         shared_surface: Option<WindowsSharedSurface>,

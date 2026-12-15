@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Engine log console panel and log filtering controls.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -26,6 +28,7 @@ use crate::ui::theme::{
 };
 use crate::ui::tooltip::TooltipExt;
 
+/// Engine log viewer with filtering and console-specific interaction state.
 pub struct ConsolePanel {
     entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
@@ -44,6 +47,7 @@ pub struct ConsolePanel {
 }
 
 impl ConsolePanel {
+    /// Creates a console panel that reads log entries from the engine bridge.
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
             entity_id: None,
@@ -63,10 +67,12 @@ impl ConsolePanel {
         }
     }
 
+    /// Connects the panel to shared context-menu and overlay state.
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
     }
 
+    /// Returns focus targets exposed by this panel.
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         self.search_input
             .as_ref()
@@ -88,6 +94,7 @@ impl ConsolePanel {
         ent
     }
 
+    /// Renders the log list, filters, and context actions.
     pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.entity_id.is_none() {
             let id = cx.entity_id();

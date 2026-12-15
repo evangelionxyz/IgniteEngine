@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Node graph model and drawing helpers for visual editor canvases.
+
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -17,11 +19,15 @@ use crate::ui::theme::{
     TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 
+/// Base node width in canvas world units.
 pub const NODE_W: f32 = 156.0;
+/// Base node height in canvas world units.
 pub const NODE_H: f32 = 54.0;
+/// Extra hit-test padding around a hovered node.
 pub const HOVER_RING_PAD: f32 = 10.0;
 
 #[derive(Clone, Debug)]
+/// Node label, world position, and visual state used by the graph renderer.
 pub struct GraphNode {
     pub id: String,
     pub subtitle: String,
@@ -32,6 +38,7 @@ pub struct GraphNode {
 }
 
 #[derive(Clone, Debug)]
+/// Directed connection between two graph node identifiers.
 pub struct GraphEdge {
     pub index: usize,
     pub from: String,
@@ -40,6 +47,7 @@ pub struct GraphEdge {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+/// Current pointer interaction mode on the node graph canvas.
 pub enum GraphDragMode {
     None,
     Pan,
@@ -48,6 +56,7 @@ pub enum GraphDragMode {
     Marquee,
 }
 
+/// Pan, zoom, selection, and drag state for a node graph canvas.
 pub struct NodeGraphState {
     pub pan: [f32; 2],
     pub zoom: f32,
@@ -84,6 +93,7 @@ impl Default for NodeGraphState {
     }
 }
 
+/// Owner callbacks for graph selection, movement, and edge creation.
 pub struct GraphCallbacks {
     pub on_select_node: Rc<dyn Fn(&str, &mut App)>,
     pub on_select_edge: Rc<dyn Fn(usize, &mut App)>,
@@ -91,6 +101,7 @@ pub struct GraphCallbacks {
     pub on_create_edge: Rc<dyn Fn(&str, &str, &mut App)>,
 }
 
+/// Converts a world-space graph coordinate into viewport screen coordinates.
 pub fn world_to_screen(
     world: [f32; 2],
     bounds: Bounds<Pixels>,
@@ -103,6 +114,7 @@ pub fn world_to_screen(
     )
 }
 
+/// Converts a screen coordinate back into graph world coordinates.
 pub fn screen_to_world(
     screen: Point<Pixels>,
     bounds: Bounds<Pixels>,
@@ -116,6 +128,7 @@ pub fn screen_to_world(
     ]
 }
 
+/// Changes zoom while keeping the world point beneath the cursor stationary.
 pub fn zoom_around_cursor(
     bounds: Bounds<Pixels>,
     pan: &mut [f32; 2],
@@ -136,6 +149,7 @@ pub fn zoom_around_cursor(
     pan[1] = (f32::from(cursor.y) - f32::from(bounds.origin.y)) - anchor_world[1] * new_zoom;
 }
 
+/// Computes the screen-space rectangle occupied by a graph node.
 pub fn node_screen_rect(
     node_pos: [f32; 2],
     bounds: Bounds<Pixels>,
@@ -146,6 +160,7 @@ pub fn node_screen_rect(
     Bounds::new(top_left, gpui::size(px(NODE_W * zoom), px(NODE_H * zoom)))
 }
 
+/// Finds the topmost node under the pointer and whether only its padded ring hit.
 pub fn hit_test_node(
     nodes: &[GraphNode],
     screen: Point<Pixels>,
@@ -241,6 +256,7 @@ fn paint_arrow_bezier(
     }
 }
 
+/// Renders the graph background, nodes, connections, and interaction feedback.
 pub fn render_node_graph(
     id_prefix: &'static str,
     nodes: Vec<GraphNode>,
