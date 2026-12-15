@@ -1497,15 +1497,18 @@ impl EngineBridge {
     }
 
     pub fn reset_camera(&self) -> bool {
-        if let Some(mut st) = self.camera_state() {
-            st.translation = [0.0, 4.0, 10.0];
-            st.focusTarget = [0.0, 0.0, 0.0];
-            st.distance = 10.77;
-            st.yaw = 0.0;
-            st.pitch = -20.0;
-            return self.set_camera_state(&st);
+        if !self.set_camera_settings_json(&serde_json::json!({ "reset": true })) {
+            return false;
         }
-        false
+
+        let Some(mut st) = self.camera_state() else {
+            return false;
+        };
+        st.focusTarget = [0.0, 0.0, 0.0];
+        st.distance = 8.0;
+        st.farPlane = 1000.0;
+
+        self.set_camera_state(&st)
     }
 
     pub fn reset_mouse_tracking(&self) {
@@ -1515,7 +1518,7 @@ impl EngineBridge {
     }
 
     // ======================================
-    // M3 Hierarchy, Prefab, Camera & Game Viewport
+    // Hierarchy, Prefab, Camera & Game Viewport
     // ======================================
     pub fn create_folder(&mut self, parent_uuid: u64, name: &str) -> Option<u64> {
         let c_name = CString::new(name).ok()?;
