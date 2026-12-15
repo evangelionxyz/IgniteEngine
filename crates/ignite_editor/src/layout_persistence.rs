@@ -44,7 +44,11 @@ pub struct EditorStatesSnapshot {
 /// Returns the user-level path used for the default editor layout, if available.
 pub fn default_global_layout_path() -> Option<PathBuf> {
     if let Ok(appdata) = std::env::var("APPDATA") {
-        Some(PathBuf::from(appdata).join("IgniteEngine").join("DefaultEditorLayout.ign"))
+        Some(
+            PathBuf::from(appdata)
+                .join("IgniteEngine")
+                .join("DefaultEditorLayout.ign"),
+        )
     } else {
         std::env::current_dir()
             .ok()
@@ -244,7 +248,10 @@ pub fn write_editor_states_str(
     let win_obj = win_val.as_object_mut().unwrap();
     win_obj.insert("Console".into(), json!(snapshot.windows.console));
     win_obj.insert("Network".into(), json!(snapshot.windows.network));
-    win_obj.insert("SceneRenderer".into(), json!(snapshot.windows.scene_renderer));
+    win_obj.insert(
+        "SceneRenderer".into(),
+        json!(snapshot.windows.scene_renderer),
+    );
     win_obj.insert(
         "GameplayViewport".into(),
         json!(snapshot.windows.gameplay_viewport),
@@ -295,7 +302,10 @@ pub fn write_editor_states_str(
 }
 
 /// Loads saved window state and applies its engine-backed portions.
-pub fn load_and_apply_editor_states(project_dir: &str, engine: &EngineBridge) -> Option<EditorWindowsState> {
+pub fn load_and_apply_editor_states(
+    project_dir: &str,
+    engine: &EngineBridge,
+) -> Option<EditorWindowsState> {
     let path = project_states_path(project_dir);
     let content = std::fs::read_to_string(&path).ok()?;
     let snap = parse_editor_states_str(&content)?;

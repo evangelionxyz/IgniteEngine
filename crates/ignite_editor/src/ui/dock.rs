@@ -278,9 +278,11 @@ impl DockNode {
     pub fn max_group_id(&self) -> u64 {
         match self {
             DockNode::Tabs { id, .. } => *id,
-            DockNode::Split { children, .. } => {
-                children.iter().map(|c| c.node.max_group_id()).max().unwrap_or(0)
-            }
+            DockNode::Split { children, .. } => children
+                .iter()
+                .map(|c| c.node.max_group_id())
+                .max()
+                .unwrap_or(0),
         }
     }
 
@@ -328,7 +330,11 @@ impl DockNode {
 
     /// Reassigns duplicate tab-group identifiers so each group is uniquely addressable.
     pub fn ensure_unique_group_ids(&mut self) {
-        fn reassign(node: &mut DockNode, seen: &mut std::collections::HashSet<u64>, next_id: &mut u64) {
+        fn reassign(
+            node: &mut DockNode,
+            seen: &mut std::collections::HashSet<u64>,
+            next_id: &mut u64,
+        ) {
             match node {
                 DockNode::Tabs { id, .. } => {
                     if *id == 0 || !seen.insert(*id) {
@@ -380,9 +386,9 @@ impl DockNode {
                     false
                 }
             }
-            DockNode::Split { children, .. } => {
-                children.iter_mut().any(|c| c.node.set_active_tab(group_id, index))
-            }
+            DockNode::Split { children, .. } => children
+                .iter_mut()
+                .any(|c| c.node.set_active_tab(group_id, index)),
         }
     }
 
@@ -463,7 +469,10 @@ impl DockNode {
             return false;
         };
         // Avoid splitting a 1-tab group onto itself
-        if only_id == target_group_id && only_len == 1 && self.group_contains(target_group_id, panel) {
+        if only_id == target_group_id
+            && only_len == 1
+            && self.group_contains(target_group_id, panel)
+        {
             return false;
         }
         let max_id = self.max_group_id();
@@ -535,13 +544,25 @@ impl DockNode {
         let old_root = self.clone();
         let children = if insert_first {
             vec![
-                DockChild { weight: leaf_weight, node: new_leaf },
-                DockChild { weight: 1.0 - leaf_weight, node: old_root },
+                DockChild {
+                    weight: leaf_weight,
+                    node: new_leaf,
+                },
+                DockChild {
+                    weight: 1.0 - leaf_weight,
+                    node: old_root,
+                },
             ]
         } else {
             vec![
-                DockChild { weight: 1.0 - leaf_weight, node: old_root },
-                DockChild { weight: leaf_weight, node: new_leaf },
+                DockChild {
+                    weight: 1.0 - leaf_weight,
+                    node: old_root,
+                },
+                DockChild {
+                    weight: leaf_weight,
+                    node: new_leaf,
+                },
             ]
         };
         *self = DockNode::Split {
@@ -575,7 +596,9 @@ impl DockNode {
                                     return Some(origin);
                                 };
                                 let mut anchor_panels = Vec::new();
-                                children[neighbor_idx].node.collect_panels(&mut anchor_panels);
+                                children[neighbor_idx]
+                                    .node
+                                    .collect_panels(&mut anchor_panels);
                                 if !anchor_panels.is_empty() {
                                     origin.split_anchor =
                                         Some((anchor_panels, *axis, insert_before, ch.weight));
@@ -668,9 +691,9 @@ impl DockNode {
                     None
                 }
             }
-            DockNode::Split { children, .. } => {
-                children.iter().find_map(|c| c.node.group_id_for_panel(panel))
-            }
+            DockNode::Split { children, .. } => children
+                .iter()
+                .find_map(|c| c.node.group_id_for_panel(panel)),
         }
     }
 
@@ -692,7 +715,9 @@ impl DockNode {
     fn group_contains(&self, target_id: u64, panel: PanelId) -> bool {
         match self {
             DockNode::Tabs { id, tabs, .. } if *id == target_id => tabs.contains(&panel),
-            DockNode::Split { children, .. } => children.iter().any(|c| c.node.group_contains(target_id, panel)),
+            DockNode::Split { children, .. } => children
+                .iter()
+                .any(|c| c.node.group_contains(target_id, panel)),
             _ => false,
         }
     }
@@ -742,15 +767,22 @@ impl DockNode {
                 *self = DockNode::Split {
                     axis,
                     children: vec![
-                        DockChild { weight: 0.5, node: first },
-                        DockChild { weight: 0.5, node: second },
+                        DockChild {
+                            weight: 0.5,
+                            node: first,
+                        },
+                        DockChild {
+                            weight: 0.5,
+                            node: second,
+                        },
                     ],
                 };
                 true
             }
-            DockNode::Split { children, .. } => children
-                .iter_mut()
-                .any(|c| c.node.insert_into_group(panel, target_group_id, zone, next_group_id)),
+            DockNode::Split { children, .. } => children.iter_mut().any(|c| {
+                c.node
+                    .insert_into_group(panel, target_group_id, zone, next_group_id)
+            }),
         }
     }
 
@@ -768,7 +800,8 @@ impl DockNode {
             DockNode::Split { children, .. } => {
                 // Prefer non-viewport leaf if available
                 for c in children.iter_mut().rev() {
-                    if !c.node.contains_panel(PanelId::Viewport) && c.node.add_panel_fallback(panel) {
+                    if !c.node.contains_panel(PanelId::Viewport) && c.node.add_panel_fallback(panel)
+                    {
                         return true;
                     }
                 }
@@ -841,8 +874,8 @@ impl DockNode {
                 if splitter_idx + 1 < children.len() {
                     let total = children[splitter_idx].weight + children[splitter_idx + 1].weight;
                     let min_w = (total * 0.15).min(0.12);
-                    let w0 = (children[splitter_idx].weight + delta_weight)
-                        .clamp(min_w, total - min_w);
+                    let w0 =
+                        (children[splitter_idx].weight + delta_weight).clamp(min_w, total - min_w);
                     children[splitter_idx].weight = w0;
                     children[splitter_idx + 1].weight = (total - w0).max(min_w);
                 }
@@ -851,7 +884,9 @@ impl DockNode {
         }
         if let DockNode::Split { children, .. } = self {
             if let Some(child) = children.get_mut(path[0]) {
-                child.node.adjust_split(&path[1..], splitter_idx, delta_weight);
+                child
+                    .node
+                    .adjust_split(&path[1..], splitter_idx, delta_weight);
             }
         }
     }
@@ -869,7 +904,10 @@ mod tests {
         assert!(ws.root.contains_panel(PanelId::Hierarchy));
 
         // Move Console from bottom group (3) to right of Inspector (4)
-        assert!(ws.root.move_panel_to(PanelId::Console, 4, DockDropZone::Right, &mut next_id));
+        assert!(
+            ws.root
+                .move_panel_to(PanelId::Console, 4, DockDropZone::Right, &mut next_id)
+        );
         assert!(ws.root.contains_panel(PanelId::Console));
 
         // Remove Hierarchy -> left split collapses cleanly
@@ -890,7 +928,10 @@ mod tests {
     fn dock_invalid_target_preserves_panel_and_dedupes_ids() {
         let mut ws = WorkspaceLayout::default_workspace("Main");
         let mut next_id = ws.root.max_group_id() + 1;
-        assert!(!ws.root.move_panel_to(PanelId::Console, 99999, DockDropZone::Left, &mut next_id));
+        assert!(
+            !ws.root
+                .move_panel_to(PanelId::Console, 99999, DockDropZone::Left, &mut next_id)
+        );
         assert!(ws.root.contains_panel(PanelId::Console));
 
         let mut dup = DockNode::Split {
@@ -929,10 +970,16 @@ mod tests {
         assert!(!ws.root.contains_panel(PanelId::Hierarchy));
 
         let mut next_id = ws.root.max_group_id() + 1;
-        assert!(ws.root.restore_dock_origin(PanelId::Hierarchy, &origin, &mut next_id));
+        assert!(
+            ws.root
+                .restore_dock_origin(PanelId::Hierarchy, &origin, &mut next_id)
+        );
         assert!(ws.root.contains_panel(PanelId::Hierarchy));
 
-        assert!(ws.root.dock_at_root(PanelId::Console, DockDropZone::Top, &mut next_id));
+        assert!(
+            ws.root
+                .dock_at_root(PanelId::Console, DockDropZone::Top, &mut next_id)
+        );
         match &ws.root {
             DockNode::Split { axis, children } => {
                 assert_eq!(*axis, SplitAxis::Vertical);

@@ -147,36 +147,46 @@ pub fn render_widget_editor(
                         ),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            ui_button(
-                                "wdg-dbg",
-                                if debugger_on { "Debugger: On" } else { "RmlUi Debugger" },
-                                if debugger_on { ButtonVariant::Primary } else { ButtonVariant::Secondary },
-                                ButtonSize::Xs,
-                                None,
-                            )
-                            .on_click(move |_, _, cx| {
-                                eng_dbg.borrow().asset_editor_action(
-                                    handle,
-                                    "toggle_rml_debugger",
-                                    &json!({}),
-                                );
-                                cx.refresh_windows();
-                            }),
-                        ),
+                    div().flex().items_center().gap_1().child(
+                        ui_button(
+                            "wdg-dbg",
+                            if debugger_on {
+                                "Debugger: On"
+                            } else {
+                                "RmlUi Debugger"
+                            },
+                            if debugger_on {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            },
+                            ButtonSize::Xs,
+                            None,
+                        )
+                        .on_click(move |_, _, cx| {
+                            eng_dbg.borrow().asset_editor_action(
+                                handle,
+                                "toggle_rml_debugger",
+                                &json!({}),
+                            );
+                            cx.refresh_windows();
+                        }),
+                    ),
                 ),
         )
-        .child(div().flex_1().min_h_0().p_2().child(render_asset_preview_3d(
-            "wdg-prev",
-            handle,
-            engine,
-            preview_state,
-            window,
-        )));
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .p_2()
+                .child(render_asset_preview_3d(
+                    "wdg-prev",
+                    handle,
+                    engine,
+                    preview_state,
+                    window,
+                )),
+        );
 
     let right_body: AnyElement = match tab {
         0 => ae_card(
@@ -194,12 +204,31 @@ pub fn render_widget_editor(
                 }))
                 .child(ae_switch_row("wdg-blk", "Blocks Widgets Below", blocks, {
                     let eng = engine.clone();
-                    move |_, cx| apply_asset_patch(&eng, handle, json!({ "blocksWidgetsBelow": !blocks }), cx)
+                    move |_, cx| {
+                        apply_asset_patch(
+                            &eng,
+                            handle,
+                            json!({ "blocksWidgetsBelow": !blocks }),
+                            cx,
+                        )
+                    }
                 }))
-                .child(ae_switch_row("wdg-int", "Interactive Preview", interactive, {
-                    let eng = engine.clone();
-                    move |_, cx| apply_asset_patch(&eng, handle, json!({ "widgetInteractive": !interactive }), cx)
-                }))
+                .child(ae_switch_row(
+                    "wdg-int",
+                    "Interactive Preview",
+                    interactive,
+                    {
+                        let eng = engine.clone();
+                        move |_, cx| {
+                            apply_asset_patch(
+                                &eng,
+                                handle,
+                                json!({ "widgetInteractive": !interactive }),
+                                cx,
+                            )
+                        }
+                    },
+                ))
                 .child(ae_pill_choice_row(
                     "wdg-scale",
                     "Scale Mode",
@@ -210,18 +239,44 @@ pub fn render_widget_editor(
                         move |v, cx| apply_asset_patch(&eng, handle, json!({ "scaleMode": v }), cx)
                     },
                 ))
-                .child(ae_int_step_row("wdg-rw", "Ref Width", ref_res[0].round() as i64, 16, 320, 3840, {
-                    let eng = engine.clone();
-                    Rc::new(move |v, cx| {
-                        apply_asset_patch(&eng, handle, json!({ "refResolution": [v, ref_res[1]] }), cx);
-                    })
-                }))
-                .child(ae_int_step_row("wdg-rh", "Ref Height", ref_res[1].round() as i64, 16, 240, 2160, {
-                    let eng = engine.clone();
-                    Rc::new(move |v, cx| {
-                        apply_asset_patch(&eng, handle, json!({ "refResolution": [ref_res[0], v] }), cx);
-                    })
-                }))
+                .child(ae_int_step_row(
+                    "wdg-rw",
+                    "Ref Width",
+                    ref_res[0].round() as i64,
+                    16,
+                    320,
+                    3840,
+                    {
+                        let eng = engine.clone();
+                        Rc::new(move |v, cx| {
+                            apply_asset_patch(
+                                &eng,
+                                handle,
+                                json!({ "refResolution": [v, ref_res[1]] }),
+                                cx,
+                            );
+                        })
+                    },
+                ))
+                .child(ae_int_step_row(
+                    "wdg-rh",
+                    "Ref Height",
+                    ref_res[1].round() as i64,
+                    16,
+                    240,
+                    2160,
+                    {
+                        let eng = engine.clone();
+                        Rc::new(move |v, cx| {
+                            apply_asset_patch(
+                                &eng,
+                                handle,
+                                json!({ "refResolution": [ref_res[0], v] }),
+                                cx,
+                            );
+                        })
+                    },
+                ))
                 .into_any_element(),
         ),
         1 => {
@@ -252,7 +307,12 @@ pub fn render_widget_editor(
                             let mut next = ch_all.clone();
                             if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
                                 obj.insert("enabled".to_string(), json!(!ch_en));
-                                apply_asset_patch(&eng_c, handle, json!({ "childWidgets": next }), cx);
+                                apply_asset_patch(
+                                    &eng_c,
+                                    handle,
+                                    json!({ "childWidgets": next }),
+                                    cx,
+                                );
                             }
                         },
                     ))
@@ -268,7 +328,12 @@ pub fn render_widget_editor(
                             let mut next = ch_all_h.clone();
                             if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
                                 obj.insert("handle".to_string(), json!(new_h));
-                                apply_asset_patch(&eng_h, handle, json!({ "childWidgets": next }), cx);
+                                apply_asset_patch(
+                                    &eng_h,
+                                    handle,
+                                    json!({ "childWidgets": next }),
+                                    cx,
+                                );
                             }
                         },
                     ));
@@ -282,7 +347,11 @@ pub fn render_widget_editor(
                     "DOM Tree",
                     Icon::Layers,
                     ACCENT_PREFAB,
-                    div().flex().flex_col().children(dom_rows).into_any_element(),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(dom_rows)
+                        .into_any_element(),
                 ))
                 .child(ae_card(
                     "wdg-children",
@@ -344,30 +413,27 @@ pub fn render_widget_editor(
             .into_any_element(),
     };
 
-    let right_col = div()
-        .size_full()
-        .bg(c(PANEL_BG))
-        .child(scroll_area(
-            "wdg-scroll",
-            scroll_handle,
-            AxisMode::Both,
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(ae_pill_choice_row(
-                    "wdg-tabs",
-                    "View",
-                    &[("Settings", 0), ("DOM & Layers", 1), ("RML/RCSS", 2)],
-                    tab as i64,
-                    move |v, cx| {
-                        st_tabs.borrow_mut().right_tab = v.max(0) as usize;
-                        cx.refresh_windows();
-                    },
-                ))
-                .child(right_body),
-        ));
+    let right_col = div().size_full().bg(c(PANEL_BG)).child(scroll_area(
+        "wdg-scroll",
+        scroll_handle,
+        AxisMode::Both,
+        div()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(ae_pill_choice_row(
+                "wdg-tabs",
+                "View",
+                &[("Settings", 0), ("DOM & Layers", 1), ("RML/RCSS", 2)],
+                tab as i64,
+                move |v, cx| {
+                    st_tabs.borrow_mut().right_tab = v.max(0) as usize;
+                    cx.refresh_windows();
+                },
+            ))
+            .child(right_body),
+    ));
 
     match part {
         AssetEditorPart::Canvas => preview_pane.into_any_element(),

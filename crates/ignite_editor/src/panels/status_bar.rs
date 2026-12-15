@@ -5,7 +5,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px,
+};
 
 use crate::engine::EngineBridge;
 use crate::panels::inspector::InspectorTarget;
@@ -145,7 +147,6 @@ fn render_status_bar_from_snapshot(
     _window: &mut Window,
     _cx: &mut App,
 ) -> AnyElement {
-
     let status_text = eng_status
         .get("status")
         .and_then(|v| v.as_str())
@@ -173,11 +174,23 @@ fn render_status_bar_from_snapshot(
         .unwrap_or(0);
     let show_load_bar = is_loading || worker_busy || load_total > 0;
 
-    let is_baking = gi.get("isBaking").and_then(|v| v.as_bool()).unwrap_or(false);
-    let has_vol = gi.get("hasVolume").and_then(|v| v.as_bool()).unwrap_or(false);
-    let out_of_date = gi.get("outOfDate").and_then(|v| v.as_bool()).unwrap_or(false);
+    let is_baking = gi
+        .get("isBaking")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let has_vol = gi
+        .get("hasVolume")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let out_of_date = gi
+        .get("outOfDate")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let progress = gi.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-    let completed = gi.get("completedProbes").and_then(|v| v.as_u64()).unwrap_or(0);
+    let completed = gi
+        .get("completedProbes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     let total = gi.get("totalProbes").and_then(|v| v.as_u64()).unwrap_or(0);
 
     let spawn_btn = |id: &'static str,
@@ -219,11 +232,40 @@ fn render_status_bar_from_snapshot(
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child("Quick Add:"))
-                .child(spawn_btn("sb-cube", "Cube", "Cube", "Spawn a Cube entity", Icon::Box))
-                .child(spawn_btn("sb-light", "Light", "PointLight", "Spawn a Point Light", Icon::Lightbulb))
-                .child(spawn_btn("sb-cam", "Camera", "Camera", "Spawn a Camera entity", Icon::Camera))
-                .child(spawn_btn("sb-folder", "Folder", "Folder", "Create a new scene Folder", Icon::FolderPlus)),
+                .child(
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child("Quick Add:"),
+                )
+                .child(spawn_btn(
+                    "sb-cube",
+                    "Cube",
+                    "Cube",
+                    "Spawn a Cube entity",
+                    Icon::Box,
+                ))
+                .child(spawn_btn(
+                    "sb-light",
+                    "Light",
+                    "PointLight",
+                    "Spawn a Point Light",
+                    Icon::Lightbulb,
+                ))
+                .child(spawn_btn(
+                    "sb-cam",
+                    "Camera",
+                    "Camera",
+                    "Spawn a Camera entity",
+                    Icon::Camera,
+                ))
+                .child(spawn_btn(
+                    "sb-folder",
+                    "Folder",
+                    "Folder",
+                    "Create a new scene Folder",
+                    Icon::FolderPlus,
+                )),
         )
         // Center: Engine status / Asset load progress + GI status / progress
         .child(
@@ -316,22 +358,34 @@ fn render_status_bar_from_snapshot(
                             .child(format!("GI {completed}/{total} ({:.0}%)", progress * 100.0)),
                     )
                     .child(
-                        ui_button("sb-gi-cancel", "Cancel", ButtonVariant::Destructive, ButtonSize::Xs, Some(Icon::X))
-                            .on_click(move |_, _, cx| {
-                                eng_cancel.borrow().cancel_gi_bake();
-                                notify_editor_views(EditorViewKind::Workspace, cx);
-                            }),
+                        ui_button(
+                            "sb-gi-cancel",
+                            "Cancel",
+                            ButtonVariant::Destructive,
+                            ButtonSize::Xs,
+                            Some(Icon::X),
+                        )
+                        .on_click(move |_, _, cx| {
+                            eng_cancel.borrow().cancel_gi_bake();
+                            notify_editor_views(EditorViewKind::Workspace, cx);
+                        }),
                     )
                 })
                 .when(!is_baking && has_vol && out_of_date, |this| {
                     this.child(ui_badge("GI Out of Date", Some(STATUS_WARNING)))
                         .child(
-                            ui_button("sb-gi-bake", "Bake GI", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::Sun))
-                                .on_click(move |_, _, cx| {
-                                    eng_bake.borrow().start_gi_bake();
-                                    notify_editor_views(EditorViewKind::Workspace, cx);
-                                })
-                                .with_tooltip("sb-gi-bake", "Bake Global Illumination Light Probes"),
+                            ui_button(
+                                "sb-gi-bake",
+                                "Bake GI",
+                                ButtonVariant::Secondary,
+                                ButtonSize::Xs,
+                                Some(Icon::Sun),
+                            )
+                            .on_click(move |_, _, cx| {
+                                eng_bake.borrow().start_gi_bake();
+                                notify_editor_views(EditorViewKind::Workspace, cx);
+                            })
+                            .with_tooltip("sb-gi-bake", "Bake Global Illumination Light Probes"),
                         )
                 })
                 .when(!is_baking && has_vol && !out_of_date, |this| {

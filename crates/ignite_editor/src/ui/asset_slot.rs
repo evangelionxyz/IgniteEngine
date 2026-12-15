@@ -14,7 +14,7 @@ use crate::engine::EngineBridge;
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::icons::Icon;
 use crate::ui::overlay::{
-    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views,
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
 };
 use crate::ui::theme::{
     ACCENT_PREFAB, BORDER, BORDER_STRONG, RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c,
@@ -106,9 +106,7 @@ pub fn ui_asset_slot(
         .on_mouse_up(MouseButton::Left, move |_, _, cx| {
             let candidate = {
                 let ov = ov_drop.borrow();
-                ov.drag_ghost
-                    .as_ref()
-                    .and_then(|g| g.asset_path.clone())
+                ov.drag_ghost.as_ref().and_then(|g| g.asset_path.clone())
             };
             let Some(path) = candidate else {
                 return;
@@ -118,7 +116,7 @@ pub fn ui_asset_slot(
                 cx.stop_propagation();
                 (assign_drop)(new_h, cx);
                 notify_overlay_views(cx);
-                notify_editor_views(EditorViewKind::Inspector, cx);
+                notify_scene_views(cx);
             }
         })
         .with_tooltip(
@@ -132,7 +130,11 @@ pub fn ui_asset_slot(
                 .truncate()
                 .text_size(font_xs())
                 .text_color(c(if current_handle == 0 {
-                    if can_accept { ACCENT_PREFAB } else { TEXT_MUTED }
+                    if can_accept {
+                        ACCENT_PREFAB
+                    } else {
+                        TEXT_MUTED
+                    }
                 } else {
                     TEXT
                 }))
@@ -196,12 +198,9 @@ pub fn ui_asset_slot(
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {
                             (assign_clr)(0, cx);
-                            notify_editor_views(EditorViewKind::Inspector, cx);
+                            notify_scene_views(cx);
                         })
-                        .with_tooltip(
-                            format!("tip-aslot-clr-{key}"),
-                            "Clear assigned asset",
-                        ),
+                        .with_tooltip(format!("tip-aslot-clr-{key}"), "Clear assigned asset"),
                     )
                 }),
         )

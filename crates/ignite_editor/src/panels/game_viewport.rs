@@ -274,45 +274,57 @@ impl GameViewportPanel {
                                     "gv-aspect",
                                     tb_aspect,
                                 )
-                                .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
-                                    let bounds = get_trigger_bounds(
-                                        &this.trigger_bounds,
-                                        "gv-aspect",
-                                        ev.position(),
-                                    );
-                                    let items: Vec<MenuItem> = AspectPreset::ALL
-                                        .iter()
-                                        .map(|preset| {
-                                            let p = *preset;
-                                            let v = view_ent.clone();
-                                            MenuItem::toggle(p.label(), this.aspect == p, move |_, cx| {
-                                                v.update(cx, |gv, cx| {
-                                                    gv.aspect = p;
-                                                    cx.notify();
-                                                });
+                                .on_click(cx.listener(
+                                    move |this, ev: &gpui::ClickEvent, _, cx| {
+                                        let bounds = get_trigger_bounds(
+                                            &this.trigger_bounds,
+                                            "gv-aspect",
+                                            ev.position(),
+                                        );
+                                        let items: Vec<MenuItem> = AspectPreset::ALL
+                                            .iter()
+                                            .map(|preset| {
+                                                let p = *preset;
+                                                let v = view_ent.clone();
+                                                MenuItem::toggle(
+                                                    p.label(),
+                                                    this.aspect == p,
+                                                    move |_, cx| {
+                                                        v.update(cx, |gv, cx| {
+                                                            gv.aspect = p;
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                )
                                             })
-                                        })
-                                        .collect();
-                                    this.overlay.borrow_mut().open_anchored_menu(
-                                        bounds,
-                                        PopoverPlacement::BottomEnd,
-                                        items,
-                                    );
-                                    crate::ui::overlay::notify_overlay_views(cx);
-                                    cx.notify();
-                                })),
+                                            .collect();
+                                        this.overlay.borrow_mut().open_anchored_menu(
+                                            bounds,
+                                            PopoverPlacement::BottomEnd,
+                                            items,
+                                        );
+                                        crate::ui::overlay::notify_overlay_views(cx);
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 segmented_pill(
                                     "game-use-cam",
-                                    if use_cam { "Camera Preview: ON" } else { "Camera Preview: OFF" },
+                                    if use_cam {
+                                        "Camera Preview: ON"
+                                    } else {
+                                        "Camera Preview: OFF"
+                                    },
                                     Some(Icon::Camera),
                                     use_cam,
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.engine.borrow().set_use_primary_camera(!use_cam);
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.engine.borrow().set_use_primary_camera(!use_cam);
+                                        cx.notify();
+                                    },
+                                )),
                             ),
                     ),
             )

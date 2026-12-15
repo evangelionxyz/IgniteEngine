@@ -20,9 +20,8 @@ use crate::ui::overlay::{
 };
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_WIDGET, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM,
-    STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c,
-    font_xs,
+    ACCENT_WIDGET, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM, STATUS_INFO,
+    STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,10 +97,12 @@ impl SceneRendererPanel {
                                     None,
                                     self.tab == RendererTab::Settings,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.tab = RendererTab::Settings;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.tab = RendererTab::Settings;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 segmented_pill(
@@ -110,10 +111,12 @@ impl SceneRendererPanel {
                                     None,
                                     self.tab == RendererTab::Statistics,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.tab = RendererTab::Statistics;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.tab = RendererTab::Statistics;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 segmented_pill(
@@ -122,10 +125,12 @@ impl SceneRendererPanel {
                                     None,
                                     self.tab == RendererTab::Shaders,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.tab = RendererTab::Shaders;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.tab = RendererTab::Shaders;
+                                        cx.notify();
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -160,12 +165,24 @@ impl SceneRendererPanel {
             .get("aoModeOverride")
             .and_then(|v| v.as_i64())
             .unwrap_or(-1) as i32;
-        let shadow_q = rs.get("shadowQuality").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
+        let shadow_q = rs
+            .get("shadowQuality")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(2) as i32;
         let fill_mode = rs.get("fillMode").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-        let render_scale = rs.get("renderScale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+        let render_scale = rs
+            .get("renderScale")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0) as f32;
 
-        let enable_ssr = rs.get("enableSSR").and_then(|v| v.as_bool()).unwrap_or(true);
-        let enable_bloom = rs.get("enableBloom").and_then(|v| v.as_bool()).unwrap_or(true);
+        let enable_ssr = rs
+            .get("enableSSR")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let enable_bloom = rs
+            .get("enableBloom")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let enable_depth = rs
             .get("enableDepthPrepass")
             .and_then(|v| v.as_bool())
@@ -239,11 +256,8 @@ impl SceneRendererPanel {
                     .flex_col()
                     .gap_1p5()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .children(["Low", "Medium", "High", "Ultra"].iter().enumerate().map(
+                        div().flex().items_center().gap_1().children(
+                            ["Low", "Medium", "High", "Ultra"].iter().enumerate().map(
                                 |(idx, lbl)| {
                                     let eng = self.engine.clone();
                                     segmented_pill(
@@ -252,12 +266,15 @@ impl SceneRendererPanel {
                                         None,
                                         overall == idx as i32,
                                     )
-                                    .on_click(move |_, _, cx| {
-                                        eng.borrow().apply_scalability_preset(idx as i32);
-                                        notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                                    })
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            eng.borrow().apply_scalability_preset(idx as i32);
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                        },
+                                    )
                                 },
-                            )),
+                            ),
+                        ),
                     )
                     .child(
                         div()
@@ -312,37 +329,35 @@ impl SceneRendererPanel {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(font_xs()).text_color(c(TEXT_SECONDARY)).child("AA Method"))
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("AA Method"),
+                            )
                             .child(div().flex().gap_1().children(
-                                ["None", "MSAA", "FXAA", "TAA"].iter().enumerate().map(|(idx, lbl)| {
-                                    let eng = self.engine.clone();
-                                    segmented_pill(("sr-aa", idx), *lbl, None, sample_method == idx as i32)
-                                        .on_click(move |_, _, cx| {
-                                            eng.borrow().set_render_settings_json(&serde_json::json!({ "sampleMethod": idx }));
-                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                                        })
-                                }),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_size(font_xs()).text_color(c(TEXT_SECONDARY)).child("AO Override"))
-                            .child(div().flex().gap_1().children(
-                                [("Auto", -1), ("Off", 0), ("SSAO", 1), ("GTAO", 2)]
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(idx, (lbl, mode))| {
+                                ["None", "MSAA", "FXAA", "TAA"].iter().enumerate().map(
+                                    |(idx, lbl)| {
                                         let eng = self.engine.clone();
-                                        let m = *mode;
-                                        segmented_pill(("sr-ao", idx), *lbl, None, ao_override == m)
-                                            .on_click(move |_, _, cx| {
-                                                eng.borrow().set_render_settings_json(&serde_json::json!({ "aoModeOverride": m }));
-                                                notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                                            })
-                                    }),
+                                        segmented_pill(
+                                            ("sr-aa", idx),
+                                            *lbl,
+                                            None,
+                                            sample_method == idx as i32,
+                                        )
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                eng.borrow().set_render_settings_json(
+                                                    &serde_json::json!({ "sampleMethod": idx }),
+                                                );
+                                                notify_editor_views(
+                                                    EditorViewKind::SceneRenderer,
+                                                    cx,
+                                                );
+                                            },
+                                        )
+                                    },
+                                ),
                             )),
                     )
                     .child(
@@ -350,16 +365,75 @@ impl SceneRendererPanel {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(font_xs()).text_color(c(TEXT_SECONDARY)).child("Shadow Quality"))
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("AO Override"),
+                            )
+                            .child(
+                                div().flex().gap_1().children(
+                                    [("Auto", -1), ("Off", 0), ("SSAO", 1), ("GTAO", 2)]
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(idx, (lbl, mode))| {
+                                            let eng = self.engine.clone();
+                                            let m = *mode;
+                                            segmented_pill(
+                                                ("sr-ao", idx),
+                                                *lbl,
+                                                None,
+                                                ao_override == m,
+                                            )
+                                            .on_click(
+                                                move |_, _, cx| {
+                                                    eng.borrow().set_render_settings_json(
+                                                        &serde_json::json!({ "aoModeOverride": m }),
+                                                    );
+                                                    notify_editor_views(
+                                                        EditorViewKind::SceneRenderer,
+                                                        cx,
+                                                    );
+                                                },
+                                            )
+                                        }),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Shadow Quality"),
+                            )
                             .child(div().flex().gap_1().children(
-                                ["Low", "Med", "High", "Ultra"].iter().enumerate().map(|(idx, lbl)| {
-                                    let eng = self.engine.clone();
-                                    segmented_pill(("sr-shd", idx), *lbl, None, shadow_q == idx as i32)
-                                        .on_click(move |_, _, cx| {
-                                            eng.borrow().set_render_settings_json(&serde_json::json!({ "shadowQuality": idx }));
-                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                                        })
-                                }),
+                                ["Low", "Med", "High", "Ultra"].iter().enumerate().map(
+                                    |(idx, lbl)| {
+                                        let eng = self.engine.clone();
+                                        segmented_pill(
+                                            ("sr-shd", idx),
+                                            *lbl,
+                                            None,
+                                            shadow_q == idx as i32,
+                                        )
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                eng.borrow().set_render_settings_json(
+                                                    &serde_json::json!({ "shadowQuality": idx }),
+                                                );
+                                                notify_editor_views(
+                                                    EditorViewKind::SceneRenderer,
+                                                    cx,
+                                                );
+                                            },
+                                        )
+                                    },
+                                ),
                             )),
                     )
                     .child(
@@ -367,23 +441,62 @@ impl SceneRendererPanel {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(font_xs()).text_color(c(TEXT_SECONDARY)).child("Fill Mode"))
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Fill Mode"),
+                            )
                             .child(div().flex().gap_1().children(
                                 ["Solid", "Wireframe"].iter().enumerate().map(|(idx, lbl)| {
                                     let eng = self.engine.clone();
-                                    segmented_pill(("sr-fill", idx), *lbl, None, fill_mode == idx as i32)
-                                        .on_click(move |_, _, cx| {
-                                            eng.borrow().set_render_settings_json(&serde_json::json!({ "fillMode": idx }));
+                                    segmented_pill(
+                                        ("sr-fill", idx),
+                                        *lbl,
+                                        None,
+                                        fill_mode == idx as i32,
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            eng.borrow().set_render_settings_json(
+                                                &serde_json::json!({ "fillMode": idx }),
+                                            );
                                             notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                                        })
+                                        },
+                                    )
                                 }),
                             )),
                     )
-                    .child(make_toggle("sr-ssr", "Screen-Space Reflections (SSR)", "enableSSR", enable_ssr))
-                    .child(make_toggle("sr-bloom", "HDR Bloom", "enableBloom", enable_bloom))
-                    .child(make_toggle("sr-prepass", "Depth/Normal Prepass", "enableDepthPrepass", enable_depth))
-                    .child(make_toggle("sr-gpucull", "GPU Hi-Z Culling", "enableGPUCulling", enable_gpu_cull))
-                    .child(make_toggle("sr-specaa", "Specular Anti-Aliasing", "enableSpecularAA", enable_spec_aa))
+                    .child(make_toggle(
+                        "sr-ssr",
+                        "Screen-Space Reflections (SSR)",
+                        "enableSSR",
+                        enable_ssr,
+                    ))
+                    .child(make_toggle(
+                        "sr-bloom",
+                        "HDR Bloom",
+                        "enableBloom",
+                        enable_bloom,
+                    ))
+                    .child(make_toggle(
+                        "sr-prepass",
+                        "Depth/Normal Prepass",
+                        "enableDepthPrepass",
+                        enable_depth,
+                    ))
+                    .child(make_toggle(
+                        "sr-gpucull",
+                        "GPU Hi-Z Culling",
+                        "enableGPUCulling",
+                        enable_gpu_cull,
+                    ))
+                    .child(make_toggle(
+                        "sr-specaa",
+                        "Specular Anti-Aliasing",
+                        "enableSpecularAA",
+                        enable_spec_aa,
+                    ))
                     .into_any_element(),
             ))
             .child(collapsible_card(
@@ -399,12 +512,42 @@ impl SceneRendererPanel {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(make_toggle("sr-grid3d", "3D World Grid", "gridEnabled3D", show_grid))
-                    .child(make_toggle("sr-bbox", "Entity Bounding Boxes", "showBoundingBox", show_bbox))
-                    .child(make_toggle("sr-coll", "Physics Colliders", "showPhysicsCollider", show_coll))
-                    .child(make_toggle("sr-names", "Entity Labels", "showEntityNames", show_names))
-                    .child(make_toggle("sr-giprobes", "Show GI Probes", "showGIProbes", show_gi))
-                    .child(make_toggle("sr-navmesh", "Show NavMesh", "showNavMesh", show_nav))
+                    .child(make_toggle(
+                        "sr-grid3d",
+                        "3D World Grid",
+                        "gridEnabled3D",
+                        show_grid,
+                    ))
+                    .child(make_toggle(
+                        "sr-bbox",
+                        "Entity Bounding Boxes",
+                        "showBoundingBox",
+                        show_bbox,
+                    ))
+                    .child(make_toggle(
+                        "sr-coll",
+                        "Physics Colliders",
+                        "showPhysicsCollider",
+                        show_coll,
+                    ))
+                    .child(make_toggle(
+                        "sr-names",
+                        "Entity Labels",
+                        "showEntityNames",
+                        show_names,
+                    ))
+                    .child(make_toggle(
+                        "sr-giprobes",
+                        "Show GI Probes",
+                        "showGIProbes",
+                        show_gi,
+                    ))
+                    .child(make_toggle(
+                        "sr-navmesh",
+                        "Show NavMesh",
+                        "showNavMesh",
+                        show_nav,
+                    ))
                     .into_any_element(),
             ))
             .into_any_element()
@@ -412,15 +555,39 @@ impl SceneRendererPanel {
 
     fn render_stats_tab(&self) -> AnyElement {
         let stats = self.engine.borrow().renderer_stats_json();
-        let total_ms = stats.get("totalGpuMs").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let total_ms = stats
+            .get("totalGpuMs")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
         let draws = stats.get("drawCalls").and_then(|v| v.as_u64()).unwrap_or(0);
-        let sh_draws = stats.get("shadowDrawCalls").and_then(|v| v.as_u64()).unwrap_or(0);
-        let static_m = stats.get("staticMeshes").and_then(|v| v.as_u64()).unwrap_or(0);
-        let skel_m = stats.get("skeletalMeshes").and_then(|v| v.as_u64()).unwrap_or(0);
-        let indices = stats.get("indicesSubmitted").and_then(|v| v.as_u64()).unwrap_or(0);
-        let vb = stats.get("gpuVertexBufferBytes").and_then(|v| v.as_u64()).unwrap_or(0);
-        let ib = stats.get("gpuIndexBufferBytes").and_then(|v| v.as_u64()).unwrap_or(0);
-        let cb = stats.get("gpuConstantBufferBytes").and_then(|v| v.as_u64()).unwrap_or(0);
+        let sh_draws = stats
+            .get("shadowDrawCalls")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let static_m = stats
+            .get("staticMeshes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let skel_m = stats
+            .get("skeletalMeshes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let indices = stats
+            .get("indicesSubmitted")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let vb = stats
+            .get("gpuVertexBufferBytes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let ib = stats
+            .get("gpuIndexBufferBytes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let cb = stats
+            .get("gpuConstantBufferBytes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         let total_mem_mb = (vb + ib + cb) as f64 / (1024.0 * 1024.0);
 
         let mut timings: Vec<(String, f64)> = stats
@@ -429,10 +596,7 @@ impl SceneRendererPanel {
             .map(|arr| {
                 arr.iter()
                     .filter_map(|e| {
-                        Some((
-                            e.get("name")?.as_str()?.to_string(),
-                            e.get("ms")?.as_f64()?,
-                        ))
+                        Some((e.get("name")?.as_str()?.to_string(), e.get("ms")?.as_f64()?))
                     })
                     .collect()
             })
@@ -470,7 +634,10 @@ impl SceneRendererPanel {
                     .gap_1()
                     .child(kv("Total Timed GPU", format!("{total_ms:.3} ms")))
                     .child(kv("Draw Calls (3D)", format!("{draws} (CSM: {sh_draws})")))
-                    .child(kv("Meshes (Static / Skel)", format!("{static_m} / {skel_m}")))
+                    .child(kv(
+                        "Meshes (Static / Skel)",
+                        format!("{static_m} / {skel_m}"),
+                    ))
                     .child(kv("Indices Submitted", format!("{indices}")))
                     .child(kv("GPU Buffers Total", format!("{total_mem_mb:.2} MB")))
                     .into_any_element(),
@@ -489,7 +656,12 @@ impl SceneRendererPanel {
                     .flex_col()
                     .gap_1()
                     .when(timings.is_empty(), |this| {
-                        this.child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child("No GPU timestamps available yet."))
+                        this.child(
+                            div()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_MUTED))
+                                .child("No GPU timestamps available yet."),
+                        )
                     })
                     .children(timings.into_iter().map(|(name, ms)| {
                         div()
@@ -517,7 +689,10 @@ impl SceneRendererPanel {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(ui_badge(format!("{} Cached Shaders", shaders.len()), Some(STATUS_INFO)))
+                    .child(ui_badge(
+                        format!("{} Cached Shaders", shaders.len()),
+                        Some(STATUS_INFO),
+                    ))
                     .child(
                         ui_button(
                             "sr-recomp-all",
@@ -558,14 +733,18 @@ impl SceneRendererPanel {
                             .items_center()
                             .gap_1p5()
                             .overflow_hidden()
+                            .child(div().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(c(if valid {
+                                STATUS_SUCCESS
+                            } else {
+                                STATUS_WARNING
+                            })))
                             .child(
                                 div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded(px(3.0))
-                                    .bg(c(if valid { STATUS_SUCCESS } else { STATUS_WARNING })),
-                            )
-                            .child(div().text_size(font_xs()).text_color(c(TEXT)).truncate().child(name)),
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT))
+                                    .truncate()
+                                    .child(name),
+                            ),
                     )
                     .child(
                         ui_button(

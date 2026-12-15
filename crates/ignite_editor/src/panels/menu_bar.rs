@@ -386,8 +386,11 @@ pub fn build_top_menu_items(
             MenuItem::Header("Global Illumination".into()),
             MenuItem::action("Bake GI (Irradiance Volumes)", cb(MenuCommand::BakeGI))
                 .with_icon(Icon::Sun, None),
-            MenuItem::action("Bake Reflection Probes", cb(MenuCommand::BakeReflectionProbes))
-                .with_icon(Icon::Sparkles, None),
+            MenuItem::action(
+                "Bake Reflection Probes",
+                cb(MenuCommand::BakeReflectionProbes),
+            )
+            .with_icon(Icon::Sparkles, None),
             MenuItem::action("Clear Baked GI Data", cb(MenuCommand::ClearGIBakedData))
                 .with_icon(Icon::Trash2, None),
             MenuItem::action("Cancel GI Bake", cb(MenuCommand::CancelGIBake))
@@ -521,31 +524,34 @@ pub fn render_menu_bar_overlay(
                             .absolute()
                             .size_full(),
                         )
-                        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _window, cx| {
-                            cx.stop_propagation();
-                            let was_same = ov_click.borrow().context_menu.is_some()
-                                && *top_click.borrow() == Some(menu);
-                            if was_same {
-                                ov_click.borrow_mut().close_context_menu();
-                                *top_click.borrow_mut() = None;
-                            } else {
-                                let b = bounds_click.borrow()[idx];
-                                let items =
-                                    build_top_menu_items(menu, &info_click, disp_click.clone());
-                                if f32::from(b.size.height) > 0.0 {
-                                    ov_click.borrow_mut().open_anchored_menu(
-                                        b,
-                                        PopoverPlacement::BottomStart,
-                                        items,
-                                    );
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            move |ev: &MouseDownEvent, _window, cx| {
+                                cx.stop_propagation();
+                                let was_same = ov_click.borrow().context_menu.is_some()
+                                    && *top_click.borrow() == Some(menu);
+                                if was_same {
+                                    ov_click.borrow_mut().close_context_menu();
+                                    *top_click.borrow_mut() = None;
                                 } else {
-                                    ov_click.borrow_mut().open_context_menu(ev.position, items);
+                                    let b = bounds_click.borrow()[idx];
+                                    let items =
+                                        build_top_menu_items(menu, &info_click, disp_click.clone());
+                                    if f32::from(b.size.height) > 0.0 {
+                                        ov_click.borrow_mut().open_anchored_menu(
+                                            b,
+                                            PopoverPlacement::BottomStart,
+                                            items,
+                                        );
+                                    } else {
+                                        ov_click.borrow_mut().open_context_menu(ev.position, items);
+                                    }
+                                    *top_click.borrow_mut() = Some(menu);
                                 }
-                                *top_click.borrow_mut() = Some(menu);
-                            }
-                            notify_editor_views(EditorViewKind::Workspace, cx);
-                            notify_overlay_views(cx);
-                        })
+                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                notify_overlay_views(cx);
+                            },
+                        )
                         .on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
                             if ov_hover.borrow().context_menu.is_some()
                                 && *top_hover.borrow() != Some(menu)
@@ -562,7 +568,7 @@ pub fn render_menu_bar_overlay(
                                     );
                                     *top_hover.borrow_mut() = Some(menu);
                                     notify_editor_views(EditorViewKind::Workspace, cx);
-                            notify_overlay_views(cx);
+                                    notify_overlay_views(cx);
                                 }
                             }
                         })
@@ -594,22 +600,37 @@ pub fn render_menu_bar_overlay(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(scene_state == SceneState::Edit, |this| {
                     this.child(
-                        ui_button("tb-play", "Play", ButtonVariant::Primary, ButtonSize::Xs, Some(Icon::Play))
-                            .on_click(move |_, _, cx| {
-                                eng_play.borrow().scene_play();
-                                notify_editor_views(EditorViewKind::Workspace, cx);
+                        ui_button(
+                            "tb-play",
+                            "Play",
+                            ButtonVariant::Primary,
+                            ButtonSize::Xs,
+                            Some(Icon::Play),
+                        )
+                        .on_click(move |_, _, cx| {
+                            eng_play.borrow().scene_play();
+                            notify_editor_views(EditorViewKind::Workspace, cx);
                             notify_overlay_views(cx);
-                            })
-                            .with_tooltip("tb-play", "Play Scene in Runtime Mode"),
+                        })
+                        .with_tooltip("tb-play", "Play Scene in Runtime Mode"),
                     )
                     .child(
-                        ui_button("tb-simulate", "Simulate", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::Activity))
-                            .on_click(move |_, _, cx| {
-                                eng_sim.borrow().scene_simulate();
-                                notify_editor_views(EditorViewKind::Workspace, cx);
+                        ui_button(
+                            "tb-simulate",
+                            "Simulate",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Xs,
+                            Some(Icon::Activity),
+                        )
+                        .on_click(move |_, _, cx| {
+                            eng_sim.borrow().scene_simulate();
+                            notify_editor_views(EditorViewKind::Workspace, cx);
                             notify_overlay_views(cx);
-                            })
-                            .with_tooltip("tb-simulate", "Simulate Physics & Scripts in Editor Viewport"),
+                        })
+                        .with_tooltip(
+                            "tb-simulate",
+                            "Simulate Physics & Scripts in Editor Viewport",
+                        ),
                     )
                 })
                 .when(scene_state != SceneState::Edit, |this| {
@@ -622,7 +643,11 @@ pub fn render_menu_bar_overlay(
                             .flex()
                             .items_center()
                             .gap_1()
-                            .bg(c(if scene_state == SceneState::Pause { PRIMARY_BG } else { BTN_BG }))
+                            .bg(c(if scene_state == SceneState::Pause {
+                                PRIMARY_BG
+                            } else {
+                                BTN_BG
+                            }))
                             .text_color(c(if scene_state == SceneState::Pause {
                                 PRIMARY_FG
                             } else {
@@ -634,7 +659,7 @@ pub fn render_menu_bar_overlay(
                             .on_click(move |_, _, cx| {
                                 eng_pause.borrow().scene_pause();
                                 notify_editor_views(EditorViewKind::Workspace, cx);
-                            notify_overlay_views(cx);
+                                notify_overlay_views(cx);
                             })
                             .child(lucide_icon(
                                 Icon::Pause,
@@ -649,22 +674,34 @@ pub fn render_menu_bar_overlay(
                             .with_tooltip("tb-pause", "Pause / Resume Execution"),
                     )
                     .child(
-                        ui_button("tb-step", "Step", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::SkipForward))
-                            .on_click(move |_, _, cx| {
-                                eng_step.borrow().scene_step();
-                                notify_editor_views(EditorViewKind::Workspace, cx);
+                        ui_button(
+                            "tb-step",
+                            "Step",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Xs,
+                            Some(Icon::SkipForward),
+                        )
+                        .on_click(move |_, _, cx| {
+                            eng_step.borrow().scene_step();
+                            notify_editor_views(EditorViewKind::Workspace, cx);
                             notify_overlay_views(cx);
-                            })
-                            .with_tooltip("tb-step", "Step One Frame Forward"),
+                        })
+                        .with_tooltip("tb-step", "Step One Frame Forward"),
                     )
                     .child(
-                        ui_button("tb-stop", "Stop", ButtonVariant::Destructive, ButtonSize::Xs, Some(Icon::Square))
-                            .on_click(move |_, _, cx| {
-                                eng_stop.borrow().scene_stop();
-                                notify_editor_views(EditorViewKind::Workspace, cx);
+                        ui_button(
+                            "tb-stop",
+                            "Stop",
+                            ButtonVariant::Destructive,
+                            ButtonSize::Xs,
+                            Some(Icon::Square),
+                        )
+                        .on_click(move |_, _, cx| {
+                            eng_stop.borrow().scene_stop();
+                            notify_editor_views(EditorViewKind::Workspace, cx);
                             notify_overlay_views(cx);
-                            })
-                            .with_tooltip("tb-stop", "Stop Play / Simulate and Restore Scene"),
+                        })
+                        .with_tooltip("tb-stop", "Stop Play / Simulate and Restore Scene"),
                     )
                 }),
         )
@@ -698,7 +735,11 @@ pub fn render_menu_bar_overlay(
                             .gap_1()
                             .text_size(font_xs())
                             .text_color(c(crate::ui::theme::ACCENT_PREFAB))
-                            .child(lucide_icon(Icon::Package, 10.5, crate::ui::theme::ACCENT_PREFAB))
+                            .child(lucide_icon(
+                                Icon::Package,
+                                10.5,
+                                crate::ui::theme::ACCENT_PREFAB,
+                            ))
                             .child(format!("Prefab: {prefab_name}")),
                     )
                 })
@@ -717,7 +758,13 @@ pub fn render_menu_bar_overlay(
                         .text_size(font_xs())
                         .text_color(c(TEXT_SECONDARY))
                         .window_control_area(WindowControlArea::Drag)
-                        .child(div().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(c(status_dot)))
+                        .child(
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(c(status_dot)),
+                        )
                         .child(if scene_saved {
                             proj_name
                         } else {
@@ -759,10 +806,18 @@ pub fn render_menu_bar_overlay(
                                 .on_click(|_, window, _| window.zoom_window())
                                 .with_tooltip(
                                     "win-btn-max",
-                                    if is_maximized { "Restore Window" } else { "Maximize Window" },
+                                    if is_maximized {
+                                        "Restore Window"
+                                    } else {
+                                        "Maximize Window"
+                                    },
                                 )
                                 .child(lucide_icon(
-                                    if is_maximized { Icon::Copy } else { Icon::Square },
+                                    if is_maximized {
+                                        Icon::Copy
+                                    } else {
+                                        Icon::Square
+                                    },
                                     11.5,
                                     TEXT_SECONDARY,
                                 )),
@@ -875,32 +930,40 @@ pub fn render_menu_bar<V: 'static>(
                 .items_center()
                 .gap_1()
                 .when(scene_state == SceneState::Edit, |this| {
-                    this.child(transport_btn("tb-play", "Play", Icon::Play, false).on_click(
-                        cx.listener(move |_, _, _, cx| {
-                            eng_play.borrow().scene_play();
-                            cx.notify();
-                        }),
-                    ))
+                    this.child(
+                        transport_btn("tb-play", "Play", Icon::Play, false).on_click(cx.listener(
+                            move |_, _, _, cx| {
+                                eng_play.borrow().scene_play();
+                                cx.notify();
+                            },
+                        )),
+                    )
                 })
                 .when(scene_state != SceneState::Edit, |this| {
-                    this.child(transport_btn("tb-pause", "Pause", Icon::Pause, false).on_click(
-                        cx.listener(move |_, _, _, cx| {
-                            eng_pause.borrow().scene_pause();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(transport_btn("tb-step", "Step", Icon::SkipForward, false).on_click(
-                        cx.listener(move |_, _, _, cx| {
-                            eng_step.borrow().scene_step();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(transport_btn("tb-stop", "Stop", Icon::Square, true).on_click(
-                        cx.listener(move |_, _, _, cx| {
-                            eng_stop.borrow().scene_stop();
-                            cx.notify();
-                        }),
-                    ))
+                    this.child(
+                        transport_btn("tb-pause", "Pause", Icon::Pause, false).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                eng_pause.borrow().scene_pause();
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        transport_btn("tb-step", "Step", Icon::SkipForward, false).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                eng_step.borrow().scene_step();
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        transport_btn("tb-stop", "Stop", Icon::Square, true).on_click(cx.listener(
+                            move |_, _, _, cx| {
+                                eng_stop.borrow().scene_stop();
+                                cx.notify();
+                            },
+                        )),
+                    )
                 }),
         )
         .child(
@@ -914,7 +977,7 @@ pub fn render_menu_bar<V: 'static>(
                     proj_name
                 } else {
                     format!("{proj_name} *")
-                })
+                }),
         )
         .into_any_element()
 }
@@ -992,9 +1055,9 @@ pub fn render_menu_dropdown<V: 'static>(
                 .text_size(font_sm())
                 .text_color(c(if en { TEXT } else { TEXT_MUTED }))
                 .when(en, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(c(BTN_HOVER)))
-                        .on_click(cx.listener(move |this, _, w, cx| on_command(this, cmd.clone(), w, cx)))
+                    d.cursor_pointer().hover(|s| s.bg(c(BTN_HOVER))).on_click(
+                        cx.listener(move |this, _, w, cx| on_command(this, cmd.clone(), w, cx)),
+                    )
                 })
                 .child(lbl)
         }))

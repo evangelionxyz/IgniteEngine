@@ -210,7 +210,11 @@ pub fn format_compact_float(v: f32) -> String {
 }
 
 /// Renders a colored axis label with a caller-provided reset action.
-pub fn render_axis_tag(label: &'static str, bg_hex: u32, on_reset: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+pub fn render_axis_tag(
+    label: &'static str,
+    bg_hex: u32,
+    on_reset: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
     div()
         .id(ElementId::Name(format!("axis-tag-{label}").into()))
         .w(px(18.0))

@@ -15,8 +15,8 @@ use gpui::{
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::theme::{
-    ACCENT_ANIMATION, ACCENT_PREFAB, BG, BORDER_SUBTLE, PANEL_BG, RADIUS_MD, SURFACE,
-    TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
+    ACCENT_ANIMATION, ACCENT_PREFAB, BG, BORDER_SUBTLE, PANEL_BG, RADIUS_MD, SURFACE, TEXT,
+    TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 
 /// Base node width in canvas world units.
@@ -781,7 +781,10 @@ mod tests {
 
     #[test]
     fn node_graph_world_screen_roundtrip() {
-        let bounds = Bounds::new(Point::new(px(100.0), px(50.0)), gpui::size(px(800.0), px(600.0)));
+        let bounds = Bounds::new(
+            Point::new(px(100.0), px(50.0)),
+            gpui::size(px(800.0), px(600.0)),
+        );
         let pan = [40.0, 20.0];
         let zoom = 1.5;
         let world = [120.0, 80.0];
@@ -795,7 +798,10 @@ mod tests {
 
     #[test]
     fn node_graph_hit_test_inner_and_ring() {
-        let bounds = Bounds::new(Point::new(px(0.0), px(0.0)), gpui::size(px(800.0), px(600.0)));
+        let bounds = Bounds::new(
+            Point::new(px(0.0), px(0.0)),
+            gpui::size(px(800.0), px(600.0)),
+        );
         let nodes = vec![GraphNode {
             id: "Idle".into(),
             subtitle: "Clip".into(),
@@ -804,17 +810,41 @@ mod tests {
             is_any_state: false,
             accent: ACCENT_ANIMATION,
         }];
-        let inside = hit_test_node(&nodes, Point::new(px(140.0), px(120.0)), bounds, [0.0, 0.0], 1.0, 10.0);
+        let inside = hit_test_node(
+            &nodes,
+            Point::new(px(140.0), px(120.0)),
+            bounds,
+            [0.0, 0.0],
+            1.0,
+            10.0,
+        );
         assert_eq!(inside, Some((0, false)));
-        let ring = hit_test_node(&nodes, Point::new(px(95.0), px(120.0)), bounds, [0.0, 0.0], 1.0, 10.0);
+        let ring = hit_test_node(
+            &nodes,
+            Point::new(px(95.0), px(120.0)),
+            bounds,
+            [0.0, 0.0],
+            1.0,
+            10.0,
+        );
         assert_eq!(ring, Some((0, true)));
-        let miss = hit_test_node(&nodes, Point::new(px(20.0), px(20.0)), bounds, [0.0, 0.0], 1.0, 10.0);
+        let miss = hit_test_node(
+            &nodes,
+            Point::new(px(20.0), px(20.0)),
+            bounds,
+            [0.0, 0.0],
+            1.0,
+            10.0,
+        );
         assert_eq!(miss, None);
     }
 
     #[test]
     fn node_graph_zoom_preserves_cursor_world_point() {
-        let bounds = Bounds::new(Point::new(px(80.0), px(40.0)), gpui::size(px(900.0), px(700.0)));
+        let bounds = Bounds::new(
+            Point::new(px(80.0), px(40.0)),
+            gpui::size(px(900.0), px(700.0)),
+        );
         let cursor = Point::new(px(520.0), px(310.0));
         let mut pan = [40.0, 40.0];
         let mut zoom = 1.0;

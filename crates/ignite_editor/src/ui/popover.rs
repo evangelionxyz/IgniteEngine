@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, Size, Styled, Window, canvas, div, prelude::*, px,
+    AnimationExt, AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, Size, Styled, Window, canvas, div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
@@ -37,10 +37,15 @@ pub fn new_trigger_bounds_map() -> TriggerBoundsMap {
 }
 
 /// Looks up a trigger's bounds or returns a small fallback at `fallback`.
-pub fn get_trigger_bounds(map: &TriggerBoundsMap, key: &str, fallback: Point<Pixels>) -> Bounds<Pixels> {
-    map.borrow().get(key).copied().unwrap_or_else(|| {
-        Bounds::new(fallback, gpui::size(px(1.0), px(1.0)))
-    })
+pub fn get_trigger_bounds(
+    map: &TriggerBoundsMap,
+    key: &str,
+    fallback: Point<Pixels>,
+) -> Bounds<Pixels> {
+    map.borrow()
+        .get(key)
+        .copied()
+        .unwrap_or_else(|| Bounds::new(fallback, gpui::size(px(1.0), px(1.0))))
 }
 
 /// Wraps an element and records its screen bounds for a later popover placement.
@@ -175,7 +180,11 @@ pub fn ui_combo_box(
         .text_color(c(fg))
         .cursor_pointer()
         .when(!active, |s| {
-            s.hover(|h| h.bg(c(BTN_HOVER)).border_color(c(BORDER_STRONG)).text_color(c(TEXT)))
+            s.hover(|h| {
+                h.bg(c(BTN_HOVER))
+                    .border_color(c(BORDER_STRONG))
+                    .text_color(c(TEXT))
+            })
         })
         .when(active, |s| s.hover(|h| h.bg(c(BTN_BG)).text_color(c(TEXT))))
         .child(
@@ -184,7 +193,9 @@ pub fn ui_combo_box(
                 .items_center()
                 .gap_1()
                 .min_w_0()
-                .when_some(leading_icon, |row, ico| row.child(lucide_icon(ico, 11.5, fg)))
+                .when_some(leading_icon, |row, ico| {
+                    row.child(lucide_icon(ico, 11.5, fg))
+                })
                 .child(div().truncate().child(label.into())),
         )
         .child(lucide_icon(Icon::ChevronDown, 11.0, icon_col))
@@ -287,14 +298,8 @@ mod tests {
     fn popover_bottom_end_aligns_right_and_clamps() {
         let trigger = Bounds::new(Point::new(px(1200.0), px(40.0)), size(px(60.0), px(22.0)));
         let vp = size(px(1280.0), px(720.0));
-        let origin = compute_popover_origin(
-            trigger,
-            220.0,
-            120.0,
-            vp,
-            PopoverPlacement::BottomEnd,
-            4.0,
-        );
+        let origin =
+            compute_popover_origin(trigger, 220.0, 120.0, vp, PopoverPlacement::BottomEnd, 4.0);
         // tr = 1260; 1260 - 220 = 1040 (inside 1280 - 220 - 6 = 1054)
         assert_eq!(f32::from(origin.x), 1040.0);
         assert_eq!(f32::from(origin.y), 66.0);

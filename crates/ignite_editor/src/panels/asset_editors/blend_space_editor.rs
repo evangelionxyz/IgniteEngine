@@ -25,8 +25,8 @@ use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_ANIMATION, ACCENT_PREFAB, BORDER_SUBTLE, PANEL_BG, RADIUS_SM, SURFACE, TEXT,
-    TEXT_MUTED, c, font_xs,
+    ACCENT_ANIMATION, ACCENT_PREFAB, BORDER_SUBTLE, PANEL_BG, RADIUS_SM, SURFACE, TEXT, TEXT_MUTED,
+    c, font_xs,
 };
 
 /// Transient selection and canvas state for a blend-space editor.
@@ -126,14 +126,27 @@ pub fn render_blend_space_editor(
         .h_full()
         .flex()
         .flex_col()
-        .child(div().h(px(230.0)).flex_shrink_0().p_2().child(render_asset_preview_3d(
-            "bs-prev",
-            handle,
-            engine,
-            preview_state,
-            window,
-        )))
-        .child(div().flex_1().min_h_0().border_t_1().border_color(c(BORDER_SUBTLE)).child(canvas_el));
+        .child(
+            div()
+                .h(px(230.0))
+                .flex_shrink_0()
+                .p_2()
+                .child(render_asset_preview_3d(
+                    "bs-prev",
+                    handle,
+                    engine,
+                    preview_state,
+                    window,
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .border_t_1()
+                .border_color(c(BORDER_SUBTLE))
+                .child(canvas_el),
+        );
 
     let mut s_list = div().flex().flex_col().gap_1();
     for (idx, s) in raw_samples.iter().enumerate() {
@@ -150,7 +163,11 @@ pub fn render_blend_space_editor(
                 .rounded(px(RADIUS_SM))
                 .bg(c(if idx == sel_sample { SURFACE } else { PANEL_BG }))
                 .border_1()
-                .border_color(c(if idx == sel_sample { ACCENT_PREFAB } else { BORDER_SUBTLE }))
+                .border_color(c(if idx == sel_sample {
+                    ACCENT_PREFAB
+                } else {
+                    BORDER_SUBTLE
+                }))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -159,10 +176,12 @@ pub fn render_blend_space_editor(
                     st_p.borrow_mut().selected_sample = idx;
                     cx.refresh_windows();
                 })
-                .child(div().text_size(font_xs()).text_color(c(TEXT)).child(format!(
-                    "S{idx} [{:.2},{:.2}] clip:{ah}",
-                    p[0], p[1]
-                )))
+                .child(
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT))
+                        .child(format!("S{idx} [{:.2},{:.2}] clip:{ah}", p[0], p[1])),
+                )
                 .child(
                     div()
                         .id(ElementId::Name(format!("bs-s-del-{idx}").into()))

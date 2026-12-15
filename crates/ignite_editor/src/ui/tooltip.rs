@@ -10,7 +10,9 @@ use gpui::{
     Stateful, Styled, canvas, div, prelude::*, px,
 };
 
-use crate::ui::theme::{BORDER_STRONG, FONT_UI, POPOVER_BG, RADIUS_SM, TEXT, c, font_xs, shadow_popover};
+use crate::ui::theme::{
+    BORDER_STRONG, FONT_UI, POPOVER_BG, RADIUS_SM, TEXT, c, font_xs, shadow_popover,
+};
 
 #[derive(Clone, Debug)]
 struct ActiveTooltip {

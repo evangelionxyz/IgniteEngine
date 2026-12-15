@@ -152,9 +152,15 @@ pub fn render_extended_component_body(
     let v3 = |key: &'static str, label: &'static str, step: f32| {
         let arr = extract_vec3(&j, key, [0.0, 0.0, 0.0]);
         let sf = set_field.clone();
-        vec3_row(format!("{uuid}-{cid}-{key}"), label, arr, step, move |next, cx| {
-            sf(serde_json::json!({ key: next }), cx);
-        })
+        vec3_row(
+            format!("{uuid}-{cid}-{key}"),
+            label,
+            arr,
+            step,
+            move |next, cx| {
+                sf(serde_json::json!({ key: next }), cx);
+            },
+        )
     };
 
     let col = |key: &'static str, label: &'static str| {
@@ -242,8 +248,11 @@ pub fn render_extended_component_body(
                     &["Static", "Movable"],
                     mob,
                     move |idx, cx| {
-                        eng.borrow()
-                            .component_set_json(uuid, cid, &serde_json::json!({ "mobility": idx }));
+                        eng.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "mobility": idx }),
+                        );
                         notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
@@ -265,8 +274,11 @@ pub fn render_extended_component_body(
                 engine,
                 overlay,
                 move |new_h, cx| {
-                    eng.borrow()
-                        .component_set_json(uuid, cid, &serde_json::json!({ "placeHolder": new_h }));
+                    eng.borrow().component_set_json(
+                        uuid,
+                        cid,
+                        &serde_json::json!({ "placeHolder": new_h }),
+                    );
                     notify_editor_views(EditorViewKind::Inspector, cx);
                 },
             )
@@ -308,8 +320,11 @@ pub fn render_extended_component_body(
                     engine,
                     overlay,
                     move |new_h, cx| {
-                        eng.borrow()
-                            .component_set_json(uuid, cid, &serde_json::json!({ "fontHandle": new_h }));
+                        eng.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "fontHandle": new_h }),
+                        );
                         notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
@@ -343,9 +358,11 @@ pub fn render_extended_component_body(
                     engine,
                     overlay,
                     move |new_h, cx| {
-                        eng_m
-                            .borrow()
-                            .component_set_json(uuid, cid, &serde_json::json!({ "handle": new_h }));
+                        eng_m.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "handle": new_h }),
+                        );
                         notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
@@ -375,12 +392,20 @@ pub fn render_extended_component_body(
                     },
                 ));
             }
-            body.child(act_btn("extract", "Extract Mesh Parts", "decompose", Icon::Layers))
-                .into_any_element()
+            body.child(act_btn(
+                "extract",
+                "Extract Mesh Parts",
+                "decompose",
+                Icon::Layers,
+            ))
+            .into_any_element()
         }
         "SkeletalMesh" => {
             let mesh_h = j.get("handle").and_then(|v| v.as_u64()).unwrap_or(0);
-            let anim_h = j.get("animatorHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let anim_h = j
+                .get("animatorHandle")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
             let overrides: Vec<u64> = j
                 .get("materialOverrides")
                 .and_then(|v| v.as_array())
@@ -401,9 +426,11 @@ pub fn render_extended_component_body(
                     engine,
                     overlay,
                     move |new_h, cx| {
-                        eng_m
-                            .borrow()
-                            .component_set_json(uuid, cid, &serde_json::json!({ "handle": new_h }));
+                        eng_m.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "handle": new_h }),
+                        );
                         notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
@@ -451,7 +478,12 @@ pub fn render_extended_component_body(
             }
             body.child(sw("uniqueAnimator", "Unique Animator"))
                 .child(sw("usePhysicsRootMotion", "Physics Root Motion"))
-                .child(act_btn("extract", "Extract Mesh Parts", "decompose", Icon::Layers))
+                .child(act_btn(
+                    "extract",
+                    "Extract Mesh Parts",
+                    "decompose",
+                    Icon::Layers,
+                ))
                 .into_any_element()
         }
         "IrradianceVolume" => {
@@ -496,12 +528,20 @@ pub fn render_extended_component_body(
             .child(flt("intensity", "Intensity", 0.1, 0.0, 10.0))
             .child(sw("boxProjection", "Box Projection"))
             .child(sw("normalize", "Normalize"))
-            .child(act_btn("bake-rp", "Bake Probes", "bake_probes", Icon::Sparkles))
+            .child(act_btn(
+                "bake-rp",
+                "Bake Probes",
+                "bake_probes",
+                Icon::Sparkles,
+            ))
             .into_any_element(),
         "Decal" => {
             let alb_h = j.get("albedoTexture").and_then(|v| v.as_u64()).unwrap_or(0);
             let nrm_h = j.get("normalTexture").and_then(|v| v.as_u64()).unwrap_or(0);
-            let rgh_h = j.get("roughnessTexture").and_then(|v| v.as_u64()).unwrap_or(0);
+            let rgh_h = j
+                .get("roughnessTexture")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
             let tex_slot = |sfx: &'static str, lbl: &'static str, key: &'static str, cur: u64| {
                 let eng = engine.clone();
                 crate::ui::asset_slot::ui_asset_slot(
@@ -513,8 +553,11 @@ pub fn render_extended_component_body(
                     engine,
                     overlay,
                     move |new_h, cx| {
-                        eng.borrow()
-                            .component_set_json(uuid, cid, &serde_json::json!({ key: new_h }));
+                        eng.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ key: new_h }),
+                        );
                         notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 )
@@ -530,13 +573,22 @@ pub fn render_extended_component_body(
                 .child(tex_slot("rgh", "Roughness Map", "roughnessTexture", rgh_h))
                 .child(v3("boxExtents", "Box Extents", 0.25))
                 .child(flt("opacity", "Opacity", 0.1, 0.0, 1.0))
-                .child(flt("roughnessOverride", "Roughness Override", 0.1, -1.0, 1.0))
+                .child(flt(
+                    "roughnessOverride",
+                    "Roughness Override",
+                    0.1,
+                    -1.0,
+                    1.0,
+                ))
                 .child(flt("metallicOverride", "Metallic Override", 0.1, -1.0, 1.0))
                 .child(flt("angleFadeThreshold", "Angle Fade", 0.05, 0.0, 1.0))
                 .into_any_element()
         }
         "Animator2D" => {
-            let ctrl_h = j.get("controllerHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let ctrl_h = j
+                .get("controllerHandle")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
             let eng = engine.clone();
             div()
                 .flex()
@@ -561,7 +613,10 @@ pub fn render_extended_component_body(
                 ))
                 .child(info_kv(
                     "Current State",
-                    j.get("currentState").and_then(|v| v.as_str()).unwrap_or("(none)").to_string(),
+                    j.get("currentState")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("(none)")
+                        .to_string(),
                 ))
                 .into_any_element()
         }
@@ -595,7 +650,10 @@ pub fn render_extended_component_body(
             .child(v3("scale", "Scale", 0.5))
             .child(info_kv(
                 "Samples",
-                format!("{}", j.get("sampleCount").and_then(|v| v.as_u64()).unwrap_or(0)),
+                format!(
+                    "{}",
+                    j.get("sampleCount").and_then(|v| v.as_u64()).unwrap_or(0)
+                ),
             ))
             .into_any_element(),
         "PhysicsJoint" => {
@@ -608,7 +666,12 @@ pub fn render_extended_component_body(
                 .child(sw("enabled", "Enabled"))
                 .child(info_kv(
                     "Connected UUID",
-                    format!("{}", j.get("connectedEntity").and_then(|v| v.as_u64()).unwrap_or(0)),
+                    format!(
+                        "{}",
+                        j.get("connectedEntity")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0)
+                    ),
                 ))
                 .child(enum_row(
                     format!("{uuid}-jtype"),
@@ -616,8 +679,11 @@ pub fn render_extended_component_body(
                     &["Fixed", "Dist", "Pt", "Hinge", "Slide"],
                     jt.min(4),
                     move |idx, cx| {
-                        eng.borrow()
-                            .component_set_json(uuid, cid, &serde_json::json!({ "type": idx }));
+                        eng.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "type": idx }),
+                        );
                         notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
@@ -656,7 +722,10 @@ pub fn render_extended_component_body(
             .child(int_r("physicsLayer", "Physics Layer", 1, 0, 31))
             .child(info_kv(
                 "Configured Bones",
-                format!("{}", j.get("boneCount").and_then(|v| v.as_u64()).unwrap_or(0)),
+                format!(
+                    "{}",
+                    j.get("boneCount").and_then(|v| v.as_u64()).unwrap_or(0)
+                ),
             ))
             .into_any_element(),
         "AudioListener" => div()
@@ -675,7 +744,10 @@ pub fn render_extended_component_body(
             .gap_1()
             .child(info_kv(
                 "C# Class",
-                j.get("className").and_then(|v| v.as_str()).unwrap_or("EMPTY").to_string(),
+                j.get("className")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("EMPTY")
+                    .to_string(),
             ))
             .into_any_element(),
         "LuaScript" => {
@@ -705,8 +777,14 @@ pub fn render_extended_component_body(
                 .into_any_element()
         }
         "Terrain" => {
-            let hmap_h = j.get("heightmapHandle").and_then(|v| v.as_u64()).unwrap_or(0);
-            let mat_h = j.get("materialHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let hmap_h = j
+                .get("heightmapHandle")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let mat_h = j
+                .get("materialHandle")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
             let eng_hm = engine.clone();
             let eng_mt = engine.clone();
             div()
@@ -748,14 +826,14 @@ pub fn render_extended_component_body(
                     },
                 ))
                 .child(flt("worldSize", "World Size", 10.0, 10.0, 4000.0))
-            .child(flt("maxHeight", "Max Height", 5.0, 1.0, 1000.0))
-            .child(flt("noiseFrequency", "Noise Freq", 0.1, 0.01, 10.0))
-            .child(int_r("lodLevels", "LOD Levels", 1, 1, 6))
-            .child(flt("lodBias", "LOD Bias", 0.25, -4.0, 4.0))
-            .child(sw("enableFrustumCulling", "Frustum Culling"))
-            .child(sw("enableHiZCulling", "Hi-Z Culling"))
-            .child(sw("foliageEnabled", "Foliage Enabled"))
-            .into_any_element()
+                .child(flt("maxHeight", "Max Height", 5.0, 1.0, 1000.0))
+                .child(flt("noiseFrequency", "Noise Freq", 0.1, 0.01, 10.0))
+                .child(int_r("lodLevels", "LOD Levels", 1, 1, 6))
+                .child(flt("lodBias", "LOD Bias", 0.25, -4.0, 4.0))
+                .child(sw("enableFrustumCulling", "Frustum Culling"))
+                .child(sw("enableHiZCulling", "Hi-Z Culling"))
+                .child(sw("foliageEnabled", "Foliage Enabled"))
+                .into_any_element()
         }
         "ParticleSystem" => {
             let playing = j.get("isPlaying").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -785,8 +863,11 @@ pub fn render_extended_component_body(
                     &["Alpha", "Additive"],
                     bm.min(1),
                     move |idx, cx| {
-                        eng.borrow()
-                            .component_set_json(uuid, cid, &serde_json::json!({ "blendMode": idx }));
+                        eng.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "blendMode": idx }),
+                        );
                         notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
@@ -942,7 +1023,10 @@ pub fn render_extended_component_body(
             .child(sw("enabled", "Enabled"))
             .child(info_kv(
                 "Tree Name",
-                j.get("treeName").and_then(|v| v.as_str()).unwrap_or("DefaultAI").to_string(),
+                j.get("treeName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("DefaultAI")
+                    .to_string(),
             ))
             .child(flt("tickInterval", "Tick Interval", 0.05, 0.0, 10.0))
             .into_any_element(),
@@ -1111,17 +1195,27 @@ fn enum_row(
         .items_center()
         .justify_between()
         .gap_1()
-        .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(label))
-        .child(div().flex().gap_0p5().children(opts.iter().enumerate().map(|(i, lbl)| {
-            let cb = on_pick.clone();
-            segmented_pill(
-                ElementId::Name(format!("{id}-{i}").into()),
-                *lbl,
-                None,
-                active == i,
-            )
-            .on_click(move |_, _, cx| cb(i, cx))
-        })))
+        .child(
+            div()
+                .text_size(font_xs())
+                .text_color(c(TEXT_MUTED))
+                .child(label),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_0p5()
+                .children(opts.iter().enumerate().map(|(i, lbl)| {
+                    let cb = on_pick.clone();
+                    segmented_pill(
+                        ElementId::Name(format!("{id}-{i}").into()),
+                        *lbl,
+                        None,
+                        active == i,
+                    )
+                    .on_click(move |_, _, cx| cb(i, cx))
+                })),
+        )
         .into_any_element()
 }
 
@@ -1152,9 +1246,15 @@ fn extract_vec3(v: &Value, key: &str, default: [f32; 3]) -> [f32; 3] {
         return default;
     };
     [
-        a.first().and_then(|x| x.as_f64()).unwrap_or(default[0] as f64) as f32,
-        a.get(1).and_then(|x| x.as_f64()).unwrap_or(default[1] as f64) as f32,
-        a.get(2).and_then(|x| x.as_f64()).unwrap_or(default[2] as f64) as f32,
+        a.first()
+            .and_then(|x| x.as_f64())
+            .unwrap_or(default[0] as f64) as f32,
+        a.get(1)
+            .and_then(|x| x.as_f64())
+            .unwrap_or(default[1] as f64) as f32,
+        a.get(2)
+            .and_then(|x| x.as_f64())
+            .unwrap_or(default[2] as f64) as f32,
     ]
 }
 
@@ -1163,9 +1263,17 @@ fn extract_vec4(v: &Value, key: &str, default: [f32; 4]) -> [f32; 4] {
         return default;
     };
     [
-        a.first().and_then(|x| x.as_f64()).unwrap_or(default[0] as f64) as f32,
-        a.get(1).and_then(|x| x.as_f64()).unwrap_or(default[1] as f64) as f32,
-        a.get(2).and_then(|x| x.as_f64()).unwrap_or(default[2] as f64) as f32,
-        a.get(3).and_then(|x| x.as_f64()).unwrap_or(default[3] as f64) as f32,
+        a.first()
+            .and_then(|x| x.as_f64())
+            .unwrap_or(default[0] as f64) as f32,
+        a.get(1)
+            .and_then(|x| x.as_f64())
+            .unwrap_or(default[1] as f64) as f32,
+        a.get(2)
+            .and_then(|x| x.as_f64())
+            .unwrap_or(default[2] as f64) as f32,
+        a.get(3)
+            .and_then(|x| x.as_f64())
+            .unwrap_or(default[3] as f64) as f32,
     ]
 }

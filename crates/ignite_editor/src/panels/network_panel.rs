@@ -11,9 +11,7 @@ use gpui::{
 };
 
 use crate::engine::EngineBridge;
-use crate::ui::controls::{
-    ButtonSize, ButtonVariant, collapsible_card, ui_badge, ui_button,
-};
+use crate::ui::controls::{ButtonSize, ButtonVariant, collapsible_card, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::{EditorViewKind, notify_editor_views};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
@@ -63,16 +61,16 @@ impl NetworkPanel {
     fn ensure_inputs(&mut self, cx: &mut Context<Self>) {
         if self.host_input.is_none() {
             self.host_input = Some(cx.new(|cx| {
-                let mut ti = TextInput::new("127.0.0.1", cx).with_compact(true);
-                ti.value = "127.0.0.1".to_string();
-                ti
+                TextInput::new("127.0.0.1", cx)
+                    .with_value("127.0.0.1")
+                    .with_compact(true)
             }));
         }
         if self.port_input.is_none() {
             self.port_input = Some(cx.new(|cx| {
-                let mut ti = TextInput::new("8192", cx).with_compact(true);
-                ti.value = "8192".to_string();
-                ti
+                TextInput::new("8192", cx)
+                    .with_value("8192")
+                    .with_compact(true)
             }));
         }
         if self.chat_input.is_none() {
@@ -85,49 +83,50 @@ impl NetworkPanel {
     }
 
     /// Renders the network connection, server, and simulation controls.
-    pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_panel(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         self.ensure_inputs(cx);
 
-        let host_val = self.host_input.as_ref().unwrap().read(cx).value.clone();
-        let port_val: u16 = self
-            .port_input
-            .as_ref()
-            .unwrap()
-            .read(cx)
-            .value
-            .trim()
-            .parse()
-            .unwrap_or(8192);
-        let host_el = self
-            .host_input
-            .as_ref()
-            .unwrap()
-            .clone()
-            .update(cx, |ti, cx| ti.render_input(window, cx));
-        let port_el = self
-            .port_input
-            .as_ref()
-            .unwrap()
-            .clone()
-            .update(cx, |ti, cx| ti.render_input(window, cx));
+        let host_ent = self.host_input.as_ref().unwrap().clone();
+        let port_ent = self.port_input.as_ref().unwrap().clone();
         let chat_ent = self.chat_input.as_ref().unwrap().clone();
-        let chat_el = chat_ent.update(cx, |ti, cx| ti.render_input(window, cx));
 
         let (stats, chat_msgs) = {
             let eng = self.engine.borrow();
             (eng.network_stats_json(), eng.network_chat_json())
         };
 
-        let is_server = stats.get("isServer").and_then(|v| v.as_bool()).unwrap_or(false);
-        let is_conn = stats.get("isConnected").and_then(|v| v.as_bool()).unwrap_or(false);
-        let client_cnt = stats.get("clientCount").and_then(|v| v.as_u64()).unwrap_or(0);
-        let srv_tick = stats.get("serverTick").and_then(|v| v.as_u64()).unwrap_or(0);
+        let is_server = stats
+            .get("isServer")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let is_conn = stats
+            .get("isConnected")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let client_cnt = stats
+            .get("clientCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let srv_tick = stats
+            .get("serverTick")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         let rtt = stats.get("rttMs").and_then(|v| v.as_i64()).unwrap_or(0);
-        let loss = stats.get("packetLossPct").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let loss = stats
+            .get("packetLossPct")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
         let in_kbps = stats.get("inKbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let out_kbps = stats.get("outKbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let sim_lag = stats.get("simLagMs").and_then(|v| v.as_i64()).unwrap_or(0) as f32;
-        let sim_loss = stats.get("simLossPct").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        let sim_loss = stats
+            .get("simLossPct")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as f32;
         let clients: Vec<String> = stats
             .get("clients")
             .and_then(|v| v.as_array())
@@ -213,8 +212,8 @@ impl NetworkPanel {
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .child(div().flex_1().child(host_el))
-                                    .child(div().w(px(72.0)).child(port_el)),
+                                    .child(div().flex_1().child(host_ent.clone()))
+                                    .child(div().w(px(72.0)).child(port_ent.clone())),
                             )
                             .child(
                                 div()
@@ -230,9 +229,18 @@ impl NetworkPanel {
                                                 ButtonSize::Xs,
                                                 Some(Icon::Play),
                                             )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.engine.borrow().network_start_server(port_val);
-                                                cx.notify();
+                                            .on_click(cx.listener({
+                                                let port_input = port_ent.clone();
+                                                move |this, _, _, cx| {
+                                                    let port = port_input
+                                                        .read(cx)
+                                                        .value
+                                                        .trim()
+                                                        .parse()
+                                                        .unwrap_or(8192);
+                                                    this.engine.borrow().network_start_server(port);
+                                                    cx.notify();
+                                                }
                                             })),
                                         )
                                     })
@@ -252,7 +260,8 @@ impl NetworkPanel {
                                         )
                                     })
                                     .when(!is_conn && !is_server, |this| {
-                                        let h_str = host_val.clone();
+                                        let host_input = host_ent.clone();
+                                        let port_input = port_ent.clone();
                                         this.child(
                                             ui_button(
                                                 "net-conn",
@@ -262,9 +271,14 @@ impl NetworkPanel {
                                                 Some(Icon::Radio),
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.engine
-                                                    .borrow()
-                                                    .network_connect(&h_str, port_val);
+                                                let host = host_input.read(cx).value.trim().to_string();
+                                                let port = port_input
+                                                    .read(cx)
+                                                    .value
+                                                    .trim()
+                                                    .parse()
+                                                    .unwrap_or(8192);
+                                                this.engine.borrow().network_connect(&host, port);
                                                 cx.notify();
                                             })),
                                         )
@@ -408,7 +422,7 @@ impl NetworkPanel {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(div().flex_1().child(chat_el))
+                                    .child(div().flex_1().child(chat_ent.clone()))
                                     .child({
                                         let c_ent = self.chat_input.as_ref().unwrap().clone();
                                         ui_button("net-send", "Send", ButtonVariant::Primary, ButtonSize::Xs, None)
@@ -416,7 +430,10 @@ impl NetworkPanel {
                                                 let msg = c_ent.read(cx).value.trim().to_string();
                                                 if !msg.is_empty() {
                                                     this.engine.borrow().network_send_chat(&msg);
-                                                    c_ent.update(cx, |ti, _| ti.value.clear());
+                                                    c_ent.update(cx, |ti, cx| {
+                                                        ti.set_value("");
+                                                        cx.notify();
+                                                    });
                                                 }
                                                 cx.notify();
                                             }))

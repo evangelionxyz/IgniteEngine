@@ -184,7 +184,13 @@ pub fn render_sprite_sheet_editor(
         } else if !sprites.is_empty() {
             st.selected_idx = Some(0);
         }
-        (st.zoom, st.selected_idx, st.slice_cols, st.slice_rows, st.grid_snap)
+        (
+            st.zoom,
+            st.selected_idx,
+            st.slice_cols,
+            st.slice_rows,
+            st.grid_snap,
+        )
     };
 
     let mut strip_list = div().flex().flex_col().gap_1();
@@ -330,136 +336,159 @@ pub fn render_sprite_sheet_editor(
     let eng_add = engine.clone();
     let sprites_add = sprites.clone();
 
-    let right_col = div()
-        .size_full()
-        .bg(c(PANEL_BG))
-        .child(scroll_area(
-            "ss-inspector-scroll",
-            scroll_handle,
-            AxisMode::Both,
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(ae_card(
-                    "ss-meta",
-                    "Sprite Sheet",
-                    Icon::Grid2x2,
-                    ACCENT_ANIMATION,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(crate::ui::asset_slot::ui_asset_slot(
-                            format!("ss-{handle}-tex"),
-                            "Texture",
-                            tex_h,
-                            &["Texture"],
-                            true,
-                            engine,
-                            overlay,
-                            {
-                                let eng = engine.clone();
-                                move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "textureHandle": new_h }), cx)
-                            },
-                        ))
-                        .child(ae_kv_row("Atlas Size", format!("{tex_w} x {tex_ht}")))
-                        .child(ae_kv_row("Sprite Count", format!("{}", sprites.len())))
-                        .child(ae_switch_row("ss-snap", "Grid Snap", grid_snap, move |_, cx| {
+    let right_col = div().size_full().bg(c(PANEL_BG)).child(scroll_area(
+        "ss-inspector-scroll",
+        scroll_handle,
+        AxisMode::Both,
+        div()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(ae_card(
+                "ss-meta",
+                "Sprite Sheet",
+                Icon::Grid2x2,
+                ACCENT_ANIMATION,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("ss-{handle}-tex"),
+                        "Texture",
+                        tex_h,
+                        &["Texture"],
+                        true,
+                        engine,
+                        overlay,
+                        {
+                            let eng = engine.clone();
+                            move |new_h, cx| {
+                                apply_asset_patch(
+                                    &eng,
+                                    handle,
+                                    json!({ "textureHandle": new_h }),
+                                    cx,
+                                )
+                            }
+                        },
+                    ))
+                    .child(ae_kv_row("Atlas Size", format!("{tex_w} x {tex_ht}")))
+                    .child(ae_kv_row("Sprite Count", format!("{}", sprites.len())))
+                    .child(ae_switch_row(
+                        "ss-snap",
+                        "Grid Snap",
+                        grid_snap,
+                        move |_, cx| {
                             let mut st = st_snap.borrow_mut();
                             st.grid_snap = !st.grid_snap;
                             cx.refresh_windows();
-                        }))
-                        .child(ae_int_step_row(
-                            "ss-cols",
-                            "Grid Columns",
-                            cols,
-                            1,
-                            1,
-                            64,
-                            Rc::new(move |v, cx| {
-                                let mut st = st_cols.borrow_mut();
-                                st.slice_cols = v;
-                                st.grid_cols = v;
-                                cx.refresh_windows();
-                            }),
-                        ))
-                        .child(ae_int_step_row(
-                            "ss-rows",
-                            "Grid Rows",
-                            rows,
-                            1,
-                            1,
-                            64,
-                            Rc::new(move |v, cx| {
-                                let mut st = st_rows.borrow_mut();
-                                st.slice_rows = v;
-                                st.grid_rows = v;
-                                cx.refresh_windows();
-                            }),
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    ui_button("ss-slice-btn", "Auto Slice Grid", ButtonVariant::Primary, ButtonSize::Sm, None)
-                                        .on_click(move |_, _, cx| {
-                                            let (c_cnt, r_cnt) = {
-                                                let st = st_slice.borrow();
-                                                (st.slice_cols.max(1), st.slice_rows.max(1))
-                                            };
-                                            eng_slice.borrow().asset_editor_action(
-                                                handle,
-                                                "auto_slice_grid",
-                                                &json!({ "cols": c_cnt, "rows": r_cnt }),
-                                            );
-                                            cx.refresh_windows();
-                                        }),
+                        },
+                    ))
+                    .child(ae_int_step_row(
+                        "ss-cols",
+                        "Grid Columns",
+                        cols,
+                        1,
+                        1,
+                        64,
+                        Rc::new(move |v, cx| {
+                            let mut st = st_cols.borrow_mut();
+                            st.slice_cols = v;
+                            st.grid_cols = v;
+                            cx.refresh_windows();
+                        }),
+                    ))
+                    .child(ae_int_step_row(
+                        "ss-rows",
+                        "Grid Rows",
+                        rows,
+                        1,
+                        1,
+                        64,
+                        Rc::new(move |v, cx| {
+                            let mut st = st_rows.borrow_mut();
+                            st.slice_rows = v;
+                            st.grid_rows = v;
+                            cx.refresh_windows();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                ui_button(
+                                    "ss-slice-btn",
+                                    "Auto Slice Grid",
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Sm,
+                                    None,
                                 )
-                                .child(
-                                    ui_button("ss-add-btn", "+ Add Sprite", ButtonVariant::Secondary, ButtonSize::Sm, None)
-                                        .on_click(move |_, _, cx| {
-                                            let mut next = sprites_add.clone();
-                                            next.push(SpriteRect {
-                                                uv0: [0.0, 0.0],
-                                                uv1: [0.25, 0.25],
-                                            });
-                                            apply_asset_patch(
-                                                &eng_add,
-                                                handle,
-                                                json!({ "sprites": serialize_sprites(&next) }),
-                                                cx,
-                                            );
-                                        }),
-                                ),
-                        )
-                        .into_any_element(),
-                ))
-                .child(selected_card)
-                .child(ae_card(
-                    "ss-list",
-                    "Sprites",
-                    Icon::Layers,
-                    ACCENT_ANIMATION,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .children(if sprites.is_empty() {
-                            vec![div()
+                                .on_click(move |_, _, cx| {
+                                    let (c_cnt, r_cnt) = {
+                                        let st = st_slice.borrow();
+                                        (st.slice_cols.max(1), st.slice_rows.max(1))
+                                    };
+                                    eng_slice.borrow().asset_editor_action(
+                                        handle,
+                                        "auto_slice_grid",
+                                        &json!({ "cols": c_cnt, "rows": r_cnt }),
+                                    );
+                                    cx.refresh_windows();
+                                }),
+                            )
+                            .child(
+                                ui_button(
+                                    "ss-add-btn",
+                                    "+ Add Sprite",
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Sm,
+                                    None,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let mut next = sprites_add.clone();
+                                    next.push(SpriteRect {
+                                        uv0: [0.0, 0.0],
+                                        uv1: [0.25, 0.25],
+                                    });
+                                    apply_asset_patch(
+                                        &eng_add,
+                                        handle,
+                                        json!({ "sprites": serialize_sprites(&next) }),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    )
+                    .into_any_element(),
+            ))
+            .child(selected_card)
+            .child(ae_card(
+                "ss-list",
+                "Sprites",
+                Icon::Layers,
+                ACCENT_ANIMATION,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(if sprites.is_empty() {
+                        vec![
+                            div()
                                 .text_size(font_xs())
                                 .text_color(c(TEXT_MUTED))
                                 .child("No sprites defined yet.")
-                                .into_any_element()]
-                        } else {
-                            vec![strip_list.into_any_element()]
-                        })
-                        .into_any_element(),
-                )),
-        ));
+                                .into_any_element(),
+                        ]
+                    } else {
+                        vec![strip_list.into_any_element()]
+                    })
+                    .into_any_element(),
+            )),
+    ));
 
     let atlas_area = div()
         .flex_1()
@@ -487,13 +516,19 @@ pub fn render_sprite_sheet_editor(
                         .child(ui_badge(format!("{:.0}%", zoom * 100.0), None)),
                 )
                 .child(
-                    ui_button("ss-reset-view", "Reset View", ButtonVariant::Ghost, ButtonSize::Xs, None)
-                        .on_click(move |_, _, cx| {
-                            let mut st = st_reset.borrow_mut();
-                            st.zoom = 1.0;
-                            st.pan = [0.0, 0.0];
-                            cx.refresh_windows();
-                        }),
+                    ui_button(
+                        "ss-reset-view",
+                        "Reset View",
+                        ButtonVariant::Ghost,
+                        ButtonSize::Xs,
+                        None,
+                    )
+                    .on_click(move |_, _, cx| {
+                        let mut st = st_reset.borrow_mut();
+                        st.zoom = 1.0;
+                        st.pan = [0.0, 0.0];
+                        cx.refresh_windows();
+                    }),
                 ),
         )
         .child(
@@ -527,12 +562,14 @@ pub fn render_sprite_sheet_editor(
                         }
                     }
 
-                    if let Some((idx, sp)) = sprites_down.iter().enumerate().rev().find(|(_, sp)| {
-                        uv[0] >= sp.uv0[0].min(sp.uv1[0])
-                            && uv[0] <= sp.uv0[0].max(sp.uv1[0])
-                            && uv[1] >= sp.uv0[1].min(sp.uv1[1])
-                            && uv[1] <= sp.uv0[1].max(sp.uv1[1])
-                    }) {
+                    if let Some((idx, sp)) =
+                        sprites_down.iter().enumerate().rev().find(|(_, sp)| {
+                            uv[0] >= sp.uv0[0].min(sp.uv1[0])
+                                && uv[0] <= sp.uv0[0].max(sp.uv1[0])
+                                && uv[1] >= sp.uv0[1].min(sp.uv1[1])
+                                && uv[1] <= sp.uv0[1].max(sp.uv1[1])
+                        })
+                    {
                         st.selected_idx = Some(idx);
                         st.drag_mode = SpriteDragMode::MoveSprite(idx);
                         st.drag_start_uv = uv;
@@ -609,8 +646,14 @@ pub fn render_sprite_sheet_editor(
                             let dy = curr[1] - start[1];
                             if dx.abs() > 0.002 || dy.abs() > 0.002 {
                                 let mut next = sprites_up.clone();
-                                next[idx].uv0 = [(orig0[0] + dx).clamp(0.0, 1.0), (orig0[1] + dy).clamp(0.0, 1.0)];
-                                next[idx].uv1 = [(orig1[0] + dx).clamp(0.0, 1.0), (orig1[1] + dy).clamp(0.0, 1.0)];
+                                next[idx].uv0 = [
+                                    (orig0[0] + dx).clamp(0.0, 1.0),
+                                    (orig0[1] + dy).clamp(0.0, 1.0),
+                                ];
+                                next[idx].uv1 = [
+                                    (orig1[0] + dx).clamp(0.0, 1.0),
+                                    (orig1[1] + dy).clamp(0.0, 1.0),
+                                ];
                                 apply_asset_patch(
                                     &eng_up,
                                     handle,
@@ -623,14 +666,34 @@ pub fn render_sprite_sheet_editor(
                             let mut next = sprites_up.clone();
                             let (mut u0, mut u1) = (orig0, orig1);
                             match h_idx {
-                                0 => { u0[0] = curr[0]; u0[1] = curr[1]; }
-                                1 => { u0[1] = curr[1]; }
-                                2 => { u1[0] = curr[0]; u0[1] = curr[1]; }
-                                3 => { u1[0] = curr[0]; }
-                                4 => { u1[0] = curr[0]; u1[1] = curr[1]; }
-                                5 => { u1[1] = curr[1]; }
-                                6 => { u0[0] = curr[0]; u1[1] = curr[1]; }
-                                _ => { u0[0] = curr[0]; }
+                                0 => {
+                                    u0[0] = curr[0];
+                                    u0[1] = curr[1];
+                                }
+                                1 => {
+                                    u0[1] = curr[1];
+                                }
+                                2 => {
+                                    u1[0] = curr[0];
+                                    u0[1] = curr[1];
+                                }
+                                3 => {
+                                    u1[0] = curr[0];
+                                }
+                                4 => {
+                                    u1[0] = curr[0];
+                                    u1[1] = curr[1];
+                                }
+                                5 => {
+                                    u1[1] = curr[1];
+                                }
+                                6 => {
+                                    u0[0] = curr[0];
+                                    u1[1] = curr[1];
+                                }
+                                _ => {
+                                    u0[0] = curr[0];
+                                }
                             }
                             next[idx].uv0 = [u0[0].min(u1[0]), u0[1].min(u1[1])];
                             next[idx].uv1 = [u0[0].max(u1[0]), u0[1].max(u1[1])];
@@ -659,7 +722,8 @@ pub fn render_sprite_sheet_editor(
                         let bounds = st.canvas_bounds;
                         let w = f32::from(bounds.size.width).max(1.0);
                         let h = f32::from(bounds.size.height).max(1.0);
-                        let (ox_old, oy_old, side_old) = atlas_rect_in_bounds(bounds, st.zoom, st.pan);
+                        let (ox_old, oy_old, side_old) =
+                            atlas_rect_in_bounds(bounds, st.zoom, st.pan);
                         let rel_x = (f32::from(ev.position.x) - ox_old) / side_old.max(1.0);
                         let rel_y = (f32::from(ev.position.y) - oy_old) / side_old.max(1.0);
                         let side_new = (w.min(h) - 48.0).max(120.0) * new_zoom;
@@ -709,14 +773,20 @@ pub fn render_sprite_sheet_editor(
                             for i in 1..gc {
                                 let x = ox + side * (i as f32 / gc as f32);
                                 window.paint_quad(gpui::fill(
-                                    Bounds::new(Point::new(px(x), px(oy)), gpui::size(px(1.0), px(side))),
+                                    Bounds::new(
+                                        Point::new(px(x), px(oy)),
+                                        gpui::size(px(1.0), px(side)),
+                                    ),
                                     c_alpha(0xffffff, 0x1a),
                                 ));
                             }
                             for i in 1..gr {
                                 let y = oy + side * (i as f32 / gr as f32);
                                 window.paint_quad(gpui::fill(
-                                    Bounds::new(Point::new(px(ox), px(y)), gpui::size(px(side), px(1.0))),
+                                    Bounds::new(
+                                        Point::new(px(ox), px(y)),
+                                        gpui::size(px(side), px(1.0)),
+                                    ),
                                     c_alpha(0xffffff, 0x1a),
                                 ));
                             }
@@ -737,19 +807,43 @@ pub fn render_sprite_sheet_editor(
                                     SpriteDragMode::MoveSprite(m_i) if m_i == idx => {
                                         let dx = st.drag_curr_uv[0] - st.drag_start_uv[0];
                                         let dy = st.drag_curr_uv[1] - st.drag_start_uv[1];
-                                        uv0 = [(uv0[0] + dx).clamp(0.0, 1.0), (uv0[1] + dy).clamp(0.0, 1.0)];
-                                        uv1 = [(uv1[0] + dx).clamp(0.0, 1.0), (uv1[1] + dy).clamp(0.0, 1.0)];
+                                        uv0 = [
+                                            (uv0[0] + dx).clamp(0.0, 1.0),
+                                            (uv0[1] + dy).clamp(0.0, 1.0),
+                                        ];
+                                        uv1 = [
+                                            (uv1[0] + dx).clamp(0.0, 1.0),
+                                            (uv1[1] + dy).clamp(0.0, 1.0),
+                                        ];
                                     }
                                     SpriteDragMode::ResizeHandle(r_i, h_idx) if r_i == idx => {
                                         match h_idx {
-                                            0 => { uv0 = st.drag_curr_uv; }
-                                            1 => { uv0[1] = st.drag_curr_uv[1]; }
-                                            2 => { uv1[0] = st.drag_curr_uv[0]; uv0[1] = st.drag_curr_uv[1]; }
-                                            3 => { uv1[0] = st.drag_curr_uv[0]; }
-                                            4 => { uv1 = st.drag_curr_uv; }
-                                            5 => { uv1[1] = st.drag_curr_uv[1]; }
-                                            6 => { uv0[0] = st.drag_curr_uv[0]; uv1[1] = st.drag_curr_uv[1]; }
-                                            _ => { uv0[0] = st.drag_curr_uv[0]; }
+                                            0 => {
+                                                uv0 = st.drag_curr_uv;
+                                            }
+                                            1 => {
+                                                uv0[1] = st.drag_curr_uv[1];
+                                            }
+                                            2 => {
+                                                uv1[0] = st.drag_curr_uv[0];
+                                                uv0[1] = st.drag_curr_uv[1];
+                                            }
+                                            3 => {
+                                                uv1[0] = st.drag_curr_uv[0];
+                                            }
+                                            4 => {
+                                                uv1 = st.drag_curr_uv;
+                                            }
+                                            5 => {
+                                                uv1[1] = st.drag_curr_uv[1];
+                                            }
+                                            6 => {
+                                                uv0[0] = st.drag_curr_uv[0];
+                                                uv1[1] = st.drag_curr_uv[1];
+                                            }
+                                            _ => {
+                                                uv0[0] = st.drag_curr_uv[0];
+                                            }
                                         }
                                     }
                                     _ => {}
@@ -764,7 +858,14 @@ pub fn render_sprite_sheet_editor(
                                 );
                                 window.paint_quad(gpui::fill(
                                     sb,
-                                    c_alpha(if is_sel { ACCENT_PREFAB } else { ACCENT_ANIMATION }, if is_sel { 0x30 } else { 0x14 }),
+                                    c_alpha(
+                                        if is_sel {
+                                            ACCENT_PREFAB
+                                        } else {
+                                            ACCENT_ANIMATION
+                                        },
+                                        if is_sel { 0x30 } else { 0x14 },
+                                    ),
                                 ));
                                 window.paint_quad(gpui::outline(
                                     sb,
@@ -793,7 +894,11 @@ pub fn render_sprite_sheet_editor(
                                     gpui::size(px(w), px(h)),
                                 );
                                 window.paint_quad(gpui::fill(mb, c_alpha(ACCENT_PREFAB, 0x38)));
-                                window.paint_quad(gpui::outline(mb, c(ACCENT_PREFAB), gpui::BorderStyle::Solid));
+                                window.paint_quad(gpui::outline(
+                                    mb,
+                                    c(ACCENT_PREFAB),
+                                    gpui::BorderStyle::Solid,
+                                ));
                             }
                         },
                     )

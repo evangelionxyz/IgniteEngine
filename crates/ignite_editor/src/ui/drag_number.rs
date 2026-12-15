@@ -7,8 +7,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ElementId, Entity, InteractiveElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
-    prelude::*, px,
+    MouseMoveEvent, ParentElement, Render, SharedString, Styled, Window, div, prelude::*, px,
 };
 
 use crate::ui::numeric_input::format_compact_float;
@@ -37,20 +36,18 @@ struct GlobalScrub {
 /// Text-input wrapper that supports horizontal drag-to-adjust editing.
 pub struct DragNumberInputView {
     pub input: Entity<TextInput>,
-    _sub: Subscription,
 }
 
 impl DragNumberInputView {
     /// Wraps an existing text input with numeric scrubbing behavior.
-    pub fn new(input: Entity<TextInput>, cx: &mut gpui::Context<Self>) -> Self {
-        let _sub = cx.observe(&input, |_, _, cx| cx.notify());
-        Self { input, _sub }
+    pub fn new(input: Entity<TextInput>, _cx: &mut gpui::Context<Self>) -> Self {
+        Self { input }
     }
 }
 
 impl Render for DragNumberInputView {
-    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        self.input.update(cx, |ti, cx| ti.render_input(window, cx))
+    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        self.input.clone()
     }
 }
 

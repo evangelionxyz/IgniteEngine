@@ -87,10 +87,7 @@ pub fn scroll_area(
 ) -> AnyElement {
     let base_id = id.into();
     let scroll_id = ElementId::Name(format!("{:?}-inner", base_id).into());
-    let mut scroller = div()
-        .id(scroll_id)
-        .size_full()
-        .track_scroll(handle);
+    let mut scroller = div().id(scroll_id).size_full().track_scroll(handle);
 
     scroller = match axis {
         AxisMode::Vertical => scroller.overflow_y_scroll(),
@@ -187,7 +184,8 @@ fn build_scrollbar_overlays(
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    let local_y = (f32::from(ev.position.y) - track_origin_y).clamp(0.0, track_span);
+                    let local_y =
+                        (f32::from(ev.position.y) - track_origin_y).clamp(0.0, track_span);
                     let usable = (track_span - thumb_span).max(1.0);
                     let target_frac = ((local_y - thumb_span * 0.5) / usable).clamp(0.0, 1.0);
                     let mut off = h_track.offset();
@@ -258,7 +256,8 @@ fn build_scrollbar_overlays(
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    let local_x = (f32::from(ev.position.x) - track_origin_x).clamp(0.0, track_span);
+                    let local_x =
+                        (f32::from(ev.position.x) - track_origin_x).clamp(0.0, track_span);
                     let usable = (track_span - thumb_span).max(1.0);
                     let target_frac = ((local_x - thumb_span * 0.5) / usable).clamp(0.0, 1.0);
                     let mut off = h_track.offset();

@@ -27,7 +27,7 @@ use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_SKELETAL_MESH, ACCENT_PREFAB, BORDER_SUBTLE, PANEL_BG,
+    ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_PREFAB, ACCENT_SKELETAL_MESH, BORDER_SUBTLE, PANEL_BG,
     RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
@@ -65,9 +65,15 @@ fn json_vec3(v: &Value, key: &str, default: [f32; 3]) -> [f32; 3] {
         .and_then(|x| x.as_array())
         .map(|a| {
             [
-                a.first().and_then(|x| x.as_f64()).unwrap_or(default[0] as f64) as f32,
-                a.get(1).and_then(|x| x.as_f64()).unwrap_or(default[1] as f64) as f32,
-                a.get(2).and_then(|x| x.as_f64()).unwrap_or(default[2] as f64) as f32,
+                a.first()
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(default[0] as f64) as f32,
+                a.get(1)
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(default[1] as f64) as f32,
+                a.get(2)
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(default[2] as f64) as f32,
             ]
         })
         .unwrap_or(default)
@@ -152,7 +158,15 @@ fn render_joint_tree(
         if has_children && !is_collapsed {
             if let Some(child_indices) = kids {
                 for &cidx in child_indices {
-                    walk(cidx, depth + 1, joints, children_map, collapsed, visited, out);
+                    walk(
+                        cidx,
+                        depth + 1,
+                        joints,
+                        children_map,
+                        collapsed,
+                        visited,
+                        out,
+                    );
                 }
             }
         }
@@ -178,8 +192,7 @@ fn render_joint_tree(
         max_name_chars = max_name_chars.max(r.name.chars().count());
         max_depth = max_depth.max(r.depth);
     }
-    let content_min_w =
-        (max_name_chars as f32 * 7.2 + max_depth as f32 * 14.0 + 132.0).max(240.0);
+    let content_min_w = (max_name_chars as f32 * 7.2 + max_depth as f32 * 14.0 + 132.0).max(240.0);
     let tree_h = (flat.len() as f32 * 24.0 + 14.0).clamp(64.0, 340.0);
 
     let mut rows = div().min_w(px(content_min_w)).flex().flex_col().gap_0p5();
@@ -286,7 +299,12 @@ fn render_joint_tree(
     div()
         .w_full()
         .h(px(tree_h))
-        .child(scroll_area("skel-bones-hscroll", &h_scroll, AxisMode::Both, rows))
+        .child(scroll_area(
+            "skel-bones-hscroll",
+            &h_scroll,
+            AxisMode::Both,
+            rows,
+        ))
         .into_any_element()
 }
 
@@ -314,80 +332,96 @@ pub fn render_skeletal_mesh_editor(
         .cloned()
         .unwrap_or_default();
 
-    let preview = div().flex_1().min_w_0().h_full().p_2().child(render_asset_preview_3d(
-        "smesh-prev",
-        handle,
-        engine,
-        preview_state,
-        window,
-    ));
-
-    let right = div()
-        .size_full()
-        .bg(c(PANEL_BG))
-        .child(scroll_area(
-            "skm-scroll",
-            scroll_handle,
-            AxisMode::Both,
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(ae_card(
-                    "skm-summary",
-                    "Skeletal Mesh",
-                    Icon::Package,
-                    ACCENT_SKELETAL_MESH,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(crate::ui::asset_slot::ui_asset_slot(
-                            format!("skm-{handle}-skel"),
-                            "Skeleton",
-                            skel_h,
-                            &["Skeleton"],
-                            true,
-                            engine,
-                            overlay,
-                            {
-                                let eng = engine.clone();
-                                move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "skeletonHandle": new_h }), cx)
-                            },
-                        ))
-                        .child(crate::ui::asset_slot::ui_asset_slot(
-                            format!("skm-{handle}-anim"),
-                            "Animator",
-                            anim_h,
-                            &["AnimatorController", "LocomotionController"],
-                            true,
-                            engine,
-                            overlay,
-                            {
-                                let eng = engine.clone();
-                                move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "animatorHandle": new_h }), cx)
-                            },
-                        ))
-                        .child(ae_kv_row("LODs", format!("{lod_cnt}")))
-                        .child(ae_kv_row("Vertices", format!("{verts}")))
-                        .child(ae_kv_row("Triangles", format!("{tris}")))
-                        .child(ae_switch_row("skm-wf", "Wireframe Preview", wireframe, {
-                            let eng = engine.clone();
-                            move |_, cx| {
-                                apply_asset_patch(&eng, handle, json!({ "wireframe": !wireframe }), cx);
-                            }
-                        }))
-                        .into_any_element(),
-                ))
-                .child(ae_card(
-                    "skm-joints",
-                    "Rig Hierarchy",
-                    Icon::Layers,
-                    ACCENT_ANIMATION,
-                    render_joint_tree(&joints, ui_state, false),
-                )),
+    let preview = div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .p_2()
+        .child(render_asset_preview_3d(
+            "smesh-prev",
+            handle,
+            engine,
+            preview_state,
+            window,
         ));
+
+    let right = div().size_full().bg(c(PANEL_BG)).child(scroll_area(
+        "skm-scroll",
+        scroll_handle,
+        AxisMode::Both,
+        div()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(ae_card(
+                "skm-summary",
+                "Skeletal Mesh",
+                Icon::Package,
+                ACCENT_SKELETAL_MESH,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("skm-{handle}-skel"),
+                        "Skeleton",
+                        skel_h,
+                        &["Skeleton"],
+                        true,
+                        engine,
+                        overlay,
+                        {
+                            let eng = engine.clone();
+                            move |new_h, cx| {
+                                apply_asset_patch(
+                                    &eng,
+                                    handle,
+                                    json!({ "skeletonHandle": new_h }),
+                                    cx,
+                                )
+                            }
+                        },
+                    ))
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("skm-{handle}-anim"),
+                        "Animator",
+                        anim_h,
+                        &["AnimatorController", "LocomotionController"],
+                        true,
+                        engine,
+                        overlay,
+                        {
+                            let eng = engine.clone();
+                            move |new_h, cx| {
+                                apply_asset_patch(
+                                    &eng,
+                                    handle,
+                                    json!({ "animatorHandle": new_h }),
+                                    cx,
+                                )
+                            }
+                        },
+                    ))
+                    .child(ae_kv_row("LODs", format!("{lod_cnt}")))
+                    .child(ae_kv_row("Vertices", format!("{verts}")))
+                    .child(ae_kv_row("Triangles", format!("{tris}")))
+                    .child(ae_switch_row("skm-wf", "Wireframe Preview", wireframe, {
+                        let eng = engine.clone();
+                        move |_, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "wireframe": !wireframe }), cx);
+                        }
+                    }))
+                    .into_any_element(),
+            ))
+            .child(ae_card(
+                "skm-joints",
+                "Rig Hierarchy",
+                Icon::Layers,
+                ACCENT_ANIMATION,
+                render_joint_tree(&joints, ui_state, false),
+            )),
+    ));
 
     match part {
         AssetEditorPart::Canvas => preview.into_any_element(),
@@ -562,62 +596,70 @@ pub fn render_skeleton_editor(
     let socks_add = sockets.clone();
     let sel_j_default = ui_state.borrow().selected_joint.unwrap_or(0).max(0);
 
-    let preview = div().flex_1().min_w_0().h_full().p_2().child(render_asset_preview_3d(
-        "skel-prev",
-        handle,
-        engine,
-        preview_state,
-        window,
-    ));
-
-    let right = div()
-        .size_full()
-        .bg(c(PANEL_BG))
-        .child(scroll_area(
-            "skel-scroll",
-            scroll_handle,
-            AxisMode::Both,
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(ae_card(
-                    "skel-bones",
-                    "Skeleton Hierarchy",
-                    Icon::Layers,
-                    ACCENT_ANIMATION,
-                    render_joint_tree(&joints, ui_state, false),
-                ))
-                .child(ae_card(
-                    "skel-sockets",
-                    "Sockets",
-                    Icon::Crosshair,
-                    ACCENT_PREFAB,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(
-                            ui_button("skel-add-sock", "+ Add Socket", ButtonVariant::Primary, ButtonSize::Xs, None)
-                                .on_click(move |_, _, cx| {
-                                    let mut next = socks_add.clone();
-                                    let idx = next.len();
-                                    next.push(json!({
-                                        "name": format!("Socket_{idx}"),
-                                        "parentJointId": sel_j_default,
-                                        "position": [0.0, 0.0, 0.0],
-                                        "rotation": [0.0, 0.0, 0.0],
-                                        "scale": [1.0, 1.0, 1.0],
-                                    }));
-                                    apply_asset_patch(&eng_add, handle, json!({ "sockets": next }), cx);
-                                }),
-                        )
-                        .child(socket_rows)
-                        .child(sock_editor)
-                        .into_any_element(),
-                )),
+    let preview = div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .p_2()
+        .child(render_asset_preview_3d(
+            "skel-prev",
+            handle,
+            engine,
+            preview_state,
+            window,
         ));
+
+    let right = div().size_full().bg(c(PANEL_BG)).child(scroll_area(
+        "skel-scroll",
+        scroll_handle,
+        AxisMode::Both,
+        div()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(ae_card(
+                "skel-bones",
+                "Skeleton Hierarchy",
+                Icon::Layers,
+                ACCENT_ANIMATION,
+                render_joint_tree(&joints, ui_state, false),
+            ))
+            .child(ae_card(
+                "skel-sockets",
+                "Sockets",
+                Icon::Crosshair,
+                ACCENT_PREFAB,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        ui_button(
+                            "skel-add-sock",
+                            "+ Add Socket",
+                            ButtonVariant::Primary,
+                            ButtonSize::Xs,
+                            None,
+                        )
+                        .on_click(move |_, _, cx| {
+                            let mut next = socks_add.clone();
+                            let idx = next.len();
+                            next.push(json!({
+                                "name": format!("Socket_{idx}"),
+                                "parentJointId": sel_j_default,
+                                "position": [0.0, 0.0, 0.0],
+                                "rotation": [0.0, 0.0, 0.0],
+                                "scale": [1.0, 1.0, 1.0],
+                            }));
+                            apply_asset_patch(&eng_add, handle, json!({ "sockets": next }), cx);
+                        }),
+                    )
+                    .child(socket_rows)
+                    .child(sock_editor)
+                    .into_any_element(),
+            )),
+    ));
 
     match part {
         AssetEditorPart::Canvas => preview.into_any_element(),
@@ -664,19 +706,19 @@ pub fn render_skeletal_animation_editor(
     let eng_add_ev = engine.clone();
     let events_add = events.clone();
 
-    let left_col = div()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .flex()
-        .flex_col()
-        .child(div().flex_1().min_h_0().p_2().child(render_asset_preview_3d(
-            "ska-prev",
-            handle,
-            engine,
-            preview_state,
-            window,
-        )));
+    let left_col = div().flex_1().min_w_0().h_full().flex().flex_col().child(
+        div()
+            .flex_1()
+            .min_h_0()
+            .p_2()
+            .child(render_asset_preview_3d(
+                "ska-prev",
+                handle,
+                engine,
+                preview_state,
+                window,
+            )),
+    );
 
     let mut ev_list = div().flex().flex_col().gap_1();
     for (idx, ev) in events.iter().enumerate() {
@@ -693,7 +735,11 @@ pub fn render_skeletal_animation_editor(
                 .rounded(px(RADIUS_SM))
                 .bg(c(if idx == sel_ev { SURFACE } else { PANEL_BG }))
                 .border_1()
-                .border_color(c(if idx == sel_ev { ACCENT_PREFAB } else { BORDER_SUBTLE }))
+                .border_color(c(if idx == sel_ev {
+                    ACCENT_PREFAB
+                } else {
+                    BORDER_SUBTLE
+                }))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -725,93 +771,112 @@ pub fn render_skeletal_animation_editor(
         );
     }
 
-    let right_col = div()
-        .size_full()
-        .bg(c(PANEL_BG))
-        .child(scroll_area(
-            "ska-scroll",
-            scroll_handle,
-            AxisMode::Both,
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(ae_card(
-                    "ska-props",
-                    "Skeletal Animation",
-                    Icon::Film,
-                    ACCENT_ANIMATION,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(ae_kv_row("Duration", format!("{duration:.3} s")))
-                        .child(ae_kv_row("Ticks / Sec", format!("{tps:.1}")))
-                        .child(ae_switch_row("ska-rm", "Root Motion", root_motion, {
-                            let eng = engine.clone();
-                            move |_, cx| apply_asset_patch(&eng, handle, json!({ "rootMotion": !root_motion }), cx)
-                        }))
-                        .child(ae_switch_row("ska-ip", "In Place", in_place, {
-                            let eng = engine.clone();
-                            move |_, cx| apply_asset_patch(&eng, handle, json!({ "inPlace": !in_place }), cx)
-                        }))
-                        .into_any_element(),
-                ))
-                .child(ae_card(
-                    "ska-events",
-                    "Animation Events",
-                    Icon::Volume2,
-                    ACCENT_AUDIO,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(
-                            ui_button("ska-add-ev", "+ Add Event @ Playhead", ButtonVariant::Primary, ButtonSize::Xs, None)
-                                .on_click(move |_, _, cx| {
-                                    let mut next = events_add.clone();
-                                    next.push(json!({
-                                        "time": anim_time,
-                                        "name": format!("Event_{}", next.len()),
-                                        "action": "",
-                                        "audioHandle": 0,
-                                    }));
-                                    apply_asset_patch(&eng_add_ev, handle, json!({ "events": next }), cx);
-                                }),
+    let right_col = div().size_full().bg(c(PANEL_BG)).child(scroll_area(
+        "ska-scroll",
+        scroll_handle,
+        AxisMode::Both,
+        div()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(ae_card(
+                "ska-props",
+                "Skeletal Animation",
+                Icon::Film,
+                ACCENT_ANIMATION,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(ae_kv_row("Duration", format!("{duration:.3} s")))
+                    .child(ae_kv_row("Ticks / Sec", format!("{tps:.1}")))
+                    .child(ae_switch_row("ska-rm", "Root Motion", root_motion, {
+                        let eng = engine.clone();
+                        move |_, cx| {
+                            apply_asset_patch(
+                                &eng,
+                                handle,
+                                json!({ "rootMotion": !root_motion }),
+                                cx,
+                            )
+                        }
+                    }))
+                    .child(ae_switch_row("ska-ip", "In Place", in_place, {
+                        let eng = engine.clone();
+                        move |_, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "inPlace": !in_place }), cx)
+                        }
+                    }))
+                    .into_any_element(),
+            ))
+            .child(ae_card(
+                "ska-events",
+                "Animation Events",
+                Icon::Volume2,
+                ACCENT_AUDIO,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        ui_button(
+                            "ska-add-ev",
+                            "+ Add Event @ Playhead",
+                            ButtonVariant::Primary,
+                            ButtonSize::Xs,
+                            None,
                         )
-                        .child(ev_list)
-                        .when(sel_ev < events.len(), |d| {
-                            let audio_h = json_u64(&events[sel_ev], "audioHandle", 0);
-                            let eng_au = engine.clone();
-                            let ev_au = events.clone();
-                            d.child(crate::ui::asset_slot::ui_asset_slot(
-                                format!("ska-{handle}-ev-aud-{sel_ev}"),
-                                format!("Event {sel_ev} Audio"),
-                                audio_h,
-                                &["Audio", "SoundCue"],
-                                true,
-                                engine,
-                                overlay,
-                                move |new_h, cx| {
-                                    let mut next = ev_au.clone();
-                                    if let Some(obj) = next.get_mut(sel_ev).and_then(|x| x.as_object_mut()) {
-                                        obj.insert("audioHandle".to_string(), json!(new_h));
-                                        apply_asset_patch(&eng_au, handle, json!({ "events": next }), cx);
-                                    }
-                                },
-                            ))
-                        })
-                        .into_any_element(),
-                ))
-                .child(ae_card(
-                    "ska-channels",
-                    "Animated Bone Channels",
-                    Icon::Layers,
-                    ACCENT_ANIMATION,
-                    render_joint_tree(&joints, ui_state, true),
-                )),
-        ));
+                        .on_click(move |_, _, cx| {
+                            let mut next = events_add.clone();
+                            next.push(json!({
+                                "time": anim_time,
+                                "name": format!("Event_{}", next.len()),
+                                "action": "",
+                                "audioHandle": 0,
+                            }));
+                            apply_asset_patch(&eng_add_ev, handle, json!({ "events": next }), cx);
+                        }),
+                    )
+                    .child(ev_list)
+                    .when(sel_ev < events.len(), |d| {
+                        let audio_h = json_u64(&events[sel_ev], "audioHandle", 0);
+                        let eng_au = engine.clone();
+                        let ev_au = events.clone();
+                        d.child(crate::ui::asset_slot::ui_asset_slot(
+                            format!("ska-{handle}-ev-aud-{sel_ev}"),
+                            format!("Event {sel_ev} Audio"),
+                            audio_h,
+                            &["Audio", "SoundCue"],
+                            true,
+                            engine,
+                            overlay,
+                            move |new_h, cx| {
+                                let mut next = ev_au.clone();
+                                if let Some(obj) =
+                                    next.get_mut(sel_ev).and_then(|x| x.as_object_mut())
+                                {
+                                    obj.insert("audioHandle".to_string(), json!(new_h));
+                                    apply_asset_patch(
+                                        &eng_au,
+                                        handle,
+                                        json!({ "events": next }),
+                                        cx,
+                                    );
+                                }
+                            },
+                        ))
+                    })
+                    .into_any_element(),
+            ))
+            .child(ae_card(
+                "ska-channels",
+                "Animated Bone Channels",
+                Icon::Layers,
+                ACCENT_ANIMATION,
+                render_joint_tree(&joints, ui_state, true),
+            )),
+    ));
 
     match part {
         AssetEditorPart::Canvas => left_col.into_any_element(),
@@ -878,7 +943,9 @@ pub fn render_animation_montage_editor(
                     overlay,
                     {
                         let eng = engine.clone();
-                        move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "animationHandle": new_h }), cx)
+                        move |new_h, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "animationHandle": new_h }), cx)
+                        }
                     },
                 ))
                 .child(crate::ui::asset_slot::ui_asset_slot(
@@ -891,7 +958,9 @@ pub fn render_animation_montage_editor(
                     overlay,
                     {
                         let eng = engine.clone();
-                        move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "skeletonHandle": new_h }), cx)
+                        move |new_h, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "skeletonHandle": new_h }), cx)
+                        }
                     },
                 ))
                 .child(ae_kv_row("Masked Joints", format!("{}", masked.len())))
@@ -916,7 +985,11 @@ pub fn render_animation_montage_editor(
                         .rounded(px(RADIUS_SM))
                         .bg(c(if idx == sel_notif { SURFACE } else { PANEL_BG }))
                         .border_1()
-                        .border_color(c(if idx == sel_notif { ACCENT_PREFAB } else { BORDER_SUBTLE }))
+                        .border_color(c(if idx == sel_notif {
+                            ACCENT_PREFAB
+                        } else {
+                            BORDER_SUBTLE
+                        }))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -925,7 +998,12 @@ pub fn render_animation_montage_editor(
                             st_p.borrow_mut().selected_notify = idx;
                             cx.refresh_windows();
                         })
-                        .child(div().text_size(font_xs()).text_color(c(TEXT)).child(format!("{nname} @ {ts:.2}s")))
+                        .child(
+                            div()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT))
+                                .child(format!("{nname} @ {ts:.2}s")),
+                        )
                         .child(
                             div()
                                 .id(ElementId::Name(format!("mont-n-del-{idx}").into()))
@@ -935,7 +1013,12 @@ pub fn render_animation_montage_editor(
                                     let mut next = n_del.clone();
                                     if idx < next.len() {
                                         next.remove(idx);
-                                        apply_asset_patch(&eng_del, handle, json!({ "notifies": next }), cx);
+                                        apply_asset_patch(
+                                            &eng_del,
+                                            handle,
+                                            json!({ "notifies": next }),
+                                            cx,
+                                        );
                                     }
                                 })
                                 .child(lucide_icon(Icon::Trash2, 11.0, TEXT_MUTED)),
@@ -952,17 +1035,23 @@ pub fn render_animation_montage_editor(
                     .flex_col()
                     .gap_1p5()
                     .child(
-                        ui_button("mont-add-n", "+ Add Notify @ Playhead", ButtonVariant::Primary, ButtonSize::Xs, None)
-                            .on_click(move |_, _, cx| {
-                                let mut next = notifies_add.clone();
-                                next.push(json!({
-                                    "timestep": anim_time,
-                                    "name": format!("Notify_{}", next.len()),
-                                    "actionType": 0,
-                                    "audioHandle": 0,
-                                }));
-                                apply_asset_patch(&eng_add, handle, json!({ "notifies": next }), cx);
-                            }),
+                        ui_button(
+                            "mont-add-n",
+                            "+ Add Notify @ Playhead",
+                            ButtonVariant::Primary,
+                            ButtonSize::Xs,
+                            None,
+                        )
+                        .on_click(move |_, _, cx| {
+                            let mut next = notifies_add.clone();
+                            next.push(json!({
+                                "timestep": anim_time,
+                                "name": format!("Notify_{}", next.len()),
+                                "actionType": 0,
+                                "audioHandle": 0,
+                            }));
+                            apply_asset_patch(&eng_add, handle, json!({ "notifies": next }), cx);
+                        }),
                     )
                     .child(n_list)
                     .when(sel_notif < notifies.len(), |d| {
@@ -979,9 +1068,16 @@ pub fn render_animation_montage_editor(
                             overlay,
                             move |new_h, cx| {
                                 let mut next = n_au.clone();
-                                if let Some(obj) = next.get_mut(sel_notif).and_then(|x| x.as_object_mut()) {
+                                if let Some(obj) =
+                                    next.get_mut(sel_notif).and_then(|x| x.as_object_mut())
+                                {
                                     obj.insert("audioHandle".to_string(), json!(new_h));
-                                    apply_asset_patch(&eng_au, handle, json!({ "notifies": next }), cx);
+                                    apply_asset_patch(
+                                        &eng_au,
+                                        handle,
+                                        json!({ "notifies": next }),
+                                        cx,
+                                    );
                                 }
                             },
                         ))
@@ -1025,44 +1121,41 @@ pub fn render_animation_montage_editor(
     };
 
     let st_t = ui_state.clone();
-    let left_col = div()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .flex()
-        .flex_col()
-        .child(div().flex_1().min_h_0().p_2().child(render_asset_preview_3d(
-            "mont-prev",
-            handle,
-            engine,
-            preview_state,
-            window,
-        )));
+    let left_col = div().flex_1().min_w_0().h_full().flex().flex_col().child(
+        div()
+            .flex_1()
+            .min_h_0()
+            .p_2()
+            .child(render_asset_preview_3d(
+                "mont-prev",
+                handle,
+                engine,
+                preview_state,
+                window,
+            )),
+    );
 
-    let right_col = div()
-        .size_full()
-        .bg(c(PANEL_BG))
-        .child(scroll_area(
-            "mont-scroll",
-            scroll_handle,
-            AxisMode::Both,
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(ae_pill_choice_row(
-                    "mont-tabs",
-                    "Section",
-                    &[("Settings", 0), ("Callbacks", 1), ("Body Parts", 2)],
-                    tab as i64,
-                    move |v, cx| {
-                        st_t.borrow_mut().montage_tab = v.max(0) as usize;
-                        cx.refresh_windows();
-                    },
-                ))
-                .child(tab_body),
-        ));
+    let right_col = div().size_full().bg(c(PANEL_BG)).child(scroll_area(
+        "mont-scroll",
+        scroll_handle,
+        AxisMode::Both,
+        div()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(ae_pill_choice_row(
+                "mont-tabs",
+                "Section",
+                &[("Settings", 0), ("Callbacks", 1), ("Body Parts", 2)],
+                tab as i64,
+                move |v, cx| {
+                    st_t.borrow_mut().montage_tab = v.max(0) as usize;
+                    cx.refresh_windows();
+                },
+            ))
+            .child(tab_body),
+    ));
 
     match part {
         AssetEditorPart::Canvas => left_col.into_any_element(),

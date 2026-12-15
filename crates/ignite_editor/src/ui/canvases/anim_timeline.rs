@@ -350,7 +350,11 @@ pub fn render_anim_timeline(
                                 let mx = left + (t / dur).clamp(0.0, 1.0) * w;
                                 let my = top + 45.0;
                                 let is_sel = st.selected_marker == Some(m.index);
-                                let col = if is_sel { c(ACCENT_PREFAB) } else { c(ACCENT_ANIMATION) };
+                                let col = if is_sel {
+                                    c(ACCENT_PREFAB)
+                                } else {
+                                    c(ACCENT_ANIMATION)
+                                };
 
                                 match m.kind {
                                     TimelineMarkerKind::EventDiamond => {
@@ -392,7 +396,10 @@ pub fn render_anim_timeline(
                             };
                             let ph_x = left + (ph_t / dur).clamp(0.0, 1.0) * w;
                             window.paint_quad(gpui::fill(
-                                Bounds::new(Point::new(px(ph_x - 1.0), px(top)), gpui::size(px(2.0), px(h))),
+                                Bounds::new(
+                                    Point::new(px(ph_x - 1.0), px(top)),
+                                    gpui::size(px(2.0), px(h)),
+                                ),
                                 c(ACCENT_PREFAB),
                             ));
                             window.paint_quad(gpui::fill(

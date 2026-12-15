@@ -2,12 +2,14 @@
 
 //! Styled text input with editor-specific focus and validation behavior.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Styled, Window, div, prelude::*, px,
+    MouseButton, MouseDownEvent, ParentElement, Styled, WeakEntity, Window, div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
@@ -21,7 +23,7 @@ pub struct TextInput {
     pub value: String,
     pub placeholder: String,
     pub focus_handle: FocusHandle,
-    pub cursor: usize,          // byte index on char boundary
+    pub cursor: usize, // byte index on char boundary
     pub selection_anchor: Option<usize>,
     pub leading_icon: Option<Icon>,
     pub clearable: bool,
@@ -104,10 +106,7 @@ impl TextInput {
     }
 
     /// Registers a callback for edits to the text value.
-    pub fn on_change(
-        mut self,
-        cb: impl Fn(&str, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_change(mut self, cb: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(cb));
         self
     }
@@ -121,11 +120,38 @@ impl TextInput {
         self
     }
 
-    /// Registers a callback invoked when the user submits the input.
-    pub fn on_submit(
-        mut self,
-        cb: impl Fn(&str, &mut Window, &mut App) + 'static,
+    /// Debounces an edit callback and applies the settled value to an owning view.
+    ///
+    /// The input entity can render each keystroke independently while its owner
+    /// only rebuilds expensive filtered content after the delay expires.
+    pub fn on_debounced_change<T: 'static>(
+        self,
+        owner: WeakEntity<T>,
+        generation: Rc<Cell<u64>>,
+        delay: Duration,
+        on_change: impl Fn(&mut T, String, &mut Context<T>) + 'static,
     ) -> Self {
+        let on_change = Rc::new(on_change);
+        self.on_change_with_context(move |value, _, input_cx| {
+            let next_generation = generation.get().wrapping_add(1);
+            generation.set(next_generation);
+            let value = value.to_string();
+            let generation = generation.clone();
+            let owner = owner.clone();
+            let on_change = on_change.clone();
+            input_cx
+                .spawn(async move |_, cx| {
+                    cx.background_executor().timer(delay).await;
+                    if generation.get() == next_generation {
+                        let _ = owner.update(cx, |owner, cx| on_change(owner, value, cx));
+                    }
+                })
+                .detach();
+        })
+    }
+
+    /// Registers a callback invoked when the user submits the input.
+    pub fn on_submit(mut self, cb: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_submit = Some(Rc::new(cb));
         self
     }
@@ -412,13 +438,21 @@ impl TextInput {
             .bg(c(if focused { INPUT_HOVER } else { INPUT_BG }))
             .border_1()
             .border_color(c(if focused { ACCENT_CAMERA } else { BORDER }))
-            .hover(|s| if focused { s } else { s.border_color(c(BORDER_STRONG)) })
+            .hover(|s| {
+                if focused {
+                    s
+                } else {
+                    s.border_color(c(BORDER_STRONG))
+                }
+            })
             .flex()
             .items_center()
             .gap_1p5()
             .cursor_text()
             .when(!self.monospace, |d| d.font_family(FONT_UI))
-            .when(self.monospace, |d| d.font_family(crate::ui::theme::FONT_MONO))
+            .when(self.monospace, |d| {
+                d.font_family(crate::ui::theme::FONT_MONO)
+            })
             .text_size(if self.compact { font_xs() } else { font_sm() })
             .text_color(c(TEXT))
             .on_mouse_down(

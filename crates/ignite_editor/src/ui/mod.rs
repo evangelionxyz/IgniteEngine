@@ -46,8 +46,8 @@ mod tests {
 
     #[test]
     fn rgba_to_gpui_render_image_swaps_red_and_blue() {
-        let img = rgba_to_gpui_render_image(1, 1, vec![180, 90, 40, 255])
-            .expect("valid 1x1 RGBA buffer");
+        let img =
+            rgba_to_gpui_render_image(1, 1, vec![180, 90, 40, 255]).expect("valid 1x1 RGBA buffer");
         let bytes = img.as_bytes(0).expect("frame 0 bytes");
         assert_eq!(bytes, &[40, 90, 180, 255]);
     }

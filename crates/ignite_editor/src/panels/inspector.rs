@@ -2,15 +2,16 @@
 
 //! Inspector panel routing for scene entities and asset editor targets.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Entity, EntityId, FocusHandle, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
-    ScrollHandle, Styled, Window,
+    AnyElement, App, Context, Entity, EntityId, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle,
+    Styled, Window, div, prelude::*, px,
 };
 use serde_json::Value;
 
@@ -24,24 +25,25 @@ use crate::panels::inspector_components::{
 };
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{
-    collapsible_card, color_swatch, icon_button, segmented_pill, ui_badge, ui_button, ui_switch,
-    ButtonSize, ButtonVariant,
+    ButtonSize, ButtonVariant, collapsible_card, color_swatch, icon_button, segmented_pill,
+    ui_badge, ui_button, ui_switch,
 };
-use crate::ui::icons::{lucide_icon, Icon};
+use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::numeric_input::{
-    format_compact_float, render_axis_tag, render_numeric_box, InlineNumericEditor,
+    InlineNumericEditor, format_compact_float, render_axis_tag, render_numeric_box,
 };
 use crate::ui::overlay::{
     EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
     register_editor_view, unregister_editor_view,
 };
-use crate::ui::scrollbar::{scroll_area, AxisMode};
+use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
-    c, font_md, font_sm, font_xs, ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_MATERIAL,
-    ACCENT_SKELETAL_MESH, ACCENT_STATIC_MESH, ACCENT_PHYSICS, ACCENT_PREFAB, ACCENT_SCRIPT_LUA, AXIS_W, AXIS_X, AXIS_Y, AXIS_Z,
-    BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
-    POPOVER_BG, RADIUS_MD, RADIUS_SM, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY,
+    ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_MATERIAL, ACCENT_PHYSICS,
+    ACCENT_PREFAB, ACCENT_SCRIPT_LUA, ACCENT_SKELETAL_MESH, ACCENT_STATIC_MESH, AXIS_W, AXIS_X,
+    AXIS_Y, AXIS_Z, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG,
+    PANEL_BG, POPOVER_BG, RADIUS_MD, RADIUS_SM, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
+    TEXT_SECONDARY, c, font_md, font_sm, font_xs,
 };
 use crate::ui::tooltip::TooltipExt;
 
@@ -77,6 +79,8 @@ pub struct InspectorPanel {
     show_add_component: bool,
     locked_uuid: Option<u64>,
     add_comp_search: Option<Entity<TextInput>>,
+    add_comp_query: String,
+    add_comp_search_generation: Rc<Cell<u64>>,
     on_spawn_inspector: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     active_scrub: Rc<RefCell<Option<ActiveScrub>>>,
     numeric_editor: Rc<RefCell<Option<(String, Entity<InlineNumericEditor>)>>>,
@@ -105,6 +109,8 @@ impl InspectorPanel {
             show_add_component: false,
             locked_uuid: None,
             add_comp_search: None,
+            add_comp_query: String::new(),
+            add_comp_search_generation: Rc::new(Cell::new(0)),
             on_spawn_inspector: None,
             active_scrub: Rc::new(RefCell::new(None)),
             numeric_editor: Rc::new(RefCell::new(None)),
@@ -140,11 +146,25 @@ impl InspectorPanel {
         if let Some(ent) = &self.add_comp_search {
             return ent.clone();
         }
+        let owner = cx.entity().downgrade();
+        let generation = self.add_comp_search_generation.clone();
         let ent = cx.new(|cx| {
             TextInput::new("Search components...", cx)
                 .with_leading_icon(Icon::Search)
                 .with_clearable(true)
                 .with_compact(true)
+                .on_debounced_change(
+                    owner,
+                    generation,
+                    Duration::from_millis(100),
+                    |this, value, cx| {
+                        let query = value.trim().to_ascii_lowercase();
+                        if this.add_comp_query != query {
+                            this.add_comp_query = query;
+                            cx.notify();
+                        }
+                    },
+                )
         });
         self.add_comp_search = Some(ent.clone());
         ent
@@ -323,7 +343,8 @@ impl InspectorPanel {
             InspectorTarget::None => selected_uuid,
             InspectorTarget::Asset(_) | InspectorTarget::AssetEditor(_) => selected_uuid,
         });
-        let resolved_node = effective_uuid.and_then(|id| find_entity_in_tree(hierarchy, id).cloned());
+        let resolved_node =
+            effective_uuid.and_then(|id| find_entity_in_tree(hierarchy, id).cloned());
         let is_locked = self.locked_uuid.is_some();
 
         let (subtitle, body): (String, AnyElement) = if is_locked {
@@ -347,7 +368,10 @@ impl InspectorPanel {
             match &target {
                 InspectorTarget::Entity(_) | InspectorTarget::None => {
                     if let Some(node) = resolved_node.as_ref() {
-                        ("Entity".to_string(), self.render_entity_inspector(node, window, cx))
+                        (
+                            "Entity".to_string(),
+                            self.render_entity_inspector(node, window, cx),
+                        )
                     } else {
                         (
                             "Nothing Selected".to_string(),
@@ -360,10 +384,9 @@ impl InspectorPanel {
                         )
                     }
                 }
-                InspectorTarget::Asset(path) => (
-                    "Asset".to_string(),
-                    self.render_asset_inspector(path, cx),
-                ),
+                InspectorTarget::Asset(path) => {
+                    ("Asset".to_string(), self.render_asset_inspector(path, cx))
+                }
                 InspectorTarget::AssetEditor(handle) => {
                     if let Some(ae) = asset_editors.get(handle) {
                         ae.update(cx, |panel, cx| {
@@ -449,23 +472,28 @@ impl InspectorPanel {
                             .gap_1()
                             .child(ui_badge(subtitle, None))
                             .child(
-                                icon_button("insp-lock-btn", Icon::Lock, is_locked, 20.0).on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                                icon_button("insp-lock-btn", Icon::Lock, is_locked, 20.0)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.locked_uuid.is_some() {
                                             this.locked_uuid = None;
                                         } else if let Some(uid) = lock_target_uid {
                                             this.locked_uuid = Some(uid);
                                         }
                                         cx.notify();
-                                    }),
-                                )
-                                .with_tooltip("insp-lock-btn", "Lock Inspector to Current Entity"),
+                                    }))
+                                    .with_tooltip(
+                                        "insp-lock-btn",
+                                        "Lock Inspector to Current Entity",
+                                    ),
                             )
                             .when_some(spawn_cb, |d, cb| {
                                 d.child(
                                     icon_button("insp-spawn-btn", Icon::Plus, false, 20.0)
                                         .on_click(move |_, win, cx| cb(win, cx))
-                                        .with_tooltip("insp-spawn-btn", "Open Another Inspector Tab"),
+                                        .with_tooltip(
+                                            "insp-spawn-btn",
+                                            "Open Another Inspector Tab",
+                                        ),
                                 )
                             }),
                     ),
@@ -613,7 +641,6 @@ impl InspectorPanel {
         };
 
         let name_ent = self.sync_name_input(uuid, &name, window, cx);
-        let name_input_el = name_ent.update(cx, |ti, cx| ti.render_input(window, cx));
         let eng_active = self.engine.clone();
         let is_folder = !node.children.is_empty() && node.components.len() <= 1;
         let subtree_count = count_entities_in_tree(&node.children);
@@ -622,7 +649,11 @@ impl InspectorPanel {
         let mut all_comps = node.components.clone();
         let existing_types: HashSet<String> = all_comps
             .iter()
-            .filter_map(|c| c.get("type").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .filter_map(|c| {
+                c.get("type")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
             .collect();
         {
             let eng = self.engine.borrow();
@@ -643,18 +674,27 @@ impl InspectorPanel {
             all_comps.extend(self.cached_extra_comps.iter().cloned());
         }
 
-        let (add_search_el, add_query) = if self.show_add_component {
+        let (add_search_input, add_query) = if self.show_add_component {
             let s_ent = self.ensure_add_comp_search(cx);
-            let q = s_ent.read(cx).value.trim().to_ascii_lowercase();
-            let el = s_ent.update(cx, |ti, cx| ti.render_input(window, cx));
-            (Some(el), q)
+            (Some(s_ent), self.add_comp_query.clone())
         } else {
             (None, String::new())
         };
 
         let categories = [
-            "Core", "Camera", "UI", "Lighting", "Mesh", "World", "VFX", "2D", "Physics", "Audio",
-            "AI", "Network", "Scripting",
+            "Core",
+            "Camera",
+            "UI",
+            "Lighting",
+            "Mesh",
+            "World",
+            "VFX",
+            "2D",
+            "Physics",
+            "Audio",
+            "AI",
+            "Network",
+            "Scripting",
         ];
 
         div()
@@ -728,7 +768,7 @@ impl InspectorPanel {
                             .flex_row()
                             .gap_1()
                             .items_center()
-                            .child(name_input_el)
+                            .child(name_ent)
                             .child(ui_switch(
                                 "inspector-active-toggle",
                                 is_active,
@@ -736,18 +776,16 @@ impl InspectorPanel {
                                     eng_active.borrow().set_entity_active(uuid, !is_active);
                                     notify_scene_views(cx);
                                 },
-                            )
-                        ),
+                            )),
                     )
                     // UUID
                     .child(
-                        div()
-                            .child(
-                                div()
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(format!("UUID: {uuid}")),
-                            )
+                        div().child(
+                            div()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_MUTED))
+                                .child(format!("UUID: {uuid}")),
+                        ),
                     )
                     .child(
                         div()
@@ -823,7 +861,9 @@ impl InspectorPanel {
                                         || cat.to_ascii_lowercase().contains(&add_query))
                             })
                             .map(|(idx, (lbl, _, cid))| {
-                                let attached = existing_types.iter().any(|t| comp_type_from_str(t) == Some(*cid))
+                                let attached = existing_types
+                                    .iter()
+                                    .any(|t| comp_type_from_str(t) == Some(*cid))
                                     || eng_has.has_component(uuid, *cid);
                                 (idx, *lbl, *cid, attached)
                             })
@@ -843,54 +883,44 @@ impl InspectorPanel {
                                         .text_color(c(TEXT_MUTED))
                                         .child(cat),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap_1()
-                                        .children(matching.into_iter().map(
-                                            |(idx, label, cid, attached)| {
-                                                div()
-                                                    .id(("add-comp-item", idx))
-                                                    .h(px(20.0))
-                                                    .px_1p5()
-                                                    .rounded(px(RADIUS_SM))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .bg(c(BTN_BG))
-                                                    .border_1()
-                                                    .border_color(c(BORDER_SUBTLE))
-                                                    .text_size(font_xs())
-                                                    .text_color(c(if attached {
-                                                        TEXT_MUTED
-                                                    } else {
-                                                        TEXT_SECONDARY
+                                .child(div().flex().flex_wrap().gap_1().children(
+                                    matching.into_iter().map(|(idx, label, cid, attached)| {
+                                        div()
+                                            .id(("add-comp-item", idx))
+                                            .h(px(20.0))
+                                            .px_1p5()
+                                            .rounded(px(RADIUS_SM))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .bg(c(BTN_BG))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .text_size(font_xs())
+                                            .text_color(c(if attached {
+                                                TEXT_MUTED
+                                            } else {
+                                                TEXT_SECONDARY
+                                            }))
+                                            .when(!attached, |d| {
+                                                d.cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(c(BTN_HOVER))
+                                                            .border_color(c(BORDER_STRONG))
+                                                            .text_color(c(TEXT))
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.engine
+                                                            .borrow()
+                                                            .add_component(uuid, cid);
+                                                        this.show_add_component = false;
+                                                        cx.notify();
                                                     }))
-                                                    .when(!attached, |d| {
-                                                        d.cursor_pointer()
-                                                            .hover(|s| {
-                                                                s.bg(c(BTN_HOVER))
-                                                                    .border_color(c(BORDER_STRONG))
-                                                                    .text_color(c(TEXT))
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    this.engine
-                                                                        .borrow()
-                                                                        .add_component(uuid, cid);
-                                                                    this.show_add_component = false;
-                                                                    cx.notify();
-                                                                },
-                                                            ))
-                                                    })
-                                                    .child(label)
-                                                    .when(attached, |d| {
-                                                        d.child(ui_badge("Added", None))
-                                                    })
-                                            },
-                                        )),
-                                )
+                                            })
+                                            .child(label)
+                                            .when(attached, |d| d.child(ui_badge("Added", None)))
+                                    }),
+                                ))
                                 .into_any_element(),
                         )
                     })
@@ -907,7 +937,7 @@ impl InspectorPanel {
                         .flex()
                         .flex_col()
                         .gap_1p5()
-                        .when_some(add_search_el, |d, el| d.child(el))
+                        .when_some(add_search_input, |d, input| d.child(input))
                         .child(
                             div()
                                 .id("add-comp-cat-scroll")
@@ -942,7 +972,7 @@ impl InspectorPanel {
             .get("type")
             .and_then(|v| v.as_str())
             .unwrap_or("Unknown");
-        
+
         let display_name = comp
             .get("displayName")
             .and_then(|v| v.as_str())
@@ -1430,7 +1460,10 @@ impl InspectorPanel {
             }
             "Sprite2D" => {
                 let tex_h = comp.get("handle").and_then(|v| v.as_u64()).unwrap_or(0);
-                let mat_h = comp.get("materialHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+                let mat_h = comp
+                    .get("materialHandle")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
                 let color = json_vec4(comp, "color", [1.0, 1.0, 1.0, 1.0]);
                 let tiling = json_vec2(comp, "tiling", [1.0, 1.0]);
                 let flip_x = json_bool(comp, "flipX", false);
@@ -1451,9 +1484,11 @@ impl InspectorPanel {
                         &self.engine,
                         &self.overlay,
                         move |h, _| {
-                            eng_t
-                                .borrow()
-                                .component_set_json(uuid, 7, &serde_json::json!({ "handle": h }));
+                            eng_t.borrow().component_set_json(
+                                uuid,
+                                7,
+                                &serde_json::json!({ "handle": h }),
+                            );
                         },
                     ))
                     .child(crate::ui::asset_slot::ui_asset_slot(
@@ -1969,9 +2004,11 @@ impl InspectorPanel {
                         &self.engine,
                         &self.overlay,
                         move |h, _| {
-                            eng_h
-                                .borrow()
-                                .component_set_json(uuid, 23, &serde_json::json!({ "handle": h }));
+                            eng_h.borrow().component_set_json(
+                                uuid,
+                                23,
+                                &serde_json::json!({ "handle": h }),
+                            );
                         },
                     ))
                     .child(self.float_row(uuid, "Volume", "au_v", volume, 0.02, cx, {
@@ -2137,7 +2174,10 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "LuaScript" => {
-                let script_h = comp.get("scriptHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+                let script_h = comp
+                    .get("scriptHandle")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
                 let eng_s = self.engine.clone();
                 let mut rows = vec![crate::ui::asset_slot::ui_asset_slot(
                     format!("{uuid}-lua-scr"),

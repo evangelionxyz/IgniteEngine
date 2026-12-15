@@ -1997,10 +1997,11 @@ fn open_move_copy_menu(
         let label = if move_item { "Move Here" } else { "Copy Here" };
         let icon = if move_item { Icon::Move } else { Icon::Copy };
         MenuItem::action(label, move |_, cx| {
+            let mut changed = false;
             for (source, handle) in &sources {
                 match move_or_copy_asset(&engine.borrow(), source, &target_dir, *handle, move_item)
                 {
-                    Ok(()) => {}
+                    Ok(()) => changed = true,
                     Err(error) => {
                         log::warn!(
                             "[Content Browser] Could not {} '{}': {}",
@@ -2011,7 +2012,17 @@ fn open_move_copy_menu(
                     }
                 }
             }
-            engine.borrow().asset_manager_refresh();
+            if changed {
+                let engine = engine.borrow();
+                // Persist the updated AssetRegistry handles/paths just like the native
+                // Content Browser, so references survive closing and reopening the project.
+                if !engine.project_save() {
+                    log::warn!(
+                        "[Content Browser] Could not save the project after moving or copying assets"
+                    );
+                }
+                engine.asset_manager_refresh();
+            }
             *needs_rescan.borrow_mut() = true;
             notify_editor_views(EditorViewKind::ContentBrowser, cx);
             notify_editor_views(EditorViewKind::AssetRegistry, cx);

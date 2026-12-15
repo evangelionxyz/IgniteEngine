@@ -31,7 +31,6 @@ use gpui::{
 };
 
 use crate::engine::EngineBridge;
-use crate::panels::inspector::InspectorTarget;
 use crate::panels::asset_editors::anim2d_editors::{
     Anim2DUiState, render_animation_2d_editor, render_animator_controller_2d_editor,
 };
@@ -57,6 +56,7 @@ use crate::panels::asset_editors::sprite_sheet_editor::{
     SpriteSheetUiState, render_sprite_sheet_editor,
 };
 use crate::panels::asset_editors::widget_editor::{WidgetUiState, render_widget_editor};
+use crate::panels::inspector::InspectorTarget;
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::OverlayState;
@@ -144,13 +144,12 @@ impl AssetEditorPanel {
     }
 
     /// Renders the selected asset editor and its toolbars.
-    pub fn render_panel(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let data = self.engine.borrow().asset_editor_state_json(self.handle);
-        let undo_info = self.engine.borrow().asset_editor_undo_info_json(self.handle);
+        let undo_info = self
+            .engine
+            .borrow()
+            .asset_editor_undo_info_json(self.handle);
 
         let asset_type = json_str(&data, "type", "Unknown");
         let name = json_str(&data, "name", &format!("Asset {}", self.handle));
@@ -171,10 +170,9 @@ impl AssetEditorPanel {
         let eng_save = self.engine.clone();
         let eng_undo = self.engine.clone();
         let eng_redo = self.engine.clone();
-        let is_inspected = self
-            .inspector_target
-            .as_ref()
-            .is_some_and(|t| matches!(&*t.borrow(), InspectorTarget::AssetEditor(h) if *h == handle));
+        let is_inspected = self.inspector_target.as_ref().is_some_and(
+            |t| matches!(&*t.borrow(), InspectorTarget::AssetEditor(h) if *h == handle),
+        );
         let insp_tgt_btn = self.inspector_target.clone();
         let insp_tgt_focus = self.inspector_target.clone();
 
@@ -236,56 +234,63 @@ impl AssetEditorPanel {
                         ui_button(
                             "ae-undo",
                             "Undo",
-                            if can_undo { ButtonVariant::Secondary } else { ButtonVariant::Ghost },
+                            if can_undo {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Ghost
+                            },
                             ButtonSize::Xs,
                             None,
                         )
-                            .on_click(move |_, _, cx| {
-                                if eng_undo.borrow().asset_editor_undo(handle) {
-                                    cx.refresh_windows();
-                                }
-                            })
-                            .with_tooltip("ae-undo", "Undo Asset Edit (Ctrl+Z)"),
+                        .on_click(move |_, _, cx| {
+                            if eng_undo.borrow().asset_editor_undo(handle) {
+                                cx.refresh_windows();
+                            }
+                        })
+                        .with_tooltip("ae-undo", "Undo Asset Edit (Ctrl+Z)"),
                     )
                     .child(
                         ui_button(
                             "ae-redo",
                             "Redo",
-                            if can_redo { ButtonVariant::Secondary } else { ButtonVariant::Ghost },
+                            if can_redo {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Ghost
+                            },
                             ButtonSize::Xs,
                             None,
                         )
-                            .on_click(move |_, _, cx| {
-                                if eng_redo.borrow().asset_editor_redo(handle) {
-                                    cx.refresh_windows();
-                                }
-                            })
-                            .with_tooltip("ae-redo", "Redo Asset Edit (Ctrl+Y)"),
+                        .on_click(move |_, _, cx| {
+                            if eng_redo.borrow().asset_editor_redo(handle) {
+                                cx.refresh_windows();
+                            }
+                        })
+                        .with_tooltip("ae-redo", "Redo Asset Edit (Ctrl+Y)"),
                     )
                     .child({
                         let ov_tl = self.overlay.clone();
                         let show_tl =
                             asset_type == "SkeletalAnimation" || asset_type == "AnimationMontage";
-                        div()
-                            .when(show_tl, |d| {
-                                d.child(
-                                    ui_button(
-                                        "ae-timeline",
-                                        "Timeline",
-                                        ButtonVariant::Ghost,
-                                        ButtonSize::Xs,
-                                        Some(Icon::Film),
-                                    )
-                                    .on_click(move |_, _, cx| {
-                                        ov_tl.borrow_mut().pending_open_timeline = true;
-                                        cx.refresh_windows();
-                                    })
-                                    .with_tooltip(
-                                        "ae-timeline",
-                                        "Show / Focus Dedicated Animation Timeline Window",
-                                    ),
+                        div().when(show_tl, |d| {
+                            d.child(
+                                ui_button(
+                                    "ae-timeline",
+                                    "Timeline",
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Xs,
+                                    Some(Icon::Film),
                                 )
-                            })
+                                .on_click(move |_, _, cx| {
+                                    ov_tl.borrow_mut().pending_open_timeline = true;
+                                    cx.refresh_windows();
+                                })
+                                .with_tooltip(
+                                    "ae-timeline",
+                                    "Show / Focus Dedicated Animation Timeline Window",
+                                ),
+                            )
+                        })
                     })
                     .child({
                         let ov_rev = self.overlay.clone();
@@ -307,7 +312,11 @@ impl AssetEditorPanel {
                             ui_button(
                                 "ae-inspect",
                                 "Properties",
-                                if is_inspected { ButtonVariant::Primary } else { ButtonVariant::Ghost },
+                                if is_inspected {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Ghost
+                                },
                                 ButtonSize::Xs,
                                 Some(Icon::SlidersHorizontal),
                             )
@@ -322,29 +331,36 @@ impl AssetEditorPanel {
                         ui_button(
                             "ae-save",
                             if dirty { "Save*" } else { "Save" },
-                            if dirty { ButtonVariant::Primary } else { ButtonVariant::Secondary },
+                            if dirty {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            },
                             ButtonSize::Xs,
                             None,
                         )
-                            .on_click(move |_, _, cx| {
-                                eng_save.borrow().asset_editor_save(handle);
-                                cx.refresh_windows();
-                            })
-                            .with_tooltip("ae-save", "Save Asset Changes (Ctrl+S)"),
+                        .on_click(move |_, _, cx| {
+                            eng_save.borrow().asset_editor_save(handle);
+                            cx.refresh_windows();
+                        })
+                        .with_tooltip("ae-save", "Save Asset Changes (Ctrl+S)"),
                     ),
             );
 
         let body = self.render_editor_part(AssetEditorPart::Canvas, &data, &asset_type, window, cx);
 
         div()
-            .id(gpui::ElementId::Name(format!("asset-editor-{handle}").into()))
+            .id(gpui::ElementId::Name(
+                format!("asset-editor-{handle}").into(),
+            ))
             .size_full()
             .bg(c(BG))
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 if let Some(tgt) = &insp_tgt_focus {
-                    let needs = !matches!(&*tgt.borrow(), InspectorTarget::AssetEditor(h) if *h == handle);
+                    let needs =
+                        !matches!(&*tgt.borrow(), InspectorTarget::AssetEditor(h) if *h == handle);
                     if needs {
                         *tgt.borrow_mut() = InspectorTarget::AssetEditor(handle);
                         cx.refresh_windows();
@@ -399,7 +415,11 @@ impl AssetEditorPanel {
         if !needs_fetch {
             return;
         }
-        match self.engine.borrow().asset_editor_get_texture_rgba(self.handle) {
+        match self
+            .engine
+            .borrow()
+            .asset_editor_get_texture_rgba(self.handle)
+        {
             Ok(Some((w, h, rgba))) => {
                 if let Some(ri) = crate::ui::rgba_to_gpui_render_image(w, h, rgba) {
                     self.texture_preview = Some((self.handle, ri));

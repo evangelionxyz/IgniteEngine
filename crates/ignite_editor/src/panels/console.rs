@@ -2,8 +2,9 @@
 
 //! Engine log console panel and log filtering controls.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EntityId, FocusHandle, IntoElement,
@@ -16,8 +17,8 @@ use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::icons::Icon;
 use crate::ui::overlay::{
-    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views,
-    register_editor_view, unregister_editor_view,
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, register_editor_view,
+    unregister_editor_view,
 };
 use crate::ui::scrollbar::{AxisMode, scroll_area, uniform_list_scrollbar};
 use crate::ui::text_input::TextInput;
@@ -34,6 +35,8 @@ pub struct ConsolePanel {
     engine: Rc<RefCell<EngineBridge>>,
     overlay: Rc<RefCell<OverlayState>>,
     search_input: Option<Entity<TextInput>>,
+    search_query: String,
+    search_generation: Rc<Cell<u64>>,
     show_trace: bool,
     show_info: bool,
     show_warn: bool,
@@ -54,6 +57,8 @@ impl ConsolePanel {
             engine,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
             search_input: None,
+            search_query: String::new(),
+            search_generation: Rc::new(Cell::new(0)),
             show_trace: true,
             show_info: true,
             show_warn: true,
@@ -84,26 +89,43 @@ impl ConsolePanel {
         if let Some(ent) = &self.search_input {
             return ent.clone();
         }
+        let owner = cx.entity().downgrade();
+        let generation = self.search_generation.clone();
         let ent = cx.new(|cx| {
             TextInput::new("Filter logs...", cx)
                 .with_leading_icon(Icon::Search)
                 .with_clearable(true)
                 .with_compact(true)
+                .on_debounced_change(
+                    owner,
+                    generation,
+                    Duration::from_millis(100),
+                    |this, value, cx| {
+                        let query = value.trim().to_ascii_lowercase();
+                        if this.search_query != query {
+                            this.search_query = query;
+                            cx.notify();
+                        }
+                    },
+                )
         });
         self.search_input = Some(ent.clone());
         ent
     }
 
     /// Renders the log list, filters, and context actions.
-    pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_panel(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         if self.entity_id.is_none() {
             let id = cx.entity_id();
             self.entity_id = Some(id);
             register_editor_view(EditorViewKind::Console, id);
         }
         let search_ent = self.ensure_search(cx);
-        let search_query = search_ent.read(cx).value.trim().to_ascii_lowercase();
-        let search_el = search_ent.update(cx, |ti, cx| ti.render_input(window, cx));
+        let search_query = self.search_query.clone();
 
         let (filtered, count_trace, count_info, count_warn, count_error): (
             Vec<(LogEntry, usize)>,
@@ -160,7 +182,13 @@ impl ConsolePanel {
         let row_count = rows_rc.len();
         let max_msg_chars = rows_rc
             .iter()
-            .map(|(e, _)| e.message.lines().map(|l| l.chars().count()).max().unwrap_or(0))
+            .map(|(e, _)| {
+                e.message
+                    .lines()
+                    .map(|l| l.chars().count())
+                    .max()
+                    .unwrap_or(0)
+            })
             .max()
             .unwrap_or(40);
         let table_min_w = (max_msg_chars as f32 * 7.2 + 210.0).clamp(520.0, 4800.0);
@@ -191,7 +219,7 @@ impl ConsolePanel {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .child(div().w(px(160.0)).child(search_el)),
+                            .child(div().w(px(160.0)).child(search_ent)),
                     )
                     .child(
                         div()
@@ -199,43 +227,71 @@ impl ConsolePanel {
                             .items_center()
                             .gap_1()
                             .child(
-                                level_pill("con-trc", "TRC", count_trace, self.show_trace, TEXT_MUTED)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_trace = !this.show_trace;
-                                        cx.notify();
-                                    }))
-                                    .with_tooltip("con-trc", "Toggle Trace & Debug Logs"),
+                                level_pill(
+                                    "con-trc",
+                                    "TRC",
+                                    count_trace,
+                                    self.show_trace,
+                                    TEXT_MUTED,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_trace = !this.show_trace;
+                                    cx.notify();
+                                }))
+                                .with_tooltip("con-trc", "Toggle Trace & Debug Logs"),
                             )
                             .child(
-                                level_pill("con-inf", "INF", count_info, self.show_info, STATUS_INFO)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_info = !this.show_info;
-                                        cx.notify();
-                                    }))
-                                    .with_tooltip("con-inf", "Toggle Info Logs"),
+                                level_pill(
+                                    "con-inf",
+                                    "INF",
+                                    count_info,
+                                    self.show_info,
+                                    STATUS_INFO,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_info = !this.show_info;
+                                    cx.notify();
+                                }))
+                                .with_tooltip("con-inf", "Toggle Info Logs"),
                             )
                             .child(
-                                level_pill("con-wrn", "WRN", count_warn, self.show_warn, STATUS_WARNING)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_warn = !this.show_warn;
-                                        cx.notify();
-                                    }))
-                                    .with_tooltip("con-wrn", "Toggle Warning Logs"),
+                                level_pill(
+                                    "con-wrn",
+                                    "WRN",
+                                    count_warn,
+                                    self.show_warn,
+                                    STATUS_WARNING,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_warn = !this.show_warn;
+                                    cx.notify();
+                                }))
+                                .with_tooltip("con-wrn", "Toggle Warning Logs"),
                             )
                             .child(
-                                level_pill("con-err", "ERR", count_error, self.show_error, STATUS_ERROR)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_error = !this.show_error;
-                                        cx.notify();
-                                    }))
-                                    .with_tooltip("con-err", "Toggle Error & Critical Logs"),
+                                level_pill(
+                                    "con-err",
+                                    "ERR",
+                                    count_error,
+                                    self.show_error,
+                                    STATUS_ERROR,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_error = !this.show_error;
+                                    cx.notify();
+                                }))
+                                .with_tooltip("con-err", "Toggle Error & Critical Logs"),
                             )
                             .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
                             .child(
                                 ui_button(
                                     "con-wrap",
                                     "Wrap",
-                                    if self.text_wrap { ButtonVariant::Primary } else { ButtonVariant::Ghost },
+                                    if self.text_wrap {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    },
                                     ButtonSize::Xs,
                                     None,
                                 )
@@ -246,144 +302,124 @@ impl ConsolePanel {
                                 .with_tooltip("con-wrap", "Toggle Message Text Wrapping"),
                             )
                             .child(
-                                icon_button("con-collapse", Icon::Layers, self.collapse_duplicates, 22.0)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.collapse_duplicates = !this.collapse_duplicates;
-                                        cx.notify();
-                                    }))
-                                    .with_tooltip("con-collapse", "Collapse Duplicate Log Messages"),
+                                icon_button(
+                                    "con-collapse",
+                                    Icon::Layers,
+                                    self.collapse_duplicates,
+                                    22.0,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.collapse_duplicates = !this.collapse_duplicates;
+                                    cx.notify();
+                                }))
+                                .with_tooltip("con-collapse", "Collapse Duplicate Log Messages"),
                             )
                             .child(
-                                icon_button("con-autoscroll", Icon::ArrowUp, self.auto_scroll, 22.0)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.auto_scroll = !this.auto_scroll;
-                                        cx.notify();
-                                    }))
-                                    .with_tooltip("con-autoscroll", "Keep Latest Logs Pinned"),
+                                icon_button(
+                                    "con-autoscroll",
+                                    Icon::ArrowUp,
+                                    self.auto_scroll,
+                                    22.0,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.auto_scroll = !this.auto_scroll;
+                                    cx.notify();
+                                }))
+                                .with_tooltip("con-autoscroll", "Keep Latest Logs Pinned"),
                             )
                             .child({
                                 let rows_copy = rows_rc.clone();
-                                ui_button("console-copy-all", "Copy", ButtonVariant::Ghost, ButtonSize::Xs, Some(Icon::Copy))
-                                    .on_click(move |_, _, cx| {
-                                        let text = rows_copy
-                                            .iter()
-                                            .map(|(e, count)| {
-                                                let lbl = match e.level {
-                                                    0 => "TRC",
-                                                    1 => "DBG",
-                                                    3 => "WARN",
-                                                    4 => "ERR",
-                                                    5 => "CRIT",
-                                                    _ => "INFO",
-                                                };
-                                                if *count > 1 {
-                                                    format!("[{lbl} x{count}] {}", e.message)
-                                                } else {
-                                                    format!("[{lbl}] {}", e.message)
-                                                }
-                                            })
-                                            .collect::<Vec<_>>()
-                                            .join("\n");
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                    })
-                                    .with_tooltip("console-copy-all", "Copy Visible Logs to Clipboard")
+                                ui_button(
+                                    "console-copy-all",
+                                    "Copy",
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Xs,
+                                    Some(Icon::Copy),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let text = rows_copy
+                                        .iter()
+                                        .map(|(e, count)| {
+                                            let lbl = match e.level {
+                                                0 => "TRC",
+                                                1 => "DBG",
+                                                3 => "WARN",
+                                                4 => "ERR",
+                                                5 => "CRIT",
+                                                _ => "INFO",
+                                            };
+                                            if *count > 1 {
+                                                format!("[{lbl} x{count}] {}", e.message)
+                                            } else {
+                                                format!("[{lbl}] {}", e.message)
+                                            }
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                })
+                                .with_tooltip("console-copy-all", "Copy Visible Logs to Clipboard")
                             })
                             .child(
-                                ui_button("console-clear", "Clear", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::Trash2))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.engine.borrow_mut().logs.clear();
-                                        cx.notify();
-                                    }))
-                                    .with_tooltip("console-clear", "Clear Console History"),
+                                ui_button(
+                                    "console-clear",
+                                    "Clear",
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Xs,
+                                    Some(Icon::Trash2),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.engine.borrow_mut().logs.clear();
+                                    cx.notify();
+                                }))
+                                .with_tooltip("console-clear", "Clear Console History"),
                             ),
                     ),
             )
             // Table log body (Time | Type | Message)
-            .child(div().relative().flex_1().min_h_0().p_1().child(if row_count == 0 {
+            .child(
                 div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(render_console_table_header(false))
-                    .child(
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .p_1()
+                    .child(if row_count == 0 {
                         div()
-                            .flex_1()
+                            .size_full()
                             .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT_MUTED))
-                            .child("No matching console messages."),
-                    )
-                    .into_any_element()
-            } else if text_wrap {
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(render_console_table_header(true))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .child(scroll_area(
-                                "con-wrap-scroll",
-                                &self.wrap_scroll_handle,
-                                AxisMode::Vertical,
-                                div().w_full().flex().flex_col().children(
-                                    (0..row_count).map(|vis_idx| {
-                                        let idx = row_count - 1 - vis_idx;
-                                        let (entry, dup_count) = &rows_rc[idx];
-                                        let (short_lvl, badge_hex, msg_col) = match entry.level {
-                                            0 => ("TRC", TEXT_MUTED, TEXT_MUTED),
-                                            1 => ("DBG", TEXT_MUTED, TEXT_MUTED),
-                                            3 => ("WARN", STATUS_WARNING, STATUS_WARNING),
-                                            4 => ("ERR", STATUS_ERROR, STATUS_ERROR),
-                                            5 => ("CRIT", STATUS_ERROR, STATUS_ERROR),
-                                            _ => ("INFO", STATUS_SUCCESS, TEXT_SECONDARY),
-                                        };
-                                        let full_line = format!(
-                                            "{} [{}] {}",
-                                            entry.time, short_lvl, entry.message
-                                        );
-                                        render_log_row(
-                                            vis_idx,
-                                            &entry.time,
-                                            short_lvl,
-                                            &entry.message,
-                                            *dup_count,
-                                            badge_hex,
-                                            msg_col,
-                                            full_line,
-                                            true,
-                                            ov_base.clone(),
-                                            eng_clear.clone(),
-                                        )
-                                    }),
-                                ),
-                            )),
-                    )
-                    .into_any_element()
-            } else {
-                let table_content = div()
-                    .min_w_full()
-                    .w(px(table_min_w))
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(render_console_table_header(false))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
+                            .flex_col()
+                            .child(render_console_table_header(false))
                             .child(
-                                uniform_list("console-ulist", row_count, move |range, _, _| {
-                                    range
-                                        .map(|vis_idx| {
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("No matching console messages."),
+                            )
+                            .into_any_element()
+                    } else if text_wrap {
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .child(render_console_table_header(true))
+                            .child(
+                                div().flex_1().min_h_0().child(scroll_area(
+                                    "con-wrap-scroll",
+                                    &self.wrap_scroll_handle,
+                                    AxisMode::Vertical,
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .children((0..row_count).map(|vis_idx| {
                                             let idx = row_count - 1 - vis_idx;
                                             let (entry, dup_count) = &rows_rc[idx];
-                                            let (short_lvl, badge_hex, msg_col) = match entry.level {
+                                            let (short_lvl, badge_hex, msg_col) = match entry.level
+                                            {
                                                 0 => ("TRC", TEXT_MUTED, TEXT_MUTED),
                                                 1 => ("DBG", TEXT_MUTED, TEXT_MUTED),
                                                 3 => ("WARN", STATUS_WARNING, STATUS_WARNING),
@@ -404,32 +440,80 @@ impl ConsolePanel {
                                                 badge_hex,
                                                 msg_col,
                                                 full_line,
-                                                false,
+                                                true,
                                                 ov_base.clone(),
                                                 eng_clear.clone(),
                                             )
-                                        })
-                                        .collect()
-                                })
-                                .size_full()
-                                .track_scroll(&self.scroll_handle),
-                            ),
-                    );
+                                        })),
+                                )),
+                            )
+                            .into_any_element()
+                    } else {
+                        let table_content = div()
+                            .min_w_full()
+                            .w(px(table_min_w))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(render_console_table_header(false))
+                            .child(
+                                div().flex_1().min_h_0().w_full().child(
+                                    uniform_list("console-ulist", row_count, move |range, _, _| {
+                                        range
+                                            .map(|vis_idx| {
+                                                let idx = row_count - 1 - vis_idx;
+                                                let (entry, dup_count) = &rows_rc[idx];
+                                                let (short_lvl, badge_hex, msg_col) = match entry
+                                                    .level
+                                                {
+                                                    0 => ("TRC", TEXT_MUTED, TEXT_MUTED),
+                                                    1 => ("DBG", TEXT_MUTED, TEXT_MUTED),
+                                                    3 => ("WARN", STATUS_WARNING, STATUS_WARNING),
+                                                    4 => ("ERR", STATUS_ERROR, STATUS_ERROR),
+                                                    5 => ("CRIT", STATUS_ERROR, STATUS_ERROR),
+                                                    _ => ("INFO", STATUS_SUCCESS, TEXT_SECONDARY),
+                                                };
+                                                let full_line = format!(
+                                                    "{} [{}] {}",
+                                                    entry.time, short_lvl, entry.message
+                                                );
+                                                render_log_row(
+                                                    vis_idx,
+                                                    &entry.time,
+                                                    short_lvl,
+                                                    &entry.message,
+                                                    *dup_count,
+                                                    badge_hex,
+                                                    msg_col,
+                                                    full_line,
+                                                    false,
+                                                    ov_base.clone(),
+                                                    eng_clear.clone(),
+                                                )
+                                            })
+                                            .collect()
+                                    })
+                                    .size_full()
+                                    .track_scroll(&self.scroll_handle),
+                                ),
+                            );
 
-                div()
-                    .relative()
-                    .size_full()
-                    .child(scroll_area(
-                        "con-hscroll",
-                        &self.h_scroll_handle,
-                        AxisMode::Horizontal,
-                        table_content,
-                    ))
-                    .when_some(uniform_list_scrollbar("con-sb", &self.scroll_handle), |d, sb| {
-                        d.child(sb)
-                    })
-                    .into_any_element()
-            }))
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(scroll_area(
+                                "con-hscroll",
+                                &self.h_scroll_handle,
+                                AxisMode::Horizontal,
+                                table_content,
+                            ))
+                            .when_some(
+                                uniform_list_scrollbar("con-sb", &self.scroll_handle),
+                                |d, sb| d.child(sb),
+                            )
+                            .into_any_element()
+                    }),
+            )
     }
 }
 
@@ -464,13 +548,11 @@ fn render_console_table_header(wrap: bool) -> AnyElement {
                 .border_color(c(BORDER_SUBTLE))
                 .child("Type"),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .pl_2()
-                .child(if wrap { "Message (Wrapped)" } else { "Message" }),
-        )
+        .child(div().flex_1().min_w_0().pl_2().child(if wrap {
+            "Message (Wrapped)"
+        } else {
+            "Message"
+        }))
         .into_any_element()
 }
 
@@ -490,9 +572,17 @@ fn level_pill(
         .items_center()
         .gap_1()
         .cursor_pointer()
-        .bg(if active { c_alpha(accent, 0x22) } else { c(BTN_BG).into() })
+        .bg(if active {
+            c_alpha(accent, 0x22)
+        } else {
+            c(BTN_BG).into()
+        })
         .border_1()
-        .border_color(if active { c_alpha(accent, 0x66) } else { c(BORDER).into() })
+        .border_color(if active {
+            c_alpha(accent, 0x66)
+        } else {
+            c(BORDER).into()
+        })
         .hover(|s| s.bg(c(BTN_HOVER)))
         .text_size(font_xs())
         .text_color(c(if active { accent } else { TEXT_MUTED }))

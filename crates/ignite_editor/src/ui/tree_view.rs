@@ -190,7 +190,10 @@ pub fn render_tree_view(
     let row_depths: Rc<Vec<usize>> = Rc::new(rows_rc.iter().map(|r| r.depth).collect());
     {
         let keep: HashSet<u64> = ordered_ids.iter().copied().collect();
-        state.borrow_mut().row_bounds.retain(|k, _| keep.contains(k));
+        state
+            .borrow_mut()
+            .row_bounds
+            .retain(|k, _| keep.contains(k));
     }
     let state_for_list = state.clone();
     let rows_for_list = rows_rc.clone();
@@ -199,7 +202,7 @@ pub fn render_tree_view(
     let cbs = Rc::new(callbacks);
     let cbs_list = cbs.clone();
 
-    let list_el = uniform_list(id, row_count, move |range, window, cx| {
+    let list_el = uniform_list(id, row_count, move |range, window, _cx| {
         let mut out = Vec::with_capacity(range.len());
         let st = state_for_list.borrow();
         let renaming_id = st.renaming_id;
@@ -254,9 +257,7 @@ pub fn render_tree_view(
             };
 
             let rename_el = if is_renaming {
-                rename_ent
-                    .as_ref()
-                    .map(|e| e.update(cx, |ti, cx| ti.render_input(window, cx)))
+                rename_ent.clone()
             } else {
                 None
             };
@@ -295,13 +296,15 @@ pub fn render_tree_view(
                 .when(row_drop == Some(DropPosition::Inside), |d| {
                     d.border_2().border_color(c(DROP_LINE))
                 })
-                .when(matches!(row_drop, Some(DropPosition::Above | DropPosition::Below)), |d| {
-                    d.bg(c_alpha(DROP_LINE, 0x16))
-                })
+                .when(
+                    matches!(row_drop, Some(DropPosition::Above | DropPosition::Below)),
+                    |d| d.bg(c_alpha(DROP_LINE, 0x16)),
+                )
                 .text_color(c(label_color))
-                .when(!is_selected && row_drop != Some(DropPosition::Inside), |d| {
-                    d.hover(|s| s.bg(c(BTN_BG)).text_color(c(TEXT)))
-                })
+                .when(
+                    !is_selected && row_drop != Some(DropPosition::Inside),
+                    |d| d.hover(|s| s.bg(c(BTN_BG)).text_color(c(TEXT))),
+                )
                 .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     if !is_renaming {
@@ -313,13 +316,16 @@ pub fn render_tree_view(
                         cb_activate(uid, window, cx);
                     }
                 })
-                .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    if !state_right.borrow().selected.contains(&uid) {
-                        cb_select_right(uid, false, false, window, cx);
-                    }
-                    cb_ctx(Some(uid), ev.position, window, cx);
-                })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    move |ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if !state_right.borrow().selected.contains(&uid) {
+                            cb_select_right(uid, false, false, window, cx);
+                        }
+                        cb_ctx(Some(uid), ev.position, window, cx);
+                    },
+                )
                 // Track persistent row bounds inside TreeState for consistent gapless hit-testing
                 .child(
                     canvas(
@@ -417,7 +423,12 @@ pub fn render_tree_view(
                 .child(if let Some(el) = rename_el {
                     div().flex_1().min_w_0().child(el).into_any_element()
                 } else {
-                    div().flex_1().min_w_0().truncate().child(row.label.clone()).into_any_element()
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(row.label.clone())
+                        .into_any_element()
                 })
                 // Optional badge
                 .when_some(row.badge.clone(), |d, badge| {
@@ -570,7 +581,7 @@ pub fn render_tree_view(
                 if st.drop_target != next_target {
                     st.drop_target = next_target;
                     notify_editor_views(EditorViewKind::Hierarchy, cx);
-                notify_editor_views(EditorViewKind::ContentBrowser, cx);
+                    notify_editor_views(EditorViewKind::ContentBrowser, cx);
                 }
             }
         })
@@ -581,8 +592,8 @@ pub fn render_tree_view(
             let dragged = st.dragging_ids.take();
             let cached_target = st.drop_target.take();
             let raw_hit = if dragged.is_some() {
-                resolve_drop_from_position(ev.position, &ordered_up_bg, &st.row_bounds)
-                    .or_else(|| {
+                resolve_drop_from_position(ev.position, &ordered_up_bg, &st.row_bounds).or_else(
+                    || {
                         let px = f32::from(ev.position.x);
                         let inside_tree_x = st.row_bounds.values().any(|bounds| {
                             let left = f32::from(bounds.origin.x);
@@ -590,7 +601,8 @@ pub fn render_tree_view(
                             px >= left && px <= right
                         });
                         inside_tree_x.then_some(cached_target).flatten()
-                    })
+                    },
+                )
             } else {
                 None
             };
@@ -609,12 +621,12 @@ pub fn render_tree_view(
                         }
                     }
                     notify_editor_views(EditorViewKind::Hierarchy, cx);
-                notify_editor_views(EditorViewKind::ContentBrowser, cx);
+                    notify_editor_views(EditorViewKind::ContentBrowser, cx);
                 } else if let Some(cb_root) = &cbs_up.on_drop_root {
                     cb_root(src, window, cx);
                 } else {
                     notify_editor_views(EditorViewKind::Hierarchy, cx);
-                notify_editor_views(EditorViewKind::ContentBrowser, cx);
+                    notify_editor_views(EditorViewKind::ContentBrowser, cx);
                 }
             } else if let (Some(p0), Some(uid)) = (start_pos, anchor_uid) {
                 let dx = f32::from(ev.position.x - p0.x);
@@ -739,9 +751,18 @@ mod tests {
     #[test]
     fn resolve_drop_and_descendant_blocking_work() {
         let mut bounds = HashMap::new();
-        bounds.insert(1, Bounds::new(gpui::point(px(0.0), px(0.0)), size(px(200.0), px(22.0))));
-        bounds.insert(2, Bounds::new(gpui::point(px(0.0), px(22.0)), size(px(200.0), px(22.0))));
-        bounds.insert(3, Bounds::new(gpui::point(px(0.0), px(44.0)), size(px(200.0), px(22.0))));
+        bounds.insert(
+            1,
+            Bounds::new(gpui::point(px(0.0), px(0.0)), size(px(200.0), px(22.0))),
+        );
+        bounds.insert(
+            2,
+            Bounds::new(gpui::point(px(0.0), px(22.0)), size(px(200.0), px(22.0))),
+        );
+        bounds.insert(
+            3,
+            Bounds::new(gpui::point(px(0.0), px(44.0)), size(px(200.0), px(22.0))),
+        );
 
         assert_eq!(
             resolve_drop_from_position(gpui::point(px(50.0), px(33.0)), &[1, 2, 3], &bounds),

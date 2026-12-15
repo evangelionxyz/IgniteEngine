@@ -21,8 +21,8 @@ use crate::ui::overlay::{
 };
 use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
 use crate::ui::theme::{
-    BG, BORDER_SUBTLE, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM, TEXT, TEXT_SECONDARY,
-    c, font_sm,
+    BG, BORDER_SUBTLE, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM, TEXT, TEXT_SECONDARY, c,
+    font_sm,
 };
 use crate::ui::tooltip::TooltipExt;
 use crate::workspace::EditorWorkspace;
@@ -53,7 +53,8 @@ impl FloatingPanelWindow {
         let entity_id = cx.entity_id();
         register_editor_view(EditorViewKind::FloatingWindow, entity_id);
         let has_floats = Rc::new(Cell::new(true));
-        let overlay_layer = cx.new(|cx| OverlayLayerView::new(overlay.clone(), false, has_floats, cx));
+        let overlay_layer =
+            cx.new(|cx| OverlayLayerView::new(overlay.clone(), false, has_floats, cx));
         Self {
             entity_id,
             panel,
@@ -87,14 +88,12 @@ impl Render for FloatingPanelWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = self.panel;
         let is_maximized = window.is_maximized();
-        let (title, body_el) = self
-            .workspace
-            .update(cx, |ws, cx| {
-                (
-                    ws.panel_title_for(panel, cx),
-                    ws.render_panel_content(panel, window, cx),
-                )
-            });
+        let (title, body_el) = self.workspace.update(cx, |ws, cx| {
+            (
+                ws.panel_title_for(panel, cx),
+                ws.render_panel_content(panel, window, cx),
+            )
+        });
 
         let overlay_el = self
             .overlay_layer
@@ -197,26 +196,28 @@ impl Render for FloatingPanelWindow {
                             .h_full()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                div()
-                                    .mr_1()
-                                    .child(
-                                        ui_button(
-                                            "float-dock-back",
-                                            "Dock Back",
-                                            ButtonVariant::Secondary,
-                                            ButtonSize::Xs,
-                                            Some(Icon::ArrowLeft),
-                                        )
-                                        .on_click(cx.listener(
-                                            |this, _, window, cx| {
-                                                this.redocked = true;
-                                                this.pending_redock.borrow_mut().push(this.panel);
-                                                window.remove_window();
-                                                crate::ui::overlay::notify_editor_views(EditorViewKind::Workspace, cx);
-                                            },
-                                        ))
-                                        .with_tooltip("float-dock-back", "Dock Panel Back Into Main Window"),
+                                div().mr_1().child(
+                                    ui_button(
+                                        "float-dock-back",
+                                        "Dock Back",
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Xs,
+                                        Some(Icon::ArrowLeft),
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.redocked = true;
+                                        this.pending_redock.borrow_mut().push(this.panel);
+                                        window.remove_window();
+                                        crate::ui::overlay::notify_editor_views(
+                                            EditorViewKind::Workspace,
+                                            cx,
+                                        );
+                                    }))
+                                    .with_tooltip(
+                                        "float-dock-back",
+                                        "Dock Panel Back Into Main Window",
                                     ),
+                                ),
                             )
                             .child(
                                 div()
@@ -245,10 +246,18 @@ impl Render for FloatingPanelWindow {
                                     .on_click(|_, window, _| window.zoom_window())
                                     .with_tooltip(
                                         "float-win-max",
-                                        if is_maximized { "Restore Window" } else { "Maximize Window" },
+                                        if is_maximized {
+                                            "Restore Window"
+                                        } else {
+                                            "Maximize Window"
+                                        },
                                     )
                                     .child(lucide_icon(
-                                        if is_maximized { Icon::Copy } else { Icon::Square },
+                                        if is_maximized {
+                                            Icon::Copy
+                                        } else {
+                                            Icon::Square
+                                        },
                                         11.0,
                                         TEXT_SECONDARY,
                                     )),
@@ -265,13 +274,14 @@ impl Render for FloatingPanelWindow {
                                     .hover(|s| s.bg(c(0xC42B1CFF)))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if !this.redocked {
-                                            this.pending_float_closed
-                                                .borrow_mut()
-                                                .push(this.panel);
+                                            this.pending_float_closed.borrow_mut().push(this.panel);
                                             this.redocked = true;
                                         }
                                         window.remove_window();
-                                        crate::ui::overlay::notify_editor_views(EditorViewKind::Workspace, cx);
+                                        crate::ui::overlay::notify_editor_views(
+                                            EditorViewKind::Workspace,
+                                            cx,
+                                        );
                                     }))
                                     .with_tooltip("float-win-close", "Close Floating Window")
                                     .child(lucide_icon(Icon::X, 12.0, TEXT)),
@@ -280,20 +290,16 @@ impl Render for FloatingPanelWindow {
             )
             // Body
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .p_1()
-                    .child(
-                        div()
-                            .size_full()
-                            .rounded(px(RADIUS_SM))
-                            .bg(c(PANEL_BG))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .overflow_hidden()
-                            .child(body_el),
-                    ),
+                div().flex_1().min_h_0().p_1().child(
+                    div()
+                        .size_full()
+                        .rounded(px(RADIUS_SM))
+                        .bg(c(PANEL_BG))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .overflow_hidden()
+                        .child(body_el),
+                ),
             )
             .child(overlay_el)
     }

@@ -12,9 +12,7 @@ use gpui::{
 };
 
 use crate::engine::EngineBridge;
-use crate::ui::controls::{
-    ButtonSize, ButtonVariant, icon_button, ui_badge, ui_button, ui_switch,
-};
+use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_badge, ui_button, ui_switch};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::{EditorViewKind, notify_editor_views};
 use crate::ui::theme::{

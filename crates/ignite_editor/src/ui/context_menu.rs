@@ -52,7 +52,10 @@ pub enum MenuItem {
 
 impl MenuItem {
     /// Creates an enabled action row with no icon or keyboard shortcut.
-    pub fn action(label: impl Into<String>, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub fn action(
+        label: impl Into<String>,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
         Self::Action {
             label: label.into(),
             icon: None,
@@ -218,14 +221,7 @@ pub fn render_context_menu_tree(
     let mut layers = Vec::new();
     let est_h = estimate_menu_height(&state.items);
     let root_origin = if let Some(trigger) = state.anchor_bounds {
-        compute_popover_origin(
-            trigger,
-            state.width,
-            est_h,
-            viewport,
-            state.placement,
-            4.0,
-        )
+        compute_popover_origin(trigger, state.width, est_h, viewport, state.placement, 4.0)
     } else {
         let pt_bounds = Bounds::new(state.anchor, gpui::size(px(0.0), px(0.0)));
         compute_popover_origin(

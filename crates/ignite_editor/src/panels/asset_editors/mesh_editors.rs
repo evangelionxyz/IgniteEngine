@@ -19,9 +19,7 @@ use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, segmented_pill, ui_button};
 use crate::ui::icons::Icon;
 use crate::ui::overlay::OverlayState;
-use crate::ui::popover::{
-    PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, ui_combo_box,
-};
+use crate::ui::popover::{PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, ui_combo_box};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
     ACCENT_MATERIAL, ACCENT_STATIC_MESH, PANEL_BG, SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
@@ -324,25 +322,24 @@ pub fn render_static_mesh_editor(
                     }),
                 )
                 .child(
-                    segmented_pill("sm-wf", "Wireframe", Some(Icon::Grid2x2), wireframe)
-                        .on_click(move |_, _, cx| {
+                    segmented_pill("sm-wf", "Wireframe", Some(Icon::Grid2x2), wireframe).on_click(
+                        move |_, _, cx| {
                             apply_asset_patch(
                                 &e_wf,
                                 handle,
                                 json!({ "wireframe": !wireframe }),
                                 cx,
                             );
-                        }),
+                        },
+                    ),
                 ),
         )
-        .child(
-            div().flex_1().min_h_0().child(render_asset_preview_3d(
-                "sm-prev",
-                handle,
-                engine,
-                preview_state,
-                window,
-            )),
-        )
+        .child(div().flex_1().min_h_0().child(render_asset_preview_3d(
+            "sm-prev",
+            handle,
+            engine,
+            preview_state,
+            window,
+        )))
         .into_any_element()
 }

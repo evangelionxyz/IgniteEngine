@@ -85,8 +85,8 @@ impl ModalState {
 pub fn render_modal(
     modal: &ModalState,
     on_close: Rc<dyn Fn(&mut Window, &mut App)>,
-    window: &mut Window,
-    cx: &mut App,
+    _window: &mut Window,
+    _cx: &mut App,
 ) -> AnyElement {
     let close_backdrop = on_close.clone();
     let close_x = on_close.clone();
@@ -95,10 +95,7 @@ pub fn render_modal(
     let on_confirm = modal.on_confirm.clone();
     let input_entity = modal.input.clone();
 
-    let input_el = modal
-        .input
-        .as_ref()
-        .map(|ent| ent.update(cx, |ti, cx| ti.render_input(window, cx)));
+    let input_el = modal.input.clone();
 
     let confirm_bg = if modal.destructive {
         DANGER_BG
@@ -169,11 +166,7 @@ pub fn render_modal(
                 .with_animation(
                     "modal-dialog-enter",
                     crate::ui::surface_entrance_animation(),
-                    |dialog, progress| {
-                        dialog
-                            .opacity(progress)
-                            .top(px(8.0 * (1.0 - progress)))
-                    },
+                    |dialog, progress| dialog.opacity(progress).top(px(8.0 * (1.0 - progress))),
                 )
                 .child(
                     div()
@@ -267,9 +260,8 @@ pub fn render_modal(
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(c(confirm_hover)))
                                 .on_click(move |_, window, cx| {
-                                    let val = input_entity
-                                        .as_ref()
-                                        .map(|e| e.read(cx).value.clone());
+                                    let val =
+                                        input_entity.as_ref().map(|e| e.read(cx).value.clone());
                                     close_ok(window, cx);
                                     on_confirm(val, window, cx);
                                 })

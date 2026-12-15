@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, ElementId, InteractiveElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, Styled, Window,
-    canvas, div, prelude::*, px, surface,
+    AnyElement, Bounds, ElementId, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, Styled, Window, canvas, div,
+    prelude::*, px, surface,
 };
 
 use crate::engine::EngineBridge;
@@ -132,7 +132,8 @@ pub fn render_asset_preview_3d(
             let b = st.last_bounds;
             let lx = (f32::from(ev.position.x - b.origin.x) * sf).max(0.0);
             let ly = (f32::from(ev.position.y - b.origin.y) * sf).max(0.0);
-            e_dl.borrow().asset_editor_preview_input(handle, 0, lx, ly, 0.0, 0.0, st.drag_buttons);
+            e_dl.borrow()
+                .asset_editor_preview_input(handle, 0, lx, ly, 0.0, 0.0, st.drag_buttons);
         })
         .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, _| {
             let mut st = st_down_r.borrow_mut();
@@ -141,7 +142,8 @@ pub fn render_asset_preview_3d(
             let b = st.last_bounds;
             let lx = (f32::from(ev.position.x - b.origin.x) * sf).max(0.0);
             let ly = (f32::from(ev.position.y - b.origin.y) * sf).max(0.0);
-            e_dr.borrow().asset_editor_preview_input(handle, 0, lx, ly, 0.0, 0.0, st.drag_buttons);
+            e_dr.borrow()
+                .asset_editor_preview_input(handle, 0, lx, ly, 0.0, 0.0, st.drag_buttons);
         })
         .on_mouse_down(MouseButton::Middle, move |ev: &MouseDownEvent, _, _| {
             let mut st = st_down_m.borrow_mut();
@@ -150,7 +152,8 @@ pub fn render_asset_preview_3d(
             let b = st.last_bounds;
             let lx = (f32::from(ev.position.x - b.origin.x) * sf).max(0.0);
             let ly = (f32::from(ev.position.y - b.origin.y) * sf).max(0.0);
-            e_dm.borrow().asset_editor_preview_input(handle, 0, lx, ly, 0.0, 0.0, st.drag_buttons);
+            e_dm.borrow()
+                .asset_editor_preview_input(handle, 0, lx, ly, 0.0, 0.0, st.drag_buttons);
         })
         .on_mouse_up(MouseButton::Left, move |ev: &MouseUpEvent, _, _| {
             let mut st = st_up_l.borrow_mut();
@@ -158,7 +161,8 @@ pub fn render_asset_preview_3d(
             let b = st.last_bounds;
             let lx = (f32::from(ev.position.x - b.origin.x) * sf).max(0.0);
             let ly = (f32::from(ev.position.y - b.origin.y) * sf).max(0.0);
-            e_ul.borrow().asset_editor_preview_input(handle, 1, lx, ly, 0.0, 0.0, st.drag_buttons);
+            e_ul.borrow()
+                .asset_editor_preview_input(handle, 1, lx, ly, 0.0, 0.0, st.drag_buttons);
         })
         .on_mouse_up(MouseButton::Right, move |ev: &MouseUpEvent, _, _| {
             let mut st = st_up_r.borrow_mut();
@@ -166,7 +170,8 @@ pub fn render_asset_preview_3d(
             let b = st.last_bounds;
             let lx = (f32::from(ev.position.x - b.origin.x) * sf).max(0.0);
             let ly = (f32::from(ev.position.y - b.origin.y) * sf).max(0.0);
-            e_ur.borrow().asset_editor_preview_input(handle, 1, lx, ly, 0.0, 0.0, st.drag_buttons);
+            e_ur.borrow()
+                .asset_editor_preview_input(handle, 1, lx, ly, 0.0, 0.0, st.drag_buttons);
         })
         .on_mouse_up(MouseButton::Middle, move |ev: &MouseUpEvent, _, _| {
             let mut st = st_up_m.borrow_mut();
@@ -174,7 +179,8 @@ pub fn render_asset_preview_3d(
             let b = st.last_bounds;
             let lx = (f32::from(ev.position.x - b.origin.x) * sf).max(0.0);
             let ly = (f32::from(ev.position.y - b.origin.y) * sf).max(0.0);
-            e_um.borrow().asset_editor_preview_input(handle, 1, lx, ly, 0.0, 0.0, st.drag_buttons);
+            e_um.borrow()
+                .asset_editor_preview_input(handle, 1, lx, ly, 0.0, 0.0, st.drag_buttons);
         })
         .on_mouse_move(move |ev: &MouseMoveEvent, _, _| {
             let mut st = st_move.borrow_mut();
@@ -224,9 +230,11 @@ pub fn render_asset_preview_3d(
                         Some(Icon::Crosshair),
                     )
                     .on_click(move |_, _, cx| {
-                        e_rst
-                            .borrow()
-                            .asset_editor_action(handle, "reset_preview_camera", &serde_json::json!({}));
+                        e_rst.borrow().asset_editor_action(
+                            handle,
+                            "reset_preview_camera",
+                            &serde_json::json!({}),
+                        );
                         cx.refresh_windows();
                     }),
                 ),

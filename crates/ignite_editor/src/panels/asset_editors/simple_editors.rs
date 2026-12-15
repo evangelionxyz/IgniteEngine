@@ -68,7 +68,14 @@ pub fn render_material_2d_editor(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(ui_badge(if mtype == 0 { "Unlit 2D Preview" } else { "Lit 2D Preview" }, None)),
+                    .child(ui_badge(
+                        if mtype == 0 {
+                            "Unlit 2D Preview"
+                        } else {
+                            "Lit 2D Preview"
+                        },
+                        None,
+                    )),
             )
             .child(ae_card(
                 "m2d-props",
@@ -86,32 +93,93 @@ pub fn render_material_2d_editor(
                         mtype,
                         {
                             let eng = engine.clone();
-                            move |v, cx| apply_asset_patch(&eng, handle, json!({ "material2DType": v }), cx)
+                            move |v, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "material2DType": v }), cx)
+                            }
                         },
                     ))
-                    .child(ae_color_row("m2d-base", "Base Color", base_col, overlay.clone(), true, {
-                        let eng = engine.clone();
-                        Rc::new(move |rgba, cx| apply_asset_patch(&eng, handle, json!({ "baseColor": rgba }), cx))
-                    }))
-                    .child(ae_color_row("m2d-add", "Additive Color", add_col, overlay.clone(), true, {
-                        let eng = engine.clone();
-                        Rc::new(move |rgba, cx| apply_asset_patch(&eng, handle, json!({ "additiveColor": rgba }), cx))
-                    }))
-                    .child(ae_float_step_row("m2d-tu", "Tiling X", tiling[0], 0.25, 0.05, 64.0, "", {
-                        let eng = engine.clone();
-                        Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "tilingFactor": [v, tiling[1]] }), cx))
-                    }))
-                    .child(ae_float_step_row("m2d-tv", "Tiling Y", tiling[1], 0.25, 0.05, 64.0, "", {
-                        let eng = engine.clone();
-                        Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "tilingFactor": [tiling[0], v] }), cx))
-                    }))
+                    .child(ae_color_row(
+                        "m2d-base",
+                        "Base Color",
+                        base_col,
+                        overlay.clone(),
+                        true,
+                        {
+                            let eng = engine.clone();
+                            Rc::new(move |rgba, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "baseColor": rgba }), cx)
+                            })
+                        },
+                    ))
+                    .child(ae_color_row(
+                        "m2d-add",
+                        "Additive Color",
+                        add_col,
+                        overlay.clone(),
+                        true,
+                        {
+                            let eng = engine.clone();
+                            Rc::new(move |rgba, cx| {
+                                apply_asset_patch(
+                                    &eng,
+                                    handle,
+                                    json!({ "additiveColor": rgba }),
+                                    cx,
+                                )
+                            })
+                        },
+                    ))
+                    .child(ae_float_step_row(
+                        "m2d-tu",
+                        "Tiling X",
+                        tiling[0],
+                        0.25,
+                        0.05,
+                        64.0,
+                        "",
+                        {
+                            let eng = engine.clone();
+                            Rc::new(move |v, cx| {
+                                apply_asset_patch(
+                                    &eng,
+                                    handle,
+                                    json!({ "tilingFactor": [v, tiling[1]] }),
+                                    cx,
+                                )
+                            })
+                        },
+                    ))
+                    .child(ae_float_step_row(
+                        "m2d-tv",
+                        "Tiling Y",
+                        tiling[1],
+                        0.25,
+                        0.05,
+                        64.0,
+                        "",
+                        {
+                            let eng = engine.clone();
+                            Rc::new(move |v, cx| {
+                                apply_asset_patch(
+                                    &eng,
+                                    handle,
+                                    json!({ "tilingFactor": [tiling[0], v] }),
+                                    cx,
+                                )
+                            })
+                        },
+                    ))
                     .child(ae_switch_row("m2d-fx", "Flip X", flip_x, {
                         let eng = engine.clone();
-                        move |_, cx| apply_asset_patch(&eng, handle, json!({ "flipX": !flip_x }), cx)
+                        move |_, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "flipX": !flip_x }), cx)
+                        }
                     }))
                     .child(ae_switch_row("m2d-fy", "Flip Y", flip_y, {
                         let eng = engine.clone();
-                        move |_, cx| apply_asset_patch(&eng, handle, json!({ "flipY": !flip_y }), cx)
+                        move |_, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "flipY": !flip_y }), cx)
+                        }
                     }))
                     .child(crate::ui::asset_slot::ui_asset_slot(
                         format!("m2d-tex-{handle}"),
@@ -124,7 +192,12 @@ pub fn render_material_2d_editor(
                         {
                             let eng = engine.clone();
                             move |new_h, cx| {
-                                apply_asset_patch(&eng, handle, json!({ "textureHandle": new_h }), cx);
+                                apply_asset_patch(
+                                    &eng,
+                                    handle,
+                                    json!({ "textureHandle": new_h }),
+                                    cx,
+                                );
                             }
                         },
                     ))
@@ -152,7 +225,11 @@ pub fn render_texture_editor(
     let sample_quality = json_i64(data, "sampleQuality", 0).max(0);
     let format_name = json_str(data, "formatName", "RGBA8_UNORM");
     let import_fmt_name = json_str(data, "importFormatName", "RGBA8_UNORM");
-    let import_fmt_idx = if import_fmt_name == "RGBA32_SFLOAT" { 1 } else { 0 };
+    let import_fmt_idx = if import_fmt_name == "RGBA32_SFLOAT" {
+        1
+    } else {
+        0
+    };
     let gpu_bytes = json_u64(data, "gpuBytes", 0);
     let src = json_str(data, "sourcePath", "");
     let flip = json_bool(data, "flip", false);
@@ -203,7 +280,11 @@ pub fn render_texture_editor(
                             Some(Icon::RefreshCw),
                         )
                         .on_click(move |_, _, cx| {
-                            eng_re.borrow().asset_editor_action(handle, "reimport_texture", &json!({}));
+                            eng_re.borrow().asset_editor_action(
+                                handle,
+                                "reimport_texture",
+                                &json!({}),
+                            );
                             reimp_cb(cx);
                             cx.refresh_windows();
                         }),
@@ -264,12 +345,7 @@ pub fn render_texture_editor(
 
     let eng_re = engine.clone();
     let reimp_cb = on_reimport;
-    let wrap_opts: &[(&str, i64)] = &[
-        ("Repeat", 0),
-        ("Mirror", 1),
-        ("Clamp", 2),
-        ("Border", 3),
-    ];
+    let wrap_opts: &[(&str, i64)] = &[("Repeat", 0), ("Mirror", 1), ("Clamp", 2), ("Border", 3)];
 
     scroll_area(
         "tex-scroll",
@@ -317,7 +393,11 @@ pub fn render_texture_editor(
                             Some(Icon::RefreshCw),
                         )
                         .on_click(move |_, _, cx| {
-                            eng_re.borrow().asset_editor_action(handle, "reimport_texture", &json!({}));
+                            eng_re.borrow().asset_editor_action(
+                                handle,
+                                "reimport_texture",
+                                &json!({}),
+                            );
                             reimp_cb(cx);
                             cx.refresh_windows();
                         }),
@@ -347,22 +427,62 @@ pub fn render_texture_editor(
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(ae_int_step_row("tex-mips", "Mip Levels", mips, 1, 1, 16, Rc::new({
-                        let eng = engine.clone();
-                        move |v, cx| apply_asset_patch(&eng, handle, json!({ "mipLevels": v }), cx)
-                    })))
-                    .child(ae_int_step_row("tex-arr", "Array Size", array_size, 1, 1, 64, Rc::new({
-                        let eng = engine.clone();
-                        move |v, cx| apply_asset_patch(&eng, handle, json!({ "arraySize": v }), cx)
-                    })))
-                    .child(ae_int_step_row("tex-sc", "Sample Count", sample_count, 1, 1, 16, Rc::new({
-                        let eng = engine.clone();
-                        move |v, cx| apply_asset_patch(&eng, handle, json!({ "sampleCount": v }), cx)
-                    })))
-                    .child(ae_int_step_row("tex-sq", "Sample Quality", sample_quality, 1, 0, 16, Rc::new({
-                        let eng = engine.clone();
-                        move |v, cx| apply_asset_patch(&eng, handle, json!({ "sampleQuality": v }), cx)
-                    })))
+                    .child(ae_int_step_row(
+                        "tex-mips",
+                        "Mip Levels",
+                        mips,
+                        1,
+                        1,
+                        16,
+                        Rc::new({
+                            let eng = engine.clone();
+                            move |v, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "mipLevels": v }), cx)
+                            }
+                        }),
+                    ))
+                    .child(ae_int_step_row(
+                        "tex-arr",
+                        "Array Size",
+                        array_size,
+                        1,
+                        1,
+                        64,
+                        Rc::new({
+                            let eng = engine.clone();
+                            move |v, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "arraySize": v }), cx)
+                            }
+                        }),
+                    ))
+                    .child(ae_int_step_row(
+                        "tex-sc",
+                        "Sample Count",
+                        sample_count,
+                        1,
+                        1,
+                        16,
+                        Rc::new({
+                            let eng = engine.clone();
+                            move |v, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "sampleCount": v }), cx)
+                            }
+                        }),
+                    ))
+                    .child(ae_int_step_row(
+                        "tex-sq",
+                        "Sample Quality",
+                        sample_quality,
+                        1,
+                        0,
+                        16,
+                        Rc::new({
+                            let eng = engine.clone();
+                            move |v, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "sampleQuality": v }), cx)
+                            }
+                        }),
+                    ))
                     .child(ae_pill_choice_row(
                         "tex-fmt",
                         "Import Format",
@@ -371,8 +491,17 @@ pub fn render_texture_editor(
                         {
                             let eng = engine.clone();
                             move |v, cx| {
-                                let name = if v == 1 { "RGBA32_SFLOAT" } else { "RGBA8_UNORM" };
-                                apply_asset_patch(&eng, handle, json!({ "importFormatName": name }), cx);
+                                let name = if v == 1 {
+                                    "RGBA32_SFLOAT"
+                                } else {
+                                    "RGBA8_UNORM"
+                                };
+                                apply_asset_patch(
+                                    &eng,
+                                    handle,
+                                    json!({ "importFormatName": name }),
+                                    cx,
+                                );
                             }
                         },
                     ))
@@ -383,7 +512,9 @@ pub fn render_texture_editor(
                         addr_u,
                         {
                             let eng = engine.clone();
-                            move |v, cx| apply_asset_patch(&eng, handle, json!({ "addressU": v }), cx)
+                            move |v, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "addressU": v }), cx)
+                            }
                         },
                     ))
                     .child(ae_pill_choice_row(
@@ -393,7 +524,9 @@ pub fn render_texture_editor(
                         addr_v,
                         {
                             let eng = engine.clone();
-                            move |v, cx| apply_asset_patch(&eng, handle, json!({ "addressV": v }), cx)
+                            move |v, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "addressV": v }), cx)
+                            }
                         },
                     ))
                     .child(ae_pill_choice_row(
@@ -403,12 +536,16 @@ pub fn render_texture_editor(
                         addr_w,
                         {
                             let eng = engine.clone();
-                            move |v, cx| apply_asset_patch(&eng, handle, json!({ "addressW": v }), cx)
+                            move |v, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "addressW": v }), cx)
+                            }
                         },
                     ))
                     .child(ae_switch_row("tex-lin", "Linear Filtering", linear, {
                         let eng = engine.clone();
-                        move |_, cx| apply_asset_patch(&eng, handle, json!({ "linearFilter": !linear }), cx)
+                        move |_, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "linearFilter": !linear }), cx)
+                        }
                     }))
                     .child(ae_switch_row("tex-flip", "Flip Vertically", flip, {
                         let eng = engine.clone();
@@ -416,12 +553,26 @@ pub fn render_texture_editor(
                     }))
                     .child(ae_switch_row("tex-cpu", "Keep CPU Data", keep_cpu, {
                         let eng = engine.clone();
-                        move |_, cx| apply_asset_patch(&eng, handle, json!({ "keepCpuData": !keep_cpu }), cx)
+                        move |_, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "keepCpuData": !keep_cpu }), cx)
+                        }
                     }))
-                    .child(ae_switch_row("tex-init", "Keep Initial State", keep_init, {
-                        let eng = engine.clone();
-                        move |_, cx| apply_asset_patch(&eng, handle, json!({ "keepInitialState": !keep_init }), cx)
-                    }))
+                    .child(ae_switch_row(
+                        "tex-init",
+                        "Keep Initial State",
+                        keep_init,
+                        {
+                            let eng = engine.clone();
+                            move |_, cx| {
+                                apply_asset_patch(
+                                    &eng,
+                                    handle,
+                                    json!({ "keepInitialState": !keep_init }),
+                                    cx,
+                                )
+                            }
+                        },
+                    ))
                     .into_any_element(),
             )),
     )

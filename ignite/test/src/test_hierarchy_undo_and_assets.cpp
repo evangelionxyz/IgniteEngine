@@ -244,6 +244,68 @@ TEST(AssetImporterUniqueNaming, EmbeddedGltfTexturesUseMeshStemAndMaterialTypeWi
     project.reset();
 }
 
+TEST(AssetRegistryPersistence, MoveAndCopyHandlesSurviveProjectReload)
+{
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempTestProject("AssetRegistryMoveCopy", projectDir);
+    ASSERT_NE(project, nullptr);
+    Project::SetActive(project);
+
+    AssetManager *am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+
+    const std::filesystem::path assetsDir = project->GetAssetDirectory();
+    const std::filesystem::path sourceDir = assetsDir / "Source";
+    const std::filesystem::path movedDir = assetsDir / "Moved";
+    const std::filesystem::path copiedDir = assetsDir / "Copied";
+    std::filesystem::create_directories(sourceDir);
+    std::filesystem::create_directories(movedDir);
+    std::filesystem::create_directories(copiedDir);
+
+    const std::filesystem::path sourcePath = sourceDir / "Attached.lua";
+    std::ofstream(sourcePath) << "-- registry move/copy round-trip test\nreturn {}\n";
+
+    const AssetHandle sourceHandle;
+    AssetMetaData sourceMetadata;
+    sourceMetadata.filepath = project->GetProjectRelativeFilepath(sourcePath);
+    sourceMetadata.type = AssetType::LuaScript;
+    am->AssignMetaData(sourceHandle, sourceMetadata);
+
+    const std::string movedDirString = movedDir.string();
+    ASSERT_TRUE(Ignite_Asset_Move(static_cast<uint64_t>(sourceHandle), movedDirString.c_str()));
+    const std::filesystem::path movedPath = movedDir / sourcePath.filename();
+    EXPECT_EQ(am->GetMetaData(sourceHandle).filepath, project->GetProjectRelativeFilepath(movedPath));
+
+    const uint64_t copiedRawHandle = Ignite_Asset_Duplicate(static_cast<uint64_t>(sourceHandle));
+    ASSERT_NE(copiedRawHandle, 0u);
+    const AssetHandle copiedHandle(copiedRawHandle);
+    ASSERT_NE(copiedHandle, sourceHandle);
+    const std::filesystem::path copiedSourcePath = project->GetProjectFilepath(am->GetMetaData(copiedHandle).filepath);
+    ASSERT_TRUE(std::filesystem::exists(copiedSourcePath));
+
+    const std::string copiedDirString = copiedDir.string();
+    ASSERT_TRUE(Ignite_Asset_Move(copiedRawHandle, copiedDirString.c_str()));
+    const std::filesystem::path copiedPath = copiedDir / copiedSourcePath.filename();
+    EXPECT_EQ(am->GetMetaData(copiedHandle).filepath, project->GetProjectRelativeFilepath(copiedPath));
+
+    const std::filesystem::path projectFile = project->GetFilepath();
+    ASSERT_TRUE(Project::SaveActive());
+    Project::CloseActive();
+    project.reset();
+
+    Ref<Project> reloaded = Project::Open(projectFile);
+    ASSERT_NE(reloaded, nullptr);
+    am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+    EXPECT_TRUE(am->IsAssetHandleValid(sourceHandle));
+    EXPECT_TRUE(am->IsAssetHandleValid(copiedHandle));
+    EXPECT_EQ(am->GetMetaData(sourceHandle).filepath, reloaded->GetProjectRelativeFilepath(movedPath));
+    EXPECT_EQ(am->GetMetaData(copiedHandle).filepath, reloaded->GetProjectRelativeFilepath(copiedPath));
+
+    Project::CloseActive();
+    reloaded.reset();
+}
+
 TEST(SceneHierarchy, ReorderFolderUndoAndSerializationRoundTrip)
 {
     Application::GetCommandManager()->ClearAll();

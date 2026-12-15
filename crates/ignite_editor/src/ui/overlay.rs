@@ -7,8 +7,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, Context, Entity, EntityId, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement, Pixels, Point, Render, Size, Styled, Window, div, prelude::*,
-    px,
+    ParentElement, Pixels, Point, Render, Size, Styled, Window, div, prelude::*, px,
 };
 
 use crate::ui::color_picker::ColorPickerPopover;
@@ -523,16 +522,9 @@ pub fn render_overlay_layer(
             .id("editor-overlay-root")
             .absolute()
             .inset_0()
-            .on_mouse_move(|ev: &MouseMoveEvent, _, cx| {
-                if crate::ui::drag_number::handle_global_numeric_mouse_move(ev, cx) {
-                    cx.stop_propagation();
-                }
-            })
-            .on_mouse_up(MouseButton::Left, |_, window, cx| {
-                if crate::ui::drag_number::handle_global_numeric_mouse_up(window, cx) {
-                    cx.stop_propagation();
-                }
-            })
+            // Keep the full-window overlay transparent to ordinary pointer routing.
+            // Global mouse handling lives on the workspace so panel drop targets still
+            // receive releases before the workspace clears an active drag ghost.
             .children(children)
             .into_any_element(),
     )

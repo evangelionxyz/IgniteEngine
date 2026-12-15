@@ -62,7 +62,12 @@ pub fn ae_kv_row(label: impl Into<String>, val: impl Into<String>) -> AnyElement
         .gap_2()
         .text_size(font_xs())
         .child(div().text_color(c(TEXT_MUTED)).child(label.into()))
-        .child(div().text_color(c(TEXT_SECONDARY)).truncate().child(val.into()))
+        .child(
+            div()
+                .text_color(c(TEXT_SECONDARY))
+                .truncate()
+                .child(val.into()),
+        )
         .into_any_element()
 }
 
@@ -104,21 +109,13 @@ pub fn ae_color_row(
         .text_size(font_xs())
         .text_color(c(TEXT_SECONDARY))
         .child(label)
-        .child(color_swatch(
-            id,
-            rgba,
-            move |pos: Point<Pixels>, _, cx| {
-                let apply = on_apply.clone();
-                overlay.borrow_mut().open_color_picker(
-                    pos,
-                    rgba,
-                    with_alpha,
-                    apply,
-                    cx,
-                );
-                cx.refresh_windows();
-            },
-        ))
+        .child(color_swatch(id, rgba, move |pos: Point<Pixels>, _, cx| {
+            let apply = on_apply.clone();
+            overlay
+                .borrow_mut()
+                .open_color_picker(pos, rgba, with_alpha, apply, cx);
+            cx.refresh_windows();
+        }))
         .into_any_element()
 }
 
@@ -219,23 +216,18 @@ where
                 .text_color(c(TEXT_SECONDARY))
                 .child(label),
         )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .children(options.iter().enumerate().map(|(i, &(lbl, val))| {
-                    let cb = on_pick.clone();
-                    segmented_pill(
-                        ElementId::Name(format!("{id_prefix}-{i}").into()),
-                        lbl,
-                        None,
-                        current == val,
-                    )
-                    .on_click(move |_, _, cx| cb(val, cx))
-                })),
-        )
+        .child(div().flex().flex_wrap().items_center().gap_1().children(
+            options.iter().enumerate().map(|(i, &(lbl, val))| {
+                let cb = on_pick.clone();
+                segmented_pill(
+                    ElementId::Name(format!("{id_prefix}-{i}").into()),
+                    lbl,
+                    None,
+                    current == val,
+                )
+                .on_click(move |_, _, cx| cb(val, cx))
+            }),
+        ))
         .into_any_element()
 }
 
@@ -264,7 +256,10 @@ fn mini_btn(
 
 /// Reads a JSON number as `f32`, returning `default` when absent or invalid.
 pub fn json_f32(v: &serde_json::Value, key: &str, default: f32) -> f32 {
-    v.get(key).and_then(|x| x.as_f64()).map(|x| x as f32).unwrap_or(default)
+    v.get(key)
+        .and_then(|x| x.as_f64())
+        .map(|x| x as f32)
+        .unwrap_or(default)
 }
 
 /// Reads a JSON integer as `i64`, returning `default` when absent or invalid.
@@ -296,10 +291,18 @@ pub fn json_vec4(v: &serde_json::Value, key: &str, default: [f32; 4]) -> [f32; 4
         .and_then(|x| x.as_array())
         .map(|a| {
             [
-                a.first().and_then(|x| x.as_f64()).unwrap_or(default[0] as f64) as f32,
-                a.get(1).and_then(|x| x.as_f64()).unwrap_or(default[1] as f64) as f32,
-                a.get(2).and_then(|x| x.as_f64()).unwrap_or(default[2] as f64) as f32,
-                a.get(3).and_then(|x| x.as_f64()).unwrap_or(default[3] as f64) as f32,
+                a.first()
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(default[0] as f64) as f32,
+                a.get(1)
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(default[1] as f64) as f32,
+                a.get(2)
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(default[2] as f64) as f32,
+                a.get(3)
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(default[3] as f64) as f32,
             ]
         })
         .unwrap_or(default)
@@ -311,8 +314,12 @@ pub fn json_vec2(v: &serde_json::Value, key: &str, default: [f32; 2]) -> [f32; 2
         .and_then(|x| x.as_array())
         .map(|a| {
             [
-                a.first().and_then(|x| x.as_f64()).unwrap_or(default[0] as f64) as f32,
-                a.get(1).and_then(|x| x.as_f64()).unwrap_or(default[1] as f64) as f32,
+                a.first()
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(default[0] as f64) as f32,
+                a.get(1)
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(default[1] as f64) as f32,
             ]
         })
         .unwrap_or(default)

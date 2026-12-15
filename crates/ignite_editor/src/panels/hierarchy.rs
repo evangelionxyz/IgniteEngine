@@ -2,9 +2,10 @@
 
 //! Scene hierarchy panel for entity selection and hierarchy editing.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, Context, Entity, EntityId, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Styled,
@@ -132,6 +133,8 @@ pub struct HierarchyPanel {
     tree_state: Rc<RefCell<TreeState>>,
     trigger_bounds: TriggerBoundsMap,
     search_input: Option<Entity<TextInput>>,
+    filter_query: String,
+    search_generation: Rc<Cell<u64>>,
 }
 
 impl HierarchyPanel {
@@ -149,6 +152,8 @@ impl HierarchyPanel {
             tree_state: Rc::new(RefCell::new(TreeState::default())),
             trigger_bounds: new_trigger_bounds_map(),
             search_input: None,
+            filter_query: String::new(),
+            search_generation: Rc::new(Cell::new(0)),
         }
     }
 
@@ -174,11 +179,25 @@ impl HierarchyPanel {
         if let Some(ent) = &self.search_input {
             return ent.clone();
         }
+        let owner = cx.entity().downgrade();
+        let generation = self.search_generation.clone();
         let ent = cx.new(|cx| {
             TextInput::new("Search entities...", cx)
                 .with_leading_icon(Icon::Search)
                 .with_clearable(true)
                 .with_compact(true)
+                .on_debounced_change(
+                    owner,
+                    generation,
+                    Duration::from_millis(100),
+                    |this, value, cx| {
+                        let query = value.trim().to_ascii_lowercase();
+                        if this.filter_query != query {
+                            this.filter_query = query;
+                            cx.notify();
+                        }
+                    },
+                )
         });
         self.search_input = Some(ent.clone());
         ent
@@ -240,8 +259,7 @@ impl HierarchyPanel {
         }
 
         let search_ent = self.ensure_search(cx);
-        let filter_query = search_ent.read(cx).value.trim().to_ascii_lowercase();
-        let search_el = search_ent.update(cx, |ti, cx| ti.render_input(window, cx));
+        let filter_query = self.filter_query.clone();
 
         let total_entities = count_entities_in_tree(hierarchy);
         let mut flat: Vec<TreeRow> = Vec::new();
@@ -729,7 +747,7 @@ impl HierarchyPanel {
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .bg(c(PANEL_BG))
-                    .child(search_el),
+                    .child(search_ent),
             )
             // Virtualized tree body
             .child(div().flex_1().min_h_0().child(tree_el))
