@@ -94,6 +94,7 @@ mod win_cursor {
 struct CamDragState {
     button: u8,
     anchor_screen: (i32, i32),
+    last_screen: (i32, i32),
     start_local: Point<Pixels>,
     virtual_local: (f32, f32),
     cursor_hidden: bool,
@@ -508,6 +509,7 @@ impl ViewportPanel {
                             *this.cam_drag.borrow_mut() = Some(CamDragState {
                                 button: 1,
                                 anchor_screen,
+                                last_screen: anchor_screen,
                                 start_local: ev.position,
                                 virtual_local: (lx * sf, ly * sf),
                                 cursor_hidden: false,
@@ -592,6 +594,7 @@ impl ViewportPanel {
                             *this.cam_drag.borrow_mut() = Some(CamDragState {
                                 button: 2,
                                 anchor_screen,
+                                last_screen: anchor_screen,
                                 start_local: ev.position,
                                 virtual_local: (lx * sf, ly * sf),
                                 cursor_hidden: false,
@@ -640,6 +643,7 @@ impl ViewportPanel {
                             *this.cam_drag.borrow_mut() = Some(CamDragState {
                                 button: 3,
                                 anchor_screen,
+                                last_screen: anchor_screen,
                                 start_local: ev.position,
                                 virtual_local: (lx * sf, ly * sf),
                                 cursor_hidden: false,
@@ -691,10 +695,22 @@ impl ViewportPanel {
                 if let Some(drag) = cam_drag_snap {
                     cx.stop_propagation();
                     if let Some((cur_x, cur_y)) = win_cursor::get_cursor_pos() {
-                        let dx = (cur_x - drag.anchor_screen.0) as f32;
-                        let dy = (cur_y - drag.anchor_screen.1) as f32;
+                        let dx = (cur_x - drag.last_screen.0) as f32;
+                        let dy = (cur_y - drag.last_screen.1) as f32;
                         let moved_local_x = f32::from(ev.position.x - drag.start_local.x);
                         let moved_local_y = f32::from(ev.position.y - drag.start_local.y);
+
+                        // Only warp back to anchor when drifting outside a small window
+                        // around anchor or outside viewport bounds; calling SetCursorPos
+                        // on every move generates synthetic WM_MOUSEMOVE feedback traffic.
+                        let bounds = *this.last_bounds.borrow();
+                        let near_edge = f32::from(ev.position.x) < f32::from(bounds.origin.x) + 8.0
+                            || f32::from(ev.position.x) > f32::from(bounds.right()) - 8.0
+                            || f32::from(ev.position.y) < f32::from(bounds.origin.y) + 8.0
+                            || f32::from(ev.position.y) > f32::from(bounds.bottom()) - 8.0;
+                        let far_from_anchor = (cur_x - drag.anchor_screen.0).abs() > 48
+                            || (cur_y - drag.anchor_screen.1).abs() > 48
+                            || near_edge;
 
                         if !drag.cursor_hidden {
                             if (dx * dx + dy * dy) > 6.25
@@ -703,9 +719,15 @@ impl ViewportPanel {
                             {
                                 let next_virtual = (drag.virtual_local.0 + dx, drag.virtual_local.1 + dy);
                                 win_cursor::hide_cursor();
-                                win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
+                                let next_last = if far_from_anchor {
+                                    win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
+                                    drag.anchor_screen
+                                } else {
+                                    (cur_x, cur_y)
+                                };
                                 *this.cam_drag.borrow_mut() = Some(CamDragState {
                                     cursor_hidden: true,
+                                    last_screen: next_last,
                                     virtual_local: next_virtual,
                                     ..drag
                                 });
@@ -715,8 +737,14 @@ impl ViewportPanel {
                             }
                         } else if dx != 0.0 || dy != 0.0 {
                             let next_virtual = (drag.virtual_local.0 + dx, drag.virtual_local.1 + dy);
-                            win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
+                            let next_last = if far_from_anchor {
+                                win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
+                                drag.anchor_screen
+                            } else {
+                                (cur_x, cur_y)
+                            };
                             *this.cam_drag.borrow_mut() = Some(CamDragState {
+                                last_screen: next_last,
                                 virtual_local: next_virtual,
                                 ..drag
                             });
