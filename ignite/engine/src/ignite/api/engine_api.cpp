@@ -53,6 +53,8 @@
 #include <glm/gtx/quaternion.hpp>
 #include <SDL3/SDL_hints.h>
 #include <imgui.h>
+#include <unordered_set>
+#include <vector>
 
 static ignite::NativeEmbeddedApp *s_EmbeddedApp = nullptr;
 static bool s_HasLastInjectedMouse = false;
@@ -91,6 +93,56 @@ namespace helper
         }
 
         return sc;
+    }
+
+    /// Returns unique, valid selected roots in caller order, excluding descendants
+    /// whose selected ancestor already represents their complete subtree.
+    static std::vector<ignite::UUID> FilterSelectedRoots(ignite::Scene *scene, const uint64_t *uuids, uint32_t count)
+    {
+        std::vector<ignite::UUID> roots;
+        if (!scene || !uuids || count == 0)
+            return roots;
+
+        std::unordered_set<uint64_t> selected;
+        selected.reserve(count);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const uint64_t raw = uuids[i];
+            if (raw != 0 && ignite::SceneManager::GetEntity(scene, ignite::UUID(raw)).IsValid())
+                selected.insert(raw);
+        }
+
+        std::unordered_set<uint64_t> visited;
+        visited.reserve(selected.size());
+        roots.reserve(selected.size());
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const uint64_t raw = uuids[i];
+            if (raw == 0 || !selected.contains(raw) || !visited.insert(raw).second)
+                continue;
+
+            ignite::Entity entity = ignite::SceneManager::GetEntity(scene, ignite::UUID(raw));
+            if (!entity.IsValid())
+                continue;
+
+            bool hasSelectedAncestor = false;
+            ignite::UUID parent = entity.GetComponent<ignite::IDComponent>().parent;
+            while (parent != ignite::UUID(0))
+            {
+                if (selected.contains(static_cast<uint64_t>(parent)))
+                {
+                    hasSelectedAncestor = true;
+                    break;
+                }
+                ignite::Entity parentEntity = ignite::SceneManager::GetEntity(scene, parent);
+                if (!parentEntity.IsValid())
+                    break;
+                parent = parentEntity.GetComponent<ignite::IDComponent>().parent;
+            }
+            if (!hasSelectedAncestor)
+                roots.emplace_back(raw);
+        }
+        return roots;
     }
 }
 
@@ -536,6 +588,12 @@ IGN_API uint64_t Ignite_Viewport_GetSelectedEntity()
     return 0;
 }
 
+IGN_API void Ignite_Viewport_SetExternalSelectionManaged(bool enabled)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->SetExternalSelectionManaged(enabled);
+}
+
 IGN_API void Ignite_Viewport_SetEntitySelectedCallback(IgniteEntitySelectedCallback callback)
 {
     if (s_EmbeddedApp)
@@ -736,15 +794,34 @@ IGN_API uint64_t Ignite_Entity_Create(const char *name, uint64_t parentUuid)
 
 IGN_API bool Ignite_Entity_Delete(uint64_t uuid)
 {
-    Ref<ignite::Project> active = ignite::Project::GetActive();
-    if (!active)
+    return Ignite_Entity_DeleteBatch(&uuid, 1);
+}
+
+/// Deletes each selected subtree once and records the entire batch as one undo step.
+IGN_API bool Ignite_Entity_DeleteBatch(const uint64_t *uuids, uint32_t count)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    const std::vector<ignite::UUID> roots = helper::FilterSelectedRoots(scene.get(), uuids, count);
+    if (!scene || roots.empty())
         return false;
 
-    Ref<ignite::Scene> scene = active->LockActiveScene();
-    if (!scene)
-        return false;
+    if (scene->IsRunning())
+    {
+        for (ignite::UUID uuid : roots)
+            ignite::SceneManager::DestroyEntity(scene.get(), uuid);
+    }
+    else
+    {
+        ignite::ScopedCommandTransaction transaction(roots.size() > 1 ? "Delete Entities" : "Delete Entity");
+        for (ignite::UUID uuid : roots)
+        {
+            ignite::Entity entity = ignite::SceneManager::GetEntity(scene.get(), uuid);
+            if (entity.IsValid())
+                ignite::CommandManager::ExecuteCommand(CreateScope<ignite::EntityDestroyCommand>(scene.get(), entity));
+        }
+        transaction.Commit();
+    }
 
-    ignite::SceneManager::DestroyEntity(scene.get(), ignite::UUID(uuid));
     scene->UpdateTransforms(0.0f);
     scene->SetDirtyFlag(true);
     ignite::EditorHostLayer::BumpSceneRevision();
@@ -824,27 +901,38 @@ IGN_API bool Ignite_Entity_Reparent(uint64_t entityUuid, uint64_t newParentUuid)
 
 IGN_API uint64_t Ignite_Entity_Duplicate(uint64_t uuid)
 {
-    Ref<ignite::Project> active = ignite::Project::GetActive();
-    if (!active)
+    uint64_t duplicate = 0;
+    return Ignite_Entity_DuplicateBatch(&uuid, 1, &duplicate, 1) == 1 ? duplicate : 0;
+}
+
+/// Duplicates selected hierarchy roots with native UUID allocation and one history transaction.
+IGN_API uint32_t Ignite_Entity_DuplicateBatch(const uint64_t *uuids, uint32_t count, uint64_t *outUuids, uint32_t outCapacity)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    const std::vector<ignite::UUID> roots = helper::FilterSelectedRoots(scene.get(), uuids, count);
+    if (!scene || roots.empty() || !outUuids || outCapacity < roots.size())
         return 0;
 
-    Ref<ignite::Scene> scene = active->LockActiveScene();
-    if (!scene)
-        return 0;
+    uint32_t createdCount = 0;
+    ignite::ScopedCommandTransaction transaction(roots.size() > 1 ? "Duplicate Entities" : "Duplicate Entity");
+    for (ignite::UUID uuid : roots)
+    {
+        ignite::Entity entity = ignite::SceneManager::GetEntity(scene.get(), uuid);
+        if (!entity.IsValid())
+            continue;
+        ignite::Entity duplicate = ignite::SceneManager::DuplicateEntity(scene.get(), entity, true, true);
+        if (duplicate.IsValid())
+            outUuids[createdCount++] = static_cast<uint64_t>(duplicate.GetUUID());
+    }
+    transaction.Commit();
 
-    ignite::Entity entity = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(uuid));
-    if (!entity)
-        return 0;
-
-    ignite::Entity duplicated = ignite::SceneManager::DuplicateEntity(scene.get(), entity, true);
-    if (duplicated)
+    if (createdCount > 0)
     {
         scene->UpdateTransforms(0.0f);
         scene->SetDirtyFlag(true);
         ignite::EditorHostLayer::BumpSceneRevision();
-        return static_cast<uint64_t>(duplicated.GetUUID());
     }
-    return 0;
+    return createdCount;
 }
 
 IGN_API bool Ignite_Entity_SetActive(uint64_t uuid, bool active)

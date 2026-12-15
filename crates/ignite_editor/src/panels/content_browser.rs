@@ -20,6 +20,7 @@ use gpui::{
 use crate::engine::EngineBridge;
 use crate::panels::asset_importer::AssetImporterState;
 use crate::panels::inspector::InspectorTarget;
+use crate::selection::SelectionState;
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
@@ -35,15 +36,14 @@ use crate::ui::popover::{
 use crate::ui::scrollbar::uniform_list_scrollbar;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
-    ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_FOLDER, ACCENT_MATERIAL, ACCENT_SOURCE_MESH, ACCENT_STATIC_MESH, ACCENT_SKELETAL_MESH, ACCENT_SKELETON, ACCENT_PREFAB,
-    ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, ACCENT_WIDGET, ACCENT_UNKONW_FILES, BORDER_STRONG, BORDER_SUBTLE,
-    BTN_BG, FONT_UI, HEADER_BG, PANEL_BG, PRIMARY_BG, PRIMARY_FG, RADIUS_FULL, RADIUS_MD, RADIUS_SM,
+    ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_FOLDER, ACCENT_MATERIAL, ACCENT_PREFAB,
+    ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, ACCENT_SKELETAL_MESH, ACCENT_SKELETON, ACCENT_SOURCE_MESH,
+    ACCENT_STATIC_MESH, ACCENT_UNKONW_FILES, ACCENT_WIDGET, BORDER_STRONG, BORDER_SUBTLE, BTN_BG,
+    FONT_UI, HEADER_BG, PANEL_BG, PRIMARY_BG, PRIMARY_FG, RADIUS_FULL, RADIUS_MD, RADIUS_SM,
     RADIUS_XS, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 use crate::ui::tooltip::TooltipExt;
-use crate::ui::tree_view::{
-    DropPosition, TreeCallbacks, TreeRow, TreeState, render_tree_view,
-};
+use crate::ui::tree_view::{DropPosition, TreeCallbacks, TreeRow, TreeState, render_tree_view};
 
 #[derive(Clone, Debug)]
 struct AssetEntry {
@@ -72,6 +72,7 @@ pub struct ContentBrowserPanel {
     nav_back: Vec<PathBuf>,
     nav_forward: Vec<PathBuf>,
     selected_path: Option<PathBuf>,
+    selection: SelectionState<PathBuf>,
     entries: Vec<AssetEntry>,
     path_to_handle: HashMap<String, u64>,
     thumb_cache: HashMap<u64, Option<Arc<RenderImage>>>,
@@ -119,6 +120,7 @@ impl ContentBrowserPanel {
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             selected_path: None,
+            selection: SelectionState::default(),
             entries: Vec::new(),
             path_to_handle: HashMap::new(),
             thumb_cache: HashMap::new(),
@@ -209,6 +211,7 @@ impl ContentBrowserPanel {
             st.selected.insert(path_hash(&target_dir));
         }
         self.navigate_to(target_dir);
+        self.selection.set_single(Some(abs_path.clone()));
         self.selected_path = Some(abs_path.clone());
         self.pending_reveal_scroll = Some(abs_path);
         self.folder_tree_dirty = true;
@@ -229,6 +232,8 @@ impl ContentBrowserPanel {
         }
         self.nav_forward.clear();
         self.current_dir = Some(dir);
+        self.selection.clear();
+        self.selected_path = None;
         self.rescan();
     }
 
@@ -239,6 +244,8 @@ impl ContentBrowserPanel {
                 self.nav_forward.push(cur);
             }
             self.current_dir = Some(prev);
+            self.selection.clear();
+            self.selected_path = None;
             self.rescan();
         }
     }
@@ -250,6 +257,8 @@ impl ContentBrowserPanel {
                 self.nav_back.push(cur);
             }
             self.current_dir = Some(next);
+            self.selection.clear();
+            self.selected_path = None;
             self.rescan();
         }
     }
@@ -312,6 +321,7 @@ impl ContentBrowserPanel {
             self.root_dir = next_root.clone();
             self.current_dir = next_root;
             self.selected_path = None;
+            self.selection.clear();
             self.folder_tree_dirty = true;
             self.rescan();
         }
@@ -332,7 +342,8 @@ impl ContentBrowserPanel {
         let reg_entries = self.engine.borrow().asset_registry_entries();
         let mut handle_to_type: HashMap<u64, String> = HashMap::with_capacity(reg_entries.len());
         for item in &reg_entries {
-            self.path_to_handle.insert(item.norm_path.clone(), item.handle);
+            self.path_to_handle
+                .insert(item.norm_path.clone(), item.handle);
             handle_to_type.insert(item.handle, item.asset_type.clone());
         }
         let Some(dir) = self.current_dir.clone() else {
@@ -368,19 +379,34 @@ impl ContentBrowserPanel {
             );
         }
         items.sort_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            b.is_dir.cmp(&a.is_dir).then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
         });
         self.entries = items;
+        let visible_paths: HashSet<PathBuf> = self
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        self.selection.retain(|path| visible_paths.contains(path));
+        self.selected_path = self.selection.primary().cloned();
     }
 
     fn resolve_handle_for_path(&self, path: &Path) -> u64 {
-        let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        let norm = path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
         if let Some(root) = &self.root_dir {
             if let Some(assets_parent) = root.parent() {
                 if let Ok(rel) = path.strip_prefix(assets_parent) {
-                    let rel_norm = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                    let rel_norm = rel
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .to_ascii_lowercase();
                     if let Some(&h) = self.path_to_handle.get(&rel_norm) {
                         return h;
                     }
@@ -454,7 +480,14 @@ impl ContentBrowserPanel {
             return (rows, map);
         };
         let collapsed = &self.tree_state.borrow().collapsed;
-        scan_dir_recursive(root, "Assets".to_string(), 0, collapsed, &mut rows, &mut map);
+        scan_dir_recursive(
+            root,
+            "Assets".to_string(),
+            0,
+            collapsed,
+            &mut rows,
+            &mut map,
+        );
         (rows, map)
     }
 
@@ -572,7 +605,11 @@ impl ContentBrowserPanel {
     }
 
     /// Renders the directory listing, navigation controls, and asset actions.
-    pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         if self.entity_id.is_none() {
             let id = cx.entity_id();
             self.entity_id = Some(id);
@@ -606,13 +643,11 @@ impl ContentBrowserPanel {
         let visible_entries: Vec<AssetEntry> = self
             .entries
             .iter()
-            .filter(|e| {
-                search_query.is_empty() || e.search_key.contains(&search_query)
-            })
+            .filter(|e| search_query.is_empty() || e.search_key.contains(&search_query))
             .cloned()
             .collect();
 
-        let selected_path = self.selected_path.clone();
+        let selected_paths: HashSet<PathBuf> = self.selection.selected().iter().cloned().collect();
         let view_entity = cx.entity().clone();
         let view_toggle = view_entity.clone();
         let view_collapse = view_entity.clone();
@@ -727,35 +762,37 @@ impl ContentBrowserPanel {
             }),
             drop_inside_label: "Move/Copy",
             drop_root_label: "Drop into Assets",
-            on_drop: Some(Rc::new(move |source_ids, target_id, position, window, cx| {
-                let Some(target_path) = fmap_drop.get(&target_id) else {
-                    return;
-                };
-                let target_dir = if root_dir_drop.as_ref() == Some(target_path) {
-                    target_path.clone()
-                } else {
-                    match position {
-                        DropPosition::Inside => target_path.clone(),
-                        DropPosition::Above | DropPosition::Below => {
-                            let Some(parent) = target_path.parent() else {
-                                return;
-                            };
-                            parent.to_path_buf()
+            on_drop: Some(Rc::new(
+                move |source_ids, target_id, position, window, cx| {
+                    let Some(target_path) = fmap_drop.get(&target_id) else {
+                        return;
+                    };
+                    let target_dir = if root_dir_drop.as_ref() == Some(target_path) {
+                        target_path.clone()
+                    } else {
+                        match position {
+                            DropPosition::Inside => target_path.clone(),
+                            DropPosition::Above | DropPosition::Below => {
+                                let Some(parent) = target_path.parent() else {
+                                    return;
+                                };
+                                parent.to_path_buf()
+                            }
                         }
-                    }
-                };
-                let sources =
-                    folder_drag_sources(source_ids, &fmap_drop, root_dir_drop.as_deref());
-                open_move_copy_menu(
-                    sources,
-                    target_dir,
-                    eng_tree_drop.clone(),
-                    ov_tree_drop.clone(),
-                    rescan_tree_drop.clone(),
-                    window.mouse_position(),
-                    cx,
-                );
-            })),
+                    };
+                    let sources =
+                        folder_drag_sources(source_ids, &fmap_drop, root_dir_drop.as_deref());
+                    open_move_copy_menu(
+                        sources,
+                        target_dir,
+                        eng_tree_drop.clone(),
+                        ov_tree_drop.clone(),
+                        rescan_tree_drop.clone(),
+                        window.mouse_position(),
+                        cx,
+                    );
+                },
+            )),
             on_drop_root: Some(Rc::new(move |source_ids, window, cx| {
                 let Some(root_dir) = root_dir_drop_root.as_ref() else {
                     return;
@@ -774,11 +811,8 @@ impl ContentBrowserPanel {
                 let Some(target_dir) = target_dir else {
                     return;
                 };
-                let sources = folder_drag_sources(
-                    source_ids,
-                    &fmap_drop_root,
-                    root_dir_drop_root.as_deref(),
-                );
+                let sources =
+                    folder_drag_sources(source_ids, &fmap_drop_root, root_dir_drop_root.as_deref());
                 open_move_copy_menu(
                     sources,
                     target_dir,
@@ -854,11 +888,7 @@ impl ContentBrowserPanel {
         self.allow_thumb_poll = false;
 
         let raw_grid_w = f32::from(self.grid_bounds.borrow().size.width);
-        let grid_w = if raw_grid_w > 1.0 {
-            raw_grid_w
-        } else {
-            560.0
-        };
+        let grid_w = if raw_grid_w > 1.0 { raw_grid_w } else { 560.0 };
         let usable_w = (grid_w - 16.0).max(tile_w);
         let cols = ((usable_w + 8.0) / (tile_w + 8.0)).floor().max(1.0) as usize;
         let items_count = tile_metas.len();
@@ -1091,14 +1121,29 @@ impl ContentBrowserPanel {
                             let dy = f32::from(ev.position.y - start_pos.y);
                             if (dx * dx + dy * dy) > 16.0 {
                                 this.pending_drag_tile = None;
-                                if path.exists() {
+                                let paths = if this.selection.contains(&path) {
+                                    this.selection.selected().to_vec()
+                                } else {
+                                    vec![path]
+                                };
+                                let paths = normalize_selected_paths(paths)
+                                    .into_iter()
+                                    .filter(|path| path.exists())
+                                    .collect::<Vec<_>>();
+                                if !paths.is_empty() {
+                                    let asset_path = (paths.len() == 1)
+                                        .then(|| paths[0].to_string_lossy().into_owned());
                                     this.overlay.borrow_mut().drag_ghost = Some(
                                         crate::ui::overlay::DragGhostState {
                                             position: ev.position,
                                             icon: ico,
                                             label: lbl,
-                                            count: 1,
-                                            asset_path: Some(path.to_string_lossy().into_owned()),
+                                            count: paths.len(),
+                                            asset_paths: paths
+                                                .iter()
+                                                .map(|path| path.to_string_lossy().into_owned())
+                                                .collect(),
+                                            asset_path,
                                         },
                                     );
                                     notify_overlay_views(cx);
@@ -1142,12 +1187,21 @@ impl ContentBrowserPanel {
                                             bounds.contains(&ev.position).then(|| path.clone())
                                         })
                                 });
-                                if let (Some(source), Some(target_dir)) =
-                                    (ghost.asset_path.map(PathBuf::from), target_dir)
-                                {
-                                    let handle = this.resolve_handle_for_path(&source);
+                                let dragged_paths = if ghost.asset_paths.is_empty() {
+                                    ghost.asset_path.into_iter().map(PathBuf::from).collect()
+                                } else {
+                                    ghost.asset_paths.into_iter().map(PathBuf::from).collect()
+                                };
+                                if let Some(target_dir) = target_dir {
+                                    let sources = normalize_selected_paths(dragged_paths)
+                                        .into_iter()
+                                        .map(|source| {
+                                            let handle = this.resolve_handle_for_path(&source);
+                                            (source, handle)
+                                        })
+                                        .collect::<Vec<_>>();
                                     open_move_copy_menu(
-                                        vec![(source, handle)],
+                                        sources,
                                         target_dir,
                                         this.engine.clone(),
                                         this.overlay.clone(),
@@ -1265,6 +1319,12 @@ impl ContentBrowserPanel {
                                             .into_any_element()
                                     } else {
                                         let tile_metas_rc = Rc::new(tile_metas);
+                                        let ordered_paths_rc = Rc::new(
+                                            tile_metas_rc
+                                                .iter()
+                                                .map(|(entry, _)| entry.path.clone())
+                                                .collect::<Vec<_>>(),
+                                        );
                                         let thumb_cache_rc = Rc::new(
                                             tile_metas_rc
                                                 .iter()
@@ -1277,7 +1337,8 @@ impl ContentBrowserPanel {
                                         let ov_grid = self.overlay.clone();
                                         let rescan_grid = self.needs_rescan.clone();
                                         let open_cb_grid = self.on_open_asset.clone();
-                                        let sel_path_grid = selected_path.clone();
+                                        let sel_path_grid = selected_paths.clone();
+                                        let order_paths_grid = ordered_paths_rc.clone();
                                         let folder_tile_bounds = self.folder_tile_bounds.clone();
 
                                         div()
@@ -1303,7 +1364,7 @@ impl ContentBrowserPanel {
                                                                     let asset_handle = entry.handle;
                                                                     let has_thumb = thumb_opt.is_some()
                                                                         || thumb_cache_rc.contains(&asset_handle);
-                                                                    let is_selected = sel_path_grid.as_ref() == Some(&entry.path);
+                                                                    let is_selected = sel_path_grid.contains(&entry.path);
                                                                     let path = entry.path.clone();
                                                                     let path_ctx = entry.path.clone();
                                                                     let is_dir = entry.is_dir;
@@ -1312,8 +1373,10 @@ impl ContentBrowserPanel {
                                                                     let ov_item = ov_grid.clone();
                                                                     let rescan_item = rescan_grid.clone();
                                                                     let view_item = view_grid.clone();
+                                                                    let view_context = view_grid.clone();
                                                                     let view_down = view_grid.clone();
                                                                     let view_up = view_grid.clone();
+                                                                    let ordered_paths = order_paths_grid.clone();
                                                                     let e_name_drag = entry.name.clone();
                                                                     let e_icon_drag = entry.icon;
                                                                     let e_path_drag = entry.path.clone();
@@ -1357,6 +1420,8 @@ impl ContentBrowserPanel {
                                                                                     view_down.update(cx, |this, cx| {
                                                                                         if ev.click_count >= 2 {
                                                                                             this.pending_drag_tile = None;
+                                                                                            this.selection.set_single(Some(path.clone()));
+                                                                                            this.selected_path = Some(path.clone());
                                                                                             this.overlay.borrow_mut().drag_ghost = None;
                                                                                             notify_overlay_views(cx);
                                                                                             this.selected_path = Some(path.clone());
@@ -1380,6 +1445,22 @@ impl ContentBrowserPanel {
                                                                                                 }
                                                                                             }
                                                                                         } else {
+                                                                                            // Keep a plain-clicked member of an existing selection selected
+                                                                                            // until mouse-up, so dragging it carries the whole batch.
+                                                                                            let preserve_drag_selection = !ev.modifiers.control
+                                                                                                && !ev.modifiers.shift
+                                                                                                && this.selection.contains(&e_path_down);
+                                                                                            if preserve_drag_selection {
+                                                                                                this.selection.set_primary(&e_path_down);
+                                                                                            } else {
+                                                                                                this.selection.select_click(
+                                                                                                    Some(e_path_down.clone()),
+                                                                                                    ev.modifiers.control,
+                                                                                                    ev.modifiers.shift,
+                                                                                                    &ordered_paths,
+                                                                                                );
+                                                                                            }
+                                                                                            this.selected_path = this.selection.primary().cloned();
                                                                                             this.pending_drag_tile = Some((
                                                                                                 e_path_down.clone(),
                                                                                                 ev.position,
@@ -1400,9 +1481,11 @@ impl ContentBrowserPanel {
                                                                                         || this.pending_drag_tile.is_none();
                                                                                     this.pending_drag_tile = None;
                                                                                     if !was_dragging {
-                                                                                        this.selected_path = Some(e_path_drag.clone());
-                                                                                        *this.inspector_target.borrow_mut() =
-                                                                                            InspectorTarget::Asset(e_path_drag.clone());
+                                                                                        let primary = this.selection.primary().cloned();
+                                                                                        this.selected_path = primary.clone();
+                                                                                        *this.inspector_target.borrow_mut() = primary
+                                                                                            .map(InspectorTarget::Asset)
+                                                                                            .unwrap_or(InspectorTarget::None);
                                                                                         notify_editor_views(EditorViewKind::Inspector, cx);
                                                                                         cx.notify();
                                                                                     }
@@ -1413,6 +1496,17 @@ impl ContentBrowserPanel {
                                                                             MouseButton::Right,
                                                                             move |ev: &MouseDownEvent, _, cx| {
                                                                                 cx.stop_propagation();
+                                                                                let context_path = path_ctx.clone();
+                                                                                view_context.update(cx, |this, cx| {
+                                                                                    if !this.selection.contains(&context_path) {
+                                                                                        this.selection.set_single(Some(context_path.clone()));
+                                                                                        this.selected_path = Some(context_path.clone());
+                                                                                        *this.inspector_target.borrow_mut() =
+                                                                                            InspectorTarget::Asset(context_path.clone());
+                                                                                        notify_editor_views(EditorViewKind::Inspector, cx);
+                                                                                        cx.notify();
+                                                                                    }
+                                                                                });
                                                                                 let is_scene = path_ctx
                                                                                     .extension()
                                                                                     .is_some_and(|e| e.eq_ignore_ascii_case("ixscene"));
@@ -1763,7 +1857,8 @@ fn asset_visuals(path: &Path, is_dir: bool) -> (&'static str, Icon, u32) {
 }
 
 fn self_parent_dir(cur: &Option<PathBuf>) -> Option<PathBuf> {
-    cur.as_ref().and_then(|p| p.parent().map(|pp| pp.to_path_buf()))
+    cur.as_ref()
+        .and_then(|p| p.parent().map(|pp| pp.to_path_buf()))
 }
 
 fn collect_entries_in_dir(dir: &Path, recursive: bool, out: &mut Vec<AssetEntry>) {
@@ -1851,7 +1946,11 @@ fn build_asset_create_menu(
             vec![
                 make_create("Sprite Sheet", "SpriteSheet", Icon::Grid2x2),
                 make_create("Animation 2D", "Animation2D", Icon::Film),
-                make_create("Animator Controller 2D", "AnimatorController2D", Icon::Activity),
+                make_create(
+                    "Animator Controller 2D",
+                    "AnimatorController2D",
+                    Icon::Activity,
+                ),
                 make_create("Widget Canvas", "Widget", Icon::LayoutGrid),
             ],
         )
@@ -1928,6 +2027,28 @@ fn open_move_copy_menu(
     notify_overlay_views(cx);
 }
 
+/// Normalizes dragged paths, removing duplicates and descendants of selected folders.
+fn normalize_selected_paths(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.sort_by(|left, right| {
+        left.components()
+            .count()
+            .cmp(&right.components().count())
+            .then_with(|| left.cmp(right))
+    });
+    paths.dedup();
+
+    let mut top_level = Vec::with_capacity(paths.len());
+    for path in paths {
+        if !top_level
+            .iter()
+            .any(|parent: &PathBuf| path.starts_with(parent))
+        {
+            top_level.push(path);
+        }
+    }
+    top_level
+}
+
 fn folder_drag_sources(
     source_ids: Vec<u64>,
     folder_map: &HashMap<u64, PathBuf>,
@@ -1959,9 +2080,7 @@ fn move_or_copy_asset(
     if !target_dir.is_dir() {
         return Err("the drop target is not a directory".to_string());
     }
-    if std::fs::symlink_metadata(source)
-        .is_ok_and(|metadata| metadata.file_type().is_symlink())
-    {
+    if std::fs::symlink_metadata(source).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return Err("symbolic links cannot be moved or copied".to_string());
     }
     if source.is_dir() {
@@ -2037,7 +2156,9 @@ fn move_or_copy_directory(
     for relative_dir in directories {
         if let Err(error) = std::fs::create_dir_all(destination_root.join(relative_dir)) {
             let _ = std::fs::remove_dir_all(&destination_root);
-            return Err(format!("could not create nested destination folder: {error}"));
+            return Err(format!(
+                "could not create nested destination folder: {error}"
+            ));
         }
     }
 
@@ -2059,12 +2180,9 @@ fn move_or_copy_directory(
             .map(|(handle, _)| handle)
             .unwrap_or(0);
         match move_or_copy_file(engine, &source_file, destination_parent, handle, move_item) {
-            Ok(copied_handle) => completed.push((
-                source_file,
-                destination_file,
-                handle,
-                copied_handle,
-            )),
+            Ok(copied_handle) => {
+                completed.push((source_file, destination_file, handle, copied_handle))
+            }
             Err(error) => {
                 let rollback_errors =
                     rollback_directory_operation(engine, &destination_root, &completed, move_item);
@@ -2193,7 +2311,10 @@ fn rollback_directory_operation(
             }
         } else if let Some(handle) = copied_handle {
             if !engine.delete_asset(*handle) {
-                errors.push(format!("could not remove copied asset '{}'", destination.display()));
+                errors.push(format!(
+                    "could not remove copied asset '{}'",
+                    destination.display()
+                ));
             }
         } else {
             if let Err(error) = std::fs::remove_file(destination) {
@@ -2246,7 +2367,9 @@ fn move_registered_asset(
     if !engine.move_asset(handle, &target_dir.to_string_lossy()) {
         if let Some(original_stem) = source.file_stem().and_then(|stem| stem.to_str()) {
             if renamed_stem.is_some() && !engine.rename_asset(handle, original_stem) {
-                return Err("move failed and the original asset name could not be restored".to_string());
+                return Err(
+                    "move failed and the original asset name could not be restored".to_string(),
+                );
             }
         }
         return Err("the asset manager rejected the move".to_string());
@@ -2480,6 +2603,39 @@ mod tests {
     }
 
     #[test]
+    fn multi_drag_normalization_deduplicates_and_excludes_descendants() {
+        let root = PathBuf::from("Assets/Models");
+        let nested = root.join("Nested");
+        let nested_asset = nested.join("mesh.glb");
+        let separate = PathBuf::from("Assets/Textures/albedo.png");
+
+        let selected = normalize_selected_paths(vec![
+            nested_asset,
+            separate.clone(),
+            root.clone(),
+            root.clone(),
+            nested,
+        ]);
+
+        assert_eq!(selected, vec![root, separate]);
+    }
+
+    #[test]
+    fn folder_drag_normalization_ignores_root_and_selected_descendants() {
+        let root = PathBuf::from("Assets");
+        let folder = root.join("Models");
+        let nested = folder.join("Nested");
+        let mut folders = HashMap::new();
+        folders.insert(1, root.clone());
+        folders.insert(2, folder.clone());
+        folders.insert(3, nested);
+        folders.insert(4, root.join("Textures"));
+
+        let sources = folder_drag_sources(vec![1, 2, 3, 4, 2], &folders, Some(&root));
+        assert_eq!(sources, vec![(folder, 0), (root.join("Textures"), 0)]);
+    }
+
+    #[test]
     fn recursive_folder_scan_keeps_empty_directories_and_skips_paired_sidecars() {
         let root = std::env::temp_dir().join(format!(
             "ignite_content_browser_{}_{}",
@@ -2512,5 +2668,4 @@ mod tests {
 
         std::fs::remove_dir_all(root).unwrap();
     }
-
 }

@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "ignite/api/engine_api.h"
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/asset_importer.hpp"
 #include "ignite/asset/asset_manager.hpp"
@@ -298,7 +299,8 @@ TEST(SceneHierarchy, ReorderFolderUndoAndSerializationRoundTrip)
         EXPECT_EQ(folder.GetComponent<IDComponent>().children, (std::vector<ignite::UUID>{ uB, uA }));
     }
 
-    // Cycle check: cannot move Folder into its own descendant A
+    // Reject self-parenting and cycles through a descendant.
+    EXPECT_FALSE(SceneManager::MoveEntity(scene.get(), uA, uA));
     EXPECT_FALSE(SceneManager::MoveEntity(scene.get(), uF, uA));
 
     // Serialize & Deserialize round-trip preserves exact Folder flag, root order, and child order
@@ -373,6 +375,100 @@ TEST(SceneDuplication, UniqueNamesAndSingleUndoForSubtree)
     Entity restoredDup2Child = SceneManager::GetEntity(scene.get(), dup2ChildUUID);
     ASSERT_TRUE(restoredDup2Child.IsValid());
     EXPECT_TRUE(restoredDup2Child.HasComponent<StaticMeshComponent>());
+
+    Application::GetCommandManager()->ClearAll();
+    scene.reset();
+    Project::CloseActive();
+    project.reset();
+}
+
+TEST(SceneDuplication, BatchDuplicateReparentAndDeleteUseSingleUndoableOperations)
+{
+    Application::GetCommandManager()->ClearAll();
+
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempTestProject("SceneBatchUndoTest", projectDir);
+    ASSERT_NE(project, nullptr);
+
+    Ref<Scene> scene = Scene::Create(project.get());
+    ASSERT_NE(scene, nullptr);
+    Project::SetActive(project);
+    project->SetActiveScene(scene);
+
+    Entity first = SceneManager::CreateEmptyEntity(scene.get(), "First");
+    Entity firstChild = SceneManager::CreateEmptyEntity(scene.get(), "FirstChild");
+    ASSERT_TRUE(SceneManager::MoveEntity(scene.get(), firstChild.GetUUID(), first.GetUUID()));
+    Entity second = SceneManager::CreateEmptyEntity(scene.get(), "Second");
+    Entity destination = SceneManager::CreateFolder(scene.get(), "Destination");
+
+    const ignite::UUID firstId = first.GetUUID();
+    const ignite::UUID childId = firstChild.GetUUID();
+    const ignite::UUID secondId = second.GetUUID();
+    const ignite::UUID destinationId = destination.GetUUID();
+    const uint64_t selected[] = {
+        static_cast<uint64_t>(firstId),
+        static_cast<uint64_t>(childId),
+        static_cast<uint64_t>(secondId),
+    };
+    Application::GetCommandManager()->ClearSceneHistory();
+
+    // A selected ancestor and child produce only one cloned subtree, with new UUIDs.
+    uint64_t copies[3]{};
+    ASSERT_EQ(Ignite_Entity_DuplicateBatch(selected, 3, copies, 3), 2u);
+    ASSERT_NE(copies[0], 0u);
+    ASSERT_NE(copies[1], 0u);
+    EXPECT_NE(copies[0], static_cast<uint64_t>(firstId));
+    EXPECT_NE(copies[1], static_cast<uint64_t>(secondId));
+    Entity firstCopy = SceneManager::GetEntity(scene.get(), ignite::UUID(copies[0]));
+    ASSERT_TRUE(firstCopy.IsValid());
+    ASSERT_EQ(firstCopy.GetComponent<IDComponent>().children.size(), 1u);
+    const ignite::UUID firstCopyChildId = firstCopy.GetComponent<IDComponent>().children.front();
+    EXPECT_NE(firstCopyChildId, childId);
+    EXPECT_EQ(Application::GetCommandManager()->GetSceneHistory().GetUndoCount(), 1u);
+    EXPECT_TRUE(Application::GetCommandManager()->Undo());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), ignite::UUID(copies[0])).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), ignite::UUID(firstCopyChildId)).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), ignite::UUID(copies[1])).IsValid());
+    EXPECT_TRUE(Application::GetCommandManager()->Redo());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), ignite::UUID(copies[0])).IsValid());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), ignite::UUID(firstCopyChildId)).IsValid());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), ignite::UUID(copies[1])).IsValid());
+
+    // Batch reparent filters the selected child and rejects self/descendant cycles.
+    ASSERT_TRUE(Ignite_Scene_ReorderBatchRelativeTo(
+        selected, 3, static_cast<uint64_t>(destinationId), static_cast<int>(HierarchyDropPosition::Inside)));
+    EXPECT_EQ(destination.GetComponent<IDComponent>().children,
+        (std::vector<ignite::UUID>{ firstId, secondId }));
+    EXPECT_EQ(first.GetParentUUID(), destinationId);
+    EXPECT_EQ(firstChild.GetParentUUID(), firstId);
+    const uint64_t self[] = { static_cast<uint64_t>(firstId) };
+    EXPECT_FALSE(Ignite_Scene_ReorderBatchRelativeTo(
+        self, 1, static_cast<uint64_t>(firstId), static_cast<int>(HierarchyDropPosition::Inside)));
+    const uint64_t cycle[] = { static_cast<uint64_t>(destinationId) };
+    EXPECT_FALSE(Ignite_Scene_ReorderBatchRelativeTo(
+        cycle, 1, static_cast<uint64_t>(firstId), static_cast<int>(HierarchyDropPosition::Inside)));
+    EXPECT_EQ(Application::GetCommandManager()->GetSceneHistory().GetUndoCount(), 2u);
+    EXPECT_TRUE(Application::GetCommandManager()->Undo());
+    EXPECT_EQ(first.GetParentUUID(), ignite::UUID(0));
+    EXPECT_EQ(second.GetParentUUID(), ignite::UUID(0));
+    EXPECT_TRUE(Application::GetCommandManager()->Redo());
+    EXPECT_EQ(first.GetParentUUID(), destinationId);
+    EXPECT_EQ(second.GetParentUUID(), destinationId);
+
+    // Parent+child selections delete the subtree once and restore it with one undo.
+    EXPECT_TRUE(Ignite_Entity_DeleteBatch(selected, 3));
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), firstId).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), childId).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), secondId).IsValid());
+    EXPECT_EQ(Application::GetCommandManager()->GetSceneHistory().GetUndoCount(), 3u);
+    EXPECT_TRUE(Application::GetCommandManager()->Undo());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), firstId).IsValid());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), childId).IsValid());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), secondId).IsValid());
+    EXPECT_TRUE(Application::GetCommandManager()->Redo());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), firstId).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), childId).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), secondId).IsValid());
 
     Application::GetCommandManager()->ClearAll();
     scene.reset();

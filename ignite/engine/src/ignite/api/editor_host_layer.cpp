@@ -1212,6 +1212,11 @@ namespace ignite
             if (e.GetSource() != EventSource::Viewport)
                 return false;
 
+            // In embedded mode the Rust host performs modifier-aware selection.
+            // Injected mouse events still flow through this layer for camera and gizmo input.
+            if (m_ExternalSelectionManaged)
+                return false;
+
             if (event.GetButton() == Mouse::ButtonLeft)
             {
                 auto scene = GetActiveScene();
@@ -1433,6 +1438,9 @@ namespace ignite
             }
         }
 
+        if (changed && !m_SelectedEntities.contains(m_PrimarySelectedEntity))
+            m_PrimarySelectedEntity = m_SelectedEntities.empty() ? UUID(0) : m_SelectedEntities.begin()->first;
+
         if (changed && m_SceneRenderer)
         {
             m_SceneRenderer->ClearSelectedEntities();
@@ -1455,6 +1463,7 @@ namespace ignite
         // This API is also used by the hierarchy-to-native synchronization.
         // It must be idempotent; viewport click toggling is handled explicitly
         // in OnEvent before calling the explicit viewport toggle methods.
+        m_PrimarySelectedEntity = entity.GetUUID();
         if (m_SelectedEntities.size() == 1 && IsEntitySelected(entity.GetUUID()))
         {
             ApplyGizmoOperation();
@@ -1468,6 +1477,7 @@ namespace ignite
                 m_SceneRenderer->ClearSelectedEntities();
 
             m_SelectedEntities[entity.GetUUID()] = entity;
+            m_PrimarySelectedEntity = entity.GetUUID();
             if (m_SceneRenderer)
                 m_SceneRenderer->SetSelectedEntity(entity);
         }
@@ -1511,6 +1521,7 @@ namespace ignite
             return;
 
         m_SelectedEntities[uuid] = entity;
+        m_PrimarySelectedEntity = uuid;
         if (m_SceneRenderer)
             m_SceneRenderer->SetSelectedEntity(entity);
 
@@ -1528,6 +1539,8 @@ namespace ignite
             if (m_SceneRenderer)
                 m_SceneRenderer->UnselectEntity(it->second);
             m_SelectedEntities.erase(it);
+            if (m_PrimarySelectedEntity == uuid)
+                m_PrimarySelectedEntity = m_SelectedEntities.empty() ? UUID(0) : m_SelectedEntities.begin()->first;
 
             // Any explicit deselection returns to the safe picking mode.
             SetGizmoOperation(static_cast<int>(GizmoOperation::NONE));
@@ -1540,6 +1553,7 @@ namespace ignite
     void EditorHostLayer::ClearSelectionFromViewport()
     {
         m_SelectedEntities.clear();
+        m_PrimarySelectedEntity = UUID(0);
         m_IsGizmoManipulating = false;
         m_IsGizmoBeingUse = false;
 
@@ -1556,6 +1570,7 @@ namespace ignite
     void EditorHostLayer::SyncClearSelection()
     {
         m_SelectedEntities.clear();
+        m_PrimarySelectedEntity = UUID(0);
         m_IsGizmoManipulating = false;
         m_IsGizmoBeingUse = false;
 
@@ -1569,6 +1584,7 @@ namespace ignite
     void EditorHostLayer::SyncSelectedEntities(const uint64_t *uuids, uint32_t count)
     {
         m_SelectedEntities.clear();
+        m_PrimarySelectedEntity = UUID(0);
         if (m_SceneRenderer)
             m_SceneRenderer->ClearSelectedEntities();
 
@@ -1592,6 +1608,7 @@ namespace ignite
             if (entity.IsValid())
             {
                 m_SelectedEntities[uuid] = entity;
+                m_PrimarySelectedEntity = uuid;
                 if (m_SceneRenderer)
                     m_SceneRenderer->SetSelectedEntity(entity);
             }

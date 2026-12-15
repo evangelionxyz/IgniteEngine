@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, Context, Entity, EntityId, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement, Pixels, Point, Render, Size, Styled, Window, div, prelude::*, px,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, Size, Styled, Window, div, prelude::*,
+    px,
 };
 
 use crate::ui::color_picker::ColorPickerPopover;
@@ -17,9 +18,7 @@ use crate::ui::modal::{ModalState, render_modal};
 use crate::ui::popover::{
     AnchoredPopoverState, PopoverPlacement, compute_popover_origin, render_anchored_popover_frame,
 };
-use crate::ui::theme::{
-    ACCENT_CAMERA, POPOVER_BG, RADIUS_MD, TEXT, c, font_xs, shadow_popover,
-};
+use crate::ui::theme::{ACCENT_CAMERA, POPOVER_BG, RADIUS_MD, TEXT, c, font_xs, shadow_popover};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Category used to notify the GPUI views that depend on shared editor state.
@@ -55,7 +54,8 @@ pub fn register_editor_view(kind: EditorViewKind, id: EntityId) {
 /// Removes a view from a category's notification list.
 pub fn unregister_editor_view(kind: EditorViewKind, id: EntityId) {
     REGISTERED_VIEWS.with(|cell| {
-        cell.borrow_mut().retain(|&(k, eid)| !(k == kind && eid == id));
+        cell.borrow_mut()
+            .retain(|&(k, eid)| !(k == kind && eid == id));
     });
 }
 
@@ -159,6 +159,9 @@ pub struct DragGhostState {
     pub icon: Icon,
     pub label: String,
     pub count: usize,
+    /// Paths carried by a content-browser drag; empty for non-asset ghosts.
+    pub asset_paths: Vec<String>,
+    /// The single path accepted by viewport drops, when the drag has one asset.
     pub asset_path: Option<String>,
 }
 

@@ -107,6 +107,8 @@ namespace ignite
         void SyncSingleSelection(UUID uuid);
         void SyncSelectedEntities(const uint64_t *uuids, uint32_t count);
         void SyncClearSelection();
+        /// Enables host-managed selection without disabling injected viewport input.
+        void SetExternalSelectionManaged(bool enabled) { m_ExternalSelectionManaged = enabled; }
         bool IsEntitySelected(UUID uuid) const;
         uint32_t GetSelectedEntities(uint64_t *outUuids, uint32_t maxCount) const;
         uint32_t GetSelectedEntityCount() const;
@@ -114,8 +116,18 @@ namespace ignite
         void SetMultiSelect(bool multiSelect) { m_MultiSelect = multiSelect; }
         bool IsMultiSelect() const { return m_MultiSelect; }
 
-        Entity GetSelectedEntity() { return m_SelectedEntities.empty() ? Entity{} : m_SelectedEntities.begin()->second; }
-        UUID GetSelectedEntityUUID() { return m_SelectedEntities.empty() ? UUID(0) : m_SelectedEntities.begin()->first; }
+        /// Returns the active selected entity, falling back to any surviving selection.
+        Entity GetSelectedEntity()
+        {
+            const auto it = m_SelectedEntities.find(m_PrimarySelectedEntity);
+            return it != m_SelectedEntities.end() ? it->second : (m_SelectedEntities.empty() ? Entity{} : m_SelectedEntities.begin()->second);
+        }
+        /// Returns the active selected UUID, falling back to any surviving selection.
+        UUID GetSelectedEntityUUID()
+        {
+            const auto it = m_SelectedEntities.find(m_PrimarySelectedEntity);
+            return it != m_SelectedEntities.end() ? it->first : (m_SelectedEntities.empty() ? UUID(0) : m_SelectedEntities.begin()->first);
+        }
 
         using EntitySelectedCallback = void (*)(uint64_t uuid, bool isMultiSelect);
         void SetEntitySelectedCallback(EntitySelectedCallback callback) { m_EntitySelectedCallback = callback; }
@@ -218,6 +230,8 @@ namespace ignite
         bool m_IsInPrefabIsolationMode = false;
 
         std::unordered_map<UUID, Entity> m_SelectedEntities;
+        UUID m_PrimarySelectedEntity = UUID(0);
+        bool m_ExternalSelectionManaged = false;
 
         // Camera & Gizmo
         EditorCamera m_EditorCamera;

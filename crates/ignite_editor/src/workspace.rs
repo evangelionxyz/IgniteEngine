@@ -55,12 +55,12 @@ use crate::ui::overlay::{
     register_editor_view, unregister_editor_view,
 };
 use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
-use crate::ui::tooltip::TooltipExt;
 use crate::ui::theme::{
     BACKDROP_DIM, BG, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, DROP_HIGHLIGHT,
     DROP_LINE, FONT_UI, HEADER_BG, PANEL_BG, POPOVER_BG, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT,
     TEXT_MUTED, TEXT_SECONDARY, c, ca, font_md, font_sm, font_xs, shadow_modal,
 };
+use crate::ui::tooltip::TooltipExt;
 
 fn cached_full_view<V: Render + 'static>(entity: &Entity<V>) -> AnyElement {
     entity
@@ -372,9 +372,8 @@ impl EditorWorkspace {
                 ),
             )
         };
-        let status_bar_panel = cx.new(|_| {
-            StatusBarPanel::new(engine.clone(), inspector_target.clone(), entity_count)
-        });
+        let status_bar_panel =
+            cx.new(|_| StatusBarPanel::new(engine.clone(), inspector_target.clone(), entity_count));
         let anim_timeline_panel =
             cx.new(|_| AnimTimelinePanel::new(engine.clone(), asset_editors.clone()));
         let cb_count = content_browsers
@@ -595,7 +594,8 @@ impl EditorWorkspace {
             {
                 if self.engine.borrow_mut().prefab_enter_isolation(handle) {
                     *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
-                    self.cached_prefab_isolation = read_prefab_isolation_tuple(&self.engine.borrow());
+                    self.cached_prefab_isolation =
+                        read_prefab_isolation_tuple(&self.engine.borrow());
                     *self.inspector_target.borrow_mut() = InspectorTarget::None;
                     if let Some(id) = self.inspector_panel_id() {
                         self.active_workspace_mut().root.focus_panel(id);
@@ -635,7 +635,10 @@ impl EditorWorkspace {
                 tl.set_target_handle(Some(handle));
                 cx.notify();
             });
-            let has_tl = self.active_workspace().root.contains_panel(PanelId::AnimTimeline)
+            let has_tl = self
+                .active_workspace()
+                .root
+                .contains_panel(PanelId::AnimTimeline)
                 || self.floating_windows.contains_key(&PanelId::AnimTimeline);
             if !has_tl {
                 let ws = self.active_workspace_mut();
@@ -663,7 +666,9 @@ impl EditorWorkspace {
     pub(crate) fn inspector_panel_id(&self) -> Option<PanelId> {
         let mut panels = Vec::new();
         self.active_workspace().root.collect_panels(&mut panels);
-        panels.into_iter().find(|p| matches!(p, PanelId::Inspector(_)))
+        panels
+            .into_iter()
+            .find(|p| matches!(p, PanelId::Inspector(_)))
             .or_else(|| {
                 self.floating_windows
                     .keys()
@@ -716,7 +721,9 @@ impl EditorWorkspace {
         self.active_workspace_mut().root.prune();
 
         let (default_w, default_h) = match panel {
-            PanelId::AssetEditor(_) | PanelId::GameViewport | PanelId::Viewport => (1080.0_f32, 700.0_f32),
+            PanelId::AssetEditor(_) | PanelId::GameViewport | PanelId::Viewport => {
+                (1080.0_f32, 700.0_f32)
+            }
             PanelId::ContentBrowser(_) | PanelId::Console => (760.0_f32, 460.0_f32),
             _ => (420.0_f32, 680.0_f32),
         };
@@ -786,7 +793,8 @@ impl EditorWorkspace {
             .remove_panel(PanelId::AssetEditor(handle));
         self.active_workspace_mut().root.prune();
         self.pending_close_asset = None;
-        if matches!(&*self.inspector_target.borrow(), InspectorTarget::AssetEditor(h) if *h == handle) {
+        if matches!(&*self.inspector_target.borrow(), InspectorTarget::AssetEditor(h) if *h == handle)
+        {
             *self.inspector_target.borrow_mut() = InspectorTarget::None;
         }
         cx.notify();
@@ -796,13 +804,17 @@ impl EditorWorkspace {
         fn find_active(node: &DockNode) -> Option<u64> {
             match node {
                 DockNode::Tabs { tabs, active, .. } => {
-                    if let Some(PanelId::AssetEditor(h)) = tabs.get((*active).min(tabs.len().saturating_sub(1))) {
+                    if let Some(PanelId::AssetEditor(h)) =
+                        tabs.get((*active).min(tabs.len().saturating_sub(1)))
+                    {
                         Some(*h)
                     } else {
                         None
                     }
                 }
-                DockNode::Split { children, .. } => children.iter().find_map(|c| find_active(&c.node)),
+                DockNode::Split { children, .. } => {
+                    children.iter().find_map(|c| find_active(&c.node))
+                }
             }
         }
         find_active(&self.active_workspace().root)
@@ -831,8 +843,7 @@ impl EditorWorkspace {
                 handles.push(inp.read(cx).focus_handle.clone());
             }
         }
-        handles.into_iter().any(|fh| fh.is_focused(window))
-            || is_global_numeric_focused(window, cx)
+        handles.into_iter().any(|fh| fh.is_focused(window)) || is_global_numeric_focused(window, cx)
     }
 
     fn tick_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -875,7 +886,8 @@ impl EditorWorkspace {
             }
             ws.root.focus_panel(panel);
         }
-        let closed_floats: Vec<PanelId> = self.pending_float_closed.borrow_mut().drain(..).collect();
+        let closed_floats: Vec<PanelId> =
+            self.pending_float_closed.borrow_mut().drain(..).collect();
         let had_closed_float = !closed_floats.is_empty();
         for panel in closed_floats {
             self.floating_windows.remove(&panel);
@@ -893,7 +905,10 @@ impl EditorWorkspace {
             self.engine.borrow_mut().resize(rw, rh);
         }
 
-        let game_vp_open = self.active_workspace().root.contains_panel(PanelId::GameViewport)
+        let game_vp_open = self
+            .active_workspace()
+            .root
+            .contains_panel(PanelId::GameViewport)
             || self.floating_windows.contains_key(&PanelId::GameViewport);
         self.engine.borrow().game_viewport_set_active(game_vp_open);
         if game_vp_open {
@@ -1064,8 +1079,11 @@ impl EditorWorkspace {
             self.last_stats_poll = now;
         }
 
-        let hierarchy_needs_update =
-            revision_changed || hierarchy_dirty || play_sync_due || tick_res.selected_entity.is_some() || project_changed;
+        let hierarchy_needs_update = revision_changed
+            || hierarchy_dirty
+            || play_sync_due
+            || tick_res.selected_entity.is_some()
+            || project_changed;
         if hierarchy_needs_update {
             self.hierarchy_panel.update(cx, |_, cx| cx.notify());
             for insp in self.inspectors.values() {
@@ -1076,13 +1094,15 @@ impl EditorWorkspace {
             self.asset_registry_panel.update(cx, |_, cx| cx.notify());
         }
 
-        if revision_changed
-            || (stats_poll_due && self.scene_renderer_panel.read(cx).is_stats_tab())
+        if revision_changed || (stats_poll_due && self.scene_renderer_panel.read(cx).is_stats_tab())
         {
             self.scene_renderer_panel.update(cx, |_, cx| cx.notify());
         }
 
-        let network_open = self.active_workspace().root.contains_panel(PanelId::Network)
+        let network_open = self
+            .active_workspace()
+            .root
+            .contains_panel(PanelId::Network)
             || self.floating_windows.contains_key(&PanelId::Network);
         if network_open && stats_poll_due {
             self.network_panel.update(cx, |_, cx| cx.notify());
@@ -1107,7 +1127,9 @@ impl EditorWorkspace {
             map.iter()
                 .filter(|(h, _)| {
                     Some(**h) == active_ae
-                        || self.floating_windows.contains_key(&PanelId::AssetEditor(**h))
+                        || self
+                            .floating_windows
+                            .contains_key(&PanelId::AssetEditor(**h))
                 })
                 .map(|(h, ent)| (*h, ent.clone()))
                 .collect()
@@ -1115,7 +1137,10 @@ impl EditorWorkspace {
         for (_, ae) in &ae_list {
             ae.update(cx, |_, cx| cx.notify());
         }
-        let tl_open = self.active_workspace().root.contains_panel(PanelId::AnimTimeline)
+        let tl_open = self
+            .active_workspace()
+            .root
+            .contains_panel(PanelId::AnimTimeline)
             || self.floating_windows.contains_key(&PanelId::AnimTimeline);
         if tl_open && !ae_list.is_empty() && stats_poll_due {
             self.anim_timeline_panel.update(cx, |_, cx| cx.notify());
@@ -1150,9 +1175,7 @@ impl EditorWorkspace {
                 PanelId::Viewport => true,
                 PanelId::GameViewport => game_vp_open,
                 PanelId::Console => tick_res.logs_changed,
-                PanelId::Hierarchy | PanelId::Inspector(_) => {
-                    hierarchy_needs_update
-                }
+                PanelId::Hierarchy | PanelId::Inspector(_) => hierarchy_needs_update,
                 PanelId::AssetRegistry => project_changed || asset_count_changed,
                 PanelId::SceneRenderer => {
                     revision_changed
@@ -1226,11 +1249,10 @@ impl EditorWorkspace {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
                             let _ = this.update(cx, |ws, cx| {
-                                ws.engine
-                                    .borrow_mut()
-                                    .scene_open(&path.to_string_lossy());
+                                ws.engine.borrow_mut().scene_open(&path.to_string_lossy());
                                 *ws.inspector_target.borrow_mut() = InspectorTarget::None;
-                                *ws.hierarchy_cache.borrow_mut() = ws.engine.borrow().scene_hierarchy();
+                                *ws.hierarchy_cache.borrow_mut() =
+                                    ws.engine.borrow().scene_hierarchy();
                                 cx.notify();
                             });
                         }
@@ -1255,9 +1277,7 @@ impl EditorWorkspace {
                 cx.spawn(async move |this, cx| match rx.await {
                     Ok(Ok(Some(path))) => {
                         let _ = this.update(cx, |ws, cx| {
-                            ws.engine
-                                .borrow()
-                                .scene_save_as(&path.to_string_lossy());
+                            ws.engine.borrow().scene_save_as(&path.to_string_lossy());
                             cx.notify();
                         });
                     }
@@ -1289,7 +1309,8 @@ impl EditorWorkspace {
                                 log::info!("New project '{}' in '{}' -> {}", name, parent, ok);
                                 *ws.inspector_target.borrow_mut() = InspectorTarget::None;
                                 ws.sync_all_content_browsers(cx);
-                                *ws.hierarchy_cache.borrow_mut() = ws.engine.borrow().scene_hierarchy();
+                                *ws.hierarchy_cache.borrow_mut() =
+                                    ws.engine.borrow().scene_hierarchy();
                                 cx.notify();
                             });
                         }
@@ -1316,12 +1337,15 @@ impl EditorWorkspace {
                                 log::info!("Open project '{}' -> {}", path_str, ok);
                                 *ws.inspector_target.borrow_mut() = InspectorTarget::None;
                                 ws.sync_all_content_browsers(cx);
-                                *ws.hierarchy_cache.borrow_mut() = ws.engine.borrow().scene_hierarchy();
-                                ws.layout =
-                                    load_editor_layout(ws.engine.borrow().project_directory().as_deref());
+                                *ws.hierarchy_cache.borrow_mut() =
+                                    ws.engine.borrow().scene_hierarchy();
+                                ws.layout = load_editor_layout(
+                                    ws.engine.borrow().project_directory().as_deref(),
+                                );
                                 Self::sanitize_layout(&mut ws.layout);
                                 if let Some(proj) = ws.engine.borrow().project_directory() {
-                                    let _ = load_and_apply_editor_states(&proj, &ws.engine.borrow());
+                                    let _ =
+                                        load_and_apply_editor_states(&proj, &ws.engine.borrow());
                                     let _ = ws.engine.borrow().load_game_settings();
                                 }
                                 cx.notify();
@@ -1362,21 +1386,23 @@ impl EditorWorkspace {
                 *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             }
             MenuCommand::Duplicate => {
-                let sel = self.engine.borrow().selected_entity;
-                if let Some(uid) = sel {
-                    if let Some(new_id) = self.engine.borrow_mut().duplicate_entity(uid) {
-                        *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
-                        *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
-                    }
+                let selected = self.engine.borrow().selected_entities();
+                if let Some(new_id) = self
+                    .engine
+                    .borrow_mut()
+                    .duplicate_entities(&selected)
+                    .last()
+                    .copied()
+                {
+                    *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
+                    *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
                 }
             }
             MenuCommand::DeleteSelected => {
-                let sel = self.engine.borrow().selected_entity;
-                if let Some(uid) = sel {
-                    if self.engine.borrow_mut().delete_entity(uid) {
-                        *self.inspector_target.borrow_mut() = InspectorTarget::None;
-                        *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
-                    }
+                let selected = self.engine.borrow().selected_entities();
+                if self.engine.borrow_mut().delete_entities(&selected) {
+                    *self.inspector_target.borrow_mut() = InspectorTarget::None;
+                    *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
                 }
             }
             MenuCommand::ToggleVsync => {
@@ -1386,11 +1412,17 @@ impl EditorWorkspace {
             MenuCommand::ToggleHierarchy => self.toggle_panel(PanelId::Hierarchy),
             MenuCommand::ToggleInspector => self.toggle_panel(PanelId::Inspector(0)),
             MenuCommand::ToggleBottom => {
-                if self.active_workspace().root.contains_panel(PanelId::ContentBrowser(0)) {
+                if self
+                    .active_workspace()
+                    .root
+                    .contains_panel(PanelId::ContentBrowser(0))
+                {
                     self.active_workspace_mut()
                         .root
                         .remove_panel(PanelId::ContentBrowser(0));
-                    self.active_workspace_mut().root.remove_panel(PanelId::Console);
+                    self.active_workspace_mut()
+                        .root
+                        .remove_panel(PanelId::Console);
                     self.active_workspace_mut().root.prune();
                 } else {
                     self.active_workspace_mut()
@@ -1402,14 +1434,22 @@ impl EditorWorkspace {
                 }
             }
             MenuCommand::ShowContentBrowser => {
-                if !self.active_workspace_mut().root.focus_panel(PanelId::ContentBrowser(0)) {
+                if !self
+                    .active_workspace_mut()
+                    .root
+                    .focus_panel(PanelId::ContentBrowser(0))
+                {
                     self.active_workspace_mut()
                         .root
                         .add_panel_fallback(PanelId::ContentBrowser(0));
                 }
             }
             MenuCommand::ShowConsole => {
-                if !self.active_workspace_mut().root.focus_panel(PanelId::Console) {
+                if !self
+                    .active_workspace_mut()
+                    .root
+                    .focus_panel(PanelId::Console)
+                {
                     self.active_workspace_mut()
                         .root
                         .add_panel_fallback(PanelId::Console);
@@ -1418,7 +1458,12 @@ impl EditorWorkspace {
             MenuCommand::TogglePanel(panel) => self.toggle_panel(panel),
             MenuCommand::AddInspector => {
                 let next_slot = (0..=15u8)
-                    .find(|s| !self.active_workspace().root.contains_panel(PanelId::Inspector(*s)))
+                    .find(|s| {
+                        !self
+                            .active_workspace()
+                            .root
+                            .contains_panel(PanelId::Inspector(*s))
+                    })
                     .unwrap_or(1);
                 let panel = PanelId::Inspector(next_slot);
                 let _ = self.ensure_inspector(next_slot, cx);
@@ -1667,13 +1712,17 @@ impl EditorWorkspace {
             return;
         }
         if mods.control && key == "d" && !self.is_text_input_focused(window, cx) {
-            let sel = self.engine.borrow().selected_entity;
-            if let Some(uid) = sel {
-                if let Some(new_id) = self.engine.borrow_mut().duplicate_entity(uid) {
-                    *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
-                    *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
-                    cx.notify();
-                }
+            let selected = self.engine.borrow().selected_entities();
+            if let Some(new_id) = self
+                .engine
+                .borrow_mut()
+                .duplicate_entities(&selected)
+                .last()
+                .copied()
+            {
+                *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
+                *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
+                cx.notify();
             }
             return;
         }
@@ -1692,10 +1741,21 @@ impl EditorWorkspace {
                 || cam_dragging
                 || matches!(
                     key,
-                    "w" | "a" | "s" | "d" | "shift" | "lshift" | "control" | "lctrl" | "alt" | "lalt" | "space"
+                    "w" | "a"
+                        | "s"
+                        | "d"
+                        | "shift"
+                        | "lshift"
+                        | "control"
+                        | "lctrl"
+                        | "alt"
+                        | "lalt"
+                        | "space"
                 )
             {
-                self.engine.borrow().inject_key(sdl_code, true, mod_mask, false);
+                self.engine
+                    .borrow()
+                    .inject_key(sdl_code, true, mod_mask, false);
             }
         }
         if nav_mode == 1 && cam_dragging {
@@ -1756,13 +1816,11 @@ impl EditorWorkspace {
                     cx.notify();
                 }
                 "delete" => {
-                    let sel = self.engine.borrow().selected_entity;
-                    if let Some(uid) = sel {
-                        if self.engine.borrow_mut().delete_entity(uid) {
-                            *self.inspector_target.borrow_mut() = InspectorTarget::None;
-                            *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
-                            cx.notify();
-                        }
+                    let selected = self.engine.borrow().selected_entities();
+                    if self.engine.borrow_mut().delete_entities(&selected) {
+                        *self.inspector_target.borrow_mut() = InspectorTarget::None;
+                        *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
+                        cx.notify();
                     }
                 }
                 _ => {}
@@ -1770,19 +1828,16 @@ impl EditorWorkspace {
         }
     }
 
-    fn on_global_key_up(
-        &mut self,
-        ev: &KeyUpEvent,
-        window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
+    fn on_global_key_up(&mut self, ev: &KeyUpEvent, window: &mut Window, _cx: &mut Context<Self>) {
         if self.is_modal_active() || self.is_text_input_focused(window, _cx) {
             return;
         }
         let key = ev.keystroke.key.as_str();
         if let Some(sdl_code) = gpui_key_to_sdl(key) {
             let mod_mask = gpui_mods_to_sdl(&ev.keystroke.modifiers);
-            self.engine.borrow().inject_key(sdl_code, false, mod_mask, false);
+            self.engine
+                .borrow()
+                .inject_key(sdl_code, false, mod_mask, false);
         }
     }
 
@@ -1818,10 +1873,9 @@ impl EditorWorkspace {
             PanelId::Network => cached_full_view(&self.network_panel),
             PanelId::AssetRegistry => cached_full_view(&self.asset_registry_panel),
             PanelId::AnimTimeline => {
-                if let Some(h) = self
-                    .active_asset_editor_handle()
-                    .filter(|h| self.asset_editors.borrow().contains_key(h) && self.is_timeline_asset_type(*h))
-                {
+                if let Some(h) = self.active_asset_editor_handle().filter(|h| {
+                    self.asset_editors.borrow().contains_key(h) && self.is_timeline_asset_type(*h)
+                }) {
                     self.last_anim_timeline_handle = Some(h);
                     self.anim_timeline_panel
                         .update(cx, |tl, _| tl.set_target_handle(Some(h)));
@@ -1887,16 +1941,8 @@ impl EditorWorkspace {
                         let axis_val = *axis;
                         let splitter = div()
                             .id(("dock-split", path.len() * 100 + i))
-                            .when(is_h, |d| {
-                                d.w(px(4.0))
-                                    .h_full()
-                                    .cursor_ew_resize()
-                            })
-                            .when(!is_h, |d| {
-                                d.h(px(4.0))
-                                    .w_full()
-                                    .cursor_ns_resize()
-                            })
+                            .when(is_h, |d| d.w(px(4.0)).h_full().cursor_ew_resize())
+                            .when(!is_h, |d| d.h(px(4.0)).w_full().cursor_ns_resize())
                             .rounded(px(2.0))
                             .bg(c(BG))
                             .hover(|s| s.bg(c(BORDER_STRONG)))
@@ -2244,7 +2290,9 @@ impl Render for EditorWorkspace {
         self.modal_blocking.set(self.is_modal_active());
 
         let mut open_panels = Vec::new();
-        self.active_workspace().root.collect_panels(&mut open_panels);
+        self.active_workspace()
+            .root
+            .collect_panels(&mut open_panels);
         for fp in self.floating_windows.keys().copied() {
             if !open_panels.contains(&fp) {
                 open_panels.push(fp);
@@ -2296,7 +2344,8 @@ impl Render for EditorWorkspace {
         let root_node = self.active_workspace().root.clone();
         let dock_el = self.render_dock_node(&root_node, Vec::new(), window, cx);
         let status_bar_el = cached_status_bar_view(&self.status_bar_panel);
-        self.has_floating_windows.set(!self.floating_windows.is_empty());
+        self.has_floating_windows
+            .set(!self.floating_windows.is_empty());
         let overlay_el = self
             .overlay_layer
             .clone()
@@ -2384,23 +2433,47 @@ impl Render for EditorWorkspace {
                                 .justify_end()
                                 .gap_2()
                                 .child(
-                                    ui_button("dirty-close-cancel", "Cancel", ButtonVariant::Ghost, ButtonSize::Sm, None)
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    ui_button(
+                                        "dirty-close-cancel",
+                                        "Cancel",
+                                        ButtonVariant::Ghost,
+                                        ButtonSize::Sm,
+                                        None,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.pending_close_asset = None;
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    ui_button("dirty-close-discard", "Discard", ButtonVariant::Destructive, ButtonSize::Sm, None)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    ui_button(
+                                        "dirty-close-discard",
+                                        "Discard",
+                                        ButtonVariant::Destructive,
+                                        ButtonSize::Sm,
+                                        None,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             this.close_asset_editor_tab(ah, false, cx);
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    ui_button("dirty-close-save", "Save & Close", ButtonVariant::Primary, ButtonSize::Sm, None)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    ui_button(
+                                        "dirty-close-save",
+                                        "Save & Close",
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Sm,
+                                        None,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             this.close_asset_editor_tab(ah, true, cx);
-                                        })),
+                                        },
+                                    )),
                                 ),
                         ),
                 )
@@ -2424,7 +2497,12 @@ impl Render for EditorWorkspace {
                 let mod_mask = gpui_mods_to_sdl(&ev.modifiers);
                 let eng = this.engine.borrow();
                 eng.inject_key(0x4000_00E1_u32 as i32, ev.modifiers.shift, mod_mask, false);
-                eng.inject_key(0x4000_00E0_u32 as i32, ev.modifiers.control, mod_mask, false);
+                eng.inject_key(
+                    0x4000_00E0_u32 as i32,
+                    ev.modifiers.control,
+                    mod_mask,
+                    false,
+                );
                 eng.inject_key(0x4000_00E2_u32 as i32, ev.modifiers.alt, mod_mask, false);
             }))
             .on_mouse_down(
@@ -2496,6 +2574,7 @@ impl Render for EditorWorkspace {
                             icon: tdrag.panel.icon(),
                             label: tdrag.panel.title(),
                             count: 1,
+                            asset_paths: Vec::new(),
                             asset_path: None,
                         });
                         this.active_tab_drag = Some(tdrag);
@@ -2519,7 +2598,11 @@ impl Render for EditorWorkspace {
                     let _ = handle_global_scrollbar_mouse_up(cx);
                     {
                         let mut ov = this.overlay.borrow_mut();
-                        if ov.drag_ghost.as_ref().is_some_and(|g| g.asset_path.is_some()) {
+                        if ov
+                            .drag_ghost
+                            .as_ref()
+                            .is_some_and(|g| g.asset_path.is_some())
+                        {
                             ov.drag_ghost = None;
                         }
                     }
@@ -2545,7 +2628,8 @@ impl Render for EditorWorkspace {
                                     let panel = tdrag.panel;
                                     let ws = this.active_workspace_mut();
                                     let mut next_gid = ws.root.max_group_id() + 1;
-                                    ws.root.move_panel_to(panel, target_gid, zone, &mut next_gid);
+                                    ws.root
+                                        .move_panel_to(panel, target_gid, zone, &mut next_gid);
                                     ws.root.prune();
                                 }
                                 Some(DockDropTarget::Root(zone)) => {

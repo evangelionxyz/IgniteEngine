@@ -84,7 +84,8 @@ pub struct IgniteCameraState {
 pub type IgniteLogCallback = Option<unsafe extern "C" fn(level: c_int, message: *const c_char)>;
 /// Optional callback invoked when viewport entity selection changes; `uuid` identifies the entity
 /// and `is_multi_select` reports whether the change is part of multi-selection.
-pub type IgniteEntitySelectedCallback = Option<unsafe extern "C" fn(uuid: u64, is_multi_select: bool)>;
+pub type IgniteEntitySelectedCallback =
+    Option<unsafe extern "C" fn(uuid: u64, is_multi_select: bool)>;
 /// Optional callback invoked when the viewport gizmo operation changes; `op` is its native enum value.
 pub type IgniteGizmoOperationChangedCallback = Option<unsafe extern "C" fn(op: c_int)>;
 
@@ -215,6 +216,8 @@ unsafe extern "C" {
     pub fn Ignite_Viewport_SyncClearSelection();
     /// Returns the selected entity UUID, or zero when none is selected.
     pub fn Ignite_Viewport_GetSelectedEntity() -> u64;
+    /// Enables host-managed selection while keeping native camera/gizmo input active.
+    pub fn Ignite_Viewport_SetExternalSelectionManaged(enabled: bool);
     /// Registers or clears the viewport entity-selection callback.
     /// The callback may be invoked after this call; keep its code available until replaced or engine shutdown. Pass `None` to clear it.
     pub fn Ignite_Viewport_SetEntitySelectedCallback(callback: IgniteEntitySelectedCallback);
@@ -240,7 +243,9 @@ unsafe extern "C" {
     pub fn Ignite_Viewport_GetSnapValue(op: c_int) -> f32;
     /// Registers or clears the gizmo-operation callback.
     /// The callback may be invoked after this call; keep its code available until replaced or engine shutdown. Pass `None` to clear it.
-    pub fn Ignite_Viewport_SetGizmoOperationChangedCallback(callback: IgniteGizmoOperationChangedCallback);
+    pub fn Ignite_Viewport_SetGizmoOperationChangedCallback(
+        callback: IgniteGizmoOperationChangedCallback,
+    );
     /// Reports whether the editor gizmo is currently in use.
     pub fn Ignite_Viewport_IsGizmoBeingUsed() -> bool;
 
@@ -290,15 +295,26 @@ unsafe extern "C" {
     /// Creates an entity under the specified parent and returns its UUID.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_Entity_Create(name: *const c_char, parent_uuid: u64) -> u64;
-    /// Deletes the specified entity.
+    /// Deletes the specified entity with undo support.
     pub fn Ignite_Entity_Delete(uuid: u64) -> bool;
+    /// Deletes selected entity roots in a single undoable operation.
+    /// When `count` is nonzero, `uuids` must reference at least `count` values.
+    pub fn Ignite_Entity_DeleteBatch(uuids: *const u64, count: u32) -> bool;
     /// Renames the specified entity.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_Entity_Rename(uuid: u64, new_name: *const c_char) -> bool;
     /// Moves an entity under a new parent entity.
     pub fn Ignite_Entity_Reparent(entity_uuid: u64, new_parent_uuid: u64) -> bool;
-    /// Duplicates the specified entity and returns the new UUID.
+    /// Duplicates the specified entity and returns the new engine-generated UUID.
     pub fn Ignite_Entity_Duplicate(uuid: u64) -> u64;
+    /// Duplicates selected hierarchy roots as one undoable operation.
+    /// Non-null input/output pointers must be valid for the supplied counts.
+    pub fn Ignite_Entity_DuplicateBatch(
+        uuids: *const u64,
+        count: u32,
+        out_uuids: *mut u64,
+        out_capacity: u32,
+    ) -> u32;
     /// Sets whether an entity is active.
     pub fn Ignite_Entity_SetActive(uuid: u64, active: bool) -> bool;
     /// Sets an entity transform from position, rotation, and scale components.
@@ -522,7 +538,12 @@ unsafe extern "C" {
     /// Unregisters the external window id for the window.
     pub fn Ignite_Window_UnregisterExternalWindowID(sdl_window_id: u32);
     /// Injects the key event for the input system.
-    pub fn Ignite_Input_InjectKeyEvent(sdl_keycode: c_int, is_down: bool, mod_mask: u16, repeat: bool);
+    pub fn Ignite_Input_InjectKeyEvent(
+        sdl_keycode: c_int,
+        is_down: bool,
+        mod_mask: u16,
+        repeat: bool,
+    );
     /// Injects the mouse button for the input system.
     pub fn Ignite_Input_InjectMouseButton(button: c_int, is_down: bool, x: f32, y: f32);
     /// Injects the mouse move for the input system.
@@ -560,7 +581,11 @@ unsafe extern "C" {
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_Scene_CreateEntityPreset(preset_type: *const c_char, parent_uuid: u64) -> u64;
     /// Reorders an entity relative to a target entity.
-    pub fn Ignite_Scene_ReorderRelativeTo(entity_uuid: u64, target_uuid: u64, drop_pos: c_int) -> bool;
+    pub fn Ignite_Scene_ReorderRelativeTo(
+        entity_uuid: u64,
+        target_uuid: u64,
+        drop_pos: c_int,
+    ) -> bool;
     /// Reorders the UUID array as a batch relative to a target entity.
     /// Non-null input pointers must reference readable memory for the duration of the call.
     /// When `count` is nonzero, the UUID pointer must reference at least `count` readable values.
@@ -588,7 +613,10 @@ unsafe extern "C" {
     /// Creates a prefab from an entity and returns the resulting path.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     /// The returned string is borrowed engine-owned storage; do not free it, and copy it before a later call can replace its backing buffer.
-    pub fn Ignite_Prefab_CreateFromEntity(entity_uuid: u64, dest_dir: *const c_char) -> *const c_char;
+    pub fn Ignite_Prefab_CreateFromEntity(
+        entity_uuid: u64,
+        dest_dir: *const c_char,
+    ) -> *const c_char;
     /// Applies entity changes to its prefab asset.
     pub fn Ignite_Prefab_Apply(entity_uuid: u64) -> bool;
     /// Reverts an entity to its prefab asset state.
@@ -607,7 +635,11 @@ unsafe extern "C" {
     pub fn Ignite_Camera_SetSettingsJson(json: *const c_char) -> bool;
     /// Drops an asset into the viewport at screen coordinates and returns the created entity UUID.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
-    pub fn Ignite_Viewport_DropAsset(asset_path: *const c_char, screen_x: f32, screen_y: f32) -> u64;
+    pub fn Ignite_Viewport_DropAsset(
+        asset_path: *const c_char,
+        screen_x: f32,
+        screen_y: f32,
+    ) -> u64;
     /// Reports whether the game viewport has a primary camera.
     pub fn Ignite_GameViewport_HasPrimaryCamera() -> bool;
     /// Selects whether the game viewport uses its primary camera.
@@ -624,7 +656,8 @@ unsafe extern "C" {
     /// Writes game viewport shared-surface metadata to `out_info`.
     /// `out_info` must point to writable `IgniteSharedSurfaceInfo` storage.
     /// The reported native handles are opaque shared-surface handles; use the associated metadata as returned.
-    pub fn Ignite_GameViewport_GetSharedSurfaceInfo(out_info: *mut IgniteSharedSurfaceInfo) -> bool;
+    pub fn Ignite_GameViewport_GetSharedSurfaceInfo(out_info: *mut IgniteSharedSurfaceInfo)
+    -> bool;
 
     // M4 Render Settings, Scalability, Shaders & GI Extensions
     /// Returns scene renderer settings as JSON.
@@ -691,7 +724,11 @@ unsafe extern "C" {
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_Network_SendChat(message: *const c_char) -> bool;
     /// Configures simulated network latency, packet loss, and jitter.
-    pub fn Ignite_Network_SetSimulation(latency_ms: f32, packet_loss_pct: f32, jitter_ms: f32) -> bool;
+    pub fn Ignite_Network_SetSimulation(
+        latency_ms: f32,
+        packet_loss_pct: f32,
+        jitter_ms: f32,
+    ) -> bool;
     /// Returns editor undo history as JSON.
     /// The returned string is borrowed engine-owned storage; do not free it, and copy it before a later call can replace its backing buffer.
     pub fn Ignite_Editor_GetUndoHistoryJson() -> *const c_char;
@@ -708,7 +745,11 @@ unsafe extern "C" {
     ) -> c_int;
     /// Creates an asset of the supplied type in the destination directory.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
-    pub fn Ignite_Asset_Create(asset_type: *const c_char, dest_dir: *const c_char, name: *const c_char) -> u64;
+    pub fn Ignite_Asset_Create(
+        asset_type: *const c_char,
+        dest_dir: *const c_char,
+        name: *const c_char,
+    ) -> u64;
     /// Duplicates the specified asset.
     pub fn Ignite_Asset_Duplicate(handle: u64) -> u64;
     /// Deletes the specified asset.
@@ -733,7 +774,11 @@ unsafe extern "C" {
     pub fn Ignite_Importer_InspectFile(filepath: *const c_char) -> *const c_char;
     /// Imports a mesh using the supplied options JSON.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
-    pub fn Ignite_Importer_ImportMesh(source_path: *const c_char, dest_dir: *const c_char, options_json: *const c_char) -> bool;
+    pub fn Ignite_Importer_ImportMesh(
+        source_path: *const c_char,
+        dest_dir: *const c_char,
+        options_json: *const c_char,
+    ) -> bool;
 
     // M7 Generic Component JSON Inspector Extensions
     /// Reports whether the specified entity has the component type.
@@ -746,7 +791,12 @@ unsafe extern "C" {
     pub fn Ignite_Component_SetJson(uuid: u64, component_type: c_int, json: *const c_char) -> bool;
     /// Runs a component-specific action with optional JSON arguments.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
-    pub fn Ignite_Component_Action(uuid: u64, component_type: c_int, action: *const c_char, arg_json: *const c_char) -> bool;
+    pub fn Ignite_Component_Action(
+        uuid: u64,
+        component_type: c_int,
+        action: *const c_char,
+        arg_json: *const c_char,
+    ) -> bool;
 
     // M8/M9 Hosted Asset Editors API
     /// Opens the asset editor for the specified asset handle.
@@ -763,7 +813,11 @@ unsafe extern "C" {
     pub fn Ignite_AssetEditor_SetStateJson(handle: u64, json: *const c_char) -> bool;
     /// Runs an action in the hosted asset editor with a JSON payload.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
-    pub fn Ignite_AssetEditor_Action(handle: u64, action: *const c_char, payload_json: *const c_char) -> bool;
+    pub fn Ignite_AssetEditor_Action(
+        handle: u64,
+        action: *const c_char,
+        payload_json: *const c_char,
+    ) -> bool;
     /// Undoes the latest change in the hosted asset editor.
     pub fn Ignite_AssetEditor_Undo(handle: u64) -> bool;
     /// Redoes the next change in the hosted asset editor.
@@ -776,7 +830,10 @@ unsafe extern "C" {
     /// Writes asset-editor preview shared-surface metadata to `out_info`.
     /// `out_info` must point to writable `IgniteSharedSurfaceInfo` storage.
     /// The reported native handles are opaque shared-surface handles; use the associated metadata as returned.
-    pub fn Ignite_AssetEditor_GetPreviewSurfaceInfo(handle: u64, out_info: *mut IgniteSharedSurfaceInfo) -> bool;
+    pub fn Ignite_AssetEditor_GetPreviewSurfaceInfo(
+        handle: u64,
+        out_info: *mut IgniteSharedSurfaceInfo,
+    ) -> bool;
     /// Forwards a preview input event to the hosted asset editor.
     pub fn Ignite_AssetEditor_PreviewInput(
         handle: u64,

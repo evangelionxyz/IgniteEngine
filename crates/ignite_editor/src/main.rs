@@ -7,6 +7,7 @@ mod engine;
 mod floating_window;
 mod layout_persistence;
 mod panels;
+mod selection;
 mod theme;
 mod ui;
 mod workspace;

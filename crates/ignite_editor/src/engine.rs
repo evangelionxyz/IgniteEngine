@@ -16,6 +16,8 @@ use gpui::WindowsSharedSurface;
 use ignite_engine_sys::*;
 use serde::Deserialize;
 
+use crate::selection::SelectionState;
+
 #[derive(Clone, Debug)]
 /// Event delivered from a native engine callback to the editor event loop.
 pub enum EngineCallbackEvent {
@@ -137,6 +139,25 @@ pub fn count_entities_in_tree(nodes: &[HierarchyNodeJson]) -> usize {
         .iter()
         .map(|n| 1 + count_entities_in_tree(&n.children))
         .sum()
+}
+
+/// Returns all nonzero entity UUIDs in the hierarchy's depth-first display order.
+///
+/// Both hierarchy rows and viewport picking use this order so Shift selection
+/// produces the same ranges regardless of which surface receives the click.
+pub fn hierarchy_entity_order(nodes: &[HierarchyNodeJson]) -> Vec<u64> {
+    fn append(nodes: &[HierarchyNodeJson], out: &mut Vec<u64>) {
+        for node in nodes {
+            if node.raw_id != 0 {
+                out.push(node.raw_id);
+            }
+            append(&node.children, out);
+        }
+    }
+
+    let mut order = Vec::new();
+    append(nodes, &mut order);
+    order
 }
 
 /// Maps a component display/type name to the native component identifier.
@@ -300,7 +321,10 @@ fn format_local_hhmmss() -> String {
         milliseconds: 0,
     };
     unsafe { GetLocalTime(&mut st) };
-    format!("{:02}:{:02}:{:02}.{:03}", st.hour, st.minute, st.second, st.milliseconds)
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        st.hour, st.minute, st.second, st.milliseconds
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -358,7 +382,10 @@ impl AssetRegistryCache {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let loaded = item.get("loaded").and_then(|v| v.as_bool()).unwrap_or(false);
+            let loaded = item
+                .get("loaded")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
 
             let idx = self.entries.len();
             self.by_handle.insert(handle, idx);
@@ -423,6 +450,7 @@ pub struct EngineBridge {
     pub logs: VecDeque<LogEntry>,
     pub logs_revision: u64,
     pub selected_entity: Option<u64>,
+    selection: SelectionState<u64>,
     pub gizmo_op: i32,
     pub gizmo_mode: i32,
     pub snap_enabled: bool,
@@ -463,6 +491,7 @@ impl EngineBridge {
             unsafe {
                 Ignite_Viewport_SetEntitySelectedCallback(Some(on_native_entity_selected));
                 Ignite_Viewport_SetGizmoOperationChangedCallback(Some(on_native_gizmo_changed));
+                Ignite_Viewport_SetExternalSelectionManaged(true);
                 Ignite_Camera_SetNavigationMode(1); // Fly is the default (Alt + drag orbits selection)
             }
         }
@@ -473,6 +502,7 @@ impl EngineBridge {
             logs: VecDeque::with_capacity(512),
             logs_revision: 0,
             selected_entity: None,
+            selection: SelectionState::default(),
             gizmo_op: unsafe {
                 if initialized {
                     Ignite_Viewport_GetGizmoOperation()
@@ -642,8 +672,41 @@ impl EngineBridge {
                     self.logs_revision = self.logs_revision.wrapping_add(1);
                     logs_changed = true;
                 }
-                EngineCallbackEvent::EntitySelected { uuid, .. } => {
-                    self.selected_entity = if uuid == 0 { None } else { Some(uuid) };
+                EngineCallbackEvent::EntitySelected { uuid, multi_select } => {
+                    if multi_select {
+                        let capacity = unsafe { Ignite_Viewport_GetSelectedEntityCount() } as usize;
+                        let mut native = vec![0u64; capacity];
+                        let count = unsafe {
+                            Ignite_Viewport_GetSelectedEntities(
+                                native.as_mut_ptr(),
+                                native.len() as u32,
+                            )
+                        } as usize;
+                        native.truncate(count.min(native.len()));
+                        let native = native.as_slice();
+                        let native_set: std::collections::HashSet<u64> =
+                            native.iter().copied().collect();
+                        let mut ordered: Vec<u64> = self
+                            .selection
+                            .selected()
+                            .iter()
+                            .copied()
+                            .filter(|id| native_set.contains(id))
+                            .collect();
+                        for &id in native {
+                            if !ordered.contains(&id) {
+                                ordered.push(id);
+                            }
+                        }
+                        if uuid != 0 && native_set.contains(&uuid) {
+                            ordered.retain(|id| *id != uuid);
+                            ordered.push(uuid);
+                        }
+                        self.selection.replace(ordered);
+                    } else {
+                        self.selection.set_single((uuid != 0).then_some(uuid));
+                    }
+                    self.selected_entity = self.selection.primary().copied();
                     picked_entity = Some(uuid);
                     ui_dirty = true;
                 }
@@ -743,7 +806,7 @@ impl EngineBridge {
         let Ok(c_dir) = CString::new(parent_dir) else {
             return false;
         };
-        self.selected_entity = None;
+        self.clear_selection_state();
         self.invalidate_asset_registry_cache();
         self.initialized && unsafe { Ignite_Project_New(c_name.as_ptr(), c_dir.as_ptr()) }
     }
@@ -753,7 +816,7 @@ impl EngineBridge {
         let Ok(c_path) = CString::new(filepath) else {
             return false;
         };
-        self.selected_entity = None;
+        self.clear_selection_state();
         self.invalidate_asset_registry_cache();
         self.initialized && unsafe { Ignite_Project_Open(c_path.as_ptr()) }
     }
@@ -766,7 +829,7 @@ impl EngineBridge {
     /// Closes the project and clears cached selection and asset state.
     pub fn project_close(&mut self) {
         if self.initialized {
-            self.selected_entity = None;
+            self.clear_selection_state();
             self.invalidate_asset_registry_cache();
             unsafe { Ignite_Project_Close() };
         }
@@ -783,7 +846,7 @@ impl EngineBridge {
     // ---- Scene ----
     /// Creates a new empty scene and clears the current entity selection.
     pub fn scene_new(&mut self) -> bool {
-        self.selected_entity = None;
+        self.clear_selection_state();
         self.initialized && unsafe { Ignite_Scene_New() }
     }
 
@@ -792,7 +855,7 @@ impl EngineBridge {
         let Ok(c_path) = CString::new(filepath) else {
             return false;
         };
-        self.selected_entity = None;
+        self.clear_selection_state();
         self.initialized && unsafe { Ignite_Scene_Open(c_path.as_ptr()) }
     }
 
@@ -967,48 +1030,73 @@ impl EngineBridge {
     }
 
     // ---- Selection & Entities ----
-    /// Performs viewport picking and returns the selected native entity UUID.
-    pub fn pick_entity(&mut self, x: f32, y: f32, double_click: bool, shift: bool) -> u64 {
+    /// Resolves the entity under the viewport cursor without changing selection.
+    ///
+    /// `precise_pick` bypasses the usual parent-group preference for modified
+    /// clicks; callers apply the returned UUID through the shared selection model.
+    pub fn pick_entity(&self, x: f32, y: f32, double_click: bool, precise_pick: bool) -> u64 {
         if !self.initialized {
             return 0;
         }
-        let uuid = unsafe {
+        unsafe {
             Ignite_Viewport_PickEntity(
                 x,
                 y,
                 self.viewport_width,
                 self.viewport_height,
                 double_click,
-                shift,
+                precise_pick,
             )
-        };
-        if shift {
-            if uuid != 0 {
-                if unsafe { Ignite_Viewport_IsEntitySelected(uuid) } {
-                    unsafe { Ignite_Viewport_DeselectEntityFromViewport(uuid) };
-                } else {
-                    unsafe { Ignite_Viewport_AddEntityToSelectionFromViewport(uuid) };
-                }
-            }
-        } else if uuid == 0 {
-            unsafe { Ignite_Viewport_ClearSelectionFromViewport() };
-        } else {
-            unsafe { Ignite_Viewport_SelectSingleEntityFromViewport(uuid) };
         }
-        let active = unsafe { Ignite_Viewport_GetSelectedEntity() };
-        self.selected_entity = if active == 0 { None } else { Some(active) };
-        active
     }
 
-    /// Selects one optional entity and synchronizes the cached selection state.
+    /// Selects one optional entity and synchronizes native viewport selection.
     pub fn select_entity(&mut self, uuid: Option<u64>) {
-        self.selected_entity = uuid;
+        self.selection.set_single(uuid.filter(|id| *id != 0));
+        self.selected_entity = self.selection.primary().copied();
+        self.sync_native_selection();
+    }
+
+    /// Applies Shift-range, Ctrl-toggle, or plain-click selection in `order`.
+    ///
+    /// The same method is used by hierarchy rows and viewport picking so both
+    /// surfaces always update the shared selection and gizmo together.
+    pub fn select_entity_with_modifiers(
+        &mut self,
+        uuid: Option<u64>,
+        control: bool,
+        shift: bool,
+        order: &[u64],
+    ) -> Vec<u64> {
+        self.selection
+            .select_click(uuid.filter(|id| *id != 0), control, shift, order);
+        self.selected_entity = self.selection.primary().copied();
+        self.sync_native_selection();
+        self.selection.selected().to_vec()
+    }
+
+    /// Returns the UUID anchoring the next Shift-range selection.
+    pub fn selection_anchor(&self) -> Option<u64> {
+        self.selection.anchor().copied()
+    }
+
+    fn clear_selection_state(&mut self) {
+        self.selection.clear();
+        self.selected_entity = None;
+        self.sync_native_selection();
+    }
+
+    fn sync_native_selection(&self) {
         if !self.initialized {
             return;
         }
-        match uuid {
-            Some(id) if id != 0 => unsafe { Ignite_Viewport_SyncSingleSelection(id) },
-            _ => unsafe { Ignite_Viewport_SyncClearSelection() },
+        let selected = self.selection.selected();
+        if selected.is_empty() {
+            unsafe { Ignite_Viewport_SyncClearSelection() };
+        } else {
+            unsafe {
+                Ignite_Viewport_SyncSelectedEntities(selected.as_ptr(), selected.len() as u32)
+            };
         }
     }
 
@@ -1024,30 +1112,50 @@ impl EngineBridge {
         }
     }
 
-    /// Deletes an entity and reports whether the native operation succeeded.
+    /// Deletes one entity using the same undoable native batch command as multi-delete.
     pub fn delete_entity(&mut self, uuid: u64) -> bool {
-        if !self.initialized {
+        self.delete_entities(&[uuid])
+    }
+
+    /// Deletes selected entity roots as one undoable operation.
+    pub fn delete_entities(&mut self, uuids: &[u64]) -> bool {
+        if !self.initialized || uuids.is_empty() {
             return false;
         }
-        let ok = unsafe { Ignite_Entity_Delete(uuid) };
-        if ok && self.selected_entity == Some(uuid) {
-            self.selected_entity = None;
+        let ok = unsafe { Ignite_Entity_DeleteBatch(uuids.as_ptr(), uuids.len() as u32) };
+        if ok {
+            self.clear_selection_state();
         }
         ok
     }
 
-    /// Duplicates an entity and returns the duplicate's UUID on success.
+    /// Duplicates one entity and returns the new engine-generated UUID.
     pub fn duplicate_entity(&mut self, uuid: u64) -> Option<u64> {
-        if !self.initialized {
-            return None;
+        self.duplicate_entities(&[uuid]).into_iter().next()
+    }
+
+    /// Duplicates selected entity roots as one undoable operation.
+    ///
+    /// UUID allocation and subtree cloning are performed by the native engine.
+    pub fn duplicate_entities(&mut self, uuids: &[u64]) -> Vec<u64> {
+        if !self.initialized || uuids.is_empty() {
+            return Vec::new();
         }
-        let new_id = unsafe { Ignite_Entity_Duplicate(uuid) };
-        if new_id != 0 {
-            self.select_entity(Some(new_id));
-            Some(new_id)
-        } else {
-            None
+        let mut output = vec![0u64; uuids.len()];
+        let count = unsafe {
+            Ignite_Entity_DuplicateBatch(
+                uuids.as_ptr(),
+                uuids.len() as u32,
+                output.as_mut_ptr(),
+                output.len() as u32,
+            )
+        } as usize;
+        output.truncate(count.min(output.len()));
+        output.retain(|id| *id != 0);
+        if !output.is_empty() {
+            self.select_entities(&output);
         }
+        output
     }
 
     /// Changes an entity's display name.
@@ -1123,9 +1231,7 @@ impl EngineBridge {
         ortho_size: f32,
     ) -> bool {
         let ok = self.initialized
-            && unsafe {
-                Ignite_Entity_SetCamera(uuid, is_perspective, fov, near, far, ortho_size)
-            };
+            && unsafe { Ignite_Entity_SetCamera(uuid, is_perspective, fov, near, far, ortho_size) };
         if ok {
             self.mark_hierarchy_dirty();
         }
@@ -1195,16 +1301,8 @@ impl EngineBridge {
         let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetSpotLight(
-                    uuid,
-                    color[0],
-                    color[1],
-                    color[2],
-                    color[3],
-                    intensity,
-                    range,
-                    inner_cone,
-                    outer_cone,
-                    enabled,
+                    uuid, color[0], color[1], color[2], color[3], intensity, range, inner_cone,
+                    outer_cone, enabled,
                 )
             };
         if ok {
@@ -1257,13 +1355,7 @@ impl EngineBridge {
     }
 
     /// Updates the 2D circle renderer on an entity.
-    pub fn set_circle_2d(
-        &self,
-        uuid: u64,
-        color: [f32; 4],
-        thickness: f32,
-        fade: f32,
-    ) -> bool {
+    pub fn set_circle_2d(&self, uuid: u64, color: [f32; 4], thickness: f32, fade: f32) -> bool {
         let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetCircle2D(
@@ -1569,31 +1661,17 @@ impl EngineBridge {
         ok
     }
 
-    /// Returns all selected entity UUIDs in the active scene.
+    /// Returns all selected entity UUIDs in stable selection order.
     pub fn selected_entities(&self) -> Vec<u64> {
-        if !self.initialized {
-            return self.selected_entity.into_iter().collect();
-        }
-        let mut buf = [0u64; 128];
-        let count = unsafe { Ignite_Viewport_GetSelectedEntities(buf.as_mut_ptr(), 128) } as usize;
-        if count == 0 {
-            self.selected_entity.into_iter().collect()
-        } else {
-            buf[..count.min(128)].to_vec()
-        }
+        self.selection.selected().to_vec()
     }
 
     /// Replaces the scene selection with the supplied entity UUIDs.
     pub fn select_entities(&mut self, uuids: &[u64]) {
-        self.selected_entity = uuids.last().copied();
-        if !self.initialized {
-            return;
-        }
-        if uuids.is_empty() {
-            unsafe { Ignite_Viewport_SyncClearSelection() };
-        } else {
-            unsafe { Ignite_Viewport_SyncSelectedEntities(uuids.as_ptr(), uuids.len() as u32) };
-        }
+        self.selection
+            .replace(uuids.iter().copied().filter(|id| *id != 0));
+        self.selected_entity = self.selection.primary().copied();
+        self.sync_native_selection();
     }
 
     /// Moves the editor camera to frame a world-space target position.
@@ -1670,7 +1748,8 @@ impl EngineBridge {
 
     /// Moves an entity relative to a sibling or into the target hierarchy node.
     pub fn reorder_relative_to(&self, entity_uuid: u64, target_uuid: u64, drop_pos: i32) -> bool {
-        self.initialized && unsafe { Ignite_Scene_ReorderRelativeTo(entity_uuid, target_uuid, drop_pos) }
+        self.initialized
+            && unsafe { Ignite_Scene_ReorderRelativeTo(entity_uuid, target_uuid, drop_pos) }
     }
 
     /// Reorders a group of entities relative to one hierarchy target.
@@ -1717,7 +1796,7 @@ impl EngineBridge {
     pub fn ungroup_folder(&mut self, folder_uuid: u64) -> bool {
         let ok = self.initialized && unsafe { Ignite_Scene_UngroupFolder(folder_uuid) };
         if ok && self.selected_entity == Some(folder_uuid) {
-            self.selected_entity = None;
+            self.clear_selection_state();
         }
         ok
     }
@@ -1742,7 +1821,8 @@ impl EngineBridge {
     /// Saves an entity subtree as a prefab asset in the destination directory.
     pub fn create_prefab_from_entity(&self, entity_uuid: u64, dest_dir: &str) -> Option<String> {
         let c_dir = CString::new(dest_dir).ok()?;
-        let res = cstr_to_string(unsafe { Ignite_Prefab_CreateFromEntity(entity_uuid, c_dir.as_ptr()) });
+        let res =
+            cstr_to_string(unsafe { Ignite_Prefab_CreateFromEntity(entity_uuid, c_dir.as_ptr()) });
         if res.is_some() {
             self.invalidate_asset_registry_cache();
         }
@@ -1788,7 +1868,9 @@ impl EngineBridge {
 
     /// Applies editor camera settings from JSON.
     pub fn set_camera_settings_json(&self, v: &serde_json::Value) -> bool {
-        let Ok(c_str) = CString::new(v.to_string()) else { return false };
+        let Ok(c_str) = CString::new(v.to_string()) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_Camera_SetSettingsJson(c_str.as_ptr()) }
     }
 
@@ -1876,7 +1958,9 @@ impl EngineBridge {
 
     /// Applies scene-render settings supplied by the editor UI.
     pub fn set_render_settings_json(&self, v: &serde_json::Value) -> bool {
-        let Ok(c_str) = CString::new(v.to_string()) else { return false };
+        let Ok(c_str) = CString::new(v.to_string()) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_SceneRenderer_SetSettingsJson(c_str.as_ptr()) }
     }
 
@@ -1901,13 +1985,19 @@ impl EngineBridge {
 
     /// Requests recompilation of one shader by name or path.
     pub fn recompile_shader(&self, name_or_path: &str) -> bool {
-        let Ok(c_str) = CString::new(name_or_path) else { return false };
+        let Ok(c_str) = CString::new(name_or_path) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_Shader_Recompile(c_str.as_ptr()) }
     }
 
     /// Requests recompilation of all known shaders and returns the native result.
     pub fn recompile_all_shaders(&self) -> i32 {
-        if self.initialized { unsafe { Ignite_Shader_RecompileAll() } } else { 0 }
+        if self.initialized {
+            unsafe { Ignite_Shader_RecompileAll() }
+        } else {
+            0
+        }
     }
 
     /// Starts baking global-illumination data for the current scene.
@@ -1941,7 +2031,11 @@ impl EngineBridge {
 
     /// Returns the most recently calculated engine frame rate.
     pub fn last_fps(&self) -> f32 {
-        if self.initialized { unsafe { Ignite_Engine_GetLastFPS() } } else { 0.0 }
+        if self.initialized {
+            unsafe { Ignite_Engine_GetLastFPS() }
+        } else {
+            0.0
+        }
     }
 
     // ======================================
@@ -1956,7 +2050,9 @@ impl EngineBridge {
 
     /// Applies project settings supplied by the editor UI.
     pub fn set_project_settings_json(&self, v: &serde_json::Value) -> bool {
-        let Ok(c_str) = CString::new(v.to_string()) else { return false };
+        let Ok(c_str) = CString::new(v.to_string()) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_Project_SetSettingsJson(c_str.as_ptr()) }
     }
 
@@ -2054,10 +2150,16 @@ impl EngineBridge {
         let asset_root = self
             .project_asset_directory()
             .or_else(|| self.project_directory().map(|p| format!("{p}/Assets")))
-            .map(|r| r.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase());
-        let proj_root = self
-            .project_directory()
-            .map(|r| r.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase());
+            .map(|r| {
+                r.replace('\\', "/")
+                    .trim_end_matches('/')
+                    .to_ascii_lowercase()
+            });
+        let proj_root = self.project_directory().map(|r| {
+            r.replace('\\', "/")
+                .trim_end_matches('/')
+                .to_ascii_lowercase()
+        });
 
         let rel_from_asset = asset_root
             .as_deref()
@@ -2119,7 +2221,9 @@ impl EngineBridge {
 
     /// Connects the multiplayer client to a host and port.
     pub fn network_connect(&self, host: &str, port: u16) -> bool {
-        let Ok(c_host) = CString::new(host) else { return false };
+        let Ok(c_host) = CString::new(host) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_Network_Connect(c_host.as_ptr(), port) }
     }
 
@@ -2144,7 +2248,9 @@ impl EngineBridge {
 
     /// Sends a chat message through the active network session.
     pub fn network_send_chat(&self, msg: &str) -> bool {
-        let Ok(c_msg) = CString::new(msg) else { return false };
+        let Ok(c_msg) = CString::new(msg) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_Network_SendChat(c_msg.as_ptr()) }
     }
 
@@ -2233,7 +2339,9 @@ impl EngineBridge {
 
     /// Renames a project asset without changing its registry handle.
     pub fn rename_asset(&self, handle: u64, new_name: &str) -> bool {
-        let Ok(c_name) = CString::new(new_name) else { return false };
+        let Ok(c_name) = CString::new(new_name) else {
+            return false;
+        };
         let ok = self.initialized && unsafe { Ignite_Asset_Rename(handle, c_name.as_ptr()) };
         if ok {
             self.invalidate_asset_registry_cache();
@@ -2243,7 +2351,9 @@ impl EngineBridge {
 
     /// Moves a project asset into another asset directory.
     pub fn move_asset(&self, handle: u64, dest_dir: &str) -> bool {
-        let Ok(c_dir) = CString::new(dest_dir) else { return false };
+        let Ok(c_dir) = CString::new(dest_dir) else {
+            return false;
+        };
         let ok = self.initialized && unsafe { Ignite_Asset_Move(handle, c_dir.as_ptr()) };
         if ok {
             self.invalidate_asset_registry_cache();
@@ -2262,9 +2372,14 @@ impl EngineBridge {
 
     /// Creates a directory beneath the project asset root.
     pub fn create_asset_folder(&self, parent_dir: &str, name: &str) -> bool {
-        let Ok(c_parent) = CString::new(parent_dir) else { return false };
-        let Ok(c_name) = CString::new(name) else { return false };
-        let ok = self.initialized && unsafe { Ignite_Asset_CreateFolder(c_parent.as_ptr(), c_name.as_ptr()) };
+        let Ok(c_parent) = CString::new(parent_dir) else {
+            return false;
+        };
+        let Ok(c_name) = CString::new(name) else {
+            return false;
+        };
+        let ok = self.initialized
+            && unsafe { Ignite_Asset_CreateFolder(c_parent.as_ptr(), c_name.as_ptr()) };
         if ok {
             self.invalidate_asset_registry_cache();
         }
@@ -2273,7 +2388,9 @@ impl EngineBridge {
 
     /// Deletes an empty project asset folder.
     pub fn delete_asset_folder(&self, folder_path: &str) -> bool {
-        let Ok(c_path) = CString::new(folder_path) else { return false };
+        let Ok(c_path) = CString::new(folder_path) else {
+            return false;
+        };
         let ok = self.initialized && unsafe { Ignite_Asset_DeleteFolder(c_path.as_ptr()) };
         if ok {
             self.invalidate_asset_registry_cache();
@@ -2283,18 +2400,34 @@ impl EngineBridge {
 
     /// Reads import metadata for an external mesh file.
     pub fn inspect_mesh_file(&self, filepath: &str) -> serde_json::Value {
-        let Ok(c_path) = CString::new(filepath) else { return serde_json::json!({}); };
+        let Ok(c_path) = CString::new(filepath) else {
+            return serde_json::json!({});
+        };
         cstr_to_string(unsafe { Ignite_Importer_InspectFile(c_path.as_ptr()) })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
     /// Imports a mesh file using the supplied options into a project directory.
-    pub fn import_mesh_file(&self, source_path: &str, dest_dir: &str, options: &serde_json::Value) -> bool {
-        let Ok(c_src) = CString::new(source_path) else { return false };
-        let Ok(c_dst) = CString::new(dest_dir) else { return false };
-        let Ok(c_opts) = CString::new(options.to_string()) else { return false };
-        let ok = self.initialized && unsafe { Ignite_Importer_ImportMesh(c_src.as_ptr(), c_dst.as_ptr(), c_opts.as_ptr()) };
+    pub fn import_mesh_file(
+        &self,
+        source_path: &str,
+        dest_dir: &str,
+        options: &serde_json::Value,
+    ) -> bool {
+        let Ok(c_src) = CString::new(source_path) else {
+            return false;
+        };
+        let Ok(c_dst) = CString::new(dest_dir) else {
+            return false;
+        };
+        let Ok(c_opts) = CString::new(options.to_string()) else {
+            return false;
+        };
+        let ok = self.initialized
+            && unsafe {
+                Ignite_Importer_ImportMesh(c_src.as_ptr(), c_dst.as_ptr(), c_opts.as_ptr())
+            };
         if ok {
             self.invalidate_asset_registry_cache();
         }
@@ -2338,8 +2471,11 @@ impl EngineBridge {
 
     /// Replaces editable component state from a JSON value.
     pub fn component_set_json(&self, uuid: u64, comp_type: i32, value: &serde_json::Value) -> bool {
-        let Ok(c_json) = CString::new(value.to_string()) else { return false };
-        let ok = self.initialized && unsafe { Ignite_Component_SetJson(uuid, comp_type, c_json.as_ptr()) };
+        let Ok(c_json) = CString::new(value.to_string()) else {
+            return false;
+        };
+        let ok = self.initialized
+            && unsafe { Ignite_Component_SetJson(uuid, comp_type, c_json.as_ptr()) };
         if ok {
             self.bump_component_cache_epoch();
             self.mark_hierarchy_dirty();
@@ -2348,10 +2484,21 @@ impl EngineBridge {
     }
 
     /// Invokes a component-specific action with a JSON argument.
-    pub fn component_action(&self, uuid: u64, comp_type: i32, action: &str, arg: &serde_json::Value) -> bool {
-        let Ok(c_act) = CString::new(action) else { return false };
-        let Ok(c_arg) = CString::new(arg.to_string()) else { return false };
-        let ok = self.initialized && unsafe { Ignite_Component_Action(uuid, comp_type, c_act.as_ptr(), c_arg.as_ptr()) };
+    pub fn component_action(
+        &self,
+        uuid: u64,
+        comp_type: i32,
+        action: &str,
+        arg: &serde_json::Value,
+    ) -> bool {
+        let Ok(c_act) = CString::new(action) else {
+            return false;
+        };
+        let Ok(c_arg) = CString::new(arg.to_string()) else {
+            return false;
+        };
+        let ok = self.initialized
+            && unsafe { Ignite_Component_Action(uuid, comp_type, c_act.as_ptr(), c_arg.as_ptr()) };
         if ok {
             self.bump_component_cache_epoch();
         }
@@ -2385,15 +2532,27 @@ impl EngineBridge {
 
     /// Replaces an asset editor's state from JSON.
     pub fn asset_editor_set_state_json(&self, handle: u64, value: &serde_json::Value) -> bool {
-        let Ok(c_json) = CString::new(value.to_string()) else { return false };
+        let Ok(c_json) = CString::new(value.to_string()) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_AssetEditor_SetStateJson(handle, c_json.as_ptr()) }
     }
 
     /// Runs a named asset-editor operation with its JSON payload.
-    pub fn asset_editor_action(&self, handle: u64, action: &str, payload: &serde_json::Value) -> bool {
-        let Ok(c_act) = CString::new(action) else { return false };
-        let Ok(c_pay) = CString::new(payload.to_string()) else { return false };
-        self.initialized && unsafe { Ignite_AssetEditor_Action(handle, c_act.as_ptr(), c_pay.as_ptr()) }
+    pub fn asset_editor_action(
+        &self,
+        handle: u64,
+        action: &str,
+        payload: &serde_json::Value,
+    ) -> bool {
+        let Ok(c_act) = CString::new(action) else {
+            return false;
+        };
+        let Ok(c_pay) = CString::new(payload.to_string()) else {
+            return false;
+        };
+        self.initialized
+            && unsafe { Ignite_AssetEditor_Action(handle, c_act.as_ptr(), c_pay.as_ptr()) }
     }
 
     /// Undoes the most recent asset-specific editor operation.
@@ -2459,7 +2618,10 @@ impl EngineBridge {
     }
 
     /// Reads an asset texture preview as width, height, and RGBA8 bytes.
-    pub fn asset_editor_get_texture_rgba(&self, handle: u64) -> Result<Option<(u32, u32, Vec<u8>)>, ()> {
+    pub fn asset_editor_get_texture_rgba(
+        &self,
+        handle: u64,
+    ) -> Result<Option<(u32, u32, Vec<u8>)>, ()> {
         if !self.initialized || handle == 0 {
             return Err(());
         }
@@ -2508,7 +2670,7 @@ impl EngineBridge {
         }
         let ok = unsafe { Ignite_Prefab_EnterIsolation(handle) };
         if ok {
-            self.selected_entity = None;
+            self.clear_selection_state();
         }
         ok
     }
@@ -2520,7 +2682,7 @@ impl EngineBridge {
         }
         let ok = unsafe { Ignite_Prefab_ExitIsolation(save) };
         if ok {
-            self.selected_entity = None;
+            self.clear_selection_state();
         }
         ok
     }
@@ -2546,13 +2708,33 @@ fn cstr_to_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
-    let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+    let s = unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned();
     if s.is_empty() { None } else { Some(s) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hierarchy_entity_order_is_depth_first_and_skips_zero_ids() {
+        let hierarchy: Vec<HierarchyNodeJson> = serde_json::from_value(serde_json::json!([
+            {
+                "rawId": 10,
+                "children": [
+                    { "rawId": 30 },
+                    { "rawId": 40, "children": [{ "rawId": 41 }] }
+                ]
+            },
+            { "rawId": 20 },
+            { "rawId": 0 }
+        ]))
+        .unwrap();
+
+        assert_eq!(hierarchy_entity_order(&hierarchy), vec![10, 30, 40, 41, 20]);
+    }
 
     #[test]
     fn asset_registry_cache_resolves_handles_and_paths() {
@@ -2584,13 +2766,20 @@ mod tests {
 
         // handle_by_norm_paths resolves exact, relative, and suffix paths
         assert_eq!(
-            cache.handle_by_norm_paths("d:/proj/assets/materials/wood.ixmat", Some("materials/wood.ixmat"), None),
+            cache.handle_by_norm_paths(
+                "d:/proj/assets/materials/wood.ixmat",
+                Some("materials/wood.ixmat"),
+                None
+            ),
             Some((101, "Material".to_string()))
         );
         assert_eq!(
             cache.handle_by_norm_paths("d:/proj/assets/scenes/main.ixscene", None, None),
             Some((202, "Scene".to_string()))
         );
-        assert_eq!(cache.handle_by_norm_paths("missing/file.png", None, None), None);
+        assert_eq!(
+            cache.handle_by_norm_paths("missing/file.png", None, None),
+            None
+        );
     }
 }

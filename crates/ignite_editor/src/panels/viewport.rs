@@ -12,7 +12,7 @@ use gpui::{
     Point, ScrollEvent, Styled, Window, WindowsSharedSurface, div, prelude::*, px, surface,
 };
 
-use crate::engine::EngineBridge;
+use crate::engine::{EngineBridge, hierarchy_entity_order};
 use crate::panels::inspector::InspectorTarget;
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{
@@ -540,19 +540,29 @@ impl ViewportPanel {
                     }
                     let gizmo_busy = this.engine.borrow().is_gizmo_being_used();
                     if !ev.modifiers.alt && !gizmo_busy {
-                        // Entity picking uses physical viewport pixels, not GPUI's logical
-                        // coordinates. Control is treated like Shift for additive selection.
-                        let picked = this.engine.borrow_mut().pick_entity(
+                        // Picking uses physical pixels; selection modifiers are resolved against
+                        // the same depth-first hierarchy order as the hierarchy panel.
+                        let mut engine = this.engine.borrow_mut();
+                        let precise_pick = ev.modifiers.shift || ev.modifiers.control;
+                        let picked = engine.pick_entity(
                             lx * sf,
                             ly * sf,
                             ev.click_count >= 2,
-                            ev.modifiers.shift || ev.modifiers.control,
+                            precise_pick,
                         );
-                        *this.inspector_target.borrow_mut() = if picked != 0 {
-                            InspectorTarget::Entity(picked)
-                        } else {
-                            InspectorTarget::None
-                        };
+                        let hierarchy = engine.scene_hierarchy();
+                        let order = hierarchy_entity_order(&hierarchy);
+                        engine.select_entity_with_modifiers(
+                            (picked != 0).then_some(picked),
+                            ev.modifiers.control,
+                            ev.modifiers.shift,
+                            &order,
+                        );
+                        let primary = engine.selected_entity;
+                        drop(engine);
+                        *this.inspector_target.borrow_mut() = primary
+                            .map(InspectorTarget::Entity)
+                            .unwrap_or(InspectorTarget::None);
                         notify_selection_views(cx);
                     } else if ev.modifiers.alt
                         && !gizmo_busy
