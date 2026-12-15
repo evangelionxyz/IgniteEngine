@@ -531,18 +531,20 @@ impl ViewportPanel {
                     let (lx, ly) = Self::local_coords(&bounds, ev.position);
                     let sf = window.scale_factor();
                     if !was_dragging {
-                        if let Some(asset_path) = this
+                        let asset_path_opt = this
                             .overlay
                             .borrow()
                             .drag_ghost
                             .as_ref()
-                            .and_then(|g| g.asset_path.clone())
-                        {
+                            .and_then(|g| g.asset_path.clone());
+                        if let Some(asset_path) = asset_path_opt {
                             this.overlay.borrow_mut().drag_ghost = None;
                             cx.stop_propagation();
-                            if let Some((kind, _)) =
-                                classify_viewport_drop(&asset_path, &this.engine.borrow())
-                            {
+                            let kind_opt = {
+                                let eng = this.engine.borrow();
+                                classify_viewport_drop(&asset_path, &eng).map(|(k, _)| k)
+                            };
+                            if let Some(kind) = kind_opt {
                                 let dropped = this.engine.borrow_mut().drop_asset_in_viewport(
                                     &asset_path,
                                     lx * sf,
