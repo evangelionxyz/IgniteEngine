@@ -231,6 +231,7 @@ impl SceneRendererPanel {
                 Icon::Sparkles,
                 ACCENT_WIDGET,
                 false,
+                false,
                 |_, _| {},
                 None,
                 div()
@@ -298,6 +299,7 @@ impl SceneRendererPanel {
                 "Anti-Aliasing & Post Effects",
                 Icon::SlidersHorizontal,
                 STATUS_INFO,
+                false,
                 false,
                 |_, _| {},
                 None,
@@ -390,6 +392,7 @@ impl SceneRendererPanel {
                 Icon::Eye,
                 STATUS_SUCCESS,
                 false,
+                false,
                 |_, _| {},
                 None,
                 div()
@@ -458,6 +461,7 @@ impl SceneRendererPanel {
                 Icon::Activity,
                 STATUS_INFO,
                 false,
+                false,
                 |_, _| {},
                 None,
                 div()
@@ -476,6 +480,7 @@ impl SceneRendererPanel {
                 "GPU Pass Timings",
                 Icon::Zap,
                 STATUS_WARNING,
+                false,
                 false,
                 |_, _| {},
                 None,

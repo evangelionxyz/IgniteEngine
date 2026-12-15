@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Size, Styled, Window, div, prelude::*, px,
+    AnimationExt, AnyElement, App, Bounds, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Point, Size, Styled, Window, div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
@@ -585,6 +585,14 @@ fn render_menu_level(
         .children(rows)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .with_animation(
+            ("context-menu-enter", depth),
+            crate::ui::surface_entrance_animation(),
+            move |menu, progress| {
+                menu.opacity(progress)
+                    .top(origin.y + px(6.0 * (1.0 - progress)))
+            },
+        )
         .into_any_element();
 
     out_layers.push(menu_box);

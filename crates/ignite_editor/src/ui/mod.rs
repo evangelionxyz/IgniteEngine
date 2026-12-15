@@ -18,6 +18,11 @@ pub mod theme;
 pub mod tooltip;
 pub mod tree_view;
 
+pub(crate) fn surface_entrance_animation() -> gpui::Animation {
+    gpui::Animation::new(std::time::Duration::from_millis(160))
+        .with_easing(|progress| 1.0 - (1.0 - progress).powi(3))
+}
+
 /// Converts an RGBA8 pixel buffer into a GPUI `RenderImage` (which expects BGRA8).
 ///
 /// Returns `None` when the dimensions do not match the supplied pixel buffer.

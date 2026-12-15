@@ -6,8 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, InteractiveElement, ParentElement, Pixels, Point, Size, Stateful,
-    Styled, canvas, div, prelude::*, px,
+    AnimationExt, AnyElement, App, Bounds, InteractiveElement, ParentElement, Pixels, Point, Size,
+    Stateful, Styled, canvas, div, prelude::*, px,
 };
 
 use crate::ui::theme::{BORDER_STRONG, FONT_UI, POPOVER_BG, RADIUS_SM, TEXT, c, font_xs, shadow_popover};
@@ -212,6 +212,15 @@ pub fn render_active_tooltip(viewport: Size<Pixels>, _cx: &App) -> Option<AnyEle
             .font_family(FONT_UI)
             .text_size(font_xs())
             .text_color(c(TEXT))
+            .with_animation(
+                "tooltip-enter",
+                crate::ui::surface_entrance_animation(),
+                move |tooltip, progress| {
+                    tooltip
+                        .opacity(progress)
+                        .top(origin.y + px(4.0 * (1.0 - progress)))
+                },
+            )
             .child(tip.text)
             .into_any_element(),
     )

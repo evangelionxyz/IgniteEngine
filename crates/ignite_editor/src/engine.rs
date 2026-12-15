@@ -1766,7 +1766,10 @@ impl EngineBridge {
 
     /// Frames the currently selected entity in the editor viewport.
     pub fn focus_selected_entity(&self) -> bool {
-        self.initialized && unsafe { Ignite_Camera_FocusSelected() }
+        if !self.initialized || unsafe { Ignite_Viewport_GetSelectedEntity() } == 0 {
+            return false;
+        }
+        unsafe { Ignite_Camera_FocusSelected() }
     }
 
     /// Applies a predefined editor camera view.

@@ -201,6 +201,7 @@ impl NetworkPanel {
                         Icon::Radio,
                         ACCENT_NETWORK,
                         false,
+                        false,
                         |_, _| {},
                         None,
                         div()
@@ -292,6 +293,7 @@ impl NetworkPanel {
                         Icon::Activity,
                         STATUS_INFO,
                         false,
+                        false,
                         |_, _| {},
                         None,
                         div()
@@ -367,6 +369,7 @@ impl NetworkPanel {
                         "Session Chat",
                         Icon::Terminal,
                         STATUS_WARNING,
+                        false,
                         false,
                         |_, _| {},
                         None,

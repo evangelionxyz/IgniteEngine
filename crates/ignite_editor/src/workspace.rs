@@ -1732,8 +1732,8 @@ impl EditorWorkspace {
                             "focus_preview",
                             &serde_json::json!({}),
                         );
-                    } else if !self.engine.borrow().focus_selected_entity() {
-                        self.engine.borrow().focus_on_position([0.0, 0.0, 0.0]);
+                    } else {
+                        self.engine.borrow().focus_selected_entity();
                     }
                     cx.notify();
                 }

@@ -33,10 +33,10 @@ use crate::ui::popover::{
 use crate::ui::scrollbar::uniform_list_scrollbar;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
-    ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_FOLDER, ACCENT_MATERIAL, ACCENT_MESH, ACCENT_PREFAB,
-    ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, ACCENT_WIDGET, BORDER, BORDER_STRONG, BORDER_SUBTLE,
-    BTN_BG, FONT_UI, HEADER_BG, PANEL_BG, PRIMARY_BG, PRIMARY_FG, RADIUS_MD, RADIUS_SM, RADIUS_XS,
-    SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
+    ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_FOLDER, ACCENT_MATERIAL, ACCENT_SOURCE_MESH, ACCENT_STATIC_MESH, ACCENT_SKELETAL_MESH, ACCENT_SKELETON, ACCENT_PREFAB,
+    ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, ACCENT_WIDGET, ACCENT_UNKONW_FILES, BORDER_STRONG, BORDER_SUBTLE,
+    BTN_BG, FONT_UI, HEADER_BG, PANEL_BG, PRIMARY_BG, PRIMARY_FG, RADIUS_FULL, RADIUS_MD, RADIUS_SM,
+    RADIUS_XS, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 use crate::ui::tooltip::TooltipExt;
 use crate::ui::tree_view::{TreeCallbacks, TreeRow, TreeState, render_tree_view};
@@ -1434,10 +1434,11 @@ impl ContentBrowserPanel {
                                                                         .child(
                                                                             div()
                                                                                 .absolute()
-                                                                                .bottom_0()
-                                                                                .left_0()
-                                                                                .right_0()
+                                                                                .bottom(px(2.0))
+                                                                                .left(px(RADIUS_MD))
+                                                                                .right(px(RADIUS_MD))
                                                                                 .h(px(2.5))
+                                                                                .rounded(px(RADIUS_FULL))
                                                                                 .bg(c(entry.accent)),
                                                                         )
                                                                 }))
@@ -1550,16 +1551,18 @@ fn asset_visuals(path: &Path, is_dir: bool) -> (&'static str, Icon, u32) {
     match ext.as_str() {
         "ixscene" => ("SCN", Icon::Globe, ACCENT_PREFAB),
         "ixmat" => ("MAT", Icon::Sparkles, ACCENT_MATERIAL),
-        "ixmesh" => ("MSH", Icon::Box, ACCENT_MESH),
+        "skmesh" => ("SK MSH", Icon::Box, ACCENT_SKELETAL_MESH),
+        "mesh" => ("S MSH", Icon::Box, ACCENT_STATIC_MESH),
+        "ixskel" => ("SKEL", Icon::LayoutGrid, ACCENT_SKELETON),
         "ixprefab" => ("PFB", Icon::Package, ACCENT_PREFAB),
         "ixanim" | "ixanimctrl" => ("ANM", Icon::Activity, ACCENT_ANIMATION),
         "ixwdgt" => ("WGT", Icon::LayoutGrid, ACCENT_WIDGET),
         "lua" => ("LUA", Icon::Code, ACCENT_SCRIPT_LUA),
         "cs" => ("CS", Icon::Code, ACCENT_SCRIPT_CS),
-        "fbx" | "gltf" | "glb" | "obj" => ("MDL", Icon::Box, ACCENT_MESH),
+        "fbx" | "gltf" | "glb" | "obj" => ("MDL", Icon::Box, ACCENT_SOURCE_MESH),
         "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr" => ("TEX", Icon::Image, ACCENT_MATERIAL),
         "wav" | "ogg" | "mp3" => ("AUD", Icon::Volume2, ACCENT_AUDIO),
-        _ => ("DAT", Icon::File, BORDER),
+        _ => ("DAT", Icon::File, ACCENT_UNKONW_FILES),
     }
 }
 

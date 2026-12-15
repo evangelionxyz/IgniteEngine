@@ -18,7 +18,7 @@ use crate::ui::controls::{
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::{EditorViewKind, notify_editor_views};
 use crate::ui::theme::{
-    ACCENT_MESH, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
+    ACCENT_STATIC_MESH, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
     RADIUS_LG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
     TEXT_SECONDARY, c, font_md, font_xs, shadow_modal,
 };
@@ -223,7 +223,7 @@ pub fn render_asset_importer_modal(
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(lucide_icon(Icon::Box, 14.0, ACCENT_MESH))
+                                    .child(lucide_icon(Icon::Box, 14.0, ACCENT_STATIC_MESH))
                                     .child(
                                         div()
                                             .text_size(font_md())

@@ -27,7 +27,7 @@ use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_MESH, ACCENT_PREFAB, BORDER_SUBTLE, PANEL_BG,
+    ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_SKELETAL_MESH, ACCENT_PREFAB, BORDER_SUBTLE, PANEL_BG,
     RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
@@ -338,7 +338,7 @@ pub fn render_skeletal_mesh_editor(
                     "skm-summary",
                     "Skeletal Mesh",
                     Icon::Package,
-                    ACCENT_MESH,
+                    ACCENT_SKELETAL_MESH,
                     div()
                         .flex()
                         .flex_col()

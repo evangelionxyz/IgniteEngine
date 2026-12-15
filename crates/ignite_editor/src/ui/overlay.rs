@@ -6,8 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, EntityId, IntoElement, MouseButton, MouseMoveEvent,
-    ParentElement, Pixels, Point, Render, Size, Styled, Window, div, prelude::*, px,
+    AnimationExt, AnyElement, App, Bounds, Context, Entity, EntityId, IntoElement, MouseButton,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, Size, Styled, Window, div, prelude::*, px,
 };
 
 use crate::ui::color_picker::ColorPickerPopover;
@@ -383,6 +383,15 @@ pub fn render_overlay_layer(
                 .left(px(px_x))
                 .top(px(px_y))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .with_animation(
+                    "color-picker-enter",
+                    crate::ui::surface_entrance_animation(),
+                    move |picker, progress| {
+                        picker
+                            .opacity(progress)
+                            .top(px(px_y + 6.0 * (1.0 - progress)))
+                    },
+                )
                 .child(picker_el)
                 .into_any_element(),
         );

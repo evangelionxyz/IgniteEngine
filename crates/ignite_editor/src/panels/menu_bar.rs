@@ -475,7 +475,6 @@ pub fn render_menu_bar_overlay(
                         .items_center()
                         .gap_1()
                         .window_control_area(WindowControlArea::Drag)
-                        .child(lucide_icon(Icon::Flame, 11.5, STATUS_WARNING))
                         .child(
                             div()
                                 .text_size(font_xs())

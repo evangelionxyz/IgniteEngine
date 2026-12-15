@@ -24,7 +24,7 @@ use crate::ui::controls::{ButtonSize, ButtonVariant, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_ANIMATION, ACCENT_MESH, ACCENT_PREFAB, BORDER_SUBTLE, PANEL_BG, RADIUS_SM, SURFACE,
+    ACCENT_ANIMATION, ACCENT_SKELETAL_MESH, ACCENT_PREFAB, BORDER_SUBTLE, PANEL_BG, RADIUS_SM, SURFACE,
     TEXT, TEXT_MUTED, c, font_xs,
 };
 
@@ -110,7 +110,7 @@ pub fn render_animator_controller_editor(
             GraphNode {
                 is_entry: sid == default_state,
                 is_any_state: sid.eq_ignore_ascii_case("any state") || sid.eq_ignore_ascii_case("any"),
-                accent: if sid == default_state { ACCENT_ANIMATION } else { ACCENT_MESH },
+                accent: if sid == default_state { ACCENT_ANIMATION } else { ACCENT_SKELETAL_MESH },
                 id: sid,
                 subtitle,
                 pos,

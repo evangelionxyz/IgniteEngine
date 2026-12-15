@@ -5,13 +5,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, IntoElement, MouseButton, ParentElement, Point, Styled, Window, div,
-    prelude::*, px,
+    AnimationExt, AnyElement, App, IntoElement, MouseButton, ParentElement, Point, SpringAnimation,
+    SpringConfig, Styled, Window, div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::theme::{
-    BORDER, BORDER_SUBTLE, BORDER_STRONG, BTN_ACTIVE, BTN_BG, BTN_HOVER, DANGER_BG, DANGER_HOVER,
+    BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_ACTIVE, BTN_BG, BTN_HOVER, DANGER_BG, DANGER_HOVER,
     DANGER_TEXT, FONT_UI, HEADER_BG, PRIMARY_BG, PRIMARY_FG, PRIMARY_HOVER, RADIUS_FULL, RADIUS_MD,
     RADIUS_SM, RADIUS_XS, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_sm, font_xs,
 };
@@ -191,7 +191,24 @@ pub fn ui_checkbox(
         })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| on_toggle(window, cx))
-        .when(checked, |d| d.child(lucide_icon(Icon::Check, 11.0, PRIMARY_FG)))
+        .child(
+            div()
+                .w(px(11.0))
+                .h(px(11.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .with_spring(
+                    "checkbox-check-reveal",
+                    SpringAnimation::new(SpringConfig::new(320.0, 35.0, 1.0)).to(if checked {
+                        1.0
+                    } else {
+                        0.0
+                    }),
+                    |icon, opacity| icon.opacity(opacity),
+                )
+                .child(lucide_icon(Icon::Check, 11.0, PRIMARY_FG)),
+        )
         .into_any_element()
 }
 
@@ -209,8 +226,7 @@ pub fn ui_switch(
         .rounded(px(RADIUS_FULL))
         .flex()
         .items_center()
-        .when(checked, |d| d.justify_end())
-        .when(!checked, |d| d.justify_start())
+        .justify_start()
         .cursor_pointer()
         .bg(c(if checked { PRIMARY_BG } else { BTN_ACTIVE }))
         .border_1()
@@ -222,7 +238,16 @@ pub fn ui_switch(
                 .w(px(12.0))
                 .h(px(12.0))
                 .rounded(px(RADIUS_FULL))
-                .bg(c(if checked { PRIMARY_FG } else { TEXT_SECONDARY })),
+                .bg(c(if checked { PRIMARY_FG } else { TEXT_SECONDARY }))
+                .with_spring(
+                    "switch-knob-position",
+                    SpringAnimation::new(SpringConfig::new(320.0, 35.0, 1.0)).to(px(if checked {
+                        14.0
+                    } else {
+                        0.0
+                    })),
+                    |knob, offset| knob.ml(offset),
+                ),
         )
         .into_any_element()
 }
@@ -292,12 +317,14 @@ pub fn collapsible_card(
     title: impl Into<String>,
     ico: Icon,
     accent: u32,
+    collapsible: bool,
     collapsed: bool,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
     on_menu: Option<Rc<dyn Fn(Point<gpui::Pixels>, &mut Window, &mut App)>>,
     body: AnyElement,
 ) -> AnyElement {
     let title_str = title.into();
+    let id = id.into();
     div()
         .rounded(px(RADIUS_MD))
         .bg(c(SURFACE))
@@ -308,11 +335,13 @@ pub fn collapsible_card(
         .flex_col()
         .child(
             div()
-                .id(id)
+                .id(id.clone())
                 .h(px(28.0))
                 .pr_2()
                 .bg(c(HEADER_BG))
-                .when(!collapsed, |d| d.border_b_1().border_color(c(BORDER_SUBTLE)))
+                .when(!collapsed, |d| {
+                    d.border_b_1().border_color(c(BORDER_SUBTLE))
+                })
                 .flex()
                 .items_center()
                 .justify_between()
@@ -325,9 +354,16 @@ pub fn collapsible_card(
                         .items_center()
                         .h_full()
                         .gap_1p5()
-                        .child(div().w(px(3.0)).h_full().bg(c(accent)))
                         .child(
-                            div().pl_1().child(lucide_icon(
+                            div()
+                                .ml(px(1.0))
+                                .w(px(3.0))
+                                .h(px(18.0))
+                                .rounded(px(RADIUS_FULL))
+                                .bg(c(accent)),
+                        )
+                        .when(collapsible, |d| {
+                            d.pl_1().child(lucide_icon(
                                 if collapsed {
                                     Icon::ChevronRight
                                 } else {
@@ -335,8 +371,8 @@ pub fn collapsible_card(
                                 },
                                 12.0,
                                 TEXT_MUTED,
-                            )),
-                        )
+                            ))
+                        })
                         .child(lucide_icon(ico, 13.0, accent))
                         .child(
                             div()
@@ -368,7 +404,19 @@ pub fn collapsible_card(
                 }),
         )
         .when(!collapsed, |d| {
-            d.child(div().p_2p5().flex().flex_col().gap_1p5().child(body))
+            d.child(
+                div()
+                    .p_2p5()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(body)
+                    .with_animation(
+                        (id, "collapsible-card-body"),
+                        crate::ui::surface_entrance_animation(),
+                        |body, progress| body.opacity(progress).top(px(4.0 * (1.0 - progress))),
+                    ),
+            )
         })
         .into_any_element()
 }

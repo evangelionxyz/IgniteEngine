@@ -24,7 +24,7 @@ use crate::ui::popover::{
 };
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_MATERIAL, ACCENT_MESH, PANEL_BG, SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
+    ACCENT_MATERIAL, ACCENT_STATIC_MESH, PANEL_BG, SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
 /// Renders the inspection and import settings for a static mesh asset.
@@ -88,7 +88,7 @@ pub fn render_static_mesh_editor(
             "sm-stats-card",
             "Mesh & Live LOD Metrics",
             Icon::Box,
-            ACCENT_MESH,
+            ACCENT_STATIC_MESH,
             div()
                 .flex()
                 .flex_col()
@@ -106,7 +106,7 @@ pub fn render_static_mesh_editor(
             "sm-lod-cfg",
             "LOD Generation (meshoptimizer)",
             Icon::Layers,
-            ACCENT_MESH,
+            ACCENT_STATIC_MESH,
             div()
                 .flex()
                 .flex_col()
@@ -194,7 +194,7 @@ pub fn render_static_mesh_editor(
             "sm-lod-tbl",
             "LOD Table",
             Icon::Grid2x2,
-            ACCENT_MESH,
+            ACCENT_STATIC_MESH,
             div()
                 .flex()
                 .flex_col()
@@ -214,7 +214,7 @@ pub fn render_static_mesh_editor(
                         .items_center()
                         .justify_between()
                         .text_size(font_xs())
-                        .child(div().text_color(c(ACCENT_MESH)).child(format!("LOD {l}")))
+                        .child(div().text_color(c(ACCENT_STATIC_MESH)).child(format!("LOD {l}")))
                         .child(div().text_color(c(TEXT_SECONDARY)).child(format!("Scr {ss:.2}")))
                         .child(div().text_color(c(TEXT_SECONDARY)).child(format!("{}%", (ratio * 100.0).round())))
                         .child(div().text_color(c(TEXT_MUTED)).child(format!("{tris} tris / {verts} v")))

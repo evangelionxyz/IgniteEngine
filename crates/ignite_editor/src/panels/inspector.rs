@@ -39,7 +39,7 @@ use crate::ui::scrollbar::{scroll_area, AxisMode};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     c, font_md, font_sm, font_xs, ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_MATERIAL,
-    ACCENT_MESH, ACCENT_PHYSICS, ACCENT_PREFAB, ACCENT_SCRIPT_LUA, AXIS_W, AXIS_X, AXIS_Y, AXIS_Z,
+    ACCENT_SKELETAL_MESH, ACCENT_STATIC_MESH, ACCENT_PHYSICS, ACCENT_PREFAB, ACCENT_SCRIPT_LUA, AXIS_W, AXIS_X, AXIS_Y, AXIS_Z,
     BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
     POPOVER_BG, RADIUS_MD, RADIUS_SM, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY,
 };
@@ -942,11 +942,13 @@ impl InspectorPanel {
             .get("type")
             .and_then(|v| v.as_str())
             .unwrap_or("Unknown");
+        
         let display_name = comp
             .get("displayName")
             .and_then(|v| v.as_str())
             .unwrap_or(comp_type)
             .to_string();
+
         let collapse_key = format!("{uuid}:{comp_type}");
         let is_collapsed = self.collapsed_components.contains(&collapse_key);
         let can_remove = comp_type != "Transform" && comp_type_from_str(comp_type).is_some();
@@ -1006,6 +1008,7 @@ impl InspectorPanel {
             display_name,
             ico,
             accent,
+            true,
             is_collapsed,
             move |_, cx| {
                 view_toggle.update(cx, |panel, cx| {
@@ -2664,7 +2667,8 @@ fn component_icon_and_accent(comp_type: &str) -> (Icon, u32) {
         "Camera" => (Icon::Camera, ACCENT_CAMERA),
         "DirectionalLight" | "PointLight" | "SpotLight" | "PointLight2D" | "IrradianceVolume"
         | "ReflectionProbe" => (Icon::Sun, STATUS_WARNING),
-        "StaticMesh" | "SkeletalMesh" | "Decal" => (Icon::Box, ACCENT_MESH),
+        "StaticMesh" | "Decal" => (Icon::Box, ACCENT_STATIC_MESH),
+        "SkeletalMesh" => (Icon::Box, ACCENT_SKELETAL_MESH),
         "Sprite2D" | "Circle2D" | "Animator2D" => (Icon::Image, ACCENT_MATERIAL),
         "Rigidbody"
         | "Rigidbody2D"

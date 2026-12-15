@@ -27,7 +27,7 @@ use crate::ui::popover::{
 };
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
-    ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_FOLDER, ACCENT_MESH, ACCENT_PHYSICS,
+    ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_FOLDER, ACCENT_STATIC_MESH, ACCENT_PHYSICS,
     ACCENT_PREFAB, ACCENT_SCRIPT_LUA, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, STATUS_WARNING,
     TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_sm, font_xs,
 };
@@ -80,7 +80,7 @@ fn build_create_submenu(
                 make_item("Torus", "Torus", Icon::Globe),
             ],
         )
-        .with_icon(Icon::Box, Some(ACCENT_MESH)),
+        .with_icon(Icon::Box, Some(ACCENT_STATIC_MESH)),
         MenuItem::submenu(
             "2D Objects",
             vec![
@@ -409,7 +409,7 @@ impl HierarchyPanel {
                                 e_ext.borrow().extract_mesh_parts(uid);
                                 notify_scene_views(cx);
                             })
-                            .with_icon(Icon::Layers, Some(ACCENT_MESH)),
+                            .with_icon(Icon::Layers, Some(ACCENT_STATIC_MESH)),
                         );
                     }
 
@@ -699,7 +699,7 @@ fn entity_icon_and_tint(node: &HierarchyNodeJson) -> (Icon, u32) {
     } else if has("AudioSource") {
         (Icon::Volume2, ACCENT_AUDIO)
     } else if has("StaticMesh") || has("SkeletalMesh") {
-        (Icon::Box, ACCENT_MESH)
+        (Icon::Box, ACCENT_STATIC_MESH)
     } else if has("Sprite2D") || has("Circle2D") {
         (Icon::Image, ACCENT_PREFAB)
     } else if has("LuaScript") || has("Script") || has("CSharpScript") {

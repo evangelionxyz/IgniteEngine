@@ -44,6 +44,7 @@ pub fn ae_card(
             icon,
             accent,
             false,
+            false,
             |_, _| {},
             None,
             body,

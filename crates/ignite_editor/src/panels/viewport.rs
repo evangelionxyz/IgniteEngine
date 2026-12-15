@@ -109,11 +109,17 @@ mod win_cursor {
 
 #[derive(Clone, Copy, Debug)]
 struct CamDragState {
+    /// SDL mouse-button number currently held by the native camera.
     button: u8,
+    /// Desktop cursor position to which the real cursor is returned during virtual dragging.
     anchor_screen: (i32, i32),
+    /// Most recent desktop cursor position used to derive the next relative delta.
     last_screen: (i32, i32),
+    /// GPUI position where the drag began, used to reject click-sized pointer jitter.
     start_local: Point<Pixels>,
+    /// Physical-pixel viewport position accumulated for native input while the OS cursor is hidden.
     virtual_local: (f32, f32),
+    /// Whether this drag has crossed the threshold and hidden the OS cursor.
     cursor_hidden: bool,
 }
 
@@ -208,6 +214,9 @@ impl ViewportPanel {
     pub fn release_cam_drag(&self) {
         if let Some(drag) = self.cam_drag.borrow_mut().take() {
             if drag.cursor_hidden {
+                // The cursor may have been warped to keep it inside the viewport. Restore its
+                // original desktop position before showing it, then clear SDL's accumulated
+                // mouse delta so that the warp is not interpreted as another camera movement.
                 win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
                 win_cursor::show_cursor();
             }
@@ -221,6 +230,9 @@ impl ViewportPanel {
         now: Instant,
         is_dragging_splitter: bool,
     ) -> Option<(u32, u32)> {
+        // Resizing the render target during every splitter frame is expensive and can churn
+        // shared surfaces. Wait until the layout has been still for 100 ms, and don't apply a
+        // pending size while either the viewport or a dock splitter is actively being resized.
         if self.is_dragging_splitter || is_dragging_splitter {
             return None;
         }
@@ -239,6 +251,8 @@ impl ViewportPanel {
     }
 
     fn local_coords(bounds: &Bounds<Pixels>, pos: Point<Pixels>) -> (f32, f32) {
+        // GPUI reports window coordinates; the engine expects viewport-local coordinates.
+        // Clamp outside points to the viewport origin so edge drags never send negative pixels.
         (
             (f32::from(pos.x - bounds.origin.x)).max(0.0),
             (f32::from(pos.y - bounds.origin.y)).max(0.0),
@@ -246,7 +260,6 @@ impl ViewportPanel {
     }
 
     fn open_viewport_context_menu(&self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        let eng_focus = self.engine.clone();
         let eng_reset = self.engine.clone();
         let eng_g_none = self.engine.clone();
         let eng_g_t = self.engine.clone();
@@ -267,11 +280,6 @@ impl ViewportPanel {
             })
             .with_icon(Icon::Plus, None),
             MenuItem::Separator,
-            MenuItem::action("Focus Origin", move |_, cx| {
-                eng_focus.borrow().focus_on_position([0.0, 0.0, 0.0]);
-                notify_editor_views(EditorViewKind::Viewport, cx);
-            })
-            .with_icon(Icon::Crosshair, None),
             MenuItem::action("Reset Camera", move |_, cx| {
                 eng_reset.borrow().reset_camera();
                 notify_editor_views(EditorViewKind::Viewport, cx);
@@ -520,7 +528,9 @@ impl ViewportPanel {
                     let (lx, ly) = Self::local_coords(&bounds, ev.position);
                     let sf = window.scale_factor();
                     if ev.modifiers.alt {
-                        // Keep engine modifier state in sync even if Alt was pressed before the viewport gained focus.
+                        // GPUI may not have delivered the original Alt key-down to the viewport
+                        // (for example, if Alt was pressed before focus moved here). Inject the
+                        // current modifier snapshot so native camera navigation sees Alt held.
                         this.engine.borrow().inject_key(
                             0x4000_00E2_u32 as i32,
                             true,
@@ -530,6 +540,8 @@ impl ViewportPanel {
                     }
                     let gizmo_busy = this.engine.borrow().is_gizmo_being_used();
                     if !ev.modifiers.alt && !gizmo_busy {
+                        // Entity picking uses physical viewport pixels, not GPUI's logical
+                        // coordinates. Control is treated like Shift for additive selection.
                         let picked = this.engine.borrow_mut().pick_entity(
                             lx * sf,
                             ly * sf,
@@ -569,6 +581,8 @@ impl ViewportPanel {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                    // Keep the last virtual position before release_cam_drag clears the drag;
+                    // the native button-up must use the same coordinate space as its button-down.
                     let drag_snapshot = *this.cam_drag.borrow();
                     let was_dragging = drag_snapshot.is_some_and(|d| d.button == 1);
                     if was_dragging {
@@ -652,6 +666,8 @@ impl ViewportPanel {
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(|this, ev: &MouseUpEvent, window, _cx| {
+                    // Release at the accumulated virtual position, not at the OS cursor's
+                    // possibly-warped location, so native input sees a continuous drag.
                     let was_dragging = this.cam_drag.borrow().is_some_and(|d| d.button == 2);
                     let virtual_xy = this.cam_drag.borrow().map(|d| d.virtual_local);
                     if was_dragging {
@@ -701,6 +717,8 @@ impl ViewportPanel {
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                    // Snapshot drag state before releasing it: cursor-hidden drags are camera
+                    // navigation, while a short, visible right click opens the context menu.
                     let drag_snapshot = *this.cam_drag.borrow();
                     let was_dragging = drag_snapshot.is_some_and(|d| d.button == 3);
                     let was_hidden = drag_snapshot.is_some_and(|d| d.cursor_hidden);
@@ -759,6 +777,10 @@ impl ViewportPanel {
                                 || (moved_local_x * moved_local_x + moved_local_y * moved_local_y)
                                     > 6.25
                             {
+                                // Accumulate relative desktop motion into a virtual viewport
+                                // point. Once movement is intentional, hide the cursor and keep
+                                // it near its anchor; camera rotation can then continue without
+                                // the OS pointer reaching a screen edge.
                                 let next_virtual = (drag.virtual_local.0 + dx, drag.virtual_local.1 + dy);
                                 win_cursor::hide_cursor();
                                 let next_last = if far_from_anchor {
@@ -806,6 +828,8 @@ impl ViewportPanel {
                 if this.is_input_blocked() {
                     return;
                 }
+                // GPUI scroll deltas are pixel-based; normalize to wheel-like 32-pixel units
+                // and cap large trackpad bursts before forwarding them to the native camera.
                 let delta = ev.delta.pixel_delta(px(32.0));
                 let dx = (f32::from(delta.x) / 32.0).clamp(-3.0, 3.0);
                 let dy = (f32::from(delta.y) / 32.0).clamp(-3.0, 3.0);
@@ -845,6 +869,9 @@ impl ViewportPanel {
                     move |bounds, _, _| bounds,
                     move |bounds, _, _, _| {
                         *last_bounds.borrow_mut() = bounds;
+                        // The engine renders at physical-pixel resolution. Queue size changes
+                        // here, then let take_ready_resize debounce them outside active splitter
+                        // drags before replacing the shared render surface.
                         let phys_w = (f32::from(bounds.size.width) * scale_factor)
                             .round()
                             .max(64.0) as u32;
@@ -1089,9 +1116,7 @@ impl ViewportPanel {
                     .child(
                         icon_button("hud-focus", Icon::Crosshair, false, 20.0)
                             .on_click(cx.listener(move |_, _, _, cx| {
-                                if !eng_focus.borrow().focus_selected_entity() {
-                                    eng_focus.borrow().focus_on_position([0.0, 0.0, 0.0]);
-                                }
+                                eng_focus.borrow().focus_selected_entity();
                                 cx.notify();
                             }))
                             .with_tooltip("hud-focus", "Focus Camera on Selected Entity Bounds (F)"),
@@ -1265,6 +1290,8 @@ impl ViewportPanel {
 
 fn classify_viewport_drop(path: &str, engine: &EngineBridge) -> Option<(&'static str, &'static str)> {
     let lower = path.to_ascii_lowercase();
+    // File extensions recognize external or not-yet-registered assets. For other paths, fall
+    // back to the asset registry so only known scene/prefab/mesh types advertise a drop action.
     if lower.ends_with(".ixscene") {
         return Some(("scene", "Drop to Open Scene"));
     }
@@ -1804,8 +1831,11 @@ pub fn gpui_mods_to_sdl(mods: &gpui::Modifiers) -> u16 {
     mask
 }
 
-/// Converts a GPUI key name into an SDL3 `SDL_Keycode` matching `ignite/core/input/key_codes.hpp`.
-/// Converts a GPUI key name to the matching SDL key code when supported.
+/// Converts GPUI key names to the SDL3 key codes expected by the native input layer.
+///
+/// Character keys use their ASCII code, while special keys use SDL's
+/// `SDLK_SCANCODE_MASK | scancode` encoding. Unsupported names return `None`
+/// rather than injecting a potentially incorrect key.
 pub fn gpui_key_to_sdl(key: &str) -> Option<i32> {
     let k = key.to_ascii_lowercase();
     if k.len() == 1 {

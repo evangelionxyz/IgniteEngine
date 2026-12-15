@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Entity, IntoElement, MouseButton, ParentElement, Styled, Window, div,
-    prelude::*, px,
+    AnimationExt, AnyElement, App, Entity, IntoElement, MouseButton, ParentElement, Styled, Window,
+    div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
@@ -145,6 +145,11 @@ pub fn render_modal(
             cx.stop_propagation();
         })
         .on_scroll(|_, _, cx| cx.stop_propagation())
+        .with_animation(
+            "modal-backdrop-enter",
+            crate::ui::surface_entrance_animation(),
+            |backdrop, progress| backdrop.opacity(progress),
+        )
         .child(
             div()
                 .id("modal-dialog")
@@ -159,7 +164,17 @@ pub fn render_modal(
                 .flex_col()
                 .overflow_hidden()
                 .font_family(FONT_UI)
+                .relative()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .with_animation(
+                    "modal-dialog-enter",
+                    crate::ui::surface_entrance_animation(),
+                    |dialog, progress| {
+                        dialog
+                            .opacity(progress)
+                            .top(px(8.0 * (1.0 - progress)))
+                    },
+                )
                 .child(
                     div()
                         .h(px(36.0))

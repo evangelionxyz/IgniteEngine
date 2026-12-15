@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Size, Styled, Window, canvas, div, prelude::*, px,
+    AnimationExt, AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, Size, Styled, Window, canvas, div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
@@ -232,6 +232,15 @@ pub fn render_anchored_popover_frame(
                 cx.stop_propagation();
             }
         })
+        .with_animation(
+            "anchored-popover-enter",
+            crate::ui::surface_entrance_animation(),
+            move |popover, progress| {
+                popover
+                    .opacity(progress)
+                    .top(origin.y + px(6.0 * (1.0 - progress)))
+            },
+        )
         .child(content)
         .into_any_element()
 }
