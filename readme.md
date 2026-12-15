@@ -91,11 +91,16 @@ make -j$(nproc) config=debug Ignite.Test
 ## Preview
 
 <div style='display:flex;flex-direction:column;width:80%;margin:auto; gap:12px'>
-  <img src="ignite/editor/resources/examples/image_09.png">
-  <img src="ignite/editor/resources/examples/image_08.png">
   <img src="ignite/editor/resources/examples/image_01.png">
+  <img src="ignite/editor/resources/examples/image_02.png">
+  <img src="ignite/editor/resources/examples/image_03.png">
+  <img src="ignite/editor/resources/examples/image_04.png">
   <img src="ignite/editor/resources/examples/image_05.png">
   <img src="ignite/editor/resources/examples/image_06.png">
-  <img src="ignite/editor/resources/examples/image_04.png">
-  <img src="ignite/editor/resources/examples/image_03.png">
+  <img src="ignite/editor/resources/examples/image_07.png">
+  <img src="ignite/editor/resources/examples/image_08.png">
+  <img src="ignite/editor/resources/examples/image_09.png">
+  <img src="ignite/editor/resources/examples/image_10.png">
+  <img src="ignite/editor/resources/examples/image_11.png">
+  <img src="ignite/editor/resources/examples/image_12.png">
 </div>

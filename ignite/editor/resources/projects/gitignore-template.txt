@@ -1,0 +1,14 @@
+# Ignite Engine Generated
+.cache
+.vs
+obj
+
+Bin
+Baked
+
+EditorLayout.ign
+EditorStates.ign
+
+*.csproj
+*.vcxproj
+*.slnx
