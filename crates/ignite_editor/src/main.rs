@@ -36,7 +36,7 @@ fn main() {
         let initial_project = startup_project.clone();
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(WindowBounds::Maximized(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("Ignite Editor".into()),
                     appears_transparent: true,

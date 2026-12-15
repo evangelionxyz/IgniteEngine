@@ -469,7 +469,12 @@ impl InspectorPanel {
                             .child(ui_badge(type_label, Some(ACCENT_CAMERA))),
                     )
                     .child(kv_row("Size", size_str))
-                    .child(kv_row("Path", path_str)),
+                    .child(
+                        div()
+                            .id("insp-asset-path")
+                            .child(kv_row("Path", path_str.clone()))
+                            .with_tooltip("insp-asset-path-tip", path_str),
+                    ),
             )
             .when(ext == "ixscene", |this| {
                 this.child(

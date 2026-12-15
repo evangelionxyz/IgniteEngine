@@ -15,6 +15,9 @@
 #include "ignite/graphics/objects/mesh.hpp"
 #include "ignite/graphics/renderer.hpp"
 #include "ignite/project/project.hpp"
+#include "ignite/scene/component.hpp"
+#include "ignite/scene/prefab.hpp"
+#include "ignite/scene/scene_manager.hpp"
 #include "ignite/serializer/binary_serializer.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -106,7 +109,8 @@ namespace ignite
     {
         return type == AssetType::Material
             || type == AssetType::StaticMesh
-            || type == AssetType::SkeletalMesh;
+            || type == AssetType::SkeletalMesh
+            || type == AssetType::Prefab;
     }
 
     std::filesystem::path ThumbnailGenerator::GetCacheDirectory(const Project *project)
@@ -742,6 +746,69 @@ namespace ignite
                 }
             }
         }
+        else if (request.type == AssetType::Prefab)
+        {
+            Ref<Prefab> prefab = asset->As<Prefab>();
+            Ref<Scene> pScene = prefab ? prefab->GetPrefabScene() : nullptr;
+            if (!pScene || !pScene->registry)
+                return ReadinessResult::Failed;
+
+            auto checkMeshMaterials = [&](const auto &instances)
+            {
+                for (const auto &inst : instances)
+                {
+                    if (!inst)
+                        continue;
+                    const AssetHandle mh = inst->GetMaterialAssetHandle();
+                    if (mh == AssetHandle(0) || !assetManager->IsAssetHandleValid(mh))
+                        continue;
+                    if (assetManager->GetAssetState(mh) == AssetState::Failed)
+                        continue;
+                    Ref<Material> mat = assetManager->GetAsset<Material>(mh);
+                    if (!IsMaterialReadyForThumbnail(mat, assetManager))
+                    {
+                        dependenciesReady = false;
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            auto smView = pScene->registry->view<StaticMeshComponent>();
+            for (auto ent : smView)
+            {
+                const auto &smc = smView.get<StaticMeshComponent>(ent);
+                if (smc.handle == AssetHandle(0) || !assetManager->IsAssetHandleValid(smc.handle))
+                    continue;
+                if (assetManager->GetAssetState(smc.handle) == AssetState::Failed)
+                    continue;
+                Ref<StaticMesh> sm = assetManager->GetAsset<StaticMesh>(smc.handle);
+                if (!sm || !sm->IsReady() || !checkMeshMaterials(sm->GetMeshInstances()))
+                {
+                    dependenciesReady = false;
+                    break;
+                }
+            }
+
+            if (dependenciesReady)
+            {
+                auto skView = pScene->registry->view<SkeletalMeshComponent>();
+                for (auto ent : skView)
+                {
+                    const auto &skc = skView.get<SkeletalMeshComponent>(ent);
+                    if (skc.handle == AssetHandle(0) || !assetManager->IsAssetHandleValid(skc.handle))
+                        continue;
+                    if (assetManager->GetAssetState(skc.handle) == AssetState::Failed)
+                        continue;
+                    Ref<SkeletalMesh> skm = assetManager->GetAsset<SkeletalMesh>(skc.handle);
+                    if (!skm || !skm->IsReady() || !checkMeshMaterials(skm->GetMeshInstances()))
+                    {
+                        dependenciesReady = false;
+                        break;
+                    }
+                }
+            }
+        }
 
         if (!dependenciesReady && ++request.waitFrames < kMaxDependencyWaitFrames)
         {
@@ -838,7 +905,106 @@ namespace ignite
                 targetBounds = skeletalMesh->localAABB;
                 m_SceneRenderer->SetPreviewMaterial(nullptr);
                 m_SceneRenderer->SetPreviewStaticMesh(nullptr);
+                m_SceneRenderer->SetPreviewPrefabMeshes({});
                 m_SceneRenderer->SetPreviewSkeletalMesh(skeletalMesh);
+                break;
+            }
+            case AssetType::Prefab:
+            {
+                Ref<Prefab> prefab = asset->As<Prefab>();
+                Ref<Scene> pScene = prefab ? prefab->GetPrefabScene() : nullptr;
+                AssetManager *am = AssetManager::GetInstance();
+                if (!pScene || !pScene->registry || !am)
+                    return false;
+
+                auto computeWorldMatrix = [&](entt::entity e) -> glm::mat4
+                {
+                    glm::mat4 worldM(1.0f);
+                    std::vector<glm::mat4> chain;
+                    entt::entity cur = e;
+                    for (int guard = 0; guard < 64 && cur != entt::null && pScene->registry->valid(cur); ++guard)
+                    {
+                        if (pScene->registry->all_of<TransformComponent>(cur))
+                            chain.push_back(pScene->registry->get<TransformComponent>(cur).local.GetMatrix());
+                        if (!pScene->registry->all_of<IDComponent>(cur))
+                            break;
+                        const UUID parentId = pScene->registry->get<IDComponent>(cur).parent;
+                        if (parentId == UUID(0))
+                            break;
+                        Entity pe = SceneManager::GetEntity(pScene.get(), parentId);
+                        if (!pe.IsValid())
+                            break;
+                        cur = pe;
+                    }
+                    for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+                        worldM = worldM * (*it);
+                    return worldM;
+                };
+
+                auto growAabb = [&](const AABB &localBox, const glm::mat4 &mtx, bool &anyBounds)
+                {
+                    const glm::vec3 corners[2] = { localBox.min, localBox.max };
+                    for (int ix = 0; ix < 2; ++ix)
+                    for (int iy = 0; iy < 2; ++iy)
+                    for (int iz = 0; iz < 2; ++iz)
+                    {
+                        const glm::vec3 pt = glm::vec3(mtx * glm::vec4(corners[ix].x, corners[iy].y, corners[iz].z, 1.0f));
+                        if (!anyBounds)
+                        {
+                            targetBounds.min = pt;
+                            targetBounds.max = pt;
+                            anyBounds = true;
+                        }
+                        else
+                        {
+                            targetBounds.min = glm::min(targetBounds.min, pt);
+                            targetBounds.max = glm::max(targetBounds.max, pt);
+                        }
+                    }
+                };
+
+                std::vector<PreviewMeshItem> items;
+                bool anyBounds = false;
+
+                auto smView = pScene->registry->view<StaticMeshComponent>();
+                for (auto ent : smView)
+                {
+                    const auto &smc = smView.get<StaticMeshComponent>(ent);
+                    if (smc.handle == AssetHandle(0))
+                        continue;
+                    Ref<StaticMesh> sm = am->GetAsset<StaticMesh>(smc.handle);
+                    if (!sm || sm->GetMeshInstances().empty())
+                        continue;
+                    if (glm::length(sm->localAABB.max - sm->localAABB.min) < 1e-4f)
+                        sm->CalculateLocalAABB();
+                    const glm::mat4 mtx = computeWorldMatrix(ent);
+                    growAabb(sm->localAABB, mtx, anyBounds);
+                    items.push_back({ sm, nullptr, mtx });
+                }
+
+                auto skView = pScene->registry->view<SkeletalMeshComponent>();
+                for (auto ent : skView)
+                {
+                    const auto &skc = skView.get<SkeletalMeshComponent>(ent);
+                    if (skc.handle == AssetHandle(0))
+                        continue;
+                    Ref<SkeletalMesh> skm = am->GetAsset<SkeletalMesh>(skc.handle);
+                    if (!skm || skm->GetMeshInstances().empty())
+                        continue;
+                    if (glm::length(skm->localAABB.max - skm->localAABB.min) < 1e-4f)
+                        skm->CalculateLocalAABB();
+                    const glm::mat4 mtx = computeWorldMatrix(ent);
+                    growAabb(skm->localAABB, mtx, anyBounds);
+                    items.push_back({ nullptr, skm, mtx });
+                }
+
+                if (items.empty() || !anyBounds)
+                    return false;
+
+                m_SceneRenderer->SetPreviewMaterial(nullptr);
+                m_SceneRenderer->SetPreviewStaticMesh(nullptr);
+                m_SceneRenderer->SetPreviewSkeletalMesh(nullptr);
+                m_SceneRenderer->SetPreviewPrefabMeshes(std::move(items));
                 break;
             }
             default:
@@ -853,6 +1019,7 @@ namespace ignite
         // Immediately release mesh/material references from the preview renderer so we don't pin unloaded assets.
         m_SceneRenderer->SetPreviewStaticMesh(nullptr);
         m_SceneRenderer->SetPreviewSkeletalMesh(nullptr);
+        m_SceneRenderer->SetPreviewPrefabMeshes({});
         m_SceneRenderer->SetPreviewMaterial(nullptr);
 
         Ref<Texture> compositeColor = m_CompositeRT->GetColorAttachment(0);

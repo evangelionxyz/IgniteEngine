@@ -219,6 +219,8 @@ IGN_API void     Ignite_Window_SetVsyncEnabled(bool enabled);
 IGN_API uint64_t    Ignite_Scene_CreateFolder(uint64_t parentUuid, const char *name);
 IGN_API uint64_t    Ignite_Scene_CreateEntityPreset(const char *presetType, uint64_t parentUuid);
 IGN_API bool        Ignite_Scene_ReorderRelativeTo(uint64_t entityUuid, uint64_t targetUuid, int dropPos);
+IGN_API bool        Ignite_Scene_ReorderBatchRelativeTo(const uint64_t *uuids, uint32_t count, uint64_t targetUuid, int dropPos);
+IGN_API bool        Ignite_Scene_MoveToRoot(const uint64_t *uuids, uint32_t count);
 IGN_API uint64_t    Ignite_Scene_GroupInFolder(const uint64_t *uuids, uint32_t count);
 IGN_API bool        Ignite_Scene_UngroupFolder(uint64_t folderUuid);
 IGN_API bool        Ignite_Scene_ExtractMeshParts(uint64_t entityUuid);
@@ -315,6 +317,7 @@ IGN_API const char *Ignite_AssetEditor_GetUndoInfoJson(uint64_t handle);
 IGN_API void        Ignite_AssetEditor_ResizePreview(uint64_t handle, uint32_t width, uint32_t height);
 IGN_API bool        Ignite_AssetEditor_GetPreviewSurfaceInfo(uint64_t handle, IgniteSharedSurfaceInfo *outInfo);
 IGN_API void        Ignite_AssetEditor_PreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons);
+IGN_API int         Ignite_AssetEditor_GetTextureRGBA(uint64_t handle, uint8_t *outPixels, int maxBytes, int *outWidth, int *outHeight);
 
 // ======================================
 // Engine Status & Prefab Isolation API

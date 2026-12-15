@@ -97,9 +97,8 @@ pub fn scroll_area(
     // Inner wrapper ensures vertical flow with non-collapsing content width so horizontal overflow works cleanly.
     let inner = match axis {
         AxisMode::Vertical => div().w_full().flex().flex_col().child(content),
-        AxisMode::Horizontal | AxisMode::Both => {
-            div().min_w_full().flex().flex_col().child(content)
-        }
+        AxisMode::Horizontal => div().min_w_full().h_full().flex().flex_col().child(content),
+        AxisMode::Both => div().min_w_full().flex().flex_col().child(content),
     };
     scroller = scroller.child(inner);
 

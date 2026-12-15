@@ -186,8 +186,8 @@ pub fn render_anim_timeline(
     };
 
     div()
-        .h(px(140.0))
-        .w_full()
+        .size_full()
+        .min_h(px(120.0))
         .bg(c(BG))
         .border_t_1()
         .border_color(c(BORDER_SUBTLE))

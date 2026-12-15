@@ -306,9 +306,8 @@ namespace ignite
         m_SelectedEntities.clear();
         if (auto *dm = DeviceManager::GetInstance())
         {
-            for (const auto &[h, ed] : m_HostedAssetEditors)
+            for (const auto &[_, ed] : m_HostedAssetEditors)
             {
-                (void)h;
                 if (ed.auxSurfaceId != 0)
                     dm->DestroyAuxSharedSurface(ed.auxSurfaceId);
             }
@@ -367,10 +366,9 @@ namespace ignite
 
     void EditorHostLayer::ResizeGameViewport(uint32_t width, uint32_t height)
     {
-        const uint32_t clampedW = std::max(32u, width);
-        const uint32_t clampedH = std::max(32u, height);
-        m_GameWidth = clampedW;
-        m_GameHeight = clampedH;
+        // Clamped
+        m_GameWidth = std::max(32u, width);
+        m_GameHeight = std::max(32u, height);
         m_EditorPlayCamera.UpdateProjection(m_GameWidth, m_GameHeight);
     }
 
@@ -397,7 +395,6 @@ namespace ignite
             }
 
             m_EditorCamera.UpdateMouseState();
-            SanitizeSelection();
 
             auto *imguiLayer = Application::GetInstance()->GetImGuiLayer();
             const bool blockMouse = imguiLayer ? imguiLayer->WantCaptureMouse() : false;
@@ -486,9 +483,8 @@ namespace ignite
 
         // Advance hosted asset editor animation previews & bone transforms
         AssetManager *am = AssetManager::GetInstance();
-        for (auto &[h, ed] : m_HostedAssetEditors)
+        for (auto &[_, ed] : m_HostedAssetEditors)
         {
-            (void)h;
             if (ed.type == AssetType::SkeletalAnimation && ed.asset)
             {
                 auto anim = ed.asset->As<SkeletalAnimation>();
@@ -658,9 +654,8 @@ namespace ignite
             // Render hosted M8/M9 Asset Editor 3D/Widget previews into their auxiliary shared surfaces
             if (auto *dm = DeviceManager::GetInstance())
             {
-                for (auto &[ah, ed] : m_HostedAssetEditors)
+                for (auto &[_, ed] : m_HostedAssetEditors)
                 {
-                    (void)ah;
                     if (!ed.previewRenderer || ed.auxSurfaceId == 0)
                         continue;
 
@@ -787,13 +782,13 @@ namespace ignite
         // Set new scene
         m_ActiveScene = scene;
 
-        // Re-validate or clear entity handles belonging to any previous scene
-        SanitizeSelection();
-
         // Update all systems with new scene
         m_SceneRenderer->SetActiveScene(scene);
         GameUISystem::SetSceneContext(scene.get());
         BumpSceneRevision();
+
+        // Re-validate or clear entity handles belonging to any previous scene
+        SanitizeSelection();
     }
 
     bool EditorHostLayer::SceneNew()
@@ -916,6 +911,8 @@ namespace ignite
                     {
                         if (auto scene = m_EditingPrefab->GetPrefabScene())
                             scene->SetDirtyFlag(false);
+                        if (m_ActiveProject)
+                            ThumbnailGenerator::Get().InvalidateThumbnail(m_ActiveProject.get(), m_EditingPrefabHandle, absPath);
                         SceneManager::SyncAllPrefabInstancesAcrossProject(
                             m_ActiveProject.get(),
                             m_EditingPrefabHandle,
@@ -1083,7 +1080,6 @@ namespace ignite
             m_ActiveScene->OnStop();
 
         SetActiveScene(m_EditorScene);
-        SanitizeSelection();
     }
 
     void EditorHostLayer::ScenePause()
@@ -1440,9 +1436,8 @@ namespace ignite
         if (changed && m_SceneRenderer)
         {
             m_SceneRenderer->ClearSelectedEntities();
-            for (const auto &[uuid, ent] : m_SelectedEntities)
+            for (const auto &[_, ent] : m_SelectedEntities)
             {
-                (void)uuid;
                 if (ent.IsValid())
                     m_SceneRenderer->SetSelectedEntity(ent);
             }
@@ -1663,9 +1658,8 @@ namespace ignite
         m_SelectedEntities.clear();
         if (auto *dm = DeviceManager::GetInstance())
         {
-            for (const auto &[h, ed] : m_HostedAssetEditors)
+            for (const auto &[_, ed] : m_HostedAssetEditors)
             {
-                (void)h;
                 if (ed.auxSurfaceId != 0)
                     dm->DestroyAuxSharedSurface(ed.auxSurfaceId);
             }
@@ -2649,8 +2643,8 @@ namespace ignite
         {
             const SceneAssetLoadProgress sap = m_ActiveScene->GetAssetLoadProgress();
             allReady = sap.allReady;
-            readyAssets = sap.readyAssets;
-            totalAssets = sap.totalAssets;
+            readyAssets = static_cast<uint32_t>(sap.readyAssets);
+            totalAssets = static_cast<uint32_t>(sap.totalAssets);
             if (!sap.allReady)
             {
                 progress = std::clamp(sap.progress, 0.02f, 0.99f);
@@ -2736,6 +2730,8 @@ namespace ignite
                 {
                     if (auto ps = savedPrefab->GetPrefabScene())
                         ps->SetDirtyFlag(false);
+                    if (m_ActiveProject)
+                        ThumbnailGenerator::Get().InvalidateThumbnail(m_ActiveProject.get(), m_EditingPrefabHandle, fullPath);
                     savedAny = true;
                 }
             }
@@ -3220,14 +3216,36 @@ namespace ignite
             if (t)
             {
                 const TextureCreateInfo ci = ed.texCreateInfoInit ? ed.texCreateInfo : t->GetCreateInfo();
+                auto formatName = [](nri::Format fmt) -> const char *
+                {
+                    switch (fmt)
+                    {
+                        case nri::Format::RGBA8_UNORM: return "RGBA8_UNORM";
+                        case nri::Format::RGBA8_SRGB: return "RGBA8_SRGB";
+                        case nri::Format::RGBA16_SFLOAT: return "RGBA16_SFLOAT";
+                        case nri::Format::RGBA32_SFLOAT: return "RGBA32_SFLOAT";
+                        case nri::Format::R8_UNORM: return "R8_UNORM";
+                        case nri::Format::RG8_UNORM: return "RG8_UNORM";
+                        default: return "Other";
+                    }
+                };
                 out["width"] = t->GetWidth();
                 out["height"] = t->GetHeight();
-                out["mipLevels"] = t->GetMipLevel();
-                out["format"] = static_cast<int>(t->GetFormat());
+                out["channels"] = t->GetChannels();
+                out["mipLevels"] = static_cast<int>(ci.mipLevels);
+                out["arraySize"] = static_cast<int>(ci.arraySize);
+                out["sampleCount"] = static_cast<int>(ci.sampleCount);
+                out["sampleQuality"] = static_cast<int>(ci.sampleQuality);
+                out["format"] = static_cast<int>(ci.format);
+                out["formatName"] = formatName(t->GetFormat());
+                out["importFormatName"] = formatName(ci.format);
                 out["flip"] = ci.flip;
                 out["linearFilter"] = ci.samplerLinearFiltering;
+                out["keepCpuData"] = ci.keepCpuData;
+                out["keepInitialState"] = ci.keepInitialState;
                 out["addressU"] = static_cast<int>(ci.samplerAddressU);
                 out["addressV"] = static_cast<int>(ci.samplerAddressV);
+                out["addressW"] = static_cast<int>(ci.samplerAddressW);
                 out["gpuBytes"] = t->GetEstimatedGPUBytes();
                 out["sourcePath"] = t->GetFilepath().generic_string();
             }
@@ -3559,9 +3577,8 @@ namespace ignite
                 out["inPlace"] = anim->inPlace;
                 out["skeletonHandle"] = static_cast<uint64_t>(anim->GetSkeletonHandle());
                 json chIds = json::array();
-                for (const auto &[jid, ch] : anim->channels)
+                for (const auto &[jid, _] : anim->channels)
                 {
-                    (void)ch;
                     chIds.push_back(jid);
                 }
                 out["animatedChannelIds"] = chIds;
@@ -3641,9 +3658,8 @@ namespace ignite
                 out["defaultState"] = ac->defaultState;
                 out["skeletonHandle"] = static_cast<uint64_t>(ac->GetSkeletonHandle());
                 json states = json::array();
-                for (const auto &[sname, st] : ac->states)
+                for (const auto &[_, st] : ac->states)
                 {
-                    (void)sname;
                     states.push_back({
                         { "name", st.name },
                         { "editorPos", { st.editorPos.x, st.editorPos.y } },
@@ -3893,10 +3909,29 @@ namespace ignite
             }
             case AssetType::Texture:
             {
+                if (j.contains("mipLevels")) { ed.texCreateInfo.mipLevels = static_cast<uint32_t>(std::clamp(j["mipLevels"].get<int>(), 1, 16)); mutatedAsset = true; }
+                if (j.contains("arraySize")) { ed.texCreateInfo.arraySize = static_cast<uint32_t>(std::clamp(j["arraySize"].get<int>(), 1, 64)); mutatedAsset = true; }
+                if (j.contains("sampleCount")) { ed.texCreateInfo.sampleCount = static_cast<uint32_t>(std::clamp(j["sampleCount"].get<int>(), 1, 16)); mutatedAsset = true; }
+                if (j.contains("sampleQuality")) { ed.texCreateInfo.sampleQuality = static_cast<uint32_t>(std::clamp(j["sampleQuality"].get<int>(), 0, 16)); mutatedAsset = true; }
+                if (j.contains("format")) { ed.texCreateInfo.format = static_cast<nri::Format>(j["format"].get<int>()); mutatedAsset = true; }
+                if (j.contains("importFormatName") && j["importFormatName"].is_string())
+                {
+                    const std::string fmtStr = j["importFormatName"].get<std::string>();
+                    if (fmtStr == "RGBA8_UNORM") ed.texCreateInfo.format = nri::Format::RGBA8_UNORM;
+                    else if (fmtStr == "RGBA8_SRGB") ed.texCreateInfo.format = nri::Format::RGBA8_SRGB;
+                    else if (fmtStr == "RGBA16_SFLOAT") ed.texCreateInfo.format = nri::Format::RGBA16_SFLOAT;
+                    else if (fmtStr == "RGBA32_SFLOAT") ed.texCreateInfo.format = nri::Format::RGBA32_SFLOAT;
+                    else if (fmtStr == "R8_UNORM") ed.texCreateInfo.format = nri::Format::R8_UNORM;
+                    else if (fmtStr == "RG8_UNORM") ed.texCreateInfo.format = nri::Format::RG8_UNORM;
+                    mutatedAsset = true;
+                }
                 if (j.contains("flip")) { ed.texCreateInfo.flip = j["flip"].get<bool>(); mutatedAsset = true; }
                 if (j.contains("linearFilter")) { ed.texCreateInfo.samplerLinearFiltering = j["linearFilter"].get<bool>(); mutatedAsset = true; }
+                if (j.contains("keepCpuData")) { ed.texCreateInfo.keepCpuData = j["keepCpuData"].get<bool>(); mutatedAsset = true; }
+                if (j.contains("keepInitialState")) { ed.texCreateInfo.keepInitialState = j["keepInitialState"].get<bool>(); mutatedAsset = true; }
                 if (j.contains("addressU")) { ed.texCreateInfo.samplerAddressU = static_cast<nri::AddressMode>(j["addressU"].get<int>()); mutatedAsset = true; }
                 if (j.contains("addressV")) { ed.texCreateInfo.samplerAddressV = static_cast<nri::AddressMode>(j["addressV"].get<int>()); mutatedAsset = true; }
+                if (j.contains("addressW")) { ed.texCreateInfo.samplerAddressW = static_cast<nri::AddressMode>(j["addressW"].get<int>()); mutatedAsset = true; }
                 ed.texCreateInfoInit = true;
                 break;
             }
@@ -4404,9 +4439,8 @@ namespace ignite
 
         if (act == "reload_shaders")
         {
-            for (auto &[key, shader] : Shader::GetShaderCache())
+            for (auto &[_, shader] : Shader::GetShaderCache())
             {
-                (void)key;
                 if (shader) shader->Recompile();
             }
             return true;
@@ -4415,6 +4449,27 @@ namespace ignite
         {
             if (auto *am = AssetManager::GetInstance())
             {
+                const TextureCreateInfo ci = ed.texCreateInfoInit
+                    ? ed.texCreateInfo
+                    : (ed.asset && ed.asset->As<Texture>() ? ed.asset->As<Texture>()->GetCreateInfo() : TextureCreateInfo{});
+                if (m_ActiveProject)
+                {
+                    const std::filesystem::path metaPath = Texture::GetMetaPath(m_ActiveProject.get(), ed.metadata);
+                    Texture::SerializeMetaFile(metaPath, AssetHandle(handle), ci);
+
+                    AssetMetaData importMeta = ed.metadata;
+                    importMeta.filepath = m_ActiveProject->GetProjectFilepath(ed.metadata.filepath);
+                    if (Ref<Texture> reimported = AssetImporter::ImportTexture(AssetHandle(handle), importMeta, ci, am))
+                    {
+                        reimported->handle = AssetHandle(handle);
+                        am->AssignAsset(AssetHandle(handle), reimported);
+                        ed.asset = reimported;
+                        ed.dirty = false;
+                        reimported->SetDirtyFlag(false);
+                        InitHostedPreview(ed);
+                        return true;
+                    }
+                }
                 (void)SaveAssetEditor(handle);
                 am->ReloadAssetImmediate(AssetHandle(handle));
                 if (Ref<Asset> reloaded = am->GetAssetImmediate(AssetHandle(handle)))

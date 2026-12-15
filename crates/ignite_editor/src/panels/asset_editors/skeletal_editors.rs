@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
@@ -31,6 +31,8 @@ use crate::ui::theme::{
 
 pub struct SkeletalUiState {
     pub selected_joint: Option<i64>,
+    pub collapsed_joints: HashSet<i64>,
+    pub joint_h_scroll: ScrollHandle,
     pub selected_socket: usize,
     pub selected_event: usize,
     pub selected_notify: usize,
@@ -43,6 +45,8 @@ impl Default for SkeletalUiState {
     fn default() -> Self {
         Self {
             selected_joint: None,
+            collapsed_joints: HashSet::new(),
+            joint_h_scroll: ScrollHandle::new(),
             selected_socket: 0,
             selected_event: 0,
             selected_notify: 0,
@@ -78,22 +82,117 @@ fn render_joint_tree(
             .child("No joints found in skeleton.")
             .into_any_element();
     }
-    let sel_joint = ui_state.borrow().selected_joint;
-    let mut rows = div().flex().flex_col().gap_0p5();
+
+    let mut id_set: HashSet<i64> = HashSet::with_capacity(joints.len());
     for (idx, j) in joints.iter().enumerate() {
+        id_set.insert(json_i64(j, "id", idx as i64));
+    }
+
+    let mut children_map: HashMap<i64, Vec<usize>> = HashMap::new();
+    let mut roots: Vec<usize> = Vec::new();
+    for (idx, j) in joints.iter().enumerate() {
+        let pid = json_i64(j, "parentId", -1);
+        if pid < 0 || !id_set.contains(&pid) {
+            roots.push(idx);
+        } else {
+            children_map.entry(pid).or_default().push(idx);
+        }
+    }
+
+    let (sel_joint, collapsed_snapshot, h_scroll) = {
+        let st = ui_state.borrow();
+        (
+            st.selected_joint,
+            st.collapsed_joints.clone(),
+            st.joint_h_scroll.clone(),
+        )
+    };
+
+    struct FlatJointRow<'a> {
+        jid: i64,
+        parent_id: i64,
+        name: String,
+        animated: bool,
+        depth: usize,
+        has_children: bool,
+        is_collapsed: bool,
+        _phantom: std::marker::PhantomData<&'a ()>,
+    }
+
+    fn walk<'a>(
+        idx: usize,
+        depth: usize,
+        joints: &'a [Value],
+        children_map: &HashMap<i64, Vec<usize>>,
+        collapsed: &HashSet<i64>,
+        visited: &mut HashSet<i64>,
+        out: &mut Vec<FlatJointRow<'a>>,
+    ) {
+        let j = &joints[idx];
         let jid = json_i64(j, "id", idx as i64);
-        let jname = json_str(j, "name", "Bone");
-        let parent_id = json_i64(j, "parentId", -1);
-        let animated = json_bool(j, "animated", false);
-        let depth = if parent_id < 0 { 0usize } else { 1usize };
+        if !visited.insert(jid) {
+            return;
+        }
+        let kids = children_map.get(&jid);
+        let has_children = kids.is_some_and(|v| !v.is_empty());
+        let is_collapsed = collapsed.contains(&jid);
+        out.push(FlatJointRow {
+            jid,
+            parent_id: json_i64(j, "parentId", -1),
+            name: json_str(j, "name", "Bone"),
+            animated: json_bool(j, "animated", false),
+            depth,
+            has_children,
+            is_collapsed,
+            _phantom: std::marker::PhantomData,
+        });
+        if has_children && !is_collapsed {
+            if let Some(child_indices) = kids {
+                for &cidx in child_indices {
+                    walk(cidx, depth + 1, joints, children_map, collapsed, visited, out);
+                }
+            }
+        }
+    }
+
+    let mut visited = HashSet::with_capacity(joints.len());
+    let mut flat: Vec<FlatJointRow> = Vec::with_capacity(joints.len());
+    for root_idx in roots {
+        walk(
+            root_idx,
+            0,
+            joints,
+            &children_map,
+            &collapsed_snapshot,
+            &mut visited,
+            &mut flat,
+        );
+    }
+
+    let mut max_name_chars = 8usize;
+    let mut max_depth = 0usize;
+    for r in &flat {
+        max_name_chars = max_name_chars.max(r.name.chars().count());
+        max_depth = max_depth.max(r.depth);
+    }
+    let content_min_w =
+        (max_name_chars as f32 * 7.2 + max_depth as f32 * 14.0 + 132.0).max(240.0);
+    let tree_h = (flat.len() as f32 * 24.0 + 14.0).clamp(64.0, 340.0);
+
+    let mut rows = div().min_w(px(content_min_w)).flex().flex_col().gap_0p5();
+    for r in flat {
+        let jid = r.jid;
+        let parent_id = r.parent_id;
         let active = sel_joint == Some(jid);
         let st_pick = ui_state.clone();
+        let st_toggle = ui_state.clone();
 
         rows = rows.child(
             div()
                 .id(ElementId::Name(format!("skel-j-{jid}").into()))
                 .h(px(22.0))
-                .pl(px(8.0 + depth as f32 * 10.0))
+                .w_full()
+                .pl(px(4.0 + r.depth as f32 * 14.0))
                 .pr_2()
                 .rounded(px(RADIUS_SM))
                 .bg(c(if active { SURFACE } else { PANEL_BG }))
@@ -102,6 +201,7 @@ fn render_joint_tree(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {
                     st_pick.borrow_mut().selected_joint = Some(jid);
@@ -111,13 +211,45 @@ fn render_joint_tree(
                     div()
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap_1()
+                        .child(if r.has_children {
+                            div()
+                                .id(ElementId::Name(format!("skel-j-exp-{jid}").into()))
+                                .w(px(14.0))
+                                .h(px(14.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(3.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    let mut st = st_toggle.borrow_mut();
+                                    if !st.collapsed_joints.remove(&jid) {
+                                        st.collapsed_joints.insert(jid);
+                                    }
+                                    cx.refresh_windows();
+                                })
+                                .child(lucide_icon(
+                                    if r.is_collapsed {
+                                        Icon::ChevronRight
+                                    } else {
+                                        Icon::ChevronDown
+                                    },
+                                    11.0,
+                                    TEXT_MUTED,
+                                ))
+                                .into_any_element()
+                        } else {
+                            div().w(px(14.0)).h(px(14.0)).into_any_element()
+                        })
                         .child(
                             div()
                                 .w(px(6.0))
                                 .h(px(6.0))
+                                .flex_shrink_0()
                                 .rounded(px(99.0))
-                                .bg(c(if highlight_animated && animated {
+                                .bg(c(if highlight_animated && r.animated {
                                     0x22c55e
                                 } else {
                                     TEXT_MUTED
@@ -126,25 +258,33 @@ fn render_joint_tree(
                         .child(
                             div()
                                 .text_size(font_xs())
-                                .text_color(c(if highlight_animated && animated {
+                                .whitespace_nowrap()
+                                .text_color(c(if highlight_animated && r.animated {
                                     0x86efac
                                 } else if active {
                                     TEXT
                                 } else {
                                     TEXT_SECONDARY
                                 }))
-                                .child(jname),
+                                .child(r.name),
                         ),
                 )
                 .child(
                     div()
                         .text_size(font_xs())
+                        .whitespace_nowrap()
+                        .flex_shrink_0()
                         .text_color(c(TEXT_MUTED))
                         .child(format!("#{jid} (p:{parent_id})")),
                 ),
         );
     }
-    rows.into_any_element()
+
+    div()
+        .w_full()
+        .h(px(tree_h))
+        .child(scroll_area("skel-bones-hscroll", &h_scroll, AxisMode::Both, rows))
+        .into_any_element()
 }
 
 pub fn render_skeletal_mesh_editor(
@@ -496,9 +636,6 @@ pub fn render_skeletal_animation_editor(
     let root_motion = json_bool(data, "rootMotion", false);
     let in_place = json_bool(data, "inPlace", false);
     let anim_time = json_f32(data, "animTime", 0.0);
-    let playing = json_bool(data, "animPlaying", false);
-    let looping = json_bool(data, "animLoop", true);
-    let speed = json_f32(data, "animSpeed", 1.0);
     let joints: Vec<Value> = data
         .get("joints")
         .and_then(|v| v.as_array())
@@ -518,66 +655,6 @@ pub fn render_skeletal_animation_editor(
         st.selected_event
     };
 
-    let markers: Vec<TimelineMarker> = events
-        .iter()
-        .enumerate()
-        .map(|(i, ev)| TimelineMarker {
-            index: i,
-            time: json_f32(ev, "time", 0.0),
-            label: json_str(ev, "name", "Event"),
-            kind: TimelineMarkerKind::EventDiamond,
-            has_audio: json_u64(ev, "audioHandle", 0) != 0,
-        })
-        .collect();
-
-    let eng_tl = engine.clone();
-    let eng_play = engine.clone();
-    let eng_stop = engine.clone();
-    let eng_loop = engine.clone();
-    let eng_spd = engine.clone();
-    let eng_mv = engine.clone();
-    let events_mv = events.clone();
-    let st_sel = ui_state.clone();
-
-    let timeline = render_anim_timeline(
-        "ska-tl",
-        anim_time,
-        duration,
-        playing,
-        looping,
-        speed,
-        markers,
-        &ui_state.borrow().timeline,
-        AnimTimelineCallbacks {
-            on_scrub: Rc::new(move |t, cx| {
-                apply_asset_patch(&eng_tl, handle, json!({ "animTime": t }), cx);
-            }),
-            on_toggle_play: Rc::new(move |cx| {
-                apply_asset_patch(&eng_play, handle, json!({ "animPlaying": !playing }), cx);
-            }),
-            on_stop: Rc::new(move |cx| {
-                apply_asset_patch(&eng_stop, handle, json!({ "animPlaying": false, "animTime": 0.0 }), cx);
-            }),
-            on_toggle_loop: Rc::new(move |cx| {
-                apply_asset_patch(&eng_loop, handle, json!({ "animLoop": !looping }), cx);
-            }),
-            on_step_speed: Rc::new(move |ns, cx| {
-                apply_asset_patch(&eng_spd, handle, json!({ "animSpeed": ns }), cx);
-            }),
-            on_select_marker: Rc::new(move |idx, cx| {
-                st_sel.borrow_mut().selected_event = idx;
-                cx.refresh_windows();
-            }),
-            on_move_marker: Rc::new(move |idx, nt, cx| {
-                let mut next = events_mv.clone();
-                if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
-                    obj.insert("time".to_string(), json!(nt));
-                    apply_asset_patch(&eng_mv, handle, json!({ "events": next }), cx);
-                }
-            }),
-        },
-    );
-
     let eng_add_ev = engine.clone();
     let events_add = events.clone();
 
@@ -593,8 +670,7 @@ pub fn render_skeletal_animation_editor(
             engine,
             preview_state,
             window,
-        )))
-        .child(timeline);
+        )));
 
     let mut ev_list = div().flex().flex_col().gap_1();
     for (idx, ev) in events.iter().enumerate() {
@@ -750,11 +826,7 @@ pub fn render_animation_montage_editor(
 ) -> AnyElement {
     let anim_h = json_u64(data, "animationHandle", 0);
     let skel_h = json_u64(data, "skeletonHandle", 0);
-    let duration = json_f32(data, "duration", 1.0).max(0.05);
     let anim_time = json_f32(data, "animTime", 0.0);
-    let playing = json_bool(data, "animPlaying", false);
-    let looping = json_bool(data, "animLoop", true);
-    let speed = json_f32(data, "animSpeed", 1.0);
     let notifies: Vec<Value> = data
         .get("notifies")
         .and_then(|v| v.as_array())
@@ -778,66 +850,6 @@ pub fn render_animation_montage_editor(
         }
         (st.montage_tab, st.selected_notify)
     };
-
-    let markers: Vec<TimelineMarker> = notifies
-        .iter()
-        .enumerate()
-        .map(|(i, n)| TimelineMarker {
-            index: i,
-            time: json_f32(n, "timestep", 0.0),
-            label: json_str(n, "name", "Notify"),
-            kind: TimelineMarkerKind::NotifyCircle,
-            has_audio: json_u64(n, "audioHandle", 0) != 0,
-        })
-        .collect();
-
-    let eng_tl = engine.clone();
-    let eng_play = engine.clone();
-    let eng_stop = engine.clone();
-    let eng_loop = engine.clone();
-    let eng_spd = engine.clone();
-    let eng_mv = engine.clone();
-    let notifies_mv = notifies.clone();
-    let st_sel = ui_state.clone();
-
-    let timeline = render_anim_timeline(
-        "mont-tl",
-        anim_time,
-        duration,
-        playing,
-        looping,
-        speed,
-        markers,
-        &ui_state.borrow().timeline,
-        AnimTimelineCallbacks {
-            on_scrub: Rc::new(move |t, cx| {
-                apply_asset_patch(&eng_tl, handle, json!({ "animTime": t }), cx);
-            }),
-            on_toggle_play: Rc::new(move |cx| {
-                apply_asset_patch(&eng_play, handle, json!({ "animPlaying": !playing }), cx);
-            }),
-            on_stop: Rc::new(move |cx| {
-                apply_asset_patch(&eng_stop, handle, json!({ "animPlaying": false, "animTime": 0.0 }), cx);
-            }),
-            on_toggle_loop: Rc::new(move |cx| {
-                apply_asset_patch(&eng_loop, handle, json!({ "animLoop": !looping }), cx);
-            }),
-            on_step_speed: Rc::new(move |ns, cx| {
-                apply_asset_patch(&eng_spd, handle, json!({ "animSpeed": ns }), cx);
-            }),
-            on_select_marker: Rc::new(move |idx, cx| {
-                st_sel.borrow_mut().selected_notify = idx;
-                cx.refresh_windows();
-            }),
-            on_move_marker: Rc::new(move |idx, nt, cx| {
-                let mut next = notifies_mv.clone();
-                if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
-                    obj.insert("timestep".to_string(), json!(nt));
-                    apply_asset_patch(&eng_mv, handle, json!({ "notifies": next }), cx);
-                }
-            }),
-        },
-    );
 
     let tab_body: AnyElement = match tab {
         0 => ae_card(
@@ -1018,8 +1030,7 @@ pub fn render_animation_montage_editor(
             engine,
             preview_state,
             window,
-        )))
-        .child(timeline);
+        )));
 
     let right_col = div()
         .size_full()
@@ -1050,4 +1061,160 @@ pub fn render_animation_montage_editor(
         AssetEditorPart::Canvas => left_col.into_any_element(),
         AssetEditorPart::Inspector => right_col.into_any_element(),
     }
+}
+
+pub fn render_skeletal_timeline_only(
+    handle: u64,
+    data: &Value,
+    asset_type: &str,
+    engine: &Rc<RefCell<EngineBridge>>,
+    ui_state: &Rc<RefCell<SkeletalUiState>>,
+) -> AnyElement {
+    let name = json_str(data, "name", "Animation");
+    let duration = json_f32(data, "duration", 1.0).max(0.05);
+    let anim_time = json_f32(data, "animTime", 0.0);
+    let playing = json_bool(data, "animPlaying", false);
+    let looping = json_bool(data, "animLoop", true);
+    let speed = json_f32(data, "animSpeed", 1.0);
+
+    let eng_tl = engine.clone();
+    let eng_play = engine.clone();
+    let eng_stop = engine.clone();
+    let eng_loop = engine.clone();
+    let eng_spd = engine.clone();
+    let eng_mv = engine.clone();
+    let st_sel = ui_state.clone();
+
+    let (id_prefix, markers, is_montage, source_items): (
+        &'static str,
+        Vec<TimelineMarker>,
+        bool,
+        Vec<Value>,
+    ) = if asset_type == "AnimationMontage" {
+        let notifies: Vec<Value> = data
+            .get("notifies")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let m = notifies
+            .iter()
+            .enumerate()
+            .map(|(i, n)| TimelineMarker {
+                index: i,
+                time: json_f32(n, "timestep", 0.0),
+                label: json_str(n, "name", "Notify"),
+                kind: TimelineMarkerKind::NotifyCircle,
+                has_audio: json_u64(n, "audioHandle", 0) != 0,
+            })
+            .collect();
+        ("mont-tl", m, true, notifies)
+    } else {
+        let events: Vec<Value> = data
+            .get("events")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let m = events
+            .iter()
+            .enumerate()
+            .map(|(i, ev)| TimelineMarker {
+                index: i,
+                time: json_f32(ev, "time", 0.0),
+                label: json_str(ev, "name", "Event"),
+                kind: TimelineMarkerKind::EventDiamond,
+                has_audio: json_u64(ev, "audioHandle", 0) != 0,
+            })
+            .collect();
+        ("ska-tl", m, false, events)
+    };
+
+    let timeline = render_anim_timeline(
+        id_prefix,
+        anim_time,
+        duration,
+        playing,
+        looping,
+        speed,
+        markers,
+        &ui_state.borrow().timeline,
+        AnimTimelineCallbacks {
+            on_scrub: Rc::new(move |t, cx| {
+                apply_asset_patch(&eng_tl, handle, json!({ "animTime": t }), cx);
+            }),
+            on_toggle_play: Rc::new(move |cx| {
+                apply_asset_patch(&eng_play, handle, json!({ "animPlaying": !playing }), cx);
+            }),
+            on_stop: Rc::new(move |cx| {
+                apply_asset_patch(
+                    &eng_stop,
+                    handle,
+                    json!({ "animPlaying": false, "animTime": 0.0 }),
+                    cx,
+                );
+            }),
+            on_toggle_loop: Rc::new(move |cx| {
+                apply_asset_patch(&eng_loop, handle, json!({ "animLoop": !looping }), cx);
+            }),
+            on_step_speed: Rc::new(move |ns, cx| {
+                apply_asset_patch(&eng_spd, handle, json!({ "animSpeed": ns }), cx);
+            }),
+            on_select_marker: Rc::new(move |idx, cx| {
+                if is_montage {
+                    st_sel.borrow_mut().selected_notify = idx;
+                } else {
+                    st_sel.borrow_mut().selected_event = idx;
+                }
+                cx.refresh_windows();
+            }),
+            on_move_marker: Rc::new(move |idx, nt, cx| {
+                let mut next = source_items.clone();
+                if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
+                    if is_montage {
+                        obj.insert("timestep".to_string(), json!(nt));
+                        apply_asset_patch(&eng_mv, handle, json!({ "notifies": next }), cx);
+                    } else {
+                        obj.insert("time".to_string(), json!(nt));
+                        apply_asset_patch(&eng_mv, handle, json!({ "events": next }), cx);
+                    }
+                }
+            }),
+        },
+    );
+
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(22.0))
+                .px_2p5()
+                .bg(c(PANEL_BG))
+                .border_b_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(format!(
+                            "{}: {name}",
+                            if is_montage {
+                                "Animation Montage"
+                            } else {
+                                "Skeletal Animation"
+                            }
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child(format!("Duration {duration:.2}s")),
+                ),
+        )
+        .child(div().flex_1().min_h_0().child(timeline))
+        .into_any_element()
 }

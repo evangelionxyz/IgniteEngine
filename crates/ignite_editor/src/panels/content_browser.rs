@@ -59,6 +59,7 @@ pub struct ContentBrowserPanel {
     entries: Vec<AssetEntry>,
     path_to_handle: HashMap<String, u64>,
     thumb_cache: HashMap<u64, Option<Arc<RenderImage>>>,
+    size_cache: HashMap<PathBuf, u64>,
     recursive: bool,
     thumb_size: u8,
     tree_state: Rc<RefCell<TreeState>>,
@@ -95,6 +96,7 @@ impl ContentBrowserPanel {
             entries: Vec::new(),
             path_to_handle: HashMap::new(),
             thumb_cache: HashMap::new(),
+            size_cache: HashMap::new(),
             recursive: false,
             thumb_size: 1,
             tree_state: Rc::new(RefCell::new(TreeState::default())),
@@ -242,6 +244,7 @@ impl ContentBrowserPanel {
     pub fn rescan(&mut self) {
         self.entries.clear();
         self.path_to_handle.clear();
+        self.size_cache.clear();
         for item in self.engine.borrow().asset_registry_list_json() {
             if let (Some(h), Some(p)) = (
                 item.get("handle").and_then(|v| v.as_u64()),
@@ -556,6 +559,7 @@ impl ContentBrowserPanel {
                 cx.refresh_windows();
             }),
             on_drop: None,
+            on_drop_root: None,
             on_rename_commit: None,
             on_rename_cancel: None,
         };
@@ -605,7 +609,7 @@ impl ContentBrowserPanel {
             }
         }
 
-        let tile_metas: Vec<(AssetEntry, u64, Option<Arc<RenderImage>>)> = visible_entries
+        let tile_metas: Vec<(AssetEntry, u64, Option<Arc<RenderImage>>, String, String)> = visible_entries
             .iter()
             .map(|e| {
                 let h = if e.is_dir {
@@ -614,7 +618,26 @@ impl ContentBrowserPanel {
                     self.resolve_handle_for_path(&e.path)
                 };
                 let thumb = self.get_or_poll_thumbnail(h);
-                (e.clone(), h, thumb)
+                let size_label = if e.is_dir {
+                    "Folder".to_string()
+                } else {
+                    let bytes = *self.size_cache.entry(e.path.clone()).or_insert_with(|| {
+                        std::fs::metadata(&e.path).map(|m| m.len()).unwrap_or(0)
+                    });
+                    format_file_size(bytes)
+                };
+                let type_label = if e.is_dir {
+                    "Folder".to_string()
+                } else if h != 0 {
+                    self.engine
+                        .borrow()
+                        .asset_info_by_handle(h)
+                        .map(|(ty, _)| ty)
+                        .unwrap_or_else(|| e.tag.to_string())
+                } else {
+                    e.tag.to_string()
+                };
+                (e.clone(), h, thumb, size_label, type_label)
             })
             .collect();
 
@@ -634,7 +657,7 @@ impl ContentBrowserPanel {
                     .scroll_handle
                     .scroll_to_item(f_idx, gpui::ScrollStrategy::Center);
             }
-            if let Some(item_idx) = tile_metas.iter().position(|(e, _, _)| e.path == reveal_target) {
+            if let Some(item_idx) = tile_metas.iter().position(|(e, _, _, _, _)| e.path == reveal_target) {
                 let grid_w = f32::from(self.grid_bounds.borrow().size.width).max(tile_w + 16.0);
                 let usable_w = (grid_w - 16.0).max(tile_w);
                 let cols = ((usable_w + 8.0) / (tile_w + 8.0)).floor().max(1.0) as usize;
@@ -972,7 +995,7 @@ impl ContentBrowserPanel {
                                         .child("Open a project to browse assets."),
                                 )
                             })
-                            .children(tile_metas.into_iter().enumerate().map(|(idx, (entry, asset_handle, thumb_opt))| {
+                            .children(tile_metas.into_iter().enumerate().map(|(idx, (entry, asset_handle, thumb_opt, size_label, type_label))| {
                                 let is_selected = selected_path.as_ref() == Some(&entry.path);
                                 let path = entry.path.clone();
                                 let path_ctx = entry.path.clone();
@@ -986,6 +1009,13 @@ impl ContentBrowserPanel {
                                 let e_icon_drag = entry.icon;
                                 let e_path_drag = entry.path.clone();
                                 let open_cb_ctx = self.on_open_asset.clone();
+                                let tile_tooltip = format!(
+                                    "{}\nType: {}\nSize: {}\nPath: {}",
+                                    entry.name,
+                                    type_label,
+                                    size_label,
+                                    entry.path.display()
+                                );
 
                                 div()
                                     .id(("cb-tile", idx))
@@ -1212,6 +1242,7 @@ impl ContentBrowserPanel {
                                             cx.refresh_windows();
                                         },
                                     )
+                                    .with_tooltip(format!("cb-tile-tip-{idx}"), tile_tooltip)
                                     .child(
                                         div()
                                             .relative()
@@ -1400,7 +1431,7 @@ fn collect_entries_in_dir(dir: &Path, recursive: bool, out: &mut Vec<AssetEntry>
     for entry in read_dir.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
+        if name.starts_with('.') || name.to_ascii_lowercase().ends_with(".meta") {
             continue;
         }
         let is_dir = path.is_dir();
@@ -1492,4 +1523,20 @@ fn build_asset_create_menu(
         make_create("Lua Script", "LuaScript", Icon::Code),
         make_create("C# Script", "CSharpScript", Icon::Code),
     ]
+}
+
+fn format_file_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
 }

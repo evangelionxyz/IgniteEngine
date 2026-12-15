@@ -15,6 +15,7 @@ pub enum PanelId {
     GameViewport,
     Network,
     AssetRegistry,
+    AnimTimeline,
     AssetEditor(u64),
 }
 
@@ -32,6 +33,7 @@ impl PanelId {
             PanelId::GameViewport => "Game".to_string(),
             PanelId::Network => "Network".to_string(),
             PanelId::AssetRegistry => "Asset Registry".to_string(),
+            PanelId::AnimTimeline => "Animation Timeline".to_string(),
             PanelId::AssetEditor(h) => format!("Asset {h:x}"),
         }
     }
@@ -47,6 +49,7 @@ impl PanelId {
             PanelId::GameViewport => Icon::Play,
             PanelId::Network => Icon::Radio,
             PanelId::AssetRegistry => Icon::Package,
+            PanelId::AnimTimeline => Icon::Film,
             PanelId::AssetEditor(_) => Icon::SquarePen,
         }
     }
@@ -73,6 +76,20 @@ pub enum DockDropZone {
     Top,
     Bottom,
     Center,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockDropTarget {
+    Group(u64, DockDropZone),
+    Root(DockDropZone),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DockOrigin {
+    pub group_id: u64,
+    pub tab_index: usize,
+    pub sibling_in_group: Vec<PanelId>,
+    pub split_anchor: Option<(Vec<PanelId>, SplitAxis, bool, f32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -120,7 +137,7 @@ impl Default for EditorLayoutConfig {
             window_y: None,
             window_width: 1600.0,
             window_height: 960.0,
-            maximized: false,
+            maximized: true,
             active_workspace: 0,
             workspaces: vec![WorkspaceLayout::default_workspace("Workspace 1")],
         }
@@ -431,6 +448,199 @@ impl DockNode {
         inserted
     }
 
+    pub fn dock_at_root(
+        &mut self,
+        panel: PanelId,
+        zone: DockDropZone,
+        next_group_id: &mut u64,
+    ) -> bool {
+        if zone == DockDropZone::Center {
+            return false;
+        }
+        if self.panel_count() <= 1 && self.contains_panel(panel) {
+            return false;
+        }
+        self.remove_panel_raw(panel);
+        self.prune();
+
+        let max_id = self.max_group_id();
+        if *next_group_id <= max_id {
+            *next_group_id = max_id + 1;
+        }
+        let new_id = *next_group_id;
+        *next_group_id += 1;
+
+        let new_leaf = DockNode::Tabs {
+            id: new_id,
+            tabs: vec![panel],
+            active: 0,
+        };
+        let target_axis = match zone {
+            DockDropZone::Left | DockDropZone::Right => SplitAxis::Horizontal,
+            DockDropZone::Top | DockDropZone::Bottom => SplitAxis::Vertical,
+            DockDropZone::Center => return false,
+        };
+        let insert_first = matches!(zone, DockDropZone::Left | DockDropZone::Top);
+        let leaf_weight = 0.22_f32;
+
+        if let DockNode::Split { axis, children } = self {
+            if *axis == target_axis {
+                let scale = 1.0 - leaf_weight;
+                for ch in children.iter_mut() {
+                    ch.weight *= scale;
+                }
+                let child = DockChild {
+                    weight: leaf_weight,
+                    node: new_leaf,
+                };
+                if insert_first {
+                    children.insert(0, child);
+                } else {
+                    children.push(child);
+                }
+                return true;
+            }
+        }
+
+        let old_root = self.clone();
+        let children = if insert_first {
+            vec![
+                DockChild { weight: leaf_weight, node: new_leaf },
+                DockChild { weight: 1.0 - leaf_weight, node: old_root },
+            ]
+        } else {
+            vec![
+                DockChild { weight: 1.0 - leaf_weight, node: old_root },
+                DockChild { weight: leaf_weight, node: new_leaf },
+            ]
+        };
+        *self = DockNode::Split {
+            axis: target_axis,
+            children,
+        };
+        true
+    }
+
+    pub fn capture_dock_origin(&self, panel: PanelId) -> Option<DockOrigin> {
+        fn visit(node: &DockNode, panel: PanelId) -> Option<DockOrigin> {
+            match node {
+                DockNode::Tabs { id, tabs, .. } => {
+                    tabs.iter().position(|t| *t == panel).map(|pos| DockOrigin {
+                        group_id: *id,
+                        tab_index: pos,
+                        sibling_in_group: tabs.iter().copied().filter(|t| *t != panel).collect(),
+                        split_anchor: None,
+                    })
+                }
+                DockNode::Split { axis, children } => {
+                    for (i, ch) in children.iter().enumerate() {
+                        if let Some(mut origin) = visit(&ch.node, panel) {
+                            if origin.split_anchor.is_none() {
+                                let (neighbor_idx, insert_before) = if i + 1 < children.len() {
+                                    (i + 1, true)
+                                } else if i > 0 {
+                                    (i - 1, false)
+                                } else {
+                                    return Some(origin);
+                                };
+                                let mut anchor_panels = Vec::new();
+                                children[neighbor_idx].node.collect_panels(&mut anchor_panels);
+                                if !anchor_panels.is_empty() {
+                                    origin.split_anchor =
+                                        Some((anchor_panels, *axis, insert_before, ch.weight));
+                                }
+                            }
+                            return Some(origin);
+                        }
+                    }
+                    None
+                }
+            }
+        }
+        visit(self, panel)
+    }
+
+    pub fn restore_dock_origin(
+        &mut self,
+        panel: PanelId,
+        origin: &DockOrigin,
+        next_group_id: &mut u64,
+    ) -> bool {
+        if self.contains_panel(panel) {
+            self.focus_panel(panel);
+            return true;
+        }
+
+        // 1. Re-insert into the original group at the remembered tab slot if the group still exists
+        if self.insert_into_group_at(panel, origin.group_id, origin.tab_index) {
+            return true;
+        }
+
+        // 2. If any tab that shared that group moved or merged, join that tab's group
+        for sib in &origin.sibling_in_group {
+            if self.insert_into_anchor_group(*sib, panel) {
+                return true;
+            }
+        }
+
+        // 3. Otherwise recreate the split on the remembered side/axis next to a neighbor panel
+        if let Some((ref anchors, axis, insert_before, weight)) = origin.split_anchor {
+            for anchor in anchors {
+                if let Some(target_gid) = self.group_id_for_panel(*anchor) {
+                    let zone = match (axis, insert_before) {
+                        (SplitAxis::Horizontal, true) => DockDropZone::Left,
+                        (SplitAxis::Horizontal, false) => DockDropZone::Right,
+                        (SplitAxis::Vertical, true) => DockDropZone::Top,
+                        (SplitAxis::Vertical, false) => DockDropZone::Bottom,
+                    };
+                    let max_id = self.max_group_id();
+                    if *next_group_id < max_id {
+                        *next_group_id = max_id;
+                    }
+                    if self.insert_into_group(panel, target_gid, zone, next_group_id) {
+                        let _ = weight;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        self.add_panel_fallback(panel)
+    }
+
+    fn insert_into_group_at(&mut self, panel: PanelId, target_group_id: u64, index: usize) -> bool {
+        match self {
+            DockNode::Tabs { id, tabs, active } => {
+                if *id == target_group_id {
+                    let pos = index.min(tabs.len());
+                    tabs.insert(pos, panel);
+                    *active = pos;
+                    true
+                } else {
+                    false
+                }
+            }
+            DockNode::Split { children, .. } => children
+                .iter_mut()
+                .any(|c| c.node.insert_into_group_at(panel, target_group_id, index)),
+        }
+    }
+
+    pub fn group_id_for_panel(&self, panel: PanelId) -> Option<u64> {
+        match self {
+            DockNode::Tabs { id, tabs, .. } => {
+                if tabs.contains(&panel) {
+                    Some(*id)
+                } else {
+                    None
+                }
+            }
+            DockNode::Split { children, .. } => {
+                children.iter().find_map(|c| c.node.group_id_for_panel(panel))
+            }
+        }
+    }
+
     fn find_group_info(&self, target_id: u64) -> Option<(u64, usize)> {
         match self {
             DockNode::Tabs { id, tabs, .. } if *id == target_id => Some((*id, tabs.len())),
@@ -671,5 +881,26 @@ mod tests {
         dup.collect_group_ids(&mut ids);
         assert_eq!(ids.len(), 2);
         assert_ne!(ids[0], ids[1]);
+    }
+
+    #[test]
+    fn dock_root_edge_and_origin_restore_work() {
+        let mut ws = WorkspaceLayout::default_workspace("Main");
+        let origin = ws.root.capture_dock_origin(PanelId::Hierarchy).unwrap();
+        assert!(ws.root.remove_panel(PanelId::Hierarchy));
+        assert!(!ws.root.contains_panel(PanelId::Hierarchy));
+
+        let mut next_id = ws.root.max_group_id() + 1;
+        assert!(ws.root.restore_dock_origin(PanelId::Hierarchy, &origin, &mut next_id));
+        assert!(ws.root.contains_panel(PanelId::Hierarchy));
+
+        assert!(ws.root.dock_at_root(PanelId::Console, DockDropZone::Top, &mut next_id));
+        match &ws.root {
+            DockNode::Split { axis, children } => {
+                assert_eq!(*axis, SplitAxis::Vertical);
+                assert!(children[0].node.contains_panel(PanelId::Console));
+            }
+            _ => panic!("expected root split"),
+        }
     }
 }

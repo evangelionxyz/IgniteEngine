@@ -370,6 +370,13 @@ unsafe extern "C" {
     pub fn Ignite_Scene_CreateFolder(parent_uuid: u64, name: *const c_char) -> u64;
     pub fn Ignite_Scene_CreateEntityPreset(preset_type: *const c_char, parent_uuid: u64) -> u64;
     pub fn Ignite_Scene_ReorderRelativeTo(entity_uuid: u64, target_uuid: u64, drop_pos: c_int) -> bool;
+    pub fn Ignite_Scene_ReorderBatchRelativeTo(
+        uuids: *const u64,
+        count: u32,
+        target_uuid: u64,
+        drop_pos: c_int,
+    ) -> bool;
+    pub fn Ignite_Scene_MoveToRoot(uuids: *const u64, count: u32) -> bool;
     pub fn Ignite_Scene_GroupInFolder(uuids: *const u64, count: u32) -> u64;
     pub fn Ignite_Scene_UngroupFolder(folder_uuid: u64) -> bool;
     pub fn Ignite_Scene_ExtractMeshParts(entity_uuid: u64) -> bool;
@@ -470,6 +477,13 @@ unsafe extern "C" {
         dy: f32,
         buttons: c_int,
     );
+    pub fn Ignite_AssetEditor_GetTextureRGBA(
+        handle: u64,
+        out_pixels: *mut u8,
+        max_bytes: c_int,
+        out_width: *mut c_int,
+        out_height: *mut c_int,
+    ) -> c_int;
 
     // Engine Status & Prefab Isolation API
     pub fn Ignite_Editor_GetEngineStatusJson() -> *const c_char;

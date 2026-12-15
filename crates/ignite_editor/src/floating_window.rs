@@ -287,6 +287,7 @@ fn panel_dom_seed(panel: PanelId) -> usize {
         PanelId::GameViewport => 5,
         PanelId::Network => 6,
         PanelId::AssetRegistry => 7,
+        PanelId::AnimTimeline => 8,
         PanelId::AssetEditor(h) => 10_000 + (h as usize & 0xFFFFF),
     }
 }

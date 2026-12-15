@@ -8,8 +8,6 @@ project "Ignite.Rust"
     files {
         "%{wks.location}/crates/**.rs",
         "%{wks.location}/crates/**.toml",
-
-
     }
 
     removefiles {

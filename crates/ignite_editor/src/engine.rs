@@ -279,6 +279,7 @@ pub struct EngineBridge {
     initialized: bool,
     rx: Receiver<EngineCallbackEvent>,
     pub logs: VecDeque<LogEntry>,
+    pub logs_revision: u64,
     pub selected_entity: Option<u64>,
     pub gizmo_op: i32,
     pub gizmo_mode: i32,
@@ -323,6 +324,7 @@ impl EngineBridge {
             initialized,
             rx,
             logs: VecDeque::with_capacity(512),
+            logs_revision: 0,
             selected_entity: None,
             gizmo_op: unsafe {
                 if initialized {
@@ -462,6 +464,7 @@ impl EngineBridge {
                         level,
                         message,
                     });
+                    self.logs_revision = self.logs_revision.wrapping_add(1);
                 }
                 EngineCallbackEvent::EntitySelected { uuid, .. } => {
                     self.selected_entity = if uuid == 0 { None } else { Some(uuid) };
@@ -1304,6 +1307,30 @@ impl EngineBridge {
         self.initialized && unsafe { Ignite_Scene_ReorderRelativeTo(entity_uuid, target_uuid, drop_pos) }
     }
 
+    pub fn reorder_batch_relative_to(
+        &self,
+        uuids: &[u64],
+        target_uuid: u64,
+        drop_pos: i32,
+    ) -> bool {
+        self.initialized
+            && !uuids.is_empty()
+            && unsafe {
+                Ignite_Scene_ReorderBatchRelativeTo(
+                    uuids.as_ptr(),
+                    uuids.len() as u32,
+                    target_uuid,
+                    drop_pos,
+                )
+            }
+    }
+
+    pub fn move_entities_to_root(&self, uuids: &[u64]) -> bool {
+        self.initialized
+            && !uuids.is_empty()
+            && unsafe { Ignite_Scene_MoveToRoot(uuids.as_ptr(), uuids.len() as u32) }
+    }
+
     pub fn group_in_folder(&mut self, uuids: &[u64]) -> Option<u64> {
         if !self.initialized || uuids.is_empty() {
             return None;
@@ -1896,6 +1923,38 @@ impl EngineBridge {
     ) {
         if self.initialized {
             unsafe { Ignite_AssetEditor_PreviewInput(handle, event_type, x, y, dx, dy, buttons) };
+        }
+    }
+
+    pub fn asset_editor_get_texture_rgba(&self, handle: u64) -> Result<Option<(u32, u32, Vec<u8>)>, ()> {
+        if !self.initialized || handle == 0 {
+            return Err(());
+        }
+        let mut w: c_int = 0;
+        let mut h: c_int = 0;
+        let max_side = 512usize;
+        let mut buf = vec![0u8; max_side * max_side * 4];
+        let rc = unsafe {
+            Ignite_AssetEditor_GetTextureRGBA(
+                handle,
+                buf.as_mut_ptr(),
+                buf.len() as c_int,
+                &mut w,
+                &mut h,
+            )
+        };
+        match rc {
+            1 if w > 0 && h > 0 => {
+                let len = (w as usize) * (h as usize) * 4;
+                if len <= buf.len() {
+                    buf.truncate(len);
+                    Ok(Some((w as u32, h as u32, buf)))
+                } else {
+                    Err(())
+                }
+            }
+            0 => Ok(None),
+            _ => Err(()),
         }
     }
 

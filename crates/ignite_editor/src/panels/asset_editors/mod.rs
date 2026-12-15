@@ -14,6 +14,7 @@ pub mod widget_editor;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssetEditorPart {
@@ -22,8 +23,8 @@ pub enum AssetEditorPart {
 }
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, MouseButton, ParentElement, Render, ScrollHandle,
-    Styled, Window, div, prelude::*, px,
+    AnyElement, Context, InteractiveElement, MouseButton, ParentElement, Render, RenderImage,
+    ScrollHandle, Styled, Window, div, prelude::*, px,
 };
 
 use crate::engine::EngineBridge;
@@ -47,7 +48,7 @@ use crate::panels::asset_editors::simple_editors::{
 };
 use crate::panels::asset_editors::skeletal_editors::{
     SkeletalUiState, render_animation_montage_editor, render_skeletal_animation_editor,
-    render_skeletal_mesh_editor, render_skeleton_editor,
+    render_skeletal_mesh_editor, render_skeletal_timeline_only, render_skeleton_editor,
 };
 use crate::panels::asset_editors::sprite_sheet_editor::{
     SpriteSheetUiState, render_sprite_sheet_editor,
@@ -81,6 +82,8 @@ pub struct AssetEditorPanel {
     pub last_name: String,
     pub last_dirty: bool,
     pub active_subtab: usize,
+    pub texture_preview: Option<(u64, Arc<RenderImage>)>,
+    pub texture_preview_dirty: Rc<RefCell<bool>>,
 }
 
 impl AssetEditorPanel {
@@ -107,6 +110,8 @@ impl AssetEditorPanel {
             last_name: format!("Asset {handle}"),
             last_dirty: false,
             active_subtab: 0,
+            texture_preview: None,
+            texture_preview_dirty: Rc::new(RefCell::new(true)),
         }
     }
 
@@ -248,6 +253,31 @@ impl AssetEditorPanel {
                             .with_tooltip("ae-redo", "Redo Asset Edit (Ctrl+Y)"),
                     )
                     .child({
+                        let ov_tl = self.overlay.clone();
+                        let show_tl =
+                            asset_type == "SkeletalAnimation" || asset_type == "AnimationMontage";
+                        div()
+                            .when(show_tl, |d| {
+                                d.child(
+                                    ui_button(
+                                        "ae-timeline",
+                                        "Timeline",
+                                        ButtonVariant::Ghost,
+                                        ButtonSize::Xs,
+                                        Some(Icon::Film),
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        ov_tl.borrow_mut().pending_open_timeline = true;
+                                        cx.refresh_windows();
+                                    })
+                                    .with_tooltip(
+                                        "ae-timeline",
+                                        "Show / Focus Dedicated Animation Timeline Window",
+                                    ),
+                                )
+                            })
+                    })
+                    .child({
                         let ov_rev = self.overlay.clone();
                         ui_button(
                             "ae-reveal",
@@ -329,6 +359,49 @@ impl AssetEditorPanel {
         self.render_editor_part(AssetEditorPart::Inspector, &data, &asset_type, window, cx)
     }
 
+    pub fn render_dedicated_timeline(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let data = self.engine.borrow().asset_editor_state_json(self.handle);
+        let asset_type = json_str(&data, "type", "Unknown");
+        self.last_name = json_str(&data, "name", &format!("Asset {}", self.handle));
+        self.last_dirty = json_bool(&data, "dirty", false);
+        render_skeletal_timeline_only(
+            self.handle,
+            &data,
+            &asset_type,
+            &self.engine,
+            &self.skeletal_state,
+        )
+    }
+
+    fn sync_texture_preview(&mut self) {
+        let dirty = *self.texture_preview_dirty.borrow();
+        let needs_fetch = dirty
+            || self
+                .texture_preview
+                .as_ref()
+                .is_none_or(|(h, _)| *h != self.handle);
+        if !needs_fetch {
+            return;
+        }
+        match self.engine.borrow().asset_editor_get_texture_rgba(self.handle) {
+            Ok(Some((w, h, rgba))) => {
+                if let Some(buf) = image::RgbaImage::from_raw(w, h, rgba) {
+                    let ri = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]));
+                    self.texture_preview = Some((self.handle, ri));
+                }
+                *self.texture_preview_dirty.borrow_mut() = false;
+            }
+            Ok(None) => {}
+            Err(()) => {
+                *self.texture_preview_dirty.borrow_mut() = false;
+            }
+        }
+    }
+
     fn render_editor_part(
         &mut self,
         part: AssetEditorPart,
@@ -338,6 +411,9 @@ impl AssetEditorPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let handle = self.handle;
+        if asset_type == "Texture" {
+            self.sync_texture_preview();
+        }
         let scroll = if part == AssetEditorPart::Inspector {
             &self.inspector_scroll_handle
         } else {
@@ -362,7 +438,21 @@ impl AssetEditorPanel {
                     render_material_2d_editor(handle, data, &self.engine, &self.overlay, scroll)
                 }
             }
-            "Texture" => render_texture_editor(handle, data, &self.engine, scroll),
+            "Texture" => {
+                let prev_img = self.texture_preview.as_ref().map(|(_, ri)| ri.clone());
+                let dirty_flag = self.texture_preview_dirty.clone();
+                render_texture_editor(
+                    handle,
+                    data,
+                    &self.engine,
+                    scroll,
+                    part,
+                    prev_img,
+                    Rc::new(move |_| {
+                        *dirty_flag.borrow_mut() = true;
+                    }),
+                )
+            }
             "StaticMesh" => render_static_mesh_editor(
                 handle,
                 data,

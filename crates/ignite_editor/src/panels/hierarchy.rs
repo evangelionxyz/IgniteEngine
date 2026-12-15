@@ -235,7 +235,7 @@ impl HierarchyPanel {
         let st_collapse = self.tree_state.clone();
         let eng_focus = self.engine.clone();
         let eng_drop = self.engine.clone();
-        let meta_drop = meta_rc.clone();
+        let eng_root = self.engine.clone();
 
         let eng_ctx = self.engine.clone();
         let tgt_ctx = self.inspector_target.clone();
@@ -488,19 +488,11 @@ impl HierarchyPanel {
                     crate::ui::tree_view::DropPosition::Below => 2,
                 };
                 let eng = eng_drop.borrow();
-                for id in dragged_ids {
-                    if id != target_uid {
-                        if !eng.reorder_relative_to(id, target_uid, drop_code) {
-                            let new_parent = meta_drop
-                                .get(&target_uid)
-                                .map(|m| m.parent_uuid)
-                                .unwrap_or(0);
-                            if id != new_parent {
-                                eng.reparent_entity(id, new_parent);
-                            }
-                        }
-                    }
-                }
+                eng.reorder_batch_relative_to(&dragged_ids, target_uid, drop_code);
+                cx.refresh_windows();
+            })),
+            on_drop_root: Some(Rc::new(move |dragged_ids, _, cx| {
+                eng_root.borrow().move_entities_to_root(&dragged_ids);
                 cx.refresh_windows();
             })),
             on_rename_commit: None,

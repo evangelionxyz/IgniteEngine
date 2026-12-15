@@ -2057,6 +2057,175 @@ IGN_API bool Ignite_Scene_ReorderRelativeTo(uint64_t entityUuid, uint64_t target
     return true;
 }
 
+IGN_API bool Ignite_Scene_ReorderBatchRelativeTo(const uint64_t *uuids, uint32_t count, uint64_t targetUuid, int dropPos)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || !uuids || count == 0 || targetUuid == 0)
+        return false;
+
+    const ignite::UUID dstId(targetUuid);
+    ignite::Entity dst = ignite::SceneManager::GetEntity(scene.get(), dstId);
+    if (!dst.IsValid())
+        return false;
+
+    std::unordered_set<uint64_t> selectedSet;
+    selectedSet.reserve(count);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (uuids[i] != 0)
+            selectedSet.insert(uuids[i]);
+    }
+
+    // Filter out descendants whose ancestor is also selected so hierarchical order stays clean.
+    std::vector<ignite::UUID> topLevel;
+    topLevel.reserve(count);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const uint64_t raw = uuids[i];
+        if (raw == 0 || raw == targetUuid)
+            continue;
+        ignite::Entity e = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(raw));
+        if (!e.IsValid())
+            continue;
+        bool hasSelectedAncestor = false;
+        ignite::UUID curParent = e.GetComponent<ignite::IDComponent>().parent;
+        while (curParent != ignite::UUID(0))
+        {
+            if (selectedSet.contains(static_cast<uint64_t>(curParent)))
+            {
+                hasSelectedAncestor = true;
+                break;
+            }
+            ignite::Entity pe = ignite::SceneManager::GetEntity(scene.get(), curParent);
+            if (!pe.IsValid())
+                break;
+            curParent = pe.GetComponent<ignite::IDComponent>().parent;
+        }
+        if (!hasSelectedAncestor)
+            topLevel.emplace_back(raw);
+    }
+
+    if (topLevel.empty())
+        return false;
+
+    const auto basePos = static_cast<ignite::HierarchyDropPosition>(std::clamp(dropPos, 0, 2));
+    ignite::UUID prevAnchor = dstId;
+    std::vector<ignite::HierarchyMoveEntry> moveEntries;
+
+    for (size_t idx = 0; idx < topLevel.size(); ++idx)
+    {
+        const ignite::UUID srcId = topLevel[idx];
+        if (srcId == dstId || ignite::SceneManager::IsParent(scene.get(), dstId, srcId))
+            continue;
+
+        ignite::Entity src = ignite::SceneManager::GetEntity(scene.get(), srcId);
+        if (!src.IsValid())
+            continue;
+
+        const ignite::UUID oldParent = src.GetComponent<ignite::IDComponent>().parent;
+        const size_t oldIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), srcId);
+
+        bool moved = false;
+        if ((basePos == ignite::HierarchyDropPosition::Below || basePos == ignite::HierarchyDropPosition::Above) && idx > 0)
+        {
+            moved = ignite::SceneManager::ReorderRelativeTo(scene.get(), srcId, prevAnchor, ignite::HierarchyDropPosition::Below);
+        }
+        else
+        {
+            moved = ignite::SceneManager::ReorderRelativeTo(scene.get(), srcId, dstId, basePos);
+        }
+
+        if (moved)
+        {
+            const ignite::UUID newParent = src.GetComponent<ignite::IDComponent>().parent;
+            const size_t newIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), srcId);
+            if (oldParent != newParent || oldIdx != newIdx)
+                moveEntries.push_back({ srcId, oldParent, oldIdx, newParent, newIdx });
+            prevAnchor = srcId;
+        }
+    }
+
+    if (moveEntries.empty())
+        return false;
+
+    if (!scene->IsRunning())
+    {
+        if (auto *cmd = ignite::Application::GetCommandManager())
+        {
+            const std::string label = (moveEntries.size() > 1) ? "Reorder Entities" : "Reorder Entity";
+            cmd->AddCommand(CreateScope<ignite::EntityHierarchyMoveCommand>(scene.get(), std::move(moveEntries), label));
+        }
+    }
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return true;
+}
+
+IGN_API bool Ignite_Scene_MoveToRoot(const uint64_t *uuids, uint32_t count)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || !uuids || count == 0)
+        return false;
+
+    std::unordered_set<uint64_t> selectedSet;
+    selectedSet.reserve(count);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (uuids[i] != 0)
+            selectedSet.insert(uuids[i]);
+    }
+
+    std::vector<ignite::HierarchyMoveEntry> moveEntries;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const ignite::UUID srcId(uuids[i]);
+        ignite::Entity src = ignite::SceneManager::GetEntity(scene.get(), srcId);
+        if (!src.IsValid())
+            continue;
+
+        bool hasSelectedAncestor = false;
+        ignite::UUID curParent = src.GetComponent<ignite::IDComponent>().parent;
+        while (curParent != ignite::UUID(0))
+        {
+            if (selectedSet.contains(static_cast<uint64_t>(curParent)))
+            {
+                hasSelectedAncestor = true;
+                break;
+            }
+            ignite::Entity pe = ignite::SceneManager::GetEntity(scene.get(), curParent);
+            if (!pe.IsValid())
+                break;
+            curParent = pe.GetComponent<ignite::IDComponent>().parent;
+        }
+        if (hasSelectedAncestor)
+            continue;
+
+        const ignite::UUID oldParent = src.GetComponent<ignite::IDComponent>().parent;
+        const size_t oldIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), srcId);
+        if (ignite::SceneManager::MoveEntity(scene.get(), srcId, ignite::UUID(0), (std::numeric_limits<size_t>::max)()))
+        {
+            const size_t newIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), srcId);
+            if (oldParent != ignite::UUID(0) || oldIdx != newIdx)
+                moveEntries.push_back({ srcId, oldParent, oldIdx, ignite::UUID(0), newIdx });
+        }
+    }
+
+    if (moveEntries.empty())
+        return false;
+
+    if (!scene->IsRunning())
+    {
+        if (auto *cmd = ignite::Application::GetCommandManager())
+        {
+            const std::string label = (moveEntries.size() > 1) ? "Reorder Entities" : "Reorder Entity";
+            cmd->AddCommand(CreateScope<ignite::EntityHierarchyMoveCommand>(scene.get(), std::move(moveEntries), label));
+        }
+    }
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return true;
+}
+
 IGN_API uint64_t Ignite_Scene_GroupInFolder(const uint64_t *uuids, uint32_t count)
 {
     Ref<ignite::Scene> scene = helper::GetActiveScene();
@@ -2345,6 +2514,17 @@ IGN_API uint64_t Ignite_Viewport_DropAsset(const char *assetPath, float /*screen
     auto *am = ignite::AssetManager::GetInstance();
     if (!scene || !project || !am || !assetPath || !*assetPath)
         return 0;
+
+    std::filesystem::path rawPath(assetPath);
+    std::string ext = rawPath.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (ext == ".ixscene")
+    {
+        std::filesystem::path openTarget = rawPath.is_absolute() ? rawPath : project->GetProjectFilepath(rawPath);
+        if (s_EmbeddedApp)
+            s_EmbeddedApp->SceneOpen(openTarget.string().c_str());
+        return 0;
+    }
 
     const ignite::AssetHandle handle = ResolveAssetHandleByPath(project.get(), am, assetPath);
     if (handle == ignite::AssetHandle(0))
@@ -4337,6 +4517,74 @@ IGN_API void Ignite_AssetEditor_PreviewInput(uint64_t handle, int eventType, flo
 {
     if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
         s_EmbeddedApp->GetEditorHostLayer()->HandleAssetEditorPreviewInput(handle, eventType, x, y, dx, dy, buttons);
+}
+
+IGN_API int Ignite_AssetEditor_GetTextureRGBA(uint64_t handle, uint8_t *outPixels, int maxBytes, int *outWidth, int *outHeight)
+{
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!am || handle == 0)
+        return -1;
+
+    Ref<ignite::Texture> tex = am->GetAsset<ignite::Texture>(ignite::AssetHandle(handle));
+    if (!tex || !tex->IsReady() || !tex->GetHandle())
+        return 0;
+
+    const int srcW = tex->GetWidth();
+    const int srcH = tex->GetHeight();
+    if (srcW <= 0 || srcH <= 0)
+        return -1;
+
+    constexpr int kMaxPreviewDim = 512;
+    const float scale = (std::max)(1.0f, (std::max)(srcW, srcH) / static_cast<float>(kMaxPreviewDim));
+    const int dstW = (std::max)(1, static_cast<int>(std::round(srcW / scale)));
+    const int dstH = (std::max)(1, static_cast<int>(std::round(srcH / scale)));
+
+    if (outWidth) *outWidth = dstW;
+    if (outHeight) *outHeight = dstH;
+
+    const int requiredBytes = dstW * dstH * 4;
+    if (!outPixels || maxBytes < requiredBytes)
+        return 1;
+
+    std::vector<uint8_t> rawBytes;
+    uint32_t rowPitch = 0;
+    uint32_t slicePitch = 0;
+    if (!ignite::Texture::ReadbackTextureSubresource(tex, 0, 0, rawBytes, rowPitch, slicePitch) || rawBytes.empty())
+        return -1;
+
+    const nri::Format fmt = tex->GetFormat();
+    std::vector<uint8_t> rgbaSrc(static_cast<size_t>(srcW) * srcH * 4u);
+    if (fmt == nri::Format::RGBA32_SFLOAT)
+    {
+        for (int y = 0; y < srcH; ++y)
+        {
+            const float *srcRow = reinterpret_cast<const float *>(rawBytes.data() + static_cast<size_t>(y) * rowPitch);
+            uint8_t *dstRow = rgbaSrc.data() + static_cast<size_t>(y) * srcW * 4u;
+            for (int x = 0; x < srcW * 4; ++x)
+            {
+                dstRow[x] = ignite::texture_utils::FloatToByte(srcRow[x]);
+            }
+        }
+    }
+    else
+    {
+        const size_t tightRow = static_cast<size_t>(srcW) * 4u;
+        for (int y = 0; y < srcH; ++y)
+        {
+            const uint8_t *srcRow = rawBytes.data() + static_cast<size_t>(y) * rowPitch;
+            std::memcpy(rgbaSrc.data() + static_cast<size_t>(y) * tightRow, srcRow, tightRow);
+        }
+    }
+
+    if (dstW == srcW && dstH == srcH)
+    {
+        std::memcpy(outPixels, rgbaSrc.data(), static_cast<size_t>(requiredBytes));
+    }
+    else
+    {
+        ignite::texture_utils::DownSample(rgbaSrc.data(), outPixels, srcW, srcH, dstW, dstH, 4);
+    }
+    return 1;
 }
 
 IGN_API const char *Ignite_Editor_GetEngineStatusJson()

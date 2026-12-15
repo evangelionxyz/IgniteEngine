@@ -288,6 +288,11 @@ pub fn build_top_menu_items(
                     has(PanelId::AssetRegistry),
                     cb(MenuCommand::TogglePanel(PanelId::AssetRegistry)),
                 ),
+                MenuItem::toggle(
+                    "Animation Timeline",
+                    has(PanelId::AnimTimeline),
+                    cb(MenuCommand::TogglePanel(PanelId::AnimTimeline)),
+                ),
                 MenuItem::Separator,
                 MenuItem::action("Inspector Tab", cb(MenuCommand::AddInspector))
                     .with_icon(Icon::Plus, None),
@@ -389,7 +394,6 @@ pub fn render_menu_bar_overlay(
     trigger_bounds: &MenuTriggerBounds,
     active_top_menu: &Rc<RefCell<Option<TopMenu>>>,
     menu_info: MenuBarOverlayContext,
-    fps: f32,
     is_maximized: bool,
     dispatch: Rc<dyn Fn(MenuCommand, &mut Window, &mut App)>,
     _cx: &mut App,
@@ -707,20 +711,6 @@ pub fn render_menu_bar_overlay(
                             format!("{proj_name} *")
                         }),
                 )
-                .child(
-                    div()
-                        .h(px(20.0))
-                        .px_2()
-                        .rounded(px(RADIUS_SM))
-                        .bg(c(SURFACE))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .flex()
-                        .items_center()
-                        .text_size(font_xs())
-                        .text_color(c(TEXT_MUTED))
-                        .child(format!("{fps:.0} FPS")),
-                )
                 // Window caption buttons (Min / Max / Close)
                 .child(
                     div()
@@ -792,14 +782,13 @@ pub fn render_menu_bar<V: 'static>(
     cx: &mut Context<V>,
     on_toggle_menu: impl Fn(&mut V, TopMenu, &mut Window, &mut Context<V>) + Copy + 'static,
 ) -> AnyElement {
-    let (proj_name, scene_state, scene_saved, fps) = {
+    let (proj_name, scene_state, scene_saved) = {
         let eng = engine.borrow();
         (
             eng.project_name()
                 .unwrap_or_else(|| "No Project".to_string()),
             eng.scene_state(),
             eng.scene_is_saved(),
-            eng.fps,
         )
     };
     let eng_play = engine.clone();
@@ -912,7 +901,6 @@ pub fn render_menu_bar<V: 'static>(
                 } else {
                     format!("{proj_name} *")
                 })
-                .child(format!("{fps:.0} FPS")),
         )
         .into_any_element()
 }

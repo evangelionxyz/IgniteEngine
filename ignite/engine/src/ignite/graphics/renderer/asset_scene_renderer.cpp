@@ -181,6 +181,24 @@ namespace ignite
         m_PreviewStaticMesh = mesh;
     }
 
+    void AssetSceneRenderer::SetPreviewPrefabMeshes(std::vector<PreviewMeshItem> items)
+    {
+        m_PreviewPrefabMeshes = std::move(items);
+        if (!m_PreviewPrefabMeshes.empty())
+        {
+            m_UseEnvironment = true;
+            if (!m_Environment)
+            {
+                m_Environment = Environment::Create();
+                m_EnvironmentTextureLoadAttempted = false;
+            }
+            if (!m_CascadedShadowMap)
+            {
+                m_CascadedShadowMap = CreateRef<CascadedShadowMap>(ShadowMapQuality::HIGH);
+            }
+        }
+    }
+
     void AssetSceneRenderer::SetBoneTransforms(const std::vector<glm::mat4> &boneTransforms)
     {
         m_BoneTransforms = boneTransforms;
@@ -246,7 +264,7 @@ namespace ignite
 
         // A mesh preview is valid whenever a static or skeletal mesh is set.
         // Per-instance materials on the mesh remove the hard requirement for m_RuntimeMaterial.
-        const bool hasMeshPreview   = m_PreviewStaticMesh != nullptr || m_PreviewSkeletalMesh != nullptr;
+        const bool hasMeshPreview   = m_PreviewStaticMesh != nullptr || m_PreviewSkeletalMesh != nullptr || !m_PreviewPrefabMeshes.empty();
         const bool hasWidgetPreview = m_PreviewWidget && m_WidgetRenderer;
         if (!camera || !sceneRT || !uiRT || !compositeRT || (!hasMeshPreview && !hasWidgetPreview))
         {
@@ -354,6 +372,31 @@ namespace ignite
             m_LastPreviewVertexCount = 0;
             DrawPreviewStaticMesh(cmd, camera, sceneRT.get(), frameContext, *uniforms);
             DrawPreviewSkeletalMesh(cmd, camera, sceneRT.get(), frameContext, *uniforms);
+            for (const auto &item : m_PreviewPrefabMeshes)
+            {
+                if (item.staticMesh)
+                {
+                    DrawPreviewMeshImpl(item.staticMesh, cmd, camera, sceneRT.get(), frameContext, *uniforms,
+                        "resources/shaders/mesh_static.vertex.hlsl",
+                        "resources/shaders/mesh_static.pixel.hlsl",
+                        EBindingLayout::MESH_STATIC,
+                        m_StaticGeometryPipelineCache,
+                        m_StaticTransparentPipelineCache,
+                        m_StaticWireframePipelineCache,
+                        item.worldTransform);
+                }
+                if (item.skeletalMesh)
+                {
+                    DrawPreviewMeshImpl(item.skeletalMesh, cmd, camera, sceneRT.get(), frameContext, *uniforms,
+                        "resources/shaders/mesh_anim.vertex.hlsl",
+                        "resources/shaders/mesh_anim.pixel.hlsl",
+                        EBindingLayout::MESH_ANIM,
+                        m_SkeletalGeometryPipelineCache,
+                        m_SkeletalTransparentPipelineCache,
+                        m_SkeletalWireframePipelineCache,
+                        item.worldTransform);
+                }
+            }
         }
 
         if (m_PreviewWidget)
@@ -556,7 +599,8 @@ namespace ignite
         const char *vertexShaderPath, const char *pixelShaderPath, EBindingLayout meshBindingLayout,
         std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &opaqueCache,
         std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &transparentCache,
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &wireframeCache)
+        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &wireframeCache,
+        const glm::mat4 &rootTransform)
     {
         constexpr bool isSkeletal = std::is_same_v<MeshT, SkeletalMesh>;
 
@@ -699,7 +743,7 @@ namespace ignite
 
             // Build per-instance GPU transform
             Mesh_GPUData gpuData;
-            glm::mat4 meshTransform = meshInstance->global;
+            glm::mat4 meshTransform = rootTransform * meshInstance->global;
 
             if constexpr (isSkeletal)
             {

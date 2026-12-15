@@ -134,6 +134,7 @@ pub struct TreeCallbacks {
     pub on_activate: Rc<dyn Fn(u64, &mut Window, &mut App)>,
     pub on_context_menu: Rc<dyn Fn(Option<u64>, Point<Pixels>, &mut Window, &mut App)>,
     pub on_drop: Option<Rc<dyn Fn(Vec<u64>, u64, DropPosition, &mut Window, &mut App)>>,
+    pub on_drop_root: Option<Rc<dyn Fn(Vec<u64>, &mut Window, &mut App)>>,
     pub on_rename_commit: Option<Rc<dyn Fn(u64, String, &mut Window, &mut App)>>,
     pub on_rename_cancel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
@@ -168,8 +169,10 @@ pub fn render_tree_view(
     }
 
     let rows_rc = Rc::new(rows);
+    let ordered_ids: Rc<Vec<u64>> = Rc::new(rows_rc.iter().map(|r| r.id).collect());
     let state_for_list = state.clone();
     let rows_for_list = rows_rc.clone();
+    let ordered_for_list = ordered_ids.clone();
     let cbs = Rc::new(callbacks);
     let cbs_list = cbs.clone();
 
@@ -226,8 +229,10 @@ pub fn render_tree_view(
 
             let state_down = state_for_list.clone();
             let state_move = state_for_list.clone();
+            let state_hover = state_for_list.clone();
             let state_right = state_for_list.clone();
             let state_up = state_for_list.clone();
+            let ordered_for_move = ordered_for_list.clone();
             let cb_select_left = cbs_list.on_select.clone();
             let cb_select_right = cbs_list.on_select.clone();
             let cb_toggle = cbs_list.on_toggle_collapse.clone();
@@ -282,17 +287,33 @@ pub fn render_tree_view(
                     }
                     cb_ctx(Some(uid), ev.position, window, cx);
                 })
+                .on_hover(move |hovered, _, cx| {
+                    if !*hovered {
+                        let mut st = state_hover.borrow_mut();
+                        if st.dragging_ids.is_some()
+                            && st.drop_target.is_some_and(|(tid, _)| tid == uid)
+                        {
+                            st.drop_target = None;
+                            cx.refresh_windows();
+                        }
+                    }
+                })
                 .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
                     let mut st = state_move.borrow_mut();
                     if let Some(start) = st.drag_start_pos {
                         let dx = f32::from(ev.position.x - start.x);
                         let dy = f32::from(ev.position.y - start.y);
                         if st.dragging_ids.is_none() && (dx * dx + dy * dy) > 25.0 {
-                            let mut list: Vec<u64> = st.selected.iter().copied().collect();
-                            if list.is_empty() {
-                                list.push(uid);
-                            }
-                            st.dragging_ids = Some(list);
+                            let list: Vec<u64> = if st.selected.contains(&uid) {
+                                ordered_for_move
+                                    .iter()
+                                    .copied()
+                                    .filter(|id| st.selected.contains(id))
+                                    .collect()
+                            } else {
+                                vec![uid]
+                            };
+                            st.dragging_ids = Some(if list.is_empty() { vec![uid] } else { list });
                         }
                     }
                     if st.dragging_ids.is_some() {
@@ -314,8 +335,11 @@ pub fn render_tree_view(
                     if let (Some(src), Some((dst, pos)), Some(drop_fn)) =
                         (dragged.as_ref(), target, &cb_drop_up)
                     {
+                        cx.stop_propagation();
                         if !src.contains(&dst) {
                             drop_fn(src.clone(), dst, pos, window, cx);
+                        } else {
+                            cx.refresh_windows();
                         }
                     } else if dragged.is_none() {
                         let was_click = start_pos.is_some_and(|p0| {
@@ -477,7 +501,12 @@ pub fn render_tree_view(
     .size_full();
 
     let on_ctx_bg = cbs.on_context_menu.clone();
+    let on_drop_root_bg = cbs.on_drop_root.clone();
     let state_clear_drag = state.clone();
+    let root_drop_active = {
+        let st = state.borrow();
+        st.dragging_ids.is_some() && st.drop_target.is_none() && cbs.on_drop_root.is_some()
+    };
     let v_scrollbar = uniform_list_scrollbar("tree-sb", &scroll_handle);
     div()
         .relative()
@@ -486,13 +515,39 @@ pub fn render_tree_view(
         .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
             on_ctx_bg(None, ev.position, window, cx);
         })
-        .on_mouse_up(MouseButton::Left, move |_, _, _| {
+        .on_mouse_up(MouseButton::Left, move |_, window, cx| {
             let mut st = state_clear_drag.borrow_mut();
             st.drag_start_pos = None;
-            st.dragging_ids = None;
+            let dragged = st.dragging_ids.take();
             st.drop_target = None;
+            drop(st);
+            if let (Some(ids), Some(cb_root)) = (dragged, &on_drop_root_bg) {
+                cb_root(ids, window, cx);
+            } else {
+                cx.refresh_windows();
+            }
         })
         .child(list_el)
+        .when(root_drop_active, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .bottom_1()
+                    .left_2()
+                    .right_2()
+                    .h(px(22.0))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(c(DROP_LINE))
+                    .bg(c_alpha(DROP_LINE, 0x22))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(font_xs())
+                    .text_color(c(PRIMARY_FG))
+                    .child("Drop to move to Scene Root"),
+            )
+        })
         .when_some(v_scrollbar, |d, sb| d.child(sb))
         .into_any_element()
 }

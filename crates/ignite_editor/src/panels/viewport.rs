@@ -441,6 +441,20 @@ impl ViewportPanel {
             _ => Icon::Globe,
         };
 
+        let drop_banner: Option<(&'static str, &'static str)> = {
+            let hovered = self.last_bounds.borrow().contains(&window.mouse_position());
+            if hovered {
+                self.overlay
+                    .borrow()
+                    .drag_ghost
+                    .as_ref()
+                    .and_then(|g| g.asset_path.as_deref())
+                    .and_then(|p| classify_viewport_drop(p, &self.engine.borrow()))
+            } else {
+                None
+            }
+        };
+
         div()
             .id("viewport-panel")
             .relative()
@@ -525,14 +539,24 @@ impl ViewportPanel {
                             .and_then(|g| g.asset_path.clone())
                         {
                             this.overlay.borrow_mut().drag_ghost = None;
-                            if let Some(id) = this.engine.borrow_mut().drop_asset_in_viewport(
-                                &asset_path,
-                                lx * sf,
-                                ly * sf,
-                            ) {
-                                *this.inspector_target.borrow_mut() = InspectorTarget::Entity(id);
+                            cx.stop_propagation();
+                            if let Some((kind, _)) =
+                                classify_viewport_drop(&asset_path, &this.engine.borrow())
+                            {
+                                let dropped = this.engine.borrow_mut().drop_asset_in_viewport(
+                                    &asset_path,
+                                    lx * sf,
+                                    ly * sf,
+                                );
+                                if kind == "scene" {
+                                    *this.inspector_target.borrow_mut() = InspectorTarget::None;
+                                } else if let Some(id) = dropped {
+                                    *this.inspector_target.borrow_mut() =
+                                        InspectorTarget::Entity(id);
+                                }
                             }
                             cx.refresh_windows();
+                            return;
                         }
                     }
                     let (vx, vy) = drag_snapshot
@@ -1118,7 +1142,72 @@ impl ViewportPanel {
                             .child(format!("{vp_w}x{vp_h}")),
                     ),
             )
+            .when_some(drop_banner, |this, (_, label)| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_2()
+                        .border_color(c(crate::ui::theme::PRIMARY_BG))
+                        .bg(c_alpha(crate::ui::theme::PRIMARY_BG, 0x16))
+                        .flex()
+                        .items_end()
+                        .justify_center()
+                        .pb_8()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_1p5()
+                                .rounded(px(RADIUS_MD))
+                                .bg(c_alpha(PANEL_BG, 0xEE))
+                                .border_1()
+                                .border_color(c(crate::ui::theme::PRIMARY_BG))
+                                .shadow(shadow_hud())
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_size(font_xs())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(c(TEXT))
+                                .child(lucide_icon(
+                                    Icon::Layers,
+                                    13.0,
+                                    crate::ui::theme::PRIMARY_BG,
+                                ))
+                                .child(label),
+                        ),
+                )
+            })
     }
+}
+
+fn classify_viewport_drop(path: &str, engine: &EngineBridge) -> Option<(&'static str, &'static str)> {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".ixscene") {
+        return Some(("scene", "Drop to Open Scene"));
+    }
+    if lower.ends_with(".ixprefab") {
+        return Some(("prefab", "Drop to Place Prefab"));
+    }
+    if lower.ends_with(".ixmesh")
+        || lower.ends_with(".fbx")
+        || lower.ends_with(".gltf")
+        || lower.ends_with(".glb")
+        || lower.ends_with(".obj")
+    {
+        return Some(("mesh", "Drop to Place Mesh"));
+    }
+    if let Some((handle, _)) = engine.asset_handle_by_path(path) {
+        if let Some((ty, _)) = engine.asset_info_by_handle(handle) {
+            return match ty.as_str() {
+                "Scene" => Some(("scene", "Drop to Open Scene")),
+                "Prefab" => Some(("prefab", "Drop to Place Prefab")),
+                "StaticMesh" | "SkeletalMesh" => Some(("mesh", "Drop to Place Mesh")),
+                _ => None,
+            };
+        }
+    }
+    None
 }
 
 fn render_snap_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpui::AnyElement {

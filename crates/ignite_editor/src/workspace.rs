@@ -39,7 +39,8 @@ use crate::panels::viewport::{ViewportPanel, gpui_key_to_sdl, gpui_mods_to_sdl};
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::dock::{
-    DockDropZone, DockNode, EditorLayoutConfig, PanelId, SplitAxis, WorkspaceLayout,
+    DockDropTarget, DockDropZone, DockNode, DockOrigin, EditorLayoutConfig, PanelId, SplitAxis,
+    WorkspaceLayout,
 };
 use crate::ui::drag_number::{
     commit_global_numeric_edit, handle_global_numeric_mouse_move, handle_global_numeric_mouse_up,
@@ -69,7 +70,7 @@ struct ActiveTabDrag {
     panel: PanelId,
     start_pos: Point<Pixels>,
     dragging: bool,
-    hover_target: Option<(u64, DockDropZone)>,
+    hover_target: Option<DockDropTarget>,
 }
 
 pub struct EditorWorkspace {
@@ -94,6 +95,8 @@ pub struct EditorWorkspace {
     modal_blocking: Rc<Cell<bool>>,
     hierarchy_cache: Vec<HierarchyNodeJson>,
     last_scene_revision: u64,
+    last_logs_revision: u64,
+    last_anim_timeline_handle: Option<u64>,
     last_tick: Instant,
     focus_handle: FocusHandle,
     layout: EditorLayoutConfig,
@@ -101,9 +104,11 @@ pub struct EditorWorkspace {
     active_top_menu: Rc<RefCell<Option<TopMenu>>>,
     split_bounds: Rc<RefCell<HashMap<Vec<usize>, Bounds<Pixels>>>>,
     group_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+    dock_root_bounds: Rc<RefCell<Bounds<Pixels>>>,
     active_splitter_drag: Option<ActiveSplitterDrag>,
     active_tab_drag: Option<ActiveTabDrag>,
     floating_windows: HashMap<PanelId, WindowHandle<FloatingPanelWindow>>,
+    last_dock_origins: HashMap<PanelId, DockOrigin>,
     pending_redock: Rc<RefCell<Vec<PanelId>>>,
     pending_float_closed: Rc<RefCell<Vec<PanelId>>>,
     closing: bool,
@@ -266,6 +271,8 @@ impl EditorWorkspace {
             modal_blocking,
             hierarchy_cache,
             last_scene_revision: initial_revision,
+            last_logs_revision: 0,
+            last_anim_timeline_handle: None,
             last_tick: now,
             focus_handle,
             layout,
@@ -273,9 +280,11 @@ impl EditorWorkspace {
             active_top_menu: Rc::new(RefCell::new(None)),
             split_bounds: Rc::new(RefCell::new(HashMap::new())),
             group_bounds: Rc::new(RefCell::new(HashMap::new())),
+            dock_root_bounds: Rc::new(RefCell::new(Bounds::default())),
             active_splitter_drag: None,
             active_tab_drag: None,
             floating_windows: HashMap::new(),
+            last_dock_origins: HashMap::new(),
             pending_redock: Rc::new(RefCell::new(Vec::new())),
             pending_float_closed: Rc::new(RefCell::new(Vec::new())),
             closing: false,
@@ -399,7 +408,7 @@ impl EditorWorkspace {
             return;
         }
         let asset_info = self.engine.borrow().asset_info_by_handle(handle);
-        if let Some((path_or_name, typ)) = asset_info {
+        if let Some((ref path_or_name, ref typ)) = asset_info {
             if typ.eq_ignore_ascii_case("Prefab")
                 || path_or_name.to_ascii_lowercase().ends_with(".ixprefab")
             {
@@ -435,6 +444,32 @@ impl EditorWorkspace {
             .root
             .open_tab_with(PanelId::Viewport, PanelId::AssetEditor(handle));
         *self.inspector_target.borrow_mut() = InspectorTarget::AssetEditor(handle);
+        if asset_info
+            .as_ref()
+            .is_some_and(|(_, t)| t == "SkeletalAnimation" || t == "AnimationMontage")
+        {
+            self.last_anim_timeline_handle = Some(handle);
+            let has_tl = self.active_workspace().root.contains_panel(PanelId::AnimTimeline)
+                || self.floating_windows.contains_key(&PanelId::AnimTimeline);
+            if !has_tl {
+                let ws = self.active_workspace_mut();
+                let mut next_gid = ws.root.max_group_id() + 1;
+                if let Some(vp_gid) = ws.root.group_id_for_panel(PanelId::Viewport) {
+                    ws.root.insert_into_group(
+                        PanelId::AnimTimeline,
+                        vp_gid,
+                        DockDropZone::Bottom,
+                        &mut next_gid,
+                    );
+                } else {
+                    ws.root.dock_at_root(
+                        PanelId::AnimTimeline,
+                        DockDropZone::Bottom,
+                        &mut next_gid,
+                    );
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -485,6 +520,9 @@ impl EditorWorkspace {
             return;
         }
 
+        if let Some(origin) = self.active_workspace().root.capture_dock_origin(panel) {
+            self.last_dock_origins.insert(panel, origin);
+        }
         self.active_workspace_mut().root.remove_panel(panel);
         self.active_workspace_mut().root.prune();
 
@@ -621,9 +659,15 @@ impl EditorWorkspace {
         let redock_list: Vec<PanelId> = self.pending_redock.borrow_mut().drain(..).collect();
         for panel in redock_list {
             self.floating_windows.remove(&panel);
+            let origin_opt = self.last_dock_origins.remove(&panel);
             let ws = self.active_workspace_mut();
             if !ws.root.contains_panel(panel) {
-                ws.root.add_panel_fallback(panel);
+                if let Some(origin) = origin_opt {
+                    let mut next_gid = ws.root.max_group_id() + 1;
+                    ws.root.restore_dock_origin(panel, &origin, &mut next_gid);
+                } else {
+                    ws.root.add_panel_fallback(panel);
+                }
             }
             ws.root.focus_panel(panel);
         }
@@ -694,6 +738,36 @@ impl EditorWorkspace {
             }
         }
 
+        if std::mem::take(&mut self.overlay.borrow_mut().pending_open_timeline) {
+            if let Some(win_handle) = self.floating_windows.get(&PanelId::AnimTimeline).copied() {
+                let _ = win_handle.update(cx, |_, win, _| {
+                    win.activate_window();
+                });
+            } else if !self
+                .active_workspace_mut()
+                .root
+                .focus_panel(PanelId::AnimTimeline)
+            {
+                let ws = self.active_workspace_mut();
+                let mut next_gid = ws.root.max_group_id() + 1;
+                if let Some(vp_gid) = ws.root.group_id_for_panel(PanelId::Viewport) {
+                    ws.root.insert_into_group(
+                        PanelId::AnimTimeline,
+                        vp_gid,
+                        DockDropZone::Bottom,
+                        &mut next_gid,
+                    );
+                } else {
+                    ws.root.dock_at_root(
+                        PanelId::AnimTimeline,
+                        DockDropZone::Bottom,
+                        &mut next_gid,
+                    );
+                }
+            }
+            cx.notify();
+        }
+
         let rev = self.engine.borrow().scene_revision();
         let revision_changed = rev != self.last_scene_revision;
         let current_proj = self.engine.borrow().project_directory();
@@ -718,6 +792,12 @@ impl EditorWorkspace {
                 .get("workerBusy")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+        let logs_rev = self.engine.borrow().logs_revision;
+        let logs_changed = logs_rev != self.last_logs_revision;
+        if logs_changed {
+            self.last_logs_revision = logs_rev;
+            self.console_panel.update(cx, |_, cx| cx.notify());
+        }
         if revision_changed || hierarchy_dirty || selected_opt.is_some() || engine_busy {
             self.console_panel.update(cx, |_, cx| cx.notify());
             self.hierarchy_panel.update(cx, |_, cx| cx.notify());
@@ -1304,6 +1384,76 @@ impl EditorWorkspace {
         }
     }
 
+    fn is_timeline_asset_type(&self, handle: u64) -> bool {
+        let state = self.engine.borrow().asset_editor_state_json(handle);
+        matches!(
+            state.get("type").and_then(|v| v.as_str()),
+            Some("SkeletalAnimation" | "AnimationMontage")
+        )
+    }
+
+    fn render_anim_timeline_dock(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut target_handle = self
+            .active_asset_editor_handle()
+            .filter(|&h| self.asset_editors.contains_key(&h) && self.is_timeline_asset_type(h));
+
+        if let Some(h) = target_handle {
+            self.last_anim_timeline_handle = Some(h);
+        } else {
+            if let Some(prev) = self.last_anim_timeline_handle {
+                if self.asset_editors.contains_key(&prev) && self.is_timeline_asset_type(prev) {
+                    target_handle = Some(prev);
+                } else {
+                    self.last_anim_timeline_handle = None;
+                }
+            }
+            if target_handle.is_none() {
+                let mut handles: Vec<u64> = self.asset_editors.keys().copied().collect();
+                handles.sort_unstable();
+                for h in handles {
+                    if self.is_timeline_asset_type(h) {
+                        self.last_anim_timeline_handle = Some(h);
+                        target_handle = Some(h);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(h) = target_handle {
+            if let Some(ae) = self.asset_editors.get(&h).cloned() {
+                return ae.update(cx, |p, cx| p.render_dedicated_timeline(window, cx));
+            }
+        }
+
+        div()
+            .size_full()
+            .bg(c(BG))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .p_4()
+            .child(
+                div()
+                    .text_size(font_sm())
+                    .text_color(c(TEXT_SECONDARY))
+                    .child("Animation Timeline"),
+            )
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child("Open a Skeletal Animation or Animation Montage asset to view and edit tracks & notifies."),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_panel_content(
         &mut self,
         panel: PanelId,
@@ -1351,6 +1501,7 @@ impl EditorWorkspace {
             PanelId::AssetRegistry => self.asset_registry_panel.update(cx, |ar, cx| {
                 ar.render_panel(window, cx).into_any_element()
             }),
+            PanelId::AnimTimeline => self.render_anim_timeline_dock(window, cx),
             PanelId::AssetEditor(handle) => {
                 if !self.asset_editors.contains_key(&handle) {
                     let _ = self.engine.borrow().asset_editor_open(handle);
@@ -1499,8 +1650,12 @@ impl EditorWorkspace {
                     .as_ref()
                     .filter(|d| d.dragging)
                     .and_then(|d| d.hover_target)
-                    .filter(|(gid, _)| *gid == group_id)
-                    .map(|(_, zone)| render_drop_zone_preview(zone));
+                    .and_then(|target| match target {
+                        DockDropTarget::Group(gid, zone) if gid == group_id => {
+                            Some(render_drop_zone_preview(zone))
+                        }
+                        _ => None,
+                    });
 
                 div()
                     .relative()
@@ -1789,7 +1944,6 @@ impl Render for EditorWorkspace {
                 snap_enabled: eng.snap_enabled,
             }
         };
-        let fps = self.engine.borrow().fps;
         let ws_weak = cx.entity().downgrade();
         let dispatch = Rc::new(move |cmd: MenuCommand, win: &mut Window, cx: &mut App| {
             if let Some(ent) = ws_weak.upgrade() {
@@ -1805,7 +1959,6 @@ impl Render for EditorWorkspace {
             &self.menu_trigger_bounds,
             &self.active_top_menu,
             menu_info,
-            fps,
             window.is_maximized(),
             dispatch,
             cx,
@@ -1996,7 +2149,11 @@ impl Render for EditorWorkspace {
                         tdrag.dragging = true;
                     }
                     if tdrag.dragging {
-                        let hover = find_dock_hover(&this.group_bounds.borrow(), ev.position);
+                        let hover = find_dock_hover(
+                            &this.dock_root_bounds.borrow(),
+                            &this.group_bounds.borrow(),
+                            ev.position,
+                        );
                         tdrag.hover_target = hover;
                         this.overlay.borrow_mut().drag_ghost = Some(DragGhostState {
                             position: ev.position,
@@ -2044,14 +2201,25 @@ impl Render for EditorWorkspace {
                     if let Some(tdrag) = this.active_tab_drag.take() {
                         this.overlay.borrow_mut().drag_ghost = None;
                         if tdrag.dragging {
-                            if let Some((target_gid, zone)) = tdrag.hover_target {
-                                let panel = tdrag.panel;
-                                let ws = this.active_workspace_mut();
-                                let mut next_gid = ws.root.max_group_id() + 1;
-                                ws.root.move_panel_to(panel, target_gid, zone, &mut next_gid);
-                                ws.root.prune();
-                            } else if this.active_workspace().root.panel_count() > 1 {
-                                this.float_panel(tdrag.panel, None, window, cx);
+                            match tdrag.hover_target {
+                                Some(DockDropTarget::Group(target_gid, zone)) => {
+                                    let panel = tdrag.panel;
+                                    let ws = this.active_workspace_mut();
+                                    let mut next_gid = ws.root.max_group_id() + 1;
+                                    ws.root.move_panel_to(panel, target_gid, zone, &mut next_gid);
+                                    ws.root.prune();
+                                }
+                                Some(DockDropTarget::Root(zone)) => {
+                                    let panel = tdrag.panel;
+                                    let ws = this.active_workspace_mut();
+                                    let mut next_gid = ws.root.max_group_id() + 1;
+                                    ws.root.dock_at_root(panel, zone, &mut next_gid);
+                                    ws.root.prune();
+                                }
+                                None if this.active_workspace().root.panel_count() > 1 => {
+                                    this.float_panel(tdrag.panel, None, window, cx);
+                                }
+                                _ => {}
                             }
                         }
                         cx.notify();
@@ -2059,7 +2227,34 @@ impl Render for EditorWorkspace {
                 }),
             )
             .child(menu_bar_el)
-            .child(div().flex_1().min_h_0().p_1().child(dock_el))
+            .child({
+                let root_drop_preview = self
+                    .active_tab_drag
+                    .as_ref()
+                    .filter(|d| d.dragging)
+                    .and_then(|d| match d.hover_target {
+                        Some(DockDropTarget::Root(zone)) => Some(render_root_drop_preview(zone)),
+                        _ => None,
+                    });
+                let rb = self.dock_root_bounds.clone();
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .p_1()
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, _, _| {
+                                *rb.borrow_mut() = bounds;
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(dock_el)
+                    .when_some(root_drop_preview, |d, preview| d.child(preview))
+            })
             .child(status_bar_el)
             .when_some(project_settings_el, |this, el| this.child(el))
             .when_some(asset_importer_el, |this, el| this.child(el))
@@ -2069,9 +2264,30 @@ impl Render for EditorWorkspace {
 }
 
 fn find_dock_hover(
+    root_bounds: &Bounds<Pixels>,
     groups: &HashMap<u64, Bounds<Pixels>>,
     pos: Point<Pixels>,
-) -> Option<(u64, DockDropZone)> {
+) -> Option<DockDropTarget> {
+    if root_bounds.contains(&pos) {
+        let rw = f32::from(root_bounds.size.width).max(1.0);
+        let rh = f32::from(root_bounds.size.height).max(1.0);
+        let lx = f32::from(pos.x - root_bounds.origin.x);
+        let ly = f32::from(pos.y - root_bounds.origin.y);
+        let edge = 24.0_f32;
+        if lx <= edge {
+            return Some(DockDropTarget::Root(DockDropZone::Left));
+        }
+        if lx >= rw - edge {
+            return Some(DockDropTarget::Root(DockDropZone::Right));
+        }
+        if ly <= edge {
+            return Some(DockDropTarget::Root(DockDropZone::Top));
+        }
+        if ly >= rh - edge {
+            return Some(DockDropTarget::Root(DockDropZone::Bottom));
+        }
+    }
+
     for (&gid, bounds) in groups {
         if bounds.contains(&pos) {
             let w = f32::from(bounds.size.width).max(1.0);
@@ -2090,10 +2306,28 @@ fn find_dock_hover(
             } else {
                 DockDropZone::Center
             };
-            return Some((gid, zone));
+            return Some(DockDropTarget::Group(gid, zone));
         }
     }
     None
+}
+
+fn render_root_drop_preview(zone: DockDropZone) -> AnyElement {
+    let base = div()
+        .absolute()
+        .rounded(px(RADIUS_MD))
+        .bg(ca(DROP_HIGHLIGHT))
+        .border_2()
+        .border_color(c(DROP_LINE));
+
+    match zone {
+        DockDropZone::Left => base.top_1().bottom_1().left_1().w(relative(0.22)),
+        DockDropZone::Right => base.top_1().bottom_1().right_1().w(relative(0.22)),
+        DockDropZone::Top => base.top_1().left_1().right_1().h(relative(0.24)),
+        DockDropZone::Bottom => base.bottom_1().left_1().right_1().h(relative(0.24)),
+        DockDropZone::Center => base.inset_1(),
+    }
+    .into_any_element()
 }
 
 fn render_drop_zone_preview(zone: DockDropZone) -> AnyElement {
