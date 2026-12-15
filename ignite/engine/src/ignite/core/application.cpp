@@ -98,11 +98,34 @@ namespace ignite
         }
         m_LayerStack.Clear();
 
-        // 7. Destroy subsystems in reverse order while Rust backend is still available
+        // 7. Destroy subsystems in reverse order while Rust backend is still available.
+        // AssetManager owns cached assets that may hold GPU resources, so shut it down
+        // immediately before Renderer while the renderer and graphics device are valid.
+        Subsystem *assetManagerSubsystem = m_AssetManager;
         for (auto it = m_Subsystems.rbegin(); it != m_Subsystems.rend(); ++it)
         {
-            (*it)->Shutdown();
-            delete *it;
+            Subsystem *subsystem = *it;
+            if (subsystem == assetManagerSubsystem)
+            {
+                continue;
+            }
+
+            if (subsystem == m_Renderer && m_AssetManager)
+            {
+                m_AssetManager->Shutdown();
+                delete m_AssetManager;
+                m_AssetManager = nullptr;
+            }
+
+            subsystem->Shutdown();
+            delete subsystem;
+        }
+
+        if (m_AssetManager)
+        {
+            m_AssetManager->Shutdown();
+            delete m_AssetManager;
+            m_AssetManager = nullptr;
         }
 
         m_Subsystems.clear();
