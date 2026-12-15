@@ -263,7 +263,6 @@ fn render_physics_tab(
 
     let shown_layers = layer_count.clamp(1, 16);
     let e_dec_l = engine.clone();
-    let e_inc_l = engine.clone();
 
     div()
         .flex()
@@ -290,34 +289,26 @@ fn render_physics_tab(
                         .child("Gravity:")
                         .children(["X", "Y", "Z"].iter().enumerate().map(|(axis, lbl)| {
                             let val = gravity[axis];
-                            let mut g_dec = gravity;
-                            g_dec[axis] -= 1.0;
-                            let mut g_inc = gravity;
-                            g_inc[axis] += 1.0;
                             let e0 = engine.clone();
-                            let e1 = engine.clone();
                             div()
                                 .flex()
                                 .items_center()
                                 .gap_1()
                                 .child(div().text_color(c(TEXT_MUTED)).child(*lbl))
-                                .child(small_step(
-                                    ElementId::Name(format!("ps-g-dec-{axis}").into()),
-                                    "-",
-                                    move |_, cx| {
+                                .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                                    format!("ps-grav-{axis}"),
+                                    val,
+                                    1.0,
+                                    -100.0,
+                                    100.0,
+                                    "",
+                                    Some(50.0),
+                                    false,
+                                    move |next, cx| {
+                                        let mut next_g = gravity;
+                                        next_g[axis] = next;
                                         e0.borrow().set_project_settings_json(
-                                            &serde_json::json!({ "physics": { "gravity": g_dec } }),
-                                        );
-                                        cx.refresh_windows();
-                                    },
-                                ))
-                                .child(div().text_color(c(TEXT)).child(format!("{val:.2}")))
-                                .child(small_step(
-                                    ElementId::Name(format!("ps-g-inc-{axis}").into()),
-                                    "+",
-                                    move |_, cx| {
-                                        e1.borrow().set_project_settings_json(
-                                            &serde_json::json!({ "physics": { "gravity": g_inc } }),
+                                            &serde_json::json!({ "physics": { "gravity": next_g } }),
                                         );
                                         cx.refresh_windows();
                                     },
@@ -331,19 +322,23 @@ fn render_physics_tab(
                         .gap_1p5()
                         .text_size(font_xs())
                         .text_color(c(TEXT_SECONDARY))
-                        .child(format!("Layers: {layer_count}/32"))
-                        .child(small_step("ps-l-dec", "-", move |_, cx| {
-                            e_dec_l.borrow().set_project_settings_json(
-                                &serde_json::json!({ "physics": { "layerCount": layer_count.saturating_sub(1).max(1) } }),
-                            );
-                            cx.refresh_windows();
-                        }))
-                        .child(small_step("ps-l-inc", "+", move |_, cx| {
-                            e_inc_l.borrow().set_project_settings_json(
-                                &serde_json::json!({ "physics": { "layerCount": (layer_count + 1).min(32) } }),
-                            );
-                            cx.refresh_windows();
-                        })),
+                        .child("Layers (/32):")
+                        .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                            "ps-layer-cnt",
+                            layer_count as f32,
+                            1.0,
+                            1.0,
+                            32.0,
+                            "",
+                            Some(38.0),
+                            true,
+                            move |next, cx| {
+                                e_dec_l.borrow().set_project_settings_json(
+                                    &serde_json::json!({ "physics": { "layerCount": (next.round() as u32).clamp(1, 32) } }),
+                                );
+                                cx.refresh_windows();
+                            },
+                        )),
                 ),
         )
         // Layer Names
@@ -479,7 +474,6 @@ fn render_server_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
 
     let int_row = |id: &'static str, lbl: &'static str, key: &'static str, val: i64, step: i64, min: i64, max: i64| {
         let e0 = engine.clone();
-        let e1 = engine.clone();
         div()
             .h(px(26.0))
             .flex()
@@ -487,23 +481,21 @@ fn render_server_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
             .justify_between()
             .text_size(font_xs())
             .child(div().text_color(c(TEXT_SECONDARY)).child(lbl))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .child(small_step(ElementId::Name(format!("{id}-d").into()), "-", move |_, cx| {
-                        let next = (val - step).clamp(min, max);
-                        e0.borrow().set_project_settings_json(&serde_json::json!({ "server": { key: next } }));
-                        cx.refresh_windows();
-                    }))
-                    .child(div().w(px(64.0)).text_color(c(TEXT)).child(format!("{val}")))
-                    .child(small_step(ElementId::Name(format!("{id}-i").into()), "+", move |_, cx| {
-                        let next = (val + step).clamp(min, max);
-                        e1.borrow().set_project_settings_json(&serde_json::json!({ "server": { key: next } }));
-                        cx.refresh_windows();
-                    })),
-            )
+            .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                id,
+                val as f32,
+                step as f32,
+                min as f32,
+                max as f32,
+                "",
+                Some(64.0),
+                true,
+                move |next, cx| {
+                    let v = (next.round() as i64).clamp(min, max);
+                    e0.borrow().set_project_settings_json(&serde_json::json!({ "server": { key: v } }));
+                    cx.refresh_windows();
+                },
+            ))
     };
 
     let e_auto = engine.clone();
@@ -549,7 +541,6 @@ fn render_editor_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
         .unwrap_or_default();
 
     let e0 = engine.clone();
-    let e1 = engine.clone();
     let e_sel = engine.clone();
     div()
         .flex()
@@ -563,25 +554,23 @@ fn render_editor_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
                 .justify_between()
                 .text_size(font_xs())
                 .child(div().text_color(c(TEXT_SECONDARY)).child("Undo History Limit"))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(small_step("ps-ulim-d", "-", move |_, cx| {
-                            e0.borrow().set_project_settings_json(
-                                &serde_json::json!({ "editor": { "undoHistoryLimit": (limit - 25).max(25) } }),
-                            );
-                            cx.refresh_windows();
-                        }))
-                        .child(div().w(px(48.0)).text_color(c(TEXT)).child(format!("{limit}")))
-                        .child(small_step("ps-ulim-i", "+", move |_, cx| {
-                            e1.borrow().set_project_settings_json(
-                                &serde_json::json!({ "editor": { "undoHistoryLimit": (limit + 25).min(2000) } }),
-                            );
-                            cx.refresh_windows();
-                        })),
-                ),
+                .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                    "ps-undo-lim",
+                    limit as f32,
+                    25.0,
+                    25.0,
+                    2000.0,
+                    "",
+                    Some(56.0),
+                    true,
+                    move |next, cx| {
+                        let v = (next.round() as i64).clamp(25, 2000);
+                        e0.borrow().set_project_settings_json(
+                            &serde_json::json!({ "editor": { "undoHistoryLimit": v } }),
+                        );
+                        cx.refresh_windows();
+                    },
+                )),
         )
         .child(
             div()

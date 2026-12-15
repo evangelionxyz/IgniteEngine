@@ -5,9 +5,9 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
-    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions,
-    Pixels, Point, Render, Styled, Window, WindowsSharedSurface, canvas, div, prelude::*, px,
-    relative,
+    KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
+    PathPromptOptions, Pixels, Point, Render, Styled, Window, WindowsSharedSurface, canvas, div,
+    prelude::*, px, relative,
 };
 
 use crate::engine::{
@@ -39,6 +39,10 @@ use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::dock::{
     DockDropZone, DockNode, EditorLayoutConfig, PanelId, SplitAxis, WorkspaceLayout,
+};
+use crate::ui::drag_number::{
+    commit_global_numeric_edit, handle_global_numeric_mouse_move, handle_global_numeric_mouse_up,
+    is_global_numeric_focused,
 };
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
@@ -454,6 +458,7 @@ impl EditorWorkspace {
             }
         }
         handles.into_iter().any(|fh| fh.is_focused(window))
+            || is_global_numeric_focused(window, cx)
     }
 
     fn tick_frame(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -501,6 +506,25 @@ impl EditorWorkspace {
             } else {
                 InspectorTarget::Entity(uuid)
             };
+        }
+
+        let reveal_opt = self.overlay.borrow_mut().pending_reveal_asset.take();
+        if let Some(reveal_handle) = reveal_opt {
+            let abs_opt = self.engine.borrow().project_asset_abs_path(reveal_handle);
+            if let Some(abs_path) = abs_opt {
+                if !self
+                    .active_workspace_mut()
+                    .root
+                    .focus_panel(PanelId::ContentBrowser(0))
+                {
+                    self.active_workspace_mut()
+                        .root
+                        .add_panel_fallback(PanelId::ContentBrowser(0));
+                }
+                let cb = self.ensure_content_browser(0, cx);
+                cb.update(cx, |panel, cx| panel.reveal_asset_path(abs_path, cx));
+                cx.notify();
+            }
         }
 
         let rev = self.engine.borrow().scene_revision();
@@ -1033,7 +1057,14 @@ impl EditorWorkspace {
                     cx.notify();
                 }
                 "f" => {
-                    if !self.engine.borrow().focus_selected_entity() {
+                    if let Some(ah) = self.active_asset_editor_handle() {
+                        // Frame the previewed asset by its AABB.
+                        self.engine.borrow().asset_editor_action(
+                            ah,
+                            "focus_preview",
+                            &serde_json::json!({}),
+                        );
+                    } else if !self.engine.borrow().focus_selected_entity() {
                         self.engine.borrow().focus_on_position([0.0, 0.0, 0.0]);
                     }
                     cx.notify();
@@ -1837,7 +1868,25 @@ impl Render for EditorWorkspace {
             .font_family(FONT_UI)
             .on_key_down(cx.listener(Self::on_global_key_down))
             .on_key_up(cx.listener(Self::on_global_key_up))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
+                let _ = window;
+                let _ = cx;
+                let mod_mask = gpui_mods_to_sdl(&ev.modifiers);
+                let eng = this.engine.borrow();
+                eng.inject_key(0x4000_00E1_u32 as i32, ev.modifiers.shift, mod_mask, false);
+                eng.inject_key(0x4000_00E0_u32 as i32, ev.modifiers.control, mod_mask, false);
+                eng.inject_key(0x4000_00E2_u32 as i32, ev.modifiers.alt, mod_mask, false);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, _, _, cx| {
+                    let _ = commit_global_numeric_edit(cx);
+                }),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if handle_global_numeric_mouse_move(ev.position, cx) {
+                    return;
+                }
                 if handle_global_scrollbar_mouse_move(ev.position, cx) {
                     return;
                 }
@@ -1899,6 +1948,7 @@ impl Render for EditorWorkspace {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    let _ = handle_global_numeric_mouse_up(window, cx);
                     let _ = handle_global_scrollbar_mouse_up(cx);
                     {
                         let mut ov = this.overlay.borrow_mut();

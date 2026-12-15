@@ -110,6 +110,41 @@ impl ContentBrowserPanel {
         self.importer_state = Some(importer);
     }
 
+    pub fn reveal_asset_path(&mut self, abs_path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(inp) = self.search_input.clone() {
+            inp.update(cx, |ti, _| ti.set_value(""));
+        }
+        self.recursive = false;
+        let target_dir = if abs_path.is_dir() {
+            abs_path.clone()
+        } else {
+            abs_path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| abs_path.clone())
+        };
+        if let Some(root) = &self.root_dir {
+            let mut st = self.tree_state.borrow_mut();
+            let mut cur = target_dir.as_path();
+            loop {
+                st.collapsed.remove(&path_hash(cur));
+                if cur == root {
+                    break;
+                }
+                let Some(parent) = cur.parent() else {
+                    break;
+                };
+                cur = parent;
+            }
+            st.selected.clear();
+            st.selected.insert(path_hash(&target_dir));
+        }
+        self.navigate_to(target_dir);
+        self.selected_path = Some(abs_path);
+        self.rescan();
+        cx.notify();
+    }
+
     pub fn navigate_to(&mut self, dir: PathBuf) {
         if self.current_dir.as_ref() == Some(&dir) {
             return;

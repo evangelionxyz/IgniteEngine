@@ -15,7 +15,7 @@ use crate::ui::controls::{
 use crate::ui::icons::Icon;
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_WIDGET, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM,
+    ACCENT_WIDGET, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM,
     STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c,
     font_xs,
 };
@@ -128,7 +128,7 @@ impl SceneRendererPanel {
             ))
     }
 
-    fn render_settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_settings_tab(&self, _cx: &mut Context<Self>) -> AnyElement {
         let rs = self.engine.borrow().render_settings_json();
         let overall = rs
             .get("scalability")
@@ -250,71 +250,26 @@ impl SceneRendererPanel {
                                     .text_color(c(TEXT_SECONDARY))
                                     .child("Render Scale"),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .id("sr-rs-dec")
-                                            .w(px(20.0))
-                                            .h(px(18.0))
-                                            .rounded(px(RADIUS_SM))
-                                            .bg(c(BTN_BG))
-                                            .hover(|s| s.bg(c(BTN_HOVER)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(font_xs())
-                                            .text_color(c(TEXT))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let next = (render_scale - 0.1).clamp(0.25, 1.0);
-                                                this.engine.borrow().set_render_settings_json(
-                                                    &serde_json::json!({ "renderScale": next }),
-                                                );
-                                                cx.notify();
-                                            }))
-                                            .child("-"),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(46.0))
-                                            .h(px(18.0))
-                                            .rounded(px(RADIUS_SM))
-                                            .bg(c(SURFACE))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(font_xs())
-                                            .text_color(c(TEXT))
-                                            .child(format!("{:.0}%", render_scale * 100.0)),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("sr-rs-inc")
-                                            .w(px(20.0))
-                                            .h(px(18.0))
-                                            .rounded(px(RADIUS_SM))
-                                            .bg(c(BTN_BG))
-                                            .hover(|s| s.bg(c(BTN_HOVER)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(font_xs())
-                                            .text_color(c(TEXT))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let next = (render_scale + 0.1).clamp(0.25, 1.0);
-                                                this.engine.borrow().set_render_settings_json(
-                                                    &serde_json::json!({ "renderScale": next }),
-                                                );
-                                                cx.notify();
-                                            }))
-                                            .child("+"),
-                                    ),
-                            ),
+                            .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                                "sr-render-scale",
+                                (render_scale * 100.0).round(),
+                                10.0,
+                                25.0,
+                                100.0,
+                                "%",
+                                Some(52.0),
+                                true,
+                                {
+                                    let eng = self.engine.clone();
+                                    move |pct, cx| {
+                                        let next = (pct / 100.0).clamp(0.25, 1.0);
+                                        eng.borrow().set_render_settings_json(
+                                            &serde_json::json!({ "renderScale": next }),
+                                        );
+                                        cx.refresh_windows();
+                                    }
+                                },
+                            )),
                     )
                     .into_any_element(),
             ))

@@ -25,7 +25,7 @@ use crate::ui::popover::{
 };
 use crate::ui::theme::{
     ACCENT_CAMERA, BG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, PANEL_BG, RADIUS_MD, RADIUS_SM,
-    SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs, shadow_hud,
+    TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs, shadow_hud,
 };
 
 #[cfg(target_os = "windows")]
@@ -163,6 +163,7 @@ impl ViewportPanel {
                 win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
                 win_cursor::show_cursor();
             }
+            self.engine.borrow().reset_mouse_tracking();
         }
     }
 
@@ -442,10 +443,20 @@ impl ViewportPanel {
                     if this.is_input_blocked() {
                         return;
                     }
-                    if !ev.modifiers.alt && !this.engine.borrow().is_gizmo_being_used() {
-                        let bounds = *this.last_bounds.borrow();
-                        let (lx, ly) = Self::local_coords(&bounds, ev.position);
-                        let sf = window.scale_factor();
+                    let bounds = *this.last_bounds.borrow();
+                    let (lx, ly) = Self::local_coords(&bounds, ev.position);
+                    let sf = window.scale_factor();
+                    if ev.modifiers.alt {
+                        // Keep engine modifier state in sync even if Alt was pressed before the viewport gained focus.
+                        this.engine.borrow().inject_key(
+                            0x4000_00E2_u32 as i32,
+                            true,
+                            gpui_mods_to_sdl(&ev.modifiers),
+                            false,
+                        );
+                    }
+                    let gizmo_busy = this.engine.borrow().is_gizmo_being_used();
+                    if !ev.modifiers.alt && !gizmo_busy {
                         let picked = this.engine.borrow_mut().pick_entity(
                             lx * sf,
                             ly * sf,
@@ -457,10 +468,20 @@ impl ViewportPanel {
                         } else {
                             InspectorTarget::None
                         };
+                    } else if ev.modifiers.alt
+                        && !gizmo_busy
+                        && this.engine.borrow().nav_mode == 1
+                    {
+                        if let Some(anchor_screen) = win_cursor::get_cursor_pos() {
+                            *this.cam_drag.borrow_mut() = Some(CamDragState {
+                                button: 1,
+                                anchor_screen,
+                                start_local: ev.position,
+                                virtual_local: (lx * sf, ly * sf),
+                                cursor_hidden: false,
+                            });
+                        }
                     }
-                    let bounds = *this.last_bounds.borrow();
-                    let (lx, ly) = Self::local_coords(&bounds, ev.position);
-                    let sf = window.scale_factor();
                     this.engine
                         .borrow()
                         .inject_mouse_move(lx * sf, ly * sf);
@@ -473,33 +494,44 @@ impl ViewportPanel {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, window, cx| {
-                    if this.is_input_blocked() {
+                    let drag_snapshot = *this.cam_drag.borrow();
+                    let was_dragging = drag_snapshot.is_some_and(|d| d.button == 1);
+                    if was_dragging {
+                        this.release_cam_drag();
+                    }
+                    if this.is_input_blocked() && !was_dragging {
                         return;
                     }
                     let bounds = *this.last_bounds.borrow();
                     let (lx, ly) = Self::local_coords(&bounds, ev.position);
                     let sf = window.scale_factor();
-                    if let Some(asset_path) = this
-                        .overlay
-                        .borrow()
-                        .drag_ghost
-                        .as_ref()
-                        .and_then(|g| g.asset_path.clone())
-                    {
-                        this.overlay.borrow_mut().drag_ghost = None;
-                        if let Some(id) = this.engine.borrow_mut().drop_asset_in_viewport(
-                            &asset_path,
-                            lx * sf,
-                            ly * sf,
-                        ) {
-                            *this.inspector_target.borrow_mut() = InspectorTarget::Entity(id);
+                    if !was_dragging {
+                        if let Some(asset_path) = this
+                            .overlay
+                            .borrow()
+                            .drag_ghost
+                            .as_ref()
+                            .and_then(|g| g.asset_path.clone())
+                        {
+                            this.overlay.borrow_mut().drag_ghost = None;
+                            if let Some(id) = this.engine.borrow_mut().drop_asset_in_viewport(
+                                &asset_path,
+                                lx * sf,
+                                ly * sf,
+                            ) {
+                                *this.inspector_target.borrow_mut() = InspectorTarget::Entity(id);
+                            }
+                            cx.refresh_windows();
                         }
-                        cx.refresh_windows();
                     }
-                    this.engine.borrow().inject_mouse_move(lx * sf, ly * sf);
+                    let (vx, vy) = drag_snapshot
+                        .filter(|_| was_dragging)
+                        .map(|d| d.virtual_local)
+                        .unwrap_or((lx * sf, ly * sf));
+                    this.engine.borrow().inject_mouse_move(vx, vy);
                     this.engine
                         .borrow()
-                        .inject_mouse_button(1, false, lx * sf, ly * sf);
+                        .inject_mouse_button(1, false, vx, vy);
                 }),
             )
             .on_mouse_down(
@@ -663,10 +695,15 @@ impl ViewportPanel {
                 let dx = (f32::from(delta.x) / 32.0).clamp(-3.0, 3.0);
                 let dy = (f32::from(delta.y) / 32.0).clamp(-3.0, 3.0);
                 *this.last_scroll_delta.borrow_mut() = (dx, dy);
-                let sf = window.scale_factor();
-                let bounds = *this.last_bounds.borrow();
-                let (lx, ly) = Self::local_coords(&bounds, ev.position);
-                this.engine.borrow().inject_mouse_move(lx * sf, ly * sf);
+                // While a camera drag owns the (virtual) cursor, injecting the real cursor
+                // position would produce a huge mouse delta and snap the camera rotation.
+                let drag_active = this.cam_drag.borrow().is_some();
+                if !drag_active {
+                    let sf = window.scale_factor();
+                    let bounds = *this.last_bounds.borrow();
+                    let (lx, ly) = Self::local_coords(&bounds, ev.position);
+                    this.engine.borrow().inject_mouse_move(lx * sf, ly * sf);
+                }
                 this.engine.borrow().inject_mouse_scroll(dx, dy);
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, _cx| {
@@ -1084,7 +1121,6 @@ fn snap_row(
     engine: Rc<RefCell<EngineBridge>>,
 ) -> gpui::AnyElement {
     let e_dec = engine.clone();
-    let e_inc = engine.clone();
     div()
         .flex()
         .flex_col()
@@ -1100,43 +1136,23 @@ fn snap_row(
                         .text_color(c(TEXT_SECONDARY))
                         .child(label),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(step_mini_btn(
-                            ElementId::Name(format!("snap-dec-{op}").into()),
-                            "-",
-                            move |_, _, cx| {
-                                let next = (val - step).clamp(min_v, max_v);
-                                e_dec.borrow().set_snap_value(op, next);
-                                cx.refresh_windows();
-                            },
-                        ))
-                        .child(
-                            div()
-                                .w(px(56.0))
-                                .h(px(18.0))
-                                .rounded(px(RADIUS_SM))
-                                .bg(c(SURFACE))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT))
-                                .child(format!("{} {unit}", format_compact_float(val))),
-                        )
-                        .child(step_mini_btn(
-                            ElementId::Name(format!("snap-inc-{op}").into()),
-                            "+",
-                            move |_, _, cx| {
-                                let next = (val + step).clamp(min_v, max_v);
-                                e_inc.borrow().set_snap_value(op, next);
-                                cx.refresh_windows();
-                            },
-                        )),
-                ),
+                .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                    format!("snap-val-{op}"),
+                    val,
+                    step,
+                    min_v,
+                    max_v,
+                    unit,
+                    Some(58.0),
+                    false,
+                    {
+                        let e_snap = e_dec.clone();
+                        move |next, cx| {
+                            e_snap.borrow().set_snap_value(op, next);
+                            cx.refresh_windows();
+                        }
+                    },
+                )),
         )
         .child(
             div()
@@ -1434,6 +1450,7 @@ fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) ->
         .into_any_element()
 }
 
+#[allow(dead_code)]
 fn step_mini_btn(
     id: ElementId,
     label: &'static str,
@@ -1474,6 +1491,7 @@ where
     let b_inc = build_json;
     let e_dec = engine.clone();
     let e_inc = engine;
+    let _ = (&e_dec, &b_dec, &e_inc, &b_inc);
     div()
         .h(px(22.0))
         .flex()
@@ -1486,47 +1504,20 @@ where
                 .text_color(c(TEXT_SECONDARY))
                 .child(label),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(step_mini_btn(
-                    ElementId::Name(format!("cam-dec-{label}").into()),
-                    "-",
-                    move |_, _, cx| {
-                        let next = (val - step).clamp(min_v, max_v);
-                        e_dec.borrow().set_camera_settings_json(&b_dec(next));
-                        cx.refresh_windows();
-                    },
-                ))
-                .child(
-                    div()
-                        .w(px(58.0))
-                        .h(px(18.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(c(SURFACE))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(font_xs())
-                        .text_color(c(TEXT))
-                        .child(if unit.is_empty() {
-                            format_compact_float(val)
-                        } else {
-                            format!("{} {unit}", format_compact_float(val))
-                        }),
-                )
-                .child(step_mini_btn(
-                    ElementId::Name(format!("cam-inc-{label}").into()),
-                    "+",
-                    move |_, _, cx| {
-                        let next = (val + step).clamp(min_v, max_v);
-                        e_inc.borrow().set_camera_settings_json(&b_inc(next));
-                        cx.refresh_windows();
-                    },
-                )),
-        )
+        .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+            format!("cam-val-{label}"),
+            val,
+            step,
+            min_v,
+            max_v,
+            unit,
+            Some(62.0),
+            false,
+            move |next, cx| {
+                e_dec.borrow().set_camera_settings_json(&b_dec(next));
+                cx.refresh_windows();
+            },
+        ))
         .into_any_element()
 }
 

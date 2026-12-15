@@ -10,10 +10,9 @@ use gpui::{
 use crate::engine::EngineBridge;
 use crate::ui::controls::{collapsible_card, color_swatch, segmented_pill, ui_switch};
 use crate::ui::icons::Icon;
-use crate::ui::numeric_input::format_compact_float;
 use crate::ui::overlay::OverlayState;
 use crate::ui::theme::{
-    BTN_BG, BTN_HOVER, RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
+    BTN_BG, BTN_HOVER, RADIUS_SM, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
 pub fn apply_asset_patch(
@@ -126,8 +125,6 @@ pub fn ae_float_step_row(
     unit: &'static str,
     on_set: Rc<dyn Fn(f32, &mut gpui::App)>,
 ) -> AnyElement {
-    let on_dec = on_set.clone();
-    let on_inc = on_set;
     div()
         .h(px(22.0))
         .flex()
@@ -140,39 +137,17 @@ pub fn ae_float_step_row(
                 .text_color(c(TEXT_SECONDARY))
                 .child(label),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(mini_btn(
-                    ElementId::Name(format!("{id_prefix}-dec").into()),
-                    "-",
-                    move |cx| on_dec((val - step).clamp(min_v, max_v), cx),
-                ))
-                .child(
-                    div()
-                        .w(px(62.0))
-                        .h(px(18.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(c(SURFACE))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(font_xs())
-                        .text_color(c(TEXT))
-                        .child(if unit.is_empty() {
-                            format_compact_float(val)
-                        } else {
-                            format!("{} {unit}", format_compact_float(val))
-                        }),
-                )
-                .child(mini_btn(
-                    ElementId::Name(format!("{id_prefix}-inc").into()),
-                    "+",
-                    move |cx| on_inc((val + step).clamp(min_v, max_v), cx),
-                )),
-        )
+        .child(crate::ui::drag_number::ui_drag_number(
+            id_prefix,
+            val,
+            step,
+            min_v,
+            max_v,
+            unit,
+            Some(88.0),
+            false,
+            move |next, cx| on_set(next, cx),
+        ))
         .into_any_element()
 }
 
@@ -185,8 +160,6 @@ pub fn ae_int_step_row(
     max_v: i64,
     on_set: Rc<dyn Fn(i64, &mut gpui::App)>,
 ) -> AnyElement {
-    let on_dec = on_set.clone();
-    let on_inc = on_set;
     div()
         .h(px(22.0))
         .flex()
@@ -199,35 +172,17 @@ pub fn ae_int_step_row(
                 .text_color(c(TEXT_SECONDARY))
                 .child(label),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(mini_btn(
-                    ElementId::Name(format!("{id_prefix}-dec").into()),
-                    "-",
-                    move |cx| on_dec((val - step).clamp(min_v, max_v), cx),
-                ))
-                .child(
-                    div()
-                        .w(px(62.0))
-                        .h(px(18.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(c(SURFACE))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(font_xs())
-                        .text_color(c(TEXT))
-                        .child(format!("{val}")),
-                )
-                .child(mini_btn(
-                    ElementId::Name(format!("{id_prefix}-inc").into()),
-                    "+",
-                    move |cx| on_inc((val + step).clamp(min_v, max_v), cx),
-                )),
-        )
+        .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+            id_prefix,
+            val as f32,
+            step.max(1) as f32,
+            min_v as f32,
+            max_v as f32,
+            "",
+            Some(56.0),
+            true,
+            move |next, cx| on_set((next.round() as i64).clamp(min_v, max_v), cx),
+        ))
         .into_any_element()
 }
 

@@ -36,6 +36,7 @@ pub struct OverlayState {
     pub color_picker: Option<Entity<ColorPickerPopover>>,
     pub color_picker_anchor: Option<Point<Pixels>>,
     pub drag_ghost: Option<DragGhostState>,
+    pub pending_reveal_asset: Option<u64>,
 }
 
 impl OverlayState {

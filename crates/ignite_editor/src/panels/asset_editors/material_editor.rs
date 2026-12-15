@@ -19,9 +19,7 @@ use crate::ui::popover::{
     PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, ui_combo_box,
 };
 use crate::ui::scrollbar::{AxisMode, scroll_area};
-use crate::ui::theme::{
-    ACCENT_MATERIAL, BORDER_SUBTLE, PANEL_BG, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
-};
+use crate::ui::theme::{ACCENT_MATERIAL, BORDER_SUBTLE, PANEL_BG, c};
 use crate::ui::context_menu::MenuItem;
 
 pub fn render_material_editor(
@@ -224,39 +222,19 @@ pub fn render_material_editor(
                 ))
                 .children(tex_slots.into_iter().map(|(lbl, key)| {
                     let h_val = json_u64(data, key, 0);
-                    let eng_clr = engine.clone();
-                    div()
-                        .h(px(22.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_size(font_xs())
-                        .child(div().text_color(c(TEXT_SECONDARY)).child(lbl))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(div().text_color(c(TEXT_MUTED)).child(if h_val == 0 {
-                                    "None".to_string()
-                                } else {
-                                    format!("{h_val:#x}")
-                                }))
-                                .when(h_val != 0, |d| {
-                                    d.child(
-                                        ui_button(
-                                            gpui::ElementId::Name(format!("mat-clr-{key}").into()),
-                                            "Clear",
-                                            ButtonVariant::Ghost,
-                                            ButtonSize::Xs,
-                                            Some(Icon::X),
-                                        )
-                                        .on_click(move |_, _, cx| {
-                                            apply_asset_patch(&eng_clr, handle, json!({ key: 0u64 }), cx);
-                                        }),
-                                    )
-                                }),
-                        )
+                    let eng_set = engine.clone();
+                    crate::ui::asset_slot::ui_asset_slot(
+                        format!("mat-{handle}-{key}"),
+                        lbl,
+                        h_val,
+                        &["Texture"],
+                        true,
+                        engine,
+                        overlay,
+                        move |new_h, cx| {
+                            apply_asset_patch(&eng_set, handle, json!({ key: new_h }), cx);
+                        },
+                    )
                 }))
                 .into_any_element(),
         ));

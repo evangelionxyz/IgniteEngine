@@ -105,9 +105,20 @@ pub fn render_material_2d_editor(
                         let eng = engine.clone();
                         move |_, cx| apply_asset_patch(&eng, handle, json!({ "flipY": !flip_y }), cx)
                     }))
-                    .child(ae_kv_row(
-                        "Texture Handle",
-                        if tex_h == 0 { "None".to_string() } else { format!("{tex_h:#x}") },
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("m2d-tex-{handle}"),
+                        "Texture",
+                        tex_h,
+                        &["Texture"],
+                        true,
+                        engine,
+                        overlay,
+                        {
+                            let eng = engine.clone();
+                            move |new_h, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "textureHandle": new_h }), cx);
+                            }
+                        },
                     ))
                     .into_any_element(),
             )),

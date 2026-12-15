@@ -373,6 +373,12 @@ namespace ignite
         if (m_NavigationMode != NavigationMode::Fly)
             return;
 
+        // Alt + drag is handled by HandleFlyAltOrbit (orbit around the selection).
+        const bool altDown = InputSystem::IsModifierPressed(KeyMod::LeftAlt)
+            || InputSystem::IsModifierPressed(KeyMod::RightAlt);
+        if (altDown && (mouse.leftButtonDown || mouse.rightButtonDown))
+            return;
+
         glm::vec3 moveDir(0.0f);
         if (mouse.rightButtonDown)
         {
@@ -696,7 +702,6 @@ namespace ignite
                     position = desiredPosition;
                     m_Target = m_FocusTarget;
                     m_Distance = m_FocusDistance;
-                    m_FlySpeed = 6.0f;
                     m_FocusActive = false;
                 }
             }

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::engine::EngineBridge;
 use crate::panels::asset_editors::helpers::{
-    ae_card, ae_float_step_row, ae_int_step_row, ae_kv_row, ae_pill_choice_row, ae_switch_row,
+    ae_card, ae_float_step_row, ae_int_step_row, ae_pill_choice_row, ae_switch_row,
     apply_asset_patch, json_bool, json_f32, json_i64, json_str, json_u64, json_vec2,
 };
 use crate::ui::canvases::node_graph::{
@@ -39,6 +39,7 @@ pub fn render_animation_2d_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     ui_state: &Rc<RefCell<Anim2DUiState>>,
     scroll_handle: &ScrollHandle,
 ) -> AnyElement {
@@ -361,7 +362,19 @@ pub fn render_animation_2d_editor(
                         .flex()
                         .flex_col()
                         .gap_1p5()
-                        .child(ae_kv_row("Texture Handle", format!("{tex_h}")))
+                        .child(crate::ui::asset_slot::ui_asset_slot(
+                            format!("a2d-{handle}-tex"),
+                            "Texture",
+                            tex_h,
+                            &["Texture"],
+                            true,
+                            engine,
+                            overlay,
+                            {
+                                let eng = engine.clone();
+                                move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "textureHandle": new_h }), cx)
+                            },
+                        ))
                         .child(ae_float_step_row("a2d-fps", "Playback FPS", fps, 1.0, 1.0, 120.0, "fps", {
                             let eng = engine.clone();
                             Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "fps": v }), cx))
@@ -400,6 +413,7 @@ pub fn render_animator_controller_2d_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     ui_state: &Rc<RefCell<Anim2DUiState>>,
     scroll_handle: &ScrollHandle,
 ) -> AnyElement {
@@ -928,7 +942,33 @@ pub fn render_animator_controller_2d_editor(
                     "States",
                     Icon::Activity,
                     ACCENT_ANIMATION,
-                    state_list.into_any_element(),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(state_list)
+                        .when(sel_state < states.len(), |d| {
+                            let anim_h = json_u64(&states[sel_state], "animHandle", 0);
+                            let eng_s = engine.clone();
+                            let st_s = states.clone();
+                            d.child(crate::ui::asset_slot::ui_asset_slot(
+                                format!("ac2d-{handle}-st-clip-{sel_state}"),
+                                format!("State {sel_state} Clip"),
+                                anim_h,
+                                &["Animation2D", "Anim2D"],
+                                true,
+                                engine,
+                                overlay,
+                                move |new_h, cx| {
+                                    let mut next = st_s.clone();
+                                    if let Some(obj) = next.get_mut(sel_state).and_then(|x| x.as_object_mut()) {
+                                        obj.insert("animHandle".to_string(), json!(new_h));
+                                        apply_asset_patch(&eng_s, handle, json!({ "states": next }), cx);
+                                    }
+                                },
+                            ))
+                        })
+                        .into_any_element(),
                 ))
                 .child(ae_card(
                     "ac2d-params",

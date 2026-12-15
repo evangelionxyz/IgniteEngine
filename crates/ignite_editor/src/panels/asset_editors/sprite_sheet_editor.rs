@@ -158,6 +158,7 @@ pub fn render_sprite_sheet_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     ui_state: &Rc<RefCell<SpriteSheetUiState>>,
     scroll_handle: &ScrollHandle,
     cx: &App,
@@ -346,7 +347,19 @@ pub fn render_sprite_sheet_editor(
                         .flex()
                         .flex_col()
                         .gap_1p5()
-                        .child(ae_kv_row("Texture Handle", format!("{tex_h}")))
+                        .child(crate::ui::asset_slot::ui_asset_slot(
+                            format!("ss-{handle}-tex"),
+                            "Texture",
+                            tex_h,
+                            &["Texture"],
+                            true,
+                            engine,
+                            overlay,
+                            {
+                                let eng = engine.clone();
+                                move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "textureHandle": new_h }), cx)
+                            },
+                        ))
                         .child(ae_kv_row("Atlas Size", format!("{tex_w} x {tex_ht}")))
                         .child(ae_kv_row("Sprite Count", format!("{}", sprites.len())))
                         .child(ae_switch_row("ss-snap", "Grid Snap", grid_snap, move |_, cx| {
@@ -631,10 +644,27 @@ pub fn render_sprite_sheet_editor(
                     st_up_r.borrow_mut().drag_mode = SpriteDragMode::None;
                 })
                 .on_scroll(move |ev: &ScrollEvent, _, cx| {
-                    let dy = ev.delta.pixel_delta(px(20.0)).y;
+                    let dy = f32::from(ev.delta.pixel_delta(px(20.0)).y);
+                    if dy.abs() < 1e-4 {
+                        return;
+                    }
                     let mut st = st_scroll.borrow_mut();
-                    let factor = if f32::from(dy) > 0.0 { 1.12 } else { 0.89 };
-                    st.zoom = (st.zoom * factor).clamp(0.25, 6.0);
+                    let factor = if dy > 0.0 { 1.12 } else { 0.89 };
+                    let new_zoom = (st.zoom * factor).clamp(0.25, 6.0);
+                    if (new_zoom - st.zoom).abs() > 1e-6 {
+                        let bounds = st.canvas_bounds;
+                        let w = f32::from(bounds.size.width).max(1.0);
+                        let h = f32::from(bounds.size.height).max(1.0);
+                        let (ox_old, oy_old, side_old) = atlas_rect_in_bounds(bounds, st.zoom, st.pan);
+                        let rel_x = (f32::from(ev.position.x) - ox_old) / side_old.max(1.0);
+                        let rel_y = (f32::from(ev.position.y) - oy_old) / side_old.max(1.0);
+                        let side_new = (w.min(h) - 48.0).max(120.0) * new_zoom;
+                        let ox_new = f32::from(ev.position.x) - rel_x * side_new;
+                        let oy_new = f32::from(ev.position.y) - rel_y * side_new;
+                        st.pan[0] = ox_new - f32::from(bounds.origin.x) - (w - side_new) * 0.5;
+                        st.pan[1] = oy_new - f32::from(bounds.origin.y) - (h - side_new) * 0.5;
+                        st.zoom = new_zoom;
+                    }
                     cx.refresh_windows();
                 })
                 .child(

@@ -1283,15 +1283,49 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "Sprite2D" => {
+                let tex_h = comp.get("handle").and_then(|v| v.as_u64()).unwrap_or(0);
+                let mat_h = comp.get("materialHandle").and_then(|v| v.as_u64()).unwrap_or(0);
                 let color = json_vec4(comp, "color", [1.0, 1.0, 1.0, 1.0]);
                 let tiling = json_vec2(comp, "tiling", [1.0, 1.0]);
                 let flip_x = json_bool(comp, "flipX", false);
                 let flip_y = json_bool(comp, "flipY", false);
                 let eng = self.engine.clone();
+                let eng_t = self.engine.clone();
+                let eng_m = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("{uuid}-sp-tex"),
+                        "Texture",
+                        tex_h,
+                        &["Texture"],
+                        true,
+                        &self.engine,
+                        &self.overlay,
+                        move |h, _| {
+                            eng_t
+                                .borrow()
+                                .component_set_json(uuid, 7, &serde_json::json!({ "handle": h }));
+                        },
+                    ))
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("{uuid}-sp-mat"),
+                        "Material2D",
+                        mat_h,
+                        &["Material2D"],
+                        true,
+                        &self.engine,
+                        &self.overlay,
+                        move |h, _| {
+                            eng_m.borrow().component_set_json(
+                                uuid,
+                                7,
+                                &serde_json::json!({ "materialHandle": h }),
+                            );
+                        },
+                    ))
                     .child(self.color_row("Tint", "sp_col", color, true, {
                         let eng = eng.clone();
                         move |c| {
@@ -1768,16 +1802,32 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "AudioSource" => {
+                let clip_h = comp.get("handle").and_then(|v| v.as_u64()).unwrap_or(0);
                 let volume = json_f32(comp, "volume", 1.0);
                 let pitch = json_f32(comp, "pitch", 1.0);
                 let pan = json_f32(comp, "pan", 0.0);
                 let play_on_start = json_bool(comp, "playOnStart", false);
                 let loop_audio = json_bool(comp, "loop", false);
                 let eng = self.engine.clone();
+                let eng_h = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("{uuid}-aud-clip"),
+                        "Audio Clip",
+                        clip_h,
+                        &["Audio", "SoundCue"],
+                        true,
+                        &self.engine,
+                        &self.overlay,
+                        move |h, _| {
+                            eng_h
+                                .borrow()
+                                .component_set_json(uuid, 23, &serde_json::json!({ "handle": h }));
+                        },
+                    ))
                     .child(self.float_row(uuid, "Volume", "au_v", volume, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
@@ -1827,6 +1877,7 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "WorldEnvironment" => {
+                let hdr_h = comp.get("hdrHandle").and_then(|v| v.as_u64()).unwrap_or(0);
                 let exposure = json_f32(comp, "exposure", 1.0);
                 let gamma = json_f32(comp, "gamma", 2.2);
                 let ambient = json_f32(comp, "ambient", 0.15);
@@ -1835,10 +1886,27 @@ impl InspectorPanel {
                 let fog_start = json_f32(comp, "fogStart", 10.0);
                 let fog_end = json_f32(comp, "fogEnd", 100.0);
                 let eng = self.engine.clone();
+                let eng_h = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("{uuid}-we-hdr"),
+                        "Environment HDR",
+                        hdr_h,
+                        &["Texture", "TextureCube", "Environment"],
+                        true,
+                        &self.engine,
+                        &self.overlay,
+                        move |h, _| {
+                            eng_h.borrow().component_set_json(
+                                uuid,
+                                25,
+                                &serde_json::json!({ "hdrHandle": h }),
+                            );
+                        },
+                    ))
                     .child(
                         self.float_row(uuid, "Exposure", "we_exp", exposure, 0.02, cx, {
                             let eng = eng.clone();
@@ -1923,11 +1991,24 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "LuaScript" => {
-                let path = comp
-                    .get("scriptPath")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("(none)");
-                let mut rows = vec![kv_row("Script", path.to_string())];
+                let script_h = comp.get("scriptHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+                let eng_s = self.engine.clone();
+                let mut rows = vec![crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-lua-scr"),
+                    "Lua Script",
+                    script_h,
+                    &["LuaScript"],
+                    true,
+                    &self.engine,
+                    &self.overlay,
+                    move |h, _| {
+                        eng_s.borrow().component_set_json(
+                            uuid,
+                            36,
+                            &serde_json::json!({ "scriptHandle": h }),
+                        );
+                    },
+                )];
                 if let Some(fields) = comp.get("fields").and_then(|f| f.as_object()) {
                     for (k, v) in fields {
                         let val_str = v
@@ -1994,17 +2075,24 @@ impl InspectorPanel {
         let a1 = apply;
         div()
             .flex()
-            .flex_col()
-            .gap_0p5()
+            .items_center()
+            .justify_between()
+            .gap_2()
             .child(
                 div()
+                    .w(px(62.0))
+                    .flex_shrink_0()
                     .text_size(font_xs())
                     .text_color(c(TEXT_MUTED))
+                    .truncate()
                     .child(label),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
+                    .items_center()
                     .gap_1()
                     .child(self.axis_chip(
                         uuid,
@@ -2052,17 +2140,24 @@ impl InspectorPanel {
         let a2 = apply;
         div()
             .flex()
-            .flex_col()
-            .gap_0p5()
+            .items_center()
+            .justify_between()
+            .gap_2()
             .child(
                 div()
+                    .w(px(62.0))
+                    .flex_shrink_0()
                     .text_size(font_xs())
                     .text_color(c(TEXT_MUTED))
+                    .truncate()
                     .child(label),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
+                    .items_center()
                     .gap_1()
                     .child(self.axis_chip(
                         uuid,

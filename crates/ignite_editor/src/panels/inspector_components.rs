@@ -11,11 +11,11 @@ use crate::ui::controls::{
     ButtonSize, ButtonVariant, color_swatch, segmented_pill, ui_badge, ui_button, ui_switch,
 };
 use crate::ui::icons::Icon;
-use crate::ui::numeric_input::format_compact_float;
+use crate::ui::numeric_input::render_axis_tag;
 use crate::ui::overlay::OverlayState;
 use crate::ui::theme::{
-    BTN_BG, BTN_HOVER, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, SURFACE, TEXT, TEXT_MUTED,
-    TEXT_SECONDARY, c, font_xs,
+    AXIS_X, AXIS_Y, AXIS_Z, BTN_BG, BTN_HOVER, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, TEXT,
+    TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
 pub const ALL_INSPECTABLE_COMPONENTS: &[(&str, &str, i32)] = &[
@@ -229,37 +229,207 @@ pub fn render_extended_component_body(
                 .child(sw("receiveGI", "Receive GI"))
                 .into_any_element()
         }
-        "Arrow" => info_kv(
-            "Placeholder Handle",
-            format!("{}", j.get("placeHolder").and_then(|v| v.as_u64()).unwrap_or(0)),
-        ),
-        "Widget" => info_kv(
-            "Widget Asset",
-            format!("0x{:x}", j.get("widgetHandle").and_then(|v| v.as_u64()).unwrap_or(0)),
-        ),
-        "StaticMesh" => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(info_kv(
-                "Mesh Handle",
-                format!("0x{:x}", j.get("handle").and_then(|v| v.as_u64()).unwrap_or(0)),
-            ))
-            .child(flt("lodBias", "LOD Bias", 0.5, -4.0, 8.0))
-            .child(act_btn("extract", "Extract Mesh Parts", "decompose", Icon::Layers))
-            .into_any_element(),
-        "SkeletalMesh" => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(info_kv(
-                "Mesh Handle",
-                format!("0x{:x}", j.get("handle").and_then(|v| v.as_u64()).unwrap_or(0)),
-            ))
-            .child(sw("uniqueAnimator", "Unique Animator"))
-            .child(sw("usePhysicsRootMotion", "Physics Root Motion"))
-            .child(act_btn("extract", "Extract Mesh Parts", "decompose", Icon::Layers))
-            .into_any_element(),
+        "Arrow" => {
+            let h = j.get("placeHolder").and_then(|v| v.as_u64()).unwrap_or(0);
+            let eng = engine.clone();
+            crate::ui::asset_slot::ui_asset_slot(
+                format!("{uuid}-arrow-ph"),
+                "Placeholder",
+                h,
+                &[],
+                true,
+                engine,
+                overlay,
+                move |new_h, cx| {
+                    eng.borrow()
+                        .component_set_json(uuid, cid, &serde_json::json!({ "placeHolder": new_h }));
+                    cx.refresh_windows();
+                },
+            )
+        }
+        "Widget" => {
+            let h = j.get("widgetHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let eng = engine.clone();
+            crate::ui::asset_slot::ui_asset_slot(
+                format!("{uuid}-wgt-h"),
+                "Widget Asset",
+                h,
+                &["Widget"],
+                true,
+                engine,
+                overlay,
+                move |new_h, cx| {
+                    eng.borrow().component_set_json(
+                        uuid,
+                        cid,
+                        &serde_json::json!({ "widgetHandle": new_h }),
+                    );
+                    cx.refresh_windows();
+                },
+            )
+        }
+        "Text" => {
+            let font_h = j.get("fontHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let eng = engine.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-txt-font"),
+                    "Font",
+                    font_h,
+                    &["Font"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        eng.borrow()
+                            .component_set_json(uuid, cid, &serde_json::json!({ "fontHandle": new_h }));
+                        cx.refresh_windows();
+                    },
+                ))
+                .child(flt("fontSize", "Font Size", 0.5, 1.0, 256.0))
+                .child(flt("kerning", "Kerning", 0.1, -20.0, 50.0))
+                .child(flt("lineSpacing", "Line Spacing", 0.1, 0.2, 5.0))
+                .child(col("color", "Color"))
+                .child(sw("screenSpace", "Screen Space"))
+                .child(sw("billboard", "Billboard"))
+                .child(sw("centerAlign", "Center Align"))
+                .into_any_element()
+        }
+        "StaticMesh" => {
+            let mesh_h = j.get("handle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let overrides: Vec<u64> = j
+                .get("materialOverrides")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+                .unwrap_or_default();
+            let eng_m = engine.clone();
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-sm-h"),
+                    "Static Mesh",
+                    mesh_h,
+                    &["StaticMesh", "Mesh", "Model"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        eng_m
+                            .borrow()
+                            .component_set_json(uuid, cid, &serde_json::json!({ "handle": new_h }));
+                        cx.refresh_windows();
+                    },
+                ))
+                .child(flt("lodBias", "LOD Bias", 0.5, -4.0, 8.0));
+            for (idx, &ov_h) in overrides.iter().enumerate() {
+                let ov_vec = overrides.clone();
+                let eng_o = engine.clone();
+                body = body.child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-sm-mat-{idx}"),
+                    format!("Material {idx}"),
+                    ov_h,
+                    &["Material"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        let mut next = ov_vec.clone();
+                        if idx < next.len() {
+                            next[idx] = new_h;
+                            eng_o.borrow().component_set_json(
+                                uuid,
+                                cid,
+                                &serde_json::json!({ "materialOverrides": next }),
+                            );
+                            cx.refresh_windows();
+                        }
+                    },
+                ));
+            }
+            body.child(act_btn("extract", "Extract Mesh Parts", "decompose", Icon::Layers))
+                .into_any_element()
+        }
+        "SkeletalMesh" => {
+            let mesh_h = j.get("handle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let anim_h = j.get("animatorHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let overrides: Vec<u64> = j
+                .get("materialOverrides")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+                .unwrap_or_default();
+            let eng_m = engine.clone();
+            let eng_a = engine.clone();
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-skm-h"),
+                    "Skeletal Mesh",
+                    mesh_h,
+                    &["SkeletalMesh", "Model"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        eng_m
+                            .borrow()
+                            .component_set_json(uuid, cid, &serde_json::json!({ "handle": new_h }));
+                        cx.refresh_windows();
+                    },
+                ))
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-skm-anim"),
+                    "Animator",
+                    anim_h,
+                    &["AnimatorController", "LocomotionController"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        eng_a.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "animatorHandle": new_h }),
+                        );
+                        cx.refresh_windows();
+                    },
+                ));
+            for (idx, &ov_h) in overrides.iter().enumerate() {
+                let ov_vec = overrides.clone();
+                let eng_o = engine.clone();
+                body = body.child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-skm-mat-{idx}"),
+                    format!("Material {idx}"),
+                    ov_h,
+                    &["Material"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        let mut next = ov_vec.clone();
+                        if idx < next.len() {
+                            next[idx] = new_h;
+                            eng_o.borrow().component_set_json(
+                                uuid,
+                                cid,
+                                &serde_json::json!({ "materialOverrides": next }),
+                            );
+                            cx.refresh_windows();
+                        }
+                    },
+                ));
+            }
+            body.child(sw("uniqueAnimator", "Unique Animator"))
+                .child(sw("usePhysicsRootMotion", "Physics Root Motion"))
+                .child(act_btn("extract", "Extract Mesh Parts", "decompose", Icon::Layers))
+                .into_any_element()
+        }
         "IrradianceVolume" => {
             let mode = j.get("runtimeMode").and_then(|v| v.as_i64()).unwrap_or(2) as usize;
             let eng = engine.clone();
@@ -304,31 +474,73 @@ pub fn render_extended_component_body(
             .child(sw("normalize", "Normalize"))
             .child(act_btn("bake-rp", "Bake Probes", "bake_probes", Icon::Sparkles))
             .into_any_element(),
-        "Decal" => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(sw("visible", "Visible"))
-            .child(col("tint", "Tint Color"))
-            .child(v3("boxExtents", "Box Extents", 0.25))
-            .child(flt("opacity", "Opacity", 0.1, 0.0, 1.0))
-            .child(flt("roughnessOverride", "Roughness Override", 0.1, -1.0, 1.0))
-            .child(flt("metallicOverride", "Metallic Override", 0.1, -1.0, 1.0))
-            .child(flt("angleFadeThreshold", "Angle Fade", 0.05, 0.0, 1.0))
-            .into_any_element(),
-        "Animator2D" => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(info_kv(
-                "Controller",
-                format!("0x{:x}", j.get("controllerHandle").and_then(|v| v.as_u64()).unwrap_or(0)),
-            ))
-            .child(info_kv(
-                "Current State",
-                j.get("currentState").and_then(|v| v.as_str()).unwrap_or("(none)").to_string(),
-            ))
-            .into_any_element(),
+        "Decal" => {
+            let alb_h = j.get("albedoTexture").and_then(|v| v.as_u64()).unwrap_or(0);
+            let nrm_h = j.get("normalTexture").and_then(|v| v.as_u64()).unwrap_or(0);
+            let rgh_h = j.get("roughnessTexture").and_then(|v| v.as_u64()).unwrap_or(0);
+            let tex_slot = |sfx: &'static str, lbl: &'static str, key: &'static str, cur: u64| {
+                let eng = engine.clone();
+                crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-decal-{sfx}"),
+                    lbl,
+                    cur,
+                    &["Texture"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        eng.borrow()
+                            .component_set_json(uuid, cid, &serde_json::json!({ key: new_h }));
+                        cx.refresh_windows();
+                    },
+                )
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(sw("visible", "Visible"))
+                .child(col("tint", "Tint Color"))
+                .child(tex_slot("alb", "Albedo Map", "albedoTexture", alb_h))
+                .child(tex_slot("nrm", "Normal Map", "normalTexture", nrm_h))
+                .child(tex_slot("rgh", "Roughness Map", "roughnessTexture", rgh_h))
+                .child(v3("boxExtents", "Box Extents", 0.25))
+                .child(flt("opacity", "Opacity", 0.1, 0.0, 1.0))
+                .child(flt("roughnessOverride", "Roughness Override", 0.1, -1.0, 1.0))
+                .child(flt("metallicOverride", "Metallic Override", 0.1, -1.0, 1.0))
+                .child(flt("angleFadeThreshold", "Angle Fade", 0.05, 0.0, 1.0))
+                .into_any_element()
+        }
+        "Animator2D" => {
+            let ctrl_h = j.get("controllerHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let eng = engine.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-a2d-ctrl"),
+                    "Controller",
+                    ctrl_h,
+                    &["AnimatorController2D"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        eng.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "controllerHandle": new_h }),
+                        );
+                        cx.refresh_windows();
+                    },
+                ))
+                .child(info_kv(
+                    "Current State",
+                    j.get("currentState").and_then(|v| v.as_str()).unwrap_or("(none)").to_string(),
+                ))
+                .into_any_element()
+        }
         "PlaneCollider" => div()
             .flex()
             .flex_col()
@@ -442,20 +654,76 @@ pub fn render_extended_component_body(
                 j.get("className").and_then(|v| v.as_str()).unwrap_or("EMPTY").to_string(),
             ))
             .into_any_element(),
-        "LuaScript" => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(info_kv(
-                "Script Handle",
-                format!("0x{:x}", j.get("scriptHandle").and_then(|v| v.as_u64()).unwrap_or(0)),
-            ))
-            .into_any_element(),
-        "Terrain" => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(flt("worldSize", "World Size", 10.0, 10.0, 4000.0))
+        "LuaScript" => {
+            let scr_h = j.get("scriptHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let eng = engine.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-lua-h"),
+                    "Script",
+                    scr_h,
+                    &["LuaScript"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        eng.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "scriptHandle": new_h }),
+                        );
+                        cx.refresh_windows();
+                    },
+                ))
+                .into_any_element()
+        }
+        "Terrain" => {
+            let hmap_h = j.get("heightmapHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let mat_h = j.get("materialHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let eng_hm = engine.clone();
+            let eng_mt = engine.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-ter-hmap"),
+                    "Heightmap",
+                    hmap_h,
+                    &["Terrain", "Texture"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        eng_hm.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "heightmapHandle": new_h }),
+                        );
+                        cx.refresh_windows();
+                    },
+                ))
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-ter-mat"),
+                    "Material",
+                    mat_h,
+                    &["Material"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        eng_mt.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "materialHandle": new_h }),
+                        );
+                        cx.refresh_windows();
+                    },
+                ))
+                .child(flt("worldSize", "World Size", 10.0, 10.0, 4000.0))
             .child(flt("maxHeight", "Max Height", 5.0, 1.0, 1000.0))
             .child(flt("noiseFrequency", "Noise Freq", 0.1, 0.01, 10.0))
             .child(int_r("lodLevels", "LOD Levels", 1, 1, 6))
@@ -463,7 +731,8 @@ pub fn render_extended_component_body(
             .child(sw("enableFrustumCulling", "Frustum Culling"))
             .child(sw("enableHiZCulling", "Hi-Z Culling"))
             .child(sw("foliageEnabled", "Foliage Enabled"))
-            .into_any_element(),
+            .into_any_element()
+        }
         "ParticleSystem" => {
             let playing = j.get("isPlaying").and_then(|v| v.as_bool()).unwrap_or(true);
             let bm = j.get("blendMode").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
@@ -503,6 +772,26 @@ pub fn render_extended_component_body(
                 .child(flt("lifetimeMax", "Lifetime Max", 0.2, 0.05, 30.0))
                 .child(flt("drag", "Drag", 0.05, 0.0, 5.0))
                 .child(flt("spawnRadius", "Spawn Radius", 0.1, 0.0, 50.0))
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-ps-tex"),
+                    "Sprite Texture",
+                    j.get("textureHandle").and_then(|v| v.as_u64()).unwrap_or(0),
+                    &["Texture"],
+                    true,
+                    engine,
+                    overlay,
+                    {
+                        let eng_t = engine.clone();
+                        move |new_h, cx| {
+                            eng_t.borrow().component_set_json(
+                                uuid,
+                                cid,
+                                &serde_json::json!({ "textureHandle": new_h }),
+                            );
+                            cx.refresh_windows();
+                        }
+                    },
+                ))
                 .child(col("startColor", "Start Color"))
                 .child(col("endColor", "End Color"))
                 .into_any_element()
@@ -519,6 +808,7 @@ pub fn render_extended_component_body(
             .child(sw("isLocalPlayer", "Is Local Player"))
             .into_any_element(),
         "Prefab" => {
+            let pf_h = j.get("prefabHandle").and_then(|v| v.as_u64()).unwrap_or(0);
             let eng_a = engine.clone();
             let eng_r = engine.clone();
             let eng_u = engine.clone();
@@ -526,9 +816,15 @@ pub fn render_extended_component_body(
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .child(info_kv(
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-pf-asset"),
                     "Prefab Asset",
-                    format!("0x{:x}", j.get("prefabHandle").and_then(|v| v.as_u64()).unwrap_or(0)),
+                    pf_h,
+                    &["Prefab"],
+                    false,
+                    engine,
+                    overlay,
+                    |_, _| {},
                 ))
                 .child(
                     div()
@@ -661,39 +957,25 @@ fn step_f32_row(
     max_v: f32,
     on_change: impl Fn(f32, &mut App) + Clone + 'static,
 ) -> AnyElement {
-    let c0 = on_change.clone();
-    let c1 = on_change;
     div()
         .h(px(22.0))
         .flex()
         .items_center()
         .justify_between()
+        .gap_2()
         .text_size(font_xs())
         .child(div().text_color(c(TEXT_MUTED)).child(label))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(small_btn(format!("{id}-d"), "-", move |cx| {
-                    c0((val - step).clamp(min_v, max_v), cx);
-                }))
-                .child(
-                    div()
-                        .w(px(52.0))
-                        .h(px(18.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(c(SURFACE))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(c(TEXT))
-                        .child(format_compact_float(val)),
-                )
-                .child(small_btn(format!("{id}-i"), "+", move |cx| {
-                    c1((val + step).clamp(min_v, max_v), cx);
-                })),
-        )
+        .child(crate::ui::drag_number::ui_drag_number(
+            id,
+            val,
+            step,
+            min_v,
+            max_v,
+            "",
+            Some(92.0),
+            false,
+            on_change,
+        ))
         .into_any_element()
 }
 
@@ -706,39 +988,27 @@ fn step_i64_row(
     max_v: i64,
     on_change: impl Fn(i64, &mut App) + Clone + 'static,
 ) -> AnyElement {
-    let c0 = on_change.clone();
-    let c1 = on_change;
     div()
         .h(px(22.0))
         .flex()
         .items_center()
         .justify_between()
+        .gap_2()
         .text_size(font_xs())
         .child(div().text_color(c(TEXT_MUTED)).child(label))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(small_btn(format!("{id}-d"), "-", move |cx| {
-                    c0((val - step).clamp(min_v, max_v), cx);
-                }))
-                .child(
-                    div()
-                        .w(px(52.0))
-                        .h(px(18.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(c(SURFACE))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(c(TEXT))
-                        .child(format!("{val}")),
-                )
-                .child(small_btn(format!("{id}-i"), "+", move |cx| {
-                    c1((val + step).clamp(min_v, max_v), cx);
-                })),
-        )
+        .child(crate::ui::drag_number::ui_drag_number(
+            id,
+            val as f32,
+            step.max(1) as f32,
+            min_v as f32,
+            max_v as f32,
+            "",
+            Some(92.0),
+            true,
+            move |next, cx| {
+                on_change((next.round() as i64).clamp(min_v, max_v), cx);
+            },
+        ))
         .into_any_element()
 }
 
@@ -749,42 +1019,59 @@ fn vec3_row(
     step: f32,
     on_change: impl Fn([f32; 3], &mut App) + Clone + 'static,
 ) -> AnyElement {
+    let axes = [("X", AXIS_X), ("Y", AXIS_Y), ("Z", AXIS_Z)];
     div()
         .flex()
-        .flex_col()
-        .gap_0p5()
-        .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(label))
-        .child(div().flex().items_center().gap_1().children(
-            ["X", "Y", "Z"].iter().enumerate().map(|(axis, lbl)| {
-                let mut dec = val;
-                dec[axis] -= step;
-                let mut inc = val;
-                inc[axis] += step;
-                let c0 = on_change.clone();
-                let c1 = on_change.clone();
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
-                    .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(*lbl))
-                    .child(small_btn(format!("{id}-{axis}-d"), "-", move |cx| c0(dec, cx)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(18.0))
-                            .rounded(px(RADIUS_SM))
-                            .bg(c(SURFACE))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT))
-                            .child(format_compact_float(val[axis])),
-                    )
-                    .child(small_btn(format!("{id}-{axis}-i"), "+", move |cx| c1(inc, cx)))
-            }),
-        ))
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .w(px(62.0))
+                .flex_shrink_0()
+                .text_size(font_xs())
+                .text_color(c(TEXT_MUTED))
+                .truncate()
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(axes.iter().enumerate().map(|(axis, &(lbl, color))| {
+                    let cb = on_change.clone();
+                    let cb_rst = on_change.clone();
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .child(render_axis_tag(lbl, color, move |_, cx| {
+                            let mut out = val;
+                            out[axis] = 0.0;
+                            cb_rst(out, cx);
+                        }))
+                        .child(crate::ui::drag_number::ui_drag_number(
+                            format!("{id}-{axis}"),
+                            val[axis],
+                            step,
+                            -1_000_000.0,
+                            1_000_000.0,
+                            "",
+                            None,
+                            false,
+                            move |next, cx| {
+                                let mut out = val;
+                                out[axis] = next;
+                                cb(out, cx);
+                            },
+                        ))
+                })),
+        )
         .into_any_element()
 }
 

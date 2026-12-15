@@ -51,6 +51,7 @@ pub fn render_animator_controller_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     ui_state: &Rc<RefCell<AnimatorUiState>>,
     scroll_handle: &ScrollHandle,
 ) -> AnyElement {
@@ -203,9 +204,18 @@ pub fn render_animator_controller_editor(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().flex().items_center().gap_1p5().child(ui_badge(
-                    format!("Skeleton #{skel_h}"),
-                    Some(ACCENT_ANIMATION),
+                .child(div().w(px(230.0)).child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("ac3d-{handle}-skel"),
+                    "Skeleton",
+                    skel_h,
+                    &["Skeleton"],
+                    true,
+                    engine,
+                    overlay,
+                    {
+                        let eng = engine.clone();
+                        move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "skeletonHandle": new_h }), cx)
+                    },
                 )))
                 .child(
                     ui_button("ac3d-add-state", "+ Add State", ButtonVariant::Primary, ButtonSize::Xs, None)
@@ -341,6 +351,12 @@ pub fn render_animator_controller_editor(
                 .find(|(_, s)| sel_state_name.as_deref() == Some(json_str(s, "name", "").as_str()))
             {
                 let mtype = json_i64(st_val, "motionType", 0);
+                let mh = json_u64(st_val, "motionHandle", 0);
+                let motion_types: &'static [&'static str] = if mtype == 1 {
+                    &["BlendSpace"]
+                } else {
+                    &["SkeletalAnimation"]
+                };
                 ae_card(
                     "ac3d-st-insp",
                     "Selected State",
@@ -363,6 +379,26 @@ pub fn render_animator_controller_editor(
                                     let mut next = st_c.clone();
                                     if let Some(obj) = next.get_mut(s_idx).and_then(|x| x.as_object_mut()) {
                                         obj.insert("motionType".to_string(), json!(v));
+                                        apply_asset_patch(&eng, handle, json!({ "states": next }), cx);
+                                    }
+                                }
+                            },
+                        ))
+                        .child(crate::ui::asset_slot::ui_asset_slot(
+                            format!("ac3d-{handle}-st-mot-{s_idx}"),
+                            if mtype == 1 { "BlendSpace" } else { "Animation Clip" },
+                            mh,
+                            motion_types,
+                            true,
+                            engine,
+                            overlay,
+                            {
+                                let eng = engine.clone();
+                                let st_c = states.clone();
+                                move |new_h, cx| {
+                                    let mut next = st_c.clone();
+                                    if let Some(obj) = next.get_mut(s_idx).and_then(|x| x.as_object_mut()) {
+                                        obj.insert("motionHandle".to_string(), json!(new_h));
                                         apply_asset_patch(&eng, handle, json!({ "states": next }), cx);
                                     }
                                 }
@@ -470,6 +506,9 @@ pub fn render_animator_controller_editor(
                 let layers_t = layers.clone();
                 let eng_w = engine.clone();
                 let layers_w = layers.clone();
+                let clip_h = json_u64(l, "clipHandle", 0);
+                let eng_c = engine.clone();
+                let layers_c = layers.clone();
                 l_list = l_list.child(
                     div()
                         .p_2()
@@ -489,6 +528,22 @@ pub fn render_animator_controller_editor(
                                 if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
                                     obj.insert("enabled".to_string(), json!(!enabled));
                                     apply_asset_patch(&eng_t, handle, json!({ "layers": next }), cx);
+                                }
+                            },
+                        ))
+                        .child(crate::ui::asset_slot::ui_asset_slot(
+                            format!("ac3d-{handle}-lc-{idx}"),
+                            "Clip",
+                            clip_h,
+                            &["SkeletalAnimation"],
+                            true,
+                            engine,
+                            overlay,
+                            move |new_h, cx| {
+                                let mut next = layers_c.clone();
+                                if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
+                                    obj.insert("clipHandle".to_string(), json!(new_h));
+                                    apply_asset_patch(&eng_c, handle, json!({ "layers": next }), cx);
                                 }
                             },
                         ))

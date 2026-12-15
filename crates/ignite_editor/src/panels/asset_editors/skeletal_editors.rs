@@ -150,6 +150,7 @@ pub fn render_skeletal_mesh_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     preview_state: &Rc<RefCell<AssetPreviewState>>,
     ui_state: &Rc<RefCell<SkeletalUiState>>,
     scroll_handle: &ScrollHandle,
@@ -199,8 +200,32 @@ pub fn render_skeletal_mesh_editor(
                         .flex()
                         .flex_col()
                         .gap_1p5()
-                        .child(ae_kv_row("Skeleton Handle", format!("{skel_h}")))
-                        .child(ae_kv_row("Animator Handle", format!("{anim_h}")))
+                        .child(crate::ui::asset_slot::ui_asset_slot(
+                            format!("skm-{handle}-skel"),
+                            "Skeleton",
+                            skel_h,
+                            &["Skeleton"],
+                            true,
+                            engine,
+                            overlay,
+                            {
+                                let eng = engine.clone();
+                                move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "skeletonHandle": new_h }), cx)
+                            },
+                        ))
+                        .child(crate::ui::asset_slot::ui_asset_slot(
+                            format!("skm-{handle}-anim"),
+                            "Animator",
+                            anim_h,
+                            &["AnimatorController", "LocomotionController"],
+                            true,
+                            engine,
+                            overlay,
+                            {
+                                let eng = engine.clone();
+                                move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "animatorHandle": new_h }), cx)
+                            },
+                        ))
                         .child(ae_kv_row("LODs", format!("{lod_cnt}")))
                         .child(ae_kv_row("Vertices", format!("{verts}")))
                         .child(ae_kv_row("Triangles", format!("{tris}")))
@@ -234,11 +259,13 @@ pub fn render_skeleton_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     preview_state: &Rc<RefCell<AssetPreviewState>>,
     ui_state: &Rc<RefCell<SkeletalUiState>>,
     scroll_handle: &ScrollHandle,
     window: &Window,
 ) -> AnyElement {
+    let _ = overlay;
     let joints: Vec<Value> = data
         .get("joints")
         .and_then(|v| v.as_array())
@@ -466,6 +493,7 @@ pub fn render_skeletal_animation_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     preview_state: &Rc<RefCell<AssetPreviewState>>,
     ui_state: &Rc<RefCell<SkeletalUiState>>,
     scroll_handle: &ScrollHandle,
@@ -682,6 +710,27 @@ pub fn render_skeletal_animation_editor(
                                 }),
                         )
                         .child(ev_list)
+                        .when(sel_ev < events.len(), |d| {
+                            let audio_h = json_u64(&events[sel_ev], "audioHandle", 0);
+                            let eng_au = engine.clone();
+                            let ev_au = events.clone();
+                            d.child(crate::ui::asset_slot::ui_asset_slot(
+                                format!("ska-{handle}-ev-aud-{sel_ev}"),
+                                format!("Event {sel_ev} Audio"),
+                                audio_h,
+                                &["Audio", "SoundCue"],
+                                true,
+                                engine,
+                                overlay,
+                                move |new_h, cx| {
+                                    let mut next = ev_au.clone();
+                                    if let Some(obj) = next.get_mut(sel_ev).and_then(|x| x.as_object_mut()) {
+                                        obj.insert("audioHandle".to_string(), json!(new_h));
+                                        apply_asset_patch(&eng_au, handle, json!({ "events": next }), cx);
+                                    }
+                                },
+                            ))
+                        })
                         .into_any_element(),
                 ))
                 .child(ae_card(
@@ -706,6 +755,7 @@ pub fn render_animation_montage_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     preview_state: &Rc<RefCell<AssetPreviewState>>,
     ui_state: &Rc<RefCell<SkeletalUiState>>,
     scroll_handle: &ScrollHandle,
@@ -812,8 +862,32 @@ pub fn render_animation_montage_editor(
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .child(ae_kv_row("Animation Clip Handle", format!("{anim_h}")))
-                .child(ae_kv_row("Skeleton Handle", format!("{skel_h}")))
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("mont-{handle}-clip"),
+                    "Animation Clip",
+                    anim_h,
+                    &["SkeletalAnimation"],
+                    true,
+                    engine,
+                    overlay,
+                    {
+                        let eng = engine.clone();
+                        move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "animationHandle": new_h }), cx)
+                    },
+                ))
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("mont-{handle}-skel"),
+                    "Skeleton",
+                    skel_h,
+                    &["Skeleton"],
+                    true,
+                    engine,
+                    overlay,
+                    {
+                        let eng = engine.clone();
+                        move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "skeletonHandle": new_h }), cx)
+                    },
+                ))
                 .child(ae_kv_row("Masked Joints", format!("{}", masked.len())))
                 .child(ae_kv_row("Notifies", format!("{}", notifies.len())))
                 .into_any_element(),
@@ -885,6 +959,27 @@ pub fn render_animation_montage_editor(
                             }),
                     )
                     .child(n_list)
+                    .when(sel_notif < notifies.len(), |d| {
+                        let audio_h = json_u64(&notifies[sel_notif], "audioHandle", 0);
+                        let eng_au = engine.clone();
+                        let n_au = notifies.clone();
+                        d.child(crate::ui::asset_slot::ui_asset_slot(
+                            format!("mont-{handle}-ntf-aud-{sel_notif}"),
+                            format!("Notify {sel_notif} Audio"),
+                            audio_h,
+                            &["Audio", "SoundCue"],
+                            true,
+                            engine,
+                            overlay,
+                            move |new_h, cx| {
+                                let mut next = n_au.clone();
+                                if let Some(obj) = next.get_mut(sel_notif).and_then(|x| x.as_object_mut()) {
+                                    obj.insert("audioHandle".to_string(), json!(new_h));
+                                    apply_asset_patch(&eng_au, handle, json!({ "notifies": next }), cx);
+                                }
+                            },
+                        ))
+                    })
                     .into_any_element(),
             )
         }

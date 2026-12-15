@@ -3761,6 +3761,12 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 auto &c = e.GetComponent<ignite::StaticMeshComponent>();
                 if (j.contains("handle")) c.handle = ignite::AssetHandle(j["handle"].get<uint64_t>());
                 if (j.contains("lodBias")) c.lodBias = j["lodBias"].get<float>();
+                if (j.contains("materialOverrides") && j["materialOverrides"].is_array())
+                {
+                    c.materialOverrides.clear();
+                    for (const auto &v : j["materialOverrides"])
+                        c.materialOverrides.push_back(ignite::AssetHandle(v.get<uint64_t>()));
+                }
             }
             break;
         case ignite::CompType_SkeletalMesh:
@@ -3771,6 +3777,12 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("animatorHandle")) c.runtimeAnimatorHandle = ignite::AssetHandle(j["animatorHandle"].get<uint64_t>());
                 if (j.contains("uniqueAnimator")) c.uniqueAnimator = j["uniqueAnimator"].get<bool>();
                 if (j.contains("usePhysicsRootMotion")) c.usePhysicsRootMotion = j["usePhysicsRootMotion"].get<bool>();
+                if (j.contains("materialOverrides") && j["materialOverrides"].is_array())
+                {
+                    c.materialOverrides.clear();
+                    for (const auto &v : j["materialOverrides"])
+                        c.materialOverrides.push_back(ignite::AssetHandle(v.get<uint64_t>()));
+                }
             }
             break;
         case ignite::CompType_DirectionalLight:

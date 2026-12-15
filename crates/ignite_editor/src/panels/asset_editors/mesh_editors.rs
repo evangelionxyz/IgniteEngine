@@ -230,12 +230,22 @@ pub fn render_static_mesh_editor(
                     let idx = json_u64(s, "index", 0);
                     let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("Submesh");
                     let mat_h = json_u64(s, "materialHandle", 0);
-                    ae_kv_row(
+                    let eng_m = engine.clone();
+                    crate::ui::asset_slot::ui_asset_slot(
+                        format!("sm-{handle}-submat-{idx}"),
                         format!("[{idx}] {name}"),
-                        if mat_h == 0 {
-                            "Default".to_string()
-                        } else {
-                            format!("{mat_h:#x}")
+                        mat_h,
+                        &["Material"],
+                        true,
+                        engine,
+                        overlay,
+                        move |new_h, cx| {
+                            apply_asset_patch(
+                                &eng_m,
+                                handle,
+                                json!({ "submeshMaterials": [{ "index": idx, "materialHandle": new_h }] }),
+                                cx,
+                            );
                         },
                     )
                 }))

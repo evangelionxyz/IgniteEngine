@@ -223,6 +223,20 @@ impl AssetEditorPanel {
                                 }
                             }),
                     )
+                    .child({
+                        let ov_rev = self.overlay.clone();
+                        ui_button(
+                            "ae-reveal",
+                            "Reveal",
+                            ButtonVariant::Ghost,
+                            ButtonSize::Xs,
+                            Some(Icon::FolderOpen),
+                        )
+                        .on_click(move |_, _, cx| {
+                            ov_rev.borrow_mut().pending_reveal_asset = Some(handle);
+                            cx.refresh_windows();
+                        })
+                    })
                     .child(
                         ui_button(
                             "ae-save",
@@ -279,6 +293,7 @@ impl AssetEditorPanel {
                 handle,
                 &data,
                 &self.engine,
+                &self.overlay,
                 &self.sprite_sheet_state,
                 &self.scroll_handle,
                 cx,
@@ -287,6 +302,7 @@ impl AssetEditorPanel {
                 handle,
                 &data,
                 &self.engine,
+                &self.overlay,
                 &self.anim2d_state,
                 &self.scroll_handle,
             ),
@@ -294,6 +310,7 @@ impl AssetEditorPanel {
                 handle,
                 &data,
                 &self.engine,
+                &self.overlay,
                 &self.anim2d_state,
                 &self.scroll_handle,
             ),
@@ -301,6 +318,7 @@ impl AssetEditorPanel {
                 handle,
                 &data,
                 &self.engine,
+                &self.overlay,
                 &self.preview_state,
                 &self.skeletal_state,
                 &self.scroll_handle,
@@ -310,6 +328,7 @@ impl AssetEditorPanel {
                 handle,
                 &data,
                 &self.engine,
+                &self.overlay,
                 &self.preview_state,
                 &self.skeletal_state,
                 &self.scroll_handle,
@@ -319,6 +338,7 @@ impl AssetEditorPanel {
                 handle,
                 &data,
                 &self.engine,
+                &self.overlay,
                 &self.preview_state,
                 &self.skeletal_state,
                 &self.scroll_handle,
@@ -328,6 +348,7 @@ impl AssetEditorPanel {
                 handle,
                 &data,
                 &self.engine,
+                &self.overlay,
                 &self.preview_state,
                 &self.skeletal_state,
                 &self.scroll_handle,
@@ -337,6 +358,7 @@ impl AssetEditorPanel {
                 handle,
                 &data,
                 &self.engine,
+                &self.overlay,
                 &self.animator_state,
                 &self.scroll_handle,
             ),
@@ -344,6 +366,7 @@ impl AssetEditorPanel {
                 handle,
                 &data,
                 &self.engine,
+                &self.overlay,
                 &self.preview_state,
                 &self.blend_space_state,
                 &self.scroll_handle,
@@ -353,6 +376,7 @@ impl AssetEditorPanel {
                 handle,
                 &data,
                 &self.engine,
+                &self.overlay,
                 &self.preview_state,
                 &self.widget_state,
                 &self.scroll_handle,

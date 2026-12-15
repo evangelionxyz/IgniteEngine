@@ -311,23 +311,23 @@ impl NetworkPanel {
                                     .items_center()
                                     .justify_between()
                                     .child(div().text_color(c(TEXT_SECONDARY)).child("Sim Latency"))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(sim_btn("sim-lag-dec", "-", cx.listener(move |this, _, _, cx| {
-                                                let next = (sim_lag - 25.0).max(0.0);
-                                                this.engine.borrow().network_set_simulation(next, sim_loss, 0.0);
-                                                cx.notify();
-                                            })))
-                                            .child(div().w(px(52.0)).text_color(c(TEXT)).child(format!("{sim_lag:.0} ms")))
-                                            .child(sim_btn("sim-lag-inc", "+", cx.listener(move |this, _, _, cx| {
-                                                let next = (sim_lag + 25.0).min(1000.0);
-                                                this.engine.borrow().network_set_simulation(next, sim_loss, 0.0);
-                                                cx.notify();
-                                            }))),
-                                    ),
+                                    .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                                        "net-sim-lag",
+                                        sim_lag,
+                                        25.0,
+                                        0.0,
+                                        1000.0,
+                                        "ms",
+                                        Some(56.0),
+                                        false,
+                                        {
+                                            let eng = self.engine.clone();
+                                            move |next, cx| {
+                                                eng.borrow().network_set_simulation(next, sim_loss, 0.0);
+                                                cx.refresh_windows();
+                                            }
+                                        },
+                                    )),
                             )
                             .child(
                                 div()
@@ -335,23 +335,23 @@ impl NetworkPanel {
                                     .items_center()
                                     .justify_between()
                                     .child(div().text_color(c(TEXT_SECONDARY)).child("Sim Packet Loss"))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(sim_btn("sim-loss-dec", "-", cx.listener(move |this, _, _, cx| {
-                                                let next = (sim_loss - 2.0).max(0.0);
-                                                this.engine.borrow().network_set_simulation(sim_lag, next, 0.0);
-                                                cx.notify();
-                                            })))
-                                            .child(div().w(px(52.0)).text_color(c(TEXT)).child(format!("{sim_loss:.0}%")))
-                                            .child(sim_btn("sim-loss-inc", "+", cx.listener(move |this, _, _, cx| {
-                                                let next = (sim_loss + 2.0).min(50.0);
-                                                this.engine.borrow().network_set_simulation(sim_lag, next, 0.0);
-                                                cx.notify();
-                                            }))),
-                                    ),
+                                    .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                                        "net-sim-loss",
+                                        sim_loss,
+                                        2.0,
+                                        0.0,
+                                        50.0,
+                                        "%",
+                                        Some(56.0),
+                                        false,
+                                        {
+                                            let eng = self.engine.clone();
+                                            move |next, cx| {
+                                                eng.borrow().network_set_simulation(sim_lag, next, 0.0);
+                                                cx.refresh_windows();
+                                            }
+                                        },
+                                    )),
                             )
                             .into_any_element(),
                     )))

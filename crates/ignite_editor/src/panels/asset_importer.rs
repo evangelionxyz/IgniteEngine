@@ -151,9 +151,7 @@ pub fn render_asset_importer_modal(
     };
 
     let st_s0 = state.clone();
-    let st_s1 = state.clone();
     let st_l0 = state.clone();
-    let st_l1 = state.clone();
 
     Some(
         div()
@@ -356,23 +354,20 @@ pub fn render_asset_importer_modal(
                                             .justify_between()
                                             .text_size(font_xs())
                                             .child(div().text_color(c(TEXT_SECONDARY)).child("Import Scale"))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .child(imp_step("imp-sc-d", "-", move |_, cx| {
-                                                        let mut st = st_s0.borrow_mut();
-                                                        st.options.import_scale = (st.options.import_scale * 0.5).max(0.01);
-                                                        cx.refresh_windows();
-                                                    }))
-                                                    .child(div().w(px(46.0)).text_color(c(TEXT)).child(format!("{:.2}", opts.import_scale)))
-                                                    .child(imp_step("imp-sc-i", "+", move |_, cx| {
-                                                        let mut st = st_s1.borrow_mut();
-                                                        st.options.import_scale = (st.options.import_scale * 2.0).min(100.0);
-                                                        cx.refresh_windows();
-                                                    })),
-                                            ),
+                                            .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                                                "imp-import-scale",
+                                                opts.import_scale,
+                                                0.1,
+                                                0.01,
+                                                100.0,
+                                                "",
+                                                Some(52.0),
+                                                false,
+                                                move |next, cx| {
+                                                    st_s0.borrow_mut().options.import_scale = next;
+                                                    cx.refresh_windows();
+                                                },
+                                            )),
                                     )
                                     .child(make_opt_switch("imp-units", "Convert Scene Units", opts.convert_scene_units, |o, v| o.convert_scene_units = v))
                                     .child(make_opt_switch("imp-uv", "Flip UVs", opts.flip_uvs, |o, v| o.flip_uvs = v))
@@ -393,23 +388,20 @@ pub fn render_asset_importer_modal(
                                                 .justify_between()
                                                 .text_size(font_xs())
                                                 .child(div().text_color(c(TEXT_SECONDARY)).child("LOD Count"))
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_1()
-                                                        .child(imp_step("imp-ld-d", "-", move |_, cx| {
-                                                            let mut st = st_l0.borrow_mut();
-                                                            st.options.lod_count = st.options.lod_count.saturating_sub(1).max(1);
-                                                            cx.refresh_windows();
-                                                        }))
-                                                        .child(div().w(px(32.0)).text_color(c(TEXT)).child(format!("{}", opts.lod_count)))
-                                                        .child(imp_step("imp-ld-i", "+", move |_, cx| {
-                                                            let mut st = st_l1.borrow_mut();
-                                                            st.options.lod_count = (st.options.lod_count + 1).min(8);
-                                                            cx.refresh_windows();
-                                                        })),
-                                                ),
+                                                .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                                                    "imp-lod-cnt",
+                                                    opts.lod_count as f32,
+                                                    1.0,
+                                                    1.0,
+                                                    8.0,
+                                                    "",
+                                                    Some(40.0),
+                                                    true,
+                                                    move |next, cx| {
+                                                        st_l0.borrow_mut().options.lod_count = (next.round() as u32).clamp(1, 8);
+                                                        cx.refresh_windows();
+                                                    },
+                                                )),
                                         )
                                     }),
                             )

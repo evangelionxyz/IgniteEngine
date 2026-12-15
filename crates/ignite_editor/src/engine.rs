@@ -285,7 +285,7 @@ impl EngineBridge {
             unsafe {
                 Ignite_Viewport_SetEntitySelectedCallback(Some(on_native_entity_selected));
                 Ignite_Viewport_SetGizmoOperationChangedCallback(Some(on_native_gizmo_changed));
-                Ignite_Camera_SetNavigationMode(0);
+                Ignite_Camera_SetNavigationMode(1); // Fly is the default (Alt + drag orbits selection)
             }
         }
 
@@ -1497,6 +1497,123 @@ impl EngineBridge {
         cstr_to_string(unsafe { Ignite_AssetRegistry_ListJson() })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
+    }
+
+    /// Returns `(relative_path, asset_type)` for a known AssetHandle in the AssetRegistry.
+    pub fn asset_info_by_handle(&self, handle: u64) -> Option<(String, String)> {
+        if handle == 0 {
+            return None;
+        }
+        for item in self.asset_registry_list_json() {
+            if item.get("handle").and_then(|v| v.as_u64()) == Some(handle) {
+                let path = item
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let typ = item
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                return Some((path, typ));
+            }
+        }
+        None
+    }
+
+    pub fn asset_display_name(&self, handle: u64) -> String {
+        if handle == 0 {
+            return "None".to_string();
+        }
+        if let Some((path, _)) = self.asset_info_by_handle(handle) {
+            if let Some(fname) = std::path::Path::new(&path)
+                .file_name()
+                .and_then(|s| s.to_str())
+            {
+                return fname.to_string();
+            }
+            if !path.is_empty() {
+                return path;
+            }
+        }
+        format!("{handle:#x}")
+    }
+
+    /// Resolves a disk path (e.g. from Content Browser drag) to `(handle, asset_type)`.
+    pub fn asset_handle_by_path(&self, disk_path: &str) -> Option<(u64, String)> {
+        let norm_input = disk_path.replace('\\', "/").to_ascii_lowercase();
+        let asset_root = self
+            .project_asset_directory()
+            .or_else(|| self.project_directory().map(|p| format!("{p}/Assets")))
+            .map(|r| r.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase());
+        let proj_root = self
+            .project_directory()
+            .map(|r| r.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase());
+
+        let rel_from_asset = asset_root
+            .as_deref()
+            .and_then(|r| norm_input.strip_prefix(&format!("{r}/")));
+        let rel_from_proj = proj_root
+            .as_deref()
+            .and_then(|r| norm_input.strip_prefix(&format!("{r}/")));
+
+        let items = self.asset_registry_list_json();
+        for item in &items {
+            let Some(h) = item.get("handle").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let item_path = item
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            let item_typ = item
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if item_path.is_empty() {
+                continue;
+            }
+            if item_path == norm_input
+                || rel_from_asset.is_some_and(|r| item_path == r)
+                || rel_from_proj.is_some_and(|r| item_path == r)
+                || norm_input.ends_with(&format!("/{item_path}"))
+            {
+                return Some((h, item_typ));
+            }
+        }
+        None
+    }
+
+    /// Resolves an AssetHandle to an absolute path inside the active project for Content Browser reveal.
+    pub fn project_asset_abs_path(&self, handle: u64) -> Option<std::path::PathBuf> {
+        let (rel_raw, _) = self.asset_info_by_handle(handle)?;
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        let rel = rel_raw.replace(['/', '\\'], sep);
+        let p = std::path::PathBuf::from(&rel);
+        if p.is_absolute() && p.exists() {
+            return Some(p);
+        }
+        if let Some(adir) = self.project_asset_directory() {
+            let cand = std::path::Path::new(&adir).join(&rel);
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+        if let Some(pdir) = self.project_directory() {
+            let cand = std::path::Path::new(&pdir).join(&rel);
+            if cand.exists() {
+                return Some(cand);
+            }
+            let cand_assets = std::path::Path::new(&pdir).join("Assets").join(&rel);
+            if cand_assets.exists() {
+                return Some(cand_assets);
+            }
+        }
+        None
     }
 
     pub fn network_stats_json(&self) -> serde_json::Value {

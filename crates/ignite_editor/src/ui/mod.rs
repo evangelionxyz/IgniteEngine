@@ -1,8 +1,10 @@
+pub mod asset_slot;
 pub mod canvases;
 pub mod color_picker;
 pub mod context_menu;
 pub mod controls;
 pub mod dock;
+pub mod drag_number;
 pub mod icons;
 pub mod modal;
 pub mod numeric_input;

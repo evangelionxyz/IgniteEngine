@@ -30,6 +30,8 @@ namespace ignite
         void SetPreviewMaterial(const Ref<Material> &material);
         void SetPreviewSkeletalMesh(const Ref<SkeletalMesh> &mesh);
         void SetPreviewStaticMesh(const Ref<StaticMesh> &mesh);
+        const Ref<SkeletalMesh> &GetPreviewSkeletalMesh() const { return m_PreviewSkeletalMesh; }
+        const Ref<StaticMesh> &GetPreviewStaticMesh() const { return m_PreviewStaticMesh; }
         void SetEnvironmentTexture(AssetHandle textureHandle);
 
         void SetBoneTransforms(const std::vector<glm::mat4> &boneTransforms);

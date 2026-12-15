@@ -44,6 +44,7 @@ pub fn render_blend_space_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     preview_state: &Rc<RefCell<AssetPreviewState>>,
     ui_state: &Rc<RefCell<BlendSpaceUiState>>,
     scroll_handle: &ScrollHandle,
@@ -200,7 +201,19 @@ pub fn render_blend_space_editor(
                         .flex()
                         .flex_col()
                         .gap_1p5()
-                        .child(ae_kv_row("Skeleton Handle", format!("{skel_h}")))
+                        .child(crate::ui::asset_slot::ui_asset_slot(
+                            format!("bs-{handle}-skel"),
+                            "Skeleton",
+                            skel_h,
+                            &["Skeleton"],
+                            true,
+                            engine,
+                            overlay,
+                            {
+                                let eng = engine.clone();
+                                move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "skeletonHandle": new_h }), cx)
+                            },
+                        ))
                         .child(ae_kv_row("Axes", format!("{ax_x} x {ax_y}")))
                         .child(ae_switch_row("bs-prev-scn", "Preview in Scene", preview_in_scene, {
                             let eng = engine.clone();
@@ -263,6 +276,27 @@ pub fn render_blend_space_editor(
                                 }),
                         )
                         .child(s_list)
+                        .when(sel_sample < raw_samples.len(), |d| {
+                            let sample_anim = json_u64(&raw_samples[sel_sample], "animHandle", 0);
+                            let eng_sa = engine.clone();
+                            let samples_sa = raw_samples.clone();
+                            d.child(crate::ui::asset_slot::ui_asset_slot(
+                                format!("bs-{handle}-sample-anim-{sel_sample}"),
+                                format!("S{sel_sample} Clip"),
+                                sample_anim,
+                                &["SkeletalAnimation"],
+                                true,
+                                engine,
+                                overlay,
+                                move |new_h, cx| {
+                                    let mut next = samples_sa.clone();
+                                    if let Some(obj) = next.get_mut(sel_sample).and_then(|x| x.as_object_mut()) {
+                                        obj.insert("animHandle".to_string(), json!(new_h));
+                                        apply_asset_patch(&eng_sa, handle, json!({ "samples": next }), cx);
+                                    }
+                                },
+                            ))
+                        })
                         .into_any_element(),
                 )),
         ));

@@ -116,6 +116,26 @@ pub fn screen_to_world(
     ]
 }
 
+pub fn zoom_around_cursor(
+    bounds: Bounds<Pixels>,
+    pan: &mut [f32; 2],
+    zoom: &mut f32,
+    cursor: Point<Pixels>,
+    factor: f32,
+    min_zoom: f32,
+    max_zoom: f32,
+) {
+    let old_zoom = *zoom;
+    let new_zoom = (old_zoom * factor).clamp(min_zoom, max_zoom);
+    if (new_zoom - old_zoom).abs() < 1e-6 {
+        return;
+    }
+    let anchor_world = screen_to_world(cursor, bounds, *pan, old_zoom);
+    *zoom = new_zoom;
+    pan[0] = (f32::from(cursor.x) - f32::from(bounds.origin.x)) - anchor_world[0] * new_zoom;
+    pan[1] = (f32::from(cursor.y) - f32::from(bounds.origin.y)) - anchor_world[1] * new_zoom;
+}
+
 pub fn node_screen_rect(
     node_pos: [f32; 2],
     bounds: Bounds<Pixels>,
@@ -598,9 +618,17 @@ pub fn render_node_graph(
                 })
                 .on_scroll(move |ev: &ScrollEvent, _, cx| {
                     let dy = f32::from(ev.delta.pixel_delta(px(20.0)).y);
+                    if dy.abs() < 1e-4 {
+                        return;
+                    }
                     let mut st = st_scroll.borrow_mut();
                     let factor = if dy > 0.0 { 1.1 } else { 0.91 };
-                    st.zoom = (st.zoom * factor).clamp(0.35, 2.25);
+                    let bounds = st.bounds;
+                    let mut pan = st.pan;
+                    let mut zoom = st.zoom;
+                    zoom_around_cursor(bounds, &mut pan, &mut zoom, ev.position, factor, 0.35, 2.25);
+                    st.pan = pan;
+                    st.zoom = zoom;
                     cx.refresh_windows();
                 })
                 .child(
@@ -766,5 +794,24 @@ mod tests {
         assert_eq!(ring, Some((0, true)));
         let miss = hit_test_node(&nodes, Point::new(px(20.0), px(20.0)), bounds, [0.0, 0.0], 1.0, 10.0);
         assert_eq!(miss, None);
+    }
+
+    #[test]
+    fn node_graph_zoom_preserves_cursor_world_point() {
+        let bounds = Bounds::new(Point::new(px(80.0), px(40.0)), gpui::size(px(900.0), px(700.0)));
+        let cursor = Point::new(px(520.0), px(310.0));
+        let mut pan = [40.0, 40.0];
+        let mut zoom = 1.0;
+
+        let before = screen_to_world(cursor, bounds, pan, zoom);
+        zoom_around_cursor(bounds, &mut pan, &mut zoom, cursor, 1.1, 0.35, 2.25);
+        let after = screen_to_world(cursor, bounds, pan, zoom);
+        assert!((before[0] - after[0]).abs() < 1e-3);
+        assert!((before[1] - after[1]).abs() < 1e-3);
+
+        zoom_around_cursor(bounds, &mut pan, &mut zoom, cursor, 0.91, 0.35, 2.25);
+        let after_out = screen_to_world(cursor, bounds, pan, zoom);
+        assert!((before[0] - after_out[0]).abs() < 1e-3);
+        assert!((before[1] - after_out[1]).abs() < 1e-3);
     }
 }

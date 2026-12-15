@@ -65,10 +65,20 @@ namespace ignite
     namespace
     {
         std::atomic<uint64_t> s_HostSceneRevision{ 1 };
-        AABB ComputeHostEntityBounds(Entity entity)
+        bool TryGetHostEntityLocalBounds(Entity entity, AABB &outLocal)
         {
             if (!entity.IsValid())
-                return AABB(glm::vec3(0.0f), glm::vec3(1.0f));
+                return false;
+
+            bool any = false;
+            glm::vec3 mn(std::numeric_limits<float>::max());
+            glm::vec3 mx(std::numeric_limits<float>::lowest());
+            auto expand = [&](const AABB &b)
+            {
+                mn = glm::min(mn, b.min);
+                mx = glm::max(mx, b.max);
+                any = true;
+            };
 
             AssetManager *am = AssetManager::GetInstance();
             if (entity.HasComponent<StaticMeshComponent>() && am)
@@ -82,7 +92,7 @@ namespace ignite
                             ? mesh->localAABB
                             : mesh->CalculateLocalAABB();
                         if (glm::length(aabb.GetSize()) > 1e-4f)
-                            return aabb;
+                            expand(aabb);
                     }
                 }
             }
@@ -97,14 +107,121 @@ namespace ignite
                             ? mesh->localAABB
                             : mesh->CalculateLocalAABB();
                         if (glm::length(aabb.GetSize()) > 1e-4f)
-                            return aabb;
+                            expand(aabb);
                     }
                 }
             }
+            if (entity.HasComponent<BoxColliderComponent>())
+            {
+                const auto &bc = entity.GetComponent<BoxColliderComponent>();
+                const glm::vec3 half = glm::abs(bc.scale) * 0.5f;
+                expand(AABB::FromMinMax(bc.center - half, bc.center + half));
+            }
+            if (entity.HasComponent<SphereColliderComponent>())
+            {
+                const auto &sc = entity.GetComponent<SphereColliderComponent>();
+                const glm::vec3 ext(std::abs(sc.radius));
+                expand(AABB::FromMinMax(sc.center - ext, sc.center + ext));
+            }
+            if (entity.HasComponent<CapsuleColliderComponent>())
+            {
+                const auto &cc = entity.GetComponent<CapsuleColliderComponent>();
+                const float r = std::abs(cc.radius);
+                const float h = std::max(std::abs(cc.height) * 0.5f, r);
+                const glm::vec3 ext(r, h, r);
+                expand(AABB::FromMinMax(cc.center - ext, cc.center + ext));
+            }
             if (entity.HasComponent<Sprite2DComponent>() || entity.HasComponent<Circle2DComponent>() || entity.HasComponent<TextComponent>())
-                return AABB::FromMinMax(glm::vec3(-0.5f, -0.5f, 0.0f), glm::vec3(0.5f, 0.5f, 0.0f));
+            {
+                expand(AABB::FromMinMax(glm::vec3(-0.5f, -0.5f, 0.0f), glm::vec3(0.5f, 0.5f, 0.0f)));
+            }
 
+            if (!any)
+                return false;
+
+            outLocal = AABB::FromMinMax(mn, mx);
+            return true;
+        }
+
+        AABB ComputeHostEntityBounds(Entity entity)
+        {
+            AABB local;
+            if (TryGetHostEntityLocalBounds(entity, local))
+                return local;
             return AABB(glm::vec3(0.0f), glm::vec3(1.0f));
+        }
+
+        void AccumulateEntityWorldBounds(Scene *scene, Entity entity, glm::vec3 &outMin, glm::vec3 &outMax, bool &outHasBounds, int depth = 0)
+        {
+            if (!scene || !entity.IsValid() || depth > 64 || !entity.HasComponent<TransformComponent>())
+                return;
+
+            const glm::mat4 world = entity.GetComponent<TransformComponent>().world.GetMatrix();
+            AABB local;
+            if (TryGetHostEntityLocalBounds(entity, local))
+            {
+                for (int corner = 0; corner < 8; ++corner)
+                {
+                    const glm::vec3 c(
+                        (corner & 1) ? local.max.x : local.min.x,
+                        (corner & 2) ? local.max.y : local.min.y,
+                        (corner & 4) ? local.max.z : local.min.z);
+                    const glm::vec3 w = glm::vec3(world * glm::vec4(c, 1.0f));
+                    outMin = glm::min(outMin, w);
+                    outMax = glm::max(outMax, w);
+                    outHasBounds = true;
+                }
+            }
+
+            if (entity.HasComponent<TerrainComponent>())
+            {
+                const auto &tc = entity.GetComponent<TerrainComponent>();
+                for (const auto &chunk : tc.chunks)
+                {
+                    if (!chunk.primitive || !chunk.primitive->vertexBuffer || !chunk.primitive->indexBuffer)
+                        continue;
+                    auto [cmin, cmax] = chunk.bounds.Transform(world);
+                    outMin = glm::min(outMin, cmin);
+                    outMax = glm::max(outMax, cmax);
+                    outHasBounds = true;
+                }
+            }
+
+            if (entity.HasComponent<IDComponent>())
+            {
+                const auto &idComp = entity.GetComponent<IDComponent>();
+                for (const UUID childId : idComp.children)
+                {
+                    auto it = scene->entities.find(childId);
+                    if (it != scene->entities.end())
+                    {
+                        AccumulateEntityWorldBounds(scene, Entity(it->second, scene), outMin, outMax, outHasBounds, depth + 1);
+                    }
+                }
+            }
+        }
+
+        // World-space bounding sphere of an entity and its hierarchy, derived from local AABBs
+        // transformed into world space (not just the entity position).
+        bool ComputeHostEntityWorldSphere(Scene *scene, Entity entity, glm::vec3 &outCenter, float &outRadius)
+        {
+            if (!entity.IsValid() || !entity.HasComponent<TransformComponent>())
+                return false;
+
+            const auto &tr = entity.GetComponent<TransformComponent>();
+            outCenter = tr.world.translation;
+            outRadius = 1.0f;
+
+            glm::vec3 mn(std::numeric_limits<float>::max());
+            glm::vec3 mx(std::numeric_limits<float>::lowest());
+            bool hasBounds = false;
+            AccumulateEntityWorldBounds(scene, entity, mn, mx, hasBounds, 0);
+            if (!hasBounds)
+                return true;
+
+            outCenter = (mn + mx) * 0.5f;
+            outRadius = glm::max(glm::length(mx - mn) * 0.5f, 0.05f);
+            return true;
         }
 
         void ComputeHostSharedGizmo(const std::unordered_map<UUID, Entity> &selectedEntities, glm::vec3 &outPivot, AABB &outBounds)
@@ -159,7 +276,8 @@ namespace ignite
         m_EditorCamera.UpdateSphericalPosition();
         m_EditorCamera.UpdateView();
         m_EditorCamera.UpdateProjection(width, height);
-        m_EditorCamera.SetNavigationMode(EditorCamera::NavigationMode::Orbit);
+        // Fly is the default navigation mode; hold Alt + drag to orbit the selection.
+        m_EditorCamera.SetNavigationMode(EditorCamera::NavigationMode::Fly);
         m_Gizmo.SetOperation(GizmoOperation::NONE);
 
         if (auto *imguiLayer = Application::GetInstance()->GetImGuiLayer())
@@ -284,9 +402,12 @@ namespace ignite
             const bool gizmoEnabled = m_GizmoOperation != GizmoOperation::NONE && !m_SelectedEntities.empty();
             const bool isGizmoManipulating = gizmoEnabled && (m_Gizmo.IsManipulating() || m_IsGizmoManipulating);
 
-            // Camera navigation: user can orbit (RMB) or pan (MMB).
+            // Camera navigation: RMB look/orbit, MMB pan, or Fly + Alt + LMB orbit around selected entity.
             // Navigation can only begin if mouse is not blocked by ImGui and gizmo is not manipulating.
-            const bool wantsNavigate = m_EditorCamera.mouse.rightButtonDown || m_EditorCamera.mouse.middleButtonDown;
+            const bool altDown = InputSystem::IsModifierPressed(KeyMod::LeftAlt) || InputSystem::IsModifierPressed(KeyMod::RightAlt);
+            const bool wantsNavigate = m_EditorCamera.mouse.rightButtonDown
+                || m_EditorCamera.mouse.middleButtonDown
+                || (m_EditorCamera.GetNavigationMode() == EditorCamera::NavigationMode::Fly && altDown && m_EditorCamera.mouse.leftButtonDown);
             if (!m_IsCameraNavigating)
             {
                 if (wantsNavigate && !blockMouse && !isGizmoManipulating)
@@ -309,6 +430,14 @@ namespace ignite
                 case EditorCamera::NavigationMode::Fly:
                     if (!blockKeyboard)
                         m_EditorCamera.HandleFly(deltaTime);
+                    {
+                        glm::vec3 orbitPivot(0.0f);
+                        float orbitRadius = 1.0f;
+                        bool hasOrbitPivot = false;
+                        if (Entity sel = GetSelectedEntity(); sel.IsValid())
+                            hasOrbitPivot = ComputeHostEntityWorldSphere(m_ActiveScene.get(), sel, orbitPivot, orbitRadius);
+                        m_EditorCamera.HandleFlyAltOrbit(deltaTime, orbitPivot, hasOrbitPivot);
+                    }
                     m_EditorCamera.HandlePan(deltaTime);
                     m_EditorCamera.HandleZoom(deltaTime);
                     break;
@@ -955,70 +1084,7 @@ namespace ignite
             {
             case Key::F:
             {
-                if (Entity entity = GetSelectedEntity())
-                {
-                    auto &cam = m_EditorCamera;
-                    auto &tr = entity.GetComponent<TransformComponent>();
-
-                    glm::vec3 focusCenter = tr.world.translation;
-                    glm::vec3 halfExtents = glm::abs(tr.world.scale) * 0.5f;
-
-                    if (entity.HasComponent<StaticMeshComponent>())
-                    {
-                        if (const auto &smc = entity.GetComponent<StaticMeshComponent>();
-                            smc.handle != AssetHandle(0))
-                        {
-                            if (auto mesh = AssetManager::GetInstance()->GetAsset<StaticMesh>(smc.handle))
-                            {
-                                const auto &[min, max] = smc.worldAABB;
-                                focusCenter = (min + max) * 0.5f;
-                                halfExtents = glm::abs(max - min) * 0.5f;
-                            }
-                        }
-                    }
-                    else if (entity.HasComponent<SkeletalMeshComponent>())
-                    {
-                        if (const auto &smc = entity.GetComponent<SkeletalMeshComponent>();
-                            smc.handle != AssetHandle(0))
-                        {
-                            if (auto mesh = AssetManager::GetInstance()->GetAsset<SkeletalMesh>(smc.handle))
-                            {
-                                const auto &[min, max] = smc.worldAABB;
-                                focusCenter = (min + max) * 0.5f;
-                                halfExtents = glm::abs(max - min) * 0.5f;
-                            }
-                        }
-                    }
-                    else if (entity.HasComponent<TerrainComponent>())
-                    {
-                        const auto &tc = entity.GetComponent<TerrainComponent>();
-
-                        auto minPos = glm::vec3(std::numeric_limits<float>::max());
-                        auto maxPos = glm::vec3(std::numeric_limits<float>::min());
-
-                        for (size_t idx = 0; idx < tc.chunks.size(); ++idx)
-                        {
-                            auto &chunk = tc.chunks[idx];
-                            if (!chunk.primitive || !chunk.primitive->vertexBuffer || !chunk.primitive->indexBuffer)
-                            {
-                                continue;
-                            }
-
-                            auto [min, max] = chunk.bounds.Transform(tr.world.GetMatrix());
-                            minPos = glm::min(minPos, min);
-                            maxPos = glm::max(maxPos, max);
-                        }
-
-                        focusCenter = (minPos + maxPos) * 0.5f;
-                        halfExtents = glm::abs(maxPos - minPos) * 0.5f;
-                    }
-
-                    const float radius = glm::max(halfExtents.x, glm::max(halfExtents.y, halfExtents.z));
-                    const float fov = glm::radians(cam.fov);
-                    float distance = radius / std::tan(fov * 0.5f);
-
-                    cam.FocusTarget(focusCenter, distance);
-                }
+                FocusSelectedEntity();
                 break;
             }
             }
@@ -1081,6 +1147,11 @@ namespace ignite
 
                 // Don't pick if right or middle mouse button is pressed (orbit/pan)
                 if (InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) || InputSystem::IsMouseButtonPressed(Mouse::ButtonMiddle))
+                    return false;
+
+                // Alt + LMB drag orbits the selection in Fly mode; never pick in that case.
+                if ((SDL_GetModState() & SDL_KMOD_ALT) != 0 || InputSystem::IsModifierPressed(KeyMod::LeftAlt)
+                    || InputSystem::IsModifierPressed(KeyMod::RightAlt))
                     return false;
 
                 const glm::ivec2 mousePos = InputSystem::GetMousePosition();
@@ -1595,7 +1666,9 @@ namespace ignite
         const glm::ivec2 mousePos = InputSystem::GetMousePosition();
         gizmoInfo.mousePos = glm::vec2(static_cast<float>(mousePos.x), static_cast<float>(mousePos.y));
         gizmoInfo.mouseDown = InputSystem::IsMouseButtonPressed(Mouse::ButtonLeft);
-        gizmoInfo.viewportHovered = !m_IsCameraNavigating && gizmoInfo.viewRect.Contains(gizmoInfo.mousePos);
+        const bool flyAltOrbiting = (m_EditorCamera.GetNavigationMode() == EditorCamera::NavigationMode::Fly)
+            && (InputSystem::IsModifierPressed(KeyMod::LeftAlt) || InputSystem::IsModifierPressed(KeyMod::RightAlt));
+        gizmoInfo.viewportHovered = !m_IsCameraNavigating && !flyAltOrbiting && gizmoInfo.viewRect.Contains(gizmoInfo.mousePos);
         gizmoInfo.shiftDown = InputSystem::IsModifierPressed(KeyMod::Shift);
         gizmoInfo.ctrlDown = InputSystem::IsModifierPressed(KeyMod::Control);
         gizmoInfo.altDown = InputSystem::IsModifierPressed(KeyMod::LeftAlt) || InputSystem::IsModifierPressed(KeyMod::RightAlt);
@@ -2008,12 +2081,39 @@ namespace ignite
         if (!selected.IsValid() || !selected.HasComponent<TransformComponent>())
             return false;
 
-        const auto &tr = selected.GetComponent<TransformComponent>();
-        const glm::vec3 worldPos = tr.world.translation;
-        const AABB localBounds = ComputeHostEntityBounds(selected);
-        const glm::vec3 worldExtent = localBounds.GetSize() * glm::max(tr.world.scale, glm::vec3(0.01f));
-        const float radius = glm::length(worldExtent) * 0.5f;
-        m_EditorCamera.FocusTarget(worldPos, glm::clamp(radius * 2.5f, 3.0f, 120.0f));
+        glm::vec3 center(0.0f);
+        float radius = 1.0f;
+        bool haveTerrain = false;
+
+        if (selected.HasComponent<TerrainComponent>())
+        {
+            const auto &tc = selected.GetComponent<TerrainComponent>();
+            const glm::mat4 world = selected.GetComponent<TransformComponent>().world.GetMatrix();
+            glm::vec3 mn(std::numeric_limits<float>::max());
+            glm::vec3 mx(std::numeric_limits<float>::lowest());
+            for (const auto &chunk : tc.chunks)
+            {
+                if (!chunk.primitive || !chunk.primitive->vertexBuffer || !chunk.primitive->indexBuffer)
+                    continue;
+                auto [cmin, cmax] = chunk.bounds.Transform(world);
+                mn = glm::min(mn, cmin);
+                mx = glm::max(mx, cmax);
+                haveTerrain = true;
+            }
+            if (haveTerrain)
+            {
+                center = (mn + mx) * 0.5f;
+                radius = glm::max(glm::length(mx - mn) * 0.5f, 0.05f);
+            }
+        }
+
+        if (!ComputeHostEntityWorldSphere(m_ActiveScene.get(), selected, center, radius))
+            return false;
+
+        // Fit the bounding sphere inside the vertical/horizontal FOV with a little margin.
+        const float halfFov = glm::radians(glm::clamp(m_EditorCamera.fov, 10.0f, 140.0f)) * 0.5f;
+        const float distance = (radius / std::sin(halfFov)) * 1.15f;
+        m_EditorCamera.FocusTarget(center, glm::max(distance, 0.5f));
         return true;
     }
 
@@ -2540,6 +2640,69 @@ namespace ignite
         }
     }
 
+    // Frames the previewed asset by its AABB (bounding sphere fitted to the FOV) instead of a fixed distance.
+    static void FocusHostedPreviewCamera(HostedAssetEditor &ed, bool resetAngles = true)
+    {
+        glm::vec3 center(0.0f);
+        float radius = 1.0f;
+        bool haveBounds = false;
+
+        auto fromAABB = [&](const AABB &aabb)
+        {
+            if (glm::length(aabb.GetSize()) > 1e-4f)
+            {
+                center = (aabb.min + aabb.max) * 0.5f;
+                radius = glm::max(glm::length(aabb.max - aabb.min) * 0.5f, 0.05f);
+                haveBounds = true;
+            }
+        };
+
+        if (ed.asset)
+        {
+            if (auto sm = ed.asset->As<StaticMesh>())
+                fromAABB((glm::length(sm->localAABB.GetSize()) > 1e-4f) ? sm->localAABB : sm->CalculateLocalAABB());
+            else if (auto skm = ed.asset->As<SkeletalMesh>())
+                fromAABB((glm::length(skm->localAABB.GetSize()) > 1e-4f) ? skm->localAABB : skm->CalculateLocalAABB());
+            else if (auto sk = ed.asset->As<Skeleton>())
+            {
+                sk->UpdateGlobalTransforms();
+                if (!sk->joints.empty())
+                {
+                    glm::vec3 mn(std::numeric_limits<float>::max());
+                    glm::vec3 mx(std::numeric_limits<float>::lowest());
+                    for (const auto &j : sk->joints)
+                    {
+                        const glm::vec3 p = glm::vec3(j.globalTransform[3]);
+                        mn = glm::min(mn, p);
+                        mx = glm::max(mx, p);
+                    }
+                    fromAABB(AABB::FromMinMax(mn, mx));
+                }
+            }
+        }
+
+        if (!haveBounds && ed.previewRenderer)
+        {
+            if (const auto &sm = ed.previewRenderer->GetPreviewStaticMesh())
+                fromAABB((glm::length(sm->localAABB.GetSize()) > 1e-4f) ? sm->localAABB : sm->CalculateLocalAABB());
+            else if (const auto &skm = ed.previewRenderer->GetPreviewSkeletalMesh())
+                fromAABB((glm::length(skm->localAABB.GetSize()) > 1e-4f) ? skm->localAABB : skm->CalculateLocalAABB());
+        }
+
+        const float halfFov = glm::radians(glm::clamp(ed.previewCamera.fov, 10.0f, 140.0f)) * 0.5f;
+        const float distance = haveBounds ? (radius / std::sin(halfFov)) * 1.15f : 3.6f;
+
+        ed.previewCamera.SetTarget(center);
+        ed.previewCamera.SetDistance(glm::clamp(distance, 0.35f, 500.0f));
+        if (resetAngles)
+        {
+            ed.previewCamera.yaw = glm::radians(45.0f);
+            ed.previewCamera.pitch = glm::radians(18.0f);
+        }
+        ed.previewCamera.UpdateSphericalPosition();
+        ed.previewCamera.UpdateView();
+    }
+
     void EditorHostLayer::InitHostedPreview(HostedAssetEditor &ed)
     {
         ed.previewCamera = EditorCamera("AssetPreviewCamera");
@@ -2560,6 +2723,7 @@ namespace ignite
             }
         }
         ConfigureHostedPreviewRenderer(ed, AssetManager::GetInstance());
+        FocusHostedPreviewCamera(ed);
     }
 
     bool EditorHostLayer::OpenAssetEditor(uint64_t handle)
@@ -4058,12 +4222,12 @@ namespace ignite
         }
         if (act == "reset_preview_camera")
         {
-            ed.previewCamera.SetTarget(glm::vec3(0.0f));
-            ed.previewCamera.SetDistance(3.6f);
-            ed.previewCamera.yaw = glm::radians(45.0f);
-            ed.previewCamera.pitch = glm::radians(18.0f);
-            ed.previewCamera.UpdateSphericalPosition();
-            ed.previewCamera.UpdateView();
+            FocusHostedPreviewCamera(ed, true);
+            return true;
+        }
+        if (act == "focus_preview")
+        {
+            FocusHostedPreviewCamera(ed, false);
             return true;
         }
         return false;
@@ -4180,7 +4344,8 @@ namespace ignite
         }
         else if (eventType == 3) // Wheel zoom
         {
-            const float nextDist = glm::clamp(ed.previewCamera.GetDistance() - dy * 0.45f, 0.35f, 60.0f);
+            const float curDist = ed.previewCamera.GetDistance();
+            const float nextDist = glm::clamp(curDist - dy * glm::max(curDist * 0.1f, 0.05f), 0.35f, 500.0f);
             ed.previewCamera.SetDistance(nextDist);
             ed.previewCamera.UpdateSphericalPosition();
             ed.previewCamera.UpdateView();

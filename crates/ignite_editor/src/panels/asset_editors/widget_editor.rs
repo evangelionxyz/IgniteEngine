@@ -75,6 +75,7 @@ pub fn render_widget_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     preview_state: &Rc<RefCell<AssetPreviewState>>,
     ui_state: &Rc<RefCell<WidgetUiState>>,
     scroll_handle: &ScrollHandle,
@@ -234,18 +235,37 @@ pub fn render_widget_editor(
                 let ch_en = json_bool(c_item, "enabled", true);
                 let eng_c = engine.clone();
                 let ch_all = children.clone();
-                child_rows = child_rows.child(ae_switch_row(
-                    ElementId::Name(format!("wdg-ch-{idx}").into()),
-                    format!("Child Widget #{ch_h}"),
-                    ch_en,
-                    move |_, cx| {
-                        let mut next = ch_all.clone();
-                        if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
-                            obj.insert("enabled".to_string(), json!(!ch_en));
-                            apply_asset_patch(&eng_c, handle, json!({ "childWidgets": next }), cx);
-                        }
-                    },
-                ));
+                let eng_h = engine.clone();
+                let ch_all_h = children.clone();
+                child_rows = child_rows
+                    .child(ae_switch_row(
+                        ElementId::Name(format!("wdg-ch-{idx}").into()),
+                        format!("Child Layer {idx}"),
+                        ch_en,
+                        move |_, cx| {
+                            let mut next = ch_all.clone();
+                            if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
+                                obj.insert("enabled".to_string(), json!(!ch_en));
+                                apply_asset_patch(&eng_c, handle, json!({ "childWidgets": next }), cx);
+                            }
+                        },
+                    ))
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("wdg-{handle}-ch-{idx}"),
+                        "Widget",
+                        ch_h,
+                        &["Widget"],
+                        true,
+                        engine,
+                        overlay,
+                        move |new_h, cx| {
+                            let mut next = ch_all_h.clone();
+                            if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
+                                obj.insert("handle".to_string(), json!(new_h));
+                                apply_asset_patch(&eng_h, handle, json!({ "childWidgets": next }), cx);
+                            }
+                        },
+                    ));
             }
             div()
                 .flex()
