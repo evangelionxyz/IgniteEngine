@@ -26,6 +26,8 @@
 #include "ignite/scene/entity_rename_command.hpp"
 #include "ignite/scene/entity_command_manager.hpp"
 #include "ignite/asset/asset_importer.hpp"
+#include "ignite/asset/asset_worker.hpp"
+#include "ignite/graphics/texture.hpp"
 #include "ignite/graphics/thumbnail_generator.hpp"
 #include "ignite/serializer/binary_serializer.hpp"
 #include "ignite/net/network_manager.hpp"
@@ -51,6 +53,8 @@
 #include <glm/gtx/quaternion.hpp>
 #include <SDL3/SDL_hints.h>
 #include <imgui.h>
+#include <unordered_set>
+#include <vector>
 
 static ignite::NativeEmbeddedApp *s_EmbeddedApp = nullptr;
 static bool s_HasLastInjectedMouse = false;
@@ -89,6 +93,56 @@ namespace helper
         }
 
         return sc;
+    }
+
+    /// Returns unique, valid selected roots in caller order, excluding descendants
+    /// whose selected ancestor already represents their complete subtree.
+    static std::vector<ignite::UUID> FilterSelectedRoots(ignite::Scene *scene, const uint64_t *uuids, uint32_t count)
+    {
+        std::vector<ignite::UUID> roots;
+        if (!scene || !uuids || count == 0)
+            return roots;
+
+        std::unordered_set<uint64_t> selected;
+        selected.reserve(count);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const uint64_t raw = uuids[i];
+            if (raw != 0 && ignite::SceneManager::GetEntity(scene, ignite::UUID(raw)).IsValid())
+                selected.insert(raw);
+        }
+
+        std::unordered_set<uint64_t> visited;
+        visited.reserve(selected.size());
+        roots.reserve(selected.size());
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const uint64_t raw = uuids[i];
+            if (raw == 0 || !selected.contains(raw) || !visited.insert(raw).second)
+                continue;
+
+            ignite::Entity entity = ignite::SceneManager::GetEntity(scene, ignite::UUID(raw));
+            if (!entity.IsValid())
+                continue;
+
+            bool hasSelectedAncestor = false;
+            ignite::UUID parent = entity.GetComponent<ignite::IDComponent>().parent;
+            while (parent != ignite::UUID(0))
+            {
+                if (selected.contains(static_cast<uint64_t>(parent)))
+                {
+                    hasSelectedAncestor = true;
+                    break;
+                }
+                ignite::Entity parentEntity = ignite::SceneManager::GetEntity(scene, parent);
+                if (!parentEntity.IsValid())
+                    break;
+                parent = parentEntity.GetComponent<ignite::IDComponent>().parent;
+            }
+            if (!hasSelectedAncestor)
+                roots.emplace_back(raw);
+        }
+        return roots;
     }
 }
 
@@ -334,6 +388,10 @@ IGN_API void Ignite_AssetManager_Refresh()
 {
     if (auto am = ignite::AssetManager::GetInstance())
     {
+        if (auto project = ignite::Project::GetActive())
+        {
+            project->ValidateAssetRegistry();
+        }
         am->SyncFromRust();
     }
 }
@@ -532,6 +590,12 @@ IGN_API uint64_t Ignite_Viewport_GetSelectedEntity()
     if (s_EmbeddedApp)
         return s_EmbeddedApp->GetSelectedEntity();
     return 0;
+}
+
+IGN_API void Ignite_Viewport_SetExternalSelectionManaged(bool enabled)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->SetExternalSelectionManaged(enabled);
 }
 
 IGN_API void Ignite_Viewport_SetEntitySelectedCallback(IgniteEntitySelectedCallback callback)
@@ -734,15 +798,34 @@ IGN_API uint64_t Ignite_Entity_Create(const char *name, uint64_t parentUuid)
 
 IGN_API bool Ignite_Entity_Delete(uint64_t uuid)
 {
-    Ref<ignite::Project> active = ignite::Project::GetActive();
-    if (!active)
+    return Ignite_Entity_DeleteBatch(&uuid, 1);
+}
+
+/// Deletes each selected subtree once and records the entire batch as one undo step.
+IGN_API bool Ignite_Entity_DeleteBatch(const uint64_t *uuids, uint32_t count)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    const std::vector<ignite::UUID> roots = helper::FilterSelectedRoots(scene.get(), uuids, count);
+    if (!scene || roots.empty())
         return false;
 
-    Ref<ignite::Scene> scene = active->LockActiveScene();
-    if (!scene)
-        return false;
+    if (scene->IsRunning())
+    {
+        for (ignite::UUID uuid : roots)
+            ignite::SceneManager::DestroyEntity(scene.get(), uuid);
+    }
+    else
+    {
+        ignite::ScopedCommandTransaction transaction(roots.size() > 1 ? "Delete Entities" : "Delete Entity");
+        for (ignite::UUID uuid : roots)
+        {
+            ignite::Entity entity = ignite::SceneManager::GetEntity(scene.get(), uuid);
+            if (entity.IsValid())
+                ignite::CommandManager::ExecuteCommand(CreateScope<ignite::EntityDestroyCommand>(scene.get(), entity));
+        }
+        transaction.Commit();
+    }
 
-    ignite::SceneManager::DestroyEntity(scene.get(), ignite::UUID(uuid));
     scene->UpdateTransforms(0.0f);
     scene->SetDirtyFlag(true);
     ignite::EditorHostLayer::BumpSceneRevision();
@@ -822,27 +905,38 @@ IGN_API bool Ignite_Entity_Reparent(uint64_t entityUuid, uint64_t newParentUuid)
 
 IGN_API uint64_t Ignite_Entity_Duplicate(uint64_t uuid)
 {
-    Ref<ignite::Project> active = ignite::Project::GetActive();
-    if (!active)
+    uint64_t duplicate = 0;
+    return Ignite_Entity_DuplicateBatch(&uuid, 1, &duplicate, 1) == 1 ? duplicate : 0;
+}
+
+/// Duplicates selected hierarchy roots with native UUID allocation and one history transaction.
+IGN_API uint32_t Ignite_Entity_DuplicateBatch(const uint64_t *uuids, uint32_t count, uint64_t *outUuids, uint32_t outCapacity)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    const std::vector<ignite::UUID> roots = helper::FilterSelectedRoots(scene.get(), uuids, count);
+    if (!scene || roots.empty() || !outUuids || outCapacity < roots.size())
         return 0;
 
-    Ref<ignite::Scene> scene = active->LockActiveScene();
-    if (!scene)
-        return 0;
+    uint32_t createdCount = 0;
+    ignite::ScopedCommandTransaction transaction(roots.size() > 1 ? "Duplicate Entities" : "Duplicate Entity");
+    for (ignite::UUID uuid : roots)
+    {
+        ignite::Entity entity = ignite::SceneManager::GetEntity(scene.get(), uuid);
+        if (!entity.IsValid())
+            continue;
+        ignite::Entity duplicate = ignite::SceneManager::DuplicateEntity(scene.get(), entity, true, true);
+        if (duplicate.IsValid())
+            outUuids[createdCount++] = static_cast<uint64_t>(duplicate.GetUUID());
+    }
+    transaction.Commit();
 
-    ignite::Entity entity = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(uuid));
-    if (!entity)
-        return 0;
-
-    ignite::Entity duplicated = ignite::SceneManager::DuplicateEntity(scene.get(), entity, true);
-    if (duplicated)
+    if (createdCount > 0)
     {
         scene->UpdateTransforms(0.0f);
         scene->SetDirtyFlag(true);
         ignite::EditorHostLayer::BumpSceneRevision();
-        return static_cast<uint64_t>(duplicated.GetUUID());
     }
-    return 0;
+    return createdCount;
 }
 
 IGN_API bool Ignite_Entity_SetActive(uint64_t uuid, bool active)
@@ -2057,6 +2151,175 @@ IGN_API bool Ignite_Scene_ReorderRelativeTo(uint64_t entityUuid, uint64_t target
     return true;
 }
 
+IGN_API bool Ignite_Scene_ReorderBatchRelativeTo(const uint64_t *uuids, uint32_t count, uint64_t targetUuid, int dropPos)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || !uuids || count == 0 || targetUuid == 0)
+        return false;
+
+    const ignite::UUID dstId(targetUuid);
+    ignite::Entity dst = ignite::SceneManager::GetEntity(scene.get(), dstId);
+    if (!dst.IsValid())
+        return false;
+
+    std::unordered_set<uint64_t> selectedSet;
+    selectedSet.reserve(count);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (uuids[i] != 0)
+            selectedSet.insert(uuids[i]);
+    }
+
+    // Filter out descendants whose ancestor is also selected so hierarchical order stays clean.
+    std::vector<ignite::UUID> topLevel;
+    topLevel.reserve(count);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const uint64_t raw = uuids[i];
+        if (raw == 0 || raw == targetUuid)
+            continue;
+        ignite::Entity e = ignite::SceneManager::GetEntity(scene.get(), ignite::UUID(raw));
+        if (!e.IsValid())
+            continue;
+        bool hasSelectedAncestor = false;
+        ignite::UUID curParent = e.GetComponent<ignite::IDComponent>().parent;
+        while (curParent != ignite::UUID(0))
+        {
+            if (selectedSet.contains(static_cast<uint64_t>(curParent)))
+            {
+                hasSelectedAncestor = true;
+                break;
+            }
+            ignite::Entity pe = ignite::SceneManager::GetEntity(scene.get(), curParent);
+            if (!pe.IsValid())
+                break;
+            curParent = pe.GetComponent<ignite::IDComponent>().parent;
+        }
+        if (!hasSelectedAncestor)
+            topLevel.emplace_back(raw);
+    }
+
+    if (topLevel.empty())
+        return false;
+
+    const auto basePos = static_cast<ignite::HierarchyDropPosition>(std::clamp(dropPos, 0, 2));
+    ignite::UUID prevAnchor = dstId;
+    std::vector<ignite::HierarchyMoveEntry> moveEntries;
+
+    for (size_t idx = 0; idx < topLevel.size(); ++idx)
+    {
+        const ignite::UUID srcId = topLevel[idx];
+        if (srcId == dstId || ignite::SceneManager::IsParent(scene.get(), dstId, srcId))
+            continue;
+
+        ignite::Entity src = ignite::SceneManager::GetEntity(scene.get(), srcId);
+        if (!src.IsValid())
+            continue;
+
+        const ignite::UUID oldParent = src.GetComponent<ignite::IDComponent>().parent;
+        const size_t oldIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), srcId);
+
+        bool moved = false;
+        if ((basePos == ignite::HierarchyDropPosition::Below || basePos == ignite::HierarchyDropPosition::Above) && idx > 0)
+        {
+            moved = ignite::SceneManager::ReorderRelativeTo(scene.get(), srcId, prevAnchor, ignite::HierarchyDropPosition::Below);
+        }
+        else
+        {
+            moved = ignite::SceneManager::ReorderRelativeTo(scene.get(), srcId, dstId, basePos);
+        }
+
+        if (moved)
+        {
+            const ignite::UUID newParent = src.GetComponent<ignite::IDComponent>().parent;
+            const size_t newIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), srcId);
+            if (oldParent != newParent || oldIdx != newIdx)
+                moveEntries.push_back({ srcId, oldParent, oldIdx, newParent, newIdx });
+            prevAnchor = srcId;
+        }
+    }
+
+    if (moveEntries.empty())
+        return false;
+
+    if (!scene->IsRunning())
+    {
+        if (auto *cmd = ignite::Application::GetCommandManager())
+        {
+            const std::string label = (moveEntries.size() > 1) ? "Reorder Entities" : "Reorder Entity";
+            cmd->AddCommand(CreateScope<ignite::EntityHierarchyMoveCommand>(scene.get(), std::move(moveEntries), label));
+        }
+    }
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return true;
+}
+
+IGN_API bool Ignite_Scene_MoveToRoot(const uint64_t *uuids, uint32_t count)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene || !uuids || count == 0)
+        return false;
+
+    std::unordered_set<uint64_t> selectedSet;
+    selectedSet.reserve(count);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (uuids[i] != 0)
+            selectedSet.insert(uuids[i]);
+    }
+
+    std::vector<ignite::HierarchyMoveEntry> moveEntries;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const ignite::UUID srcId(uuids[i]);
+        ignite::Entity src = ignite::SceneManager::GetEntity(scene.get(), srcId);
+        if (!src.IsValid())
+            continue;
+
+        bool hasSelectedAncestor = false;
+        ignite::UUID curParent = src.GetComponent<ignite::IDComponent>().parent;
+        while (curParent != ignite::UUID(0))
+        {
+            if (selectedSet.contains(static_cast<uint64_t>(curParent)))
+            {
+                hasSelectedAncestor = true;
+                break;
+            }
+            ignite::Entity pe = ignite::SceneManager::GetEntity(scene.get(), curParent);
+            if (!pe.IsValid())
+                break;
+            curParent = pe.GetComponent<ignite::IDComponent>().parent;
+        }
+        if (hasSelectedAncestor)
+            continue;
+
+        const ignite::UUID oldParent = src.GetComponent<ignite::IDComponent>().parent;
+        const size_t oldIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), srcId);
+        if (ignite::SceneManager::MoveEntity(scene.get(), srcId, ignite::UUID(0), (std::numeric_limits<size_t>::max)()))
+        {
+            const size_t newIdx = ignite::SceneManager::GetSiblingIndex(scene.get(), srcId);
+            if (oldParent != ignite::UUID(0) || oldIdx != newIdx)
+                moveEntries.push_back({ srcId, oldParent, oldIdx, ignite::UUID(0), newIdx });
+        }
+    }
+
+    if (moveEntries.empty())
+        return false;
+
+    if (!scene->IsRunning())
+    {
+        if (auto *cmd = ignite::Application::GetCommandManager())
+        {
+            const std::string label = (moveEntries.size() > 1) ? "Reorder Entities" : "Reorder Entity";
+            cmd->AddCommand(CreateScope<ignite::EntityHierarchyMoveCommand>(scene.get(), std::move(moveEntries), label));
+        }
+    }
+    scene->SetDirtyFlag(true);
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return true;
+}
+
 IGN_API uint64_t Ignite_Scene_GroupInFolder(const uint64_t *uuids, uint32_t count)
 {
     Ref<ignite::Scene> scene = helper::GetActiveScene();
@@ -2345,6 +2608,17 @@ IGN_API uint64_t Ignite_Viewport_DropAsset(const char *assetPath, float /*screen
     auto *am = ignite::AssetManager::GetInstance();
     if (!scene || !project || !am || !assetPath || !*assetPath)
         return 0;
+
+    std::filesystem::path rawPath(assetPath);
+    std::string ext = rawPath.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (ext == ".ixscene")
+    {
+        std::filesystem::path openTarget = rawPath.is_absolute() ? rawPath : project->GetProjectFilepath(rawPath);
+        if (s_EmbeddedApp)
+            s_EmbeddedApp->SceneOpen(openTarget.string().c_str());
+        return 0;
+    }
 
     const ignite::AssetHandle handle = ResolveAssetHandleByPath(project.get(), am, assetPath);
     if (handle == ignite::AssetHandle(0))
@@ -2894,7 +3168,9 @@ IGN_API int Ignite_Asset_GetThumbnailRGBA(uint64_t handle, uint8_t *outPixels, i
 
     const ignite::AssetHandle h(handle);
     const auto &meta = am->GetMetaData(h);
-    if (!ignite::ThumbnailGenerator::IsSupportedAssetType(meta.type))
+    const bool isSceneThumb = (meta.type == ignite::AssetType::Scene);
+    const bool isTextureThumb = (meta.type == ignite::AssetType::Texture);
+    if (!isSceneThumb && !isTextureThumb && !ignite::ThumbnailGenerator::IsSupportedAssetType(meta.type))
         return -1;
 
     std::filesystem::path fullPath = meta.filepath.is_absolute()
@@ -2925,11 +3201,84 @@ IGN_API int Ignite_Asset_GetThumbnailRGBA(uint64_t handle, uint8_t *outPixels, i
         }
     }
 
+    if (isSceneThumb)
+        return -1;
+
     {
         std::lock_guard<std::mutex> lock(s_ThumbPendingMutex);
         if (s_ThumbPendingHandles.contains(handle))
             return 0;
         s_ThumbPendingHandles.insert(handle);
+    }
+
+    if (isTextureThumb)
+    {
+        ignite::AssetWorker::SubmitBackgroundJob([handle, fullPath, cachePath, srcTs]()
+        {
+            constexpr int kChannels = 4;
+            constexpr int kMaxDim = 128;
+            int srcW = 0, srcH = 0, channelsOut = 0;
+            std::vector<uint8_t> srcPixels;
+
+            if (ignite::texture_utils::IsExrFile(fullPath))
+            {
+                nri::Format fmt = nri::Format::RGBA8_UNORM;
+                ignite::texture_utils::LoadEXRTexture(fullPath, srcW, srcH, fmt, srcPixels);
+            }
+            else if (uint8_t *raw = stbi_load(fullPath.string().c_str(), &srcW, &srcH, &channelsOut, kChannels))
+            {
+                if (srcW > 0 && srcH > 0)
+                {
+                    const size_t totalBytes = static_cast<size_t>(srcW) * static_cast<size_t>(srcH) * kChannels;
+                    srcPixels.assign(raw, raw + totalBytes);
+                }
+                stbi_image_free(raw);
+            }
+
+            if (srcW > 0 && srcH > 0
+                && srcPixels.size() >= static_cast<size_t>(srcW) * static_cast<size_t>(srcH) * kChannels)
+            {
+                int destW = srcW;
+                int destH = srcH;
+                if (srcW > kMaxDim || srcH > kMaxDim)
+                {
+                    if (srcW >= srcH)
+                    {
+                        destW = kMaxDim;
+                        destH = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(srcH) * kMaxDim / srcW)));
+                    }
+                    else
+                    {
+                        destH = kMaxDim;
+                        destW = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(srcW) * kMaxDim / srcH)));
+                    }
+                }
+
+                std::vector<uint8_t> destPixels;
+                if (destW == srcW && destH == srcH)
+                {
+                    destPixels = std::move(srcPixels);
+                }
+                else
+                {
+                    destPixels.resize(static_cast<size_t>(destW) * static_cast<size_t>(destH) * kChannels);
+                    ignite::texture_utils::DownSample(srcPixels.data(), destPixels.data(), srcW, srcH, destW, destH, kChannels);
+                }
+
+                ignite::ThumbnailBinaryData bin{};
+                bin.width = static_cast<uint32_t>(destW);
+                bin.height = static_cast<uint32_t>(destH);
+                bin.channels = kChannels;
+                bin.sourceTimestamp = srcTs;
+                bin.assetHandle = handle;
+                bin.pixels = std::move(destPixels);
+                ignite::BinarySerializer::SerializeThumbnail(bin, cachePath);
+            }
+
+            std::lock_guard<std::mutex> lock(s_ThumbPendingMutex);
+            s_ThumbPendingHandles.erase(handle);
+        });
+        return 0;
     }
 
     ignite::ThumbnailRequest req;
@@ -3761,6 +4110,12 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 auto &c = e.GetComponent<ignite::StaticMeshComponent>();
                 if (j.contains("handle")) c.handle = ignite::AssetHandle(j["handle"].get<uint64_t>());
                 if (j.contains("lodBias")) c.lodBias = j["lodBias"].get<float>();
+                if (j.contains("materialOverrides") && j["materialOverrides"].is_array())
+                {
+                    c.materialOverrides.clear();
+                    for (const auto &v : j["materialOverrides"])
+                        c.materialOverrides.push_back(ignite::AssetHandle(v.get<uint64_t>()));
+                }
             }
             break;
         case ignite::CompType_SkeletalMesh:
@@ -3771,6 +4126,12 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("animatorHandle")) c.runtimeAnimatorHandle = ignite::AssetHandle(j["animatorHandle"].get<uint64_t>());
                 if (j.contains("uniqueAnimator")) c.uniqueAnimator = j["uniqueAnimator"].get<bool>();
                 if (j.contains("usePhysicsRootMotion")) c.usePhysicsRootMotion = j["usePhysicsRootMotion"].get<bool>();
+                if (j.contains("materialOverrides") && j["materialOverrides"].is_array())
+                {
+                    c.materialOverrides.clear();
+                    for (const auto &v : j["materialOverrides"])
+                        c.materialOverrides.push_back(ignite::AssetHandle(v.get<uint64_t>()));
+                }
             }
             break;
         case ignite::CompType_DirectionalLight:
@@ -4321,6 +4682,102 @@ IGN_API void Ignite_AssetEditor_PreviewInput(uint64_t handle, int eventType, flo
 {
     if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
         s_EmbeddedApp->GetEditorHostLayer()->HandleAssetEditorPreviewInput(handle, eventType, x, y, dx, dy, buttons);
+}
+
+IGN_API int Ignite_AssetEditor_GetTextureRGBA(uint64_t handle, uint8_t *outPixels, int maxBytes, int *outWidth, int *outHeight)
+{
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!am || handle == 0)
+        return -1;
+
+    Ref<ignite::Texture> tex = am->GetAsset<ignite::Texture>(ignite::AssetHandle(handle));
+    if (!tex || !tex->IsReady() || !tex->GetHandle())
+        return 0;
+
+    const int srcW = tex->GetWidth();
+    const int srcH = tex->GetHeight();
+    if (srcW <= 0 || srcH <= 0)
+        return -1;
+
+    constexpr int kMaxPreviewDim = 512;
+    const float scale = (std::max)(1.0f, (std::max)(srcW, srcH) / static_cast<float>(kMaxPreviewDim));
+    const int dstW = (std::max)(1, static_cast<int>(std::round(srcW / scale)));
+    const int dstH = (std::max)(1, static_cast<int>(std::round(srcH / scale)));
+
+    if (outWidth) *outWidth = dstW;
+    if (outHeight) *outHeight = dstH;
+
+    const int requiredBytes = dstW * dstH * 4;
+    if (!outPixels || maxBytes < requiredBytes)
+        return 1;
+
+    std::vector<uint8_t> rawBytes;
+    uint32_t rowPitch = 0;
+    uint32_t slicePitch = 0;
+    if (!ignite::Texture::ReadbackTextureSubresource(tex, 0, 0, rawBytes, rowPitch, slicePitch) || rawBytes.empty())
+        return -1;
+
+    const nri::Format fmt = tex->GetFormat();
+    std::vector<uint8_t> rgbaSrc(static_cast<size_t>(srcW) * srcH * 4u);
+    if (fmt == nri::Format::RGBA32_SFLOAT)
+    {
+        for (int y = 0; y < srcH; ++y)
+        {
+            const float *srcRow = reinterpret_cast<const float *>(rawBytes.data() + static_cast<size_t>(y) * rowPitch);
+            uint8_t *dstRow = rgbaSrc.data() + static_cast<size_t>(y) * srcW * 4u;
+            for (int x = 0; x < srcW * 4; ++x)
+            {
+                dstRow[x] = ignite::texture_utils::FloatToByte(srcRow[x]);
+            }
+        }
+    }
+    else
+    {
+        const size_t tightRow = static_cast<size_t>(srcW) * 4u;
+        for (int y = 0; y < srcH; ++y)
+        {
+            const uint8_t *srcRow = rawBytes.data() + static_cast<size_t>(y) * rowPitch;
+            std::memcpy(rgbaSrc.data() + static_cast<size_t>(y) * tightRow, srcRow, tightRow);
+        }
+    }
+
+    if (dstW == srcW && dstH == srcH)
+    {
+        std::memcpy(outPixels, rgbaSrc.data(), static_cast<size_t>(requiredBytes));
+    }
+    else
+    {
+        ignite::texture_utils::DownSample(rgbaSrc.data(), outPixels, srcW, srcH, dstW, dstH, 4);
+    }
+    return 1;
+}
+
+IGN_API const char *Ignite_Editor_GetEngineStatusJson()
+{
+    if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return "{}";
+    s_JsonResultBuffer = s_EmbeddedApp->GetEditorHostLayer()->GetEngineStatusJson();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Prefab_EnterIsolation(uint64_t prefabHandle)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->EnterPrefabIsolation(prefabHandle) : false;
+}
+
+IGN_API bool Ignite_Prefab_ExitIsolation(bool save)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->ExitPrefabIsolation(save) : false;
+}
+
+IGN_API const char *Ignite_Prefab_GetIsolationJson()
+{
+    if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return "{\"active\":false}";
+    s_JsonResultBuffer = s_EmbeddedApp->GetEditorHostLayer()->GetPrefabIsolationJson();
+    return s_JsonResultBuffer.c_str();
 }
 
 }

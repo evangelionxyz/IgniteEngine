@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Node graph model and drawing helpers for visual editor canvases.
+
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -13,15 +15,19 @@ use gpui::{
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::theme::{
-    ACCENT_ANIMATION, ACCENT_PREFAB, BG, BORDER_SUBTLE, PANEL_BG, RADIUS_MD, SURFACE,
-    TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
+    ACCENT_ANIMATION, ACCENT_PREFAB, BG, BORDER_SUBTLE, PANEL_BG, RADIUS_MD, SURFACE, TEXT,
+    TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 
+/// Base node width in canvas world units.
 pub const NODE_W: f32 = 156.0;
+/// Base node height in canvas world units.
 pub const NODE_H: f32 = 54.0;
+/// Extra hit-test padding around a hovered node.
 pub const HOVER_RING_PAD: f32 = 10.0;
 
 #[derive(Clone, Debug)]
+/// Node label, world position, and visual state used by the graph renderer.
 pub struct GraphNode {
     pub id: String,
     pub subtitle: String,
@@ -32,6 +38,7 @@ pub struct GraphNode {
 }
 
 #[derive(Clone, Debug)]
+/// Directed connection between two graph node identifiers.
 pub struct GraphEdge {
     pub index: usize,
     pub from: String,
@@ -40,6 +47,7 @@ pub struct GraphEdge {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+/// Current pointer interaction mode on the node graph canvas.
 pub enum GraphDragMode {
     None,
     Pan,
@@ -48,6 +56,7 @@ pub enum GraphDragMode {
     Marquee,
 }
 
+/// Pan, zoom, selection, and drag state for a node graph canvas.
 pub struct NodeGraphState {
     pub pan: [f32; 2],
     pub zoom: f32,
@@ -84,6 +93,7 @@ impl Default for NodeGraphState {
     }
 }
 
+/// Owner callbacks for graph selection, movement, and edge creation.
 pub struct GraphCallbacks {
     pub on_select_node: Rc<dyn Fn(&str, &mut App)>,
     pub on_select_edge: Rc<dyn Fn(usize, &mut App)>,
@@ -91,6 +101,7 @@ pub struct GraphCallbacks {
     pub on_create_edge: Rc<dyn Fn(&str, &str, &mut App)>,
 }
 
+/// Converts a world-space graph coordinate into viewport screen coordinates.
 pub fn world_to_screen(
     world: [f32; 2],
     bounds: Bounds<Pixels>,
@@ -103,6 +114,7 @@ pub fn world_to_screen(
     )
 }
 
+/// Converts a screen coordinate back into graph world coordinates.
 pub fn screen_to_world(
     screen: Point<Pixels>,
     bounds: Bounds<Pixels>,
@@ -116,6 +128,28 @@ pub fn screen_to_world(
     ]
 }
 
+/// Changes zoom while keeping the world point beneath the cursor stationary.
+pub fn zoom_around_cursor(
+    bounds: Bounds<Pixels>,
+    pan: &mut [f32; 2],
+    zoom: &mut f32,
+    cursor: Point<Pixels>,
+    factor: f32,
+    min_zoom: f32,
+    max_zoom: f32,
+) {
+    let old_zoom = *zoom;
+    let new_zoom = (old_zoom * factor).clamp(min_zoom, max_zoom);
+    if (new_zoom - old_zoom).abs() < 1e-6 {
+        return;
+    }
+    let anchor_world = screen_to_world(cursor, bounds, *pan, old_zoom);
+    *zoom = new_zoom;
+    pan[0] = (f32::from(cursor.x) - f32::from(bounds.origin.x)) - anchor_world[0] * new_zoom;
+    pan[1] = (f32::from(cursor.y) - f32::from(bounds.origin.y)) - anchor_world[1] * new_zoom;
+}
+
+/// Computes the screen-space rectangle occupied by a graph node.
 pub fn node_screen_rect(
     node_pos: [f32; 2],
     bounds: Bounds<Pixels>,
@@ -126,6 +160,7 @@ pub fn node_screen_rect(
     Bounds::new(top_left, gpui::size(px(NODE_W * zoom), px(NODE_H * zoom)))
 }
 
+/// Finds the topmost node under the pointer and whether only its padded ring hit.
 pub fn hit_test_node(
     nodes: &[GraphNode],
     screen: Point<Pixels>,
@@ -221,6 +256,7 @@ fn paint_arrow_bezier(
     }
 }
 
+/// Renders the graph background, nodes, connections, and interaction feedback.
 pub fn render_node_graph(
     id_prefix: &'static str,
     nodes: Vec<GraphNode>,
@@ -598,9 +634,17 @@ pub fn render_node_graph(
                 })
                 .on_scroll(move |ev: &ScrollEvent, _, cx| {
                     let dy = f32::from(ev.delta.pixel_delta(px(20.0)).y);
+                    if dy.abs() < 1e-4 {
+                        return;
+                    }
                     let mut st = st_scroll.borrow_mut();
                     let factor = if dy > 0.0 { 1.1 } else { 0.91 };
-                    st.zoom = (st.zoom * factor).clamp(0.35, 2.25);
+                    let bounds = st.bounds;
+                    let mut pan = st.pan;
+                    let mut zoom = st.zoom;
+                    zoom_around_cursor(bounds, &mut pan, &mut zoom, ev.position, factor, 0.35, 2.25);
+                    st.pan = pan;
+                    st.zoom = zoom;
                     cx.refresh_windows();
                 })
                 .child(
@@ -737,7 +781,10 @@ mod tests {
 
     #[test]
     fn node_graph_world_screen_roundtrip() {
-        let bounds = Bounds::new(Point::new(px(100.0), px(50.0)), gpui::size(px(800.0), px(600.0)));
+        let bounds = Bounds::new(
+            Point::new(px(100.0), px(50.0)),
+            gpui::size(px(800.0), px(600.0)),
+        );
         let pan = [40.0, 20.0];
         let zoom = 1.5;
         let world = [120.0, 80.0];
@@ -751,7 +798,10 @@ mod tests {
 
     #[test]
     fn node_graph_hit_test_inner_and_ring() {
-        let bounds = Bounds::new(Point::new(px(0.0), px(0.0)), gpui::size(px(800.0), px(600.0)));
+        let bounds = Bounds::new(
+            Point::new(px(0.0), px(0.0)),
+            gpui::size(px(800.0), px(600.0)),
+        );
         let nodes = vec![GraphNode {
             id: "Idle".into(),
             subtitle: "Clip".into(),
@@ -760,11 +810,54 @@ mod tests {
             is_any_state: false,
             accent: ACCENT_ANIMATION,
         }];
-        let inside = hit_test_node(&nodes, Point::new(px(140.0), px(120.0)), bounds, [0.0, 0.0], 1.0, 10.0);
+        let inside = hit_test_node(
+            &nodes,
+            Point::new(px(140.0), px(120.0)),
+            bounds,
+            [0.0, 0.0],
+            1.0,
+            10.0,
+        );
         assert_eq!(inside, Some((0, false)));
-        let ring = hit_test_node(&nodes, Point::new(px(95.0), px(120.0)), bounds, [0.0, 0.0], 1.0, 10.0);
+        let ring = hit_test_node(
+            &nodes,
+            Point::new(px(95.0), px(120.0)),
+            bounds,
+            [0.0, 0.0],
+            1.0,
+            10.0,
+        );
         assert_eq!(ring, Some((0, true)));
-        let miss = hit_test_node(&nodes, Point::new(px(20.0), px(20.0)), bounds, [0.0, 0.0], 1.0, 10.0);
+        let miss = hit_test_node(
+            &nodes,
+            Point::new(px(20.0), px(20.0)),
+            bounds,
+            [0.0, 0.0],
+            1.0,
+            10.0,
+        );
         assert_eq!(miss, None);
+    }
+
+    #[test]
+    fn node_graph_zoom_preserves_cursor_world_point() {
+        let bounds = Bounds::new(
+            Point::new(px(80.0), px(40.0)),
+            gpui::size(px(900.0), px(700.0)),
+        );
+        let cursor = Point::new(px(520.0), px(310.0));
+        let mut pan = [40.0, 40.0];
+        let mut zoom = 1.0;
+
+        let before = screen_to_world(cursor, bounds, pan, zoom);
+        zoom_around_cursor(bounds, &mut pan, &mut zoom, cursor, 1.1, 0.35, 2.25);
+        let after = screen_to_world(cursor, bounds, pan, zoom);
+        assert!((before[0] - after[0]).abs() < 1e-3);
+        assert!((before[1] - after[1]).abs() < 1e-3);
+
+        zoom_around_cursor(bounds, &mut pan, &mut zoom, cursor, 0.91, 0.35, 2.25);
+        let after_out = screen_to_world(cursor, bounds, pan, zoom);
+        assert!((before[0] - after_out[0]).abs() < 1e-3);
+        assert!((before[1] - after_out[1]).abs() < 1e-3);
     }
 }

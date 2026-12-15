@@ -1,10 +1,12 @@
 #![allow(dead_code)]
 
+//! Shared modal dialog shell and action layout.
+
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Entity, IntoElement, MouseButton, ParentElement, Styled, Window, div,
-    prelude::*, px,
+    AnimationExt, AnyElement, App, Entity, IntoElement, MouseButton, ParentElement, Styled, Window,
+    div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
@@ -15,6 +17,7 @@ use crate::ui::theme::{
     TEXT_MUTED, TEXT_SECONDARY, c, ca, font_md, font_sm, shadow_modal,
 };
 
+/// Content and callbacks for a confirmation or text-prompt modal.
 pub struct ModalState {
     pub title: String,
     pub message: String,
@@ -26,6 +29,7 @@ pub struct ModalState {
 }
 
 impl ModalState {
+    /// Builds a confirmation modal with explicit confirm and cancel callbacks.
     pub fn confirm(
         title: impl Into<String>,
         message: impl Into<String>,
@@ -44,6 +48,7 @@ impl ModalState {
         }
     }
 
+    /// Builds a prompt modal whose submit callback receives the entered text.
     pub fn prompt(
         title: impl Into<String>,
         message: impl Into<String>,
@@ -76,11 +81,12 @@ impl ModalState {
     }
 }
 
+/// Renders the active modal and its dismissible backdrop.
 pub fn render_modal(
     modal: &ModalState,
     on_close: Rc<dyn Fn(&mut Window, &mut App)>,
-    window: &mut Window,
-    cx: &mut App,
+    _window: &mut Window,
+    _cx: &mut App,
 ) -> AnyElement {
     let close_backdrop = on_close.clone();
     let close_x = on_close.clone();
@@ -89,10 +95,7 @@ pub fn render_modal(
     let on_confirm = modal.on_confirm.clone();
     let input_entity = modal.input.clone();
 
-    let input_el = modal
-        .input
-        .as_ref()
-        .map(|ent| ent.update(cx, |ti, cx| ti.render_input(window, cx)));
+    let input_el = modal.input.clone();
 
     let confirm_bg = if modal.destructive {
         DANGER_BG
@@ -120,16 +123,30 @@ pub fn render_modal(
         .items_center()
         .justify_center()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            let _ = crate::ui::drag_number::commit_global_numeric_edit(cx);
             cx.stop_propagation();
             close_backdrop(window, cx);
         })
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, window, cx| {
+            let _ = crate::ui::drag_number::handle_global_numeric_mouse_up(window, cx);
+            let _ = crate::ui::scrollbar::handle_global_scrollbar_mouse_up(cx);
+            cx.stop_propagation();
+        })
         .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .on_mouse_move(|_, _, cx| cx.stop_propagation())
+        .on_mouse_move(|ev, _, cx| {
+            let _ = crate::ui::drag_number::handle_global_numeric_mouse_move(ev, cx);
+            let _ = crate::ui::scrollbar::handle_global_scrollbar_mouse_move(ev.position, cx);
+            cx.stop_propagation();
+        })
         .on_scroll(|_, _, cx| cx.stop_propagation())
+        .with_animation(
+            "modal-backdrop-enter",
+            crate::ui::surface_entrance_animation(),
+            |backdrop, progress| backdrop.opacity(progress),
+        )
         .child(
             div()
                 .id("modal-dialog")
@@ -144,7 +161,13 @@ pub fn render_modal(
                 .flex_col()
                 .overflow_hidden()
                 .font_family(FONT_UI)
+                .relative()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .with_animation(
+                    "modal-dialog-enter",
+                    crate::ui::surface_entrance_animation(),
+                    |dialog, progress| dialog.opacity(progress).top(px(8.0 * (1.0 - progress))),
+                )
                 .child(
                     div()
                         .h(px(36.0))
@@ -237,9 +260,8 @@ pub fn render_modal(
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(c(confirm_hover)))
                                 .on_click(move |_, window, cx| {
-                                    let val = input_entity
-                                        .as_ref()
-                                        .map(|e| e.read(cx).value.clone());
+                                    let val =
+                                        input_entity.as_ref().map(|e| e.read(cx).value.clone());
                                     close_ok(window, cx);
                                     on_confirm(val, window, cx);
                                 })

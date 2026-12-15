@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Serialization and persistence helpers for editor layouts and window state.
+
 use std::path::{Path, PathBuf};
 
 use ignite_engine_sys::IgniteCameraState;
@@ -10,6 +12,7 @@ use crate::engine::EngineBridge;
 use crate::ui::dock::EditorLayoutConfig;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Visibility state for auxiliary editor windows.
 pub struct EditorWindowsState {
     pub console: bool,
     pub network: bool,
@@ -29,6 +32,7 @@ impl Default for EditorWindowsState {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// Parsed window-state snapshot ready to apply to an editor session.
 pub struct EditorStatesSnapshot {
     pub windows: EditorWindowsState,
     pub camera: IgniteCameraState,
@@ -37,9 +41,14 @@ pub struct EditorStatesSnapshot {
     pub show_entity_names: bool,
 }
 
+/// Returns the user-level path used for the default editor layout, if available.
 pub fn default_global_layout_path() -> Option<PathBuf> {
     if let Ok(appdata) = std::env::var("APPDATA") {
-        Some(PathBuf::from(appdata).join("IgniteEngine").join("DefaultEditorLayout.ign"))
+        Some(
+            PathBuf::from(appdata)
+                .join("IgniteEngine")
+                .join("DefaultEditorLayout.ign"),
+        )
     } else {
         std::env::current_dir()
             .ok()
@@ -47,14 +56,17 @@ pub fn default_global_layout_path() -> Option<PathBuf> {
     }
 }
 
+/// Builds the project-specific path for the serialized editor layout.
 pub fn project_layout_path(project_dir: &str) -> PathBuf {
     Path::new(project_dir).join("EditorLayout.ign")
 }
 
+/// Builds the project-specific path for persisted floating-window states.
 pub fn project_states_path(project_dir: &str) -> PathBuf {
     Path::new(project_dir).join("EditorStates.ign")
 }
 
+/// Loads the project layout when present, otherwise falling back to defaults.
 pub fn load_editor_layout(project_dir: Option<&str>) -> EditorLayoutConfig {
     let path = project_dir
         .map(project_layout_path)
@@ -77,6 +89,7 @@ pub fn load_editor_layout(project_dir: Option<&str>) -> EditorLayoutConfig {
     }
 }
 
+/// Persists the active editor layout at project or user scope.
 pub fn save_editor_layout(project_dir: Option<&str>, config: &EditorLayoutConfig) {
     let path = project_dir
         .map(project_layout_path)
@@ -106,6 +119,7 @@ pub fn save_editor_layout(project_dir: Option<&str>, config: &EditorLayoutConfig
 }
 
 /// Parses `<ProjectDir>/EditorStates.ign` matching the exact C++ ImGui `EditorStates` JSON schema.
+/// Parses persisted editor window states without applying them to a live engine.
 pub fn parse_editor_states_str(content: &str) -> Option<EditorStatesSnapshot> {
     let root: Value = serde_json::from_str(content).ok()?;
     let st = root.get("EditorStates")?;
@@ -205,6 +219,7 @@ pub fn parse_editor_states_str(content: &str) -> Option<EditorStatesSnapshot> {
 }
 
 /// Serializes `EditorStatesSnapshot` into JSON while preserving any unknown keys in `existing_json`.
+/// Serializes editor window states into the on-disk representation.
 pub fn write_editor_states_str(
     snapshot: &EditorStatesSnapshot,
     existing_json: Option<&str>,
@@ -233,7 +248,10 @@ pub fn write_editor_states_str(
     let win_obj = win_val.as_object_mut().unwrap();
     win_obj.insert("Console".into(), json!(snapshot.windows.console));
     win_obj.insert("Network".into(), json!(snapshot.windows.network));
-    win_obj.insert("SceneRenderer".into(), json!(snapshot.windows.scene_renderer));
+    win_obj.insert(
+        "SceneRenderer".into(),
+        json!(snapshot.windows.scene_renderer),
+    );
     win_obj.insert(
         "GameplayViewport".into(),
         json!(snapshot.windows.gameplay_viewport),
@@ -283,7 +301,11 @@ pub fn write_editor_states_str(
     serde_json::to_string_pretty(&root)
 }
 
-pub fn load_and_apply_editor_states(project_dir: &str, engine: &EngineBridge) -> Option<EditorWindowsState> {
+/// Loads saved window state and applies its engine-backed portions.
+pub fn load_and_apply_editor_states(
+    project_dir: &str,
+    engine: &EngineBridge,
+) -> Option<EditorWindowsState> {
     let path = project_states_path(project_dir);
     let content = std::fs::read_to_string(&path).ok()?;
     let snap = parse_editor_states_str(&content)?;
@@ -296,6 +318,7 @@ pub fn load_and_apply_editor_states(project_dir: &str, engine: &EngineBridge) ->
     Some(snap.windows)
 }
 
+/// Saves the current window state after capturing native editor state.
 pub fn save_editor_states(project_dir: &str, engine: &EngineBridge, windows: EditorWindowsState) {
     let path = project_states_path(project_dir);
     let existing = std::fs::read_to_string(&path).ok();

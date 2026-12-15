@@ -364,23 +364,158 @@ R"(<Project>
     std::vector<std::pair<AssetHandle, AssetMetaData>> Project::ValidateAssetRegistry()
     {
         std::vector<std::pair<AssetHandle, AssetMetaData>> invalidRegistry;
-        AssetRegistry &assetRegistry = AssetManager::GetInstance()->GetAssetAssetRegistry();
+        AssetManager *assetManager = AssetManager::GetInstance();
+        if (!assetManager)
+            return invalidRegistry;
 
-        for (auto it = assetRegistry.begin(); it != assetRegistry.end();)
+        bool changed = false;
+        const AssetRegistry registrySnapshot = assetManager->GetAssetAssetRegistry();
+        for (const auto &[handle, metadata] : registrySnapshot)
         {
-            const std::filesystem::path &filepath = GetProjectFilepath(it->second.filepath);
-            if (!std::filesystem::exists(filepath))
+            std::error_code ec;
+            const std::filesystem::path filepath = GetProjectFilepath(metadata.filepath);
+            if (metadata.filepath.empty() || !std::filesystem::exists(filepath, ec) || ec)
             {
-                invalidRegistry.emplace_back(it->first, it->second);
-                it = assetRegistry.erase(it);
-            }
-            else
-            {
-                ++it;
+                invalidRegistry.emplace_back(handle, metadata);
             }
         }
 
+        // Remove through AssetManager so the authoritative Rust registry and the
+        // native path lookup are both updated, rather than erasing only the mirror.
+        for (const auto &[handle, metadata] : invalidRegistry)
+        {
+            (void)metadata;
+            assetManager->RemoveAsset(handle);
+            changed = true;
+        }
+
+        const auto excludedDirectory = [](const std::string &name)
+        {
+            const std::string lower = stringutils::ToLower(name);
+            return lower == "bin" || lower == "obj" || lower == "build" || lower == ".vs"
+                || lower == ".git" || lower == ".cache";
+        };
+        const auto excludedFile = [](const std::filesystem::path &path)
+        {
+            const std::string filename = stringutils::ToLower(path.filename().string());
+            const std::string extension = stringutils::ToLower(path.extension().string());
+            return filename == "assetregistry.ixreg" || filename == "premake5.lua"
+                || extension == ".meta" || extension == ".slnx" || extension == ".ixproj";
+        };
+
+        std::error_code scanError;
+        std::vector<std::filesystem::directory_iterator> directories;
+        directories.emplace_back(GetDirectory(), std::filesystem::directory_options::skip_permission_denied, scanError);
+        if (scanError)
+            directories.clear();
+
+        while (!directories.empty())
+        {
+            auto &directory = directories.back();
+            if (directory == std::filesystem::directory_iterator{})
+            {
+                directories.pop_back();
+                continue;
+            }
+
+            const std::filesystem::directory_entry entry = *directory;
+            std::error_code incrementError;
+            directory.increment(incrementError);
+            if (incrementError)
+                directory = std::filesystem::directory_iterator{};
+
+            const std::filesystem::path path = entry.path();
+            std::error_code entryError;
+            const std::filesystem::file_status status = entry.status(entryError);
+            std::error_code symlinkError;
+            const std::filesystem::file_status linkStatus = entry.symlink_status(symlinkError);
+
+            if (!entryError && !symlinkError && std::filesystem::is_directory(status)
+                && !std::filesystem::is_symlink(linkStatus))
+            {
+                if (!excludedDirectory(path.filename().string()))
+                {
+                    std::error_code childError;
+                    std::filesystem::directory_iterator child(
+                        path, std::filesystem::directory_options::skip_permission_denied, childError);
+                    if (!childError && child != std::filesystem::directory_iterator{})
+                        directories.push_back(std::move(child));
+                }
+            }
+            else if (!entryError && std::filesystem::is_regular_file(status) && !excludedFile(path))
+            {
+                const std::filesystem::path relativePath = GetProjectRelativeFilepath(path).lexically_normal();
+                if (!relativePath.empty() && !relativePath.is_absolute()
+                    && (relativePath.begin() == relativePath.end() || *relativePath.begin() != ".."))
+                {
+                    const std::string extension = stringutils::ToLower(relativePath.extension().string());
+                    const AssetType assetType = GetAssetTypeFromExtension(extension);
+                    if (assetType != AssetType::Invalid && assetType != AssetType::Metadata && assetType != AssetType::Project)
+                    {
+                        const AssetHandle handle = assetManager->GetAssetHandle(relativePath);
+                        if (handle == AssetHandle(0))
+                        {
+                            AssetHandle newHandle;
+                            do
+                            {
+                                newHandle = AssetHandle();
+                            } while (newHandle == AssetHandle(0) || assetManager->IsAssetHandleValid(newHandle));
+
+                            AssetMetaData metadata;
+                            metadata.type = assetType;
+                            metadata.filepath = relativePath;
+                            assetManager->AssignMetaData(newHandle, metadata);
+                            changed = true;
+                        }
+                        else
+                        {
+                            const AssetMetaData existing = assetManager->GetMetaData(handle);
+                            const std::filesystem::path existingPath = existing.filepath.lexically_normal();
+                            if (existingPath != relativePath || existing.type != assetType)
+                            {
+                                AssetMetaData corrected = existing;
+                                corrected.filepath = relativePath;
+                                corrected.type = assetType;
+                                assetManager->AssignMetaData(handle, corrected);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (changed)
+            SerializeAssetRegistry();
+
         return invalidRegistry;
+    }
+
+    void Project::SerializeAssetRegistry() const
+    {
+        AssetManager *assetManager = AssetManager::GetInstance();
+        if (!assetManager || m_Info.assetRegistryFilepath.empty())
+            return;
+
+        const std::filesystem::path registryPath = m_Info.rootDirectory / m_Info.assetRegistryFilepath;
+        Serializer assetSr(registryPath);
+        assetSr.BeginMap();
+        assetSr.BeginMap("AssetRegistry");
+        assetSr.BeginSequence("Assets");
+        for (const auto &[handle, metadata] : assetManager->GetAssetAssetRegistry())
+        {
+            if (metadata.type == AssetType::Invalid || metadata.filepath.empty())
+                continue;
+
+            assetSr.BeginMap();
+            assetSr.AddKeyValue("Handle", static_cast<uint64_t>(handle));
+            assetSr.AddKeyValue("Type", AssetTypeToString(metadata.type));
+            assetSr.AddKeyValue("Filepath", GetProjectRelativeFilepath(metadata.filepath).generic_string());
+            assetSr.EndMap();
+        }
+        assetSr.EndSequence();
+        assetSr.EndMap();
+        assetSr.Serialize();
     }
 
     const std::string Project::GetAssetDisplayName(AssetHandle handle) const
@@ -450,44 +585,11 @@ R"(<Project>
         // set dirty flags
         this->SetDirtyFlag(false);
 
-        // Serialize asset manager
-        auto &assetRegistry = AssetManager::GetInstance()->GetAssetAssetRegistry();
-
-        {
-            const std::filesystem::path assetRegFilepath = m_Info.rootDirectory / m_Info.assetRegistryFilepath;
-            Serializer assetSr(assetRegFilepath);
-
-            assetSr.BeginMap(); // Start
-
-            assetSr.BeginMap("AssetRegistry");
-
-            assetSr.BeginSequence("Assets"); // Asset sequence
-            for (auto &[handle, metadata] : assetRegistry)
-            {
-                if (metadata.type == AssetType::Invalid)
-                    continue;
-
-                assetSr.BeginMap(); // Begin Metadata
-
-                const auto assetRelativePath = GetProjectRelativeFilepath(metadata.filepath);
-
-                assetSr.AddKeyValue("Handle", static_cast<uint64_t>(handle));
-                assetSr.AddKeyValue("Type", AssetTypeToString(metadata.type));
-                assetSr.AddKeyValue("Filepath", assetRelativePath.generic_string());
-
-                assetSr.EndMap();
-            }
-
-            assetSr.EndSequence(); // Asset sequence
-
-            assetSr.EndMap(); // End
-
-            assetSr.Serialize();
-        }
+        SerializeAssetRegistry();
 
         // Save dirty assets
         auto &loadedAssets = AssetManager::GetInstance()->GetLoadedAssets();
-        for (auto &[handle, metadata] : assetRegistry)
+        for (auto &[handle, metadata] : AssetManager::GetInstance()->GetAssetAssetRegistry())
         {
             auto it = loadedAssets.find(handle);
             if (it != loadedAssets.end())
@@ -750,6 +852,7 @@ R"(<Project>
 
         project->InitScriptEngine();
         SetActive(project);
+        project->ValidateAssetRegistry();
 
         AssetHandle defSceneHandle = project->GetInfo().defaultSceneHandle;
         Ref<Scene> activeScene = nullptr;

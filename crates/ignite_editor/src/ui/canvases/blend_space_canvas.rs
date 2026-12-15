@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Interactive 2D canvas primitives for blend-space samples and axes.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -16,6 +18,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Debug)]
+/// Blend-space sample position and its source animation asset.
 pub struct BlendSamplePoint {
     pub index: usize,
     pub pos: [f32; 2],
@@ -23,12 +26,14 @@ pub struct BlendSamplePoint {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+/// Current pointer operation on the blend-space canvas.
 pub enum BlendDragMode {
     None,
     DragSample(usize),
     PreviewCrosshair,
 }
 
+/// Selection, pointer, and preview state for a blend-space canvas.
 pub struct BlendSpaceCanvasState {
     pub bounds: Bounds<Pixels>,
     pub selected_sample: Option<usize>,
@@ -49,11 +54,13 @@ impl Default for BlendSpaceCanvasState {
     }
 }
 
+/// Owner callbacks for sample selection and coordinate changes.
 pub struct BlendSpaceCallbacks {
     pub on_select_sample: Rc<dyn Fn(usize, &mut App)>,
     pub on_move_sample: Rc<dyn Fn(usize, [f32; 2], &mut App)>,
 }
 
+/// Computes normalized inverse-distance blend weights for the preview position.
 pub fn compute_blend_weights(samples: &[BlendSamplePoint], preview: [f32; 2]) -> Vec<(usize, f32)> {
     if samples.is_empty() {
         return Vec::new();
@@ -74,10 +81,20 @@ pub fn compute_blend_weights(samples: &[BlendSamplePoint], preview: [f32; 2]) ->
         sum += w;
         inv_d.push((s.index, w));
     }
-    inv_d.into_iter().map(|(i, w)| (i, w / sum.max(1e-5))).collect()
+    inv_d
+        .into_iter()
+        .map(|(i, w)| (i, w / sum.max(1e-5)))
+        .collect()
 }
 
-pub fn snap_blend_coord(v: [f32; 2], min: [f32; 2], max: [f32; 2], divs: [i64; 2], snap: bool) -> [f32; 2] {
+/// Clamps a blend coordinate to the axis bounds and optionally snaps to divisions.
+pub fn snap_blend_coord(
+    v: [f32; 2],
+    min: [f32; 2],
+    max: [f32; 2],
+    divs: [i64; 2],
+    snap: bool,
+) -> [f32; 2] {
     let mut out = [v[0].clamp(min[0], max[0]), v[1].clamp(min[1], max[1])];
     if !snap {
         return out;
@@ -91,6 +108,7 @@ pub fn snap_blend_coord(v: [f32; 2], min: [f32; 2], max: [f32; 2], divs: [i64; 2
     out
 }
 
+/// Renders the axes, sample points, and preview position for a blend space.
 pub fn render_blend_space_canvas(
     id_prefix: &'static str,
     axis_x_name: &str,
@@ -166,7 +184,9 @@ pub fn render_blend_space_canvas(
                     div()
                         .text_size(font_xs())
                         .text_color(c(TEXT_SECONDARY))
-                        .child(format!("LMB Drag Sample • RMB Crosshair ({axis_x_name} x {axis_y_name})")),
+                        .child(format!(
+                            "LMB Drag Sample • RMB Crosshair ({axis_x_name} x {axis_y_name})"
+                        )),
                 )
                 .child(ui_badge(
                     format!("Preview: [{:.2}, {:.2}]", preview[0], preview[1]),
@@ -248,10 +268,8 @@ pub fn render_blend_space_canvas(
                             let oy = f32::from(bounds.origin.y) + pad;
                             let w = (f32::from(bounds.size.width) - pad * 2.0).max(1.0);
                             let h = (f32::from(bounds.size.height) - pad * 2.0).max(1.0);
-                            let rect = Bounds::new(
-                                Point::new(px(ox), px(oy)),
-                                gpui::size(px(w), px(h)),
-                            );
+                            let rect =
+                                Bounds::new(Point::new(px(ox), px(oy)), gpui::size(px(w), px(h)));
                             window.paint_quad(gpui::fill(rect, c(SURFACE)));
                             window.paint_quad(gpui::outline(
                                 rect,
@@ -264,14 +282,20 @@ pub fn render_blend_space_canvas(
                             for i in 1..gx_n {
                                 let x = ox + w * (i as f32 / gx_n as f32);
                                 window.paint_quad(gpui::fill(
-                                    Bounds::new(Point::new(px(x), px(oy)), gpui::size(px(1.0), px(h))),
+                                    Bounds::new(
+                                        Point::new(px(x), px(oy)),
+                                        gpui::size(px(1.0), px(h)),
+                                    ),
                                     c_alpha(0xffffff, 0x16),
                                 ));
                             }
                             for i in 1..gy_n {
                                 let y = oy + h * (i as f32 / gy_n as f32);
                                 window.paint_quad(gpui::fill(
-                                    Bounds::new(Point::new(px(ox), px(y)), gpui::size(px(w), px(1.0))),
+                                    Bounds::new(
+                                        Point::new(px(ox), px(y)),
+                                        gpui::size(px(w), px(1.0)),
+                                    ),
                                     c_alpha(0xffffff, 0x16),
                                 ));
                             }
@@ -292,18 +316,28 @@ pub fn render_blend_space_canvas(
                                 );
                                 window.paint_quad(gpui::fill(
                                     b,
-                                    c(if is_sel { ACCENT_PREFAB } else { ACCENT_ANIMATION }),
+                                    c(if is_sel {
+                                        ACCENT_PREFAB
+                                    } else {
+                                        ACCENT_ANIMATION
+                                    }),
                                 ));
                             }
 
                             // Preview crosshair
                             let cp = param_to_screen(st.preview_pos, bounds);
                             window.paint_quad(gpui::fill(
-                                Bounds::new(Point::new(cp.x - px(8.0), cp.y - px(1.0)), gpui::size(px(16.0), px(2.0))),
+                                Bounds::new(
+                                    Point::new(cp.x - px(8.0), cp.y - px(1.0)),
+                                    gpui::size(px(16.0), px(2.0)),
+                                ),
                                 c(TEXT),
                             ));
                             window.paint_quad(gpui::fill(
-                                Bounds::new(Point::new(cp.x - px(1.0), cp.y - px(8.0)), gpui::size(px(2.0), px(16.0))),
+                                Bounds::new(
+                                    Point::new(cp.x - px(1.0), cp.y - px(8.0)),
+                                    gpui::size(px(2.0), px(16.0)),
+                                ),
                                 c(TEXT),
                             ));
                         },
@@ -348,9 +382,21 @@ mod tests {
     #[test]
     fn blend_weights_sum_to_one_and_exact_hit() {
         let samples = vec![
-            BlendSamplePoint { index: 0, pos: [0.0, 0.0], anim_handle: 1 },
-            BlendSamplePoint { index: 1, pos: [1.0, 0.0], anim_handle: 2 },
-            BlendSamplePoint { index: 2, pos: [0.0, 1.0], anim_handle: 3 },
+            BlendSamplePoint {
+                index: 0,
+                pos: [0.0, 0.0],
+                anim_handle: 1,
+            },
+            BlendSamplePoint {
+                index: 1,
+                pos: [1.0, 0.0],
+                anim_handle: 2,
+            },
+            BlendSamplePoint {
+                index: 2,
+                pos: [0.0, 1.0],
+                anim_handle: 3,
+            },
         ];
         let exact = compute_blend_weights(&samples, [1.0, 0.0]);
         assert_eq!(exact, vec![(0, 0.0), (1, 1.0), (2, 0.0)]);

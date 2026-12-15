@@ -1,11 +1,15 @@
 #![allow(dead_code)]
 
+//! Styled text input with editor-specific focus and validation behavior.
+
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Styled, Window, div, prelude::*, px,
+    MouseButton, MouseDownEvent, ParentElement, Styled, WeakEntity, Window, div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
@@ -14,23 +18,27 @@ use crate::ui::theme::{
     RADIUS_SM, TEXT, TEXT_DISABLED, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_sm, font_xs,
 };
 
+/// Text input with selection, clipboard, and optional numeric-only editing.
 pub struct TextInput {
     pub value: String,
     pub placeholder: String,
     pub focus_handle: FocusHandle,
-    pub cursor: usize,          // byte index on char boundary
+    pub cursor: usize, // byte index on char boundary
     pub selection_anchor: Option<usize>,
     pub leading_icon: Option<Icon>,
     pub clearable: bool,
     pub monospace: bool,
     pub compact: bool,
     pub select_all_on_focus: bool,
+    pub numeric_filter: Option<bool>,
     on_change: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    on_change_with_context: Option<Rc<dyn Fn(&str, &mut Window, &mut Context<Self>)>>,
     on_submit: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     on_cancel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 impl TextInput {
+    /// Creates an empty input with the supplied placeholder.
     pub fn new(placeholder: impl Into<String>, cx: &mut Context<Self>) -> Self {
         Self {
             value: String::new(),
@@ -43,59 +51,118 @@ impl TextInput {
             monospace: false,
             compact: false,
             select_all_on_focus: false,
+            numeric_filter: None,
             on_change: None,
+            on_change_with_context: None,
             on_submit: None,
             on_cancel: None,
         }
     }
 
+    /// Sets the initial value and places the cursor at its end.
     pub fn with_value(mut self, value: impl Into<String>) -> Self {
         self.value = value.into();
         self.cursor = self.value.len();
         self
     }
 
+    /// Adds a leading icon to the input.
     pub fn with_leading_icon(mut self, icon: Icon) -> Self {
         self.leading_icon = Some(icon);
         self
     }
 
+    /// Enables or disables the inline clear control.
     pub fn with_clearable(mut self, clearable: bool) -> Self {
         self.clearable = clearable;
         self
     }
 
+    /// Selects a monospace font for the input text.
     pub fn with_monospace(mut self, mono: bool) -> Self {
         self.monospace = mono;
         self
     }
 
+    /// Selects the compact-height presentation.
     pub fn with_compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
     }
 
-    pub fn on_change(
-        mut self,
-        cb: impl Fn(&str, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    /// Restricts accepted characters to signed integer or decimal input.
+    pub fn with_numeric_filter(mut self, integer_mode: bool) -> Self {
+        self.numeric_filter = Some(integer_mode);
+        self
+    }
+
+    fn allows_char(&self, c: char) -> bool {
+        match self.numeric_filter {
+            None => !c.is_control(),
+            Some(integer_mode) => {
+                c.is_ascii_digit() || c == '-' || c == '+' || (!integer_mode && c == '.')
+            }
+        }
+    }
+
+    /// Registers a callback for edits to the text value.
+    pub fn on_change(mut self, cb: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(cb));
         self
     }
 
-    pub fn on_submit(
+    /// Registers an edit callback with access to this input's entity context.
+    pub fn on_change_with_context(
         mut self,
-        cb: impl Fn(&str, &mut Window, &mut App) + 'static,
+        cb: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
     ) -> Self {
+        self.on_change_with_context = Some(Rc::new(cb));
+        self
+    }
+
+    /// Debounces an edit callback and applies the settled value to an owning view.
+    ///
+    /// The input entity can render each keystroke independently while its owner
+    /// only rebuilds expensive filtered content after the delay expires.
+    pub fn on_debounced_change<T: 'static>(
+        self,
+        owner: WeakEntity<T>,
+        generation: Rc<Cell<u64>>,
+        delay: Duration,
+        on_change: impl Fn(&mut T, String, &mut Context<T>) + 'static,
+    ) -> Self {
+        let on_change = Rc::new(on_change);
+        self.on_change_with_context(move |value, _, input_cx| {
+            let next_generation = generation.get().wrapping_add(1);
+            generation.set(next_generation);
+            let value = value.to_string();
+            let generation = generation.clone();
+            let owner = owner.clone();
+            let on_change = on_change.clone();
+            input_cx
+                .spawn(async move |_, cx| {
+                    cx.background_executor().timer(delay).await;
+                    if generation.get() == next_generation {
+                        let _ = owner.update(cx, |owner, cx| on_change(owner, value, cx));
+                    }
+                })
+                .detach();
+        })
+    }
+
+    /// Registers a callback invoked when the user submits the input.
+    pub fn on_submit(mut self, cb: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_submit = Some(Rc::new(cb));
         self
     }
 
+    /// Registers a callback invoked when the user cancels the input.
     pub fn on_cancel(mut self, cb: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_cancel = Some(Rc::new(cb));
         self
     }
 
+    /// Replaces the text and resets the cursor and selection.
     pub fn set_value(&mut self, value: impl Into<String>) {
         let next = value.into();
         if self.value != next {
@@ -105,6 +172,7 @@ impl TextInput {
         }
     }
 
+    /// Selects the entire current value.
     pub fn select_all(&mut self) {
         if !self.value.is_empty() {
             self.selection_anchor = Some(0);
@@ -143,8 +211,11 @@ impl TextInput {
     }
 
     fn emit_change(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let val = self.value.clone();
         if let Some(cb) = &self.on_change {
-            let val = self.value.clone();
+            cb(&val, window, cx);
+        }
+        if let Some(cb) = &self.on_change_with_context {
             cb(&val, window, cx);
         }
     }
@@ -182,6 +253,7 @@ impl TextInput {
         self.cursor = next.min(self.value.len());
     }
 
+    /// Handles keyboard editing and submit/cancel shortcuts.
     pub fn handle_key_down(
         &mut self,
         ev: &KeyDownEvent,
@@ -220,9 +292,14 @@ impl TextInput {
                 "v" => {
                     if let Some(item) = cx.read_from_clipboard() {
                         if let Some(text) = item.text() {
-                            let clean = text.replace(['\r', '\n'], "");
-                            self.insert_str(&clean, window, cx);
-                            cx.notify();
+                            let clean: String = text
+                                .chars()
+                                .filter(|c| *c != '\r' && *c != '\n' && self.allows_char(*c))
+                                .collect();
+                            if !clean.is_empty() {
+                                self.insert_str(&clean, window, cx);
+                                cx.notify();
+                            }
                         }
                     }
                     return;
@@ -283,7 +360,7 @@ impl TextInput {
             _ => {
                 if !mods.control && !mods.alt {
                     if let Some(ch) = &ev.keystroke.key_char {
-                        if !ch.is_empty() && ch.chars().all(|c| !c.is_control()) {
+                        if !ch.is_empty() && ch.chars().all(|c| self.allows_char(c)) {
                             self.insert_str(ch, window, cx);
                             cx.notify();
                         }
@@ -293,6 +370,7 @@ impl TextInput {
         }
     }
 
+    /// Renders the input field and its optional icon and clear control.
     pub fn render_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let focused = self.focus_handle.is_focused(window);
         let h = if self.compact { 22.0 } else { 26.0 };
@@ -360,13 +438,21 @@ impl TextInput {
             .bg(c(if focused { INPUT_HOVER } else { INPUT_BG }))
             .border_1()
             .border_color(c(if focused { ACCENT_CAMERA } else { BORDER }))
-            .hover(|s| if focused { s } else { s.border_color(c(BORDER_STRONG)) })
+            .hover(|s| {
+                if focused {
+                    s
+                } else {
+                    s.border_color(c(BORDER_STRONG))
+                }
+            })
             .flex()
             .items_center()
             .gap_1p5()
             .cursor_text()
             .when(!self.monospace, |d| d.font_family(FONT_UI))
-            .when(self.monospace, |d| d.font_family(crate::ui::theme::FONT_MONO))
+            .when(self.monospace, |d| {
+                d.font_family(crate::ui::theme::FONT_MONO)
+            })
             .text_size(if self.compact { font_xs() } else { font_sm() })
             .text_color(c(TEXT))
             .on_mouse_down(
@@ -421,5 +507,11 @@ impl TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+impl gpui::Render for TextInput {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_input(window, cx)
     }
 }

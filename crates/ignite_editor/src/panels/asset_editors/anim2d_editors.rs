@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Editing controls and canvas rendering for 2D animations and controllers.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -10,8 +12,9 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::engine::EngineBridge;
+use crate::panels::asset_editors::AssetEditorPart;
 use crate::panels::asset_editors::helpers::{
-    ae_card, ae_float_step_row, ae_int_step_row, ae_kv_row, ae_pill_choice_row, ae_switch_row,
+    ae_card, ae_float_step_row, ae_int_step_row, ae_pill_choice_row, ae_switch_row,
     apply_asset_patch, json_bool, json_f32, json_i64, json_str, json_u64, json_vec2,
 };
 use crate::ui::canvases::node_graph::{
@@ -26,6 +29,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Default)]
+/// Transient canvas state for 2D animation and controller editors.
 pub struct Anim2DUiState {
     pub playing: bool,
     pub selected_frame: usize,
@@ -35,12 +39,15 @@ pub struct Anim2DUiState {
     pub graph: Rc<RefCell<NodeGraphState>>,
 }
 
+/// Renders the animation clip editor, including keyframe controls.
 pub fn render_animation_2d_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     ui_state: &Rc<RefCell<Anim2DUiState>>,
     scroll_handle: &ScrollHandle,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let name = json_str(data, "name", "Animation2D");
     let tex_h = json_u64(data, "textureHandle", 0);
@@ -63,7 +70,12 @@ pub fn render_animation_2d_editor(
 
     let active_frame_uv = frames
         .get(current_frame.min(frames.len().saturating_sub(1)))
-        .map(|f| (json_vec2(f, "uv0", [0.0, 0.0]), json_vec2(f, "uv1", [1.0, 1.0])))
+        .map(|f| {
+            (
+                json_vec2(f, "uv0", [0.0, 0.0]),
+                json_vec2(f, "uv1", [1.0, 1.0]),
+            )
+        })
         .unwrap_or(([0.0, 0.0], [1.0, 1.0]));
 
     let mut frame_dots = div().flex().flex_wrap().items_center().gap_1p5();
@@ -110,7 +122,10 @@ pub fn render_animation_2d_editor(
                     div()
                         .text_size(font_xs())
                         .text_color(c(TEXT))
-                        .child(format!("F{idx} [{:.2},{:.2}]..[{:.2},{:.2}]", uv0[0], uv0[1], uv1[0], uv1[1])),
+                        .child(format!(
+                            "F{idx} [{:.2},{:.2}]..[{:.2},{:.2}]",
+                            uv0[0], uv0[1], uv1[0], uv1[1]
+                        )),
                 )
                 .child(
                     div()
@@ -218,40 +233,77 @@ pub fn render_animation_2d_editor(
                             ui_button(
                                 "a2d-play",
                                 if playing { "Pause" } else { "Play" },
-                                if playing { ButtonVariant::Primary } else { ButtonVariant::Secondary },
+                                if playing {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
                                 ButtonSize::Xs,
                                 None,
                             )
-                                .on_click(move |_, _, cx| {
-                                    let mut st = st_play.borrow_mut();
-                                    st.playing = !st.playing;
-                                    cx.refresh_windows();
-                                }),
+                            .on_click(move |_, _, cx| {
+                                let mut st = st_play.borrow_mut();
+                                st.playing = !st.playing;
+                                cx.refresh_windows();
+                            }),
                         )
                         .child(
-                            ui_button("a2d-stop", "Stop", ButtonVariant::Ghost, ButtonSize::Xs, None)
-                                .on_click(move |_, _, cx| {
-                                    st_stop.borrow_mut().playing = false;
-                                    apply_asset_patch(&eng_stop, handle, json!({ "currentFrame": 0 }), cx);
-                                }),
+                            ui_button(
+                                "a2d-stop",
+                                "Stop",
+                                ButtonVariant::Ghost,
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(move |_, _, cx| {
+                                st_stop.borrow_mut().playing = false;
+                                apply_asset_patch(
+                                    &eng_stop,
+                                    handle,
+                                    json!({ "currentFrame": 0 }),
+                                    cx,
+                                );
+                            }),
                         )
                         .child(
-                            ui_button("a2d-prev", "Prev", ButtonVariant::Ghost, ButtonSize::Xs, None)
-                                .on_click(move |_, _, cx| {
-                                    if frame_count > 0 {
-                                        let prev = (current_frame + frame_count - 1) % frame_count;
-                                        apply_asset_patch(&eng_prev, handle, json!({ "currentFrame": prev }), cx);
-                                    }
-                                }),
+                            ui_button(
+                                "a2d-prev",
+                                "Prev",
+                                ButtonVariant::Ghost,
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(move |_, _, cx| {
+                                if frame_count > 0 {
+                                    let prev = (current_frame + frame_count - 1) % frame_count;
+                                    apply_asset_patch(
+                                        &eng_prev,
+                                        handle,
+                                        json!({ "currentFrame": prev }),
+                                        cx,
+                                    );
+                                }
+                            }),
                         )
                         .child(
-                            ui_button("a2d-next", "Next", ButtonVariant::Ghost, ButtonSize::Xs, None)
-                                .on_click(move |_, _, cx| {
-                                    if frame_count > 0 {
-                                        let nxt = (current_frame + 1) % frame_count;
-                                        apply_asset_patch(&eng_next, handle, json!({ "currentFrame": nxt }), cx);
-                                    }
-                                }),
+                            ui_button(
+                                "a2d-next",
+                                "Next",
+                                ButtonVariant::Ghost,
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(move |_, _, cx| {
+                                if frame_count > 0 {
+                                    let nxt = (current_frame + 1) % frame_count;
+                                    apply_asset_patch(
+                                        &eng_next,
+                                        handle,
+                                        json!({ "currentFrame": nxt }),
+                                        cx,
+                                    );
+                                }
+                            }),
                         ),
                 )
                 .child(
@@ -259,7 +311,10 @@ pub fn render_animation_2d_editor(
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .child(ui_badge(format!("Frame {current_frame}/{}", frames.len()), None))
+                        .child(ui_badge(
+                            format!("Frame {current_frame}/{}", frames.len()),
+                            None,
+                        ))
                         .child(ui_badge(format!("{fps:.1} FPS"), None)),
                 ),
         )
@@ -291,18 +346,15 @@ pub fn render_animation_2d_editor(
                                 .text_color(c(TEXT))
                                 .child(format!("{name} - Frame {current_frame}")),
                         )
-                        .child(
-                            div()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT_MUTED))
-                                .child(format!(
-                                    "UV [{:.2}, {:.2}] -> [{:.2}, {:.2}]",
-                                    active_frame_uv.0[0],
-                                    active_frame_uv.0[1],
-                                    active_frame_uv.1[0],
-                                    active_frame_uv.1[1]
-                                )),
-                        ),
+                        .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(
+                            format!(
+                                "UV [{:.2}, {:.2}] -> [{:.2}, {:.2}]",
+                                active_frame_uv.0[0],
+                                active_frame_uv.0[1],
+                                active_frame_uv.1[0],
+                                active_frame_uv.1[1]
+                            ),
+                        )),
                 ),
         )
         .child(
@@ -326,82 +378,116 @@ pub fn render_animation_2d_editor(
                                 .child("Frame Timeline"),
                         )
                         .child(
-                            ui_button("a2d-add-frame", "+ Add Frame", ButtonVariant::Primary, ButtonSize::Xs, None)
-                                .on_click(move |_, _, cx| {
-                                    let mut next = frames_add.clone();
-                                    next.push(json!({ "uv0": [0.0, 0.0], "uv1": [1.0, 1.0] }));
-                                    apply_asset_patch(&eng_add, handle, json!({ "frames": next }), cx);
-                                }),
+                            ui_button(
+                                "a2d-add-frame",
+                                "+ Add Frame",
+                                ButtonVariant::Primary,
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(move |_, _, cx| {
+                                let mut next = frames_add.clone();
+                                next.push(json!({ "uv0": [0.0, 0.0], "uv1": [1.0, 1.0] }));
+                                apply_asset_patch(&eng_add, handle, json!({ "frames": next }), cx);
+                            }),
                         ),
                 )
                 .child(frame_dots),
         );
 
-    let inspector = div()
-        .w(px(320.0))
-        .flex_shrink_0()
-        .h_full()
-        .border_l_1()
-        .border_color(c(BORDER_SUBTLE))
-        .child(scroll_area(
-            "a2d-scroll",
-            scroll_handle,
-            AxisMode::Both,
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(ae_card(
-                    "a2d-props",
-                    "Animation2D Properties",
-                    Icon::Film,
-                    ACCENT_ANIMATION,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(ae_kv_row("Texture Handle", format!("{tex_h}")))
-                        .child(ae_float_step_row("a2d-fps", "Playback FPS", fps, 1.0, 1.0, 120.0, "fps", {
+    let inspector = div().size_full().bg(c(PANEL_BG)).child(scroll_area(
+        "a2d-scroll",
+        scroll_handle,
+        AxisMode::Both,
+        div()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(ae_card(
+                "a2d-props",
+                "Animation2D Properties",
+                Icon::Film,
+                ACCENT_ANIMATION,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("a2d-{handle}-tex"),
+                        "Texture",
+                        tex_h,
+                        &["Texture"],
+                        true,
+                        engine,
+                        overlay,
+                        {
                             let eng = engine.clone();
-                            Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "fps": v }), cx))
-                        }))
-                        .child(ae_switch_row("a2d-loop", "Loop Playback", looping, {
+                            move |new_h, cx| {
+                                apply_asset_patch(
+                                    &eng,
+                                    handle,
+                                    json!({ "textureHandle": new_h }),
+                                    cx,
+                                )
+                            }
+                        },
+                    ))
+                    .child(ae_float_step_row(
+                        "a2d-fps",
+                        "Playback FPS",
+                        fps,
+                        1.0,
+                        1.0,
+                        120.0,
+                        "fps",
+                        {
                             let eng = engine.clone();
-                            move |_, cx| apply_asset_patch(&eng, handle, json!({ "loop": !looping }), cx)
-                        }))
-                        .child(ae_int_step_row(
-                            "a2d-cur",
-                            "Current Frame",
-                            current_frame as i64,
-                            1,
-                            0,
-                            (frames.len().saturating_sub(1)) as i64,
-                            {
-                                let eng = engine.clone();
-                                Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "currentFrame": v }), cx))
-                            },
-                        ))
-                        .into_any_element(),
-                ))
-                .child(selected_editor),
-        ));
+                            Rc::new(move |v, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "fps": v }), cx)
+                            })
+                        },
+                    ))
+                    .child(ae_switch_row("a2d-loop", "Loop Playback", looping, {
+                        let eng = engine.clone();
+                        move |_, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "loop": !looping }), cx)
+                        }
+                    }))
+                    .child(ae_int_step_row(
+                        "a2d-cur",
+                        "Current Frame",
+                        current_frame as i64,
+                        1,
+                        0,
+                        (frames.len().saturating_sub(1)) as i64,
+                        {
+                            let eng = engine.clone();
+                            Rc::new(move |v, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "currentFrame": v }), cx)
+                            })
+                        },
+                    ))
+                    .into_any_element(),
+            ))
+            .child(selected_editor),
+    ));
 
-    div()
-        .size_full()
-        .flex()
-        .flex_row()
-        .child(preview_pane)
-        .child(inspector)
-        .into_any_element()
+    match part {
+        AssetEditorPart::Canvas => preview_pane.into_any_element(),
+        AssetEditorPart::Inspector => inspector.into_any_element(),
+    }
 }
 
+/// Renders the 2D animator controller state and transitions.
 pub fn render_animator_controller_2d_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     ui_state: &Rc<RefCell<Anim2DUiState>>,
     scroll_handle: &ScrollHandle,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let default_state = json_str(data, "defaultState", "");
     let states: Vec<Value> = data
@@ -470,12 +556,7 @@ pub fn render_animator_controller_2d_editor(
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .child(
-                            div()
-                                .text_size(font_xs())
-                                .text_color(c(TEXT))
-                                .child(sname),
-                        )
+                        .child(div().text_size(font_xs()).text_color(c(TEXT)).child(sname))
                         .children(if is_def {
                             Some(ui_badge("Default", None))
                         } else {
@@ -494,10 +575,21 @@ pub fn render_animator_controller_2d_editor(
                         .items_center()
                         .gap_1()
                         .child(
-                            ui_button(ElementId::Name(format!("ac2d-def-{idx}").into()), "Set Default", ButtonVariant::Ghost, ButtonSize::Xs, None)
-                                .on_click(move |_, _, cx| {
-                                    apply_asset_patch(&eng_def, handle, json!({ "defaultState": sname_def }), cx);
-                                }),
+                            ui_button(
+                                ElementId::Name(format!("ac2d-def-{idx}").into()),
+                                "Set Default",
+                                ButtonVariant::Ghost,
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(move |_, _, cx| {
+                                apply_asset_patch(
+                                    &eng_def,
+                                    handle,
+                                    json!({ "defaultState": sname_def }),
+                                    cx,
+                                );
+                            }),
                         )
                         .child(
                             div()
@@ -508,7 +600,12 @@ pub fn render_animator_controller_2d_editor(
                                     let mut next = states_del.clone();
                                     if idx < next.len() {
                                         next.remove(idx);
-                                        apply_asset_patch(&eng_del, handle, json!({ "states": next }), cx);
+                                        apply_asset_patch(
+                                            &eng_del,
+                                            handle,
+                                            json!({ "states": next }),
+                                            cx,
+                                        );
                                     }
                                 })
                                 .child(lucide_icon(Icon::Trash2, 11.0, TEXT_MUTED)),
@@ -540,7 +637,11 @@ pub fn render_animator_controller_2d_editor(
                 .rounded(px(RADIUS_SM))
                 .bg(c(if idx == sel_param { SURFACE } else { PANEL_BG }))
                 .border_1()
-                .border_color(c(if idx == sel_param { ACCENT_PREFAB } else { BORDER_SUBTLE }))
+                .border_color(c(if idx == sel_param {
+                    ACCENT_PREFAB
+                } else {
+                    BORDER_SUBTLE
+                }))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -641,13 +742,18 @@ pub fn render_animator_controller_2d_editor(
             _ => {
                 let eng = engine.clone();
                 let params_c = params.clone();
-                col = col.child(ae_switch_row("ac2d-pb", "Default Bool", bval, move |_, cx| {
-                    let mut next = params_c.clone();
-                    if let Some(obj) = next.get_mut(sel_param).and_then(|x| x.as_object_mut()) {
-                        obj.insert("boolVal".to_string(), json!(!bval));
-                        apply_asset_patch(&eng, handle, json!({ "params": next }), cx);
-                    }
-                }));
+                col = col.child(ae_switch_row(
+                    "ac2d-pb",
+                    "Default Bool",
+                    bval,
+                    move |_, cx| {
+                        let mut next = params_c.clone();
+                        if let Some(obj) = next.get_mut(sel_param).and_then(|x| x.as_object_mut()) {
+                            obj.insert("boolVal".to_string(), json!(!bval));
+                            apply_asset_patch(&eng, handle, json!({ "params": next }), cx);
+                        }
+                    },
+                ));
             }
         }
         col.into_any_element()
@@ -676,7 +782,11 @@ pub fn render_animator_controller_2d_editor(
                 .rounded(px(RADIUS_SM))
                 .bg(c(if idx == sel_tr { SURFACE } else { PANEL_BG }))
                 .border_1()
-                .border_color(c(if idx == sel_tr { ACCENT_PREFAB } else { BORDER_SUBTLE }))
+                .border_color(c(if idx == sel_tr {
+                    ACCENT_PREFAB
+                } else {
+                    BORDER_SUBTLE
+                }))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -700,7 +810,12 @@ pub fn render_animator_controller_2d_editor(
                             let mut next = trs_del.clone();
                             if idx < next.len() {
                                 next.remove(idx);
-                                apply_asset_patch(&eng_del, handle, json!({ "transitions": next }), cx);
+                                apply_asset_patch(
+                                    &eng_del,
+                                    handle,
+                                    json!({ "transitions": next }),
+                                    cx,
+                                );
                             }
                         })
                         .child(lucide_icon(Icon::Trash2, 11.0, TEXT_MUTED)),
@@ -727,28 +842,46 @@ pub fn render_animator_controller_2d_editor(
                     }
                 }
             }))
-            .child(ae_float_step_row("ac2d-tr-et", "Exit Time", exit_time, 0.05, 0.0, 1.0, "", {
-                let eng = engine.clone();
-                let trs_c = transitions.clone();
-                Rc::new(move |v, cx| {
-                    let mut next = trs_c.clone();
-                    if let Some(obj) = next.get_mut(sel_tr).and_then(|x| x.as_object_mut()) {
-                        obj.insert("exitTime".to_string(), json!(v));
-                        apply_asset_patch(&eng, handle, json!({ "transitions": next }), cx);
-                    }
-                })
-            }))
-            .child(ae_float_step_row("ac2d-tr-du", "Duration", dur, 0.05, 0.0, 5.0, "s", {
-                let eng = engine.clone();
-                let trs_c = transitions.clone();
-                Rc::new(move |v, cx| {
-                    let mut next = trs_c.clone();
-                    if let Some(obj) = next.get_mut(sel_tr).and_then(|x| x.as_object_mut()) {
-                        obj.insert("duration".to_string(), json!(v));
-                        apply_asset_patch(&eng, handle, json!({ "transitions": next }), cx);
-                    }
-                })
-            }))
+            .child(ae_float_step_row(
+                "ac2d-tr-et",
+                "Exit Time",
+                exit_time,
+                0.05,
+                0.0,
+                1.0,
+                "",
+                {
+                    let eng = engine.clone();
+                    let trs_c = transitions.clone();
+                    Rc::new(move |v, cx| {
+                        let mut next = trs_c.clone();
+                        if let Some(obj) = next.get_mut(sel_tr).and_then(|x| x.as_object_mut()) {
+                            obj.insert("exitTime".to_string(), json!(v));
+                            apply_asset_patch(&eng, handle, json!({ "transitions": next }), cx);
+                        }
+                    })
+                },
+            ))
+            .child(ae_float_step_row(
+                "ac2d-tr-du",
+                "Duration",
+                dur,
+                0.05,
+                0.0,
+                5.0,
+                "s",
+                {
+                    let eng = engine.clone();
+                    let trs_c = transitions.clone();
+                    Rc::new(move |v, cx| {
+                        let mut next = trs_c.clone();
+                        if let Some(obj) = next.get_mut(sel_tr).and_then(|x| x.as_object_mut()) {
+                            obj.insert("duration".to_string(), json!(v));
+                            apply_asset_patch(&eng, handle, json!({ "transitions": next }), cx);
+                        }
+                    })
+                },
+            ))
             .into_any_element()
     } else {
         div()
@@ -778,7 +911,11 @@ pub fn render_animator_controller_2d_editor(
                 pos: json_vec2(s, "editorPos", [60.0 + (idx as f32) * 185.0, 80.0]),
                 is_entry: is_def,
                 is_any_state: false,
-                accent: if is_def { ACCENT_ANIMATION } else { ACCENT_PREFAB },
+                accent: if is_def {
+                    ACCENT_ANIMATION
+                } else {
+                    ACCENT_PREFAB
+                },
             }
         })
         .collect();
@@ -806,7 +943,10 @@ pub fn render_animator_controller_2d_editor(
         &ui_state.borrow().graph,
         GraphCallbacks {
             on_select_node: Rc::new(move |nid, cx| {
-                if let Some(i) = states_for_sel.iter().position(|s| json_str(s, "name", "") == nid) {
+                if let Some(i) = states_for_sel
+                    .iter()
+                    .position(|s| json_str(s, "name", "") == nid)
+                {
                     st_gn.borrow_mut().selected_state = i;
                 }
                 cx.refresh_windows();
@@ -860,43 +1000,70 @@ pub fn render_animator_controller_2d_editor(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().text_size(font_xs()).text_color(c(TEXT_SECONDARY)).child("2D State Machine Graph"))
+                .child(
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_SECONDARY))
+                        .child("2D State Machine Graph"),
+                )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_1()
                         .child(
-                            ui_button("ac2d-add-st", "+ State", ButtonVariant::Primary, ButtonSize::Xs, None)
-                                .on_click(move |_, _, cx| {
-                                    let mut next = states_add.clone();
-                                    let idx = next.len();
-                                    next.push(json!({
-                                        "name": format!("State_{idx}"),
-                                        "editorPos": [60.0 + (idx as f32) * 180.0, 80.0],
-                                        "animHandle": 0,
-                                    }));
-                                    apply_asset_patch(&eng_add_st, handle, json!({ "states": next }), cx);
-                                }),
+                            ui_button(
+                                "ac2d-add-st",
+                                "+ State",
+                                ButtonVariant::Primary,
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(move |_, _, cx| {
+                                let mut next = states_add.clone();
+                                let idx = next.len();
+                                next.push(json!({
+                                    "name": format!("State_{idx}"),
+                                    "editorPos": [60.0 + (idx as f32) * 180.0, 80.0],
+                                    "animHandle": 0,
+                                }));
+                                apply_asset_patch(
+                                    &eng_add_st,
+                                    handle,
+                                    json!({ "states": next }),
+                                    cx,
+                                );
+                            }),
                         )
                         .child(
-                            ui_button("ac2d-add-tr", "+ Transition", ButtonVariant::Secondary, ButtonSize::Xs, None)
-                                .on_click(move |_, _, cx| {
-                                    if states_for_tr.len() >= 2 {
-                                        let from = json_str(&states_for_tr[0], "name", "State_0");
-                                        let to = json_str(&states_for_tr[1], "name", "State_1");
-                                        let mut next = trs_add.clone();
-                                        next.push(json!({
-                                            "fromState": from,
-                                            "toState": to,
-                                            "hasExitTime": true,
-                                            "exitTime": 0.9,
-                                            "duration": 0.15,
-                                            "conditions": [],
-                                        }));
-                                        apply_asset_patch(&eng_add_tr, handle, json!({ "transitions": next }), cx);
-                                    }
-                                }),
+                            ui_button(
+                                "ac2d-add-tr",
+                                "+ Transition",
+                                ButtonVariant::Secondary,
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(move |_, _, cx| {
+                                if states_for_tr.len() >= 2 {
+                                    let from = json_str(&states_for_tr[0], "name", "State_0");
+                                    let to = json_str(&states_for_tr[1], "name", "State_1");
+                                    let mut next = trs_add.clone();
+                                    next.push(json!({
+                                        "fromState": from,
+                                        "toState": to,
+                                        "hasExitTime": true,
+                                        "exitTime": 0.9,
+                                        "duration": 0.15,
+                                        "conditions": [],
+                                    }));
+                                    apply_asset_patch(
+                                        &eng_add_tr,
+                                        handle,
+                                        json!({ "transitions": next }),
+                                        cx,
+                                    );
+                                }
+                            }),
                         ),
                 ),
         )
@@ -908,76 +1075,106 @@ pub fn render_animator_controller_2d_editor(
                 .child(node_graph_el),
         );
 
-    let right_col = div()
-        .w(px(340.0))
-        .flex_shrink_0()
-        .h_full()
-        .border_l_1()
-        .border_color(c(BORDER_SUBTLE))
-        .child(scroll_area(
-            "ac2d-scroll",
-            scroll_handle,
-            AxisMode::Both,
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(ae_card(
-                    "ac2d-states",
-                    "States",
-                    Icon::Activity,
-                    ACCENT_ANIMATION,
-                    state_list.into_any_element(),
-                ))
-                .child(ae_card(
-                    "ac2d-params",
-                    "Parameters",
-                    Icon::SlidersHorizontal,
-                    ACCENT_PREFAB,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(
-                            ui_button("ac2d-add-prm", "+ Add Parameter", ButtonVariant::Secondary, ButtonSize::Xs, None)
-                                .on_click(move |_, _, cx| {
-                                    let mut next = params_add.clone();
-                                    next.push(json!({
-                                        "name": format!("Param_{}", next.len()),
-                                        "type": 2,
-                                        "boolVal": false,
-                                        "floatVal": 0.0,
-                                        "intVal": 0,
-                                        "strVal": "",
-                                    }));
-                                    apply_asset_patch(&eng_add_prm, handle, json!({ "params": next }), cx);
-                                }),
+    let right_col = div().size_full().bg(c(PANEL_BG)).child(scroll_area(
+        "ac2d-scroll",
+        scroll_handle,
+        AxisMode::Both,
+        div()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(ae_card(
+                "ac2d-states",
+                "States",
+                Icon::Activity,
+                ACCENT_ANIMATION,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(state_list)
+                    .when(sel_state < states.len(), |d| {
+                        let anim_h = json_u64(&states[sel_state], "animHandle", 0);
+                        let eng_s = engine.clone();
+                        let st_s = states.clone();
+                        d.child(crate::ui::asset_slot::ui_asset_slot(
+                            format!("ac2d-{handle}-st-clip-{sel_state}"),
+                            format!("State {sel_state} Clip"),
+                            anim_h,
+                            &["Animation2D", "Anim2D"],
+                            true,
+                            engine,
+                            overlay,
+                            move |new_h, cx| {
+                                let mut next = st_s.clone();
+                                if let Some(obj) =
+                                    next.get_mut(sel_state).and_then(|x| x.as_object_mut())
+                                {
+                                    obj.insert("animHandle".to_string(), json!(new_h));
+                                    apply_asset_patch(
+                                        &eng_s,
+                                        handle,
+                                        json!({ "states": next }),
+                                        cx,
+                                    );
+                                }
+                            },
+                        ))
+                    })
+                    .into_any_element(),
+            ))
+            .child(ae_card(
+                "ac2d-params",
+                "Parameters",
+                Icon::SlidersHorizontal,
+                ACCENT_PREFAB,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        ui_button(
+                            "ac2d-add-prm",
+                            "+ Add Parameter",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Xs,
+                            None,
                         )
-                        .child(param_list)
-                        .child(param_editor)
-                        .into_any_element(),
-                ))
-                .child(ae_card(
-                    "ac2d-trs",
-                    "Transitions",
-                    Icon::Activity,
-                    ACCENT_ANIMATION,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(tr_list)
-                        .child(tr_inspector)
-                        .into_any_element(),
-                )),
-        ));
+                        .on_click(move |_, _, cx| {
+                            let mut next = params_add.clone();
+                            next.push(json!({
+                                "name": format!("Param_{}", next.len()),
+                                "type": 2,
+                                "boolVal": false,
+                                "floatVal": 0.0,
+                                "intVal": 0,
+                                "strVal": "",
+                            }));
+                            apply_asset_patch(&eng_add_prm, handle, json!({ "params": next }), cx);
+                        }),
+                    )
+                    .child(param_list)
+                    .child(param_editor)
+                    .into_any_element(),
+            ))
+            .child(ae_card(
+                "ac2d-trs",
+                "Transitions",
+                Icon::Activity,
+                ACCENT_ANIMATION,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(tr_list)
+                    .child(tr_inspector)
+                    .into_any_element(),
+            )),
+    ));
 
-    div()
-        .size_full()
-        .flex()
-        .flex_row()
-        .child(left_canvas)
-        .child(right_col)
-        .into_any_element()
+    match part {
+        AssetEditorPart::Canvas => left_canvas.into_any_element(),
+        AssetEditorPart::Inspector => right_col.into_any_element(),
+    }
 }

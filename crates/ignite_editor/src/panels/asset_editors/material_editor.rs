@@ -1,29 +1,29 @@
 #![allow(dead_code)]
 
+//! Material asset property editing controls.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, ParentElement, ScrollHandle, Styled, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, ParentElement, ScrollHandle, Styled, Window, div, prelude::*};
 use serde_json::{Value, json};
 
 use crate::engine::EngineBridge;
+use crate::panels::asset_editors::AssetEditorPart;
 use crate::panels::asset_editors::helpers::{
     ae_card, ae_color_row, ae_float_step_row, ae_kv_row, ae_pill_choice_row, apply_asset_patch,
     json_f32, json_i64, json_str, json_u64, json_vec2, json_vec4,
 };
 use crate::panels::asset_editors::preview_3d::{AssetPreviewState, render_asset_preview_3d};
+use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::icons::Icon;
 use crate::ui::overlay::OverlayState;
-use crate::ui::popover::{
-    PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, ui_combo_box,
-};
+use crate::ui::popover::{PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, ui_combo_box};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
-use crate::ui::theme::{
-    ACCENT_MATERIAL, BORDER_SUBTLE, PANEL_BG, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
-};
-use crate::ui::context_menu::MenuItem;
+use crate::ui::theme::{ACCENT_MATERIAL, PANEL_BG, c};
 
+/// Renders editable properties for a material asset.
 pub fn render_material_editor(
     handle: u64,
     data: &Value,
@@ -33,6 +33,7 @@ pub fn render_material_editor(
     scroll_handle: &ScrollHandle,
     trigger_bounds: &TriggerBoundsMap,
     window: &Window,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let mesh_type = json_i64(data, "previewMeshType", 0);
     let mat_type = json_i64(data, "materialType", 0);
@@ -124,7 +125,9 @@ pub fn render_material_editor(
                     mat_type,
                     {
                         let eng = engine.clone();
-                        move |v, cx| apply_asset_patch(&eng, handle, json!({ "materialType": v }), cx)
+                        move |v, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "materialType": v }), cx)
+                        }
                     },
                 ))
                 .child(ae_pill_choice_row(
@@ -137,15 +140,46 @@ pub fn render_material_editor(
                         move |v, cx| apply_asset_patch(&eng, handle, json!({ "cullMode": v }), cx)
                     },
                 ))
-                .child(ae_float_step_row("mat-alpha", "Alpha Cutoff", alpha_cutoff, 0.05, 0.0, 1.0, "", patch_f("alphaCutoff")))
-                .child(ae_float_step_row("mat-tu", "Tiling U", tiling[0], 0.25, 0.05, 64.0, "", {
-                    let eng = engine.clone();
-                    Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "tiling": [v, tiling[1]] }), cx))
-                }))
-                .child(ae_float_step_row("mat-tv", "Tiling V", tiling[1], 0.25, 0.05, 64.0, "", {
-                    let eng = engine.clone();
-                    Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "tiling": [tiling[0], v] }), cx))
-                }))
+                .child(ae_float_step_row(
+                    "mat-alpha",
+                    "Alpha Cutoff",
+                    alpha_cutoff,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("alphaCutoff"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-tu",
+                    "Tiling U",
+                    tiling[0],
+                    0.25,
+                    0.05,
+                    64.0,
+                    "",
+                    {
+                        let eng = engine.clone();
+                        Rc::new(move |v, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "tiling": [v, tiling[1]] }), cx)
+                        })
+                    },
+                ))
+                .child(ae_float_step_row(
+                    "mat-tv",
+                    "Tiling V",
+                    tiling[1],
+                    0.25,
+                    0.05,
+                    64.0,
+                    "",
+                    {
+                        let eng = engine.clone();
+                        Rc::new(move |v, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "tiling": [tiling[0], v] }), cx)
+                        })
+                    },
+                ))
                 .into_any_element(),
         ))
         .child(ae_card(
@@ -157,14 +191,82 @@ pub fn render_material_editor(
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .child(ae_color_row("mat-base-col", "Base Color", base_col, overlay.clone(), true, patch_c("baseColor")))
-                .child(ae_float_step_row("mat-bw", "Base Weight", base_weight, 0.05, 0.0, 1.0, "", patch_f("baseWeight")))
-                .child(ae_float_step_row("mat-met", "Metallic", metallic, 0.05, 0.0, 1.0, "", patch_f("metallic")))
-                .child(ae_float_step_row("mat-rgh", "Roughness", roughness, 0.05, 0.0, 1.0, "", patch_f("roughness")))
-                .child(ae_float_step_row("mat-occ", "Occlusion Strength", occlusion, 0.05, 0.0, 1.0, "", patch_f("occlusionStrength")))
-                .child(ae_float_step_row("mat-nrm", "Normal Scale", normal_scale, 0.1, 0.0, 4.0, "", patch_f("normalScale")))
-                .child(ae_color_row("mat-em-col", "Emissive Color", emissive_col, overlay.clone(), false, patch_c("emissiveColor")))
-                .child(ae_float_step_row("mat-em-lum", "Emission Luminance", emission_lum, 0.5, 0.0, 50.0, "nits", patch_f("emissionLuminance")))
+                .child(ae_color_row(
+                    "mat-base-col",
+                    "Base Color",
+                    base_col,
+                    overlay.clone(),
+                    true,
+                    patch_c("baseColor"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-bw",
+                    "Base Weight",
+                    base_weight,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("baseWeight"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-met",
+                    "Metallic",
+                    metallic,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("metallic"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-rgh",
+                    "Roughness",
+                    roughness,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("roughness"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-occ",
+                    "Occlusion Strength",
+                    occlusion,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("occlusionStrength"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-nrm",
+                    "Normal Scale",
+                    normal_scale,
+                    0.1,
+                    0.0,
+                    4.0,
+                    "",
+                    patch_f("normalScale"),
+                ))
+                .child(ae_color_row(
+                    "mat-em-col",
+                    "Emissive Color",
+                    emissive_col,
+                    overlay.clone(),
+                    false,
+                    patch_c("emissiveColor"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-em-lum",
+                    "Emission Luminance",
+                    emission_lum,
+                    0.5,
+                    0.0,
+                    50.0,
+                    "nits",
+                    patch_f("emissionLuminance"),
+                ))
                 .into_any_element(),
         ))
         .child(ae_card(
@@ -176,21 +278,150 @@ pub fn render_material_editor(
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .child(ae_float_step_row("mat-sw", "Specular Weight", spec_weight, 0.05, 0.0, 2.0, "", patch_f("specularWeight")))
-                .child(ae_float_step_row("mat-ior", "Specular IOR", spec_ior, 0.05, 1.0, 3.0, "", patch_f("specularIOR")))
-                .child(ae_float_step_row("mat-aniso", "Anisotropy", spec_aniso, 0.05, 0.0, 1.0, "", patch_f("specularAnisotropy")))
-                .child(ae_float_step_row("mat-cw", "Coat Weight", coat_weight, 0.05, 0.0, 1.0, "", patch_f("coatWeight")))
-                .child(ae_float_step_row("mat-cr", "Coat Roughness", coat_rough, 0.05, 0.0, 1.0, "", patch_f("coatRoughness")))
-                .child(ae_float_step_row("mat-cior", "Coat IOR", coat_ior, 0.05, 1.0, 3.0, "", patch_f("coatIOR")))
-                .child(ae_color_row("mat-ccol", "Coat Color", coat_col, overlay.clone(), false, patch_c("coatColor")))
-                .child(ae_float_step_row("mat-ssw", "Subsurface Weight", sss_weight, 0.05, 0.0, 1.0, "", patch_f("subsurfaceWeight")))
-                .child(ae_float_step_row("mat-sss", "Subsurface Scale", sss_scale, 0.1, 0.0, 10.0, "", patch_f("subsurfaceScale")))
-                .child(ae_color_row("mat-scol", "Subsurface Color", sss_col, overlay.clone(), false, patch_c("subsurfaceColor")))
-                .child(ae_float_step_row("mat-tw", "Transmission Weight", trans_weight, 0.05, 0.0, 1.0, "", patch_f("transmissionWeight")))
-                .child(ae_float_step_row("mat-td", "Transmission Depth", trans_depth, 0.1, 0.0, 10.0, "", patch_f("transmissionDepth")))
-                .child(ae_float_step_row("mat-fw", "Fuzz Weight", fuzz_weight, 0.05, 0.0, 1.0, "", patch_f("fuzzWeight")))
-                .child(ae_float_step_row("mat-fr", "Fuzz Roughness", fuzz_rough, 0.05, 0.0, 1.0, "", patch_f("fuzzRoughness")))
-                .child(ae_color_row("mat-fcol", "Fuzz Color", fuzz_col, overlay.clone(), false, patch_c("fuzzColor")))
+                .child(ae_float_step_row(
+                    "mat-sw",
+                    "Specular Weight",
+                    spec_weight,
+                    0.05,
+                    0.0,
+                    2.0,
+                    "",
+                    patch_f("specularWeight"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-ior",
+                    "Specular IOR",
+                    spec_ior,
+                    0.05,
+                    1.0,
+                    3.0,
+                    "",
+                    patch_f("specularIOR"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-aniso",
+                    "Anisotropy",
+                    spec_aniso,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("specularAnisotropy"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-cw",
+                    "Coat Weight",
+                    coat_weight,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("coatWeight"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-cr",
+                    "Coat Roughness",
+                    coat_rough,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("coatRoughness"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-cior",
+                    "Coat IOR",
+                    coat_ior,
+                    0.05,
+                    1.0,
+                    3.0,
+                    "",
+                    patch_f("coatIOR"),
+                ))
+                .child(ae_color_row(
+                    "mat-ccol",
+                    "Coat Color",
+                    coat_col,
+                    overlay.clone(),
+                    false,
+                    patch_c("coatColor"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-ssw",
+                    "Subsurface Weight",
+                    sss_weight,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("subsurfaceWeight"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-sss",
+                    "Subsurface Scale",
+                    sss_scale,
+                    0.1,
+                    0.0,
+                    10.0,
+                    "",
+                    patch_f("subsurfaceScale"),
+                ))
+                .child(ae_color_row(
+                    "mat-scol",
+                    "Subsurface Color",
+                    sss_col,
+                    overlay.clone(),
+                    false,
+                    patch_c("subsurfaceColor"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-tw",
+                    "Transmission Weight",
+                    trans_weight,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("transmissionWeight"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-td",
+                    "Transmission Depth",
+                    trans_depth,
+                    0.1,
+                    0.0,
+                    10.0,
+                    "",
+                    patch_f("transmissionDepth"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-fw",
+                    "Fuzz Weight",
+                    fuzz_weight,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("fuzzWeight"),
+                ))
+                .child(ae_float_step_row(
+                    "mat-fr",
+                    "Fuzz Roughness",
+                    fuzz_rough,
+                    0.05,
+                    0.0,
+                    1.0,
+                    "",
+                    patch_f("fuzzRoughness"),
+                ))
+                .child(ae_color_row(
+                    "mat-fcol",
+                    "Fuzz Color",
+                    fuzz_col,
+                    overlay.clone(),
+                    false,
+                    patch_c("fuzzColor"),
+                ))
                 .into_any_element(),
         ))
         .child(ae_card(
@@ -209,7 +440,9 @@ pub fn render_material_editor(
                     metallic_ch,
                     {
                         let eng = engine.clone();
-                        move |v, cx| apply_asset_patch(&eng, handle, json!({ "metallicChannel": v }), cx)
+                        move |v, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "metallicChannel": v }), cx)
+                        }
                     },
                 ))
                 .child(ae_pill_choice_row(
@@ -219,143 +452,115 @@ pub fn render_material_editor(
                     roughness_ch,
                     {
                         let eng = engine.clone();
-                        move |v, cx| apply_asset_patch(&eng, handle, json!({ "roughnessChannel": v }), cx)
+                        move |v, cx| {
+                            apply_asset_patch(&eng, handle, json!({ "roughnessChannel": v }), cx)
+                        }
                     },
                 ))
                 .children(tex_slots.into_iter().map(|(lbl, key)| {
                     let h_val = json_u64(data, key, 0);
-                    let eng_clr = engine.clone();
-                    div()
-                        .h(px(22.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_size(font_xs())
-                        .child(div().text_color(c(TEXT_SECONDARY)).child(lbl))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(div().text_color(c(TEXT_MUTED)).child(if h_val == 0 {
-                                    "None".to_string()
-                                } else {
-                                    format!("{h_val:#x}")
-                                }))
-                                .when(h_val != 0, |d| {
-                                    d.child(
-                                        ui_button(
-                                            gpui::ElementId::Name(format!("mat-clr-{key}").into()),
-                                            "Clear",
-                                            ButtonVariant::Ghost,
-                                            ButtonSize::Xs,
-                                            Some(Icon::X),
-                                        )
-                                        .on_click(move |_, _, cx| {
-                                            apply_asset_patch(&eng_clr, handle, json!({ key: 0u64 }), cx);
-                                        }),
-                                    )
-                                }),
-                        )
+                    let eng_set = engine.clone();
+                    crate::ui::asset_slot::ui_asset_slot(
+                        format!("mat-{handle}-{key}"),
+                        lbl,
+                        h_val,
+                        &["Texture"],
+                        true,
+                        engine,
+                        overlay,
+                        move |new_h, cx| {
+                            apply_asset_patch(&eng_set, handle, json!({ key: new_h }), cx);
+                        },
+                    )
                 }))
                 .into_any_element(),
         ));
 
+    if part == AssetEditorPart::Inspector {
+        return div()
+            .size_full()
+            .bg(c(PANEL_BG))
+            .child(scroll_area(
+                "mat-props-scroll",
+                scroll_handle,
+                AxisMode::Both,
+                props_body,
+            ))
+            .into_any_element();
+    }
+
     div()
         .size_full()
+        .p_2()
         .flex()
-        .flex_row()
+        .flex_col()
+        .gap_2()
         .child(
             div()
-                .w(px(340.0))
-                .h_full()
-                .p_2()
-                .border_r_1()
-                .border_color(c(BORDER_SUBTLE))
                 .flex()
-                .flex_col()
-                .gap_2()
+                .items_center()
+                .justify_between()
+                .gap_1p5()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_1p5()
-                        .child(
-                            ui_combo_box(
-                                "mat-preview-mesh",
-                                cur_mesh_label,
-                                Some(Icon::Box),
-                                false,
-                                None,
-                                format!("mat-mesh-{handle}"),
-                                tb_mesh.clone(),
-                            )
-                            .on_click(move |ev: &gpui::ClickEvent, _, cx| {
-                                let bounds = get_trigger_bounds(
-                                    &tb_mesh,
-                                    &format!("mat-mesh-{handle}"),
-                                    ev.position(),
-                                );
-                                let items: Vec<MenuItem> = mesh_labels
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(idx, &lbl)| {
-                                        let eng = e_mesh.clone();
-                                        MenuItem::toggle(lbl, mesh_type == idx as i64, move |_, cx| {
-                                            apply_asset_patch(
-                                                &eng,
-                                                handle,
-                                                json!({ "previewMeshType": idx }),
-                                                cx,
-                                            );
-                                        })
-                                    })
-                                    .collect();
-                                ov_mesh.borrow_mut().open_anchored_menu(
-                                    bounds,
-                                    PopoverPlacement::BottomStart,
-                                    items,
-                                );
-                                cx.refresh_windows();
-                            }),
-                        )
-                        .child(
-                            ui_button(
-                                "mat-reload-shaders",
-                                "Reload Shaders",
-                                ButtonVariant::Secondary,
-                                ButtonSize::Xs,
-                                Some(Icon::RefreshCw),
-                            )
-                            .on_click(move |_, _, cx| {
-                                e_sh.borrow().asset_editor_action(handle, "reload_shaders", &json!({}));
-                                cx.refresh_windows();
-                            }),
-                        ),
+                    ui_combo_box(
+                        "mat-preview-mesh",
+                        cur_mesh_label,
+                        Some(Icon::Box),
+                        false,
+                        None,
+                        format!("mat-mesh-{handle}"),
+                        tb_mesh.clone(),
+                    )
+                    .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                        let bounds = get_trigger_bounds(
+                            &tb_mesh,
+                            &format!("mat-mesh-{handle}"),
+                            ev.position(),
+                        );
+                        let items: Vec<MenuItem> = mesh_labels
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, &lbl)| {
+                                let eng = e_mesh.clone();
+                                MenuItem::toggle(lbl, mesh_type == idx as i64, move |_, cx| {
+                                    apply_asset_patch(
+                                        &eng,
+                                        handle,
+                                        json!({ "previewMeshType": idx }),
+                                        cx,
+                                    );
+                                })
+                            })
+                            .collect();
+                        ov_mesh.borrow_mut().open_anchored_menu(
+                            bounds,
+                            PopoverPlacement::BottomStart,
+                            items,
+                        );
+                        cx.refresh_windows();
+                    }),
                 )
                 .child(
-                    div().flex_1().min_h_0().child(render_asset_preview_3d(
-                        "mat-prev",
-                        handle,
-                        engine,
-                        preview_state,
-                        window,
-                    )),
+                    ui_button(
+                        "mat-reload-shaders",
+                        "Reload Shaders",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Xs,
+                        Some(Icon::RefreshCw),
+                    )
+                    .on_click(move |_, _, cx| {
+                        e_sh.borrow()
+                            .asset_editor_action(handle, "reload_shaders", &json!({}));
+                        cx.refresh_windows();
+                    }),
                 ),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .bg(c(PANEL_BG))
-                .child(scroll_area(
-                    "mat-props-scroll",
-                    scroll_handle,
-                    AxisMode::Both,
-                    props_body,
-                )),
-        )
+        .child(div().flex_1().min_h_0().child(render_asset_preview_3d(
+            "mat-prev",
+            handle,
+            engine,
+            preview_state,
+            window,
+        )))
         .into_any_element()
 }

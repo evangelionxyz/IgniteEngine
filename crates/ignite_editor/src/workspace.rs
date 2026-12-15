@@ -1,19 +1,23 @@
+//! Main editor workspace composition, panel docking, and editor event routing.
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
-    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions,
-    Pixels, Point, Render, Styled, Window, WindowsSharedSurface, canvas, div, prelude::*, px,
-    relative,
+    AnyElement, App, Bounds, Context, Entity, EntityId, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, PathPromptOptions, Pixels, Point, Render, StyleRefinement, Styled, Window,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowsSharedSurface, canvas, div,
+    prelude::*, px, relative, size,
 };
 
 use crate::engine::{
     ADDABLE_COMPONENTS, EngineBridge, HierarchyNodeJson, SceneState, count_entities_in_tree,
     get_or_init_engine,
 };
+use crate::floating_window::FloatingPanelWindow;
 use crate::layout_persistence::{
     EditorWindowsState, load_and_apply_editor_states, load_editor_layout, save_editor_layout,
     save_editor_states,
@@ -33,23 +37,136 @@ use crate::panels::menu_bar::{
 use crate::panels::network_panel::NetworkPanel;
 use crate::panels::project_settings::{ProjectSettingsState, render_project_settings_modal};
 use crate::panels::scene_renderer::SceneRendererPanel;
-use crate::panels::status_bar::render_status_bar;
+use crate::panels::status_bar::StatusBarPanel;
 use crate::panels::viewport::{ViewportPanel, gpui_key_to_sdl, gpui_mods_to_sdl};
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::dock::{
-    DockDropZone, DockNode, EditorLayoutConfig, PanelId, SplitAxis, WorkspaceLayout,
+    DockDropTarget, DockDropZone, DockNode, DockOrigin, EditorLayoutConfig, PanelId, SplitAxis,
+    WorkspaceLayout,
+};
+use crate::ui::drag_number::{
+    commit_global_numeric_edit, handle_global_numeric_mouse_move, handle_global_numeric_mouse_up,
+    is_global_numeric_focused,
 };
 use crate::ui::icons::{Icon, lucide_icon};
-use crate::ui::modal::ModalState;
-use crate::ui::overlay::{DragGhostState, OverlayState, render_overlay_layer};
+use crate::ui::overlay::{
+    DragGhostState, EditorViewKind, OverlayLayerView, OverlayState, notify_overlay_views,
+    register_editor_view, unregister_editor_view,
+};
 use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
 use crate::ui::theme::{
-    ACCENT_PREFAB, BACKDROP_DIM, BG, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER,
-    DROP_HIGHLIGHT, DROP_LINE, FONT_UI, HEADER_BG, PANEL_BG, POPOVER_BG, RADIUS_LG, RADIUS_MD,
-    RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, WORKSPACE_BAR_H, c, ca, font_md, font_sm,
-    font_xs, shadow_modal,
+    BACKDROP_DIM, BG, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, DROP_HIGHLIGHT,
+    DROP_LINE, FONT_UI, HEADER_BG, PANEL_BG, POPOVER_BG, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT,
+    TEXT_MUTED, TEXT_SECONDARY, c, ca, font_md, font_sm, font_xs, shadow_modal,
 };
+use crate::ui::tooltip::TooltipExt;
+
+fn cached_full_view<V: Render + 'static>(entity: &Entity<V>) -> AnyElement {
+    entity
+        .clone()
+        .cached(StyleRefinement::default().size_full())
+        .into_any_element()
+}
+
+fn cached_status_bar_view(entity: &Entity<StatusBarPanel>) -> AnyElement {
+    entity
+        .clone()
+        .cached(StyleRefinement::default().w_full().h(px(24.0)))
+        .into_any_element()
+}
+
+fn read_prefab_isolation_tuple(eng: &EngineBridge) -> (bool, String) {
+    let iso = eng.prefab_isolation_json();
+    let active = iso.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+    let name = iso
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Prefab")
+        .to_string();
+    (active, name)
+}
+
+/// Timeline panel wrapper that follows the currently selected animation asset.
+pub struct AnimTimelinePanel {
+    engine: Rc<RefCell<EngineBridge>>,
+    asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
+    target_handle: Option<u64>,
+}
+
+impl AnimTimelinePanel {
+    /// Creates a timeline panel connected to the shared engine bridge.
+    pub fn new(
+        engine: Rc<RefCell<EngineBridge>>,
+        asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
+    ) -> Self {
+        Self {
+            engine,
+            asset_editors,
+            target_handle: None,
+        }
+    }
+
+    /// Changes the animation asset whose timeline is displayed.
+    pub fn set_target_handle(&mut self, handle: Option<u64>) {
+        self.target_handle = handle;
+    }
+
+    fn is_timeline_asset_type(&self, handle: u64) -> bool {
+        let state = self.engine.borrow().asset_editor_state_json(handle);
+        matches!(
+            state.get("type").and_then(|v| v.as_str()),
+            Some("SkeletalAnimation" | "AnimationMontage")
+        )
+    }
+}
+
+impl Render for AnimTimelinePanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let editors = self.asset_editors.borrow().clone();
+        let mut target = self
+            .target_handle
+            .filter(|h| editors.contains_key(h) && self.is_timeline_asset_type(*h));
+        if target.is_none() {
+            let mut handles: Vec<u64> = editors.keys().copied().collect();
+            handles.sort_unstable();
+            for h in handles {
+                if self.is_timeline_asset_type(h) {
+                    target = Some(h);
+                    self.target_handle = Some(h);
+                    break;
+                }
+            }
+        }
+        if let Some(h) = target {
+            if let Some(ae) = editors.get(&h) {
+                return ae.update(cx, |p, cx| p.render_dedicated_timeline(window, cx));
+            }
+        }
+        div()
+            .size_full()
+            .bg(c(BG))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .p_4()
+            .child(
+                div()
+                    .text_size(font_sm())
+                    .text_color(c(TEXT_SECONDARY))
+                    .child("Animation Timeline"),
+            )
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child("Open a Skeletal Animation or Animation Montage asset to view and edit tracks & notifies."),
+            )
+            .into_any_element()
+    }
+}
 
 #[derive(Clone, Debug)]
 struct ActiveSplitterDrag {
@@ -65,12 +182,16 @@ struct ActiveTabDrag {
     panel: PanelId,
     start_pos: Point<Pixels>,
     dragging: bool,
-    hover_target: Option<(u64, DockDropZone)>,
+    hover_target: Option<DockDropTarget>,
 }
 
+/// Root GPUI view coordinating editor panels, layout, and engine state.
 pub struct EditorWorkspace {
+    entity_id: EntityId,
     engine: Rc<RefCell<EngineBridge>>,
     overlay: Rc<RefCell<OverlayState>>,
+    overlay_layer: Entity<OverlayLayerView>,
+    has_floating_windows: Rc<Cell<bool>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     hierarchy_panel: Entity<HierarchyPanel>,
     viewport_panel: Entity<ViewportPanel>,
@@ -79,31 +200,51 @@ pub struct EditorWorkspace {
     asset_registry_panel: Entity<AssetRegistryPanel>,
     network_panel: Entity<NetworkPanel>,
     console_panel: Entity<ConsolePanel>,
+    status_bar_panel: Entity<StatusBarPanel>,
+    anim_timeline_panel: Entity<AnimTimelinePanel>,
     project_settings_state: Rc<RefCell<ProjectSettingsState>>,
     asset_importer_state: Rc<RefCell<AssetImporterState>>,
     inspectors: HashMap<u8, Entity<InspectorPanel>>,
     content_browsers: HashMap<u8, Entity<ContentBrowserPanel>>,
-    asset_editors: HashMap<u64, Entity<AssetEditorPanel>>,
+    asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
     pending_close_asset: Option<u64>,
     shared_surface: Option<WindowsSharedSurface>,
     game_shared_surface: Option<WindowsSharedSurface>,
     modal_blocking: Rc<Cell<bool>>,
-    hierarchy_cache: Vec<HierarchyNodeJson>,
+    hierarchy_cache: Rc<RefCell<Vec<HierarchyNodeJson>>>,
     last_scene_revision: u64,
+    last_logs_revision: u64,
+    last_overlay_revision: u64,
+    last_anim_timeline_handle: Option<u64>,
     last_tick: Instant,
+    last_status_poll: Instant,
+    last_play_sync: Instant,
+    last_stats_poll: Instant,
+    last_thumb_poll: Instant,
+    next_frame_scheduled: bool,
+    cached_prefab_isolation: (bool, String),
+    last_toolbar_state: (i32, i32, bool, bool, bool),
+    last_engine_busy: bool,
+    last_gi_baking: bool,
     focus_handle: FocusHandle,
     layout: EditorLayoutConfig,
     menu_trigger_bounds: MenuTriggerBounds,
     active_top_menu: Rc<RefCell<Option<TopMenu>>>,
     split_bounds: Rc<RefCell<HashMap<Vec<usize>, Bounds<Pixels>>>>,
     group_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+    dock_root_bounds: Rc<RefCell<Bounds<Pixels>>>,
     active_splitter_drag: Option<ActiveSplitterDrag>,
     active_tab_drag: Option<ActiveTabDrag>,
+    floating_windows: HashMap<PanelId, WindowHandle<FloatingPanelWindow>>,
+    last_dock_origins: HashMap<PanelId, DockOrigin>,
+    pending_redock: Rc<RefCell<Vec<PanelId>>>,
+    pending_float_closed: Rc<RefCell<Vec<PanelId>>>,
     closing: bool,
     last_project_dir: Option<String>,
 }
 
 impl EditorWorkspace {
+    /// Constructs the editor workspace and optionally opens a startup project.
     pub fn new(
         window: &mut Window,
         startup_project: Option<String>,
@@ -116,12 +257,23 @@ impl EditorWorkspace {
         }
 
         let overlay = Rc::new(RefCell::new(OverlayState::default()));
+        let has_floating_windows = Rc::new(Cell::new(false));
+        let overlay_layer = cx.new({
+            let ov = overlay.clone();
+            let hf = has_floating_windows.clone();
+            move |cx| OverlayLayerView::new(ov, true, hf, cx)
+        });
+        let entity_id = cx.entity_id();
+        register_editor_view(EditorViewKind::Workspace, entity_id);
         let inspector_target = Rc::new(RefCell::new(InspectorTarget::None));
         let modal_blocking = Rc::new(Cell::new(false));
 
+        let hierarchy_cache = Rc::new(RefCell::new(engine.borrow().scene_hierarchy()));
+        let asset_editors = Rc::new(RefCell::new(HashMap::new()));
         let hierarchy_panel = cx.new(|_| {
             let mut h = HierarchyPanel::new(engine.clone(), inspector_target.clone());
             h.set_overlay(overlay.clone());
+            h.set_hierarchy_cache(hierarchy_cache.clone());
             h
         });
         let viewport_panel = cx.new(|cx| {
@@ -163,6 +315,7 @@ impl EditorWorkspace {
             cx.new(|_| {
                 let mut insp = InspectorPanel::new(engine.clone(), inspector_target.clone());
                 insp.set_overlay(overlay.clone());
+                insp.set_shared_caches(hierarchy_cache.clone(), asset_editors.clone());
                 let w = ws_weak_i0.clone();
                 insp.set_on_spawn(Rc::new(move |win, cx| {
                     if let Some(ws) = w.upgrade() {
@@ -203,9 +356,26 @@ impl EditorWorkspace {
             let _ = engine.borrow().load_game_settings();
         }
 
-        let hierarchy_cache = engine.borrow().scene_hierarchy();
-        let initial_revision = engine.borrow().scene_revision();
-        let entity_count = count_entities_in_tree(&hierarchy_cache);
+        let (initial_revision, entity_count, cached_prefab_isolation, last_toolbar_state) = {
+            let eng = engine.borrow();
+            let tree = hierarchy_cache.borrow();
+            (
+                eng.scene_revision(),
+                count_entities_in_tree(&tree),
+                read_prefab_isolation_tuple(&eng),
+                (
+                    eng.nav_mode,
+                    eng.gizmo_op,
+                    eng.snap_enabled,
+                    eng.can_undo(),
+                    eng.can_redo(),
+                ),
+            )
+        };
+        let status_bar_panel =
+            cx.new(|_| StatusBarPanel::new(engine.clone(), inspector_target.clone(), entity_count));
+        let anim_timeline_panel =
+            cx.new(|_| AnimTimelinePanel::new(engine.clone(), asset_editors.clone()));
         let cb_count = content_browsers
             .get(&0)
             .map(|cb| cb.read(cx).entry_count())
@@ -227,19 +397,27 @@ impl EditorWorkspace {
 
         let ws_weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |win, cx| {
+            let mut floats = Vec::new();
             if let Some(ws) = ws_weak.upgrade() {
                 ws.update(cx, |this, _| {
                     this.persist_all_state(Some(win));
                     this.closing = true;
+                    floats.extend(this.floating_windows.drain().map(|(_, h)| h));
                 });
+            }
+            for fh in floats {
+                let _ = fh.update(cx, |_, fw, _| fw.remove_window());
             }
             true
         });
 
         let now = Instant::now();
         Self {
+            entity_id,
             engine,
             overlay,
+            overlay_layer,
+            has_floating_windows,
             inspector_target,
             hierarchy_panel,
             viewport_panel,
@@ -248,26 +426,45 @@ impl EditorWorkspace {
             asset_registry_panel,
             network_panel,
             console_panel,
+            status_bar_panel,
+            anim_timeline_panel,
             project_settings_state,
             asset_importer_state,
             inspectors,
             content_browsers,
-            asset_editors: HashMap::new(),
+            asset_editors,
             pending_close_asset: None,
             shared_surface: None,
             game_shared_surface: None,
             modal_blocking,
             hierarchy_cache,
             last_scene_revision: initial_revision,
+            last_logs_revision: 0,
+            last_overlay_revision: 0,
+            last_anim_timeline_handle: None,
             last_tick: now,
+            last_status_poll: now,
+            last_play_sync: now,
+            last_stats_poll: now,
+            last_thumb_poll: now,
+            next_frame_scheduled: false,
+            cached_prefab_isolation,
+            last_toolbar_state,
+            last_engine_busy: false,
+            last_gi_baking: false,
             focus_handle,
             layout,
             menu_trigger_bounds: new_menu_trigger_bounds(),
             active_top_menu: Rc::new(RefCell::new(None)),
             split_bounds: Rc::new(RefCell::new(HashMap::new())),
             group_bounds: Rc::new(RefCell::new(HashMap::new())),
+            dock_root_bounds: Rc::new(RefCell::new(Bounds::default())),
             active_splitter_drag: None,
             active_tab_drag: None,
+            floating_windows: HashMap::new(),
+            last_dock_origins: HashMap::new(),
+            pending_redock: Rc::new(RefCell::new(Vec::new())),
+            pending_float_closed: Rc::new(RefCell::new(Vec::new())),
             closing: false,
             last_project_dir: project_dir,
         }
@@ -284,6 +481,7 @@ impl EditorWorkspace {
         }
         for ws in &mut layout.workspaces {
             ws.root.prune();
+            ws.root.ensure_unique_group_ids();
         }
     }
 
@@ -311,6 +509,7 @@ impl EditorWorkspace {
         let ent = cx.new(|_| {
             let mut insp = InspectorPanel::new(self.engine.clone(), self.inspector_target.clone());
             insp.set_overlay(self.overlay.clone());
+            insp.set_shared_caches(self.hierarchy_cache.clone(), self.asset_editors.clone());
             insp.set_on_spawn(Rc::new(move |win, cx| {
                 if let Some(ws) = ws_weak.upgrade() {
                     ws.update(cx, |this, cx| {
@@ -383,34 +582,221 @@ impl EditorWorkspace {
         }
     }
 
+    /// Opens an asset in its matching editor tab, focusing an existing tab if possible.
     pub fn open_asset_editor(&mut self, handle: u64, cx: &mut Context<Self>) {
         if handle == 0 {
             return;
+        }
+        let asset_info = self.engine.borrow().asset_info_by_handle(handle);
+        if let Some((ref path_or_name, ref typ)) = asset_info {
+            if typ.eq_ignore_ascii_case("Prefab")
+                || path_or_name.to_ascii_lowercase().ends_with(".ixprefab")
+            {
+                if self.engine.borrow_mut().prefab_enter_isolation(handle) {
+                    *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
+                    self.cached_prefab_isolation =
+                        read_prefab_isolation_tuple(&self.engine.borrow());
+                    *self.inspector_target.borrow_mut() = InspectorTarget::None;
+                    if let Some(id) = self.inspector_panel_id() {
+                        self.active_workspace_mut().root.focus_panel(id);
+                    }
+                    cx.notify();
+                } else {
+                    log::warn!("Failed to enter Prefab Isolation Mode for handle {handle}");
+                }
+                return;
+            }
         }
         if !self.engine.borrow().asset_editor_open(handle) {
             log::warn!("Failed to open asset editor for handle {handle}");
             return;
         }
-        if !self.asset_editors.contains_key(&handle) {
+        if !self.asset_editors.borrow().contains_key(&handle) {
             let eng = self.engine.clone();
             let ov = self.overlay.clone();
-            let ent = cx.new(|_| AssetEditorPanel::new(handle, eng, ov));
-            self.asset_editors.insert(handle, ent);
+            let tgt = self.inspector_target.clone();
+            let ent = cx.new(|_| {
+                let mut p = AssetEditorPanel::new(handle, eng, ov);
+                p.set_inspector_target(tgt);
+                p
+            });
+            self.asset_editors.borrow_mut().insert(handle, ent);
         }
         self.active_workspace_mut()
             .root
             .open_tab_with(PanelId::Viewport, PanelId::AssetEditor(handle));
+        *self.inspector_target.borrow_mut() = InspectorTarget::AssetEditor(handle);
+        if asset_info
+            .as_ref()
+            .is_some_and(|(_, t)| t == "SkeletalAnimation" || t == "AnimationMontage")
+        {
+            self.last_anim_timeline_handle = Some(handle);
+            self.anim_timeline_panel.update(cx, |tl, cx| {
+                tl.set_target_handle(Some(handle));
+                cx.notify();
+            });
+            let has_tl = self
+                .active_workspace()
+                .root
+                .contains_panel(PanelId::AnimTimeline)
+                || self.floating_windows.contains_key(&PanelId::AnimTimeline);
+            if !has_tl {
+                let ws = self.active_workspace_mut();
+                let mut next_gid = ws.root.max_group_id() + 1;
+                if let Some(vp_gid) = ws.root.group_id_for_panel(PanelId::Viewport) {
+                    ws.root.insert_into_group(
+                        PanelId::AnimTimeline,
+                        vp_gid,
+                        DockDropZone::Bottom,
+                        &mut next_gid,
+                    );
+                } else {
+                    ws.root.dock_at_root(
+                        PanelId::AnimTimeline,
+                        DockDropZone::Bottom,
+                        &mut next_gid,
+                    );
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Returns the visible Inspector panel identifier, if one is docked.
+    pub(crate) fn inspector_panel_id(&self) -> Option<PanelId> {
+        let mut panels = Vec::new();
+        self.active_workspace().root.collect_panels(&mut panels);
+        panels
+            .into_iter()
+            .find(|p| matches!(p, PanelId::Inspector(_)))
+            .or_else(|| {
+                self.floating_windows
+                    .keys()
+                    .copied()
+                    .find(|p| matches!(p, PanelId::Inspector(_)))
+            })
+    }
+
+    /// Resolves a panel's current title, including live asset-editor names.
+    pub(crate) fn panel_title_for(&self, panel: PanelId, cx: &App) -> String {
+        match panel {
+            PanelId::AssetEditor(h) => {
+                if let Some(ed) = self.asset_editors.borrow().get(&h) {
+                    let p = ed.read(cx);
+                    if p.last_dirty {
+                        format!("{} *", p.last_name)
+                    } else {
+                        p.last_name.clone()
+                    }
+                } else {
+                    panel.title()
+                }
+            }
+            _ => panel.title(),
+        }
+    }
+
+    /// Opens a panel in a detached window while preserving its dock origin.
+    pub(crate) fn float_panel(
+        &mut self,
+        panel: PanelId,
+        cursor_in_parent: Option<Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(existing) = self.floating_windows.get(&panel).copied() {
+            let _ = existing.update(cx, |_, win, _| win.activate_window());
+            return;
+        }
+        if self.active_workspace().root.panel_count() <= 1
+            && self.active_workspace().root.contains_panel(panel)
+        {
+            return;
+        }
+
+        if let Some(origin) = self.active_workspace().root.capture_dock_origin(panel) {
+            self.last_dock_origins.insert(panel, origin);
+        }
+        self.active_workspace_mut().root.remove_panel(panel);
+        self.active_workspace_mut().root.prune();
+
+        let (default_w, default_h) = match panel {
+            PanelId::AssetEditor(_) | PanelId::GameViewport | PanelId::Viewport => {
+                (1080.0_f32, 700.0_f32)
+            }
+            PanelId::ContentBrowser(_) | PanelId::Console => (760.0_f32, 460.0_f32),
+            _ => (420.0_f32, 680.0_f32),
+        };
+        let parent_b = window.bounds();
+        let origin = if let Some(p) = cursor_in_parent {
+            gpui::point(
+                parent_b.origin.x + p.x - px(default_w * 0.25),
+                parent_b.origin.y + p.y - px(16.0),
+            )
+        } else {
+            gpui::point(
+                parent_b.origin.x + (parent_b.size.width - px(default_w)) * 0.5,
+                parent_b.origin.y + (parent_b.size.height - px(default_h)) * 0.5,
+            )
+        };
+        let bounds = Bounds::new(origin, size(px(default_w), px(default_h)));
+
+        let ws_entity = cx.entity().clone();
+        let ov = self.overlay.clone();
+        let redock = self.pending_redock.clone();
+        let closed = self.pending_float_closed.clone();
+        let title = panel.title();
+
+        let open_task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(title.into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                kind: WindowKind::Normal,
+                ..Default::default()
+            },
+            move |_, cx| {
+                cx.new(|cx| FloatingPanelWindow::new(panel, ws_entity, ov, redock, closed, cx))
+            },
+        );
+        cx.spawn(async move |ws_weak, cx| {
+            if let Ok(win_handle) = open_task.await {
+                let _ = ws_weak.update(cx, |this, cx| {
+                    this.floating_windows.insert(panel, win_handle);
+                    cx.notify();
+                });
+            } else {
+                let _ = ws_weak.update(cx, |this, cx| {
+                    let ws = this.active_workspace_mut();
+                    if !ws.root.contains_panel(panel) {
+                        ws.root.add_panel_fallback(panel);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         cx.notify();
     }
 
     fn close_asset_editor_tab(&mut self, handle: u64, save: bool, cx: &mut Context<Self>) {
         self.engine.borrow().asset_editor_close(handle, save);
-        self.asset_editors.remove(&handle);
+        self.asset_editors.borrow_mut().remove(&handle);
+        if let Some(win_handle) = self.floating_windows.remove(&PanelId::AssetEditor(handle)) {
+            let _ = win_handle.update(cx, |_, w, _| w.remove_window());
+        }
         self.active_workspace_mut()
             .root
             .remove_panel(PanelId::AssetEditor(handle));
         self.active_workspace_mut().root.prune();
         self.pending_close_asset = None;
+        if matches!(&*self.inspector_target.borrow(), InspectorTarget::AssetEditor(h) if *h == handle)
+        {
+            *self.inspector_target.borrow_mut() = InspectorTarget::None;
+        }
         cx.notify();
     }
 
@@ -418,13 +804,17 @@ impl EditorWorkspace {
         fn find_active(node: &DockNode) -> Option<u64> {
             match node {
                 DockNode::Tabs { tabs, active, .. } => {
-                    if let Some(PanelId::AssetEditor(h)) = tabs.get((*active).min(tabs.len().saturating_sub(1))) {
+                    if let Some(PanelId::AssetEditor(h)) =
+                        tabs.get((*active).min(tabs.len().saturating_sub(1)))
+                    {
                         Some(*h)
                     } else {
                         None
                     }
                 }
-                DockNode::Split { children, .. } => children.iter().find_map(|c| find_active(&c.node)),
+                DockNode::Split { children, .. } => {
+                    children.iter().find_map(|c| find_active(&c.node))
+                }
             }
         }
         find_active(&self.active_workspace().root)
@@ -453,17 +843,59 @@ impl EditorWorkspace {
                 handles.push(inp.read(cx).focus_handle.clone());
             }
         }
-        handles.into_iter().any(|fh| fh.is_focused(window))
+        handles.into_iter().any(|fh| fh.is_focused(window)) || is_global_numeric_focused(window, cx)
     }
 
-    fn tick_frame(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn tick_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.next_frame_scheduled = false;
         if self.closing {
             return;
+        }
+        {
+            let weak = cx.entity().downgrade();
+            self.next_frame_scheduled = true;
+            window.on_next_frame(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| this.tick_frame(window, cx));
+            });
         }
 
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32();
         self.last_tick = now;
+
+        let overlay_rev = self.overlay.borrow().revision;
+        if overlay_rev != self.last_overlay_revision {
+            self.last_overlay_revision = overlay_rev;
+            notify_overlay_views(cx);
+        }
+
+        // Reconcile floating window dock-backs / closures
+        let redock_list: Vec<PanelId> = self.pending_redock.borrow_mut().drain(..).collect();
+        let had_redock = !redock_list.is_empty();
+        for panel in redock_list {
+            self.floating_windows.remove(&panel);
+            let origin_opt = self.last_dock_origins.remove(&panel);
+            let ws = self.active_workspace_mut();
+            if !ws.root.contains_panel(panel) {
+                if let Some(origin) = origin_opt {
+                    let mut next_gid = ws.root.max_group_id() + 1;
+                    ws.root.restore_dock_origin(panel, &origin, &mut next_gid);
+                } else {
+                    ws.root.add_panel_fallback(panel);
+                }
+            }
+            ws.root.focus_panel(panel);
+        }
+        let closed_floats: Vec<PanelId> =
+            self.pending_float_closed.borrow_mut().drain(..).collect();
+        let had_closed_float = !closed_floats.is_empty();
+        for panel in closed_floats {
+            self.floating_windows.remove(&panel);
+            if let PanelId::AssetEditor(h) = panel {
+                self.engine.borrow().asset_editor_close(h, false);
+                self.asset_editors.borrow_mut().remove(&h);
+            }
+        }
 
         let is_dragging_splitter = self.active_splitter_drag.is_some();
         if let Some((rw, rh)) = self
@@ -473,7 +905,11 @@ impl EditorWorkspace {
             self.engine.borrow_mut().resize(rw, rh);
         }
 
-        let game_vp_open = self.active_workspace().root.contains_panel(PanelId::GameViewport);
+        let game_vp_open = self
+            .active_workspace()
+            .root
+            .contains_panel(PanelId::GameViewport)
+            || self.floating_windows.contains_key(&PanelId::GameViewport);
         self.engine.borrow().game_viewport_set_active(game_vp_open);
         if game_vp_open {
             if let Some((gw, gh)) = self
@@ -484,9 +920,9 @@ impl EditorWorkspace {
             }
         }
 
-        let (surface_opt, hierarchy_dirty, selected_opt) = self.engine.borrow_mut().tick(dt);
-        if surface_opt.is_some() {
-            self.shared_surface = surface_opt;
+        let tick_res = self.engine.borrow_mut().tick(dt);
+        if tick_res.surface.is_some() {
+            self.shared_surface = tick_res.surface;
         }
         if game_vp_open {
             if let Some(gs) = self.engine.borrow().game_viewport_shared_surface() {
@@ -495,7 +931,7 @@ impl EditorWorkspace {
         } else {
             self.game_shared_surface = None;
         }
-        if let Some(uuid) = selected_opt {
+        if let Some(uuid) = tick_res.selected_entity {
             *self.inspector_target.borrow_mut() = if uuid == 0 {
                 InspectorTarget::None
             } else {
@@ -503,31 +939,269 @@ impl EditorWorkspace {
             };
         }
 
-        let rev = self.engine.borrow().scene_revision();
-        let revision_changed = rev != self.last_scene_revision;
-        let current_proj = self.engine.borrow().project_directory();
-        let project_changed = current_proj != self.last_project_dir;
+        let mut had_reveal = false;
+        let reveal_opt = self.overlay.borrow_mut().pending_reveal_asset.take();
+        if let Some(reveal_handle) = reveal_opt {
+            let abs_opt = self.engine.borrow().project_asset_abs_path(reveal_handle);
+            if let Some(abs_path) = abs_opt {
+                if !self
+                    .active_workspace_mut()
+                    .root
+                    .focus_panel(PanelId::ContentBrowser(0))
+                {
+                    self.active_workspace_mut()
+                        .root
+                        .add_panel_fallback(PanelId::ContentBrowser(0));
+                }
+                let cb = self.ensure_content_browser(0, cx);
+                cb.update(cx, |panel, cx| panel.reveal_asset_path(abs_path, cx));
+                had_reveal = true;
+            }
+        }
 
-        if hierarchy_dirty || revision_changed || self.engine.borrow().scene_state() != SceneState::Edit
-        {
-            self.last_scene_revision = rev;
-            self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+        let mut had_timeline = false;
+        if std::mem::take(&mut self.overlay.borrow_mut().pending_open_timeline) {
+            if let Some(win_handle) = self.floating_windows.get(&PanelId::AnimTimeline).copied() {
+                let _ = win_handle.update(cx, |_, win, _| {
+                    win.activate_window();
+                });
+            } else if !self
+                .active_workspace_mut()
+                .root
+                .focus_panel(PanelId::AnimTimeline)
+            {
+                let ws = self.active_workspace_mut();
+                let mut next_gid = ws.root.max_group_id() + 1;
+                if let Some(vp_gid) = ws.root.group_id_for_panel(PanelId::Viewport) {
+                    ws.root.insert_into_group(
+                        PanelId::AnimTimeline,
+                        vp_gid,
+                        DockDropZone::Bottom,
+                        &mut next_gid,
+                    );
+                } else {
+                    ws.root.dock_at_root(
+                        PanelId::AnimTimeline,
+                        DockDropZone::Bottom,
+                        &mut next_gid,
+                    );
+                }
+            }
+            had_timeline = true;
+        }
+
+        let (rev, current_proj, scene_state, toolbar_state) = {
+            let eng = self.engine.borrow();
+            (
+                eng.scene_revision(),
+                eng.project_directory(),
+                eng.scene_state(),
+                (
+                    eng.nav_mode,
+                    eng.gizmo_op,
+                    eng.snap_enabled,
+                    eng.can_undo(),
+                    eng.can_redo(),
+                ),
+            )
+        };
+        let revision_changed = rev != self.last_scene_revision;
+        let project_changed = current_proj != self.last_project_dir;
+        let toolbar_changed = toolbar_state != self.last_toolbar_state;
+        if toolbar_changed {
+            self.last_toolbar_state = toolbar_state;
+        }
+
+        let play_sync_due = scene_state != SceneState::Edit
+            && now.duration_since(self.last_play_sync) >= Duration::from_millis(160);
+        let hierarchy_dirty = self.engine.borrow().take_hierarchy_dirty();
+        if revision_changed || hierarchy_dirty || play_sync_due {
+            if revision_changed {
+                self.last_scene_revision = rev;
+                self.cached_prefab_isolation = read_prefab_isolation_tuple(&self.engine.borrow());
+            }
+            if play_sync_due {
+                self.last_play_sync = now;
+            }
+            *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
         }
         if project_changed {
             self.last_project_dir = current_proj;
             self.sync_all_content_browsers(cx);
         }
 
-        if revision_changed || hierarchy_dirty || selected_opt.is_some() {
+        let status_poll_due = tick_res.fps_updated
+            || revision_changed
+            || project_changed
+            || self.last_engine_busy
+            || self.last_gi_baking
+            || now.duration_since(self.last_status_poll) >= Duration::from_millis(250);
+        let mut asset_count_changed = false;
+        if status_poll_due {
+            self.last_status_poll = now;
+            let (eng_status, gi_status, fps, vsync, count_changed) = {
+                let eng = self.engine.borrow();
+                let live_fps = eng.last_fps();
+                (
+                    eng.engine_status_json(),
+                    eng.gi_status_json(),
+                    if live_fps > 0.1 { live_fps } else { eng.fps },
+                    eng.is_vsync(),
+                    eng.sync_asset_registry_if_count_changed(),
+                )
+            };
+            asset_count_changed = count_changed;
+            self.last_engine_busy = eng_status
+                .get("isLoading")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                || eng_status
+                    .get("workerBusy")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            self.last_gi_baking = gi_status
+                .get("isBaking")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let entity_count = count_entities_in_tree(&self.hierarchy_cache.borrow());
+            self.status_bar_panel.update(cx, |sb, cx| {
+                sb.sync_snapshot(entity_count, fps, vsync, eng_status, Some(gi_status), cx);
+            });
+        }
+
+        if tick_res.logs_changed {
+            self.last_logs_revision = self.engine.borrow().logs_revision;
             self.console_panel.update(cx, |_, cx| cx.notify());
+        }
+
+        let stats_poll_due = now.duration_since(self.last_stats_poll) >= Duration::from_millis(250);
+        if stats_poll_due {
+            self.last_stats_poll = now;
+        }
+
+        let hierarchy_needs_update = revision_changed
+            || hierarchy_dirty
+            || play_sync_due
+            || tick_res.selected_entity.is_some()
+            || project_changed;
+        if hierarchy_needs_update {
             self.hierarchy_panel.update(cx, |_, cx| cx.notify());
             for insp in self.inspectors.values() {
                 insp.update(cx, |_, cx| cx.notify());
             }
         }
+        if project_changed || asset_count_changed {
+            self.asset_registry_panel.update(cx, |_, cx| cx.notify());
+        }
 
-        self.viewport_panel.update(cx, |_, cx| cx.notify());
-        cx.notify();
+        if revision_changed || (stats_poll_due && self.scene_renderer_panel.read(cx).is_stats_tab())
+        {
+            self.scene_renderer_panel.update(cx, |_, cx| cx.notify());
+        }
+
+        let network_open = self
+            .active_workspace()
+            .root
+            .contains_panel(PanelId::Network)
+            || self.floating_windows.contains_key(&PanelId::Network);
+        if network_open && stats_poll_due {
+            self.network_panel.update(cx, |_, cx| cx.notify());
+        }
+
+        let prefab_iso = self.cached_prefab_isolation.clone();
+        self.viewport_panel.update(cx, |vp, cx| {
+            vp.set_frame_state(tick_res.surface, prefab_iso);
+            cx.notify();
+        });
+        if game_vp_open {
+            let gs = self.game_shared_surface;
+            self.game_viewport_panel.update(cx, |gv, cx| {
+                gv.set_shared_surface(gs);
+                cx.notify();
+            });
+        }
+
+        let active_ae = self.active_asset_editor_handle();
+        let ae_list: Vec<(u64, Entity<AssetEditorPanel>)> = {
+            let map = self.asset_editors.borrow();
+            map.iter()
+                .filter(|(h, _)| {
+                    Some(**h) == active_ae
+                        || self
+                            .floating_windows
+                            .contains_key(&PanelId::AssetEditor(**h))
+                })
+                .map(|(h, ent)| (*h, ent.clone()))
+                .collect()
+        };
+        for (_, ae) in &ae_list {
+            ae.update(cx, |_, cx| cx.notify());
+        }
+        let tl_open = self
+            .active_workspace()
+            .root
+            .contains_panel(PanelId::AnimTimeline)
+            || self.floating_windows.contains_key(&PanelId::AnimTimeline);
+        if tl_open && !ae_list.is_empty() && stats_poll_due {
+            self.anim_timeline_panel.update(cx, |_, cx| cx.notify());
+        }
+
+        let thumb_poll_due = now.duration_since(self.last_thumb_poll) >= Duration::from_millis(150);
+        if thumb_poll_due {
+            self.last_thumb_poll = now;
+        }
+        let cb_list: Vec<_> = self.content_browsers.values().cloned().collect();
+        for cb in cb_list {
+            if project_changed {
+                cb.update(cx, |p, cx| {
+                    p.set_allow_thumb_poll(true);
+                    cx.notify();
+                });
+            } else if thumb_poll_due && cb.read(cx).has_pending_thumbnails() {
+                cb.update(cx, |p, cx| {
+                    p.set_allow_thumb_poll(true);
+                    cx.notify();
+                });
+            }
+        }
+
+        let float_entries: Vec<(PanelId, WindowHandle<FloatingPanelWindow>)> = self
+            .floating_windows
+            .iter()
+            .map(|(p, h)| (*p, *h))
+            .collect();
+        for (panel, fh) in float_entries {
+            let should_notify = match panel {
+                PanelId::Viewport => true,
+                PanelId::GameViewport => game_vp_open,
+                PanelId::Console => tick_res.logs_changed,
+                PanelId::Hierarchy | PanelId::Inspector(_) => hierarchy_needs_update,
+                PanelId::AssetRegistry => project_changed || asset_count_changed,
+                PanelId::SceneRenderer => {
+                    revision_changed
+                        || (stats_poll_due && self.scene_renderer_panel.read(cx).is_stats_tab())
+                }
+                PanelId::Network => stats_poll_due,
+                PanelId::AnimTimeline => !ae_list.is_empty() && stats_poll_due,
+                PanelId::AssetEditor(_) => true,
+                PanelId::ContentBrowser(_) => project_changed,
+            };
+            if should_notify {
+                let _ = fh.update(cx, |_, _, cx| cx.notify());
+            }
+        }
+
+        if had_redock
+            || had_closed_float
+            || had_reveal
+            || had_timeline
+            || revision_changed
+            || project_changed
+            || toolbar_changed
+            || tick_res.gizmo_changed
+        {
+            cx.notify();
+        }
     }
 
     fn create_light_entity(&mut self, name: &str, comp_id: i32) {
@@ -542,18 +1216,19 @@ impl EditorWorkspace {
         if let Some(uid) = new_id {
             *self.inspector_target.borrow_mut() = InspectorTarget::Entity(uid);
         }
-        self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+        *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
     }
 
     fn execute_command(&mut self, cmd: MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.borrow_mut().close_context_menu();
         *self.active_top_menu.borrow_mut() = None;
+        notify_overlay_views(cx);
 
         match cmd {
             MenuCommand::NewScene => {
                 self.engine.borrow_mut().scene_new();
                 *self.inspector_target.borrow_mut() = InspectorTarget::None;
-                self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             }
             MenuCommand::OpenScene => {
                 let initial_dir = self
@@ -574,11 +1249,10 @@ impl EditorWorkspace {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
                             let _ = this.update(cx, |ws, cx| {
-                                ws.engine
-                                    .borrow_mut()
-                                    .scene_open(&path.to_string_lossy());
+                                ws.engine.borrow_mut().scene_open(&path.to_string_lossy());
                                 *ws.inspector_target.borrow_mut() = InspectorTarget::None;
-                                ws.hierarchy_cache = ws.engine.borrow().scene_hierarchy();
+                                *ws.hierarchy_cache.borrow_mut() =
+                                    ws.engine.borrow().scene_hierarchy();
                                 cx.notify();
                             });
                         }
@@ -603,9 +1277,7 @@ impl EditorWorkspace {
                 cx.spawn(async move |this, cx| match rx.await {
                     Ok(Ok(Some(path))) => {
                         let _ = this.update(cx, |ws, cx| {
-                            ws.engine
-                                .borrow()
-                                .scene_save_as(&path.to_string_lossy());
+                            ws.engine.borrow().scene_save_as(&path.to_string_lossy());
                             cx.notify();
                         });
                     }
@@ -637,7 +1309,8 @@ impl EditorWorkspace {
                                 log::info!("New project '{}' in '{}' -> {}", name, parent, ok);
                                 *ws.inspector_target.borrow_mut() = InspectorTarget::None;
                                 ws.sync_all_content_browsers(cx);
-                                ws.hierarchy_cache = ws.engine.borrow().scene_hierarchy();
+                                *ws.hierarchy_cache.borrow_mut() =
+                                    ws.engine.borrow().scene_hierarchy();
                                 cx.notify();
                             });
                         }
@@ -664,12 +1337,15 @@ impl EditorWorkspace {
                                 log::info!("Open project '{}' -> {}", path_str, ok);
                                 *ws.inspector_target.borrow_mut() = InspectorTarget::None;
                                 ws.sync_all_content_browsers(cx);
-                                ws.hierarchy_cache = ws.engine.borrow().scene_hierarchy();
-                                ws.layout =
-                                    load_editor_layout(ws.engine.borrow().project_directory().as_deref());
+                                *ws.hierarchy_cache.borrow_mut() =
+                                    ws.engine.borrow().scene_hierarchy();
+                                ws.layout = load_editor_layout(
+                                    ws.engine.borrow().project_directory().as_deref(),
+                                );
                                 Self::sanitize_layout(&mut ws.layout);
                                 if let Some(proj) = ws.engine.borrow().project_directory() {
-                                    let _ = load_and_apply_editor_states(&proj, &ws.engine.borrow());
+                                    let _ =
+                                        load_and_apply_editor_states(&proj, &ws.engine.borrow());
                                     let _ = ws.engine.borrow().load_game_settings();
                                 }
                                 cx.notify();
@@ -690,38 +1366,43 @@ impl EditorWorkspace {
                 self.engine.borrow_mut().project_close();
                 *self.inspector_target.borrow_mut() = InspectorTarget::None;
                 self.sync_all_content_browsers(cx);
-                self.hierarchy_cache.clear();
+                self.hierarchy_cache.borrow_mut().clear();
                 window.set_window_title("Ignite Editor");
             }
             MenuCommand::Exit => {
                 self.persist_all_state(Some(window));
                 self.closing = true;
+                for (_, wh) in self.floating_windows.drain() {
+                    let _ = wh.update(cx, |_, w, _| w.remove_window());
+                }
                 cx.quit();
             }
             MenuCommand::Undo => {
                 self.engine.borrow().undo();
-                self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             }
             MenuCommand::Redo => {
                 self.engine.borrow().redo();
-                self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             }
             MenuCommand::Duplicate => {
-                let sel = self.engine.borrow().selected_entity;
-                if let Some(uid) = sel {
-                    if let Some(new_id) = self.engine.borrow_mut().duplicate_entity(uid) {
-                        *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
-                        self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
-                    }
+                let selected = self.engine.borrow().selected_entities();
+                if let Some(new_id) = self
+                    .engine
+                    .borrow_mut()
+                    .duplicate_entities(&selected)
+                    .last()
+                    .copied()
+                {
+                    *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
+                    *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
                 }
             }
             MenuCommand::DeleteSelected => {
-                let sel = self.engine.borrow().selected_entity;
-                if let Some(uid) = sel {
-                    if self.engine.borrow_mut().delete_entity(uid) {
-                        *self.inspector_target.borrow_mut() = InspectorTarget::None;
-                        self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
-                    }
+                let selected = self.engine.borrow().selected_entities();
+                if self.engine.borrow_mut().delete_entities(&selected) {
+                    *self.inspector_target.borrow_mut() = InspectorTarget::None;
+                    *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
                 }
             }
             MenuCommand::ToggleVsync => {
@@ -731,11 +1412,17 @@ impl EditorWorkspace {
             MenuCommand::ToggleHierarchy => self.toggle_panel(PanelId::Hierarchy),
             MenuCommand::ToggleInspector => self.toggle_panel(PanelId::Inspector(0)),
             MenuCommand::ToggleBottom => {
-                if self.active_workspace().root.contains_panel(PanelId::ContentBrowser(0)) {
+                if self
+                    .active_workspace()
+                    .root
+                    .contains_panel(PanelId::ContentBrowser(0))
+                {
                     self.active_workspace_mut()
                         .root
                         .remove_panel(PanelId::ContentBrowser(0));
-                    self.active_workspace_mut().root.remove_panel(PanelId::Console);
+                    self.active_workspace_mut()
+                        .root
+                        .remove_panel(PanelId::Console);
                     self.active_workspace_mut().root.prune();
                 } else {
                     self.active_workspace_mut()
@@ -747,14 +1434,22 @@ impl EditorWorkspace {
                 }
             }
             MenuCommand::ShowContentBrowser => {
-                if !self.active_workspace_mut().root.focus_panel(PanelId::ContentBrowser(0)) {
+                if !self
+                    .active_workspace_mut()
+                    .root
+                    .focus_panel(PanelId::ContentBrowser(0))
+                {
                     self.active_workspace_mut()
                         .root
                         .add_panel_fallback(PanelId::ContentBrowser(0));
                 }
             }
             MenuCommand::ShowConsole => {
-                if !self.active_workspace_mut().root.focus_panel(PanelId::Console) {
+                if !self
+                    .active_workspace_mut()
+                    .root
+                    .focus_panel(PanelId::Console)
+                {
                     self.active_workspace_mut()
                         .root
                         .add_panel_fallback(PanelId::Console);
@@ -763,7 +1458,12 @@ impl EditorWorkspace {
             MenuCommand::TogglePanel(panel) => self.toggle_panel(panel),
             MenuCommand::AddInspector => {
                 let next_slot = (0..=15u8)
-                    .find(|s| !self.active_workspace().root.contains_panel(PanelId::Inspector(*s)))
+                    .find(|s| {
+                        !self
+                            .active_workspace()
+                            .root
+                            .contains_panel(PanelId::Inspector(*s))
+                    })
                     .unwrap_or(1);
                 let panel = PanelId::Inspector(next_slot);
                 let _ = self.ensure_inspector(next_slot, cx);
@@ -881,10 +1581,46 @@ impl EditorWorkspace {
         cx.notify();
     }
 
+    /// Commits outstanding Inspector number edits before routing other input.
+    pub(crate) fn commit_inspector_numeric_edits(&self, cx: &mut App) {
+        let insp_list: Vec<_> = self.inspectors.values().cloned().collect();
+        for insp in insp_list {
+            insp.update(cx, |ip, cx| {
+                let _ = ip.commit_numeric_edit(cx);
+            });
+        }
+    }
+
+    /// Routes a root-window pointer move to an active Inspector scrub.
+    pub(crate) fn handle_inspector_scrub_move(&self, ev: &MouseMoveEvent, cx: &mut App) {
+        let insp_list: Vec<_> = self
+            .inspectors
+            .values()
+            .filter(|insp| insp.read(cx).is_scrubbing())
+            .cloned()
+            .collect();
+        for insp in insp_list {
+            insp.update(cx, |ip, cx| ip.handle_root_mouse_move(ev, cx));
+        }
+    }
+
+    /// Ends an Inspector scrub when the root window receives mouse-up.
+    pub(crate) fn handle_inspector_scrub_up(&self, window: &mut Window, cx: &mut App) {
+        let insp_list: Vec<_> = self.inspectors.values().cloned().collect();
+        for insp in insp_list {
+            insp.update(cx, |ip, cx| {
+                let _ = ip.handle_root_mouse_up(window, cx);
+            });
+        }
+    }
+
     fn toggle_panel(&mut self, panel: PanelId) {
         if panel == PanelId::Viewport && self.active_workspace().root.contains_panel(panel) {
             // Keep main Viewport open via View menu only if adding, or allow focus
             self.active_workspace_mut().root.focus_panel(panel);
+            return;
+        }
+        if self.floating_windows.contains_key(&panel) {
             return;
         }
         if self.active_workspace().root.contains_panel(panel) {
@@ -921,6 +1657,7 @@ impl EditorWorkspace {
             }
             if self.overlay.borrow_mut().dismiss_top() {
                 *self.active_top_menu.borrow_mut() = None;
+                notify_overlay_views(cx);
                 cx.notify();
                 return;
             }
@@ -937,33 +1674,33 @@ impl EditorWorkspace {
 
         if mods.control && key == "z" && !self.is_text_input_focused(window, cx) {
             if let Some(ah) = self.active_asset_editor_handle() {
-                if let Some(ed) = self.asset_editors.get(&ah).cloned() {
+                if let Some(ed) = self.asset_editors.borrow().get(&ah).cloned() {
                     ed.update(cx, |p, cx| p.trigger_undo(cx));
                     cx.notify();
                     return;
                 }
             }
             self.engine.borrow().undo();
-            self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+            *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             cx.notify();
             return;
         }
         if mods.control && key == "y" && !self.is_text_input_focused(window, cx) {
             if let Some(ah) = self.active_asset_editor_handle() {
-                if let Some(ed) = self.asset_editors.get(&ah).cloned() {
+                if let Some(ed) = self.asset_editors.borrow().get(&ah).cloned() {
                     ed.update(cx, |p, cx| p.trigger_redo(cx));
                     cx.notify();
                     return;
                 }
             }
             self.engine.borrow().redo();
-            self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+            *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             cx.notify();
             return;
         }
         if mods.control && key == "s" {
             if let Some(ah) = self.active_asset_editor_handle() {
-                if let Some(ed) = self.asset_editors.get(&ah).cloned() {
+                if let Some(ed) = self.asset_editors.borrow().get(&ah).cloned() {
                     ed.update(cx, |p, cx| p.trigger_save(cx));
                     cx.notify();
                     return;
@@ -975,13 +1712,17 @@ impl EditorWorkspace {
             return;
         }
         if mods.control && key == "d" && !self.is_text_input_focused(window, cx) {
-            let sel = self.engine.borrow().selected_entity;
-            if let Some(uid) = sel {
-                if let Some(new_id) = self.engine.borrow_mut().duplicate_entity(uid) {
-                    *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
-                    self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
-                    cx.notify();
-                }
+            let selected = self.engine.borrow().selected_entities();
+            if let Some(new_id) = self
+                .engine
+                .borrow_mut()
+                .duplicate_entities(&selected)
+                .last()
+                .copied()
+            {
+                *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
+                *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
+                cx.notify();
             }
             return;
         }
@@ -1000,10 +1741,21 @@ impl EditorWorkspace {
                 || cam_dragging
                 || matches!(
                     key,
-                    "w" | "a" | "s" | "d" | "shift" | "lshift" | "control" | "lctrl" | "alt" | "lalt" | "space"
+                    "w" | "a"
+                        | "s"
+                        | "d"
+                        | "shift"
+                        | "lshift"
+                        | "control"
+                        | "lctrl"
+                        | "alt"
+                        | "lalt"
+                        | "space"
                 )
             {
-                self.engine.borrow().inject_key(sdl_code, true, mod_mask, false);
+                self.engine
+                    .borrow()
+                    .inject_key(sdl_code, true, mod_mask, false);
             }
         }
         if nav_mode == 1 && cam_dragging {
@@ -1033,8 +1785,15 @@ impl EditorWorkspace {
                     cx.notify();
                 }
                 "f" => {
-                    if !self.engine.borrow().focus_selected_entity() {
-                        self.engine.borrow().focus_on_position([0.0, 0.0, 0.0]);
+                    if let Some(ah) = self.active_asset_editor_handle() {
+                        // Frame the previewed asset by its AABB.
+                        self.engine.borrow().asset_editor_action(
+                            ah,
+                            "focus_preview",
+                            &serde_json::json!({}),
+                        );
+                    } else {
+                        self.engine.borrow().focus_selected_entity();
                     }
                     cx.notify();
                 }
@@ -1057,13 +1816,11 @@ impl EditorWorkspace {
                     cx.notify();
                 }
                 "delete" => {
-                    let sel = self.engine.borrow().selected_entity;
-                    if let Some(uid) = sel {
-                        if self.engine.borrow_mut().delete_entity(uid) {
-                            *self.inspector_target.borrow_mut() = InspectorTarget::None;
-                            self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
-                            cx.notify();
-                        }
+                    let selected = self.engine.borrow().selected_entities();
+                    if self.engine.borrow_mut().delete_entities(&selected) {
+                        *self.inspector_target.borrow_mut() = InspectorTarget::None;
+                        *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
+                        cx.notify();
                     }
                 }
                 _ => {}
@@ -1071,301 +1828,75 @@ impl EditorWorkspace {
         }
     }
 
-    fn on_global_key_up(
-        &mut self,
-        ev: &KeyUpEvent,
-        window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
+    fn on_global_key_up(&mut self, ev: &KeyUpEvent, window: &mut Window, _cx: &mut Context<Self>) {
         if self.is_modal_active() || self.is_text_input_focused(window, _cx) {
             return;
         }
         let key = ev.keystroke.key.as_str();
         if let Some(sdl_code) = gpui_key_to_sdl(key) {
             let mod_mask = gpui_mods_to_sdl(&ev.keystroke.modifiers);
-            self.engine.borrow().inject_key(sdl_code, false, mod_mask, false);
+            self.engine
+                .borrow()
+                .inject_key(sdl_code, false, mod_mask, false);
         }
     }
 
-    fn render_workspace_strip(&self, cx: &mut Context<Self>) -> AnyElement {
-        let active_idx = self.layout.active_workspace;
-        let ws_count = self.layout.workspaces.len();
-        let ws_entity = cx.entity().clone();
-
-        div()
-            .h(px(WORKSPACE_BAR_H))
-            .w_full()
-            .px_2()
-            .bg(c(BG))
-            .border_b_1()
-            .border_color(c(BORDER_SUBTLE))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .children(self.layout.workspaces.iter().enumerate().map(|(idx, ws)| {
-                        let is_active = idx == active_idx;
-                        let name = ws.name.clone();
-                        let ws_name_ctx = name.clone();
-                        let ws_ent_ctx = ws_entity.clone();
-                        let ov_ctx = self.overlay.clone();
-
-                        div()
-                            .id(("ws-tab", idx))
-                            .h(px(20.0))
-                            .px_2()
-                            .rounded(px(RADIUS_SM))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .text_size(font_xs())
-                            .cursor_pointer()
-                            .bg(c(if is_active { SURFACE } else { BG }))
-                            .border_1()
-                            .border_color(c(if is_active { BORDER_STRONG } else { BORDER_SUBTLE }))
-                            .text_color(c(if is_active { TEXT } else { TEXT_MUTED }))
-                            .hover(|s| {
-                                if is_active {
-                                    s
-                                } else {
-                                    s.bg(c(BTN_BG)).text_color(c(TEXT_SECONDARY))
-                                }
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.layout.active_workspace = idx;
-                                cx.notify();
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                move |ev: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    let w_ren = ws_ent_ctx.clone();
-                                    let o_ren = ov_ctx.clone();
-                                    let n_ren = ws_name_ctx.clone();
-                                    let w_dup = ws_ent_ctx.clone();
-                                    let w_rst = ws_ent_ctx.clone();
-                                    let w_wide = ws_ent_ctx.clone();
-                                    let w_cls = ws_ent_ctx.clone();
-
-                                    let items = vec![
-                                        MenuItem::action("Rename Workspace...", move |win, cx| {
-                                            let w_ren_m = w_ren.clone();
-                                            let modal = ModalState::prompt(
-                                                "Rename Workspace",
-                                                "Enter workspace tab name:",
-                                                "Workspace name",
-                                                n_ren.clone(),
-                                                "Rename",
-                                                move |new_name, _, cx| {
-                                                    let clean = new_name.trim();
-                                                    if !clean.is_empty() {
-                                                        w_ren_m.update(cx, |this, cx| {
-                                                            if let Some(w) = this
-                                                                .layout
-                                                                .workspaces
-                                                                .get_mut(idx)
-                                                            {
-                                                                w.name = clean.to_string();
-                                                            }
-                                                            cx.notify();
-                                                        });
-                                                    }
-                                                },
-                                                win,
-                                                cx,
-                                            );
-                                            o_ren.borrow_mut().open_modal(modal);
-                                            cx.refresh_windows();
-                                        })
-                                        .with_icon(Icon::Pencil, None),
-                                        MenuItem::action("Duplicate Workspace", move |_, cx| {
-                                            w_dup.update(cx, |this, cx| {
-                                                if let Some(src) =
-                                                    this.layout.workspaces.get(idx).cloned()
-                                                {
-                                                    let mut dup = src;
-                                                    dup.name = format!("{} (Copy)", dup.name);
-                                                    this.layout.workspaces.push(dup);
-                                                    this.layout.active_workspace =
-                                                        this.layout.workspaces.len() - 1;
-                                                    cx.notify();
-                                                }
-                                            });
-                                        })
-                                        .with_icon(Icon::Copy, None),
-                                        MenuItem::Separator,
-                                        MenuItem::action("Reset to Default", move |_, cx| {
-                                            w_rst.update(cx, |this, cx| {
-                                                if let Some(w) = this.layout.workspaces.get_mut(idx)
-                                                {
-                                                    let keep_name = w.name.clone();
-                                                    *w = WorkspaceLayout::default_workspace(
-                                                        keep_name,
-                                                    );
-                                                }
-                                                cx.notify();
-                                            });
-                                        })
-                                        .with_icon(Icon::RefreshCw, None),
-                                        MenuItem::action("Wide Viewport Preset", move |_, cx| {
-                                            w_wide.update(cx, |this, cx| {
-                                                if let Some(w) = this.layout.workspaces.get_mut(idx)
-                                                {
-                                                    let keep_name = w.name.clone();
-                                                    *w = WorkspaceLayout::wide_viewport_workspace(
-                                                        keep_name,
-                                                    );
-                                                }
-                                                cx.notify();
-                                            });
-                                        })
-                                        .with_icon(Icon::LayoutGrid, None),
-                                        MenuItem::Separator,
-                                        MenuItem::action("Close Workspace", move |_, cx| {
-                                            w_cls.update(cx, |this, cx| {
-                                                if this.layout.workspaces.len() > 1
-                                                    && idx < this.layout.workspaces.len()
-                                                {
-                                                    this.layout.workspaces.remove(idx);
-                                                    if this.layout.active_workspace
-                                                        >= this.layout.workspaces.len()
-                                                    {
-                                                        this.layout.active_workspace =
-                                                            this.layout.workspaces.len() - 1;
-                                                    }
-                                                    cx.notify();
-                                                }
-                                            });
-                                        })
-                                        .with_icon(Icon::X, None)
-                                        .enabled(ws_count > 1)
-                                        .destructive(),
-                                    ];
-                                    ov_ctx.borrow_mut().open_context_menu(ev.position, items);
-                                    cx.refresh_windows();
-                                },
-                            )
-                            .child(lucide_icon(
-                                Icon::LayoutGrid,
-                                10.5,
-                                if is_active { ACCENT_PREFAB } else { TEXT_MUTED },
-                            ))
-                            .child(name)
-                            .when(ws_count > 1, |d| {
-                                d.child(
-                                    div()
-                                        .id(("ws-close", idx))
-                                        .w(px(14.0))
-                                        .h(px(14.0))
-                                        .rounded(px(3.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .hover(|s| s.bg(c(BTN_HOVER)))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this.layout.workspaces.len() > 1
-                                                && idx < this.layout.workspaces.len()
-                                            {
-                                                this.layout.workspaces.remove(idx);
-                                                if this.layout.active_workspace
-                                                    >= this.layout.workspaces.len()
-                                                {
-                                                    this.layout.active_workspace =
-                                                        this.layout.workspaces.len() - 1;
-                                                }
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(lucide_icon(Icon::X, 9.5, TEXT_MUTED)),
-                                )
-                            })
-                    }))
-                    .child(
-                        icon_button("ws-add", Icon::Plus, false, 18.0).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let next_num = this.layout.workspaces.len() + 1;
-                                this.layout.workspaces.push(WorkspaceLayout::default_workspace(
-                                    format!("Workspace {next_num}"),
-                                ));
-                                this.layout.active_workspace = this.layout.workspaces.len() - 1;
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(font_xs())
-                    .text_color(c(TEXT_MUTED))
-                    .child("Drag tabs to dock • Drag dividers to resize"),
-            )
-            .into_any_element()
+    fn is_timeline_asset_type(&self, handle: u64) -> bool {
+        let state = self.engine.borrow().asset_editor_state_json(handle);
+        matches!(
+            state.get("type").and_then(|v| v.as_str()),
+            Some("SkeletalAnimation" | "AnimationMontage")
+        )
     }
 
-    fn render_panel_content(
+    /// Dispatches a panel identifier to its corresponding panel view.
+    pub(crate) fn render_panel_content(
         &mut self,
         panel: PanelId,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match panel {
-            PanelId::Viewport => self.viewport_panel.update(cx, |vp, cx| {
-                vp.render_with_surface(self.shared_surface, window, cx)
-                    .into_any_element()
-            }),
-            PanelId::Hierarchy => {
-                let selected_uuid = self.engine.borrow().selected_entity;
-                self.hierarchy_panel.update(cx, |hp, cx| {
-                    hp.render_panel(&self.hierarchy_cache, selected_uuid, window, cx)
-                        .into_any_element()
-                })
-            }
+            PanelId::Viewport => cached_full_view(&self.viewport_panel),
+            PanelId::Hierarchy => cached_full_view(&self.hierarchy_panel),
             PanelId::Inspector(slot) => {
-                let selected_uuid = self.engine.borrow().selected_entity;
                 let insp = self.ensure_inspector(slot, cx);
-                insp.update(cx, |ip, cx| {
-                    ip.render_panel(&self.hierarchy_cache, selected_uuid, window, cx)
-                        .into_any_element()
-                })
+                cached_full_view(&insp)
             }
             PanelId::ContentBrowser(slot) => {
                 let cb = self.ensure_content_browser(slot, cx);
-                cb.update(cx, |p, cx| p.render_panel(window, cx).into_any_element())
+                cached_full_view(&cb)
             }
-            PanelId::Console => self
-                .console_panel
-                .update(cx, |cp, cx| cp.render_panel(window, cx).into_any_element()),
-            PanelId::SceneRenderer => self.scene_renderer_panel.update(cx, |sr, cx| {
-                sr.render_panel(window, cx).into_any_element()
-            }),
-            PanelId::GameViewport => self.game_viewport_panel.update(cx, |gv, cx| {
-                gv.render_panel(self.game_shared_surface, window, cx)
-                    .into_any_element()
-            }),
-            PanelId::Network => self.network_panel.update(cx, |np, cx| {
-                np.render_panel(window, cx).into_any_element()
-            }),
-            PanelId::AssetRegistry => self.asset_registry_panel.update(cx, |ar, cx| {
-                ar.render_panel(window, cx).into_any_element()
-            }),
+            PanelId::Console => cached_full_view(&self.console_panel),
+            PanelId::SceneRenderer => cached_full_view(&self.scene_renderer_panel),
+            PanelId::GameViewport => cached_full_view(&self.game_viewport_panel),
+            PanelId::Network => cached_full_view(&self.network_panel),
+            PanelId::AssetRegistry => cached_full_view(&self.asset_registry_panel),
+            PanelId::AnimTimeline => {
+                if let Some(h) = self.active_asset_editor_handle().filter(|h| {
+                    self.asset_editors.borrow().contains_key(h) && self.is_timeline_asset_type(*h)
+                }) {
+                    self.last_anim_timeline_handle = Some(h);
+                    self.anim_timeline_panel
+                        .update(cx, |tl, _| tl.set_target_handle(Some(h)));
+                }
+                cached_full_view(&self.anim_timeline_panel)
+            }
             PanelId::AssetEditor(handle) => {
-                if !self.asset_editors.contains_key(&handle) {
+                if !self.asset_editors.borrow().contains_key(&handle) {
                     let _ = self.engine.borrow().asset_editor_open(handle);
                     let eng = self.engine.clone();
                     let ov = self.overlay.clone();
-                    let ent = cx.new(|_| AssetEditorPanel::new(handle, eng, ov));
-                    self.asset_editors.insert(handle, ent);
+                    let tgt = self.inspector_target.clone();
+                    let ent = cx.new(|_| {
+                        let mut p = AssetEditorPanel::new(handle, eng, ov);
+                        p.set_inspector_target(tgt);
+                        p
+                    });
+                    self.asset_editors.borrow_mut().insert(handle, ent);
                 }
-                let ent = self.asset_editors.get(&handle).unwrap().clone();
-                ent.update(cx, |ae, cx| ae.render_panel(window, cx))
+                let ent = self.asset_editors.borrow().get(&handle).unwrap().clone();
+                cached_full_view(&ent)
             }
         }
     }
@@ -1410,16 +1941,8 @@ impl EditorWorkspace {
                         let axis_val = *axis;
                         let splitter = div()
                             .id(("dock-split", path.len() * 100 + i))
-                            .when(is_h, |d| {
-                                d.w(px(4.0))
-                                    .h_full()
-                                    .cursor_ew_resize()
-                            })
-                            .when(!is_h, |d| {
-                                d.h(px(4.0))
-                                    .w_full()
-                                    .cursor_ns_resize()
-                            })
+                            .when(is_h, |d| d.w(px(4.0)).h_full().cursor_ew_resize())
+                            .when(!is_h, |d| d.h(px(4.0)).w_full().cursor_ns_resize())
                             .rounded(px(2.0))
                             .bg(c(BG))
                             .hover(|s| s.bg(c(BORDER_STRONG)))
@@ -1485,6 +2008,9 @@ impl EditorWorkspace {
                 let show_header = tabs.len() > 1
                     || active_panel.is_some_and(|p| p != PanelId::Viewport && p.can_close())
                     || self.active_tab_drag.as_ref().is_some_and(|d| d.dragging);
+                let total_panel_count = self.active_workspace().root.panel_count();
+                let ws_float_ctx = cx.entity().clone();
+                let ov_tab_ctx = self.overlay.clone();
 
                 let body = active_panel
                     .map(|p| self.render_panel_content(p, window, cx))
@@ -1496,8 +2022,12 @@ impl EditorWorkspace {
                     .as_ref()
                     .filter(|d| d.dragging)
                     .and_then(|d| d.hover_target)
-                    .filter(|(gid, _)| *gid == group_id)
-                    .map(|(_, zone)| render_drop_zone_preview(zone));
+                    .and_then(|target| match target {
+                        DockDropTarget::Group(gid, zone) if gid == group_id => {
+                            Some(render_drop_zone_preview(zone))
+                        }
+                        _ => None,
+                    });
 
                 div()
                     .relative()
@@ -1537,7 +2067,7 @@ impl EditorWorkspace {
                                     let can_close = panel.can_close();
 
                                     div()
-                                        .id(("dock-tab", (group_id * 32 + t_idx as u64) as usize))
+                                        .id(("dock-tab", (group_id as usize) * 1024 + t_idx))
                                         .h(px(20.0))
                                         .px_2()
                                         .rounded(px(RADIUS_SM))
@@ -1568,6 +2098,10 @@ impl EditorWorkspace {
                                                 this.active_workspace_mut()
                                                     .root
                                                     .set_active_tab(group_id, t_idx);
+                                                if let PanelId::AssetEditor(h) = panel {
+                                                    *this.inspector_target.borrow_mut() =
+                                                        InspectorTarget::AssetEditor(h);
+                                                }
                                                 this.active_tab_drag = Some(ActiveTabDrag {
                                                     panel,
                                                     start_pos: ev.position,
@@ -1577,6 +2111,59 @@ impl EditorWorkspace {
                                                 cx.notify();
                                             }),
                                         )
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            {
+                                                let ws_f = ws_float_ctx.clone();
+                                                let ov_f = ov_tab_ctx.clone();
+                                                let allow_float = total_panel_count > 1;
+                                                move |ev: &MouseDownEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let right_pos = ev.position;
+                                                    let ws_f2 = ws_f.clone();
+                                                    let ws_c2 = ws_f.clone();
+                                                    let mut items = Vec::new();
+                                                    items.push(
+                                                        MenuItem::action("Float Window", move |win, cx| {
+                                                            ws_f2.update(cx, |this, cx| {
+                                                                this.float_panel(panel, Some(right_pos), win, cx);
+                                                            });
+                                                        })
+                                                        .with_icon(Icon::ExternalLink, None)
+                                                        .enabled(allow_float),
+                                                    );
+                                                    if can_close {
+                                                        items.push(
+                                                            MenuItem::action("Close Tab", move |_, cx| {
+                                                                ws_c2.update(cx, |this, cx| {
+                                                                    if let PanelId::AssetEditor(h) = panel {
+                                                                        let dirty = this
+                                                                            .asset_editors
+                                                                            .borrow()
+                                                                            .get(&h)
+                                                                            .is_some_and(|e| e.read(cx).last_dirty);
+                                                                        if dirty {
+                                                                            this.pending_close_asset = Some(h);
+                                                                            cx.notify();
+                                                                            return;
+                                                                        }
+                                                                        this.close_asset_editor_tab(h, false, cx);
+                                                                        return;
+                                                                    }
+                                                                    let ws = this.active_workspace_mut();
+                                                                    ws.root.remove_panel(panel);
+                                                                    ws.root.prune();
+                                                                    cx.notify();
+                                                                });
+                                                            })
+                                                            .with_icon(Icon::X, None),
+                                                        );
+                                                    }
+                                                    ov_f.borrow_mut().open_context_menu(ev.position, items);
+                                                    cx.refresh_windows();
+                                                }
+                                            },
+                                        )
                                         .child(lucide_icon(
                                             panel.icon(),
                                             11.0,
@@ -1584,7 +2171,7 @@ impl EditorWorkspace {
                                         ))
                                         .child(match panel {
                                             PanelId::AssetEditor(h) => {
-                                                if let Some(ed) = self.asset_editors.get(&h) {
+                                                if let Some(ed) = self.asset_editors.borrow().get(&h) {
                                                     let p = ed.read(cx);
                                                     if p.last_dirty {
                                                         format!("{} •", p.last_name)
@@ -1602,7 +2189,7 @@ impl EditorWorkspace {
                                                 div()
                                                     .id((
                                                         "dock-tab-x",
-                                                        (group_id * 32 + t_idx as u64) as usize,
+                                                        (group_id as usize) * 1024 + t_idx,
                                                     ))
                                                     .w(px(14.0))
                                                     .h(px(14.0))
@@ -1622,6 +2209,7 @@ impl EditorWorkspace {
                                                             if let PanelId::AssetEditor(h) = panel {
                                                                 let dirty = this
                                                                     .asset_editors
+                                                                    .borrow()
                                                                     .get(&h)
                                                                     .is_some_and(|e| e.read(cx).last_dirty);
                                                                 if dirty {
@@ -1645,7 +2233,35 @@ impl EditorWorkspace {
                                                     )),
                                             )
                                         })
-                                })),
+                                }))
+                                .when_some(
+                                    active_panel.filter(|_| total_panel_count > 1),
+                                    |hdr, ap| {
+                                        hdr.child(
+                                            div()
+                                                .ml_auto()
+                                                .child(
+                                                    icon_button(
+                                                        ("dock-float", group_id as usize),
+                                                        Icon::ExternalLink,
+                                                        false,
+                                                        18.0,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, ev: &gpui::ClickEvent, win, cx| {
+                                                            this.float_panel(
+                                                                ap,
+                                                                Some(ev.position()),
+                                                                win,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .with_tooltip("dock-float-tip", "Pop Out Active Tab as Floating Window"),
+                                                ),
+                                        )
+                                    },
+                                ),
                         )
                     })
                     .child(div().flex_1().min_h_0().min_w_0().child(body))
@@ -1664,7 +2280,8 @@ impl Focusable for EditorWorkspace {
 
 impl Render for EditorWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.closing {
+        if !self.closing && !self.next_frame_scheduled {
+            self.next_frame_scheduled = true;
             let weak = cx.entity().downgrade();
             window.on_next_frame(move |window, cx| {
                 let _ = weak.update(cx, |this, cx| this.tick_frame(window, cx));
@@ -1673,7 +2290,21 @@ impl Render for EditorWorkspace {
         self.modal_blocking.set(self.is_modal_active());
 
         let mut open_panels = Vec::new();
-        self.active_workspace().root.collect_panels(&mut open_panels);
+        self.active_workspace()
+            .root
+            .collect_panels(&mut open_panels);
+        for fp in self.floating_windows.keys().copied() {
+            if !open_panels.contains(&fp) {
+                open_panels.push(fp);
+            }
+        }
+        let mut live_group_ids = Vec::new();
+        self.active_workspace()
+            .root
+            .collect_group_ids(&mut live_group_ids);
+        self.group_bounds
+            .borrow_mut()
+            .retain(|gid, _| live_group_ids.contains(gid));
 
         let menu_info = {
             let eng = self.engine.borrow();
@@ -1688,9 +2319,9 @@ impl Render for EditorWorkspace {
                 nav_mode: eng.nav_mode,
                 gizmo_op: eng.gizmo_op,
                 snap_enabled: eng.snap_enabled,
+                prefab_isolation: self.cached_prefab_isolation.clone(),
             }
         };
-        let fps = self.engine.borrow().fps;
         let ws_weak = cx.entity().downgrade();
         let dispatch = Rc::new(move |cmd: MenuCommand, win: &mut Window, cx: &mut App| {
             if let Some(ent) = ws_weak.upgrade() {
@@ -1706,21 +2337,19 @@ impl Render for EditorWorkspace {
             &self.menu_trigger_bounds,
             &self.active_top_menu,
             menu_info,
-            fps,
+            window.is_maximized(),
             dispatch,
             cx,
         );
-        let workspace_strip_el = self.render_workspace_strip(cx);
         let root_node = self.active_workspace().root.clone();
         let dock_el = self.render_dock_node(&root_node, Vec::new(), window, cx);
-        let status_bar_el = render_status_bar(
-            &self.engine,
-            &self.inspector_target,
-            count_entities_in_tree(&self.hierarchy_cache),
-            window,
-            cx,
-        );
-        let overlay_el = render_overlay_layer(&self.overlay, window.viewport_size(), window, cx);
+        let status_bar_el = cached_status_bar_view(&self.status_bar_panel);
+        self.has_floating_windows
+            .set(!self.floating_windows.is_empty());
+        let overlay_el = self
+            .overlay_layer
+            .clone()
+            .cached(StyleRefinement::default().absolute().inset_0());
         let project_settings_el = render_project_settings_modal(
             &self.engine,
             &self.overlay,
@@ -1743,6 +2372,7 @@ impl Render for EditorWorkspace {
         let pending_asset_modal = self.pending_close_asset.map(|ah| {
             let asset_name = self
                 .asset_editors
+                .borrow()
                 .get(&ah)
                 .map(|e| e.read(cx).last_name.clone())
                 .unwrap_or_else(|| format!("Asset {ah}"));
@@ -1803,23 +2433,47 @@ impl Render for EditorWorkspace {
                                 .justify_end()
                                 .gap_2()
                                 .child(
-                                    ui_button("dirty-close-cancel", "Cancel", ButtonVariant::Ghost, ButtonSize::Sm, None)
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    ui_button(
+                                        "dirty-close-cancel",
+                                        "Cancel",
+                                        ButtonVariant::Ghost,
+                                        ButtonSize::Sm,
+                                        None,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.pending_close_asset = None;
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    ui_button("dirty-close-discard", "Discard", ButtonVariant::Destructive, ButtonSize::Sm, None)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    ui_button(
+                                        "dirty-close-discard",
+                                        "Discard",
+                                        ButtonVariant::Destructive,
+                                        ButtonSize::Sm,
+                                        None,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             this.close_asset_editor_tab(ah, false, cx);
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    ui_button("dirty-close-save", "Save & Close", ButtonVariant::Primary, ButtonSize::Sm, None)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    ui_button(
+                                        "dirty-close-save",
+                                        "Save & Close",
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Sm,
+                                        None,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             this.close_asset_editor_tab(ah, true, cx);
-                                        })),
+                                        },
+                                    )),
                                 ),
                         ),
                 )
@@ -1837,14 +2491,48 @@ impl Render for EditorWorkspace {
             .font_family(FONT_UI)
             .on_key_down(cx.listener(Self::on_global_key_down))
             .on_key_up(cx.listener(Self::on_global_key_up))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
+                let _ = window;
+                let _ = cx;
+                let mod_mask = gpui_mods_to_sdl(&ev.modifiers);
+                let eng = this.engine.borrow();
+                eng.inject_key(0x4000_00E1_u32 as i32, ev.modifiers.shift, mod_mask, false);
+                eng.inject_key(
+                    0x4000_00E0_u32 as i32,
+                    ev.modifiers.control,
+                    mod_mask,
+                    false,
+                );
+                eng.inject_key(0x4000_00E2_u32 as i32, ev.modifiers.alt, mod_mask, false);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    let _ = commit_global_numeric_edit(cx);
+                    let insp_list: Vec<_> = this.inspectors.values().cloned().collect();
+                    for insp in insp_list {
+                        insp.update(cx, |ip, cx| {
+                            let _ = ip.commit_numeric_edit(cx);
+                        });
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if handle_global_numeric_mouse_move(ev, cx) {
+                    return;
+                }
                 if handle_global_scrollbar_mouse_move(ev.position, cx) {
                     return;
                 }
                 // 1. Forward numeric scrubbing to InspectorPanel instances
-                let insp_list: Vec<_> = this.inspectors.values().cloned().collect();
+                let insp_list: Vec<_> = this
+                    .inspectors
+                    .values()
+                    .filter(|insp| insp.read(cx).is_scrubbing())
+                    .cloned()
+                    .collect();
                 for insp in insp_list {
-                    insp.update(cx, |ip, cx| ip.handle_root_mouse_move(ev.position, cx));
+                    insp.update(cx, |ip, cx| ip.handle_root_mouse_move(ev, cx));
                 }
 
                 // 2. Drive active dock splitter drag
@@ -1875,16 +2563,22 @@ impl Render for EditorWorkspace {
                         tdrag.dragging = true;
                     }
                     if tdrag.dragging {
-                        let hover = find_dock_hover(&this.group_bounds.borrow(), ev.position);
+                        let hover = find_dock_hover(
+                            &this.dock_root_bounds.borrow(),
+                            &this.group_bounds.borrow(),
+                            ev.position,
+                        );
                         tdrag.hover_target = hover;
                         this.overlay.borrow_mut().drag_ghost = Some(DragGhostState {
                             position: ev.position,
                             icon: tdrag.panel.icon(),
                             label: tdrag.panel.title(),
                             count: 1,
+                            asset_paths: Vec::new(),
                             asset_path: None,
                         });
                         this.active_tab_drag = Some(tdrag);
+                        notify_overlay_views(cx);
                         cx.notify();
                     } else {
                         this.active_tab_drag = Some(tdrag);
@@ -1893,16 +2587,22 @@ impl Render for EditorWorkspace {
                 if let Some(ghost) = this.overlay.borrow_mut().drag_ghost.as_mut() {
                     if ghost.asset_path.is_some() {
                         ghost.position = ev.position;
+                        notify_overlay_views(cx);
                     }
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    let _ = handle_global_numeric_mouse_up(window, cx);
                     let _ = handle_global_scrollbar_mouse_up(cx);
                     {
                         let mut ov = this.overlay.borrow_mut();
-                        if ov.drag_ghost.as_ref().is_some_and(|g| g.asset_path.is_some()) {
+                        if ov
+                            .drag_ghost
+                            .as_ref()
+                            .is_some_and(|g| g.asset_path.is_some())
+                        {
                             ov.drag_ghost = None;
                         }
                     }
@@ -1921,13 +2621,28 @@ impl Render for EditorWorkspace {
 
                     if let Some(tdrag) = this.active_tab_drag.take() {
                         this.overlay.borrow_mut().drag_ghost = None;
+                        notify_overlay_views(cx);
                         if tdrag.dragging {
-                            if let Some((target_gid, zone)) = tdrag.hover_target {
-                                let panel = tdrag.panel;
-                                let ws = this.active_workspace_mut();
-                                let mut next_gid = ws.root.max_group_id() + 1;
-                                ws.root.move_panel_to(panel, target_gid, zone, &mut next_gid);
-                                ws.root.prune();
+                            match tdrag.hover_target {
+                                Some(DockDropTarget::Group(target_gid, zone)) => {
+                                    let panel = tdrag.panel;
+                                    let ws = this.active_workspace_mut();
+                                    let mut next_gid = ws.root.max_group_id() + 1;
+                                    ws.root
+                                        .move_panel_to(panel, target_gid, zone, &mut next_gid);
+                                    ws.root.prune();
+                                }
+                                Some(DockDropTarget::Root(zone)) => {
+                                    let panel = tdrag.panel;
+                                    let ws = this.active_workspace_mut();
+                                    let mut next_gid = ws.root.max_group_id() + 1;
+                                    ws.root.dock_at_root(panel, zone, &mut next_gid);
+                                    ws.root.prune();
+                                }
+                                None if this.active_workspace().root.panel_count() > 1 => {
+                                    this.float_panel(tdrag.panel, None, window, cx);
+                                }
+                                _ => {}
                             }
                         }
                         cx.notify();
@@ -1935,20 +2650,73 @@ impl Render for EditorWorkspace {
                 }),
             )
             .child(menu_bar_el)
-            .child(workspace_strip_el)
-            .child(div().flex_1().min_h_0().p_1().child(dock_el))
+            .child({
+                let root_drop_preview = self
+                    .active_tab_drag
+                    .as_ref()
+                    .filter(|d| d.dragging)
+                    .and_then(|d| match d.hover_target {
+                        Some(DockDropTarget::Root(zone)) => Some(render_root_drop_preview(zone)),
+                        _ => None,
+                    });
+                let rb = self.dock_root_bounds.clone();
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .p_1()
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, _, _| {
+                                *rb.borrow_mut() = bounds;
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(dock_el)
+                    .when_some(root_drop_preview, |d, preview| d.child(preview))
+            })
             .child(status_bar_el)
             .when_some(project_settings_el, |this, el| this.child(el))
             .when_some(asset_importer_el, |this, el| this.child(el))
             .when_some(pending_asset_modal, |this, el| this.child(el))
-            .when_some(overlay_el, |this, el| this.child(el))
+            .child(overlay_el)
+    }
+}
+
+impl Drop for EditorWorkspace {
+    fn drop(&mut self) {
+        unregister_editor_view(EditorViewKind::Workspace, self.entity_id);
     }
 }
 
 fn find_dock_hover(
+    root_bounds: &Bounds<Pixels>,
     groups: &HashMap<u64, Bounds<Pixels>>,
     pos: Point<Pixels>,
-) -> Option<(u64, DockDropZone)> {
+) -> Option<DockDropTarget> {
+    if root_bounds.contains(&pos) {
+        let rw = f32::from(root_bounds.size.width).max(1.0);
+        let rh = f32::from(root_bounds.size.height).max(1.0);
+        let lx = f32::from(pos.x - root_bounds.origin.x);
+        let ly = f32::from(pos.y - root_bounds.origin.y);
+        let edge = 24.0_f32;
+        if lx <= edge {
+            return Some(DockDropTarget::Root(DockDropZone::Left));
+        }
+        if lx >= rw - edge {
+            return Some(DockDropTarget::Root(DockDropZone::Right));
+        }
+        if ly <= edge {
+            return Some(DockDropTarget::Root(DockDropZone::Top));
+        }
+        if ly >= rh - edge {
+            return Some(DockDropTarget::Root(DockDropZone::Bottom));
+        }
+    }
+
     for (&gid, bounds) in groups {
         if bounds.contains(&pos) {
             let w = f32::from(bounds.size.width).max(1.0);
@@ -1967,10 +2735,28 @@ fn find_dock_hover(
             } else {
                 DockDropZone::Center
             };
-            return Some((gid, zone));
+            return Some(DockDropTarget::Group(gid, zone));
         }
     }
     None
+}
+
+fn render_root_drop_preview(zone: DockDropZone) -> AnyElement {
+    let base = div()
+        .absolute()
+        .rounded(px(RADIUS_MD))
+        .bg(ca(DROP_HIGHLIGHT))
+        .border_2()
+        .border_color(c(DROP_LINE));
+
+    match zone {
+        DockDropZone::Left => base.top_1().bottom_1().left_1().w(relative(0.22)),
+        DockDropZone::Right => base.top_1().bottom_1().right_1().w(relative(0.22)),
+        DockDropZone::Top => base.top_1().left_1().right_1().h(relative(0.24)),
+        DockDropZone::Bottom => base.bottom_1().left_1().right_1().h(relative(0.24)),
+        DockDropZone::Center => base.inset_1(),
+    }
+    .into_any_element()
 }
 
 fn render_drop_zone_preview(zone: DockDropZone) -> AnyElement {

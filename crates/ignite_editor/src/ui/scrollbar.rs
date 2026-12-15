@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Custom scrollbar state and global drag handling.
+
 use std::cell::RefCell;
 
 use gpui::{
@@ -13,6 +15,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Axis or axes enabled in a custom scroll area.
 pub enum AxisMode {
     Vertical,
     Horizontal,
@@ -70,6 +73,7 @@ pub fn handle_global_scrollbar_mouse_up(cx: &mut App) -> bool {
     was
 }
 
+/// Reports whether a custom scrollbar is currently being dragged.
 pub fn is_dragging_scrollbar() -> bool {
     ACTIVE_SCROLLBAR_DRAG.with(|d| d.borrow().is_some())
 }
@@ -83,10 +87,7 @@ pub fn scroll_area(
 ) -> AnyElement {
     let base_id = id.into();
     let scroll_id = ElementId::Name(format!("{:?}-inner", base_id).into());
-    let mut scroller = div()
-        .id(scroll_id)
-        .size_full()
-        .track_scroll(handle);
+    let mut scroller = div().id(scroll_id).size_full().track_scroll(handle);
 
     scroller = match axis {
         AxisMode::Vertical => scroller.overflow_y_scroll(),
@@ -97,9 +98,8 @@ pub fn scroll_area(
     // Inner wrapper ensures vertical flow with non-collapsing content width so horizontal overflow works cleanly.
     let inner = match axis {
         AxisMode::Vertical => div().w_full().flex().flex_col().child(content),
-        AxisMode::Horizontal | AxisMode::Both => {
-            div().min_w_full().flex().flex_col().child(content)
-        }
+        AxisMode::Horizontal => div().min_w_full().h_full().flex().flex_col().child(content),
+        AxisMode::Both => div().min_w_full().flex().flex_col().child(content),
     };
     scroller = scroller.child(inner);
 
@@ -120,7 +120,7 @@ pub fn scroll_area(
         .into_any_element()
 }
 
-/// Overlay vertical scrollbar for `uniform_list` panels.
+/// Renders a vertical scrollbar for a GPUI uniform list.
 pub fn uniform_list_scrollbar(
     id: impl Into<ElementId>,
     handle: &UniformListScrollHandle,
@@ -130,7 +130,7 @@ pub fn uniform_list_scrollbar(
     v_bar
 }
 
-/// Overlay vertical + horizontal scrollbars for an existing `ScrollHandle` without wrapping.
+/// Renders selected overlay scrollbars for an existing scroll handle.
 pub fn overlay_scrollbars(
     id: impl Into<ElementId>,
     handle: &ScrollHandle,
@@ -184,7 +184,8 @@ fn build_scrollbar_overlays(
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    let local_y = (f32::from(ev.position.y) - track_origin_y).clamp(0.0, track_span);
+                    let local_y =
+                        (f32::from(ev.position.y) - track_origin_y).clamp(0.0, track_span);
                     let usable = (track_span - thumb_span).max(1.0);
                     let target_frac = ((local_y - thumb_span * 0.5) / usable).clamp(0.0, 1.0);
                     let mut off = h_track.offset();
@@ -255,7 +256,8 @@ fn build_scrollbar_overlays(
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    let local_x = (f32::from(ev.position.x) - track_origin_x).clamp(0.0, track_span);
+                    let local_x =
+                        (f32::from(ev.position.x) - track_origin_x).clamp(0.0, track_span);
                     let usable = (track_span - thumb_span).max(1.0);
                     let target_frac = ((local_x - thumb_span * 0.5) / usable).clamp(0.0, 1.0);
                     let mut off = h_track.offset();

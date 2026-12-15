@@ -274,6 +274,7 @@ namespace ignite
             uint64_t parent = 0;
             bool isActive = true;
             std::vector<json> components;
+            std::vector<uint64_t> declaredChildren;
             std::vector<uint64_t> childIds;
         };
 
@@ -642,6 +643,7 @@ namespace ignite
             uint64_t parent = 0;
             bool isActive = true;
             std::vector<json> components;
+            std::vector<uint64_t> declaredChildren;
             std::vector<uint64_t> childIds;
         };
 
@@ -659,6 +661,11 @@ namespace ignite
             entry.id = static_cast<uint64_t>(idComp.uuid);
             entry.name = idComp.name;
             entry.parent = static_cast<uint64_t>(idComp.parent);
+            entry.declaredChildren.reserve(idComp.children.size());
+            for (const UUID &ch : idComp.children)
+            {
+                entry.declaredChildren.push_back(static_cast<uint64_t>(ch));
+            }
             if (entity.HasComponent<RenderingComponent>())
             {
                 entry.isActive = entity.GetComponent<RenderingComponent>().visible;
@@ -1051,17 +1058,55 @@ namespace ignite
             allIdsInOrder.push_back(entry.id);
         }
 
-        // Build parent-child tree
+        // Build parent-child tree preserving scene->rootEntityOrder and IDComponent::children order.
+        std::unordered_set<uint64_t> seenRoots;
+        seenRoots.reserve(entries.size());
+        for (const UUID &rootUuid : scene->rootEntityOrder)
+        {
+            const uint64_t raw = static_cast<uint64_t>(rootUuid);
+            auto it = entries.find(raw);
+            if (it != entries.end()
+                && (it->second.parent == 0 || entries.find(it->second.parent) == entries.end())
+                && seenRoots.insert(raw).second)
+            {
+                rootIds.push_back(raw);
+            }
+        }
         for (uint64_t id : allIdsInOrder)
         {
-            auto &entry = entries[id];
-            if (entry.parent != 0 && entries.find(entry.parent) != entries.end())
-            {
-                entries[entry.parent].childIds.push_back(id);
-            }
-            else
+            const auto &entry = entries[id];
+            if ((entry.parent == 0 || entries.find(entry.parent) == entries.end())
+                && seenRoots.insert(id).second)
             {
                 rootIds.push_back(id);
+            }
+        }
+
+        std::unordered_map<uint64_t, std::unordered_set<uint64_t>> seenChildrenByParent;
+        for (auto &[parentId, parentEntry] : entries)
+        {
+            auto &seenChildren = seenChildrenByParent[parentId];
+            for (uint64_t childId : parentEntry.declaredChildren)
+            {
+                auto it = entries.find(childId);
+                if (it != entries.end()
+                    && it->second.parent == parentId
+                    && seenChildren.insert(childId).second)
+                {
+                    parentEntry.childIds.push_back(childId);
+                }
+            }
+        }
+        for (uint64_t id : allIdsInOrder)
+        {
+            const auto &entry = entries[id];
+            if (entry.parent != 0 && entries.find(entry.parent) != entries.end())
+            {
+                auto &seenChildren = seenChildrenByParent[entry.parent];
+                if (seenChildren.insert(id).second)
+                {
+                    entries[entry.parent].childIds.push_back(id);
+                }
             }
         }
 

@@ -1,11 +1,13 @@
 #![allow(dead_code)]
 
+//! Popover positioning, trigger bounds, and dismissal helpers.
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement, MouseButton,
+    AnimationExt, AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Point, Size, Styled, Window, canvas, div, prelude::*, px,
 };
 
@@ -16,6 +18,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Preferred alignment of a popover relative to its trigger bounds.
 pub enum PopoverPlacement {
     BottomStart,
     BottomEnd,
@@ -25,19 +28,27 @@ pub enum PopoverPlacement {
     LeftStart,
 }
 
+/// Shared map of measured UI trigger bounds keyed by stable string identifiers.
 pub type TriggerBoundsMap = Rc<RefCell<HashMap<String, Bounds<Pixels>>>>;
 
+/// Creates an empty trigger-bounds map for one editor view.
 pub fn new_trigger_bounds_map() -> TriggerBoundsMap {
     Rc::new(RefCell::new(HashMap::new()))
 }
 
-pub fn get_trigger_bounds(map: &TriggerBoundsMap, key: &str, fallback: Point<Pixels>) -> Bounds<Pixels> {
-    map.borrow().get(key).copied().unwrap_or_else(|| {
-        Bounds::new(fallback, gpui::size(px(1.0), px(1.0)))
-    })
+/// Looks up a trigger's bounds or returns a small fallback at `fallback`.
+pub fn get_trigger_bounds(
+    map: &TriggerBoundsMap,
+    key: &str,
+    fallback: Point<Pixels>,
+) -> Bounds<Pixels> {
+    map.borrow()
+        .get(key)
+        .copied()
+        .unwrap_or_else(|| Bounds::new(fallback, gpui::size(px(1.0), px(1.0))))
 }
 
-/// Zero-layout overlay canvas that records the painted screen bounds of its parent trigger element.
+/// Wraps an element and records its screen bounds for a later popover placement.
 pub fn track_trigger_bounds(key: impl Into<String>, map: TriggerBoundsMap) -> AnyElement {
     let key_str = key.into();
     canvas(
@@ -120,6 +131,7 @@ pub fn compute_popover_origin(
 }
 
 #[derive(Clone)]
+/// Contents and trigger information for an anchored popover.
 pub struct AnchoredPopoverState {
     pub tag: String,
     pub trigger: Bounds<Pixels>,
@@ -130,7 +142,7 @@ pub struct AnchoredPopoverState {
     pub renderer: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>,
 }
 
-/// Reusable rounded combo-box button with chevron and automatic trigger-bounds tracking.
+/// Renders a combo-box button that tracks its bounds for popover placement.
 pub fn ui_combo_box(
     id: impl Into<ElementId>,
     label: impl Into<String>,
@@ -168,7 +180,11 @@ pub fn ui_combo_box(
         .text_color(c(fg))
         .cursor_pointer()
         .when(!active, |s| {
-            s.hover(|h| h.bg(c(BTN_HOVER)).border_color(c(BORDER_STRONG)).text_color(c(TEXT)))
+            s.hover(|h| {
+                h.bg(c(BTN_HOVER))
+                    .border_color(c(BORDER_STRONG))
+                    .text_color(c(TEXT))
+            })
         })
         .when(active, |s| s.hover(|h| h.bg(c(BTN_BG)).text_color(c(TEXT))))
         .child(
@@ -177,7 +193,9 @@ pub fn ui_combo_box(
                 .items_center()
                 .gap_1()
                 .min_w_0()
-                .when_some(leading_icon, |row, ico| row.child(lucide_icon(ico, 11.5, fg)))
+                .when_some(leading_icon, |row, ico| {
+                    row.child(lucide_icon(ico, 11.5, fg))
+                })
                 .child(div().truncate().child(label.into())),
         )
         .child(lucide_icon(Icon::ChevronDown, 11.0, icon_col))
@@ -209,9 +227,31 @@ pub fn render_anchored_popover_frame(
         .border_color(c(BORDER))
         .shadow(shadow_popover())
         .font_family(FONT_UI)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            let _ = crate::ui::drag_number::commit_global_numeric_edit(cx);
+            cx.stop_propagation();
+        })
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_mouse_move(|ev, _, cx| {
+            if crate::ui::drag_number::handle_global_numeric_mouse_move(ev, cx) {
+                cx.stop_propagation();
+            }
+        })
+        .on_mouse_up(MouseButton::Left, |_, window, cx| {
+            if crate::ui::drag_number::handle_global_numeric_mouse_up(window, cx) {
+                cx.stop_propagation();
+            }
+        })
+        .with_animation(
+            "anchored-popover-enter",
+            crate::ui::surface_entrance_animation(),
+            move |popover, progress| {
+                popover
+                    .opacity(progress)
+                    .top(origin.y + px(6.0 * (1.0 - progress)))
+            },
+        )
         .child(content)
         .into_any_element()
 }
@@ -258,14 +298,8 @@ mod tests {
     fn popover_bottom_end_aligns_right_and_clamps() {
         let trigger = Bounds::new(Point::new(px(1200.0), px(40.0)), size(px(60.0), px(22.0)));
         let vp = size(px(1280.0), px(720.0));
-        let origin = compute_popover_origin(
-            trigger,
-            220.0,
-            120.0,
-            vp,
-            PopoverPlacement::BottomEnd,
-            4.0,
-        );
+        let origin =
+            compute_popover_origin(trigger, 220.0, 120.0, vp, PopoverPlacement::BottomEnd, 4.0);
         // tr = 1260; 1260 - 220 = 1040 (inside 1280 - 220 - 6 = 1054)
         assert_eq!(f32::from(origin.x), 1040.0);
         assert_eq!(f32::from(origin.y), 66.0);

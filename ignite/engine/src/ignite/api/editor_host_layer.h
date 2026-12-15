@@ -107,6 +107,8 @@ namespace ignite
         void SyncSingleSelection(UUID uuid);
         void SyncSelectedEntities(const uint64_t *uuids, uint32_t count);
         void SyncClearSelection();
+        /// Enables host-managed selection without disabling injected viewport input.
+        void SetExternalSelectionManaged(bool enabled) { m_ExternalSelectionManaged = enabled; }
         bool IsEntitySelected(UUID uuid) const;
         uint32_t GetSelectedEntities(uint64_t *outUuids, uint32_t maxCount) const;
         uint32_t GetSelectedEntityCount() const;
@@ -114,8 +116,18 @@ namespace ignite
         void SetMultiSelect(bool multiSelect) { m_MultiSelect = multiSelect; }
         bool IsMultiSelect() const { return m_MultiSelect; }
 
-        Entity GetSelectedEntity() { return m_SelectedEntities.empty() ? Entity{} : m_SelectedEntities.begin()->second; }
-        UUID GetSelectedEntityUUID() { return m_SelectedEntities.empty() ? UUID(0) : m_SelectedEntities.begin()->first; }
+        /// Returns the active selected entity, falling back to any surviving selection.
+        Entity GetSelectedEntity()
+        {
+            const auto it = m_SelectedEntities.find(m_PrimarySelectedEntity);
+            return it != m_SelectedEntities.end() ? it->second : (m_SelectedEntities.empty() ? Entity{} : m_SelectedEntities.begin()->second);
+        }
+        /// Returns the active selected UUID, falling back to any surviving selection.
+        UUID GetSelectedEntityUUID()
+        {
+            const auto it = m_SelectedEntities.find(m_PrimarySelectedEntity);
+            return it != m_SelectedEntities.end() ? it->first : (m_SelectedEntities.empty() ? UUID(0) : m_SelectedEntities.begin()->first);
+        }
 
         using EntitySelectedCallback = void (*)(uint64_t uuid, bool isMultiSelect);
         void SetEntitySelectedCallback(EntitySelectedCallback callback) { m_EntitySelectedCallback = callback; }
@@ -164,6 +176,13 @@ namespace ignite
         bool ClearGIBakedData();
         void CancelGIBake();
         std::string GetGIStatusJson() const;
+        std::string GetEngineStatusJson() const;
+
+        // Prefab Isolation Editing
+        bool EnterPrefabIsolation(uint64_t prefabHandle);
+        bool ExitPrefabIsolation(bool save);
+        bool IsInPrefabIsolation() const { return m_IsInPrefabIsolationMode; }
+        std::string GetPrefabIsolationJson() const;
 
         // M8/M9 Hosted Asset Editors
         bool OpenAssetEditor(uint64_t handle);
@@ -182,6 +201,7 @@ namespace ignite
     private:
 
         void DrawGizmo();
+        void SanitizeSelection();
         void InitHostedPreview(HostedAssetEditor &ed);
         std::string SerializeHostedAssetJson(HostedAssetEditor &ed) const;
         bool ApplyHostedAssetJson(HostedAssetEditor &ed, const std::string &jsonStr, bool pushUndo = true);
@@ -210,6 +230,8 @@ namespace ignite
         bool m_IsInPrefabIsolationMode = false;
 
         std::unordered_map<UUID, Entity> m_SelectedEntities;
+        UUID m_PrimarySelectedEntity = UUID(0);
+        bool m_ExternalSelectionManaged = false;
 
         // Camera & Gizmo
         EditorCamera m_EditorCamera;
@@ -247,6 +269,8 @@ namespace ignite
         // M4 GI Baking
         GIBaker m_GIBaker;
         std::string m_LastGIError;
+        bool m_PendingSceneThumbnailCapture = false;
+        int m_SceneThumbnailWaitFrames = 0;
 
         // M8/M9 Hosted Asset Editors
         std::unordered_map<uint64_t, HostedAssetEditor> m_HostedAssetEditors;

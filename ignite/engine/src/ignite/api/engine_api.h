@@ -64,6 +64,7 @@ IGN_API const char *Ignite_Project_GetAssetDirectory();
 // Asset Manager API
 // ======================================
 IGN_API uint32_t Ignite_AssetManager_GetAssetCount();
+// Reconciles the active project registry with disk, then syncs native state.
 IGN_API void Ignite_AssetManager_Refresh();
 IGN_API void Ignite_AssetManager_SyncFromRust();
 
@@ -114,6 +115,8 @@ IGN_API uint32_t Ignite_Viewport_GetSelectedEntityCount();
 IGN_API void     Ignite_Viewport_ClearSelectionFromViewport();
 IGN_API void     Ignite_Viewport_SyncClearSelection();
 IGN_API uint64_t Ignite_Viewport_GetSelectedEntity();
+/// Lets the Rust editor own selection updates while native input still drives camera and gizmo events.
+IGN_API void     Ignite_Viewport_SetExternalSelectionManaged(bool enabled);
 
 typedef void (*IgniteEntitySelectedCallback)(uint64_t uuid, bool isMultiSelect);
 IGN_API void     Ignite_Viewport_SetEntitySelectedCallback(IgniteEntitySelectedCallback callback);
@@ -160,10 +163,17 @@ IGN_API int         Ignite_Scene_GetState();
 // Entity & Component API
 // ======================================
 IGN_API uint64_t Ignite_Entity_Create(const char *name, uint64_t parentUuid);
+/// Deletes one entity and records the operation for scene undo/redo.
 IGN_API bool     Ignite_Entity_Delete(uint64_t uuid);
+/// Deletes the selected hierarchy roots as one undoable operation.
+IGN_API bool     Ignite_Entity_DeleteBatch(const uint64_t *uuids, uint32_t count);
 IGN_API bool     Ignite_Entity_Rename(uint64_t uuid, const char *newName);
 IGN_API bool     Ignite_Entity_Reparent(uint64_t entityUuid, uint64_t newParentUuid);
+/// Duplicates one entity subtree using an engine-generated UUID.
 IGN_API uint64_t Ignite_Entity_Duplicate(uint64_t uuid);
+/// Duplicates the selected hierarchy roots as one undoable operation.
+/// The caller provides an output buffer at least `count` UUIDs long.
+IGN_API uint32_t Ignite_Entity_DuplicateBatch(const uint64_t *uuids, uint32_t count, uint64_t *outUuids, uint32_t outCapacity);
 IGN_API bool     Ignite_Entity_SetActive(uint64_t uuid, bool active);
 IGN_API bool     Ignite_Entity_SetTransform(uint64_t uuid, float px, float py, float pz, float rx, float ry, float rz, float sx, float sy, float sz);
 IGN_API bool     Ignite_Entity_SetSpriteColor(uint64_t uuid, float r, float g, float b, float a);
@@ -219,6 +229,16 @@ IGN_API void     Ignite_Window_SetVsyncEnabled(bool enabled);
 IGN_API uint64_t    Ignite_Scene_CreateFolder(uint64_t parentUuid, const char *name);
 IGN_API uint64_t    Ignite_Scene_CreateEntityPreset(const char *presetType, uint64_t parentUuid);
 IGN_API bool        Ignite_Scene_ReorderRelativeTo(uint64_t entityUuid, uint64_t targetUuid, int dropPos);
+/// Reorders selected hierarchy roots relative to a target as one undoable operation.
+/// Selected descendants are ignored and moves that would create parent cycles are rejected.
+/// @param uuids Entity UUIDs; when `count` is nonzero, this points to at least `count` values.
+/// @param count Number of UUIDs in `uuids`.
+/// @param targetUuid Target entity UUID.
+/// @param dropPos 0 for above, 1 for inside, or 2 for below the target.
+IGN_API bool        Ignite_Scene_ReorderBatchRelativeTo(const uint64_t *uuids, uint32_t count, uint64_t targetUuid, int dropPos);
+/// Moves selected hierarchy roots to the scene root as one undoable operation.
+/// When `count` is nonzero, `uuids` points to at least `count` values.
+IGN_API bool        Ignite_Scene_MoveToRoot(const uint64_t *uuids, uint32_t count);
 IGN_API uint64_t    Ignite_Scene_GroupInFolder(const uint64_t *uuids, uint32_t count);
 IGN_API bool        Ignite_Scene_UngroupFolder(uint64_t folderUuid);
 IGN_API bool        Ignite_Scene_ExtractMeshParts(uint64_t entityUuid);
@@ -315,6 +335,15 @@ IGN_API const char *Ignite_AssetEditor_GetUndoInfoJson(uint64_t handle);
 IGN_API void        Ignite_AssetEditor_ResizePreview(uint64_t handle, uint32_t width, uint32_t height);
 IGN_API bool        Ignite_AssetEditor_GetPreviewSurfaceInfo(uint64_t handle, IgniteSharedSurfaceInfo *outInfo);
 IGN_API void        Ignite_AssetEditor_PreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons);
+IGN_API int         Ignite_AssetEditor_GetTextureRGBA(uint64_t handle, uint8_t *outPixels, int maxBytes, int *outWidth, int *outHeight);
+
+// ======================================
+// Engine Status & Prefab Isolation API
+// ======================================
+IGN_API const char *Ignite_Editor_GetEngineStatusJson();
+IGN_API bool        Ignite_Prefab_EnterIsolation(uint64_t prefabHandle);
+IGN_API bool        Ignite_Prefab_ExitIsolation(bool save);
+IGN_API const char *Ignite_Prefab_GetIsolationJson();
 
 #ifdef __cplusplus
 }

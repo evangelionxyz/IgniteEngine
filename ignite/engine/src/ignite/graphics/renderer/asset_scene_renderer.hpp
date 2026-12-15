@@ -17,6 +17,13 @@ namespace ignite
     class Environment;
     class Texture;
 
+    struct PreviewMeshItem
+    {
+        Ref<StaticMesh> staticMesh;
+        Ref<SkeletalMesh> skeletalMesh;
+        glm::mat4 worldTransform = glm::mat4(1.0f);
+    };
+
     class IGN_API AssetSceneRenderer : public ISceneRenderer
     {
     public:
@@ -30,6 +37,9 @@ namespace ignite
         void SetPreviewMaterial(const Ref<Material> &material);
         void SetPreviewSkeletalMesh(const Ref<SkeletalMesh> &mesh);
         void SetPreviewStaticMesh(const Ref<StaticMesh> &mesh);
+        void SetPreviewPrefabMeshes(std::vector<PreviewMeshItem> items);
+        const Ref<SkeletalMesh> &GetPreviewSkeletalMesh() const { return m_PreviewSkeletalMesh; }
+        const Ref<StaticMesh> &GetPreviewStaticMesh() const { return m_PreviewStaticMesh; }
         void SetEnvironmentTexture(AssetHandle textureHandle);
 
         void SetBoneTransforms(const std::vector<glm::mat4> &boneTransforms);
@@ -85,13 +95,15 @@ namespace ignite
             const char *vertexShaderPath, const char *pixelShaderPath, EBindingLayout meshBindingLayout,
             std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &opaqueCache,
             std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &transparentCache,
-            std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &wireframeCache);
+            std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &wireframeCache,
+            const glm::mat4 &rootTransform = glm::mat4(1.0f));
 
         void CompositePass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt, Ref<Texture> sceneTexture, Ref<Texture> uiTexture, Ref<Texture> gizmoTexture, ConstantBuffer &postProcessBuffer);
 
     private:
         Ref<SkeletalMesh> m_PreviewSkeletalMesh;
         Ref<StaticMesh>   m_PreviewStaticMesh;
+        std::vector<PreviewMeshItem> m_PreviewPrefabMeshes;
 
         Ref<WidgetCanvas>   m_PreviewWidget;
         Ref<WidgetRenderer> m_WidgetRenderer;

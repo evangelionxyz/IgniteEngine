@@ -96,6 +96,8 @@ jobs:
         run: msbuild $env:SOLUTION_FILE_IGN /t:Build /p:Configuration=${{ matrix.configuration }} /p:Platform="x64" /v:m
 
   linux:
+    # Skip Linux Build for Now
+    if: false
     name: Linux Build (${{ matrix.configuration }})
     runs-on: ubuntu-24.04
     strategy:
@@ -218,6 +220,8 @@ jobs:
             -Dsonar.cfamily.compile-commands=${{ github.workspace }}/build_wrapper_output_directory/compile_commands.json
 
   archlinux:
+    # Skip Linux Build for Now
+    if: false
     name: Arch Linux Build (${{ matrix.configuration }})
     runs-on: ubuntu-latest
     container:

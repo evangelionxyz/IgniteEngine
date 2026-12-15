@@ -166,6 +166,7 @@ namespace ignite
 
         void CreateDirectories() const;
         void GenerateProject();
+        void SerializeAssetRegistry() const;
 
         Ref<Scene> m_ActiveScene;
         ProjectInfo m_Info;

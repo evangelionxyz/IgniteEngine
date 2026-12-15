@@ -1,10 +1,12 @@
 #![allow(dead_code)]
 
+//! Tree-structured context menus with actions, shortcuts, and submenus.
+
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Size, Styled, Window, div, prelude::*, px,
+    AnimationExt, AnyElement, App, Bounds, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Point, Size, Styled, Window, div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
@@ -15,9 +17,11 @@ use crate::ui::theme::{
     shadow_popover,
 };
 
+/// Shared callback used by menu actions and toggles.
 pub type MenuCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Clone)]
+/// One actionable, toggled, nested, or decorative row in a context menu.
 pub enum MenuItem {
     Action {
         label: String,
@@ -47,7 +51,11 @@ pub enum MenuItem {
 }
 
 impl MenuItem {
-    pub fn action(label: impl Into<String>, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    /// Creates an enabled action row with no icon or keyboard shortcut.
+    pub fn action(
+        label: impl Into<String>,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
         Self::Action {
             label: label.into(),
             icon: None,
@@ -59,6 +67,7 @@ impl MenuItem {
         }
     }
 
+    /// Adds an icon to action or submenu items; other variants are unchanged.
     pub fn with_icon(mut self, ico: Icon, color: Option<u32>) -> Self {
         match &mut self {
             Self::Action {
@@ -75,6 +84,7 @@ impl MenuItem {
         self
     }
 
+    /// Sets the displayed shortcut on action or toggle items.
     pub fn with_shortcut(mut self, sc: &'static str) -> Self {
         match &mut self {
             Self::Action { shortcut, .. } | Self::Toggle { shortcut, .. } => {
@@ -85,6 +95,7 @@ impl MenuItem {
         self
     }
 
+    /// Sets whether an action, toggle, or submenu can be activated.
     pub fn enabled(mut self, is_enabled: bool) -> Self {
         match &mut self {
             Self::Action { enabled, .. }
@@ -97,6 +108,7 @@ impl MenuItem {
         self
     }
 
+    /// Marks an action as destructive for warning-style rendering.
     pub fn destructive(mut self) -> Self {
         if let Self::Action { destructive, .. } = &mut self {
             *destructive = true;
@@ -104,6 +116,7 @@ impl MenuItem {
         self
     }
 
+    /// Creates a toggle row with the supplied initial checked state.
     pub fn toggle(
         label: impl Into<String>,
         checked: bool,
@@ -118,6 +131,7 @@ impl MenuItem {
         }
     }
 
+    /// Creates an enabled submenu containing the supplied child items.
     pub fn submenu(label: impl Into<String>, items: Vec<MenuItem>) -> Self {
         Self::Submenu {
             label: label.into(),
@@ -130,6 +144,7 @@ impl MenuItem {
 }
 
 #[derive(Clone)]
+/// Position, placement, contents, and submenu hover path for a context menu.
 pub struct ContextMenuState {
     pub anchor: Point<Pixels>,
     pub anchor_bounds: Option<Bounds<Pixels>>,
@@ -141,6 +156,7 @@ pub struct ContextMenuState {
 }
 
 impl ContextMenuState {
+    /// Creates a menu anchored to a pointer position.
     pub fn new(anchor: Point<Pixels>, items: Vec<MenuItem>) -> Self {
         Self {
             anchor,
@@ -152,6 +168,7 @@ impl ContextMenuState {
         }
     }
 
+    /// Creates a menu positioned relative to a trigger's bounds.
     pub fn anchored(
         trigger: Bounds<Pixels>,
         placement: PopoverPlacement,
@@ -180,6 +197,7 @@ fn estimate_menu_height(items: &[MenuItem]) -> f32 {
     h
 }
 
+/// Clamps a desired menu origin so the menu remains within the viewport.
 pub fn clamp_menu_origin(
     desired: Point<Pixels>,
     menu_w: f32,
@@ -193,6 +211,7 @@ pub fn clamp_menu_origin(
     Point::new(px(x), px(y))
 }
 
+/// Renders the root context menu and any currently open submenu layers.
 pub fn render_context_menu_tree(
     state: &ContextMenuState,
     viewport: Size<Pixels>,
@@ -202,14 +221,7 @@ pub fn render_context_menu_tree(
     let mut layers = Vec::new();
     let est_h = estimate_menu_height(&state.items);
     let root_origin = if let Some(trigger) = state.anchor_bounds {
-        compute_popover_origin(
-            trigger,
-            state.width,
-            est_h,
-            viewport,
-            state.placement,
-            4.0,
-        )
+        compute_popover_origin(trigger, state.width, est_h, viewport, state.placement, 4.0)
     } else {
         let pt_bounds = Bounds::new(state.anchor, gpui::size(px(0.0), px(0.0)));
         compute_popover_origin(
@@ -569,6 +581,14 @@ fn render_menu_level(
         .children(rows)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .with_animation(
+            ("context-menu-enter", depth),
+            crate::ui::surface_entrance_animation(),
+            move |menu, progress| {
+                menu.opacity(progress)
+                    .top(origin.y + px(6.0 * (1.0 - progress)))
+            },
+        )
         .into_any_element();
 
     out_layers.push(menu_box);

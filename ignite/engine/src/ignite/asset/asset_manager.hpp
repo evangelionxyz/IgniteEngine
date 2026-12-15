@@ -250,6 +250,7 @@ namespace ignite
         uint64_t m_LastSyncedRustVersion = 0;
 
         mutable std::mutex m_WatchMutex;
+        std::atomic<bool> m_AssetRegistryRefreshPending{ false };
         std::vector<FileWatchToken> m_DirectoryWatchTokens;
         std::unordered_map<AssetHandle, MeshSourceWatch> m_MeshSourceWatches;
         std::unordered_map<std::string, std::chrono::steady_clock::time_point> m_SuppressedWatchPaths;

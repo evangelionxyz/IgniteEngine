@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Project settings modal and serialized settings controls.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -14,7 +16,7 @@ use crate::ui::controls::{
 };
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
-use crate::ui::overlay::OverlayState;
+use crate::ui::overlay::{EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
     ACCENT_PHYSICS, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
@@ -23,6 +25,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Section currently selected in the project settings modal.
 pub enum ProjectSettingsTab {
     Physics,
     Server,
@@ -30,6 +33,7 @@ pub enum ProjectSettingsTab {
 }
 
 #[derive(Default)]
+/// Current tab and transient edit state for project settings.
 pub struct ProjectSettingsState {
     pub is_open: bool,
     pub tab: ProjectSettingsTab,
@@ -42,6 +46,7 @@ impl Default for ProjectSettingsTab {
     }
 }
 
+/// Renders project settings and routes edits through the engine bridge.
 pub fn render_project_settings_modal(
     engine: &Rc<RefCell<EngineBridge>>,
     overlay: &Rc<RefCell<OverlayState>>,
@@ -87,16 +92,26 @@ pub fn render_project_settings_modal(
             .items_center()
             .justify_center()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let _ = crate::ui::drag_number::commit_global_numeric_edit(cx);
                 cx.stop_propagation();
                 st_bg.borrow_mut().is_open = false;
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Workspace, cx);
+                notify_overlay_views(cx);
             })
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, window, cx| {
+                let _ = crate::ui::drag_number::handle_global_numeric_mouse_up(window, cx);
+                let _ = crate::ui::scrollbar::handle_global_scrollbar_mouse_up(cx);
+                cx.stop_propagation();
+            })
             .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|ev, _, cx| {
+                let _ = crate::ui::drag_number::handle_global_numeric_mouse_move(ev, cx);
+                let _ = crate::ui::scrollbar::handle_global_scrollbar_mouse_move(ev.position, cx);
+                cx.stop_propagation();
+            })
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
@@ -152,19 +167,21 @@ pub fn render_project_settings_modal(
                                             ButtonSize::Xs,
                                             Some(Icon::Save),
                                         )
-                                        .on_click(move |_, _, cx| {
-                                            eng_save.borrow().project_save();
-                                            cx.refresh_windows();
-                                        }),
-                                    )
-                                    .child(
-                                        icon_button("ps-close", Icon::X, false, 22.0).on_click(
+                                        .on_click(
                                             move |_, _, cx| {
-                                                st_close.borrow_mut().is_open = false;
-                                                cx.refresh_windows();
+                                                eng_save.borrow().project_save();
+                                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                                notify_overlay_views(cx);
                                             },
                                         ),
-                                    ),
+                                    )
+                                    .child(icon_button("ps-close", Icon::X, false, 22.0).on_click(
+                                        move |_, _, cx| {
+                                            st_close.borrow_mut().is_open = false;
+                                            notify_editor_views(EditorViewKind::Workspace, cx);
+                                            notify_overlay_views(cx);
+                                        },
+                                    )),
                             ),
                     )
                     // Tab bar
@@ -187,7 +204,8 @@ pub fn render_project_settings_modal(
                                 )
                                 .on_click(move |_, _, cx| {
                                     st_t0.borrow_mut().tab = ProjectSettingsTab::Physics;
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                 }),
                             )
                             .child(
@@ -199,7 +217,8 @@ pub fn render_project_settings_modal(
                                 )
                                 .on_click(move |_, _, cx| {
                                     st_t1.borrow_mut().tab = ProjectSettingsTab::Server;
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                 }),
                             )
                             .child(
@@ -211,7 +230,8 @@ pub fn render_project_settings_modal(
                                 )
                                 .on_click(move |_, _, cx| {
                                     st_t2.borrow_mut().tab = ProjectSettingsTab::Editor;
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                 }),
                             ),
                     )
@@ -244,7 +264,10 @@ fn render_physics_tab(
             ]
         })
         .unwrap_or([0.0, -9.81, 0.0]);
-    let layer_count = phys.get("layerCount").and_then(|v| v.as_u64()).unwrap_or(16) as usize;
+    let layer_count = phys
+        .get("layerCount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(16) as usize;
     let layer_names: Vec<String> = phys
         .get("layerNames")
         .and_then(|v| v.as_array())
@@ -257,13 +280,16 @@ fn render_physics_tab(
     let mut masks: Vec<u32> = phys
         .get("collisionMasks")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0xFFFF_FFFF) as u32).collect())
+        .map(|a| {
+            a.iter()
+                .map(|x| x.as_u64().unwrap_or(0xFFFF_FFFF) as u32)
+                .collect()
+        })
         .unwrap_or_else(|| vec![0xFFFF_FFFF; 32]);
     masks.resize(32, 0xFFFF_FFFF);
 
     let shown_layers = layer_count.clamp(1, 16);
     let e_dec_l = engine.clone();
-    let e_inc_l = engine.clone();
 
     div()
         .flex()
@@ -290,36 +316,29 @@ fn render_physics_tab(
                         .child("Gravity:")
                         .children(["X", "Y", "Z"].iter().enumerate().map(|(axis, lbl)| {
                             let val = gravity[axis];
-                            let mut g_dec = gravity;
-                            g_dec[axis] -= 1.0;
-                            let mut g_inc = gravity;
-                            g_inc[axis] += 1.0;
                             let e0 = engine.clone();
-                            let e1 = engine.clone();
                             div()
                                 .flex()
                                 .items_center()
                                 .gap_1()
                                 .child(div().text_color(c(TEXT_MUTED)).child(*lbl))
-                                .child(small_step(
-                                    ElementId::Name(format!("ps-g-dec-{axis}").into()),
-                                    "-",
-                                    move |_, cx| {
+                                .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                                    format!("ps-grav-{axis}"),
+                                    val,
+                                    1.0,
+                                    -100.0,
+                                    100.0,
+                                    "",
+                                    Some(50.0),
+                                    false,
+                                    move |next, cx| {
+                                        let mut next_g = gravity;
+                                        next_g[axis] = next;
                                         e0.borrow().set_project_settings_json(
-                                            &serde_json::json!({ "physics": { "gravity": g_dec } }),
+                                            &serde_json::json!({ "physics": { "gravity": next_g } }),
                                         );
-                                        cx.refresh_windows();
-                                    },
-                                ))
-                                .child(div().text_color(c(TEXT)).child(format!("{val:.2}")))
-                                .child(small_step(
-                                    ElementId::Name(format!("ps-g-inc-{axis}").into()),
-                                    "+",
-                                    move |_, cx| {
-                                        e1.borrow().set_project_settings_json(
-                                            &serde_json::json!({ "physics": { "gravity": g_inc } }),
-                                        );
-                                        cx.refresh_windows();
+                                        notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                     },
                                 ))
                         })),
@@ -331,19 +350,24 @@ fn render_physics_tab(
                         .gap_1p5()
                         .text_size(font_xs())
                         .text_color(c(TEXT_SECONDARY))
-                        .child(format!("Layers: {layer_count}/32"))
-                        .child(small_step("ps-l-dec", "-", move |_, cx| {
-                            e_dec_l.borrow().set_project_settings_json(
-                                &serde_json::json!({ "physics": { "layerCount": layer_count.saturating_sub(1).max(1) } }),
-                            );
-                            cx.refresh_windows();
-                        }))
-                        .child(small_step("ps-l-inc", "+", move |_, cx| {
-                            e_inc_l.borrow().set_project_settings_json(
-                                &serde_json::json!({ "physics": { "layerCount": (layer_count + 1).min(32) } }),
-                            );
-                            cx.refresh_windows();
-                        })),
+                        .child("Layers (/32):")
+                        .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                            "ps-layer-cnt",
+                            layer_count as f32,
+                            1.0,
+                            1.0,
+                            32.0,
+                            "",
+                            Some(38.0),
+                            true,
+                            move |next, cx| {
+                                e_dec_l.borrow().set_project_settings_json(
+                                    &serde_json::json!({ "physics": { "layerCount": (next.round() as u32).clamp(1, 32) } }),
+                                );
+                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
+                            },
+                        )),
                 ),
         )
         // Layer Names
@@ -396,14 +420,16 @@ fn render_physics_tab(
                                                 eng_m.borrow().set_project_settings_json(
                                                     &serde_json::json!({ "physics": { "layerNames": updated } }),
                                                 );
-                                                cx.refresh_windows();
+                                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                             }
                                         },
                                         win,
                                         cx,
                                     );
                                     ov.borrow_mut().open_modal(modal);
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                 })
                                 .child(div().text_color(c(TEXT_MUTED)).child(format!("{i}:")))
                                 .child(div().text_color(c(TEXT)).child(name))
@@ -460,7 +486,8 @@ fn render_physics_tab(
                                     eng.borrow().set_project_settings_json(
                                         &serde_json::json!({ "physics": { "collisionMasks": next_masks } }),
                                     );
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                 })
                                 .when(active, |d| d.child(lucide_icon(Icon::Check, 10.0, PRIMARY_FG)))
                         }))
@@ -469,17 +496,31 @@ fn render_physics_tab(
         .into_any_element()
 }
 
-fn render_server_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::Value) -> AnyElement {
+fn render_server_tab(
+    engine: &Rc<RefCell<EngineBridge>>,
+    settings: &serde_json::Value,
+) -> AnyElement {
     let srv = settings.get("server").cloned().unwrap_or_default();
     let port = srv.get("port").and_then(|v| v.as_i64()).unwrap_or(8192);
     let tick = srv.get("tickRate").and_then(|v| v.as_i64()).unwrap_or(60);
-    let snap = srv.get("snapshotRate").and_then(|v| v.as_i64()).unwrap_or(20);
+    let snap = srv
+        .get("snapshotRate")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(20);
     let max_c = srv.get("maxClients").and_then(|v| v.as_i64()).unwrap_or(32);
-    let auto_start = srv.get("autoStart").and_then(|v| v.as_bool()).unwrap_or(false);
+    let auto_start = srv
+        .get("autoStart")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
-    let int_row = |id: &'static str, lbl: &'static str, key: &'static str, val: i64, step: i64, min: i64, max: i64| {
+    let int_row = |id: &'static str,
+                   lbl: &'static str,
+                   key: &'static str,
+                   val: i64,
+                   step: i64,
+                   min: i64,
+                   max: i64| {
         let e0 = engine.clone();
-        let e1 = engine.clone();
         div()
             .h(px(26.0))
             .flex()
@@ -487,23 +528,23 @@ fn render_server_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
             .justify_between()
             .text_size(font_xs())
             .child(div().text_color(c(TEXT_SECONDARY)).child(lbl))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .child(small_step(ElementId::Name(format!("{id}-d").into()), "-", move |_, cx| {
-                        let next = (val - step).clamp(min, max);
-                        e0.borrow().set_project_settings_json(&serde_json::json!({ "server": { key: next } }));
-                        cx.refresh_windows();
-                    }))
-                    .child(div().w(px(64.0)).text_color(c(TEXT)).child(format!("{val}")))
-                    .child(small_step(ElementId::Name(format!("{id}-i").into()), "+", move |_, cx| {
-                        let next = (val + step).clamp(min, max);
-                        e1.borrow().set_project_settings_json(&serde_json::json!({ "server": { key: next } }));
-                        cx.refresh_windows();
-                    })),
-            )
+            .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                id,
+                val as f32,
+                step as f32,
+                min as f32,
+                max as f32,
+                "",
+                Some(64.0),
+                true,
+                move |next, cx| {
+                    let v = (next.round() as i64).clamp(min, max);
+                    e0.borrow()
+                        .set_project_settings_json(&serde_json::json!({ "server": { key: v } }));
+                    notify_editor_views(EditorViewKind::Workspace, cx);
+                    notify_overlay_views(cx);
+                },
+            ))
     };
 
     let e_auto = engine.clone();
@@ -511,10 +552,42 @@ fn render_server_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
         .flex()
         .flex_col()
         .gap_2()
-        .child(int_row("ps-srv-port", "Listen Port", "port", port, 1, 1024, 65535))
-        .child(int_row("ps-srv-tick", "Tick Rate (Hz)", "tickRate", tick, 10, 10, 240))
-        .child(int_row("ps-srv-snap", "Snapshot Rate (Hz)", "snapshotRate", snap, 5, 5, 120))
-        .child(int_row("ps-srv-maxc", "Max Clients", "maxClients", max_c, 4, 1, 256))
+        .child(int_row(
+            "ps-srv-port",
+            "Listen Port",
+            "port",
+            port,
+            1,
+            1024,
+            65535,
+        ))
+        .child(int_row(
+            "ps-srv-tick",
+            "Tick Rate (Hz)",
+            "tickRate",
+            tick,
+            10,
+            10,
+            240,
+        ))
+        .child(int_row(
+            "ps-srv-snap",
+            "Snapshot Rate (Hz)",
+            "snapshotRate",
+            snap,
+            5,
+            5,
+            120,
+        ))
+        .child(int_row(
+            "ps-srv-maxc",
+            "Max Clients",
+            "maxClients",
+            max_c,
+            4,
+            1,
+            256,
+        ))
         .child(
             div()
                 .h(px(26.0))
@@ -528,28 +601,51 @@ fn render_server_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
                     e_auto.borrow().set_project_settings_json(
                         &serde_json::json!({ "server": { "autoStart": !auto_start } }),
                     );
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Workspace, cx);
+                    notify_overlay_views(cx);
                 })),
         )
         .into_any_element()
 }
 
-fn render_editor_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::Value) -> AnyElement {
+fn render_editor_tab(
+    engine: &Rc<RefCell<EngineBridge>>,
+    settings: &serde_json::Value,
+) -> AnyElement {
     let ed = settings.get("editor").cloned().unwrap_or_default();
-    let limit = ed.get("undoHistoryLimit").and_then(|v| v.as_i64()).unwrap_or(200);
-    let rec_sel = ed.get("recordSelectionUndo").and_then(|v| v.as_bool()).unwrap_or(true);
+    let limit = ed
+        .get("undoHistoryLimit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(200);
+    let rec_sel = ed
+        .get("recordSelectionUndo")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let telemetry = engine.borrow().undo_history_json();
-    let undo_cnt = telemetry.get("undoCount").and_then(|v| v.as_u64()).unwrap_or(0);
-    let redo_cnt = telemetry.get("redoCount").and_then(|v| v.as_u64()).unwrap_or(0);
-    let mem_kb = telemetry.get("memoryBytes").and_then(|v| v.as_u64()).unwrap_or(0) as f64 / 1024.0;
+    let undo_cnt = telemetry
+        .get("undoCount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let redo_cnt = telemetry
+        .get("redoCount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let mem_kb = telemetry
+        .get("memoryBytes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as f64
+        / 1024.0;
     let undo_stack: Vec<String> = telemetry
         .get("undoStack")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
 
     let e0 = engine.clone();
-    let e1 = engine.clone();
     let e_sel = engine.clone();
     div()
         .flex()
@@ -562,26 +658,29 @@ fn render_editor_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
                 .items_center()
                 .justify_between()
                 .text_size(font_xs())
-                .child(div().text_color(c(TEXT_SECONDARY)).child("Undo History Limit"))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(small_step("ps-ulim-d", "-", move |_, cx| {
-                            e0.borrow().set_project_settings_json(
-                                &serde_json::json!({ "editor": { "undoHistoryLimit": (limit - 25).max(25) } }),
-                            );
-                            cx.refresh_windows();
-                        }))
-                        .child(div().w(px(48.0)).text_color(c(TEXT)).child(format!("{limit}")))
-                        .child(small_step("ps-ulim-i", "+", move |_, cx| {
-                            e1.borrow().set_project_settings_json(
-                                &serde_json::json!({ "editor": { "undoHistoryLimit": (limit + 25).min(2000) } }),
-                            );
-                            cx.refresh_windows();
-                        })),
-                ),
+                        .text_color(c(TEXT_SECONDARY))
+                        .child("Undo History Limit"),
+                )
+                .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                    "ps-undo-lim",
+                    limit as f32,
+                    25.0,
+                    25.0,
+                    2000.0,
+                    "",
+                    Some(56.0),
+                    true,
+                    move |next, cx| {
+                        let v = (next.round() as i64).clamp(25, 2000);
+                        e0.borrow().set_project_settings_json(
+                            &serde_json::json!({ "editor": { "undoHistoryLimit": v } }),
+                        );
+                        notify_editor_views(EditorViewKind::Workspace, cx);
+                        notify_overlay_views(cx);
+                    },
+                )),
         )
         .child(
             div()
@@ -596,7 +695,8 @@ fn render_editor_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
                     e_sel.borrow().set_project_settings_json(
                         &serde_json::json!({ "editor": { "recordSelectionUndo": !rec_sel } }),
                     );
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Workspace, cx);
+                    notify_overlay_views(cx);
                 })),
         )
         .child(
@@ -616,15 +716,27 @@ fn render_editor_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
                         .gap_2()
                         .child(ui_badge(format!("Undo: {undo_cnt}"), Some(STATUS_INFO)))
                         .child(ui_badge(format!("Redo: {redo_cnt}"), Some(STATUS_SUCCESS)))
-                        .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child(format!("Memory: {mem_kb:.1} KB"))),
+                        .child(
+                            div()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_MUTED))
+                                .child(format!("Memory: {mem_kb:.1} KB")),
+                        ),
                 )
-                .children(undo_stack.iter().rev().take(10).enumerate().map(|(i, cmd)| {
-                    div()
-                        .id(ElementId::Name(format!("ps-undo-{i}").into()))
-                        .text_size(font_xs())
-                        .text_color(c(TEXT_SECONDARY))
-                        .child(format!("• {cmd}"))
-                })),
+                .children(
+                    undo_stack
+                        .iter()
+                        .rev()
+                        .take(10)
+                        .enumerate()
+                        .map(|(i, cmd)| {
+                            div()
+                                .id(ElementId::Name(format!("ps-undo-{i}").into()))
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(format!("• {cmd}"))
+                        }),
+                ),
         )
         .into_any_element()
 }

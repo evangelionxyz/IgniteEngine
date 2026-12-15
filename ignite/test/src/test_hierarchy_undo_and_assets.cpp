@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "ignite/api/engine_api.h"
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/asset_importer.hpp"
 #include "ignite/asset/asset_manager.hpp"
@@ -243,6 +244,142 @@ TEST(AssetImporterUniqueNaming, EmbeddedGltfTexturesUseMeshStemAndMaterialTypeWi
     project.reset();
 }
 
+TEST(AssetRegistryPersistence, MoveAndCopyHandlesSurviveProjectReload)
+{
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempTestProject("AssetRegistryMoveCopy", projectDir);
+    ASSERT_NE(project, nullptr);
+    Project::SetActive(project);
+
+    AssetManager *am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+
+    const std::filesystem::path assetsDir = project->GetAssetDirectory();
+    const std::filesystem::path sourceDir = assetsDir / "Source";
+    const std::filesystem::path movedDir = assetsDir / "Moved";
+    const std::filesystem::path copiedDir = assetsDir / "Copied";
+    std::filesystem::create_directories(sourceDir);
+    std::filesystem::create_directories(movedDir);
+    std::filesystem::create_directories(copiedDir);
+
+    const std::filesystem::path sourcePath = sourceDir / "Attached.lua";
+    std::ofstream(sourcePath) << "-- registry move/copy round-trip test\nreturn {}\n";
+
+    const AssetHandle sourceHandle;
+    AssetMetaData sourceMetadata;
+    sourceMetadata.filepath = project->GetProjectRelativeFilepath(sourcePath);
+    sourceMetadata.type = AssetType::LuaScript;
+    am->AssignMetaData(sourceHandle, sourceMetadata);
+
+    const std::string movedDirString = movedDir.string();
+    ASSERT_TRUE(Ignite_Asset_Move(static_cast<uint64_t>(sourceHandle), movedDirString.c_str()));
+    const std::filesystem::path movedPath = movedDir / sourcePath.filename();
+    EXPECT_EQ(am->GetMetaData(sourceHandle).filepath, project->GetProjectRelativeFilepath(movedPath));
+
+    const uint64_t copiedRawHandle = Ignite_Asset_Duplicate(static_cast<uint64_t>(sourceHandle));
+    ASSERT_NE(copiedRawHandle, 0u);
+    const AssetHandle copiedHandle(copiedRawHandle);
+    ASSERT_NE(copiedHandle, sourceHandle);
+    const std::filesystem::path copiedSourcePath = project->GetProjectFilepath(am->GetMetaData(copiedHandle).filepath);
+    ASSERT_TRUE(std::filesystem::exists(copiedSourcePath));
+
+    const std::string copiedDirString = copiedDir.string();
+    ASSERT_TRUE(Ignite_Asset_Move(copiedRawHandle, copiedDirString.c_str()));
+    const std::filesystem::path copiedPath = copiedDir / copiedSourcePath.filename();
+    EXPECT_EQ(am->GetMetaData(copiedHandle).filepath, project->GetProjectRelativeFilepath(copiedPath));
+
+    const std::filesystem::path projectFile = project->GetFilepath();
+    ASSERT_TRUE(Project::SaveActive());
+    Project::CloseActive();
+    project.reset();
+
+    Ref<Project> reloaded = Project::Open(projectFile);
+    ASSERT_NE(reloaded, nullptr);
+    am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+    EXPECT_TRUE(am->IsAssetHandleValid(sourceHandle));
+    EXPECT_TRUE(am->IsAssetHandleValid(copiedHandle));
+    EXPECT_EQ(am->GetMetaData(sourceHandle).filepath, reloaded->GetProjectRelativeFilepath(movedPath));
+    EXPECT_EQ(am->GetMetaData(copiedHandle).filepath, reloaded->GetProjectRelativeFilepath(copiedPath));
+
+    Project::CloseActive();
+    reloaded.reset();
+}
+
+TEST(AssetRegistryPersistence, ValidationPrunesStalePathsAndRegistersDiscoveredAssets)
+{
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempTestProject("AssetRegistryValidation", projectDir);
+    ASSERT_NE(project, nullptr);
+    Project::SetActive(project);
+
+    AssetManager *am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+
+    const std::filesystem::path assetsDir = project->GetAssetDirectory();
+    const std::filesystem::path modelsDir = assetsDir / "Models";
+    const std::filesystem::path ignoredBinDir = projectDir / "Bin";
+    std::filesystem::create_directories(modelsDir);
+    std::filesystem::create_directories(ignoredBinDir);
+
+    const std::filesystem::path discoveredPath = modelsDir / "Y Bot.skmesh";
+    const std::filesystem::path sidecarPath = discoveredPath.string() + ".meta";
+    const std::filesystem::path ignoredPath = ignoredBinDir / "Ignored.skmesh";
+    std::ofstream(discoveredPath, std::ios::binary) << "skeletal mesh fixture";
+    std::ofstream(sidecarPath) << "{}";
+    std::ofstream(ignoredPath, std::ios::binary) << "build output";
+
+    const AssetHandle staleHandle;
+    AssetMetaData staleMetadata;
+    staleMetadata.filepath = "Assets/Y Bot.skmesh";
+    staleMetadata.type = AssetType::SkeletalMesh;
+    am->AssignMetaData(staleHandle, staleMetadata);
+
+    const AssetHandle existingHandle;
+    const std::filesystem::path existingPath = modelsDir / "Keep.skmesh";
+    std::ofstream(existingPath, std::ios::binary) << "registered skeletal mesh";
+    AssetMetaData existingMetadata;
+    existingMetadata.filepath = project->GetProjectRelativeFilepath(existingPath);
+    existingMetadata.type = AssetType::SkeletalMesh;
+    am->AssignMetaData(existingHandle, existingMetadata);
+
+    const std::filesystem::path projectFile = project->GetInfo().filepath;
+    ASSERT_TRUE(project->Serialize(projectFile));
+    Project::CloseActive();
+    project.reset();
+    project = Project::Open(projectFile);
+    ASSERT_NE(project, nullptr);
+    am = AssetManager::GetInstance();
+
+    EXPECT_FALSE(am->IsAssetHandleValid(staleHandle));
+    EXPECT_EQ(am->GetAssetHandle(existingMetadata.filepath), existingHandle);
+
+    const AssetHandle discoveredHandle = am->GetAssetHandle(project->GetProjectRelativeFilepath(discoveredPath));
+    ASSERT_NE(discoveredHandle, AssetHandle(0));
+    EXPECT_NE(discoveredHandle, staleHandle);
+    EXPECT_EQ(am->GetMetaData(discoveredHandle).filepath, project->GetProjectRelativeFilepath(discoveredPath));
+    EXPECT_EQ(am->GetMetaData(discoveredHandle).type, AssetType::SkeletalMesh);
+    EXPECT_EQ(am->GetAssetHandle(project->GetProjectRelativeFilepath(ignoredPath)), AssetHandle(0));
+    EXPECT_EQ(am->GetAssetHandle(project->GetProjectRelativeFilepath(sidecarPath)), AssetHandle(0));
+
+    // Revalidation keeps UUIDs for paths that are already registered.
+    project->ValidateAssetRegistry();
+    EXPECT_EQ(am->GetAssetHandle(project->GetProjectRelativeFilepath(discoveredPath)), discoveredHandle);
+
+    std::ifstream registryFile(projectDir / "AssetRegistry.ixreg");
+    const std::string registryContents((std::istreambuf_iterator<char>(registryFile)), std::istreambuf_iterator<char>());
+    EXPECT_NE(registryContents.find("Assets/Models/Y Bot.skmesh"), std::string::npos);
+    EXPECT_EQ(registryContents.find("Assets/Y Bot.skmesh"), std::string::npos);
+
+    std::filesystem::remove(discoveredPath);
+    project->ValidateAssetRegistry();
+    EXPECT_FALSE(am->IsAssetHandleValid(discoveredHandle));
+    EXPECT_EQ(am->GetAssetHandle(project->GetProjectRelativeFilepath(discoveredPath)), AssetHandle(0));
+
+    Project::CloseActive();
+    project.reset();
+}
+
 TEST(SceneHierarchy, ReorderFolderUndoAndSerializationRoundTrip)
 {
     Application::GetCommandManager()->ClearAll();
@@ -298,7 +435,8 @@ TEST(SceneHierarchy, ReorderFolderUndoAndSerializationRoundTrip)
         EXPECT_EQ(folder.GetComponent<IDComponent>().children, (std::vector<ignite::UUID>{ uB, uA }));
     }
 
-    // Cycle check: cannot move Folder into its own descendant A
+    // Reject self-parenting and cycles through a descendant.
+    EXPECT_FALSE(SceneManager::MoveEntity(scene.get(), uA, uA));
     EXPECT_FALSE(SceneManager::MoveEntity(scene.get(), uF, uA));
 
     // Serialize & Deserialize round-trip preserves exact Folder flag, root order, and child order
@@ -373,6 +511,100 @@ TEST(SceneDuplication, UniqueNamesAndSingleUndoForSubtree)
     Entity restoredDup2Child = SceneManager::GetEntity(scene.get(), dup2ChildUUID);
     ASSERT_TRUE(restoredDup2Child.IsValid());
     EXPECT_TRUE(restoredDup2Child.HasComponent<StaticMeshComponent>());
+
+    Application::GetCommandManager()->ClearAll();
+    scene.reset();
+    Project::CloseActive();
+    project.reset();
+}
+
+TEST(SceneDuplication, BatchDuplicateReparentAndDeleteUseSingleUndoableOperations)
+{
+    Application::GetCommandManager()->ClearAll();
+
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempTestProject("SceneBatchUndoTest", projectDir);
+    ASSERT_NE(project, nullptr);
+
+    Ref<Scene> scene = Scene::Create(project.get());
+    ASSERT_NE(scene, nullptr);
+    Project::SetActive(project);
+    project->SetActiveScene(scene);
+
+    Entity first = SceneManager::CreateEmptyEntity(scene.get(), "First");
+    Entity firstChild = SceneManager::CreateEmptyEntity(scene.get(), "FirstChild");
+    ASSERT_TRUE(SceneManager::MoveEntity(scene.get(), firstChild.GetUUID(), first.GetUUID()));
+    Entity second = SceneManager::CreateEmptyEntity(scene.get(), "Second");
+    Entity destination = SceneManager::CreateFolder(scene.get(), "Destination");
+
+    const ignite::UUID firstId = first.GetUUID();
+    const ignite::UUID childId = firstChild.GetUUID();
+    const ignite::UUID secondId = second.GetUUID();
+    const ignite::UUID destinationId = destination.GetUUID();
+    const uint64_t selected[] = {
+        static_cast<uint64_t>(firstId),
+        static_cast<uint64_t>(childId),
+        static_cast<uint64_t>(secondId),
+    };
+    Application::GetCommandManager()->ClearSceneHistory();
+
+    // A selected ancestor and child produce only one cloned subtree, with new UUIDs.
+    uint64_t copies[3]{};
+    ASSERT_EQ(Ignite_Entity_DuplicateBatch(selected, 3, copies, 3), 2u);
+    ASSERT_NE(copies[0], 0u);
+    ASSERT_NE(copies[1], 0u);
+    EXPECT_NE(copies[0], static_cast<uint64_t>(firstId));
+    EXPECT_NE(copies[1], static_cast<uint64_t>(secondId));
+    Entity firstCopy = SceneManager::GetEntity(scene.get(), ignite::UUID(copies[0]));
+    ASSERT_TRUE(firstCopy.IsValid());
+    ASSERT_EQ(firstCopy.GetComponent<IDComponent>().children.size(), 1u);
+    const ignite::UUID firstCopyChildId = firstCopy.GetComponent<IDComponent>().children.front();
+    EXPECT_NE(firstCopyChildId, childId);
+    EXPECT_EQ(Application::GetCommandManager()->GetSceneHistory().GetUndoCount(), 1u);
+    EXPECT_TRUE(Application::GetCommandManager()->Undo());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), ignite::UUID(copies[0])).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), ignite::UUID(firstCopyChildId)).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), ignite::UUID(copies[1])).IsValid());
+    EXPECT_TRUE(Application::GetCommandManager()->Redo());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), ignite::UUID(copies[0])).IsValid());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), ignite::UUID(firstCopyChildId)).IsValid());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), ignite::UUID(copies[1])).IsValid());
+
+    // Batch reparent filters the selected child and rejects self/descendant cycles.
+    ASSERT_TRUE(Ignite_Scene_ReorderBatchRelativeTo(
+        selected, 3, static_cast<uint64_t>(destinationId), static_cast<int>(HierarchyDropPosition::Inside)));
+    EXPECT_EQ(destination.GetComponent<IDComponent>().children,
+        (std::vector<ignite::UUID>{ firstId, secondId }));
+    EXPECT_EQ(first.GetParentUUID(), destinationId);
+    EXPECT_EQ(firstChild.GetParentUUID(), firstId);
+    const uint64_t self[] = { static_cast<uint64_t>(firstId) };
+    EXPECT_FALSE(Ignite_Scene_ReorderBatchRelativeTo(
+        self, 1, static_cast<uint64_t>(firstId), static_cast<int>(HierarchyDropPosition::Inside)));
+    const uint64_t cycle[] = { static_cast<uint64_t>(destinationId) };
+    EXPECT_FALSE(Ignite_Scene_ReorderBatchRelativeTo(
+        cycle, 1, static_cast<uint64_t>(firstId), static_cast<int>(HierarchyDropPosition::Inside)));
+    EXPECT_EQ(Application::GetCommandManager()->GetSceneHistory().GetUndoCount(), 2u);
+    EXPECT_TRUE(Application::GetCommandManager()->Undo());
+    EXPECT_EQ(first.GetParentUUID(), ignite::UUID(0));
+    EXPECT_EQ(second.GetParentUUID(), ignite::UUID(0));
+    EXPECT_TRUE(Application::GetCommandManager()->Redo());
+    EXPECT_EQ(first.GetParentUUID(), destinationId);
+    EXPECT_EQ(second.GetParentUUID(), destinationId);
+
+    // Parent+child selections delete the subtree once and restore it with one undo.
+    EXPECT_TRUE(Ignite_Entity_DeleteBatch(selected, 3));
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), firstId).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), childId).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), secondId).IsValid());
+    EXPECT_EQ(Application::GetCommandManager()->GetSceneHistory().GetUndoCount(), 3u);
+    EXPECT_TRUE(Application::GetCommandManager()->Undo());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), firstId).IsValid());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), childId).IsValid());
+    EXPECT_TRUE(SceneManager::GetEntity(scene.get(), secondId).IsValid());
+    EXPECT_TRUE(Application::GetCommandManager()->Redo());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), firstId).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), childId).IsValid());
+    EXPECT_FALSE(SceneManager::GetEntity(scene.get(), secondId).IsValid());
 
     Application::GetCommandManager()->ClearAll();
     scene.reset();

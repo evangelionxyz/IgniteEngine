@@ -1,3 +1,5 @@
+//! Editor panels for project assets, scene editing, and engine status.
+
 pub mod asset_editors;
 pub mod asset_importer;
 pub mod asset_registry;

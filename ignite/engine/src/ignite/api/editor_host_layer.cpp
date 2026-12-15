@@ -24,6 +24,8 @@
 #include "ignite/scene/component_property_command.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
 #include "ignite/graphics/thumbnail_generator.hpp"
+#include "ignite/graphics/texture.hpp"
+#include "ignite/serializer/binary_serializer.hpp"
 #include "ignite/graphics/renderer/asset_scene_renderer.hpp"
 #include "ignite/graphics/objects/material.hpp"
 #include "ignite/graphics/objects/material_2d.hpp"
@@ -65,10 +67,20 @@ namespace ignite
     namespace
     {
         std::atomic<uint64_t> s_HostSceneRevision{ 1 };
-        AABB ComputeHostEntityBounds(Entity entity)
+        bool TryGetHostEntityLocalBounds(Entity entity, AABB &outLocal)
         {
             if (!entity.IsValid())
-                return AABB(glm::vec3(0.0f), glm::vec3(1.0f));
+                return false;
+
+            bool any = false;
+            glm::vec3 mn(std::numeric_limits<float>::max());
+            glm::vec3 mx(std::numeric_limits<float>::lowest());
+            auto expand = [&](const AABB &b)
+            {
+                mn = glm::min(mn, b.min);
+                mx = glm::max(mx, b.max);
+                any = true;
+            };
 
             AssetManager *am = AssetManager::GetInstance();
             if (entity.HasComponent<StaticMeshComponent>() && am)
@@ -82,7 +94,7 @@ namespace ignite
                             ? mesh->localAABB
                             : mesh->CalculateLocalAABB();
                         if (glm::length(aabb.GetSize()) > 1e-4f)
-                            return aabb;
+                            expand(aabb);
                     }
                 }
             }
@@ -97,14 +109,121 @@ namespace ignite
                             ? mesh->localAABB
                             : mesh->CalculateLocalAABB();
                         if (glm::length(aabb.GetSize()) > 1e-4f)
-                            return aabb;
+                            expand(aabb);
                     }
                 }
             }
+            if (entity.HasComponent<BoxColliderComponent>())
+            {
+                const auto &bc = entity.GetComponent<BoxColliderComponent>();
+                const glm::vec3 half = glm::abs(bc.scale) * 0.5f;
+                expand(AABB::FromMinMax(bc.center - half, bc.center + half));
+            }
+            if (entity.HasComponent<SphereColliderComponent>())
+            {
+                const auto &sc = entity.GetComponent<SphereColliderComponent>();
+                const glm::vec3 ext(std::abs(sc.radius));
+                expand(AABB::FromMinMax(sc.center - ext, sc.center + ext));
+            }
+            if (entity.HasComponent<CapsuleColliderComponent>())
+            {
+                const auto &cc = entity.GetComponent<CapsuleColliderComponent>();
+                const float r = std::abs(cc.radius);
+                const float h = std::max(std::abs(cc.height) * 0.5f, r);
+                const glm::vec3 ext(r, h, r);
+                expand(AABB::FromMinMax(cc.center - ext, cc.center + ext));
+            }
             if (entity.HasComponent<Sprite2DComponent>() || entity.HasComponent<Circle2DComponent>() || entity.HasComponent<TextComponent>())
-                return AABB::FromMinMax(glm::vec3(-0.5f, -0.5f, 0.0f), glm::vec3(0.5f, 0.5f, 0.0f));
+            {
+                expand(AABB::FromMinMax(glm::vec3(-0.5f, -0.5f, 0.0f), glm::vec3(0.5f, 0.5f, 0.0f)));
+            }
 
+            if (!any)
+                return false;
+
+            outLocal = AABB::FromMinMax(mn, mx);
+            return true;
+        }
+
+        AABB ComputeHostEntityBounds(Entity entity)
+        {
+            AABB local;
+            if (TryGetHostEntityLocalBounds(entity, local))
+                return local;
             return AABB(glm::vec3(0.0f), glm::vec3(1.0f));
+        }
+
+        void AccumulateEntityWorldBounds(Scene *scene, Entity entity, glm::vec3 &outMin, glm::vec3 &outMax, bool &outHasBounds, int depth = 0)
+        {
+            if (!scene || !entity.IsValid() || depth > 64 || !entity.HasComponent<TransformComponent>())
+                return;
+
+            const glm::mat4 world = entity.GetComponent<TransformComponent>().world.GetMatrix();
+            AABB local;
+            if (TryGetHostEntityLocalBounds(entity, local))
+            {
+                for (int corner = 0; corner < 8; ++corner)
+                {
+                    const glm::vec3 c(
+                        (corner & 1) ? local.max.x : local.min.x,
+                        (corner & 2) ? local.max.y : local.min.y,
+                        (corner & 4) ? local.max.z : local.min.z);
+                    const glm::vec3 w = glm::vec3(world * glm::vec4(c, 1.0f));
+                    outMin = glm::min(outMin, w);
+                    outMax = glm::max(outMax, w);
+                    outHasBounds = true;
+                }
+            }
+
+            if (entity.HasComponent<TerrainComponent>())
+            {
+                const auto &tc = entity.GetComponent<TerrainComponent>();
+                for (const auto &chunk : tc.chunks)
+                {
+                    if (!chunk.primitive || !chunk.primitive->vertexBuffer || !chunk.primitive->indexBuffer)
+                        continue;
+                    auto [cmin, cmax] = chunk.bounds.Transform(world);
+                    outMin = glm::min(outMin, cmin);
+                    outMax = glm::max(outMax, cmax);
+                    outHasBounds = true;
+                }
+            }
+
+            if (entity.HasComponent<IDComponent>())
+            {
+                const auto &idComp = entity.GetComponent<IDComponent>();
+                for (const UUID childId : idComp.children)
+                {
+                    auto it = scene->entities.find(childId);
+                    if (it != scene->entities.end())
+                    {
+                        AccumulateEntityWorldBounds(scene, Entity(it->second, scene), outMin, outMax, outHasBounds, depth + 1);
+                    }
+                }
+            }
+        }
+
+        // World-space bounding sphere of an entity and its hierarchy, derived from local AABBs
+        // transformed into world space (not just the entity position).
+        bool ComputeHostEntityWorldSphere(Scene *scene, Entity entity, glm::vec3 &outCenter, float &outRadius)
+        {
+            if (!entity.IsValid() || !entity.HasComponent<TransformComponent>())
+                return false;
+
+            const auto &tr = entity.GetComponent<TransformComponent>();
+            outCenter = tr.world.translation;
+            outRadius = 1.0f;
+
+            glm::vec3 mn(std::numeric_limits<float>::max());
+            glm::vec3 mx(std::numeric_limits<float>::lowest());
+            bool hasBounds = false;
+            AccumulateEntityWorldBounds(scene, entity, mn, mx, hasBounds, 0);
+            if (!hasBounds)
+                return true;
+
+            outCenter = (mn + mx) * 0.5f;
+            outRadius = glm::max(glm::length(mx - mn) * 0.5f, 0.05f);
+            return true;
         }
 
         void ComputeHostSharedGizmo(const std::unordered_map<UUID, Entity> &selectedEntities, glm::vec3 &outPivot, AABB &outBounds)
@@ -159,7 +278,8 @@ namespace ignite
         m_EditorCamera.UpdateSphericalPosition();
         m_EditorCamera.UpdateView();
         m_EditorCamera.UpdateProjection(width, height);
-        m_EditorCamera.SetNavigationMode(EditorCamera::NavigationMode::Orbit);
+        // Fly is the default navigation mode; hold Alt + drag to orbit the selection.
+        m_EditorCamera.SetNavigationMode(EditorCamera::NavigationMode::Fly);
         m_Gizmo.SetOperation(GizmoOperation::NONE);
 
         if (auto *imguiLayer = Application::GetInstance()->GetImGuiLayer())
@@ -186,9 +306,8 @@ namespace ignite
         m_SelectedEntities.clear();
         if (auto *dm = DeviceManager::GetInstance())
         {
-            for (const auto &[h, ed] : m_HostedAssetEditors)
+            for (const auto &[_, ed] : m_HostedAssetEditors)
             {
-                (void)h;
                 if (ed.auxSurfaceId != 0)
                     dm->DestroyAuxSharedSurface(ed.auxSurfaceId);
             }
@@ -247,10 +366,9 @@ namespace ignite
 
     void EditorHostLayer::ResizeGameViewport(uint32_t width, uint32_t height)
     {
-        const uint32_t clampedW = std::max(32u, width);
-        const uint32_t clampedH = std::max(32u, height);
-        m_GameWidth = clampedW;
-        m_GameHeight = clampedH;
+        // Clamped
+        m_GameWidth = std::max(32u, width);
+        m_GameHeight = std::max(32u, height);
         m_EditorPlayCamera.UpdateProjection(m_GameWidth, m_GameHeight);
     }
 
@@ -284,9 +402,12 @@ namespace ignite
             const bool gizmoEnabled = m_GizmoOperation != GizmoOperation::NONE && !m_SelectedEntities.empty();
             const bool isGizmoManipulating = gizmoEnabled && (m_Gizmo.IsManipulating() || m_IsGizmoManipulating);
 
-            // Camera navigation: user can orbit (RMB) or pan (MMB).
+            // Camera navigation: RMB look/orbit, MMB pan, or Fly + Alt + LMB orbit around selected entity.
             // Navigation can only begin if mouse is not blocked by ImGui and gizmo is not manipulating.
-            const bool wantsNavigate = m_EditorCamera.mouse.rightButtonDown || m_EditorCamera.mouse.middleButtonDown;
+            const bool altDown = InputSystem::IsModifierPressed(KeyMod::LeftAlt) || InputSystem::IsModifierPressed(KeyMod::RightAlt);
+            const bool wantsNavigate = m_EditorCamera.mouse.rightButtonDown
+                || m_EditorCamera.mouse.middleButtonDown
+                || (m_EditorCamera.GetNavigationMode() == EditorCamera::NavigationMode::Fly && altDown && m_EditorCamera.mouse.leftButtonDown);
             if (!m_IsCameraNavigating)
             {
                 if (wantsNavigate && !blockMouse && !isGizmoManipulating)
@@ -309,6 +430,14 @@ namespace ignite
                 case EditorCamera::NavigationMode::Fly:
                     if (!blockKeyboard)
                         m_EditorCamera.HandleFly(deltaTime);
+                    {
+                        glm::vec3 orbitPivot(0.0f);
+                        float orbitRadius = 1.0f;
+                        bool hasOrbitPivot = false;
+                        if (Entity sel = GetSelectedEntity(); sel.IsValid())
+                            hasOrbitPivot = ComputeHostEntityWorldSphere(m_ActiveScene.get(), sel, orbitPivot, orbitRadius);
+                        m_EditorCamera.HandleFlyAltOrbit(deltaTime, orbitPivot, hasOrbitPivot);
+                    }
                     m_EditorCamera.HandlePan(deltaTime);
                     m_EditorCamera.HandleZoom(deltaTime);
                     break;
@@ -354,9 +483,8 @@ namespace ignite
 
         // Advance hosted asset editor animation previews & bone transforms
         AssetManager *am = AssetManager::GetInstance();
-        for (auto &[h, ed] : m_HostedAssetEditors)
+        for (auto &[_, ed] : m_HostedAssetEditors)
         {
-            (void)h;
             if (ed.type == AssetType::SkeletalAnimation && ed.asset)
             {
                 auto anim = ed.asset->As<SkeletalAnimation>();
@@ -526,9 +654,8 @@ namespace ignite
             // Render hosted M8/M9 Asset Editor 3D/Widget previews into their auxiliary shared surfaces
             if (auto *dm = DeviceManager::GetInstance())
             {
-                for (auto &[ah, ed] : m_HostedAssetEditors)
+                for (auto &[_, ed] : m_HostedAssetEditors)
                 {
-                    (void)ah;
                     if (!ed.previewRenderer || ed.auxSurfaceId == 0)
                         continue;
 
@@ -559,6 +686,69 @@ namespace ignite
                 }
             }
             ThumbnailGenerator::Get().ProcessFrame(frameContext);
+        }
+
+        // Capture a Scene asset thumbnail from the editor viewport after opening/saving a scene
+        if (m_PendingSceneThumbnailCapture
+            && m_ActiveProject && activeScene
+            && !activeScene->IsPlaying()
+            && !m_IsInPrefabIsolationMode
+            && m_CurrentSceneHandle != AssetHandle(0)
+            && !m_CurrentSceneFilepath.empty())
+        {
+            const auto loadProg = activeScene->GetAssetLoadProgress();
+            if (loadProg.allReady && ++m_SceneThumbnailWaitFrames >= 10)
+            {
+                auto target = m_SceneRenderer->GetRenderTarget(cameraToUse);
+                auto sceneTexture = (target && target->compositeRT) ? target->compositeRT->GetColorAttachment(0) : nullptr;
+                if (sceneTexture && sceneTexture->GetWidth() > 0 && sceneTexture->GetHeight() > 0)
+                {
+                    const uint32_t srcW = sceneTexture->GetWidth();
+                    const uint32_t srcH = sceneTexture->GetHeight();
+                    std::vector<uint8_t> rawPixels(static_cast<size_t>(srcW) * srcH * 4u);
+                    if (sceneTexture->ReadPixelData(rawPixels.data(), rawPixels.size()))
+                    {
+                        m_PendingSceneThumbnailCapture = false;
+
+                        std::filesystem::path fullScenePath = m_CurrentSceneFilepath.is_absolute()
+                            ? m_CurrentSceneFilepath
+                            : m_ActiveProject->GetProjectFilepath(m_CurrentSceneFilepath);
+                        fullScenePath = fullScenePath.lexically_normal();
+
+                        const AssetHandle sceneHandle = m_CurrentSceneHandle;
+                        const std::filesystem::path cachePath = ThumbnailGenerator::GetCacheFilepath(
+                            m_ActiveProject.get(), sceneHandle, fullScenePath);
+
+                        AssetWorker::SubmitBackgroundJob([rawPixels = std::move(rawPixels), srcW, srcH, fullScenePath, cachePath, sceneHandle]() mutable
+                        {
+                            constexpr uint32_t kThumbSize = 256u;
+                            std::vector<uint8_t> thumbPixels(static_cast<size_t>(kThumbSize) * kThumbSize * 4u);
+                            const uint32_t side = std::min(srcW, srcH);
+                            const uint32_t offX = (srcW - side) / 2u;
+                            const uint32_t offY = (srcH - side) / 2u;
+                            std::vector<uint8_t> cropPixels(static_cast<size_t>(side) * side * 4u);
+                            for (uint32_t row = 0; row < side; ++row)
+                            {
+                                const uint8_t *srcRow = rawPixels.data() + ((static_cast<size_t>(offY + row) * srcW + offX) * 4u);
+                                std::memcpy(cropPixels.data() + static_cast<size_t>(row) * side * 4u, srcRow, static_cast<size_t>(side) * 4u);
+                            }
+                            texture_utils::DownSample(
+                                cropPixels.data(), thumbPixels.data(),
+                                static_cast<int>(side), static_cast<int>(side),
+                                static_cast<int>(kThumbSize), static_cast<int>(kThumbSize), 4);
+
+                            ThumbnailBinaryData binData{};
+                            binData.width = kThumbSize;
+                            binData.height = kThumbSize;
+                            binData.channels = 4;
+                            binData.sourceTimestamp = ThumbnailGenerator::GetFileTimestamp(fullScenePath);
+                            binData.assetHandle = static_cast<uint64_t>(sceneHandle);
+                            binData.pixels = std::move(thumbPixels);
+                            (void)BinarySerializer::SerializeThumbnail(binData, cachePath);
+                        });
+                    }
+                }
+            }
         }
         m_RenderedToBackBuffer = (mainFramebuffer != nullptr);
     }
@@ -596,6 +786,9 @@ namespace ignite
         m_SceneRenderer->SetActiveScene(scene);
         GameUISystem::SetSceneContext(scene.get());
         BumpSceneRevision();
+
+        // Re-validate or clear entity handles belonging to any previous scene
+        SanitizeSelection();
     }
 
     bool EditorHostLayer::SceneNew()
@@ -686,6 +879,8 @@ namespace ignite
 
                     m_CurrentSceneFilepath = filepath;
                     m_CurrentSceneHandle = sceneHandle;
+                    m_PendingSceneThumbnailCapture = true;
+                    m_SceneThumbnailWaitFrames = 0;
 
                     AssetWorker::ReportStatus("Ready", 0.0f);
                 });
@@ -704,15 +899,29 @@ namespace ignite
         // Save Prefab Scene
         if (m_IsInPrefabIsolationMode)
         {
-            if (m_EditingPrefabHandle != AssetHandle(0))
+            if (m_EditingPrefab && m_EditingPrefabHandle != AssetHandle(0))
             {
-                // Get filepath to serialize
                 const auto &filepath = AssetManager::GetInstance()->GetFilepath(m_EditingPrefabHandle);
-                const auto &absPath = m_ActiveProject->GetProjectFilepath(filepath);
-
-                if (std::filesystem::exists(absPath))
+                const auto absPath = m_ActiveProject ? m_ActiveProject->GetProjectFilepath(filepath) : filepath;
+                if (!absPath.empty())
                 {
-                    return m_EditingPrefab->Serialize(absPath);
+                    if (AssetManager *am = AssetManager::GetInstance())
+                        am->SuppressWatchPath(absPath);
+                    if (m_EditingPrefab->Serialize(absPath))
+                    {
+                        if (auto scene = m_EditingPrefab->GetPrefabScene())
+                            scene->SetDirtyFlag(false);
+                        if (m_ActiveProject)
+                            ThumbnailGenerator::Get().InvalidateThumbnail(m_ActiveProject.get(), m_EditingPrefabHandle, absPath);
+                        SceneManager::SyncAllPrefabInstancesAcrossProject(
+                            m_ActiveProject.get(),
+                            m_EditingPrefabHandle,
+                            { m_MainSceneBeforeIsolation.get(), m_EditorScene.get() },
+                            m_EditingPrefab);
+                        SignalBus::Emit(AssetChangeSignal{ m_EditingPrefabHandle, AssetType::Prefab });
+                        BumpSceneRevision();
+                        return true;
+                    }
                 }
             }
 
@@ -808,6 +1017,8 @@ namespace ignite
 
         m_CurrentSceneFilepath = path;
         m_CurrentSceneHandle = sceneToSave->handle;
+        m_PendingSceneThumbnailCapture = true;
+        m_SceneThumbnailWaitFrames = 0;
 
         LOG_INFO("[EditorHostLayer] Scene saved successfully: {}", path.generic_string());
         return true;
@@ -955,70 +1166,7 @@ namespace ignite
             {
             case Key::F:
             {
-                if (Entity entity = GetSelectedEntity())
-                {
-                    auto &cam = m_EditorCamera;
-                    auto &tr = entity.GetComponent<TransformComponent>();
-
-                    glm::vec3 focusCenter = tr.world.translation;
-                    glm::vec3 halfExtents = glm::abs(tr.world.scale) * 0.5f;
-
-                    if (entity.HasComponent<StaticMeshComponent>())
-                    {
-                        if (const auto &smc = entity.GetComponent<StaticMeshComponent>();
-                            smc.handle != AssetHandle(0))
-                        {
-                            if (auto mesh = AssetManager::GetInstance()->GetAsset<StaticMesh>(smc.handle))
-                            {
-                                const auto &[min, max] = smc.worldAABB;
-                                focusCenter = (min + max) * 0.5f;
-                                halfExtents = glm::abs(max - min) * 0.5f;
-                            }
-                        }
-                    }
-                    else if (entity.HasComponent<SkeletalMeshComponent>())
-                    {
-                        if (const auto &smc = entity.GetComponent<SkeletalMeshComponent>();
-                            smc.handle != AssetHandle(0))
-                        {
-                            if (auto mesh = AssetManager::GetInstance()->GetAsset<SkeletalMesh>(smc.handle))
-                            {
-                                const auto &[min, max] = smc.worldAABB;
-                                focusCenter = (min + max) * 0.5f;
-                                halfExtents = glm::abs(max - min) * 0.5f;
-                            }
-                        }
-                    }
-                    else if (entity.HasComponent<TerrainComponent>())
-                    {
-                        const auto &tc = entity.GetComponent<TerrainComponent>();
-
-                        auto minPos = glm::vec3(std::numeric_limits<float>::max());
-                        auto maxPos = glm::vec3(std::numeric_limits<float>::min());
-
-                        for (size_t idx = 0; idx < tc.chunks.size(); ++idx)
-                        {
-                            auto &chunk = tc.chunks[idx];
-                            if (!chunk.primitive || !chunk.primitive->vertexBuffer || !chunk.primitive->indexBuffer)
-                            {
-                                continue;
-                            }
-
-                            auto [min, max] = chunk.bounds.Transform(tr.world.GetMatrix());
-                            minPos = glm::min(minPos, min);
-                            maxPos = glm::max(maxPos, max);
-                        }
-
-                        focusCenter = (minPos + maxPos) * 0.5f;
-                        halfExtents = glm::abs(maxPos - minPos) * 0.5f;
-                    }
-
-                    const float radius = glm::max(halfExtents.x, glm::max(halfExtents.y, halfExtents.z));
-                    const float fov = glm::radians(cam.fov);
-                    float distance = radius / std::tan(fov * 0.5f);
-
-                    cam.FocusTarget(focusCenter, distance);
-                }
+                FocusSelectedEntity();
                 break;
             }
             }
@@ -1064,6 +1212,11 @@ namespace ignite
             if (e.GetSource() != EventSource::Viewport)
                 return false;
 
+            // In embedded mode the Rust host performs modifier-aware selection.
+            // Injected mouse events still flow through this layer for camera and gizmo input.
+            if (m_ExternalSelectionManaged)
+                return false;
+
             if (event.GetButton() == Mouse::ButtonLeft)
             {
                 auto scene = GetActiveScene();
@@ -1081,6 +1234,11 @@ namespace ignite
 
                 // Don't pick if right or middle mouse button is pressed (orbit/pan)
                 if (InputSystem::IsMouseButtonPressed(Mouse::ButtonRight) || InputSystem::IsMouseButtonPressed(Mouse::ButtonMiddle))
+                    return false;
+
+                // Alt + LMB drag orbits the selection in Fly mode; never pick in that case.
+                if ((SDL_GetModState() & SDL_KMOD_ALT) != 0 || InputSystem::IsModifierPressed(KeyMod::LeftAlt)
+                    || InputSystem::IsModifierPressed(KeyMod::RightAlt))
                     return false;
 
                 const glm::ivec2 mousePos = InputSystem::GetMousePosition();
@@ -1244,6 +1402,56 @@ namespace ignite
         return m_SelectedEntities.find(uuid) != m_SelectedEntities.end();
     }
 
+    void EditorHostLayer::SanitizeSelection()
+    {
+        if (m_SelectedEntities.empty())
+            return;
+
+        Scene *activePtr = m_ActiveScene.get();
+        bool changed = false;
+        std::vector<UUID> toRebind;
+        for (auto it = m_SelectedEntities.begin(); it != m_SelectedEntities.end();)
+        {
+            const UUID uuid = it->first;
+            const Entity &ent = it->second;
+            // Validate scene pointer before IsValid() so a destroyed Play/Simulate scene is never dereferenced.
+            if (!activePtr || ent.GetScene() != activePtr || !ent.IsValid())
+            {
+                it = m_SelectedEntities.erase(it);
+                if (activePtr)
+                    toRebind.push_back(uuid);
+                changed = true;
+            }
+            else
+            {
+                ++it;
+            }
+        }
+
+        if (activePtr && !toRebind.empty())
+        {
+            for (UUID uuid : toRebind)
+            {
+                Entity rebound = SceneManager::GetEntity(activePtr, uuid);
+                if (rebound.IsValid())
+                    m_SelectedEntities[uuid] = rebound;
+            }
+        }
+
+        if (changed && !m_SelectedEntities.contains(m_PrimarySelectedEntity))
+            m_PrimarySelectedEntity = m_SelectedEntities.empty() ? UUID(0) : m_SelectedEntities.begin()->first;
+
+        if (changed && m_SceneRenderer)
+        {
+            m_SceneRenderer->ClearSelectedEntities();
+            for (const auto &[_, ent] : m_SelectedEntities)
+            {
+                if (ent.IsValid())
+                    m_SceneRenderer->SetSelectedEntity(ent);
+            }
+        }
+    }
+
     Entity EditorHostLayer::ApplySingleSelection(Entity entity)
     {
         if (!entity.IsValid())
@@ -1255,6 +1463,7 @@ namespace ignite
         // This API is also used by the hierarchy-to-native synchronization.
         // It must be idempotent; viewport click toggling is handled explicitly
         // in OnEvent before calling the explicit viewport toggle methods.
+        m_PrimarySelectedEntity = entity.GetUUID();
         if (m_SelectedEntities.size() == 1 && IsEntitySelected(entity.GetUUID()))
         {
             ApplyGizmoOperation();
@@ -1268,6 +1477,7 @@ namespace ignite
                 m_SceneRenderer->ClearSelectedEntities();
 
             m_SelectedEntities[entity.GetUUID()] = entity;
+            m_PrimarySelectedEntity = entity.GetUUID();
             if (m_SceneRenderer)
                 m_SceneRenderer->SetSelectedEntity(entity);
         }
@@ -1311,6 +1521,7 @@ namespace ignite
             return;
 
         m_SelectedEntities[uuid] = entity;
+        m_PrimarySelectedEntity = uuid;
         if (m_SceneRenderer)
             m_SceneRenderer->SetSelectedEntity(entity);
 
@@ -1328,6 +1539,8 @@ namespace ignite
             if (m_SceneRenderer)
                 m_SceneRenderer->UnselectEntity(it->second);
             m_SelectedEntities.erase(it);
+            if (m_PrimarySelectedEntity == uuid)
+                m_PrimarySelectedEntity = m_SelectedEntities.empty() ? UUID(0) : m_SelectedEntities.begin()->first;
 
             // Any explicit deselection returns to the safe picking mode.
             SetGizmoOperation(static_cast<int>(GizmoOperation::NONE));
@@ -1340,6 +1553,7 @@ namespace ignite
     void EditorHostLayer::ClearSelectionFromViewport()
     {
         m_SelectedEntities.clear();
+        m_PrimarySelectedEntity = UUID(0);
         m_IsGizmoManipulating = false;
         m_IsGizmoBeingUse = false;
 
@@ -1356,6 +1570,7 @@ namespace ignite
     void EditorHostLayer::SyncClearSelection()
     {
         m_SelectedEntities.clear();
+        m_PrimarySelectedEntity = UUID(0);
         m_IsGizmoManipulating = false;
         m_IsGizmoBeingUse = false;
 
@@ -1369,6 +1584,7 @@ namespace ignite
     void EditorHostLayer::SyncSelectedEntities(const uint64_t *uuids, uint32_t count)
     {
         m_SelectedEntities.clear();
+        m_PrimarySelectedEntity = UUID(0);
         if (m_SceneRenderer)
             m_SceneRenderer->ClearSelectedEntities();
 
@@ -1392,6 +1608,7 @@ namespace ignite
             if (entity.IsValid())
             {
                 m_SelectedEntities[uuid] = entity;
+                m_PrimarySelectedEntity = uuid;
                 if (m_SceneRenderer)
                     m_SceneRenderer->SetSelectedEntity(entity);
             }
@@ -1458,9 +1675,8 @@ namespace ignite
         m_SelectedEntities.clear();
         if (auto *dm = DeviceManager::GetInstance())
         {
-            for (const auto &[h, ed] : m_HostedAssetEditors)
+            for (const auto &[_, ed] : m_HostedAssetEditors)
             {
-                (void)h;
                 if (ed.auxSurfaceId != 0)
                     dm->DestroyAuxSharedSurface(ed.auxSurfaceId);
             }
@@ -1577,6 +1793,8 @@ namespace ignite
         if (!m_ActiveScene)
             return;
 
+        SanitizeSelection();
+
         const float vpW = static_cast<float>(std::max(1u, m_Width));
         const float vpH = static_cast<float>(std::max(1u, m_Height));
 
@@ -1595,7 +1813,9 @@ namespace ignite
         const glm::ivec2 mousePos = InputSystem::GetMousePosition();
         gizmoInfo.mousePos = glm::vec2(static_cast<float>(mousePos.x), static_cast<float>(mousePos.y));
         gizmoInfo.mouseDown = InputSystem::IsMouseButtonPressed(Mouse::ButtonLeft);
-        gizmoInfo.viewportHovered = !m_IsCameraNavigating && gizmoInfo.viewRect.Contains(gizmoInfo.mousePos);
+        const bool flyAltOrbiting = (m_EditorCamera.GetNavigationMode() == EditorCamera::NavigationMode::Fly)
+            && (InputSystem::IsModifierPressed(KeyMod::LeftAlt) || InputSystem::IsModifierPressed(KeyMod::RightAlt));
+        gizmoInfo.viewportHovered = !m_IsCameraNavigating && !flyAltOrbiting && gizmoInfo.viewRect.Contains(gizmoInfo.mousePos);
         gizmoInfo.shiftDown = InputSystem::IsModifierPressed(KeyMod::Shift);
         gizmoInfo.ctrlDown = InputSystem::IsModifierPressed(KeyMod::Control);
         gizmoInfo.altDown = InputSystem::IsModifierPressed(KeyMod::LeftAlt) || InputSystem::IsModifierPressed(KeyMod::RightAlt);
@@ -2008,12 +2228,39 @@ namespace ignite
         if (!selected.IsValid() || !selected.HasComponent<TransformComponent>())
             return false;
 
-        const auto &tr = selected.GetComponent<TransformComponent>();
-        const glm::vec3 worldPos = tr.world.translation;
-        const AABB localBounds = ComputeHostEntityBounds(selected);
-        const glm::vec3 worldExtent = localBounds.GetSize() * glm::max(tr.world.scale, glm::vec3(0.01f));
-        const float radius = glm::length(worldExtent) * 0.5f;
-        m_EditorCamera.FocusTarget(worldPos, glm::clamp(radius * 2.5f, 3.0f, 120.0f));
+        glm::vec3 center(0.0f);
+        float radius = 1.0f;
+        bool haveTerrain = false;
+
+        if (selected.HasComponent<TerrainComponent>())
+        {
+            const auto &tc = selected.GetComponent<TerrainComponent>();
+            const glm::mat4 world = selected.GetComponent<TransformComponent>().world.GetMatrix();
+            glm::vec3 mn(std::numeric_limits<float>::max());
+            glm::vec3 mx(std::numeric_limits<float>::lowest());
+            for (const auto &chunk : tc.chunks)
+            {
+                if (!chunk.primitive || !chunk.primitive->vertexBuffer || !chunk.primitive->indexBuffer)
+                    continue;
+                auto [cmin, cmax] = chunk.bounds.Transform(world);
+                mn = glm::min(mn, cmin);
+                mx = glm::max(mx, cmax);
+                haveTerrain = true;
+            }
+            if (haveTerrain)
+            {
+                center = (mn + mx) * 0.5f;
+                radius = glm::max(glm::length(mx - mn) * 0.5f, 0.05f);
+            }
+        }
+
+        if (!ComputeHostEntityWorldSphere(m_ActiveScene.get(), selected, center, radius))
+            return false;
+
+        // Fit the bounding sphere inside the vertical/horizontal FOV with a little margin.
+        const float halfFov = glm::radians(glm::clamp(m_EditorCamera.fov, 10.0f, 140.0f)) * 0.5f;
+        const float distance = (radius / std::sin(halfFov)) * 1.15f;
+        m_EditorCamera.FocusTarget(center, glm::max(distance, 0.5f));
         return true;
     }
 
@@ -2396,6 +2643,167 @@ namespace ignite
         return j.dump();
     }
 
+    std::string EditorHostLayer::GetEngineStatusJson() const
+    {
+        const bool workerBusy = AssetWorker::IsBusy();
+        const int activeJobs = AssetWorker::GetActiveJobCount();
+        float progress = 0.0f;
+        std::string status = AssetWorker::GetLastStatus();
+        if (status.empty())
+            status = "Ready";
+
+        bool allReady = true;
+        uint32_t readyAssets = 0;
+        uint32_t totalAssets = 0;
+
+        if (m_ActiveScene)
+        {
+            const SceneAssetLoadProgress sap = m_ActiveScene->GetAssetLoadProgress();
+            allReady = sap.allReady;
+            readyAssets = static_cast<uint32_t>(sap.readyAssets);
+            totalAssets = static_cast<uint32_t>(sap.totalAssets);
+            if (!sap.allReady)
+            {
+                progress = std::clamp(sap.progress, 0.02f, 0.99f);
+                status = std::format("Loading scene assets ({}/{})...", sap.readyAssets, sap.totalAssets);
+            }
+        }
+
+        if (allReady && workerBusy)
+        {
+            const float wp = AssetWorker::GetProgress();
+            progress = wp > 0.0f ? wp : 0.15f;
+        }
+        else if (allReady && !workerBusy)
+        {
+            progress = 0.0f;
+            if (status.rfind("Loading scene assets", 0) == 0)
+                status = "Ready";
+        }
+
+        return nlohmann::json({
+            { "status", status },
+            { "progress", progress },
+            { "readyAssets", readyAssets },
+            { "totalAssets", totalAssets },
+            { "allReady", allReady },
+            { "workerBusy", workerBusy },
+            { "activeJobs", activeJobs }
+        }).dump();
+    }
+
+    bool EditorHostLayer::EnterPrefabIsolation(uint64_t prefabHandle)
+    {
+        if (prefabHandle == 0)
+            return false;
+
+        AssetManager *am = AssetManager::GetInstance();
+        if (!am)
+            return false;
+
+        Ref<Prefab> prefab = am->GetAssetImmediate<Prefab>(AssetHandle(prefabHandle));
+        if (!prefab || !prefab->GetPrefabScene())
+        {
+            LOG_ERROR("[EditorHostLayer] Failed to open prefab {} for isolation editing", prefabHandle);
+            return false;
+        }
+
+        SceneStop();
+        if (m_IsInPrefabIsolationMode)
+            ExitPrefabIsolation(true);
+
+        m_MainSceneBeforeIsolation = m_ActiveScene;
+        m_EditingPrefab = prefab;
+        m_EditingPrefabHandle = AssetHandle(prefabHandle);
+        m_IsInPrefabIsolationMode = true;
+
+        if (auto *cmdMgr = CommandManager::GetInstance())
+            cmdMgr->ClearSceneHistory();
+
+        SetActiveScene(prefab->GetPrefabScene());
+        return true;
+    }
+
+    bool EditorHostLayer::ExitPrefabIsolation(bool save)
+    {
+        if (!m_IsInPrefabIsolationMode)
+            return false;
+
+        AssetManager *am = AssetManager::GetInstance();
+        Ref<Prefab> savedPrefab = m_EditingPrefab;
+        const bool isDirty = savedPrefab && savedPrefab->GetPrefabScene() && savedPrefab->GetPrefabScene()->IsDirty();
+        bool savedAny = false;
+
+        if (save && isDirty && savedPrefab && m_EditingPrefabHandle != AssetHandle(0) && am)
+        {
+            const auto &meta = am->GetMetaData(m_EditingPrefabHandle);
+            if (!meta.filepath.empty())
+            {
+                const std::filesystem::path fullPath = m_ActiveProject
+                    ? m_ActiveProject->GetProjectFilepath(meta.filepath)
+                    : meta.filepath;
+                am->SuppressWatchPath(fullPath);
+                if (savedPrefab->Serialize(fullPath))
+                {
+                    if (auto ps = savedPrefab->GetPrefabScene())
+                        ps->SetDirtyFlag(false);
+                    if (m_ActiveProject)
+                        ThumbnailGenerator::Get().InvalidateThumbnail(m_ActiveProject.get(), m_EditingPrefabHandle, fullPath);
+                    savedAny = true;
+                }
+            }
+        }
+
+        Ref<Scene> prevScene = m_MainSceneBeforeIsolation ? m_MainSceneBeforeIsolation : m_EditorScene;
+        const AssetHandle editingHandle = m_EditingPrefabHandle;
+
+        m_IsInPrefabIsolationMode = false;
+        m_EditingPrefab.reset();
+        m_EditingPrefabHandle = AssetHandle(0);
+        m_MainSceneBeforeIsolation.reset();
+
+        if (auto *cmdMgr = CommandManager::GetInstance())
+            cmdMgr->ClearSceneHistory();
+
+        if (savedAny && editingHandle != AssetHandle(0))
+        {
+            SceneManager::SyncAllPrefabInstancesAcrossProject(
+                m_ActiveProject.get(),
+                editingHandle,
+                { prevScene.get(), m_EditorScene.get() },
+                savedPrefab);
+            SignalBus::Emit(AssetChangeSignal{ editingHandle, AssetType::Prefab });
+        }
+
+        if (prevScene)
+            SetActiveScene(prevScene);
+        BumpSceneRevision();
+        return true;
+    }
+
+    std::string EditorHostLayer::GetPrefabIsolationJson() const
+    {
+        std::string name;
+        bool dirty = false;
+        if (m_IsInPrefabIsolationMode)
+        {
+            if (AssetManager *am = AssetManager::GetInstance())
+            {
+                const auto &meta = am->GetMetaData(m_EditingPrefabHandle);
+                if (!meta.filepath.empty())
+                    name = meta.filepath.filename().string();
+            }
+            if (m_EditingPrefab && m_EditingPrefab->GetPrefabScene())
+                dirty = m_EditingPrefab->GetPrefabScene()->IsDirty();
+        }
+        return nlohmann::json({
+            { "active", m_IsInPrefabIsolationMode },
+            { "handle", static_cast<uint64_t>(m_EditingPrefabHandle) },
+            { "name", name },
+            { "dirty", dirty }
+        }).dump();
+    }
+
     // =========================================================================
     // M8 & M9 Hosted Asset Editors Implementation
     // =========================================================================
@@ -2540,6 +2948,69 @@ namespace ignite
         }
     }
 
+    // Frames the previewed asset by its AABB (bounding sphere fitted to the FOV) instead of a fixed distance.
+    static void FocusHostedPreviewCamera(HostedAssetEditor &ed, bool resetAngles = true)
+    {
+        glm::vec3 center(0.0f);
+        float radius = 1.0f;
+        bool haveBounds = false;
+
+        auto fromAABB = [&](const AABB &aabb)
+        {
+            if (glm::length(aabb.GetSize()) > 1e-4f)
+            {
+                center = (aabb.min + aabb.max) * 0.5f;
+                radius = glm::max(glm::length(aabb.max - aabb.min) * 0.5f, 0.05f);
+                haveBounds = true;
+            }
+        };
+
+        if (ed.asset)
+        {
+            if (auto sm = ed.asset->As<StaticMesh>())
+                fromAABB((glm::length(sm->localAABB.GetSize()) > 1e-4f) ? sm->localAABB : sm->CalculateLocalAABB());
+            else if (auto skm = ed.asset->As<SkeletalMesh>())
+                fromAABB((glm::length(skm->localAABB.GetSize()) > 1e-4f) ? skm->localAABB : skm->CalculateLocalAABB());
+            else if (auto sk = ed.asset->As<Skeleton>())
+            {
+                sk->UpdateGlobalTransforms();
+                if (!sk->joints.empty())
+                {
+                    glm::vec3 mn(std::numeric_limits<float>::max());
+                    glm::vec3 mx(std::numeric_limits<float>::lowest());
+                    for (const auto &j : sk->joints)
+                    {
+                        const glm::vec3 p = glm::vec3(j.globalTransform[3]);
+                        mn = glm::min(mn, p);
+                        mx = glm::max(mx, p);
+                    }
+                    fromAABB(AABB::FromMinMax(mn, mx));
+                }
+            }
+        }
+
+        if (!haveBounds && ed.previewRenderer)
+        {
+            if (const auto &sm = ed.previewRenderer->GetPreviewStaticMesh())
+                fromAABB((glm::length(sm->localAABB.GetSize()) > 1e-4f) ? sm->localAABB : sm->CalculateLocalAABB());
+            else if (const auto &skm = ed.previewRenderer->GetPreviewSkeletalMesh())
+                fromAABB((glm::length(skm->localAABB.GetSize()) > 1e-4f) ? skm->localAABB : skm->CalculateLocalAABB());
+        }
+
+        const float halfFov = glm::radians(glm::clamp(ed.previewCamera.fov, 10.0f, 140.0f)) * 0.5f;
+        const float distance = haveBounds ? (radius / std::sin(halfFov)) * 1.15f : 3.6f;
+
+        ed.previewCamera.SetTarget(center);
+        ed.previewCamera.SetDistance(glm::clamp(distance, 0.35f, 500.0f));
+        if (resetAngles)
+        {
+            ed.previewCamera.yaw = glm::radians(45.0f);
+            ed.previewCamera.pitch = glm::radians(18.0f);
+        }
+        ed.previewCamera.UpdateSphericalPosition();
+        ed.previewCamera.UpdateView();
+    }
+
     void EditorHostLayer::InitHostedPreview(HostedAssetEditor &ed)
     {
         ed.previewCamera = EditorCamera("AssetPreviewCamera");
@@ -2560,6 +3031,7 @@ namespace ignite
             }
         }
         ConfigureHostedPreviewRenderer(ed, AssetManager::GetInstance());
+        FocusHostedPreviewCamera(ed);
     }
 
     bool EditorHostLayer::OpenAssetEditor(uint64_t handle)
@@ -2761,14 +3233,36 @@ namespace ignite
             if (t)
             {
                 const TextureCreateInfo ci = ed.texCreateInfoInit ? ed.texCreateInfo : t->GetCreateInfo();
+                auto formatName = [](nri::Format fmt) -> const char *
+                {
+                    switch (fmt)
+                    {
+                        case nri::Format::RGBA8_UNORM: return "RGBA8_UNORM";
+                        case nri::Format::RGBA8_SRGB: return "RGBA8_SRGB";
+                        case nri::Format::RGBA16_SFLOAT: return "RGBA16_SFLOAT";
+                        case nri::Format::RGBA32_SFLOAT: return "RGBA32_SFLOAT";
+                        case nri::Format::R8_UNORM: return "R8_UNORM";
+                        case nri::Format::RG8_UNORM: return "RG8_UNORM";
+                        default: return "Other";
+                    }
+                };
                 out["width"] = t->GetWidth();
                 out["height"] = t->GetHeight();
-                out["mipLevels"] = t->GetMipLevel();
-                out["format"] = static_cast<int>(t->GetFormat());
+                out["channels"] = t->GetChannels();
+                out["mipLevels"] = static_cast<int>(ci.mipLevels);
+                out["arraySize"] = static_cast<int>(ci.arraySize);
+                out["sampleCount"] = static_cast<int>(ci.sampleCount);
+                out["sampleQuality"] = static_cast<int>(ci.sampleQuality);
+                out["format"] = static_cast<int>(ci.format);
+                out["formatName"] = formatName(t->GetFormat());
+                out["importFormatName"] = formatName(ci.format);
                 out["flip"] = ci.flip;
                 out["linearFilter"] = ci.samplerLinearFiltering;
+                out["keepCpuData"] = ci.keepCpuData;
+                out["keepInitialState"] = ci.keepInitialState;
                 out["addressU"] = static_cast<int>(ci.samplerAddressU);
                 out["addressV"] = static_cast<int>(ci.samplerAddressV);
+                out["addressW"] = static_cast<int>(ci.samplerAddressW);
                 out["gpuBytes"] = t->GetEstimatedGPUBytes();
                 out["sourcePath"] = t->GetFilepath().generic_string();
             }
@@ -3100,9 +3594,8 @@ namespace ignite
                 out["inPlace"] = anim->inPlace;
                 out["skeletonHandle"] = static_cast<uint64_t>(anim->GetSkeletonHandle());
                 json chIds = json::array();
-                for (const auto &[jid, ch] : anim->channels)
+                for (const auto &[jid, _] : anim->channels)
                 {
-                    (void)ch;
                     chIds.push_back(jid);
                 }
                 out["animatedChannelIds"] = chIds;
@@ -3182,9 +3675,8 @@ namespace ignite
                 out["defaultState"] = ac->defaultState;
                 out["skeletonHandle"] = static_cast<uint64_t>(ac->GetSkeletonHandle());
                 json states = json::array();
-                for (const auto &[sname, st] : ac->states)
+                for (const auto &[_, st] : ac->states)
                 {
-                    (void)sname;
                     states.push_back({
                         { "name", st.name },
                         { "editorPos", { st.editorPos.x, st.editorPos.y } },
@@ -3434,10 +3926,29 @@ namespace ignite
             }
             case AssetType::Texture:
             {
+                if (j.contains("mipLevels")) { ed.texCreateInfo.mipLevels = static_cast<uint32_t>(std::clamp(j["mipLevels"].get<int>(), 1, 16)); mutatedAsset = true; }
+                if (j.contains("arraySize")) { ed.texCreateInfo.arraySize = static_cast<uint32_t>(std::clamp(j["arraySize"].get<int>(), 1, 64)); mutatedAsset = true; }
+                if (j.contains("sampleCount")) { ed.texCreateInfo.sampleCount = static_cast<uint32_t>(std::clamp(j["sampleCount"].get<int>(), 1, 16)); mutatedAsset = true; }
+                if (j.contains("sampleQuality")) { ed.texCreateInfo.sampleQuality = static_cast<uint32_t>(std::clamp(j["sampleQuality"].get<int>(), 0, 16)); mutatedAsset = true; }
+                if (j.contains("format")) { ed.texCreateInfo.format = static_cast<nri::Format>(j["format"].get<int>()); mutatedAsset = true; }
+                if (j.contains("importFormatName") && j["importFormatName"].is_string())
+                {
+                    const std::string fmtStr = j["importFormatName"].get<std::string>();
+                    if (fmtStr == "RGBA8_UNORM") ed.texCreateInfo.format = nri::Format::RGBA8_UNORM;
+                    else if (fmtStr == "RGBA8_SRGB") ed.texCreateInfo.format = nri::Format::RGBA8_SRGB;
+                    else if (fmtStr == "RGBA16_SFLOAT") ed.texCreateInfo.format = nri::Format::RGBA16_SFLOAT;
+                    else if (fmtStr == "RGBA32_SFLOAT") ed.texCreateInfo.format = nri::Format::RGBA32_SFLOAT;
+                    else if (fmtStr == "R8_UNORM") ed.texCreateInfo.format = nri::Format::R8_UNORM;
+                    else if (fmtStr == "RG8_UNORM") ed.texCreateInfo.format = nri::Format::RG8_UNORM;
+                    mutatedAsset = true;
+                }
                 if (j.contains("flip")) { ed.texCreateInfo.flip = j["flip"].get<bool>(); mutatedAsset = true; }
                 if (j.contains("linearFilter")) { ed.texCreateInfo.samplerLinearFiltering = j["linearFilter"].get<bool>(); mutatedAsset = true; }
+                if (j.contains("keepCpuData")) { ed.texCreateInfo.keepCpuData = j["keepCpuData"].get<bool>(); mutatedAsset = true; }
+                if (j.contains("keepInitialState")) { ed.texCreateInfo.keepInitialState = j["keepInitialState"].get<bool>(); mutatedAsset = true; }
                 if (j.contains("addressU")) { ed.texCreateInfo.samplerAddressU = static_cast<nri::AddressMode>(j["addressU"].get<int>()); mutatedAsset = true; }
                 if (j.contains("addressV")) { ed.texCreateInfo.samplerAddressV = static_cast<nri::AddressMode>(j["addressV"].get<int>()); mutatedAsset = true; }
+                if (j.contains("addressW")) { ed.texCreateInfo.samplerAddressW = static_cast<nri::AddressMode>(j["addressW"].get<int>()); mutatedAsset = true; }
                 ed.texCreateInfoInit = true;
                 break;
             }
@@ -3945,9 +4456,8 @@ namespace ignite
 
         if (act == "reload_shaders")
         {
-            for (auto &[key, shader] : Shader::GetShaderCache())
+            for (auto &[_, shader] : Shader::GetShaderCache())
             {
-                (void)key;
                 if (shader) shader->Recompile();
             }
             return true;
@@ -3956,6 +4466,28 @@ namespace ignite
         {
             if (auto *am = AssetManager::GetInstance())
             {
+                const TextureCreateInfo ci = ed.texCreateInfoInit
+                    ? ed.texCreateInfo
+                    : (ed.asset && ed.asset->As<Texture>() ? ed.asset->As<Texture>()->GetCreateInfo() : TextureCreateInfo{});
+                if (m_ActiveProject)
+                {
+                    const std::filesystem::path metaPath = Texture::GetMetaPath(m_ActiveProject.get(), ed.metadata);
+                    Texture::SerializeMetaFile(metaPath, AssetHandle(handle), ci);
+
+                    AssetMetaData importMeta = ed.metadata;
+                    importMeta.filepath = m_ActiveProject->GetProjectFilepath(ed.metadata.filepath);
+                    if (Ref<Texture> reimported = AssetImporter::ImportTexture(AssetHandle(handle), importMeta, ci, am))
+                    {
+                        reimported->handle = AssetHandle(handle);
+                        am->AssignAsset(AssetHandle(handle), reimported);
+                        ThumbnailGenerator::Get().InvalidateThumbnail(m_ActiveProject.get(), AssetHandle(handle), importMeta.filepath);
+                        ed.asset = reimported;
+                        ed.dirty = false;
+                        reimported->SetDirtyFlag(false);
+                        InitHostedPreview(ed);
+                        return true;
+                    }
+                }
                 (void)SaveAssetEditor(handle);
                 am->ReloadAssetImmediate(AssetHandle(handle));
                 if (Ref<Asset> reloaded = am->GetAssetImmediate(AssetHandle(handle)))
@@ -4058,12 +4590,12 @@ namespace ignite
         }
         if (act == "reset_preview_camera")
         {
-            ed.previewCamera.SetTarget(glm::vec3(0.0f));
-            ed.previewCamera.SetDistance(3.6f);
-            ed.previewCamera.yaw = glm::radians(45.0f);
-            ed.previewCamera.pitch = glm::radians(18.0f);
-            ed.previewCamera.UpdateSphericalPosition();
-            ed.previewCamera.UpdateView();
+            FocusHostedPreviewCamera(ed, true);
+            return true;
+        }
+        if (act == "focus_preview")
+        {
+            FocusHostedPreviewCamera(ed, false);
             return true;
         }
         return false;
@@ -4180,7 +4712,8 @@ namespace ignite
         }
         else if (eventType == 3) // Wheel zoom
         {
-            const float nextDist = glm::clamp(ed.previewCamera.GetDistance() - dy * 0.45f, 0.35f, 60.0f);
+            const float curDist = ed.previewCamera.GetDistance();
+            const float nextDist = glm::clamp(curDist - dy * glm::max(curDist * 0.1f, 0.05f), 0.35f, 500.0f);
             ed.previewCamera.SetDistance(nextDist);
             ed.previewCamera.UpdateSphericalPosition();
             ed.previewCamera.UpdateView();

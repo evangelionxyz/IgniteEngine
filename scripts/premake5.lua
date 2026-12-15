@@ -27,7 +27,10 @@ function copy_file(src, dst)
     if _ACTION and _ACTION:find("vs") then
         local src_win = src:gsub("/", "\\")
         local dst_win = dst:gsub("/", "\\")
-        if not dst_win:match("%.%w+$") and not dst_win:sub(-1):find("\\") then
+        if dst_win:match("%.%w+$") then
+            return string.format('copy /Y "%s" "%s"', src_win, dst_win)
+        end
+        if not dst_win:sub(-1):find("\\") then
             dst_win = dst_win .. "\\"
         end
         return string.format('xcopy /D /Y "%s" "%s"', src_win, dst_win)

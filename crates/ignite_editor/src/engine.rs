@@ -1,7 +1,12 @@
 #![allow(dead_code)]
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
+//! Safe Rust-side bridge to the native Ignite editor and rendering APIs.
+//!
+//! The bridge owns callback delivery, editor state snapshots, and the shared
+//! viewport surface consumed by GPUI.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -11,7 +16,10 @@ use gpui::WindowsSharedSurface;
 use ignite_engine_sys::*;
 use serde::Deserialize;
 
+use crate::selection::SelectionState;
+
 #[derive(Clone, Debug)]
+/// Event delivered from a native engine callback to the editor event loop.
 pub enum EngineCallbackEvent {
     Log { level: i32, message: String },
     EntitySelected { uuid: u64, multi_select: bool },
@@ -27,6 +35,10 @@ thread_local! {
     static SHARED_ENGINE: RefCell<Option<Rc<RefCell<EngineBridge>>>> = const { RefCell::new(None) };
 }
 
+/// Returns the thread-local engine bridge, initializing it on first use.
+///
+/// Subsequent calls reuse the same `Rc<RefCell<_>>`; the first call initializes
+/// the offscreen viewport with dimensions clamped to at least one pixel.
 pub fn get_or_init_engine(width: u32, height: u32) -> Rc<RefCell<EngineBridge>> {
     SHARED_ENGINE.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -39,6 +51,10 @@ pub fn get_or_init_engine(width: u32, height: u32) -> Rc<RefCell<EngineBridge>> 
     })
 }
 
+/// Shuts down and releases the shared engine after the GPUI loop has exited.
+///
+/// Keeping shutdown explicit prevents native window destruction from
+/// re-entering GPUI while its application state is mutably borrowed.
 pub fn shutdown_global_engine() {
     SHARED_ENGINE.with(|slot| {
         if let Some(bridge) = slot.borrow_mut().take() {
@@ -79,6 +95,10 @@ unsafe extern "C" fn on_native_gizmo_changed(op: c_int) {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+/// A node in the scene hierarchy JSON returned by the native engine.
+///
+/// Missing optional JSON fields use editor-friendly defaults so older
+/// hierarchy payloads remain readable.
 pub struct HierarchyNodeJson {
     #[serde(default)]
     pub id: String,
@@ -100,6 +120,7 @@ fn default_true() -> bool {
     true
 }
 
+/// Finds a hierarchy node by its native entity UUID using a depth-first search.
 pub fn find_entity_in_tree(nodes: &[HierarchyNodeJson], uuid: u64) -> Option<&HierarchyNodeJson> {
     for node in nodes {
         if node.raw_id == uuid {
@@ -112,6 +133,7 @@ pub fn find_entity_in_tree(nodes: &[HierarchyNodeJson], uuid: u64) -> Option<&Hi
     None
 }
 
+/// Counts all hierarchy nodes, including descendants, in a tree forest.
 pub fn count_entities_in_tree(nodes: &[HierarchyNodeJson]) -> usize {
     nodes
         .iter()
@@ -119,6 +141,28 @@ pub fn count_entities_in_tree(nodes: &[HierarchyNodeJson]) -> usize {
         .sum()
 }
 
+/// Returns all nonzero entity UUIDs in the hierarchy's depth-first display order.
+///
+/// Both hierarchy rows and viewport picking use this order so Shift selection
+/// produces the same ranges regardless of which surface receives the click.
+pub fn hierarchy_entity_order(nodes: &[HierarchyNodeJson]) -> Vec<u64> {
+    fn append(nodes: &[HierarchyNodeJson], out: &mut Vec<u64>) {
+        for node in nodes {
+            if node.raw_id != 0 {
+                out.push(node.raw_id);
+            }
+            append(&node.children, out);
+        }
+    }
+
+    let mut order = Vec::new();
+    append(nodes, &mut order);
+    order
+}
+
+/// Maps a component display/type name to the native component identifier.
+///
+/// Returns `None` for names that are not recognized by the editor bridge.
 pub fn comp_type_from_str(kind: &str) -> Option<i32> {
     Some(match kind {
         "ID" => 1,
@@ -170,6 +214,9 @@ pub fn comp_type_from_str(kind: &str) -> Option<i32> {
     })
 }
 
+/// Component choices exposed by the Inspector's add-component menu.
+///
+/// Each tuple contains the visible label, category label, and native type ID.
 pub const ADDABLE_COMPONENTS: &[(&str, &str, i32)] = &[
     // Core & Rendering
     ("Rendering", "Core", 2),
@@ -221,6 +268,7 @@ pub const ADDABLE_COMPONENTS: &[(&str, &str, i32)] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The editor's current scene execution mode.
 pub enum SceneState {
     Edit = 0,
     Play = 1,
@@ -240,16 +288,169 @@ impl From<i32> for SceneState {
 }
 
 #[derive(Clone, Debug)]
+/// A native engine log message with its local display timestamp.
 pub struct LogEntry {
+    pub time: String,
     pub level: i32,
     pub message: String,
 }
 
+fn format_local_hhmmss() -> String {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    unsafe extern "system" {
+        fn GetLocalTime(lp_system_time: *mut SystemTime);
+    }
+    let mut st = SystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    unsafe { GetLocalTime(&mut st) };
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        st.hour, st.minute, st.second, st.milliseconds
+    )
+}
+
+#[derive(Clone, Debug)]
+/// Per-frame engine output needed to update the editor UI and viewport.
+pub struct EngineTickResult {
+    pub surface: Option<WindowsSharedSurface>,
+    pub ui_dirty: bool,
+    pub fps_updated: bool,
+    pub selected_entity: Option<u64>,
+    pub logs_changed: bool,
+    pub gizmo_changed: bool,
+}
+
+#[derive(Clone, Debug)]
+/// Cached editor-facing metadata for one registered asset.
+pub struct AssetRegistryEntry {
+    pub handle: u64,
+    pub path: String,
+    pub norm_path: String,
+    pub asset_type: String,
+    pub loaded: bool,
+}
+
+#[derive(Default)]
+struct AssetRegistryCache {
+    valid: bool,
+    last_asset_count: u32,
+    entries: Vec<AssetRegistryEntry>,
+    by_handle: HashMap<u64, usize>,
+    by_norm_path: HashMap<String, usize>,
+    raw_json_items: Vec<serde_json::Value>,
+}
+
+impl AssetRegistryCache {
+    fn populate_from_json_items(&mut self, items: Vec<serde_json::Value>, asset_count: u32) {
+        self.entries.clear();
+        self.by_handle.clear();
+        self.by_norm_path.clear();
+        self.entries.reserve(items.len());
+        self.by_handle.reserve(items.len());
+        self.by_norm_path.reserve(items.len());
+
+        for item in &items {
+            let Some(handle) = item.get("handle").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let path = item
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let norm_path = path.replace('\\', "/").to_ascii_lowercase();
+            let asset_type = item
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let loaded = item
+                .get("loaded")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            let idx = self.entries.len();
+            self.by_handle.insert(handle, idx);
+            if !norm_path.is_empty() {
+                self.by_norm_path.insert(norm_path.clone(), idx);
+            }
+            self.entries.push(AssetRegistryEntry {
+                handle,
+                path,
+                norm_path,
+                asset_type,
+                loaded,
+            });
+        }
+
+        self.raw_json_items = items;
+        self.last_asset_count = asset_count;
+        self.valid = true;
+    }
+
+    fn info_by_handle(&self, handle: u64) -> Option<(String, String)> {
+        let &idx = self.by_handle.get(&handle)?;
+        let entry = self.entries.get(idx)?;
+        Some((entry.path.clone(), entry.asset_type.clone()))
+    }
+
+    fn handle_by_norm_paths(
+        &self,
+        norm_input: &str,
+        rel_from_asset: Option<&str>,
+        rel_from_proj: Option<&str>,
+    ) -> Option<(u64, String)> {
+        for cand in [Some(norm_input), rel_from_asset, rel_from_proj]
+            .into_iter()
+            .flatten()
+        {
+            if !cand.is_empty() {
+                if let Some(&idx) = self.by_norm_path.get(cand) {
+                    let entry = &self.entries[idx];
+                    return Some((entry.handle, entry.asset_type.clone()));
+                }
+            }
+        }
+        for entry in &self.entries {
+            if !entry.norm_path.is_empty() && norm_input.ends_with(&format!("/{}", entry.norm_path))
+            {
+                return Some((entry.handle, entry.asset_type.clone()));
+            }
+        }
+        None
+    }
+}
+
+/// Owns the native engine session and exposes editor operations to GPUI.
+///
+/// Methods that query or mutate native state become inert when initialization
+/// fails; callers can inspect [`EngineBridge::is_initialized`] before relying
+/// on engine-backed data.
 pub struct EngineBridge {
     initialized: bool,
     rx: Receiver<EngineCallbackEvent>,
     pub logs: VecDeque<LogEntry>,
+    pub logs_revision: u64,
     pub selected_entity: Option<u64>,
+    selection: SelectionState<u64>,
     pub gizmo_op: i32,
     pub gizmo_mode: i32,
     pub snap_enabled: bool,
@@ -259,9 +460,14 @@ pub struct EngineBridge {
     pub fps: f32,
     frame_count: u32,
     fps_accum: f32,
+    asset_registry_cache: RefCell<AssetRegistryCache>,
+    thumb_scratch: RefCell<Vec<u8>>,
+    component_cache_epoch: Cell<u64>,
+    hierarchy_dirty: Cell<bool>,
 }
 
 impl EngineBridge {
+    /// Initializes a native offscreen editor engine and registers its callbacks.
     pub fn init(width: u32, height: u32) -> Self {
         let (tx, rx) = unbounded();
         let _ = CALLBACK_TX.set(tx);
@@ -285,7 +491,8 @@ impl EngineBridge {
             unsafe {
                 Ignite_Viewport_SetEntitySelectedCallback(Some(on_native_entity_selected));
                 Ignite_Viewport_SetGizmoOperationChangedCallback(Some(on_native_gizmo_changed));
-                Ignite_Camera_SetNavigationMode(0);
+                Ignite_Viewport_SetExternalSelectionManaged(true);
+                Ignite_Camera_SetNavigationMode(1); // Fly is the default (Alt + drag orbits selection)
             }
         }
 
@@ -293,7 +500,9 @@ impl EngineBridge {
             initialized,
             rx,
             logs: VecDeque::with_capacity(512),
+            logs_revision: 0,
             selected_entity: None,
+            selection: SelectionState::default(),
             gizmo_op: unsafe {
                 if initialized {
                     Ignite_Viewport_GetGizmoOperation()
@@ -327,17 +536,24 @@ impl EngineBridge {
             fps: 0.0,
             frame_count: 0,
             fps_accum: 0.0,
+            asset_registry_cache: RefCell::new(AssetRegistryCache::default()),
+            thumb_scratch: RefCell::new(Vec::new()),
+            component_cache_epoch: Cell::new(0),
+            hierarchy_dirty: Cell::new(false),
         }
     }
 
+    /// Reports whether the native engine initialized successfully and is active.
     pub fn is_initialized(&self) -> bool {
         self.initialized
     }
 
+    /// Reports whether the native viewport gizmo is currently interacting.
     pub fn is_gizmo_being_used(&self) -> bool {
         self.initialized && unsafe { Ignite_Viewport_IsGizmoBeingUsed() }
     }
 
+    /// Returns the active scene's change revision, or zero when unavailable.
     pub fn scene_revision(&self) -> u64 {
         if !self.initialized {
             return 0;
@@ -345,6 +561,7 @@ impl EngineBridge {
         unsafe { Ignite_Scene_GetRevision() }
     }
 
+    /// Returns the name of the next scene undo operation, if available.
     pub fn undo_name(&self) -> Option<String> {
         if !self.initialized {
             return None;
@@ -352,6 +569,7 @@ impl EngineBridge {
         cstr_to_string(unsafe { Ignite_Editor_GetUndoName() })
     }
 
+    /// Returns the name of the next scene redo operation, if available.
     pub fn redo_name(&self) -> Option<String> {
         if !self.initialized {
             return None;
@@ -359,6 +577,7 @@ impl EngineBridge {
         cstr_to_string(unsafe { Ignite_Editor_GetRedoName() })
     }
 
+    /// Reads the current camera state from the native editor.
     pub fn camera_state(&self) -> Option<IgniteCameraState> {
         if !self.initialized {
             return None;
@@ -371,10 +590,12 @@ impl EngineBridge {
         }
     }
 
+    /// Applies a camera state to the native editor.
     pub fn set_camera_state(&self, state: &IgniteCameraState) -> bool {
         self.initialized && unsafe { Ignite_Camera_SetState(state) }
     }
 
+    /// Returns the bounding-box, collider, and entity-name debug flags.
     pub fn debug_flags(&self) -> Option<(bool, bool, bool)> {
         if !self.initialized {
             return None;
@@ -389,21 +610,35 @@ impl EngineBridge {
         }
     }
 
+    /// Sets the scene renderer's bounding-box, collider, and name overlays.
     pub fn set_debug_flags(&self, bbox: bool, collider: bool, names: bool) -> bool {
         self.initialized && unsafe { Ignite_SceneRenderer_SetDebugFlags(bbox, collider, names) }
     }
 
+    /// Loads project game settings through the native engine.
     pub fn load_game_settings(&self) -> bool {
         self.initialized && unsafe { Ignite_GameSettings_Load() }
     }
 
+    /// Saves project game settings through the native engine.
     pub fn save_game_settings(&self) -> bool {
         self.initialized && unsafe { Ignite_GameSettings_Save() }
     }
 
-    pub fn tick(&mut self, dt: f32) -> (Option<WindowsSharedSurface>, bool, Option<u64>) {
+    /// Advances one engine frame and drains callbacks into an editor snapshot.
+    ///
+    /// The returned shared surface is borrowed by the UI for presentation; native
+    /// callbacks are queued first and handled here to avoid re-entering GPUI.
+    pub fn tick(&mut self, dt: f32) -> EngineTickResult {
         if !self.initialized {
-            return (None, false, None);
+            return EngineTickResult {
+                surface: None,
+                ui_dirty: false,
+                fps_updated: false,
+                selected_entity: None,
+                logs_changed: false,
+                gizmo_changed: false,
+            };
         }
 
         let clamped_dt = dt.clamp(0.0001, 0.1);
@@ -412,29 +647,72 @@ impl EngineBridge {
         self.frame_count += 1;
         self.fps_accum += clamped_dt;
         let mut ui_dirty = false;
+        let mut fps_updated = false;
         let mut picked_entity = None;
+        let mut logs_changed = false;
+        let mut gizmo_changed = false;
         if self.fps_accum >= 0.5 {
             self.fps = self.frame_count as f32 / self.fps_accum;
             self.frame_count = 0;
             self.fps_accum = 0.0;
-            ui_dirty = true;
+            fps_updated = true;
         }
 
         while let Ok(ev) = self.rx.try_recv() {
-            ui_dirty = true;
             match ev {
                 EngineCallbackEvent::Log { level, message } => {
                     if self.logs.len() >= 1000 {
                         self.logs.pop_front();
                     }
-                    self.logs.push_back(LogEntry { level, message });
+                    self.logs.push_back(LogEntry {
+                        time: format_local_hhmmss(),
+                        level,
+                        message,
+                    });
+                    self.logs_revision = self.logs_revision.wrapping_add(1);
+                    logs_changed = true;
                 }
-                EngineCallbackEvent::EntitySelected { uuid, .. } => {
-                    self.selected_entity = if uuid == 0 { None } else { Some(uuid) };
+                EngineCallbackEvent::EntitySelected { uuid, multi_select } => {
+                    if multi_select {
+                        let capacity = unsafe { Ignite_Viewport_GetSelectedEntityCount() } as usize;
+                        let mut native = vec![0u64; capacity];
+                        let count = unsafe {
+                            Ignite_Viewport_GetSelectedEntities(
+                                native.as_mut_ptr(),
+                                native.len() as u32,
+                            )
+                        } as usize;
+                        native.truncate(count.min(native.len()));
+                        let native = native.as_slice();
+                        let native_set: std::collections::HashSet<u64> =
+                            native.iter().copied().collect();
+                        let mut ordered: Vec<u64> = self
+                            .selection
+                            .selected()
+                            .iter()
+                            .copied()
+                            .filter(|id| native_set.contains(id))
+                            .collect();
+                        for &id in native {
+                            if !ordered.contains(&id) {
+                                ordered.push(id);
+                            }
+                        }
+                        if uuid != 0 && native_set.contains(&uuid) {
+                            ordered.retain(|id| *id != uuid);
+                            ordered.push(uuid);
+                        }
+                        self.selection.replace(ordered);
+                    } else {
+                        self.selection.set_single((uuid != 0).then_some(uuid));
+                    }
+                    self.selected_entity = self.selection.primary().copied();
                     picked_entity = Some(uuid);
+                    ui_dirty = true;
                 }
                 EngineCallbackEvent::GizmoOperationChanged(op) => {
                     self.gizmo_op = op;
+                    gizmo_changed = true;
                 }
             }
         }
@@ -455,9 +733,17 @@ impl EngineBridge {
             None
         };
 
-        (surface, ui_dirty, picked_entity)
+        EngineTickResult {
+            surface,
+            ui_dirty,
+            fps_updated,
+            selected_entity: picked_entity,
+            logs_changed,
+            gizmo_changed,
+        }
     }
 
+    /// Resizes the offscreen viewport, clamping each dimension to at least one.
     pub fn resize(&mut self, width: u32, height: u32) {
         let w = width.max(1);
         let h = height.max(1);
@@ -469,6 +755,7 @@ impl EngineBridge {
         unsafe { Ignite_Resize(w, h) };
     }
 
+    /// Unregisters native callbacks and shuts down the engine if it is active.
     pub fn shutdown(&mut self) {
         if self.initialized {
             unsafe {
@@ -482,10 +769,12 @@ impl EngineBridge {
     }
 
     // ---- Project ----
+    /// Reports whether a project is currently open.
     pub fn project_is_open(&self) -> bool {
         self.initialized && unsafe { Ignite_Project_IsOpen() }
     }
 
+    /// Returns the active project name, if a project is open.
     pub fn project_name(&self) -> Option<String> {
         if !self.project_is_open() {
             return None;
@@ -493,6 +782,7 @@ impl EngineBridge {
         cstr_to_string(unsafe { Ignite_Project_GetName() })
     }
 
+    /// Returns the active project root directory.
     pub fn project_directory(&self) -> Option<String> {
         if !self.project_is_open() {
             return None;
@@ -500,6 +790,7 @@ impl EngineBridge {
         cstr_to_string(unsafe { Ignite_Project_GetDirectory() })
     }
 
+    /// Returns the active project's asset directory.
     pub fn project_asset_directory(&self) -> Option<String> {
         if !self.project_is_open() {
             return None;
@@ -507,6 +798,7 @@ impl EngineBridge {
         cstr_to_string(unsafe { Ignite_Project_GetAssetDirectory() })
     }
 
+    /// Creates a project with the given name under `parent_dir`.
     pub fn project_new(&mut self, name: &str, parent_dir: &str) -> bool {
         let Ok(c_name) = CString::new(name) else {
             return false;
@@ -514,60 +806,77 @@ impl EngineBridge {
         let Ok(c_dir) = CString::new(parent_dir) else {
             return false;
         };
-        self.selected_entity = None;
+        self.clear_selection_state();
+        self.invalidate_asset_registry_cache();
         self.initialized && unsafe { Ignite_Project_New(c_name.as_ptr(), c_dir.as_ptr()) }
     }
 
+    /// Opens the project file at `filepath`.
     pub fn project_open(&mut self, filepath: &str) -> bool {
         let Ok(c_path) = CString::new(filepath) else {
             return false;
         };
-        self.selected_entity = None;
+        self.clear_selection_state();
+        self.invalidate_asset_registry_cache();
         self.initialized && unsafe { Ignite_Project_Open(c_path.as_ptr()) }
     }
 
+    /// Saves the current project.
     pub fn project_save(&self) -> bool {
         self.initialized && unsafe { Ignite_Project_Save() }
     }
 
+    /// Closes the project and clears cached selection and asset state.
     pub fn project_close(&mut self) {
         if self.initialized {
-            self.selected_entity = None;
+            self.clear_selection_state();
+            self.invalidate_asset_registry_cache();
             unsafe { Ignite_Project_Close() };
         }
     }
 
+    /// Refreshes the native asset manager and invalidates the Rust-side registry cache.
     pub fn asset_manager_refresh(&self) {
         if self.initialized {
             unsafe { Ignite_AssetManager_Refresh() };
+            self.invalidate_asset_registry_cache();
         }
     }
 
     // ---- Scene ----
+    /// Creates a new empty scene and clears the current entity selection.
     pub fn scene_new(&mut self) -> bool {
-        self.selected_entity = None;
+        self.clear_selection_state();
         self.initialized && unsafe { Ignite_Scene_New() }
     }
 
+    /// Opens a scene file and clears the current entity selection.
     pub fn scene_open(&mut self, filepath: &str) -> bool {
         let Ok(c_path) = CString::new(filepath) else {
             return false;
         };
-        self.selected_entity = None;
+        self.clear_selection_state();
         self.initialized && unsafe { Ignite_Scene_Open(c_path.as_ptr()) }
     }
 
+    /// Saves the active scene to its current file.
     pub fn scene_save(&self) -> bool {
         self.initialized && unsafe { Ignite_Scene_Save() }
     }
 
+    /// Saves the active scene to a new path and refreshes the asset cache on success.
     pub fn scene_save_as(&self, filepath: &str) -> bool {
         let Ok(c_path) = CString::new(filepath) else {
             return false;
         };
-        self.initialized && unsafe { Ignite_Scene_SaveAs(c_path.as_ptr()) }
+        let ok = self.initialized && unsafe { Ignite_Scene_SaveAs(c_path.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
+    /// Returns the current scene file path, if one is assigned.
     pub fn scene_filepath(&self) -> Option<String> {
         if !self.initialized {
             return None;
@@ -575,10 +884,12 @@ impl EngineBridge {
         cstr_to_string(unsafe { Ignite_Scene_GetFilePath() })
     }
 
+    /// Reports whether the active scene has no unsaved changes.
     pub fn scene_is_saved(&self) -> bool {
         !self.initialized || unsafe { Ignite_Scene_IsSaved() }
     }
 
+    /// Returns the current scene execution mode.
     pub fn scene_state(&self) -> SceneState {
         if !self.initialized {
             return SceneState::Edit;
@@ -586,36 +897,42 @@ impl EngineBridge {
         SceneState::from(unsafe { Ignite_Scene_GetState() })
     }
 
+    /// Starts scene play mode.
     pub fn scene_play(&self) {
         if self.initialized {
             unsafe { Ignite_Scene_Play() };
         }
     }
 
+    /// Starts scene simulation without entering gameplay mode.
     pub fn scene_simulate(&self) {
         if self.initialized {
             unsafe { Ignite_Scene_Simulate() };
         }
     }
 
+    /// Pauses the running scene.
     pub fn scene_pause(&self) {
         if self.initialized {
             unsafe { Ignite_Scene_Pause() };
         }
     }
 
+    /// Stops play or simulation and returns the scene to edit mode.
     pub fn scene_stop(&self) {
         if self.initialized {
             unsafe { Ignite_Scene_Stop() };
         }
     }
 
+    /// Advances a paused scene by one frame.
     pub fn scene_step(&self) {
         if self.initialized {
             unsafe { Ignite_Scene_StepFrame(1) };
         }
     }
 
+    /// Returns the current scene hierarchy as a recursive node tree.
     pub fn scene_hierarchy(&self) -> Vec<HierarchyNodeJson> {
         if !self.initialized {
             return Vec::new();
@@ -627,26 +944,32 @@ impl EngineBridge {
     }
 
     // ---- Undo/Redo & Window ----
+    /// Undoes the most recent scene edit when one is available.
     pub fn undo(&self) -> bool {
         self.initialized && unsafe { Ignite_Editor_Undo() }
     }
 
+    /// Redoes the most recently undone scene edit when one is available.
     pub fn redo(&self) -> bool {
         self.initialized && unsafe { Ignite_Editor_Redo() }
     }
 
+    /// Reports whether scene history contains an undo operation.
     pub fn can_undo(&self) -> bool {
         self.initialized && unsafe { Ignite_Editor_CanUndo() }
     }
 
+    /// Reports whether scene history contains a redo operation.
     pub fn can_redo(&self) -> bool {
         self.initialized && unsafe { Ignite_Editor_CanRedo() }
     }
 
+    /// Reports whether vertical synchronization is enabled.
     pub fn is_vsync(&self) -> bool {
         self.initialized && unsafe { Ignite_Window_IsVsyncEnabled() }
     }
 
+    /// Enables or disables vertical synchronization.
     pub fn set_vsync(&self, enabled: bool) {
         if self.initialized {
             unsafe { Ignite_Window_SetVsyncEnabled(enabled) };
@@ -654,6 +977,7 @@ impl EngineBridge {
     }
 
     // ---- Camera & Gizmo ----
+    /// Sets the camera navigation mode and updates the cached mode.
     pub fn set_navigation_mode(&mut self, mode: i32) {
         self.nav_mode = mode;
         if self.initialized {
@@ -661,6 +985,7 @@ impl EngineBridge {
         }
     }
 
+    /// Sets the active viewport transform operation.
     pub fn set_gizmo_operation(&mut self, op: i32) {
         self.gizmo_op = op;
         if self.initialized {
@@ -668,6 +993,7 @@ impl EngineBridge {
         }
     }
 
+    /// Sets the active gizmo coordinate mode.
     pub fn set_gizmo_mode(&mut self, mode: i32) {
         self.gizmo_mode = mode;
         if self.initialized {
@@ -675,6 +1001,7 @@ impl EngineBridge {
         }
     }
 
+    /// Enables or disables transform snapping.
     pub fn set_snap_enabled(&mut self, enabled: bool) {
         self.snap_enabled = enabled;
         if self.initialized {
@@ -682,6 +1009,7 @@ impl EngineBridge {
         }
     }
 
+    /// Returns the snap increment for the requested gizmo operation.
     pub fn get_snap_value(&self, op: i32) -> f32 {
         if self.initialized {
             unsafe { Ignite_Viewport_GetSnapValue(op) }
@@ -694,6 +1022,7 @@ impl EngineBridge {
         }
     }
 
+    /// Sets the snap increment for the requested gizmo operation.
     pub fn set_snap_value(&self, op: i32, value: f32) {
         if self.initialized {
             unsafe { Ignite_Viewport_SetSnapValue(op, value) };
@@ -701,49 +1030,77 @@ impl EngineBridge {
     }
 
     // ---- Selection & Entities ----
-    pub fn pick_entity(&mut self, x: f32, y: f32, double_click: bool, shift: bool) -> u64 {
+    /// Resolves the entity under the viewport cursor without changing selection.
+    ///
+    /// `precise_pick` bypasses the usual parent-group preference for modified
+    /// clicks; callers apply the returned UUID through the shared selection model.
+    pub fn pick_entity(&self, x: f32, y: f32, double_click: bool, precise_pick: bool) -> u64 {
         if !self.initialized {
             return 0;
         }
-        let uuid = unsafe {
+        unsafe {
             Ignite_Viewport_PickEntity(
                 x,
                 y,
                 self.viewport_width,
                 self.viewport_height,
                 double_click,
-                shift,
+                precise_pick,
             )
-        };
-        if shift {
-            if uuid != 0 {
-                if unsafe { Ignite_Viewport_IsEntitySelected(uuid) } {
-                    unsafe { Ignite_Viewport_DeselectEntityFromViewport(uuid) };
-                } else {
-                    unsafe { Ignite_Viewport_AddEntityToSelectionFromViewport(uuid) };
-                }
-            }
-        } else if uuid == 0 {
-            unsafe { Ignite_Viewport_ClearSelectionFromViewport() };
-        } else {
-            unsafe { Ignite_Viewport_SelectSingleEntityFromViewport(uuid) };
         }
-        let active = unsafe { Ignite_Viewport_GetSelectedEntity() };
-        self.selected_entity = if active == 0 { None } else { Some(active) };
-        active
     }
 
+    /// Selects one optional entity and synchronizes native viewport selection.
     pub fn select_entity(&mut self, uuid: Option<u64>) {
-        self.selected_entity = uuid;
+        self.selection.set_single(uuid.filter(|id| *id != 0));
+        self.selected_entity = self.selection.primary().copied();
+        self.sync_native_selection();
+    }
+
+    /// Applies Shift-range, Ctrl-toggle, or plain-click selection in `order`.
+    ///
+    /// The same method is used by hierarchy rows and viewport picking so both
+    /// surfaces always update the shared selection and gizmo together.
+    pub fn select_entity_with_modifiers(
+        &mut self,
+        uuid: Option<u64>,
+        control: bool,
+        shift: bool,
+        order: &[u64],
+    ) -> Vec<u64> {
+        self.selection
+            .select_click(uuid.filter(|id| *id != 0), control, shift, order);
+        self.selected_entity = self.selection.primary().copied();
+        self.sync_native_selection();
+        self.selection.selected().to_vec()
+    }
+
+    /// Returns the UUID anchoring the next Shift-range selection.
+    pub fn selection_anchor(&self) -> Option<u64> {
+        self.selection.anchor().copied()
+    }
+
+    fn clear_selection_state(&mut self) {
+        self.selection.clear();
+        self.selected_entity = None;
+        self.sync_native_selection();
+    }
+
+    fn sync_native_selection(&self) {
         if !self.initialized {
             return;
         }
-        match uuid {
-            Some(id) if id != 0 => unsafe { Ignite_Viewport_SyncSingleSelection(id) },
-            _ => unsafe { Ignite_Viewport_SyncClearSelection() },
+        let selected = self.selection.selected();
+        if selected.is_empty() {
+            unsafe { Ignite_Viewport_SyncClearSelection() };
+        } else {
+            unsafe {
+                Ignite_Viewport_SyncSelectedEntities(selected.as_ptr(), selected.len() as u32)
+            };
         }
     }
 
+    /// Creates an entity under `parent` and returns its UUID on success.
     pub fn create_entity(&mut self, name: &str, parent: u64) -> Option<u64> {
         let c_name = CString::new(name).ok()?;
         let id = unsafe { Ignite_Entity_Create(c_name.as_ptr(), parent) };
@@ -755,49 +1112,94 @@ impl EngineBridge {
         }
     }
 
+    /// Deletes one entity using the same undoable native batch command as multi-delete.
     pub fn delete_entity(&mut self, uuid: u64) -> bool {
-        if !self.initialized {
+        self.delete_entities(&[uuid])
+    }
+
+    /// Deletes selected entity roots as one undoable operation.
+    pub fn delete_entities(&mut self, uuids: &[u64]) -> bool {
+        if !self.initialized || uuids.is_empty() {
             return false;
         }
-        let ok = unsafe { Ignite_Entity_Delete(uuid) };
-        if ok && self.selected_entity == Some(uuid) {
-            self.selected_entity = None;
+        let ok = unsafe { Ignite_Entity_DeleteBatch(uuids.as_ptr(), uuids.len() as u32) };
+        if ok {
+            self.clear_selection_state();
         }
         ok
     }
 
+    /// Duplicates one entity and returns the new engine-generated UUID.
     pub fn duplicate_entity(&mut self, uuid: u64) -> Option<u64> {
-        if !self.initialized {
-            return None;
-        }
-        let new_id = unsafe { Ignite_Entity_Duplicate(uuid) };
-        if new_id != 0 {
-            self.select_entity(Some(new_id));
-            Some(new_id)
-        } else {
-            None
-        }
+        self.duplicate_entities(&[uuid]).into_iter().next()
     }
 
+    /// Duplicates selected entity roots as one undoable operation.
+    ///
+    /// UUID allocation and subtree cloning are performed by the native engine.
+    pub fn duplicate_entities(&mut self, uuids: &[u64]) -> Vec<u64> {
+        if !self.initialized || uuids.is_empty() {
+            return Vec::new();
+        }
+        let mut output = vec![0u64; uuids.len()];
+        let count = unsafe {
+            Ignite_Entity_DuplicateBatch(
+                uuids.as_ptr(),
+                uuids.len() as u32,
+                output.as_mut_ptr(),
+                output.len() as u32,
+            )
+        } as usize;
+        output.truncate(count.min(output.len()));
+        output.retain(|id| *id != 0);
+        if !output.is_empty() {
+            self.select_entities(&output);
+        }
+        output
+    }
+
+    /// Changes an entity's display name.
     pub fn rename_entity(&self, uuid: u64, name: &str) -> bool {
         let Ok(c_name) = CString::new(name) else {
             return false;
         };
-        self.initialized && unsafe { Ignite_Entity_Rename(uuid, c_name.as_ptr()) }
+        let ok = self.initialized && unsafe { Ignite_Entity_Rename(uuid, c_name.as_ptr()) };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Enables or disables an entity in the active scene.
     pub fn set_entity_active(&self, uuid: u64, active: bool) -> bool {
-        self.initialized && unsafe { Ignite_Entity_SetActive(uuid, active) }
+        let ok = self.initialized && unsafe { Ignite_Entity_SetActive(uuid, active) };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Adds a native component type to an entity.
     pub fn add_component(&self, uuid: u64, comp_type: i32) -> bool {
-        self.initialized && unsafe { Ignite_Entity_AddComponent(uuid, comp_type) }
+        let ok = self.initialized && unsafe { Ignite_Entity_AddComponent(uuid, comp_type) };
+        if ok {
+            self.bump_component_cache_epoch();
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Removes a native component type from an entity.
     pub fn remove_component(&self, uuid: u64, comp_type: i32) -> bool {
-        self.initialized && unsafe { Ignite_Entity_RemoveComponent(uuid, comp_type) }
+        let ok = self.initialized && unsafe { Ignite_Entity_RemoveComponent(uuid, comp_type) };
+        if ok {
+            self.bump_component_cache_epoch();
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Sets an entity's local position, rotation, and scale.
     pub fn set_entity_transform(
         &self,
         uuid: u64,
@@ -805,15 +1207,20 @@ impl EngineBridge {
         rot: [f32; 3],
         scale: [f32; 3],
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetTransform(
                     uuid, pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], scale[0], scale[1],
                     scale[2],
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Updates the camera component attached to an entity.
     pub fn set_camera(
         &self,
         uuid: u64,
@@ -823,12 +1230,15 @@ impl EngineBridge {
         far: f32,
         ortho_size: f32,
     ) -> bool {
-        self.initialized
-            && unsafe {
-                Ignite_Entity_SetCamera(uuid, is_perspective, fov, near, far, ortho_size)
-            }
+        let ok = self.initialized
+            && unsafe { Ignite_Entity_SetCamera(uuid, is_perspective, fov, near, far, ortho_size) };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Updates directional-light parameters on an entity.
     pub fn set_directional_light(
         &self,
         uuid: u64,
@@ -837,7 +1247,7 @@ impl EngineBridge {
         shadow_distance: f32,
         cast_shadows: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetDirectionalLight(
                     uuid,
@@ -849,9 +1259,14 @@ impl EngineBridge {
                     shadow_distance,
                     cast_shadows,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Updates point-light parameters on an entity.
     pub fn set_point_light(
         &self,
         uuid: u64,
@@ -860,14 +1275,19 @@ impl EngineBridge {
         range: f32,
         enabled: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetPointLight(
                     uuid, color[0], color[1], color[2], color[3], intensity, range, enabled,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Updates spot-light parameters on an entity.
     pub fn set_spot_light(
         &self,
         uuid: u64,
@@ -878,23 +1298,20 @@ impl EngineBridge {
         outer_cone: f32,
         enabled: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetSpotLight(
-                    uuid,
-                    color[0],
-                    color[1],
-                    color[2],
-                    color[3],
-                    intensity,
-                    range,
-                    inner_cone,
-                    outer_cone,
-                    enabled,
+                    uuid, color[0], color[1], color[2], color[3], intensity, range, inner_cone,
+                    outer_cone, enabled,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Updates 2D point-light parameters on an entity.
     pub fn set_point_light_2d(
         &self,
         uuid: u64,
@@ -903,14 +1320,19 @@ impl EngineBridge {
         intensity: f32,
         enabled: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetPointLight2D(
                     uuid, color[0], color[1], color[2], color[3], radius, intensity, enabled,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Updates sprite texture, color, and display settings for an entity.
     pub fn set_sprite_2d(
         &self,
         uuid: u64,
@@ -919,30 +1341,34 @@ impl EngineBridge {
         flip_x: bool,
         flip_y: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetSprite2D(
                     uuid, color[0], color[1], color[2], color[3], tiling[0], tiling[1], flip_x,
                     flip_y,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
-    pub fn set_circle_2d(
-        &self,
-        uuid: u64,
-        color: [f32; 4],
-        thickness: f32,
-        fade: f32,
-    ) -> bool {
-        self.initialized
+    /// Updates the 2D circle renderer on an entity.
+    pub fn set_circle_2d(&self, uuid: u64, color: [f32; 4], thickness: f32, fade: f32) -> bool {
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetCircle2D(
                     uuid, color[0], color[1], color[2], color[3], thickness, fade,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Updates the 3D rigid-body configuration on an entity.
     pub fn set_rigidbody(
         &self,
         uuid: u64,
@@ -954,7 +1380,7 @@ impl EngineBridge {
         restitution: f32,
         use_gravity: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetRigidbody(
                     uuid,
@@ -966,9 +1392,14 @@ impl EngineBridge {
                     restitution,
                     use_gravity,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Updates the 2D rigid-body configuration on an entity.
     pub fn set_rigidbody_2d(
         &self,
         uuid: u64,
@@ -980,7 +1411,7 @@ impl EngineBridge {
         is_awake: bool,
         is_enabled: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetRigidbody2D(
                     uuid,
@@ -992,25 +1423,40 @@ impl EngineBridge {
                     is_awake,
                     is_enabled,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Sets a 3D box collider's center and dimensions.
     pub fn set_box_collider(&self, uuid: u64, center: [f32; 3], size: [f32; 3]) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetBoxCollider(
                     uuid, center[0], center[1], center[2], size[0], size[1], size[2],
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Sets a 3D sphere collider's center and radius.
     pub fn set_sphere_collider(&self, uuid: u64, center: [f32; 3], radius: f32) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetSphereCollider(uuid, center[0], center[1], center[2], radius)
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Sets a 3D capsule collider's center, radius, and height.
     pub fn set_capsule_collider(
         &self,
         uuid: u64,
@@ -1018,14 +1464,19 @@ impl EngineBridge {
         radius: f32,
         height: f32,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetCapsuleCollider(
                     uuid, center[0], center[1], center[2], radius, height,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Sets a 2D box collider's center, dimensions, and angle.
     pub fn set_box_collider_2d(
         &self,
         uuid: u64,
@@ -1036,7 +1487,7 @@ impl EngineBridge {
         restitution: f32,
         is_sensor: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetBoxCollider2D(
                     uuid,
@@ -1049,9 +1500,14 @@ impl EngineBridge {
                     restitution,
                     is_sensor,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Sets a 2D circle collider's center and radius.
     pub fn set_circle_collider_2d(
         &self,
         uuid: u64,
@@ -1062,7 +1518,7 @@ impl EngineBridge {
         restitution: f32,
         is_sensor: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetCircleCollider2D(
                     uuid,
@@ -1074,9 +1530,14 @@ impl EngineBridge {
                     restitution,
                     is_sensor,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Updates a character controller's capsule and movement parameters.
     pub fn set_character_controller(
         &self,
         uuid: u64,
@@ -1087,7 +1548,7 @@ impl EngineBridge {
         mass: f32,
         friction: f32,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetCharacterController(
                     uuid,
@@ -1098,9 +1559,14 @@ impl EngineBridge {
                     mass,
                     friction,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Updates the audio source component on an entity.
     pub fn set_audio_source(
         &self,
         uuid: u64,
@@ -1110,12 +1576,17 @@ impl EngineBridge {
         play_on_start: bool,
         loop_audio: bool,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetAudioSource(uuid, volume, pitch, pan, play_on_start, loop_audio)
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Updates world-environment settings for the scene.
     pub fn set_world_environment(
         &self,
         uuid: u64,
@@ -1127,7 +1598,7 @@ impl EngineBridge {
         fog_start: f32,
         fog_end: f32,
     ) -> bool {
-        self.initialized
+        let ok = self.initialized
             && unsafe {
                 Ignite_Entity_SetWorldEnvironment(
                     uuid,
@@ -1142,66 +1613,68 @@ impl EngineBridge {
                     fog_start,
                     fog_end,
                 )
-            }
+            };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
     // ---- Input Injection ----
+    /// Forwards a keyboard event to the native editor input system.
     pub fn inject_key(&self, sdl_key: i32, down: bool, mod_mask: u16, repeat: bool) {
         if self.initialized {
             unsafe { Ignite_Input_InjectKeyEvent(sdl_key, down, mod_mask, repeat) };
         }
     }
 
+    /// Forwards a mouse-button event in viewport coordinates to the engine.
     pub fn inject_mouse_button(&self, sdl_button: i32, down: bool, x: f32, y: f32) {
         if self.initialized {
             unsafe { Ignite_Input_InjectMouseButton(sdl_button, down, x, y) };
         }
     }
 
+    /// Forwards a mouse-move event in viewport coordinates to the engine.
     pub fn inject_mouse_move(&self, x: f32, y: f32) {
         if self.initialized {
             unsafe { Ignite_Input_InjectMouseMove(x, y) };
         }
     }
 
+    /// Forwards a mouse-wheel delta to the engine.
     pub fn inject_mouse_scroll(&self, dx: f32, dy: f32) {
         if self.initialized {
             unsafe { Ignite_Input_InjectMouseScroll(dx, dy) };
         }
     }
 
+    /// Reparents an entity beneath a new parent entity.
     pub fn reparent_entity(&self, uuid: u64, new_parent_uuid: u64) -> bool {
         if !self.initialized || uuid == 0 || uuid == new_parent_uuid {
             return false;
         }
-        unsafe { Ignite_Entity_Reparent(uuid, new_parent_uuid) }
+        let ok = unsafe { Ignite_Entity_Reparent(uuid, new_parent_uuid) };
+        if ok {
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
+    /// Returns all selected entity UUIDs in stable selection order.
     pub fn selected_entities(&self) -> Vec<u64> {
-        if !self.initialized {
-            return self.selected_entity.into_iter().collect();
-        }
-        let mut buf = [0u64; 128];
-        let count = unsafe { Ignite_Viewport_GetSelectedEntities(buf.as_mut_ptr(), 128) } as usize;
-        if count == 0 {
-            self.selected_entity.into_iter().collect()
-        } else {
-            buf[..count.min(128)].to_vec()
-        }
+        self.selection.selected().to_vec()
     }
 
+    /// Replaces the scene selection with the supplied entity UUIDs.
     pub fn select_entities(&mut self, uuids: &[u64]) {
-        self.selected_entity = uuids.last().copied();
-        if !self.initialized {
-            return;
-        }
-        if uuids.is_empty() {
-            unsafe { Ignite_Viewport_SyncClearSelection() };
-        } else {
-            unsafe { Ignite_Viewport_SyncSelectedEntities(uuids.as_ptr(), uuids.len() as u32) };
-        }
+        self.selection
+            .replace(uuids.iter().copied().filter(|id| *id != 0));
+        self.selected_entity = self.selection.primary().copied();
+        self.sync_native_selection();
     }
 
+    /// Moves the editor camera to frame a world-space target position.
     pub fn focus_on_position(&self, target: [f32; 3]) -> bool {
         if let Some(mut st) = self.camera_state() {
             let dist = st.distance.max(4.0);
@@ -1223,18 +1696,23 @@ impl EngineBridge {
         false
     }
 
+    /// Restores the editor camera to its default view.
     pub fn reset_camera(&self) -> bool {
-        if let Some(mut st) = self.camera_state() {
-            st.translation = [0.0, 4.0, 10.0];
-            st.focusTarget = [0.0, 0.0, 0.0];
-            st.distance = 10.77;
-            st.yaw = 0.0;
-            st.pitch = -20.0;
-            return self.set_camera_state(&st);
+        if !self.set_camera_settings_json(&serde_json::json!({ "reset": true })) {
+            return false;
         }
-        false
+
+        let Some(mut st) = self.camera_state() else {
+            return false;
+        };
+        st.focusTarget = [0.0, 0.0, 0.0];
+        st.distance = 8.0;
+        st.farPlane = 1000.0;
+
+        self.set_camera_state(&st)
     }
 
+    /// Resets native mouse tracking after the editor releases viewport capture.
     pub fn reset_mouse_tracking(&self) {
         if self.initialized {
             unsafe { Ignite_Input_ResetMouseTracking() };
@@ -1242,8 +1720,9 @@ impl EngineBridge {
     }
 
     // ======================================
-    // M3 Hierarchy, Prefab, Camera & Game Viewport
+    // Hierarchy, Prefab, Camera & Game Viewport
     // ======================================
+    /// Creates a hierarchy folder beneath the requested parent.
     pub fn create_folder(&mut self, parent_uuid: u64, name: &str) -> Option<u64> {
         let c_name = CString::new(name).ok()?;
         let id = unsafe { Ignite_Scene_CreateFolder(parent_uuid, c_name.as_ptr()) };
@@ -1255,6 +1734,7 @@ impl EngineBridge {
         }
     }
 
+    /// Creates a predefined entity under `parent_uuid`.
     pub fn create_entity_preset(&mut self, preset: &str, parent_uuid: u64) -> Option<u64> {
         let c_preset = CString::new(preset).ok()?;
         let id = unsafe { Ignite_Scene_CreateEntityPreset(c_preset.as_ptr(), parent_uuid) };
@@ -1266,10 +1746,39 @@ impl EngineBridge {
         }
     }
 
+    /// Moves an entity relative to a sibling or into the target hierarchy node.
     pub fn reorder_relative_to(&self, entity_uuid: u64, target_uuid: u64, drop_pos: i32) -> bool {
-        self.initialized && unsafe { Ignite_Scene_ReorderRelativeTo(entity_uuid, target_uuid, drop_pos) }
+        self.initialized
+            && unsafe { Ignite_Scene_ReorderRelativeTo(entity_uuid, target_uuid, drop_pos) }
     }
 
+    /// Reorders a group of entities relative to one hierarchy target.
+    pub fn reorder_batch_relative_to(
+        &self,
+        uuids: &[u64],
+        target_uuid: u64,
+        drop_pos: i32,
+    ) -> bool {
+        self.initialized
+            && !uuids.is_empty()
+            && unsafe {
+                Ignite_Scene_ReorderBatchRelativeTo(
+                    uuids.as_ptr(),
+                    uuids.len() as u32,
+                    target_uuid,
+                    drop_pos,
+                )
+            }
+    }
+
+    /// Moves the specified entities to the scene root.
+    pub fn move_entities_to_root(&self, uuids: &[u64]) -> bool {
+        self.initialized
+            && !uuids.is_empty()
+            && unsafe { Ignite_Scene_MoveToRoot(uuids.as_ptr(), uuids.len() as u32) }
+    }
+
+    /// Creates a folder containing the selected entities and returns its UUID.
     pub fn group_in_folder(&mut self, uuids: &[u64]) -> Option<u64> {
         if !self.initialized || uuids.is_empty() {
             return None;
@@ -1283,18 +1792,21 @@ impl EngineBridge {
         }
     }
 
+    /// Moves a folder's children to its parent and removes the folder.
     pub fn ungroup_folder(&mut self, folder_uuid: u64) -> bool {
         let ok = self.initialized && unsafe { Ignite_Scene_UngroupFolder(folder_uuid) };
         if ok && self.selected_entity == Some(folder_uuid) {
-            self.selected_entity = None;
+            self.clear_selection_state();
         }
         ok
     }
 
+    /// Extracts mesh parts from an entity into separate scene entities.
     pub fn extract_mesh_parts(&self, entity_uuid: u64) -> bool {
         self.initialized && unsafe { Ignite_Scene_ExtractMeshParts(entity_uuid) }
     }
 
+    /// Instantiates a prefab asset beneath a parent and returns the root UUID.
     pub fn instantiate_prefab(&mut self, asset_path: &str, parent_uuid: u64) -> Option<u64> {
         let c_path = CString::new(asset_path).ok()?;
         let id = unsafe { Ignite_Prefab_Instantiate(c_path.as_ptr(), parent_uuid) };
@@ -1306,44 +1818,63 @@ impl EngineBridge {
         }
     }
 
+    /// Saves an entity subtree as a prefab asset in the destination directory.
     pub fn create_prefab_from_entity(&self, entity_uuid: u64, dest_dir: &str) -> Option<String> {
         let c_dir = CString::new(dest_dir).ok()?;
-        cstr_to_string(unsafe { Ignite_Prefab_CreateFromEntity(entity_uuid, c_dir.as_ptr()) })
+        let res =
+            cstr_to_string(unsafe { Ignite_Prefab_CreateFromEntity(entity_uuid, c_dir.as_ptr()) });
+        if res.is_some() {
+            self.invalidate_asset_registry_cache();
+        }
+        res
     }
 
+    /// Applies instance overrides back to the source prefab asset.
     pub fn apply_prefab(&self, entity_uuid: u64) -> bool {
         self.initialized && unsafe { Ignite_Prefab_Apply(entity_uuid) }
     }
 
+    /// Reverts a prefab instance to the current source asset state.
     pub fn revert_prefab(&self, entity_uuid: u64) -> bool {
         self.initialized && unsafe { Ignite_Prefab_Revert(entity_uuid) }
     }
 
+    /// Unpacks a prefab instance into ordinary scene entities.
     pub fn unpack_prefab(&self, entity_uuid: u64) -> bool {
         self.initialized && unsafe { Ignite_Prefab_Unpack(entity_uuid) }
     }
 
+    /// Frames the currently selected entity in the editor viewport.
     pub fn focus_selected_entity(&self) -> bool {
-        self.initialized && unsafe { Ignite_Camera_FocusSelected() }
+        if !self.initialized || unsafe { Ignite_Viewport_GetSelectedEntity() } == 0 {
+            return false;
+        }
+        unsafe { Ignite_Camera_FocusSelected() }
     }
 
+    /// Applies a predefined editor camera view.
     pub fn set_camera_view_preset(&self, preset: i32) {
         if self.initialized {
             unsafe { Ignite_Camera_SetViewPreset(preset) };
         }
     }
 
+    /// Reads persistent editor camera settings as JSON.
     pub fn camera_settings_json(&self) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_Camera_GetSettingsJson() })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
+    /// Applies editor camera settings from JSON.
     pub fn set_camera_settings_json(&self, v: &serde_json::Value) -> bool {
-        let Ok(c_str) = CString::new(v.to_string()) else { return false };
+        let Ok(c_str) = CString::new(v.to_string()) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_Camera_SetSettingsJson(c_str.as_ptr()) }
     }
 
+    /// Drops an asset path into the scene viewport and returns the created entity.
     pub fn drop_asset_in_viewport(&mut self, asset_path: &str, x: f32, y: f32) -> Option<u64> {
         let c_path = CString::new(asset_path).ok()?;
         let id = unsafe { Ignite_Viewport_DropAsset(c_path.as_ptr(), x, y) };
@@ -1355,38 +1886,45 @@ impl EngineBridge {
         }
     }
 
+    /// Reports whether the active scene contains a primary camera.
     pub fn has_primary_camera(&self) -> bool {
         self.initialized && unsafe { Ignite_GameViewport_HasPrimaryCamera() }
     }
 
+    /// Selects whether the game viewport renders through the primary camera.
     pub fn set_use_primary_camera(&self, enabled: bool) {
         if self.initialized {
             unsafe { Ignite_GameViewport_SetUsePrimaryCamera(enabled) };
         }
     }
 
+    /// Reports whether the game viewport uses the primary camera.
     pub fn get_use_primary_camera(&self) -> bool {
         self.initialized && unsafe { Ignite_GameViewport_GetUsePrimaryCamera() }
     }
 
+    /// Returns primary-camera settings for the game viewport.
     pub fn primary_camera_info_json(&self) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_GameViewport_GetPrimaryCameraInfoJson() })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
+    /// Activates or deactivates native game-viewport rendering.
     pub fn game_viewport_set_active(&self, active: bool) {
         if self.initialized {
             unsafe { Ignite_GameViewport_SetActive(active) };
         }
     }
 
+    /// Resizes the game viewport's render surface.
     pub fn game_viewport_resize(&self, width: u32, height: u32) {
         if self.initialized {
             unsafe { Ignite_GameViewport_Resize(width.max(32), height.max(32)) };
         }
     }
 
+    /// Returns the shared render surface for the game viewport, if available.
     pub fn game_viewport_shared_surface(&self) -> Option<WindowsSharedSurface> {
         if !self.initialized {
             return None;
@@ -1411,136 +1949,317 @@ impl EngineBridge {
     // ======================================
     // M4 Render Settings, Scalability, Shaders & GI
     // ======================================
+    /// Returns scene-render settings as JSON for the renderer panel.
     pub fn render_settings_json(&self) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_SceneRenderer_GetSettingsJson() })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
+    /// Applies scene-render settings supplied by the editor UI.
     pub fn set_render_settings_json(&self, v: &serde_json::Value) -> bool {
-        let Ok(c_str) = CString::new(v.to_string()) else { return false };
+        let Ok(c_str) = CString::new(v.to_string()) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_SceneRenderer_SetSettingsJson(c_str.as_ptr()) }
     }
 
+    /// Applies a graphics scalability preset to the active scene.
     pub fn apply_scalability_preset(&self, level: i32) -> bool {
         self.initialized && unsafe { Ignite_SceneRenderer_ApplyScalabilityPreset(level) }
     }
 
+    /// Returns renderer timing and diagnostic statistics as JSON.
     pub fn renderer_stats_json(&self) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_SceneRenderer_GetStatsJson() })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
+    /// Lists shader assets exposed by the native renderer.
     pub fn shader_list_json(&self) -> Vec<serde_json::Value> {
         cstr_to_string(unsafe { Ignite_Shader_ListJson() })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
 
+    /// Requests recompilation of one shader by name or path.
     pub fn recompile_shader(&self, name_or_path: &str) -> bool {
-        let Ok(c_str) = CString::new(name_or_path) else { return false };
+        let Ok(c_str) = CString::new(name_or_path) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_Shader_Recompile(c_str.as_ptr()) }
     }
 
+    /// Requests recompilation of all known shaders and returns the native result.
     pub fn recompile_all_shaders(&self) -> i32 {
-        if self.initialized { unsafe { Ignite_Shader_RecompileAll() } } else { 0 }
+        if self.initialized {
+            unsafe { Ignite_Shader_RecompileAll() }
+        } else {
+            0
+        }
     }
 
+    /// Starts baking global-illumination data for the current scene.
     pub fn start_gi_bake(&self) -> bool {
         self.initialized && unsafe { Ignite_GI_StartBake() }
     }
 
+    /// Starts baking reflection probes in the current scene.
     pub fn bake_reflection_probes(&self) -> bool {
         self.initialized && unsafe { Ignite_GI_BakeReflectionProbes() }
     }
 
+    /// Clears baked GI and probe data from the current scene.
     pub fn clear_gi_baked_data(&self) -> bool {
         self.initialized && unsafe { Ignite_GI_ClearBakedData() }
     }
 
+    /// Requests cancellation of the active GI bake.
     pub fn cancel_gi_bake(&self) {
         if self.initialized {
             unsafe { Ignite_GI_CancelBake() };
         }
     }
 
+    /// Returns the current GI bake state and progress as JSON.
     pub fn gi_status_json(&self) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_GI_GetStatusJson() })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
+    /// Returns the most recently calculated engine frame rate.
     pub fn last_fps(&self) -> f32 {
-        if self.initialized { unsafe { Ignite_Engine_GetLastFPS() } } else { 0.0 }
+        if self.initialized {
+            unsafe { Ignite_Engine_GetLastFPS() }
+        } else {
+            0.0
+        }
     }
 
     // ======================================
     // M5 Project Settings, Asset Registry, Network & Undo History
     // ======================================
+    /// Reads project settings exposed by the native engine.
     pub fn project_settings_json(&self) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_Project_GetSettingsJson() })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
+    /// Applies project settings supplied by the editor UI.
     pub fn set_project_settings_json(&self, v: &serde_json::Value) -> bool {
-        let Ok(c_str) = CString::new(v.to_string()) else { return false };
+        let Ok(c_str) = CString::new(v.to_string()) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_Project_SetSettingsJson(c_str.as_ptr()) }
     }
 
+    /// Sets the project's default scene asset handle.
     pub fn set_default_scene(&self, handle: u64) -> bool {
         self.initialized && unsafe { Ignite_Project_SetDefaultScene(handle) }
     }
 
-    pub fn asset_registry_list_json(&self) -> Vec<serde_json::Value> {
-        cstr_to_string(unsafe { Ignite_AssetRegistry_ListJson() })
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+    /// Marks cached asset registry data stale so it will be refreshed.
+    pub fn invalidate_asset_registry_cache(&self) {
+        self.asset_registry_cache.borrow_mut().valid = false;
     }
 
+    /// Refreshes the registry cache when the native asset count has changed.
+    pub fn sync_asset_registry_if_count_changed(&self) -> bool {
+        if !self.initialized {
+            return false;
+        }
+        let count = unsafe { Ignite_AssetManager_GetAssetCount() };
+        let mut cache = self.asset_registry_cache.borrow_mut();
+        if !cache.valid || cache.last_asset_count != count {
+            cache.valid = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn ensure_asset_registry_cache(&self) {
+        if self.asset_registry_cache.borrow().valid {
+            return;
+        }
+        let items: Vec<serde_json::Value> = if self.initialized {
+            cstr_to_string(unsafe { Ignite_AssetRegistry_ListJson() })
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let count = if self.initialized {
+            unsafe { Ignite_AssetManager_GetAssetCount() }
+        } else {
+            0
+        };
+        self.asset_registry_cache
+            .borrow_mut()
+            .populate_from_json_items(items, count);
+    }
+
+    /// Returns cached asset metadata, synchronizing it with native state first.
+    pub fn asset_registry_entries(&self) -> Vec<AssetRegistryEntry> {
+        self.ensure_asset_registry_cache();
+        self.asset_registry_cache.borrow().entries.clone()
+    }
+
+    /// Returns the native asset registry payload as JSON values.
+    pub fn asset_registry_list_json(&self) -> Vec<serde_json::Value> {
+        self.ensure_asset_registry_cache();
+        self.asset_registry_cache.borrow().raw_json_items.clone()
+    }
+
+    /// Returns `(relative_path, asset_type)` for a known AssetHandle in the AssetRegistry.
+    /// Returns an asset's path and type for its registry handle.
+    pub fn asset_info_by_handle(&self, handle: u64) -> Option<(String, String)> {
+        if handle == 0 {
+            return None;
+        }
+        self.ensure_asset_registry_cache();
+        self.asset_registry_cache.borrow().info_by_handle(handle)
+    }
+
+    /// Returns a display name derived from registered asset metadata.
+    pub fn asset_display_name(&self, handle: u64) -> String {
+        if handle == 0 {
+            return "None".to_string();
+        }
+        if let Some((path, _)) = self.asset_info_by_handle(handle) {
+            if let Some(fname) = std::path::Path::new(&path)
+                .file_name()
+                .and_then(|s| s.to_str())
+            {
+                return fname.to_string();
+            }
+            if !path.is_empty() {
+                return path;
+            }
+        }
+        format!("{handle:#x}")
+    }
+
+    /// Resolves a disk path (e.g. from Content Browser drag) to `(handle, asset_type)`.
+    /// Resolves a disk path to an asset handle and registered asset type.
+    pub fn asset_handle_by_path(&self, disk_path: &str) -> Option<(u64, String)> {
+        let norm_input = disk_path.replace('\\', "/").to_ascii_lowercase();
+        let asset_root = self
+            .project_asset_directory()
+            .or_else(|| self.project_directory().map(|p| format!("{p}/Assets")))
+            .map(|r| {
+                r.replace('\\', "/")
+                    .trim_end_matches('/')
+                    .to_ascii_lowercase()
+            });
+        let proj_root = self.project_directory().map(|r| {
+            r.replace('\\', "/")
+                .trim_end_matches('/')
+                .to_ascii_lowercase()
+        });
+
+        let rel_from_asset = asset_root
+            .as_deref()
+            .and_then(|r| norm_input.strip_prefix(&format!("{r}/")));
+        let rel_from_proj = proj_root
+            .as_deref()
+            .and_then(|r| norm_input.strip_prefix(&format!("{r}/")));
+
+        self.ensure_asset_registry_cache();
+        self.asset_registry_cache.borrow().handle_by_norm_paths(
+            &norm_input,
+            rel_from_asset,
+            rel_from_proj,
+        )
+    }
+
+    /// Resolves an AssetHandle to an absolute path inside the active project for Content Browser reveal.
+    /// Returns the absolute on-disk path for a project asset handle.
+    pub fn project_asset_abs_path(&self, handle: u64) -> Option<std::path::PathBuf> {
+        let (rel_raw, _) = self.asset_info_by_handle(handle)?;
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        let rel = rel_raw.replace(['/', '\\'], sep);
+        let p = std::path::PathBuf::from(&rel);
+        if p.is_absolute() && p.exists() {
+            return Some(p);
+        }
+        if let Some(adir) = self.project_asset_directory() {
+            let cand = std::path::Path::new(&adir).join(&rel);
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+        if let Some(pdir) = self.project_directory() {
+            let cand = std::path::Path::new(&pdir).join(&rel);
+            if cand.exists() {
+                return Some(cand);
+            }
+            let cand_assets = std::path::Path::new(&pdir).join("Assets").join(&rel);
+            if cand_assets.exists() {
+                return Some(cand_assets);
+            }
+        }
+        None
+    }
+
+    /// Returns network connection and simulation statistics as JSON.
     pub fn network_stats_json(&self) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_Network_GetStatsJson() })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
+    /// Returns the current network chat history as JSON entries.
     pub fn network_chat_json(&self) -> Vec<serde_json::Value> {
         cstr_to_string(unsafe { Ignite_Network_GetChatJson() })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
 
+    /// Connects the multiplayer client to a host and port.
     pub fn network_connect(&self, host: &str, port: u16) -> bool {
-        let Ok(c_host) = CString::new(host) else { return false };
+        let Ok(c_host) = CString::new(host) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_Network_Connect(c_host.as_ptr(), port) }
     }
 
+    /// Disconnects the multiplayer client from its current server.
     pub fn network_disconnect(&self) {
         if self.initialized {
             unsafe { Ignite_Network_Disconnect() };
         }
     }
 
+    /// Starts a multiplayer server listening on the requested port.
     pub fn network_start_server(&self, port: u16) -> bool {
         self.initialized && unsafe { Ignite_Network_StartServer(port) }
     }
 
+    /// Stops the currently running multiplayer server.
     pub fn network_stop_server(&self) {
         if self.initialized {
             unsafe { Ignite_Network_StopServer() };
         }
     }
 
+    /// Sends a chat message through the active network session.
     pub fn network_send_chat(&self, msg: &str) -> bool {
-        let Ok(c_msg) = CString::new(msg) else { return false };
+        let Ok(c_msg) = CString::new(msg) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_Network_SendChat(c_msg.as_ptr()) }
     }
 
+    /// Configures simulated latency, packet loss, and jitter for testing.
     pub fn network_set_simulation(&self, latency_ms: f32, loss_pct: f32, jitter_ms: f32) -> bool {
         self.initialized && unsafe { Ignite_Network_SetSimulation(latency_ms, loss_pct, jitter_ms) }
     }
 
+    /// Returns the current undo/redo history summary as JSON.
     pub fn undo_history_json(&self) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_Editor_GetUndoHistoryJson() })
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -1550,11 +2269,16 @@ impl EngineBridge {
     // ======================================
     // M6 Thumbnails, Asset CRUD & Importer
     // ======================================
+    /// Reads a generated thumbnail as width, height, and RGBA8 bytes.
     pub fn get_thumbnail_rgba(&self, handle: u64) -> Result<Option<(u32, u32, Vec<u8>)>, ()> {
         if !self.initialized || handle == 0 {
             return Err(());
         }
-        let mut buf = vec![0u8; 256 * 256 * 4];
+        let mut buf = self.thumb_scratch.borrow_mut();
+        const BUF_LEN: usize = 256 * 256 * 4;
+        if buf.len() < BUF_LEN {
+            buf.resize(BUF_LEN, 0);
+        }
         let mut w: c_int = 0;
         let mut h: c_int = 0;
         let rc = unsafe {
@@ -1569,8 +2293,7 @@ impl EngineBridge {
         if rc == 1 && w > 0 && h > 0 {
             let len = (w as usize) * (h as usize) * 4;
             if len <= buf.len() {
-                buf.truncate(len);
-                return Ok(Some((w as u32, h as u32, buf)));
+                return Ok(Some((w as u32, h as u32, buf[..len].to_vec())));
             }
             return Ok(None);
         }
@@ -1580,138 +2303,283 @@ impl EngineBridge {
         Err(())
     }
 
+    /// Creates an asset of the requested type and returns its registry handle.
     pub fn create_asset(&self, asset_type: &str, dest_dir: &str, name: &str) -> Option<u64> {
         let c_type = CString::new(asset_type).ok()?;
         let c_dir = CString::new(dest_dir).ok()?;
         let c_name = CString::new(name).ok()?;
         let h = unsafe { Ignite_Asset_Create(c_type.as_ptr(), c_dir.as_ptr(), c_name.as_ptr()) };
-        if h != 0 { Some(h) } else { None }
+        if h != 0 {
+            self.invalidate_asset_registry_cache();
+            Some(h)
+        } else {
+            None
+        }
     }
 
+    /// Duplicates a project asset and returns the new asset handle.
     pub fn duplicate_asset(&self, handle: u64) -> Option<u64> {
         let h = unsafe { Ignite_Asset_Duplicate(handle) };
-        if h != 0 { Some(h) } else { None }
+        if h != 0 {
+            self.invalidate_asset_registry_cache();
+            Some(h)
+        } else {
+            None
+        }
     }
 
+    /// Deletes the asset associated with a registry handle.
     pub fn delete_asset(&self, handle: u64) -> bool {
-        self.initialized && unsafe { Ignite_Asset_Delete(handle) }
+        let ok = self.initialized && unsafe { Ignite_Asset_Delete(handle) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
+    /// Renames a project asset without changing its registry handle.
     pub fn rename_asset(&self, handle: u64, new_name: &str) -> bool {
-        let Ok(c_name) = CString::new(new_name) else { return false };
-        self.initialized && unsafe { Ignite_Asset_Rename(handle, c_name.as_ptr()) }
+        let Ok(c_name) = CString::new(new_name) else {
+            return false;
+        };
+        let ok = self.initialized && unsafe { Ignite_Asset_Rename(handle, c_name.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
+    /// Moves a project asset into another asset directory.
     pub fn move_asset(&self, handle: u64, dest_dir: &str) -> bool {
-        let Ok(c_dir) = CString::new(dest_dir) else { return false };
-        self.initialized && unsafe { Ignite_Asset_Move(handle, c_dir.as_ptr()) }
+        let Ok(c_dir) = CString::new(dest_dir) else {
+            return false;
+        };
+        let ok = self.initialized && unsafe { Ignite_Asset_Move(handle, c_dir.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
+    /// Reimports an asset from its original source.
     pub fn reimport_asset(&self, handle: u64) -> bool {
-        self.initialized && unsafe { Ignite_Asset_Reimport(handle) }
+        let ok = self.initialized && unsafe { Ignite_Asset_Reimport(handle) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
+    /// Creates a directory beneath the project asset root.
     pub fn create_asset_folder(&self, parent_dir: &str, name: &str) -> bool {
-        let Ok(c_parent) = CString::new(parent_dir) else { return false };
-        let Ok(c_name) = CString::new(name) else { return false };
-        self.initialized && unsafe { Ignite_Asset_CreateFolder(c_parent.as_ptr(), c_name.as_ptr()) }
+        let Ok(c_parent) = CString::new(parent_dir) else {
+            return false;
+        };
+        let Ok(c_name) = CString::new(name) else {
+            return false;
+        };
+        let ok = self.initialized
+            && unsafe { Ignite_Asset_CreateFolder(c_parent.as_ptr(), c_name.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
+    /// Deletes an empty project asset folder.
     pub fn delete_asset_folder(&self, folder_path: &str) -> bool {
-        let Ok(c_path) = CString::new(folder_path) else { return false };
-        self.initialized && unsafe { Ignite_Asset_DeleteFolder(c_path.as_ptr()) }
+        let Ok(c_path) = CString::new(folder_path) else {
+            return false;
+        };
+        let ok = self.initialized && unsafe { Ignite_Asset_DeleteFolder(c_path.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
+    /// Reads import metadata for an external mesh file.
     pub fn inspect_mesh_file(&self, filepath: &str) -> serde_json::Value {
-        let Ok(c_path) = CString::new(filepath) else { return serde_json::json!({}); };
+        let Ok(c_path) = CString::new(filepath) else {
+            return serde_json::json!({});
+        };
         cstr_to_string(unsafe { Ignite_Importer_InspectFile(c_path.as_ptr()) })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
-    pub fn import_mesh_file(&self, source_path: &str, dest_dir: &str, options: &serde_json::Value) -> bool {
-        let Ok(c_src) = CString::new(source_path) else { return false };
-        let Ok(c_dst) = CString::new(dest_dir) else { return false };
-        let Ok(c_opts) = CString::new(options.to_string()) else { return false };
-        self.initialized && unsafe { Ignite_Importer_ImportMesh(c_src.as_ptr(), c_dst.as_ptr(), c_opts.as_ptr()) }
+    /// Imports a mesh file using the supplied options into a project directory.
+    pub fn import_mesh_file(
+        &self,
+        source_path: &str,
+        dest_dir: &str,
+        options: &serde_json::Value,
+    ) -> bool {
+        let Ok(c_src) = CString::new(source_path) else {
+            return false;
+        };
+        let Ok(c_dst) = CString::new(dest_dir) else {
+            return false;
+        };
+        let Ok(c_opts) = CString::new(options.to_string()) else {
+            return false;
+        };
+        let ok = self.initialized
+            && unsafe {
+                Ignite_Importer_ImportMesh(c_src.as_ptr(), c_dst.as_ptr(), c_opts.as_ptr())
+            };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
     // ======================================
     // M7 Generic Component Inspector
     // ======================================
+    /// Returns the current revision of cached component data.
+    pub fn component_cache_epoch(&self) -> u64 {
+        self.component_cache_epoch.get()
+    }
+
+    /// Marks the cached scene hierarchy as needing a fresh native snapshot.
+    pub fn mark_hierarchy_dirty(&self) {
+        self.hierarchy_dirty.set(true);
+    }
+
+    /// Clears and returns the hierarchy-dirty flag.
+    pub fn take_hierarchy_dirty(&self) -> bool {
+        self.hierarchy_dirty.replace(false)
+    }
+
+    fn bump_component_cache_epoch(&self) {
+        self.component_cache_epoch
+            .set(self.component_cache_epoch.get().wrapping_add(1));
+    }
+
+    /// Reports whether an entity has a component of the requested native type.
     pub fn has_component(&self, uuid: u64, comp_type: i32) -> bool {
         self.initialized && unsafe { Ignite_Entity_HasComponent(uuid, comp_type) }
     }
 
+    /// Reads an entity component's editable state as JSON.
     pub fn component_get_json(&self, uuid: u64, comp_type: i32) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_Component_GetJson(uuid, comp_type) })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
+    /// Replaces editable component state from a JSON value.
     pub fn component_set_json(&self, uuid: u64, comp_type: i32, value: &serde_json::Value) -> bool {
-        let Ok(c_json) = CString::new(value.to_string()) else { return false };
-        self.initialized && unsafe { Ignite_Component_SetJson(uuid, comp_type, c_json.as_ptr()) }
+        let Ok(c_json) = CString::new(value.to_string()) else {
+            return false;
+        };
+        let ok = self.initialized
+            && unsafe { Ignite_Component_SetJson(uuid, comp_type, c_json.as_ptr()) };
+        if ok {
+            self.bump_component_cache_epoch();
+            self.mark_hierarchy_dirty();
+        }
+        ok
     }
 
-    pub fn component_action(&self, uuid: u64, comp_type: i32, action: &str, arg: &serde_json::Value) -> bool {
-        let Ok(c_act) = CString::new(action) else { return false };
-        let Ok(c_arg) = CString::new(arg.to_string()) else { return false };
-        self.initialized && unsafe { Ignite_Component_Action(uuid, comp_type, c_act.as_ptr(), c_arg.as_ptr()) }
+    /// Invokes a component-specific action with a JSON argument.
+    pub fn component_action(
+        &self,
+        uuid: u64,
+        comp_type: i32,
+        action: &str,
+        arg: &serde_json::Value,
+    ) -> bool {
+        let Ok(c_act) = CString::new(action) else {
+            return false;
+        };
+        let Ok(c_arg) = CString::new(arg.to_string()) else {
+            return false;
+        };
+        let ok = self.initialized
+            && unsafe { Ignite_Component_Action(uuid, comp_type, c_act.as_ptr(), c_arg.as_ptr()) };
+        if ok {
+            self.bump_component_cache_epoch();
+        }
+        ok
     }
 
     // ======================================
     // M8/M9 Hosted Asset Editors
     // ======================================
+    /// Opens native editor state for an asset handle.
     pub fn asset_editor_open(&self, handle: u64) -> bool {
         self.initialized && unsafe { Ignite_AssetEditor_Open(handle) }
     }
 
+    /// Closes an asset editor and optionally saves its pending changes.
     pub fn asset_editor_close(&self, handle: u64, save: bool) -> bool {
         self.initialized && unsafe { Ignite_AssetEditor_Close(handle, save) }
     }
 
+    /// Saves the current state of one asset editor.
     pub fn asset_editor_save(&self, handle: u64) -> bool {
         self.initialized && unsafe { Ignite_AssetEditor_Save(handle) }
     }
 
+    /// Reads an asset editor's state and metadata as JSON.
     pub fn asset_editor_state_json(&self, handle: u64) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_AssetEditor_GetStateJson(handle) })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
+    /// Replaces an asset editor's state from JSON.
     pub fn asset_editor_set_state_json(&self, handle: u64, value: &serde_json::Value) -> bool {
-        let Ok(c_json) = CString::new(value.to_string()) else { return false };
+        let Ok(c_json) = CString::new(value.to_string()) else {
+            return false;
+        };
         self.initialized && unsafe { Ignite_AssetEditor_SetStateJson(handle, c_json.as_ptr()) }
     }
 
-    pub fn asset_editor_action(&self, handle: u64, action: &str, payload: &serde_json::Value) -> bool {
-        let Ok(c_act) = CString::new(action) else { return false };
-        let Ok(c_pay) = CString::new(payload.to_string()) else { return false };
-        self.initialized && unsafe { Ignite_AssetEditor_Action(handle, c_act.as_ptr(), c_pay.as_ptr()) }
+    /// Runs a named asset-editor operation with its JSON payload.
+    pub fn asset_editor_action(
+        &self,
+        handle: u64,
+        action: &str,
+        payload: &serde_json::Value,
+    ) -> bool {
+        let Ok(c_act) = CString::new(action) else {
+            return false;
+        };
+        let Ok(c_pay) = CString::new(payload.to_string()) else {
+            return false;
+        };
+        self.initialized
+            && unsafe { Ignite_AssetEditor_Action(handle, c_act.as_ptr(), c_pay.as_ptr()) }
     }
 
+    /// Undoes the most recent asset-specific editor operation.
     pub fn asset_editor_undo(&self, handle: u64) -> bool {
         self.initialized && unsafe { Ignite_AssetEditor_Undo(handle) }
     }
 
+    /// Redoes the most recently undone asset-editor operation.
     pub fn asset_editor_redo(&self, handle: u64) -> bool {
         self.initialized && unsafe { Ignite_AssetEditor_Redo(handle) }
     }
 
+    /// Returns undo/redo availability and labels for one asset editor.
     pub fn asset_editor_undo_info_json(&self, handle: u64) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_AssetEditor_GetUndoInfoJson(handle) })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
+    /// Resizes the native preview surface for one edited asset.
     pub fn asset_editor_resize_preview(&self, handle: u64, width: u32, height: u32) {
         if self.initialized {
             unsafe { Ignite_AssetEditor_ResizePreview(handle, width.max(64), height.max(64)) };
         }
     }
 
+    /// Returns the current shared preview surface for an asset editor.
     pub fn asset_editor_preview_surface(&self, handle: u64) -> Option<WindowsSharedSurface> {
         if !self.initialized {
             return None;
@@ -1733,6 +2601,7 @@ impl EngineBridge {
         }
     }
 
+    /// Forwards pointer and button input to an asset's native preview viewport.
     pub fn asset_editor_preview_input(
         &self,
         handle: u64,
@@ -1747,6 +2616,86 @@ impl EngineBridge {
             unsafe { Ignite_AssetEditor_PreviewInput(handle, event_type, x, y, dx, dy, buttons) };
         }
     }
+
+    /// Reads an asset texture preview as width, height, and RGBA8 bytes.
+    pub fn asset_editor_get_texture_rgba(
+        &self,
+        handle: u64,
+    ) -> Result<Option<(u32, u32, Vec<u8>)>, ()> {
+        if !self.initialized || handle == 0 {
+            return Err(());
+        }
+        let mut w: c_int = 0;
+        let mut h: c_int = 0;
+        let max_side = 512usize;
+        let mut buf = vec![0u8; max_side * max_side * 4];
+        let rc = unsafe {
+            Ignite_AssetEditor_GetTextureRGBA(
+                handle,
+                buf.as_mut_ptr(),
+                buf.len() as c_int,
+                &mut w,
+                &mut h,
+            )
+        };
+        match rc {
+            1 if w > 0 && h > 0 => {
+                let len = (w as usize) * (h as usize) * 4;
+                if len <= buf.len() {
+                    buf.truncate(len);
+                    Ok(Some((w as u32, h as u32, buf)))
+                } else {
+                    Err(())
+                }
+            }
+            0 => Ok(None),
+            _ => Err(()),
+        }
+    }
+
+    /// Returns high-level native engine and editor status as JSON.
+    pub fn engine_status_json(&self) -> serde_json::Value {
+        if !self.initialized {
+            return serde_json::json!({ "status": "Idle", "progress": 0.0, "allReady": true, "workerBusy": false });
+        }
+        cstr_to_string(unsafe { Ignite_Editor_GetEngineStatusJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({ "status": "Ready", "progress": 0.0, "allReady": true, "workerBusy": false }))
+    }
+
+    /// Enters isolated prefab editing for the asset handle.
+    pub fn prefab_enter_isolation(&mut self, handle: u64) -> bool {
+        if !self.initialized || handle == 0 {
+            return false;
+        }
+        let ok = unsafe { Ignite_Prefab_EnterIsolation(handle) };
+        if ok {
+            self.clear_selection_state();
+        }
+        ok
+    }
+
+    /// Exits prefab isolation and optionally saves its edits.
+    pub fn prefab_exit_isolation(&mut self, save: bool) -> bool {
+        if !self.initialized {
+            return false;
+        }
+        let ok = unsafe { Ignite_Prefab_ExitIsolation(save) };
+        if ok {
+            self.clear_selection_state();
+        }
+        ok
+    }
+
+    /// Returns active prefab-isolation status and metadata as JSON.
+    pub fn prefab_isolation_json(&self) -> serde_json::Value {
+        if !self.initialized {
+            return serde_json::json!({ "active": false });
+        }
+        cstr_to_string(unsafe { Ignite_Prefab_GetIsolationJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({ "active": false }))
+    }
 }
 
 impl Drop for EngineBridge {
@@ -1759,6 +2708,78 @@ fn cstr_to_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
-    let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+    let s = unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned();
     if s.is_empty() { None } else { Some(s) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hierarchy_entity_order_is_depth_first_and_skips_zero_ids() {
+        let hierarchy: Vec<HierarchyNodeJson> = serde_json::from_value(serde_json::json!([
+            {
+                "rawId": 10,
+                "children": [
+                    { "rawId": 30 },
+                    { "rawId": 40, "children": [{ "rawId": 41 }] }
+                ]
+            },
+            { "rawId": 20 },
+            { "rawId": 0 }
+        ]))
+        .unwrap();
+
+        assert_eq!(hierarchy_entity_order(&hierarchy), vec![10, 30, 40, 41, 20]);
+    }
+
+    #[test]
+    fn asset_registry_cache_resolves_handles_and_paths() {
+        let mut cache = AssetRegistryCache::default();
+        let items = vec![
+            serde_json::json!({
+                "handle": 101u64,
+                "path": "Materials\\Wood.ixmat",
+                "type": "Material",
+                "loaded": true,
+            }),
+            serde_json::json!({
+                "handle": 202u64,
+                "path": "Scenes/Main.ixscene",
+                "type": "Scene",
+                "loaded": false,
+            }),
+        ];
+        cache.populate_from_json_items(items, 2);
+        assert!(cache.valid);
+        assert_eq!(cache.last_asset_count, 2);
+
+        // info_by_handle returns (path, type) in exact order
+        assert_eq!(
+            cache.info_by_handle(101),
+            Some(("Materials\\Wood.ixmat".to_string(), "Material".to_string()))
+        );
+        assert_eq!(cache.info_by_handle(999), None);
+
+        // handle_by_norm_paths resolves exact, relative, and suffix paths
+        assert_eq!(
+            cache.handle_by_norm_paths(
+                "d:/proj/assets/materials/wood.ixmat",
+                Some("materials/wood.ixmat"),
+                None
+            ),
+            Some((101, "Material".to_string()))
+        );
+        assert_eq!(
+            cache.handle_by_norm_paths("d:/proj/assets/scenes/main.ixscene", None, None),
+            Some((202, "Scene".to_string()))
+        );
+        assert_eq!(
+            cache.handle_by_norm_paths("missing/file.png", None, None),
+            None
+        );
+    }
 }

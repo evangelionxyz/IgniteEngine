@@ -1,14 +1,17 @@
 #![allow(dead_code)]
 
-use std::cell::RefCell;
-use std::collections::HashSet;
+//! Inspector panel routing for scene entities and asset editor targets.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle, Styled,
-    Window,
+    AnyElement, App, Context, Entity, EntityId, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle,
+    Styled, Window, div, prelude::*, px,
 };
 use serde_json::Value;
 
@@ -16,80 +19,125 @@ use crate::engine::{
     ADDABLE_COMPONENTS, EngineBridge, HierarchyNodeJson, comp_type_from_str,
     count_entities_in_tree, find_entity_in_tree,
 };
+use crate::panels::asset_editors::AssetEditorPanel;
 use crate::panels::inspector_components::{
     ALL_INSPECTABLE_COMPONENTS, render_extended_component_body,
 };
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{
-    collapsible_card, color_swatch, icon_button, segmented_pill, ui_badge, ui_button, ui_switch,
-    ButtonSize, ButtonVariant,
+    ButtonSize, ButtonVariant, collapsible_card, color_swatch, icon_button, segmented_pill,
+    ui_badge, ui_button, ui_switch,
 };
-use crate::ui::icons::{lucide_icon, Icon};
+use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::numeric_input::{
-    format_compact_float, render_axis_tag, render_numeric_box, InlineNumericEditor,
+    InlineNumericEditor, format_compact_float, render_axis_tag, render_numeric_box,
 };
-use crate::ui::overlay::OverlayState;
-use crate::ui::scrollbar::{scroll_area, AxisMode};
+use crate::ui::overlay::{
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
+    register_editor_view, unregister_editor_view,
+};
+use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
-    c, font_md, font_sm, font_xs, ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_MATERIAL,
-    ACCENT_MESH, ACCENT_PHYSICS, ACCENT_PREFAB, ACCENT_SCRIPT_LUA, AXIS_W, AXIS_X, AXIS_Y, AXIS_Z,
-    BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
-    POPOVER_BG, RADIUS_MD, RADIUS_SM, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY,
+    ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_MATERIAL, ACCENT_PHYSICS,
+    ACCENT_PREFAB, ACCENT_SCRIPT_LUA, ACCENT_SKELETAL_MESH, ACCENT_STATIC_MESH, AXIS_W, AXIS_X,
+    AXIS_Y, AXIS_Z, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG,
+    PANEL_BG, POPOVER_BG, RADIUS_MD, RADIUS_SM, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
+    TEXT_SECONDARY, c, font_md, font_sm, font_xs,
 };
+use crate::ui::tooltip::TooltipExt;
 
 #[derive(Clone, Debug)]
+/// Target whose editable properties are currently shown in the Inspector.
 pub enum InspectorTarget {
     None,
     Entity(u64),
     Asset(PathBuf),
+    AssetEditor(u64),
 }
 
 struct ActiveScrub {
     key: String,
     start_x: f32,
     start_val: f32,
+    last_val: f32,
     step: f32,
     did_drag: bool,
     apply: Rc<dyn Fn(f32)>,
 }
 
+/// Inspector that renders components for scene entities or asset editors.
 pub struct InspectorPanel {
+    entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
+    hierarchy_cache: Rc<RefCell<Vec<HierarchyNodeJson>>>,
+    asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
     scroll_handle: ScrollHandle,
     collapsed_components: HashSet<String>,
     show_add_component: bool,
     locked_uuid: Option<u64>,
     add_comp_search: Option<Entity<TextInput>>,
+    add_comp_query: String,
+    add_comp_search_generation: Rc<Cell<u64>>,
     on_spawn_inspector: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     active_scrub: Rc<RefCell<Option<ActiveScrub>>>,
     numeric_editor: Rc<RefCell<Option<(String, Entity<InlineNumericEditor>)>>>,
     name_input: Option<(u64, String, Entity<TextInput>)>,
+    cached_comp_key: Option<(u64, u64, u64)>,
+    cached_extra_comps: Vec<Value>,
+    cached_ext_json: Rc<RefCell<HashMap<(u64, i32), Value>>>,
+    cached_asset_meta: RefCell<Option<(PathBuf, String)>>,
 }
 
 impl InspectorPanel {
+    /// Creates an Inspector connected to the engine and shared scene target.
     pub fn new(
         engine: Rc<RefCell<EngineBridge>>,
         inspector_target: Rc<RefCell<InspectorTarget>>,
     ) -> Self {
         Self {
+            entity_id: None,
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
+            hierarchy_cache: Rc::new(RefCell::new(Vec::new())),
+            asset_editors: Rc::new(RefCell::new(HashMap::new())),
             scroll_handle: ScrollHandle::new(),
             collapsed_components: HashSet::new(),
             show_add_component: false,
             locked_uuid: None,
             add_comp_search: None,
+            add_comp_query: String::new(),
+            add_comp_search_generation: Rc::new(Cell::new(0)),
             on_spawn_inspector: None,
             active_scrub: Rc::new(RefCell::new(None)),
             numeric_editor: Rc::new(RefCell::new(None)),
             name_input: None,
+            cached_comp_key: None,
+            cached_extra_comps: Vec::new(),
+            cached_ext_json: Rc::new(RefCell::new(HashMap::new())),
+            cached_asset_meta: RefCell::new(None),
         }
     }
 
+    /// Shares hierarchy and asset-editor caches with this panel.
+    pub fn set_shared_caches(
+        &mut self,
+        hierarchy_cache: Rc<RefCell<Vec<HierarchyNodeJson>>>,
+        asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
+    ) {
+        self.hierarchy_cache = hierarchy_cache;
+        self.asset_editors = asset_editors;
+    }
+
+    /// Reports whether a numeric field is currently being scrubbed.
+    pub fn is_scrubbing(&self) -> bool {
+        self.active_scrub.borrow().is_some()
+    }
+
+    /// Sets the callback used to spawn a related editor or asset.
     pub fn set_on_spawn(&mut self, cb: Rc<dyn Fn(&mut Window, &mut App)>) {
         self.on_spawn_inspector = Some(cb);
     }
@@ -98,20 +146,36 @@ impl InspectorPanel {
         if let Some(ent) = &self.add_comp_search {
             return ent.clone();
         }
+        let owner = cx.entity().downgrade();
+        let generation = self.add_comp_search_generation.clone();
         let ent = cx.new(|cx| {
             TextInput::new("Search components...", cx)
                 .with_leading_icon(Icon::Search)
                 .with_clearable(true)
                 .with_compact(true)
+                .on_debounced_change(
+                    owner,
+                    generation,
+                    Duration::from_millis(100),
+                    |this, value, cx| {
+                        let query = value.trim().to_ascii_lowercase();
+                        if this.add_comp_query != query {
+                            this.add_comp_query = query;
+                            cx.notify();
+                        }
+                    },
+                )
         });
         self.add_comp_search = Some(ent.clone());
         ent
     }
 
+    /// Connects the Inspector to workspace overlay state.
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
     }
 
+    /// Returns focus targets exposed by this panel.
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         let mut out = Vec::new();
         if let Some((_, _, ent)) = &self.name_input {
@@ -123,25 +187,78 @@ impl InspectorPanel {
         out
     }
 
-    pub fn handle_root_mouse_move(&self, pos: Point<Pixels>, cx: &mut App) {
-        let mut scrub_ref = self.active_scrub.borrow_mut();
-        if let Some(scrub) = scrub_ref.as_mut() {
-            let dx = f32::from(pos.x) - scrub.start_x;
-            if !scrub.did_drag && dx.abs() >= 3.0 {
-                scrub.did_drag = true;
-            }
-            if scrub.did_drag {
-                let next = scrub.start_val + dx * scrub.step;
-                (scrub.apply)(next);
-                cx.refresh_windows();
-            }
+    /// Refreshes the shared hierarchy snapshot when the engine marks it dirty.
+    pub fn refresh_hierarchy_if_dirty(&self) {
+        if self.engine.borrow().take_hierarchy_dirty() {
+            let fresh = self.engine.borrow().scene_hierarchy();
+            *self.hierarchy_cache.borrow_mut() = fresh;
         }
     }
 
+    /// Commits the active numeric edit and reports whether it was handled.
+    pub fn commit_numeric_edit(&self, cx: &mut App) -> bool {
+        let taken = self.numeric_editor.borrow_mut().take();
+        if let Some((_, ent)) = taken {
+            let parsed = ent.read(cx).parse_and_clamp();
+            let on_commit = ent.read(cx).on_commit.clone();
+            if let Some(v) = parsed {
+                on_commit(v, cx);
+                self.refresh_hierarchy_if_dirty();
+            }
+            notify_editor_views(EditorViewKind::Inspector, cx);
+            return true;
+        }
+        false
+    }
+
+    /// Routes a root-level pointer move to an active numeric scrub.
+    pub fn handle_root_mouse_move(&self, ev: &MouseMoveEvent, cx: &mut App) {
+        if ev.pressed_button != Some(MouseButton::Left) {
+            let finished = self.active_scrub.borrow_mut().take();
+            if let Some(scrub) = finished {
+                if scrub.did_drag {
+                    (scrub.apply)(scrub.last_val);
+                    self.refresh_hierarchy_if_dirty();
+                }
+                notify_editor_views(EditorViewKind::Inspector, cx);
+            }
+            return;
+        }
+
+        let apply_call = {
+            let mut scrub_ref = self.active_scrub.borrow_mut();
+            if let Some(scrub) = scrub_ref.as_mut() {
+                let dx = f32::from(ev.position.x) - scrub.start_x;
+                if !scrub.did_drag && dx.abs() >= 3.0 {
+                    scrub.did_drag = true;
+                }
+                if scrub.did_drag {
+                    let next = scrub.start_val + dx * scrub.step;
+                    scrub.last_val = next;
+                    Some((next, scrub.apply.clone()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some((next, apply)) = apply_call {
+            (apply)(next);
+            self.refresh_hierarchy_if_dirty();
+            notify_editor_views(EditorViewKind::Inspector, cx);
+        }
+    }
+
+    /// Finishes an active numeric scrub on pointer release.
     pub fn handle_root_mouse_up(&self, window: &mut Window, cx: &mut App) -> bool {
         let finished = self.active_scrub.borrow_mut().take();
         if let Some(scrub) = finished {
-            if !scrub.did_drag {
+            if scrub.did_drag {
+                (scrub.apply)(scrub.last_val);
+                self.refresh_hierarchy_if_dirty();
+            } else {
                 let key = scrub.key.clone();
                 let apply = scrub.apply.clone();
                 let ent = cx.new(|cx| {
@@ -157,7 +274,7 @@ impl InspectorPanel {
                 });
                 *self.numeric_editor.borrow_mut() = Some((key, ent));
             }
-            cx.refresh_windows();
+            notify_editor_views(EditorViewKind::Inspector, cx);
             return true;
         }
         false
@@ -203,7 +320,7 @@ impl InspectorPanel {
                     let clean = val.trim();
                     if !clean.is_empty() {
                         eng.borrow().rename_entity(uuid, clean);
-                        cx.refresh_windows();
+                        notify_scene_views(cx);
                     }
                 })
         });
@@ -211,20 +328,23 @@ impl InspectorPanel {
         ent
     }
 
+    /// Renders the active target's component or asset property controls.
     pub fn render_panel(
         &mut self,
         hierarchy: &[HierarchyNodeJson],
         selected_uuid: Option<u64>,
+        asset_editors: &HashMap<u64, Entity<AssetEditorPanel>>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let target = self.inspector_target.borrow().clone();
         let effective_uuid = self.locked_uuid.or(match target {
             InspectorTarget::Entity(uid) => Some(uid),
             InspectorTarget::None => selected_uuid,
-            InspectorTarget::Asset(_) => selected_uuid,
+            InspectorTarget::Asset(_) | InspectorTarget::AssetEditor(_) => selected_uuid,
         });
-        let resolved_node = effective_uuid.and_then(|id| find_entity_in_tree(hierarchy, id).cloned());
+        let resolved_node =
+            effective_uuid.and_then(|id| find_entity_in_tree(hierarchy, id).cloned());
         let is_locked = self.locked_uuid.is_some();
 
         let (subtitle, body): (String, AnyElement) = if is_locked {
@@ -248,7 +368,10 @@ impl InspectorPanel {
             match &target {
                 InspectorTarget::Entity(_) | InspectorTarget::None => {
                     if let Some(node) = resolved_node.as_ref() {
-                        ("Entity".to_string(), self.render_entity_inspector(node, window, cx))
+                        (
+                            "Entity".to_string(),
+                            self.render_entity_inspector(node, window, cx),
+                        )
                     } else {
                         (
                             "Nothing Selected".to_string(),
@@ -261,20 +384,36 @@ impl InspectorPanel {
                         )
                     }
                 }
-                InspectorTarget::Asset(path) => (
-                    "Asset".to_string(),
-                    self.render_asset_inspector(path, cx),
-                ),
+                InspectorTarget::Asset(path) => {
+                    ("Asset".to_string(), self.render_asset_inspector(path, cx))
+                }
+                InspectorTarget::AssetEditor(handle) => {
+                    if let Some(ae) = asset_editors.get(handle) {
+                        ae.update(cx, |panel, cx| {
+                            let label = if panel.last_name.is_empty() {
+                                "Asset Editor".to_string()
+                            } else {
+                                format!("Editing: {}", panel.last_name)
+                            };
+                            (label, panel.render_inspector_sidebar(window, cx))
+                        })
+                    } else {
+                        (
+                            "Asset Editor".to_string(),
+                            div()
+                                .p_4()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_MUTED))
+                                .child("Asset editor tab is no longer open.")
+                                .into_any_element(),
+                        )
+                    }
+                }
             }
         };
 
         let lock_target_uid = resolved_node.as_ref().map(|n| n.raw_id);
         let spawn_cb = self.on_spawn_inspector.clone();
-
-        let scrub_move = self.active_scrub.clone();
-        let self_move = self.active_scrub.clone();
-        let num_move = scrub_move;
-        let _ = num_move;
 
         div()
             .id("inspector-panel")
@@ -283,20 +422,18 @@ impl InspectorPanel {
             .flex_col()
             .bg(c(PANEL_BG))
             .font_family(FONT_UI)
-            .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
-                let mut scrub_ref = self_move.borrow_mut();
-                if let Some(scrub) = scrub_ref.as_mut() {
-                    let dx = f32::from(ev.position.x) - scrub.start_x;
-                    if !scrub.did_drag && dx.abs() >= 3.0 {
-                        scrub.did_drag = true;
-                    }
-                    if scrub.did_drag {
-                        let next = scrub.start_val + dx * scrub.step;
-                        (scrub.apply)(next);
-                        cx.refresh_windows();
-                    }
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    let _ = this.commit_numeric_edit(cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.is_scrubbing() {
+                    this.handle_root_mouse_move(ev, cx);
+                    cx.stop_propagation();
                 }
-            })
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -335,21 +472,28 @@ impl InspectorPanel {
                             .gap_1()
                             .child(ui_badge(subtitle, None))
                             .child(
-                                icon_button("insp-lock-btn", Icon::Lock, is_locked, 20.0).on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                                icon_button("insp-lock-btn", Icon::Lock, is_locked, 20.0)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.locked_uuid.is_some() {
                                             this.locked_uuid = None;
                                         } else if let Some(uid) = lock_target_uid {
                                             this.locked_uuid = Some(uid);
                                         }
                                         cx.notify();
-                                    }),
-                                ),
+                                    }))
+                                    .with_tooltip(
+                                        "insp-lock-btn",
+                                        "Lock Inspector to Current Entity",
+                                    ),
                             )
                             .when_some(spawn_cb, |d, cb| {
                                 d.child(
                                     icon_button("insp-spawn-btn", Icon::Plus, false, 20.0)
-                                        .on_click(move |_, win, cx| cb(win, cx)),
+                                        .on_click(move |_, win, cx| cb(win, cx))
+                                        .with_tooltip(
+                                            "insp-spawn-btn",
+                                            "Open Another Inspector Tab",
+                                        ),
                                 )
                             }),
                     ),
@@ -361,6 +505,7 @@ impl InspectorPanel {
                 AxisMode::Both,
                 body,
             ))
+            .into_any_element()
     }
 
     fn render_asset_inspector(&self, path: &PathBuf, cx: &mut Context<Self>) -> AnyElement {
@@ -375,17 +520,31 @@ impl InspectorPanel {
             .unwrap_or_default();
         let size_str = if is_dir {
             "Folder".to_string()
-        } else if let Ok(meta) = std::fs::metadata(path) {
-            let b = meta.len();
-            if b < 1024 {
-                format!("{b} B")
-            } else if b < 1024 * 1024 {
-                format!("{:.1} KB", b as f64 / 1024.0)
-            } else {
-                format!("{:.2} MB", b as f64 / (1024.0 * 1024.0))
-            }
         } else {
-            "Unknown".to_string()
+            let cached = self
+                .cached_asset_meta
+                .borrow()
+                .as_ref()
+                .filter(|(p, _)| p == path)
+                .map(|(_, s)| s.clone());
+            if let Some(s) = cached {
+                s
+            } else {
+                let s = if let Ok(meta) = std::fs::metadata(path) {
+                    let b = meta.len();
+                    if b < 1024 {
+                        format!("{b} B")
+                    } else if b < 1024 * 1024 {
+                        format!("{:.1} KB", b as f64 / 1024.0)
+                    } else {
+                        format!("{:.2} MB", b as f64 / (1024.0 * 1024.0))
+                    }
+                } else {
+                    "Unknown".to_string()
+                };
+                *self.cached_asset_meta.borrow_mut() = Some((path.clone(), s.clone()));
+                s
+            }
         };
         let type_label = if is_dir {
             "Directory".to_string()
@@ -441,7 +600,12 @@ impl InspectorPanel {
                             .child(ui_badge(type_label, Some(ACCENT_CAMERA))),
                     )
                     .child(kv_row("Size", size_str))
-                    .child(kv_row("Path", path_str)),
+                    .child(
+                        div()
+                            .id("insp-asset-path")
+                            .child(kv_row("Path", path_str.clone()))
+                            .with_tooltip("insp-asset-path-tip", path_str),
+                    ),
             )
             .when(ext == "ixscene", |this| {
                 this.child(
@@ -477,41 +641,60 @@ impl InspectorPanel {
         };
 
         let name_ent = self.sync_name_input(uuid, &name, window, cx);
-        let name_input_el = name_ent.update(cx, |ti, cx| ti.render_input(window, cx));
         let eng_active = self.engine.clone();
         let is_folder = !node.children.is_empty() && node.components.len() <= 1;
         let subtree_count = count_entities_in_tree(&node.children);
 
-        // Merge serialized components with any dynamically added C++ components
+        // Merge serialized components with any dynamically added C++ components (cached per entity+revision+epoch)
         let mut all_comps = node.components.clone();
         let existing_types: HashSet<String> = all_comps
             .iter()
-            .filter_map(|c| c.get("type").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .filter_map(|c| {
+                c.get("type")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
             .collect();
         {
             let eng = self.engine.borrow();
-            for &(ctype, dname, cid) in ALL_INSPECTABLE_COMPONENTS {
-                if !existing_types.contains(ctype) && eng.has_component(uuid, cid) {
-                    all_comps.push(serde_json::json!({
-                        "type": ctype,
-                        "displayName": dname,
-                    }));
+            let key = (uuid, eng.scene_revision(), eng.component_cache_epoch());
+            if self.cached_comp_key != Some(key) {
+                self.cached_comp_key = Some(key);
+                self.cached_ext_json.borrow_mut().clear();
+                self.cached_extra_comps.clear();
+                for &(ctype, dname, cid) in ALL_INSPECTABLE_COMPONENTS {
+                    if !existing_types.contains(ctype) && eng.has_component(uuid, cid) {
+                        self.cached_extra_comps.push(serde_json::json!({
+                            "type": ctype,
+                            "displayName": dname,
+                        }));
+                    }
                 }
             }
+            all_comps.extend(self.cached_extra_comps.iter().cloned());
         }
 
-        let (add_search_el, add_query) = if self.show_add_component {
+        let (add_search_input, add_query) = if self.show_add_component {
             let s_ent = self.ensure_add_comp_search(cx);
-            let q = s_ent.read(cx).value.trim().to_ascii_lowercase();
-            let el = s_ent.update(cx, |ti, cx| ti.render_input(window, cx));
-            (Some(el), q)
+            (Some(s_ent), self.add_comp_query.clone())
         } else {
             (None, String::new())
         };
 
         let categories = [
-            "Core", "Camera", "UI", "Lighting", "Mesh", "World", "VFX", "2D", "Physics", "Audio",
-            "AI", "Network", "Scripting",
+            "Core",
+            "Camera",
+            "UI",
+            "Lighting",
+            "Mesh",
+            "World",
+            "VFX",
+            "2D",
+            "Physics",
+            "Audio",
+            "AI",
+            "Network",
+            "Scripting",
         ];
 
         div()
@@ -562,7 +745,7 @@ impl InspectorPanel {
                                 if eng_ungrp.borrow_mut().ungroup_folder(uuid) {
                                     *tgt_ungrp.borrow_mut() = InspectorTarget::None;
                                 }
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             }),
                         ),
                 )
@@ -585,26 +768,24 @@ impl InspectorPanel {
                             .flex_row()
                             .gap_1()
                             .items_center()
-                            .child(name_input_el)
+                            .child(name_ent)
                             .child(ui_switch(
                                 "inspector-active-toggle",
                                 is_active,
                                 move |_, cx| {
                                     eng_active.borrow().set_entity_active(uuid, !is_active);
-                                    cx.refresh_windows();
+                                    notify_scene_views(cx);
                                 },
-                            )
-                        ),
+                            )),
                     )
                     // UUID
                     .child(
-                        div()
-                            .child(
-                                div()
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(format!("UUID: {uuid}")),
-                            )
+                        div().child(
+                            div()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_MUTED))
+                                .child(format!("UUID: {uuid}")),
+                        ),
                     )
                     .child(
                         div()
@@ -680,7 +861,9 @@ impl InspectorPanel {
                                         || cat.to_ascii_lowercase().contains(&add_query))
                             })
                             .map(|(idx, (lbl, _, cid))| {
-                                let attached = existing_types.iter().any(|t| comp_type_from_str(t) == Some(*cid))
+                                let attached = existing_types
+                                    .iter()
+                                    .any(|t| comp_type_from_str(t) == Some(*cid))
                                     || eng_has.has_component(uuid, *cid);
                                 (idx, *lbl, *cid, attached)
                             })
@@ -700,54 +883,44 @@ impl InspectorPanel {
                                         .text_color(c(TEXT_MUTED))
                                         .child(cat),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap_1()
-                                        .children(matching.into_iter().map(
-                                            |(idx, label, cid, attached)| {
-                                                div()
-                                                    .id(("add-comp-item", idx))
-                                                    .h(px(20.0))
-                                                    .px_1p5()
-                                                    .rounded(px(RADIUS_SM))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .bg(c(BTN_BG))
-                                                    .border_1()
-                                                    .border_color(c(BORDER_SUBTLE))
-                                                    .text_size(font_xs())
-                                                    .text_color(c(if attached {
-                                                        TEXT_MUTED
-                                                    } else {
-                                                        TEXT_SECONDARY
+                                .child(div().flex().flex_wrap().gap_1().children(
+                                    matching.into_iter().map(|(idx, label, cid, attached)| {
+                                        div()
+                                            .id(("add-comp-item", idx))
+                                            .h(px(20.0))
+                                            .px_1p5()
+                                            .rounded(px(RADIUS_SM))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .bg(c(BTN_BG))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .text_size(font_xs())
+                                            .text_color(c(if attached {
+                                                TEXT_MUTED
+                                            } else {
+                                                TEXT_SECONDARY
+                                            }))
+                                            .when(!attached, |d| {
+                                                d.cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(c(BTN_HOVER))
+                                                            .border_color(c(BORDER_STRONG))
+                                                            .text_color(c(TEXT))
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.engine
+                                                            .borrow()
+                                                            .add_component(uuid, cid);
+                                                        this.show_add_component = false;
+                                                        cx.notify();
                                                     }))
-                                                    .when(!attached, |d| {
-                                                        d.cursor_pointer()
-                                                            .hover(|s| {
-                                                                s.bg(c(BTN_HOVER))
-                                                                    .border_color(c(BORDER_STRONG))
-                                                                    .text_color(c(TEXT))
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    this.engine
-                                                                        .borrow()
-                                                                        .add_component(uuid, cid);
-                                                                    this.show_add_component = false;
-                                                                    cx.notify();
-                                                                },
-                                                            ))
-                                                    })
-                                                    .child(label)
-                                                    .when(attached, |d| {
-                                                        d.child(ui_badge("Added", None))
-                                                    })
-                                            },
-                                        )),
-                                )
+                                            })
+                                            .child(label)
+                                            .when(attached, |d| d.child(ui_badge("Added", None)))
+                                    }),
+                                ))
                                 .into_any_element(),
                         )
                     })
@@ -764,7 +937,7 @@ impl InspectorPanel {
                         .flex()
                         .flex_col()
                         .gap_1p5()
-                        .when_some(add_search_el, |d, el| d.child(el))
+                        .when_some(add_search_input, |d, input| d.child(input))
                         .child(
                             div()
                                 .id("add-comp-cat-scroll")
@@ -799,11 +972,13 @@ impl InspectorPanel {
             .get("type")
             .and_then(|v| v.as_str())
             .unwrap_or("Unknown");
+
         let display_name = comp
             .get("displayName")
             .and_then(|v| v.as_str())
             .unwrap_or(comp_type)
             .to_string();
+
         let collapse_key = format!("{uuid}:{comp_type}");
         let is_collapsed = self.collapsed_components.contains(&collapse_key);
         let can_remove = comp_type != "Transform" && comp_type_from_str(comp_type).is_some();
@@ -846,13 +1021,13 @@ impl InspectorPanel {
                     MenuItem::Separator,
                     MenuItem::action("Remove Component", move |_, cx| {
                         eng_rm.borrow().remove_component(uuid, comp_type_id);
-                        cx.refresh_windows();
+                        notify_scene_views(cx);
                     })
                     .with_icon(Icon::Trash2, None)
                     .destructive(),
                 ];
                 ov.borrow_mut().open_context_menu(pos, items);
-                cx.refresh_windows();
+                notify_overlay_views(cx);
             }))
         } else {
             None
@@ -863,6 +1038,7 @@ impl InspectorPanel {
             display_name,
             ico,
             accent,
+            true,
             is_collapsed,
             move |_, cx| {
                 view_toggle.update(cx, |panel, cx| {
@@ -1283,15 +1459,54 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "Sprite2D" => {
+                let tex_h = comp.get("handle").and_then(|v| v.as_u64()).unwrap_or(0);
+                let mat_h = comp
+                    .get("materialHandle")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
                 let color = json_vec4(comp, "color", [1.0, 1.0, 1.0, 1.0]);
                 let tiling = json_vec2(comp, "tiling", [1.0, 1.0]);
                 let flip_x = json_bool(comp, "flipX", false);
                 let flip_y = json_bool(comp, "flipY", false);
                 let eng = self.engine.clone();
+                let eng_t = self.engine.clone();
+                let eng_m = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("{uuid}-sp-tex"),
+                        "Texture",
+                        tex_h,
+                        &["Texture"],
+                        true,
+                        &self.engine,
+                        &self.overlay,
+                        move |h, _| {
+                            eng_t.borrow().component_set_json(
+                                uuid,
+                                7,
+                                &serde_json::json!({ "handle": h }),
+                            );
+                        },
+                    ))
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("{uuid}-sp-mat"),
+                        "Material2D",
+                        mat_h,
+                        &["Material2D"],
+                        true,
+                        &self.engine,
+                        &self.overlay,
+                        move |h, _| {
+                            eng_m.borrow().component_set_json(
+                                uuid,
+                                7,
+                                &serde_json::json!({ "materialHandle": h }),
+                            );
+                        },
+                    ))
                     .child(self.color_row("Tint", "sp_col", color, true, {
                         let eng = eng.clone();
                         move |c| {
@@ -1768,16 +1983,34 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "AudioSource" => {
+                let clip_h = comp.get("handle").and_then(|v| v.as_u64()).unwrap_or(0);
                 let volume = json_f32(comp, "volume", 1.0);
                 let pitch = json_f32(comp, "pitch", 1.0);
                 let pan = json_f32(comp, "pan", 0.0);
                 let play_on_start = json_bool(comp, "playOnStart", false);
                 let loop_audio = json_bool(comp, "loop", false);
                 let eng = self.engine.clone();
+                let eng_h = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("{uuid}-aud-clip"),
+                        "Audio Clip",
+                        clip_h,
+                        &["Audio", "SoundCue"],
+                        true,
+                        &self.engine,
+                        &self.overlay,
+                        move |h, _| {
+                            eng_h.borrow().component_set_json(
+                                uuid,
+                                23,
+                                &serde_json::json!({ "handle": h }),
+                            );
+                        },
+                    ))
                     .child(self.float_row(uuid, "Volume", "au_v", volume, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
@@ -1827,6 +2060,7 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "WorldEnvironment" => {
+                let hdr_h = comp.get("hdrHandle").and_then(|v| v.as_u64()).unwrap_or(0);
                 let exposure = json_f32(comp, "exposure", 1.0);
                 let gamma = json_f32(comp, "gamma", 2.2);
                 let ambient = json_f32(comp, "ambient", 0.15);
@@ -1835,10 +2069,27 @@ impl InspectorPanel {
                 let fog_start = json_f32(comp, "fogStart", 10.0);
                 let fog_end = json_f32(comp, "fogEnd", 100.0);
                 let eng = self.engine.clone();
+                let eng_h = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("{uuid}-we-hdr"),
+                        "Environment HDR",
+                        hdr_h,
+                        &["Texture", "TextureCube", "Environment"],
+                        true,
+                        &self.engine,
+                        &self.overlay,
+                        move |h, _| {
+                            eng_h.borrow().component_set_json(
+                                uuid,
+                                25,
+                                &serde_json::json!({ "hdrHandle": h }),
+                            );
+                        },
+                    ))
                     .child(
                         self.float_row(uuid, "Exposure", "we_exp", exposure, 0.02, cx, {
                             let eng = eng.clone();
@@ -1923,11 +2174,27 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "LuaScript" => {
-                let path = comp
-                    .get("scriptPath")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("(none)");
-                let mut rows = vec![kv_row("Script", path.to_string())];
+                let script_h = comp
+                    .get("scriptHandle")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let eng_s = self.engine.clone();
+                let mut rows = vec![crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-lua-scr"),
+                    "Lua Script",
+                    script_h,
+                    &["LuaScript"],
+                    true,
+                    &self.engine,
+                    &self.overlay,
+                    move |h, _| {
+                        eng_s.borrow().component_set_json(
+                            uuid,
+                            36,
+                            &serde_json::json!({ "scriptHandle": h }),
+                        );
+                    },
+                )];
                 if let Some(fields) = comp.get("fields").and_then(|f| f.as_object()) {
                     for (k, v) in fields {
                         let val_str = v
@@ -1945,9 +2212,13 @@ impl InspectorPanel {
                     .into_any_element()
             }
             _ => {
-                if let Some(ext) =
-                    render_extended_component_body(&self.engine, &self.overlay, uuid, comp_type)
-                {
+                if let Some(ext) = render_extended_component_body(
+                    &self.engine,
+                    &self.overlay,
+                    &self.cached_ext_json,
+                    uuid,
+                    comp_type,
+                ) {
                     return ext;
                 }
                 let mut rows = Vec::new();
@@ -1994,17 +2265,24 @@ impl InspectorPanel {
         let a1 = apply;
         div()
             .flex()
-            .flex_col()
-            .gap_0p5()
+            .items_center()
+            .justify_between()
+            .gap_2()
             .child(
                 div()
+                    .w(px(62.0))
+                    .flex_shrink_0()
                     .text_size(font_xs())
                     .text_color(c(TEXT_MUTED))
+                    .truncate()
                     .child(label),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
+                    .items_center()
                     .gap_1()
                     .child(self.axis_chip(
                         uuid,
@@ -2052,17 +2330,24 @@ impl InspectorPanel {
         let a2 = apply;
         div()
             .flex()
-            .flex_col()
-            .gap_0p5()
+            .items_center()
+            .justify_between()
+            .gap_2()
             .child(
                 div()
+                    .w(px(62.0))
+                    .flex_shrink_0()
                     .text_size(font_xs())
                     .text_color(c(TEXT_MUTED))
+                    .truncate()
                     .child(label),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
+                    .items_center()
                     .gap_1()
                     .child(self.axis_chip(
                         uuid,
@@ -2129,7 +2414,7 @@ impl InspectorPanel {
             .gap(px(1.0))
             .child(render_axis_tag(axis_label, axis_hex, move |_, cx| {
                 apply_reset(default_val);
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Inspector, cx);
             }))
             .child(num_el)
             .into_any_element()
@@ -2199,8 +2484,8 @@ impl InspectorPanel {
                             });
                             if finished {
                                 *ed_ref_kd.borrow_mut() = None;
-                                cx.refresh_windows();
                             }
+                            notify_editor_views(EditorViewKind::Inspector, cx);
                         });
                     (true, info, fh, Some(kd))
                 } else {
@@ -2220,17 +2505,27 @@ impl InspectorPanel {
             display_val,
             is_editing,
             editing_info.as_ref().map(|(t, c, s)| (t.as_str(), *c, *s)),
-            move |ev: &MouseDownEvent, _, _| {
+            move |ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
                 if !is_editing {
-                    *editor_ref_click.borrow_mut() = None;
+                    let prev_edit = editor_ref_click.borrow_mut().take();
+                    if let Some((_, prev_ent)) = prev_edit {
+                        let parsed = prev_ent.read(cx).parse_and_clamp();
+                        let on_commit = prev_ent.read(cx).on_commit.clone();
+                        if let Some(v) = parsed {
+                            on_commit(v, cx);
+                        }
+                    }
                     *active_scrub.borrow_mut() = Some(ActiveScrub {
                         key: fk_down.clone(),
                         start_x: f32::from(ev.position.x),
                         start_val: value,
+                        last_val: value,
                         step,
                         did_drag: false,
                         apply: apply.clone(),
                     });
+                    notify_editor_views(EditorViewKind::Inspector, cx);
                 }
             },
             key_cb,
@@ -2280,12 +2575,13 @@ impl InspectorPanel {
                             pos,
                             color,
                             with_alpha,
-                            Rc::new(move |next_rgba, _| {
+                            Rc::new(move |next_rgba, cx| {
                                 apply_cb(next_rgba);
+                                notify_editor_views(EditorViewKind::Inspector, cx);
                             }),
                             cx,
                         );
-                        cx.refresh_windows();
+                        notify_overlay_views(cx);
                     })),
             )
             .into_any_element()
@@ -2310,7 +2606,7 @@ impl InspectorPanel {
             )
             .child(ui_switch(id, current, move |_, cx| {
                 apply(!current);
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Inspector, cx);
             }))
             .into_any_element()
     }
@@ -2411,7 +2707,8 @@ fn component_icon_and_accent(comp_type: &str) -> (Icon, u32) {
         "Camera" => (Icon::Camera, ACCENT_CAMERA),
         "DirectionalLight" | "PointLight" | "SpotLight" | "PointLight2D" | "IrradianceVolume"
         | "ReflectionProbe" => (Icon::Sun, STATUS_WARNING),
-        "StaticMesh" | "SkeletalMesh" | "Decal" => (Icon::Box, ACCENT_MESH),
+        "StaticMesh" | "Decal" => (Icon::Box, ACCENT_STATIC_MESH),
+        "SkeletalMesh" => (Icon::Box, ACCENT_SKELETAL_MESH),
         "Sprite2D" | "Circle2D" | "Animator2D" => (Icon::Image, ACCENT_MATERIAL),
         "Rigidbody"
         | "Rigidbody2D"
@@ -2515,4 +2812,29 @@ fn json_vec4(comp: &Value, key: &str, default: [f32; 4]) -> [f32; 4] {
 #[allow(dead_code)]
 fn _unused_import_guard() {
     let _ = AXIS_W;
+}
+
+impl Drop for InspectorPanel {
+    fn drop(&mut self) {
+        if let Some(id) = self.entity_id {
+            unregister_editor_view(EditorViewKind::Inspector, id);
+        }
+    }
+}
+
+impl gpui::Render for InspectorPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.entity_id.is_none() {
+            let id = cx.entity_id();
+            self.entity_id = Some(id);
+            register_editor_view(EditorViewKind::Inspector, id);
+        }
+        self.refresh_hierarchy_if_dirty();
+        let selected_uuid = self.engine.borrow().selected_entity;
+        let hierarchy_rc = self.hierarchy_cache.clone();
+        let ae_rc = self.asset_editors.clone();
+        let hierarchy_ref = hierarchy_rc.borrow();
+        let ae_map = ae_rc.borrow().clone();
+        self.render_panel(&hierarchy_ref, selected_uuid, &ae_map, window, cx)
+    }
 }

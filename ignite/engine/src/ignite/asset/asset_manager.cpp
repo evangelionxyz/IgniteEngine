@@ -700,33 +700,40 @@ namespace ignite
             return;
 
         const size_t count = ignite_asset_get_registry_count();
-        if (count == 0)
-        {
-            m_LastSyncedRustVersion = rustVersion;
-            return;
-        }
-
         std::vector<IgniteAssetRegistryEntryFFI> entries(count);
-        const size_t fetched = ignite_asset_get_registry_snapshot(entries.data(), count);
+        const size_t fetched = count == 0
+            ? 0
+            : ignite_asset_get_registry_snapshot(entries.data(), count);
 
         std::vector<AssetHandle> newlyAddedMeshes;
         {
             std::unique_lock lock(m_AssetMutex);
             auto activeProject = LockActiveProject();
+            std::unordered_set<AssetHandle> previousHandles;
+            previousHandles.reserve(m_AssetRegistry.size());
+            for (const auto &[handle, _] : m_AssetRegistry)
+            {
+                previousHandles.insert(handle);
+            }
+
+            // The Rust registry is authoritative. Rebuild both maps so deleted or
+            // moved assets cannot keep resolving through a stale path entry.
+            m_AssetRegistry.clear();
+            m_AssetHandleByPath.clear();
+            m_AssetHandleByPath.reserve(fetched * 2);
+
             for (size_t i = 0; i < fetched; ++i)
             {
                 const AssetHandle handle = AssetHandle(entries[i].handle);
                 if (handle == AssetHandle(0))
                     continue;
 
-                const bool isNewHandle = !m_AssetRegistry.contains(handle);
+                const bool isNewHandle = !previousHandles.contains(handle);
 
                 AssetMetaData metadata;
                 metadata.filepath = entries[i].filepath;
                 metadata.type = static_cast<AssetType>(entries[i].asset_type);
-
-                // Asset Registry
-                m_AssetRegistry[handle] = metadata;
+                m_AssetRegistry.emplace(handle, metadata);
 
                 auto &record = m_AssetRecords[handle];
                 if (!record)
@@ -737,8 +744,9 @@ namespace ignite
 
                 if (!metadata.filepath.empty())
                 {
-                    // Asset Handle by Path
-                    const std::filesystem::path absoluteMetadataPath = activeProject ? activeProject->GetProjectFilepath(metadata.filepath) : metadata.filepath;
+                    const std::filesystem::path absoluteMetadataPath = activeProject
+                        ? activeProject->GetProjectFilepath(metadata.filepath)
+                        : metadata.filepath;
                     m_AssetHandleByPath[absoluteMetadataPath.generic_string()] = handle;
                     m_AssetHandleByPath[NormalizeWatchKey(absoluteMetadataPath)] = handle;
                 }
@@ -764,6 +772,14 @@ namespace ignite
 
         // Sync metadata registry from Rust source of truth
         SyncFromRust();
+
+        if (m_AssetRegistryRefreshPending.exchange(false, std::memory_order_acq_rel))
+        {
+            if (Ref<Project> project = LockActiveProject())
+            {
+                project->ValidateAssetRegistry();
+            }
+        }
 
         // Drain deferred GPU-safe asset releases
         DrainDeferredReleases();
@@ -1509,6 +1525,16 @@ namespace ignite
             return;
 
         const std::string ext = ToLowerAscii(event.path.extension().string());
+        const AssetType detectedType = GetAssetTypeFromExtension(ext);
+        if ((event.type == FileChangeType::Added || event.type == FileChangeType::Removed)
+            && detectedType != AssetType::Invalid
+            && detectedType != AssetType::Metadata
+            && detectedType != AssetType::Project)
+        {
+            // Defer full registry reconciliation to AssetManager::OnUpdate, which
+            // runs on the engine thread rather than the file-watcher callback.
+            m_AssetRegistryRefreshPending.store(true, std::memory_order_release);
+        }
 
         // Handle sidecar .meta JSON changes (e.g. texture import settings or mesh source path updates)
         if (ext == ".meta")
@@ -1547,7 +1573,6 @@ namespace ignite
         // Skip raw mesh source files (.fbx/.gltf/.glb) which are imported explicitly.
         if (handle == AssetHandle(0))
         {
-            const AssetType detectedType = GetAssetTypeFromExtension(ext);
             if (detectedType != AssetType::Invalid
                 && detectedType != AssetType::Mesh
                 && detectedType != AssetType::Metadata

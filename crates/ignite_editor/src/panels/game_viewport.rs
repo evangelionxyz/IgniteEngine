@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Runtime game-view panel backed by the engine's primary camera surface.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -22,6 +24,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Common fixed or native-aspect display formats for the game viewport.
 pub enum AspectPreset {
     Free,
     Ratio16x9,
@@ -32,6 +35,7 @@ pub enum AspectPreset {
 }
 
 impl AspectPreset {
+    /// All aspect choices offered by the game viewport.
     pub const ALL: [AspectPreset; 6] = [
         AspectPreset::Free,
         AspectPreset::Ratio16x9,
@@ -41,6 +45,7 @@ impl AspectPreset {
         AspectPreset::Ratio1x1,
     ];
 
+    /// Returns the visible label for this aspect preset.
     pub fn label(self) -> &'static str {
         match self {
             AspectPreset::Free => "Free",
@@ -52,6 +57,7 @@ impl AspectPreset {
         }
     }
 
+    /// Returns the width-to-height ratio, or `None` for the native aspect.
     pub fn ratio(self) -> Option<f32> {
         match self {
             AspectPreset::Free => None,
@@ -64,6 +70,7 @@ impl AspectPreset {
     }
 }
 
+/// Displays the running game's primary-camera output in the editor.
 pub struct GameViewportPanel {
     engine: Rc<RefCell<EngineBridge>>,
     overlay: Rc<RefCell<OverlayState>>,
@@ -72,9 +79,11 @@ pub struct GameViewportPanel {
     pub last_size: Rc<RefCell<(f32, f32)>>,
     pending_resize: Rc<RefCell<Option<((u32, u32), Instant)>>>,
     applied_size: Rc<RefCell<(u32, u32)>>,
+    shared_surface: Option<WindowsSharedSurface>,
 }
 
 impl GameViewportPanel {
+    /// Creates a game viewport connected to the engine bridge.
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
             engine,
@@ -84,13 +93,21 @@ impl GameViewportPanel {
             last_size: Rc::new(RefCell::new((640.0, 360.0))),
             pending_resize: Rc::new(RefCell::new(None)),
             applied_size: Rc::new(RefCell::new((0, 0))),
+            shared_surface: None,
         }
     }
 
+    /// Replaces the shared render surface presented by the viewport.
+    pub fn set_shared_surface(&mut self, surface: Option<WindowsSharedSurface>) {
+        self.shared_surface = surface;
+    }
+
+    /// Connects the viewport to the workspace's shared overlay state.
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
     }
 
+    /// Returns a debounced resize request once its delay has elapsed.
     pub fn take_ready_resize(
         &self,
         now: Instant,
@@ -113,6 +130,7 @@ impl GameViewportPanel {
         None
     }
 
+    /// Renders the game surface with aspect-ratio and camera controls.
     pub fn render_panel(
         &mut self,
         shared_surface: Option<WindowsSharedSurface>,
@@ -256,44 +274,57 @@ impl GameViewportPanel {
                                     "gv-aspect",
                                     tb_aspect,
                                 )
-                                .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
-                                    let bounds = get_trigger_bounds(
-                                        &this.trigger_bounds,
-                                        "gv-aspect",
-                                        ev.position(),
-                                    );
-                                    let items: Vec<MenuItem> = AspectPreset::ALL
-                                        .iter()
-                                        .map(|preset| {
-                                            let p = *preset;
-                                            let v = view_ent.clone();
-                                            MenuItem::toggle(p.label(), this.aspect == p, move |_, cx| {
-                                                v.update(cx, |gv, cx| {
-                                                    gv.aspect = p;
-                                                    cx.notify();
-                                                });
+                                .on_click(cx.listener(
+                                    move |this, ev: &gpui::ClickEvent, _, cx| {
+                                        let bounds = get_trigger_bounds(
+                                            &this.trigger_bounds,
+                                            "gv-aspect",
+                                            ev.position(),
+                                        );
+                                        let items: Vec<MenuItem> = AspectPreset::ALL
+                                            .iter()
+                                            .map(|preset| {
+                                                let p = *preset;
+                                                let v = view_ent.clone();
+                                                MenuItem::toggle(
+                                                    p.label(),
+                                                    this.aspect == p,
+                                                    move |_, cx| {
+                                                        v.update(cx, |gv, cx| {
+                                                            gv.aspect = p;
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                )
                                             })
-                                        })
-                                        .collect();
-                                    this.overlay.borrow_mut().open_anchored_menu(
-                                        bounds,
-                                        PopoverPlacement::BottomEnd,
-                                        items,
-                                    );
-                                    cx.notify();
-                                })),
+                                            .collect();
+                                        this.overlay.borrow_mut().open_anchored_menu(
+                                            bounds,
+                                            PopoverPlacement::BottomEnd,
+                                            items,
+                                        );
+                                        crate::ui::overlay::notify_overlay_views(cx);
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 segmented_pill(
                                     "game-use-cam",
-                                    if use_cam { "Camera Preview: ON" } else { "Camera Preview: OFF" },
+                                    if use_cam {
+                                        "Camera Preview: ON"
+                                    } else {
+                                        "Camera Preview: OFF"
+                                    },
                                     Some(Icon::Camera),
                                     use_cam,
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.engine.borrow().set_use_primary_camera(!use_cam);
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.engine.borrow().set_use_primary_camera(!use_cam);
+                                        cx.notify();
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -349,5 +380,11 @@ impl GameViewportPanel {
                         .inset_0(),
                     ),
             )
+    }
+}
+
+impl gpui::Render for GameViewportPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_panel(self.shared_surface, window, cx)
     }
 }

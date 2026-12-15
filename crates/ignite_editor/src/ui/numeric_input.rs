@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Numeric text input parsing, validation, and reusable input widgets.
+
 use std::rc::Rc;
 
 use gpui::{
@@ -13,6 +15,7 @@ use crate::ui::theme::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Lifecycle phase of an inline numeric edit.
 pub enum EditPhase {
     Begin,
     Change,
@@ -20,11 +23,13 @@ pub enum EditPhase {
 }
 
 #[derive(Clone, Copy, Debug)]
+/// Inclusive value limits used by a numeric editor.
 pub struct NumericRange {
     pub min: f32,
     pub max: f32,
 }
 
+/// Pointer and callback state for an active numeric scrub.
 pub struct NumericScrubState {
     pub start_x: f32,
     pub start_val: f32,
@@ -47,6 +52,7 @@ pub struct InlineNumericEditor {
 }
 
 impl InlineNumericEditor {
+    /// Creates an inline editor and focuses it for immediate typing or scrubbing.
     pub fn new(
         target_key: String,
         initial: f32,
@@ -76,6 +82,7 @@ impl InlineNumericEditor {
         }
     }
 
+    /// Parses the current text and clamps valid input to the configured range.
     pub fn parse_and_clamp(&self) -> Option<f32> {
         let trimmed = self.text.trim();
         let mut v: f32 = if self.integer_mode {
@@ -89,6 +96,7 @@ impl InlineNumericEditor {
         Some(v)
     }
 
+    /// Handles keyboard input for committing, cancelling, or adjusting the value.
     pub fn handle_key_down(
         &mut self,
         ev: &KeyDownEvent,
@@ -189,6 +197,7 @@ impl Focusable for InlineNumericEditor {
     }
 }
 
+/// Formats a float compactly for editor labels and controls.
 pub fn format_compact_float(v: f32) -> String {
     let clean = if v.abs() < 1e-5 { 0.0 } else { v };
     let s = format!("{clean:.3}");
@@ -200,7 +209,12 @@ pub fn format_compact_float(v: f32) -> String {
     }
 }
 
-pub fn render_axis_tag(label: &'static str, bg_hex: u32, on_reset: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+/// Renders a colored axis label with a caller-provided reset action.
+pub fn render_axis_tag(
+    label: &'static str,
+    bg_hex: u32,
+    on_reset: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
     div()
         .id(ElementId::Name(format!("axis-tag-{label}").into()))
         .w(px(18.0))
@@ -221,6 +235,7 @@ pub fn render_axis_tag(label: &'static str, bg_hex: u32, on_reset: impl Fn(&mut 
         .into_any_element()
 }
 
+/// Renders a numeric input box with optional focus and interaction callbacks.
 pub fn render_numeric_box(
     id: impl Into<gpui::ElementId>,
     display_val: String,

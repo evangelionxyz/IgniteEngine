@@ -1,6 +1,13 @@
+//! Application entry point for the GPUI-based Ignite Editor.
+//!
+//! Startup arguments can select a project with `--project <path>`, while
+//! native engine shutdown is deferred until the GPUI event loop has exited.
+
 mod engine;
+mod floating_window;
 mod layout_persistence;
 mod panels;
+mod selection;
 mod theme;
 mod ui;
 mod workspace;
@@ -35,9 +42,10 @@ fn main() {
         let initial_project = startup_project.clone();
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(WindowBounds::Maximized(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("Ignite Editor".into()),
+                    appears_transparent: true,
                     ..Default::default()
                 }),
                 ..Default::default()

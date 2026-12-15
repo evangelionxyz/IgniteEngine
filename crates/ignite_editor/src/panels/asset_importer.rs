@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Modal workflows for importing assets into the active project.
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -10,17 +12,17 @@ use gpui::{
 };
 
 use crate::engine::EngineBridge;
-use crate::ui::controls::{
-    ButtonSize, ButtonVariant, icon_button, ui_badge, ui_button, ui_switch,
-};
+use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_badge, ui_button, ui_switch};
 use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::overlay::{EditorViewKind, notify_editor_views};
 use crate::ui::theme::{
-    ACCENT_MESH, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
+    ACCENT_STATIC_MESH, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
     RADIUS_LG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
     TEXT_SECONDARY, c, font_md, font_xs, shadow_modal,
 };
 
 #[derive(Clone, Debug)]
+/// Import options currently selected for an external mesh source.
 pub struct MeshImportOptionsState {
     pub as_skeletal: bool,
     pub import_scale: f32,
@@ -60,6 +62,7 @@ impl Default for MeshImportOptionsState {
 }
 
 #[derive(Default)]
+/// Modal state and source/destination paths for an asset import operation.
 pub struct AssetImporterState {
     pub is_open: bool,
     pub source_path: Option<PathBuf>,
@@ -70,6 +73,7 @@ pub struct AssetImporterState {
 }
 
 impl AssetImporterState {
+    /// Opens the importer and refreshes its destination from the active project.
     pub fn open(&mut self, dest_dir: Option<PathBuf>, engine: &EngineBridge) {
         self.is_open = true;
         if dest_dir.is_some() {
@@ -80,6 +84,7 @@ impl AssetImporterState {
         self.status_message = None;
     }
 
+    /// Selects a source file and refreshes format-specific import options.
     pub fn set_source(&mut self, path: PathBuf, engine: &EngineBridge) {
         let info = engine.inspect_mesh_file(&path.to_string_lossy());
         if let Some(skel) = info.get("isSkinned").and_then(|v| v.as_bool()) {
@@ -91,6 +96,7 @@ impl AssetImporterState {
     }
 }
 
+/// Renders the import dialog and applies its selected options on confirmation.
 pub fn render_asset_importer_modal(
     engine: &Rc<RefCell<EngineBridge>>,
     state: &Rc<RefCell<AssetImporterState>>,
@@ -146,14 +152,12 @@ pub fn render_asset_importer_modal(
             .child(lbl)
             .child(ui_switch(id, checked, move |_, cx| {
                 apply(&mut st.borrow_mut().options, !checked);
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Workspace, cx);
             }))
     };
 
     let st_s0 = state.clone();
-    let st_s1 = state.clone();
     let st_l0 = state.clone();
-    let st_l1 = state.clone();
 
     Some(
         div()
@@ -166,16 +170,25 @@ pub fn render_asset_importer_modal(
             .items_center()
             .justify_center()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let _ = crate::ui::drag_number::commit_global_numeric_edit(cx);
                 cx.stop_propagation();
                 st_bg.borrow_mut().is_open = false;
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Workspace, cx);
             })
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, window, cx| {
+                let _ = crate::ui::drag_number::handle_global_numeric_mouse_up(window, cx);
+                let _ = crate::ui::scrollbar::handle_global_scrollbar_mouse_up(cx);
+                cx.stop_propagation();
+            })
             .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|ev, _, cx| {
+                let _ = crate::ui::drag_number::handle_global_numeric_mouse_move(ev, cx);
+                let _ = crate::ui::scrollbar::handle_global_scrollbar_mouse_move(ev.position, cx);
+                cx.stop_propagation();
+            })
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
@@ -208,7 +221,7 @@ pub fn render_asset_importer_modal(
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(lucide_icon(Icon::Box, 14.0, ACCENT_MESH))
+                                    .child(lucide_icon(Icon::Box, 14.0, ACCENT_STATIC_MESH))
                                     .child(
                                         div()
                                             .text_size(font_md())
@@ -220,7 +233,7 @@ pub fn render_asset_importer_modal(
                             .child(icon_button("imp-close", Icon::X, false, 22.0).on_click(
                                 move |_, _, cx| {
                                     st_cls.borrow_mut().is_open = false;
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
                                 },
                             )),
                     )
@@ -356,23 +369,20 @@ pub fn render_asset_importer_modal(
                                             .justify_between()
                                             .text_size(font_xs())
                                             .child(div().text_color(c(TEXT_SECONDARY)).child("Import Scale"))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .child(imp_step("imp-sc-d", "-", move |_, cx| {
-                                                        let mut st = st_s0.borrow_mut();
-                                                        st.options.import_scale = (st.options.import_scale * 0.5).max(0.01);
-                                                        cx.refresh_windows();
-                                                    }))
-                                                    .child(div().w(px(46.0)).text_color(c(TEXT)).child(format!("{:.2}", opts.import_scale)))
-                                                    .child(imp_step("imp-sc-i", "+", move |_, cx| {
-                                                        let mut st = st_s1.borrow_mut();
-                                                        st.options.import_scale = (st.options.import_scale * 2.0).min(100.0);
-                                                        cx.refresh_windows();
-                                                    })),
-                                            ),
+                                            .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                                                "imp-import-scale",
+                                                opts.import_scale,
+                                                0.1,
+                                                0.01,
+                                                100.0,
+                                                "",
+                                                Some(52.0),
+                                                false,
+                                                move |next, cx| {
+                                                    st_s0.borrow_mut().options.import_scale = next;
+                                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                                },
+                                            )),
                                     )
                                     .child(make_opt_switch("imp-units", "Convert Scene Units", opts.convert_scene_units, |o, v| o.convert_scene_units = v))
                                     .child(make_opt_switch("imp-uv", "Flip UVs", opts.flip_uvs, |o, v| o.flip_uvs = v))
@@ -393,23 +403,20 @@ pub fn render_asset_importer_modal(
                                                 .justify_between()
                                                 .text_size(font_xs())
                                                 .child(div().text_color(c(TEXT_SECONDARY)).child("LOD Count"))
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_1()
-                                                        .child(imp_step("imp-ld-d", "-", move |_, cx| {
-                                                            let mut st = st_l0.borrow_mut();
-                                                            st.options.lod_count = st.options.lod_count.saturating_sub(1).max(1);
-                                                            cx.refresh_windows();
-                                                        }))
-                                                        .child(div().w(px(32.0)).text_color(c(TEXT)).child(format!("{}", opts.lod_count)))
-                                                        .child(imp_step("imp-ld-i", "+", move |_, cx| {
-                                                            let mut st = st_l1.borrow_mut();
-                                                            st.options.lod_count = (st.options.lod_count + 1).min(8);
-                                                            cx.refresh_windows();
-                                                        })),
-                                                ),
+                                                .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                                                    "imp-lod-cnt",
+                                                    opts.lod_count as f32,
+                                                    1.0,
+                                                    1.0,
+                                                    8.0,
+                                                    "",
+                                                    Some(40.0),
+                                                    true,
+                                                    move |next, cx| {
+                                                        st_l0.borrow_mut().options.lod_count = (next.round() as u32).clamp(1, 8);
+                                                        notify_editor_views(EditorViewKind::Workspace, cx);
+                                                    },
+                                                )),
                                         )
                                     }),
                             )
@@ -480,7 +487,7 @@ pub fn render_asset_importer_modal(
                                         } else {
                                             st_imp.borrow_mut().status_message = Some((false, "Import failed — check Console log.".into()));
                                         }
-                                        cx.refresh_windows();
+                                        notify_editor_views(EditorViewKind::Workspace, cx);
                                     }
                                 }),
                             ),

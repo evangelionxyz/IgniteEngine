@@ -1,31 +1,40 @@
 #![allow(dead_code)]
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+//! Scene hierarchy panel for entity selection and hierarchy editing.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Styled, Window,
-    div, prelude::*, px,
+    App, Context, Entity, EntityId, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Styled,
+    Window, div, prelude::*, px,
 };
 
-use crate::engine::{EngineBridge, HierarchyNodeJson, count_entities_in_tree};
+use crate::engine::{
+    EngineBridge, HierarchyNodeJson, count_entities_in_tree, hierarchy_entity_order,
+};
 use crate::panels::inspector::InspectorTarget;
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
-use crate::ui::overlay::OverlayState;
+use crate::ui::overlay::{
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
+    notify_selection_views, register_editor_view, unregister_editor_view,
+};
 use crate::ui::popover::{
     PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, new_trigger_bounds_map,
     track_trigger_bounds,
 };
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
-    ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_FOLDER, ACCENT_MESH, ACCENT_PHYSICS,
-    ACCENT_PREFAB, ACCENT_SCRIPT_LUA, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, STATUS_WARNING,
-    TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_sm, font_xs,
+    ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_FOLDER, ACCENT_PHYSICS, ACCENT_PREFAB,
+    ACCENT_SCRIPT_LUA, ACCENT_STATIC_MESH, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG,
+    STATUS_WARNING, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_sm, font_xs,
 };
+use crate::ui::tooltip::TooltipExt;
 use crate::ui::tree_view::{TreeCallbacks, TreeRow, TreeState, render_tree_view};
 
 #[derive(Clone)]
@@ -51,7 +60,7 @@ fn build_create_submenu(
             if let Some(id) = eng.borrow_mut().create_entity_preset(preset, parent_uid) {
                 *tgt.borrow_mut() = InspectorTarget::Entity(id);
             }
-            cx.refresh_windows();
+            notify_scene_views(cx);
         })
         .with_icon(icon, None)
     };
@@ -74,7 +83,7 @@ fn build_create_submenu(
                 make_item("Torus", "Torus", Icon::Globe),
             ],
         )
-        .with_icon(Icon::Box, Some(ACCENT_MESH)),
+        .with_icon(Icon::Box, Some(ACCENT_STATIC_MESH)),
         MenuItem::submenu(
             "2D Objects",
             vec![
@@ -114,38 +123,51 @@ fn build_create_submenu(
     ]
 }
 
+/// Scene tree panel for selecting, renaming, and rearranging entities.
 pub struct HierarchyPanel {
+    entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
+    hierarchy_cache: Rc<RefCell<Vec<HierarchyNodeJson>>>,
     tree_state: Rc<RefCell<TreeState>>,
     trigger_bounds: TriggerBoundsMap,
     search_input: Option<Entity<TextInput>>,
-    last_synced_selection: Option<u64>,
-    anchor_uid: Option<u64>,
+    filter_query: String,
+    search_generation: Rc<Cell<u64>>,
 }
 
 impl HierarchyPanel {
+    /// Creates a hierarchy panel backed by shared scene and selection state.
     pub fn new(
         engine: Rc<RefCell<EngineBridge>>,
         inspector_target: Rc<RefCell<InspectorTarget>>,
     ) -> Self {
         Self {
+            entity_id: None,
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
+            hierarchy_cache: Rc::new(RefCell::new(Vec::new())),
             tree_state: Rc::new(RefCell::new(TreeState::default())),
             trigger_bounds: new_trigger_bounds_map(),
             search_input: None,
-            last_synced_selection: None,
-            anchor_uid: None,
+            filter_query: String::new(),
+            search_generation: Rc::new(Cell::new(0)),
         }
     }
 
+    /// Shares the latest hierarchy snapshot with the panel.
+    pub fn set_hierarchy_cache(&mut self, cache: Rc<RefCell<Vec<HierarchyNodeJson>>>) {
+        self.hierarchy_cache = cache;
+    }
+
+    /// Connects the panel to workspace overlay state.
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
     }
 
+    /// Returns focus targets exposed by this panel.
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         self.search_input
             .as_ref()
@@ -157,16 +179,31 @@ impl HierarchyPanel {
         if let Some(ent) = &self.search_input {
             return ent.clone();
         }
+        let owner = cx.entity().downgrade();
+        let generation = self.search_generation.clone();
         let ent = cx.new(|cx| {
             TextInput::new("Search entities...", cx)
                 .with_leading_icon(Icon::Search)
                 .with_clearable(true)
                 .with_compact(true)
+                .on_debounced_change(
+                    owner,
+                    generation,
+                    Duration::from_millis(100),
+                    |this, value, cx| {
+                        let query = value.trim().to_ascii_lowercase();
+                        if this.filter_query != query {
+                            this.filter_query = query;
+                            cx.notify();
+                        }
+                    },
+                )
         });
         self.search_input = Some(ent.clone());
         ent
     }
 
+    /// Opens a rename prompt for the requested entity.
     pub fn open_rename_modal(
         engine: Rc<RefCell<EngineBridge>>,
         overlay: Rc<RefCell<OverlayState>>,
@@ -185,45 +222,62 @@ impl HierarchyPanel {
                 let trimmed = new_name.trim();
                 if !trimmed.is_empty() {
                     engine.borrow().rename_entity(uid, trimmed);
-                    cx.refresh_windows();
+                    notify_scene_views(cx);
                 }
+                notify_overlay_views(cx);
             },
             window,
             cx,
         );
         overlay.borrow_mut().open_modal(modal);
-        cx.refresh_windows();
+        notify_overlay_views(cx);
     }
 
+    /// Renders the entity tree and its selection and hierarchy actions.
     pub fn render_panel(
         &mut self,
         hierarchy: &[HierarchyNodeJson],
         selected_uuid: Option<u64>,
+        selected_uuids: &[u64],
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        if selected_uuid != self.last_synced_selection {
-            self.last_synced_selection = selected_uuid;
+    ) -> gpui::AnyElement {
+        if self.entity_id.is_none() {
+            let id = cx.entity_id();
+            self.entity_id = Some(id);
+            register_editor_view(EditorViewKind::Hierarchy, id);
+        }
+        let native_selection: HashSet<u64> = selected_uuids.iter().copied().collect();
+        let selection_anchor = self.engine.borrow().selection_anchor();
+        {
             let mut st = self.tree_state.borrow_mut();
-            st.selected.clear();
-            if let Some(uid) = selected_uuid {
-                st.selected.insert(uid);
-                self.anchor_uid = Some(uid);
+            if st.selected != native_selection {
+                st.selected = native_selection;
+                st.anchor_selected = selection_anchor.or(selected_uuid);
             }
+            st.primary_selected = selected_uuid.filter(|uid| st.selected.contains(uid));
         }
 
         let search_ent = self.ensure_search(cx);
-        let filter_query = search_ent.read(cx).value.trim().to_ascii_lowercase();
-        let search_el = search_ent.update(cx, |ti, cx| ti.render_input(window, cx));
+        let filter_query = self.filter_query.clone();
 
         let total_entities = count_entities_in_tree(hierarchy);
         let mut flat: Vec<TreeRow> = Vec::new();
         let mut meta_map: HashMap<u64, EntityMeta> = HashMap::new();
         {
             let st = self.tree_state.borrow();
-            flatten_tree(hierarchy, 0, 0, &st.collapsed, &filter_query, &mut flat, &mut meta_map);
+            flatten_tree(
+                hierarchy,
+                0,
+                0,
+                &st.collapsed,
+                &filter_query,
+                &mut flat,
+                &mut meta_map,
+            );
         }
-        let ordered_uids: Vec<u64> = flat.iter().map(|r| r.id).collect();
+        let selection_order = hierarchy_entity_order(hierarchy);
+        let order_select = selection_order.clone();
         let meta_rc = Rc::new(meta_map);
 
         let eng_select = self.engine.clone();
@@ -231,10 +285,12 @@ impl HierarchyPanel {
         let st_select = self.tree_state.clone();
 
         let st_ctx_sel = self.tree_state.clone();
+        let order_context = selection_order.clone();
         let st_collapse = self.tree_state.clone();
         let eng_focus = self.engine.clone();
+        let tgt_activate = self.inspector_target.clone();
         let eng_drop = self.engine.clone();
-        let meta_drop = meta_rc.clone();
+        let eng_root = self.engine.clone();
 
         let eng_ctx = self.engine.clone();
         let tgt_ctx = self.inspector_target.clone();
@@ -251,66 +307,57 @@ impl HierarchyPanel {
 
         let callbacks = TreeCallbacks {
             on_select: Rc::new(move |uid, ctrl, shift, _, cx| {
-                let mut st = st_select.borrow_mut();
-                if shift && !st.selected.is_empty() {
-                    let anchor = st.selected.iter().next().copied().unwrap_or(uid);
-                    let a_pos = ordered_uids.iter().position(|&id| id == anchor);
-                    let b_pos = ordered_uids.iter().position(|&id| id == uid);
-                    if let (Some(a), Some(b)) = (a_pos, b_pos) {
-                        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                        for &id in &ordered_uids[lo..=hi] {
-                            st.selected.insert(id);
-                        }
-                    } else {
-                        st.selected.insert(uid);
-                    }
-                } else if ctrl {
-                    if !st.selected.remove(&uid) {
-                        st.selected.insert(uid);
-                    }
-                } else {
-                    st.selected.clear();
-                    st.selected.insert(uid);
+                let selected_vec = eng_select.borrow_mut().select_entity_with_modifiers(
+                    Some(uid),
+                    ctrl,
+                    shift,
+                    &order_select,
+                );
+                let (primary, anchor) = {
+                    let engine = eng_select.borrow();
+                    (engine.selected_entity, engine.selection_anchor())
+                };
+                {
+                    let mut state = st_select.borrow_mut();
+                    state.selected = selected_vec.into_iter().collect();
+                    state.primary_selected = primary;
+                    state.anchor_selected = anchor;
                 }
-                let selected_vec: Vec<u64> = st.selected.iter().copied().collect();
-                drop(st);
-
-                if selected_vec.len() == 1 {
-                    let single = selected_vec[0];
-                    eng_select.borrow_mut().select_entity(Some(single));
-                    *tgt_select.borrow_mut() = InspectorTarget::Entity(single);
-                } else if selected_vec.is_empty() {
-                    eng_select.borrow_mut().select_entity(None);
-                    *tgt_select.borrow_mut() = InspectorTarget::None;
-                } else {
-                    eng_select.borrow_mut().select_entities(&selected_vec);
-                    *tgt_select.borrow_mut() = InspectorTarget::Entity(uid);
-                }
-                cx.refresh_windows();
+                *tgt_select.borrow_mut() = primary
+                    .map(InspectorTarget::Entity)
+                    .unwrap_or(InspectorTarget::None);
+                notify_selection_views(cx);
             }),
             on_toggle_collapse: Rc::new(move |uid, _, cx| {
                 let mut st = st_collapse.borrow_mut();
                 if !st.collapsed.remove(&uid) {
                     st.collapsed.insert(uid);
                 }
-                cx.refresh_windows();
+                drop(st);
+                notify_editor_views(EditorViewKind::Hierarchy, cx);
             }),
             on_toggle_visibility: Some(Rc::new(move |uid, _, cx| {
                 let cur_active = meta_vis.get(&uid).map(|m| m.is_active).unwrap_or(true);
                 eng_vis.borrow().set_entity_active(uid, !cur_active);
-                cx.refresh_windows();
+                notify_scene_views(cx);
             })),
             on_activate: Rc::new(move |uid, _, cx| {
                 eng_focus.borrow_mut().select_entity(Some(uid));
+                *tgt_activate.borrow_mut() = InspectorTarget::Entity(uid);
                 let _ = eng_focus.borrow().focus_selected_entity();
-                cx.refresh_windows();
+                notify_selection_views(cx);
             }),
             on_context_menu: Rc::new(move |opt_uid, pos, window, cx| {
                 let eng = eng_ctx.clone();
                 let tgt = tgt_ctx.clone();
                 let ov = ov_ctx.clone();
                 let meta = meta_ctx.clone();
-                let sel_ids: Vec<u64> = st_ctx_sel.borrow().selected.iter().copied().collect();
+                let selected_set = st_ctx_sel.borrow().selected.clone();
+                let sel_ids: Vec<u64> = order_context
+                    .iter()
+                    .copied()
+                    .filter(|id| selected_set.contains(id))
+                    .collect();
 
                 let items = if let Some(uid) = opt_uid {
                     let info = meta.get(&uid).cloned();
@@ -335,7 +382,13 @@ impl HierarchyPanel {
                     let t_del = tgt.clone();
                     let e_grp = eng.clone();
                     let t_grp = tgt.clone();
-                    let grp_ids = if sel_ids.len() > 1 { sel_ids.clone() } else { vec![uid] };
+                    let grp_ids = if sel_ids.contains(&uid) {
+                        sel_ids.clone()
+                    } else {
+                        vec![uid]
+                    };
+                    let duplicate_ids = grp_ids.clone();
+                    let delete_ids = grp_ids.clone();
                     let e_ungrp = eng.clone();
                     let t_ungrp = tgt.clone();
                     let e_ext = eng.clone();
@@ -345,13 +398,16 @@ impl HierarchyPanel {
                     let e_p_unp = eng.clone();
 
                     let mut list = vec![
-                        MenuItem::submenu("Create Child", build_create_submenu(eng.clone(), tgt.clone(), uid))
-                            .with_icon(Icon::Plus, None),
+                        MenuItem::submenu(
+                            "Create Child",
+                            build_create_submenu(eng.clone(), tgt.clone(), uid),
+                        )
+                        .with_icon(Icon::Plus, None),
                         MenuItem::action("Create Child Folder", move |_, cx| {
                             if let Some(id) = e_fld.borrow_mut().create_folder(uid, "Folder") {
                                 *t_fld.borrow_mut() = InspectorTarget::Entity(id);
                             }
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::FolderPlus, None),
                         MenuItem::Separator,
@@ -359,7 +415,7 @@ impl HierarchyPanel {
                             if let Some(id) = e_grp.borrow_mut().group_in_folder(&grp_ids) {
                                 *t_grp.borrow_mut() = InspectorTarget::Entity(id);
                             }
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::FolderPlus, Some(ACCENT_FOLDER)),
                     ];
@@ -370,7 +426,7 @@ impl HierarchyPanel {
                                 if e_ungrp.borrow_mut().ungroup_folder(uid) {
                                     *t_ungrp.borrow_mut() = InspectorTarget::None;
                                 }
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             })
                             .with_icon(Icon::FolderOpen, Some(ACCENT_FOLDER)),
                         );
@@ -379,17 +435,20 @@ impl HierarchyPanel {
                         list.push(
                             MenuItem::action("Extract Mesh Parts", move |_, cx| {
                                 e_ext.borrow().extract_mesh_parts(uid);
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             })
-                            .with_icon(Icon::Layers, Some(ACCENT_MESH)),
+                            .with_icon(Icon::Layers, Some(ACCENT_STATIC_MESH)),
                         );
                     }
 
                     let mut prefab_items = vec![
                         MenuItem::action("Create Prefab from Entity", move |_, cx| {
-                            let dest = e_p_create.borrow().project_asset_directory().unwrap_or_default();
+                            let dest = e_p_create
+                                .borrow()
+                                .project_asset_directory()
+                                .unwrap_or_default();
                             let _ = e_p_create.borrow().create_prefab_from_entity(uid, &dest);
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::Package, Some(ACCENT_PREFAB)),
                     ];
@@ -397,33 +456,41 @@ impl HierarchyPanel {
                         prefab_items.push(
                             MenuItem::action("Apply Changes to Prefab", move |_, cx| {
                                 e_p_apply.borrow().apply_prefab(uid);
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             })
                             .with_icon(Icon::Check, Some(ACCENT_PREFAB)),
                         );
                         prefab_items.push(
                             MenuItem::action("Revert to Prefab", move |_, cx| {
                                 e_p_rev.borrow().revert_prefab(uid);
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             })
                             .with_icon(Icon::RefreshCw, None),
                         );
                         prefab_items.push(
                             MenuItem::action("Unpack Prefab", move |_, cx| {
                                 e_p_unp.borrow().unpack_prefab(uid);
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             })
                             .with_icon(Icon::Trash2, None),
                         );
                     }
-                    list.push(MenuItem::submenu("Prefab", prefab_items).with_icon(Icon::Package, Some(ACCENT_PREFAB)));
+                    list.push(
+                        MenuItem::submenu("Prefab", prefab_items)
+                            .with_icon(Icon::Package, Some(ACCENT_PREFAB)),
+                    );
                     list.push(MenuItem::Separator);
                     list.push(
                         MenuItem::action("Duplicate", move |_, cx| {
-                            if let Some(id) = e_dup.borrow_mut().duplicate_entity(uid) {
+                            if let Some(id) = e_dup
+                                .borrow_mut()
+                                .duplicate_entities(&duplicate_ids)
+                                .last()
+                                .copied()
+                            {
                                 *t_dup.borrow_mut() = InspectorTarget::Entity(id);
                             }
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::Copy, None)
                         .with_shortcut("Ctrl+D"),
@@ -444,15 +511,15 @@ impl HierarchyPanel {
                     );
                     list.push(MenuItem::toggle("Active", is_active, move |_, cx| {
                         e_act.borrow().set_entity_active(uid, !is_active);
-                        cx.refresh_windows();
+                        notify_scene_views(cx);
                     }));
                     list.push(MenuItem::Separator);
                     list.push(
                         MenuItem::action("Delete", move |_, cx| {
-                            if e_del.borrow_mut().delete_entity(uid) {
+                            if e_del.borrow_mut().delete_entities(&delete_ids) {
                                 *t_del.borrow_mut() = InspectorTarget::None;
                             }
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::Trash2, None)
                         .with_shortcut("Del")
@@ -469,7 +536,7 @@ impl HierarchyPanel {
                             if let Some(id) = e_fld.borrow_mut().create_folder(0, "Folder") {
                                 *t_fld.borrow_mut() = InspectorTarget::Entity(id);
                             }
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::FolderPlus, None),
                     );
@@ -478,8 +545,10 @@ impl HierarchyPanel {
 
                 let _ = window;
                 ov.borrow_mut().open_context_menu(pos, items);
-                cx.refresh_windows();
+                notify_overlay_views(cx);
             }),
+            drop_inside_label: "Reparent",
+            drop_root_label: "Drop here to move to Scene Root",
             on_drop: Some(Rc::new(move |dragged_ids, target_uid, drop_pos, _, cx| {
                 let drop_code = match drop_pos {
                     crate::ui::tree_view::DropPosition::Above => 0,
@@ -487,20 +556,12 @@ impl HierarchyPanel {
                     crate::ui::tree_view::DropPosition::Below => 2,
                 };
                 let eng = eng_drop.borrow();
-                for id in dragged_ids {
-                    if id != target_uid {
-                        if !eng.reorder_relative_to(id, target_uid, drop_code) {
-                            let new_parent = meta_drop
-                                .get(&target_uid)
-                                .map(|m| m.parent_uuid)
-                                .unwrap_or(0);
-                            if id != new_parent {
-                                eng.reparent_entity(id, new_parent);
-                            }
-                        }
-                    }
-                }
-                cx.refresh_windows();
+                eng.reorder_batch_relative_to(&dragged_ids, target_uid, drop_code);
+                notify_scene_views(cx);
+            })),
+            on_drop_root: Some(Rc::new(move |dragged_ids, _, cx| {
+                eng_root.borrow().move_entities_to_root(&dragged_ids);
+                notify_scene_views(cx);
             })),
             on_rename_commit: None,
             on_rename_cancel: None,
@@ -522,6 +583,9 @@ impl HierarchyPanel {
         );
 
         let st_key = self.tree_state.clone();
+        let order_key = selection_order.clone();
+        let eng_dup_key = self.engine.clone();
+        let tgt_dup_key = self.inspector_target.clone();
 
         div()
             .id("hierarchy-panel")
@@ -531,8 +595,32 @@ impl HierarchyPanel {
             .bg(c(PANEL_BG))
             .font_family(FONT_UI)
             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "f2" {
-                    let sel = st_key.borrow().selected.iter().next().copied();
+                if ev.keystroke.modifiers.control && ev.keystroke.key == "d" {
+                    let selected = st_key.borrow().selected.clone();
+                    let ids: Vec<u64> = order_key
+                        .iter()
+                        .copied()
+                        .filter(|id| selected.contains(id))
+                        .collect();
+                    if !ids.is_empty() {
+                        cx.stop_propagation();
+                        if let Some(id) = eng_dup_key
+                            .borrow_mut()
+                            .duplicate_entities(&ids)
+                            .last()
+                            .copied()
+                        {
+                            *tgt_dup_key.borrow_mut() = InspectorTarget::Entity(id);
+                        }
+                        notify_scene_views(cx);
+                    }
+                } else if ev.keystroke.key == "f2" {
+                    let sel = {
+                        let state = st_key.borrow();
+                        state
+                            .primary_selected
+                            .or_else(|| state.selected.iter().next().copied())
+                    };
                     if let Some(uid) = sel {
                         cx.stop_propagation();
                         let name = meta_key
@@ -549,15 +637,18 @@ impl HierarchyPanel {
                         );
                     }
                 } else if ev.keystroke.key == "delete" {
-                    let sel: Vec<u64> = st_key.borrow().selected.iter().copied().collect();
+                    let selected = st_key.borrow().selected.clone();
+                    let sel: Vec<u64> = order_key
+                        .iter()
+                        .copied()
+                        .filter(|id| selected.contains(id))
+                        .collect();
                     if !sel.is_empty() {
                         cx.stop_propagation();
-                        let mut eng = eng_ctx_key.borrow_mut();
-                        for uid in sel {
-                            eng.delete_entity(uid);
+                        if eng_ctx_key.borrow_mut().delete_entities(&sel) {
+                            *tgt_key.borrow_mut() = InspectorTarget::None;
                         }
-                        *tgt_key.borrow_mut() = InspectorTarget::None;
-                        cx.refresh_windows();
+                        notify_scene_views(cx);
                     }
                 }
             })
@@ -600,7 +691,8 @@ impl HierarchyPanel {
                             .child(
                                 icon_button("hier-add-folder", Icon::FolderPlus, false, 20.0)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let parent = this.engine.borrow().selected_entity.unwrap_or(0);
+                                        let parent =
+                                            this.engine.borrow().selected_entity.unwrap_or(0);
                                         if let Some(id) =
                                             this.engine.borrow_mut().create_folder(parent, "Folder")
                                         {
@@ -608,7 +700,8 @@ impl HierarchyPanel {
                                                 InspectorTarget::Entity(id);
                                         }
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .with_tooltip("hier-add-folder", "Create Folder in Hierarchy"),
                             )
                             .child(
                                 ui_button(
@@ -619,7 +712,10 @@ impl HierarchyPanel {
                                     Some(Icon::Plus),
                                 )
                                 .relative()
-                                .child(track_trigger_bounds("hier-create", self.trigger_bounds.clone()))
+                                .child(track_trigger_bounds(
+                                    "hier-create",
+                                    self.trigger_bounds.clone(),
+                                ))
                                 .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
                                     let parent = this.engine.borrow().selected_entity.unwrap_or(0);
                                     let items = build_create_submenu(
@@ -638,8 +734,9 @@ impl HierarchyPanel {
                                         items,
                                     );
                                     cx.notify();
-                                })),
-                            )
+                                }))
+                                .with_tooltip("hier-add-entity", "Create New Entity"),
+                            ),
                     ),
             )
             // Search filter row
@@ -650,10 +747,11 @@ impl HierarchyPanel {
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .bg(c(PANEL_BG))
-                    .child(search_el),
+                    .child(search_ent),
             )
             // Virtualized tree body
             .child(div().flex_1().min_h_0().child(tree_el))
+            .into_any_element()
     }
 }
 
@@ -668,7 +766,10 @@ fn entity_icon_and_tint(node: &HierarchyNodeJson) -> (Icon, u32) {
 
     if has("Camera") {
         (Icon::Camera, ACCENT_CAMERA)
-    } else if has("DirectionalLight") || has("PointLight") || has("SpotLight") || has("PointLight2D")
+    } else if has("DirectionalLight")
+        || has("PointLight")
+        || has("SpotLight")
+        || has("PointLight2D")
     {
         (Icon::Sun, STATUS_WARNING)
     } else if has("WorldEnvironment") {
@@ -676,7 +777,7 @@ fn entity_icon_and_tint(node: &HierarchyNodeJson) -> (Icon, u32) {
     } else if has("AudioSource") {
         (Icon::Volume2, ACCENT_AUDIO)
     } else if has("StaticMesh") || has("SkeletalMesh") {
-        (Icon::Box, ACCENT_MESH)
+        (Icon::Box, ACCENT_STATIC_MESH)
     } else if has("Sprite2D") || has("Circle2D") {
         (Icon::Image, ACCENT_PREFAB)
     } else if has("LuaScript") || has("Script") || has("CSharpScript") {
@@ -773,5 +874,25 @@ fn flatten_tree(
                 meta,
             );
         }
+    }
+}
+
+impl Drop for HierarchyPanel {
+    fn drop(&mut self) {
+        if let Some(id) = self.entity_id {
+            unregister_editor_view(EditorViewKind::Hierarchy, id);
+        }
+    }
+}
+
+impl gpui::Render for HierarchyPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (selected_uuid, selected_uuids) = {
+            let engine = self.engine.borrow();
+            (engine.selected_entity, engine.selected_entities())
+        };
+        let hierarchy = self.hierarchy_cache.clone();
+        let hierarchy_ref = hierarchy.borrow();
+        self.render_panel(&hierarchy_ref, selected_uuid, &selected_uuids, window, cx)
     }
 }

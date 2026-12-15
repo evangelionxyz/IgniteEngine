@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Blend-space asset editing and point manipulation.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -10,6 +12,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::engine::EngineBridge;
+use crate::panels::asset_editors::AssetEditorPart;
 use crate::panels::asset_editors::helpers::{
     ae_card, ae_float_step_row, ae_int_step_row, ae_kv_row, ae_pill_choice_row, ae_switch_row,
     apply_asset_patch, json_bool, json_f32, json_i64, json_str, json_u64, json_vec2,
@@ -22,10 +25,11 @@ use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_ANIMATION, ACCENT_PREFAB, BORDER_SUBTLE, PANEL_BG, RADIUS_SM, SURFACE, TEXT,
-    TEXT_MUTED, c, font_xs,
+    ACCENT_ANIMATION, ACCENT_PREFAB, BORDER_SUBTLE, PANEL_BG, RADIUS_SM, SURFACE, TEXT, TEXT_MUTED,
+    c, font_xs,
 };
 
+/// Transient selection and canvas state for a blend-space editor.
 pub struct BlendSpaceUiState {
     pub canvas: Rc<RefCell<BlendSpaceCanvasState>>,
     pub selected_sample: usize,
@@ -40,14 +44,17 @@ impl Default for BlendSpaceUiState {
     }
 }
 
+/// Renders blend-space axes, sample configuration, and interactive canvas.
 pub fn render_blend_space_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     preview_state: &Rc<RefCell<AssetPreviewState>>,
     ui_state: &Rc<RefCell<BlendSpaceUiState>>,
     scroll_handle: &ScrollHandle,
     window: &Window,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let skel_h = json_u64(data, "skeletonHandle", 0);
     let ax_x = json_str(data, "axisXName", "Speed");
@@ -119,14 +126,27 @@ pub fn render_blend_space_editor(
         .h_full()
         .flex()
         .flex_col()
-        .child(div().h(px(230.0)).flex_shrink_0().p_2().child(render_asset_preview_3d(
-            "bs-prev",
-            handle,
-            engine,
-            preview_state,
-            window,
-        )))
-        .child(div().flex_1().min_h_0().border_t_1().border_color(c(BORDER_SUBTLE)).child(canvas_el));
+        .child(
+            div()
+                .h(px(230.0))
+                .flex_shrink_0()
+                .p_2()
+                .child(render_asset_preview_3d(
+                    "bs-prev",
+                    handle,
+                    engine,
+                    preview_state,
+                    window,
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .border_t_1()
+                .border_color(c(BORDER_SUBTLE))
+                .child(canvas_el),
+        );
 
     let mut s_list = div().flex().flex_col().gap_1();
     for (idx, s) in raw_samples.iter().enumerate() {
@@ -143,7 +163,11 @@ pub fn render_blend_space_editor(
                 .rounded(px(RADIUS_SM))
                 .bg(c(if idx == sel_sample { SURFACE } else { PANEL_BG }))
                 .border_1()
-                .border_color(c(if idx == sel_sample { ACCENT_PREFAB } else { BORDER_SUBTLE }))
+                .border_color(c(if idx == sel_sample {
+                    ACCENT_PREFAB
+                } else {
+                    BORDER_SUBTLE
+                }))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -152,10 +176,12 @@ pub fn render_blend_space_editor(
                     st_p.borrow_mut().selected_sample = idx;
                     cx.refresh_windows();
                 })
-                .child(div().text_size(font_xs()).text_color(c(TEXT)).child(format!(
-                    "S{idx} [{:.2},{:.2}] clip:{ah}",
-                    p[0], p[1]
-                )))
+                .child(
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT))
+                        .child(format!("S{idx} [{:.2},{:.2}] clip:{ah}", p[0], p[1])),
+                )
                 .child(
                     div()
                         .id(ElementId::Name(format!("bs-s-del-{idx}").into()))
@@ -177,11 +203,8 @@ pub fn render_blend_space_editor(
     let samples_add = raw_samples.clone();
 
     let right_col = div()
-        .w(px(340.0))
-        .flex_shrink_0()
-        .h_full()
-        .border_l_1()
-        .border_color(c(BORDER_SUBTLE))
+        .size_full()
+        .bg(c(PANEL_BG))
         .child(scroll_area(
             "bs-scroll",
             scroll_handle,
@@ -200,7 +223,19 @@ pub fn render_blend_space_editor(
                         .flex()
                         .flex_col()
                         .gap_1p5()
-                        .child(ae_kv_row("Skeleton Handle", format!("{skel_h}")))
+                        .child(crate::ui::asset_slot::ui_asset_slot(
+                            format!("bs-{handle}-skel"),
+                            "Skeleton",
+                            skel_h,
+                            &["Skeleton"],
+                            true,
+                            engine,
+                            overlay,
+                            {
+                                let eng = engine.clone();
+                                move |new_h, cx| apply_asset_patch(&eng, handle, json!({ "skeletonHandle": new_h }), cx)
+                            },
+                        ))
                         .child(ae_kv_row("Axes", format!("{ax_x} x {ax_y}")))
                         .child(ae_switch_row("bs-prev-scn", "Preview in Scene", preview_in_scene, {
                             let eng = engine.clone();
@@ -263,15 +298,33 @@ pub fn render_blend_space_editor(
                                 }),
                         )
                         .child(s_list)
+                        .when(sel_sample < raw_samples.len(), |d| {
+                            let sample_anim = json_u64(&raw_samples[sel_sample], "animHandle", 0);
+                            let eng_sa = engine.clone();
+                            let samples_sa = raw_samples.clone();
+                            d.child(crate::ui::asset_slot::ui_asset_slot(
+                                format!("bs-{handle}-sample-anim-{sel_sample}"),
+                                format!("S{sel_sample} Clip"),
+                                sample_anim,
+                                &["SkeletalAnimation"],
+                                true,
+                                engine,
+                                overlay,
+                                move |new_h, cx| {
+                                    let mut next = samples_sa.clone();
+                                    if let Some(obj) = next.get_mut(sel_sample).and_then(|x| x.as_object_mut()) {
+                                        obj.insert("animHandle".to_string(), json!(new_h));
+                                        apply_asset_patch(&eng_sa, handle, json!({ "samples": next }), cx);
+                                    }
+                                },
+                            ))
+                        })
                         .into_any_element(),
                 )),
         ));
 
-    div()
-        .size_full()
-        .flex()
-        .flex_row()
-        .child(left_split)
-        .child(right_col)
-        .into_any_element()
+    match part {
+        AssetEditorPart::Canvas => left_split.into_any_element(),
+        AssetEditorPart::Inspector => right_col.into_any_element(),
+    }
 }

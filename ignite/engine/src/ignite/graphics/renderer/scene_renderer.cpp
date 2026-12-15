@@ -213,9 +213,8 @@ namespace ignite
             return;
         }
 
-        for (auto &[cam, rt] : m_RenderTargets)
+        for (auto &[_, rt] : m_RenderTargets)
         {
-            (void)cam;
             resetTarget(rt);
         }
     }
@@ -663,9 +662,8 @@ namespace ignite
             if (m_CascadedShadowMap && m_Scene && m_Scene->registry && plan.hasActiveShadows)
             {
                 auto dirLightView = m_Scene->registry->view<DirectionalLightComponent>();
-                for (entt::entity e : dirLightView)
+                for (entt::entity _ : dirLightView)
                 {
-                    (void)e;
                     const auto quality = sceneRenderSettings.shadowQuality;
                     if (m_CascadedShadowMap->GetQuality() != quality)
                     {

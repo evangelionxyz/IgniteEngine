@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+//! Color picker state, popover UI, and RGB/HSV conversion helpers.
+
 use std::rc::Rc;
 
 use gpui::{
@@ -12,13 +14,15 @@ use crate::ui::theme::{
     RADIUS_MD, RADIUS_SM, RADIUS_XS, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs, shadow_popover,
 };
 
+/// Marker state for creating a color-picker entity in GPUI.
 pub struct ColorPickerState;
 
+/// Stateful RGBA picker popover that reports changes to its owner.
 pub struct ColorPickerPopover {
-    pub hue: f32,        // 0..360
-    pub sat: f32,        // 0..1
-    pub val: f32,        // 0..1
-    pub alpha: f32,      // 0..1
+    pub hue: f32,   // 0..360
+    pub sat: f32,   // 0..1
+    pub val: f32,   // 0..1
+    pub alpha: f32, // 0..1
     pub with_alpha: bool,
     sv_bounds: Bounds<Pixels>,
     hue_bounds: Bounds<Pixels>,
@@ -35,6 +39,7 @@ enum DragTarget {
 }
 
 impl ColorPickerPopover {
+    /// Creates a picker initialized to `initial` and optionally exposes alpha.
     pub fn new(
         initial: [f32; 4],
         with_alpha: bool,
@@ -56,6 +61,7 @@ impl ColorPickerPopover {
         }
     }
 
+    /// Returns the current color as normalized red, green, blue, and alpha channels.
     pub fn rgba(&self) -> [f32; 4] {
         let (r, g, b) = hsv_to_rgb(self.hue, self.sat, self.val);
         [r, g, b, self.alpha]
@@ -66,14 +72,18 @@ impl ColorPickerPopover {
         cx.notify();
     }
 
-    fn update_from_point(&mut self, target: DragTarget, pos: Point<Pixels>, cx: &mut Context<Self>) {
+    fn update_from_point(
+        &mut self,
+        target: DragTarget,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         match target {
             DragTarget::Sv => {
                 let w = f32::from(self.sv_bounds.size.width).max(1.0);
                 let h = f32::from(self.sv_bounds.size.height).max(1.0);
                 self.sat = ((f32::from(pos.x - self.sv_bounds.origin.x)) / w).clamp(0.0, 1.0);
-                self.val =
-                    (1.0 - (f32::from(pos.y - self.sv_bounds.origin.y)) / h).clamp(0.0, 1.0);
+                self.val = (1.0 - (f32::from(pos.y - self.sv_bounds.origin.y)) / h).clamp(0.0, 1.0);
             }
             DragTarget::Hue => {
                 let w = f32::from(self.hue_bounds.size.width).max(1.0);
@@ -88,6 +98,7 @@ impl ColorPickerPopover {
         self.emit(cx);
     }
 
+    /// Renders the hue, saturation/value, and optional alpha controls.
     pub fn render_popover(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let [r, g, b, a] = self.rgba();
         let r8 = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -96,45 +107,35 @@ impl ColorPickerPopover {
         let hex_str = format!("#{r8:02X}{g8:02X}{b8:02X}");
 
         let (hr, hg, hb) = hsv_to_rgb(self.hue, 1.0, 1.0);
-        let pure_hue_u32 = ((hr * 255.0) as u32) << 16
-            | ((hg * 255.0) as u32) << 8
-            | ((hb * 255.0) as u32);
+        let pure_hue_u32 =
+            ((hr * 255.0) as u32) << 16 | ((hg * 255.0) as u32) << 8 | ((hb * 255.0) as u32);
         let current_rgba_u32 =
             ((r8 as u32) << 24) | ((g8 as u32) << 16) | ((b8 as u32) << 8) | ((a * 255.0) as u32);
 
-        let sv_tracker = canvas(
-            |_, _, _| {},
-            {
-                let view = cx.entity().downgrade();
-                move |bounds, _, _, cx| {
-                    let _ = view.update(cx, |this, _| this.sv_bounds = bounds);
-                }
-            },
-        )
+        let sv_tracker = canvas(|_, _, _| {}, {
+            let view = cx.entity().downgrade();
+            move |bounds, _, _, cx| {
+                let _ = view.update(cx, |this, _| this.sv_bounds = bounds);
+            }
+        })
         .absolute()
         .size_full();
 
-        let hue_tracker = canvas(
-            |_, _, _| {},
-            {
-                let view = cx.entity().downgrade();
-                move |bounds, _, _, cx| {
-                    let _ = view.update(cx, |this, _| this.hue_bounds = bounds);
-                }
-            },
-        )
+        let hue_tracker = canvas(|_, _, _| {}, {
+            let view = cx.entity().downgrade();
+            move |bounds, _, _, cx| {
+                let _ = view.update(cx, |this, _| this.hue_bounds = bounds);
+            }
+        })
         .absolute()
         .size_full();
 
-        let alpha_tracker = canvas(
-            |_, _, _| {},
-            {
-                let view = cx.entity().downgrade();
-                move |bounds, _, _, cx| {
-                    let _ = view.update(cx, |this, _| this.alpha_bounds = bounds);
-                }
-            },
-        )
+        let alpha_tracker = canvas(|_, _, _| {}, {
+            let view = cx.entity().downgrade();
+            move |bounds, _, _, cx| {
+                let _ = view.update(cx, |this, _| this.alpha_bounds = bounds);
+            }
+        })
         .absolute()
         .size_full();
 
@@ -202,10 +203,7 @@ impl ColorPickerPopover {
                             .flex_row()
                             .children((0..24).map(|i| {
                                 let t = 1.0 - (i as f32 / 23.0);
-                                div()
-                                    .flex_1()
-                                    .h_full()
-                                    .bg(hsla(0.0, 0.0, 1.0, t * t))
+                                div().flex_1().h_full().bg(hsla(0.0, 0.0, 1.0, t * t))
                             })),
                     )
                     // Transparent-to-black vertical gradient approximation
@@ -217,10 +215,7 @@ impl ColorPickerPopover {
                             .flex_col()
                             .children((0..20).map(|i| {
                                 let t = i as f32 / 19.0;
-                                div()
-                                    .w_full()
-                                    .flex_1()
-                                    .bg(hsla(0.0, 0.0, 0.0, t))
+                                div().w_full().flex_1().bg(hsla(0.0, 0.0, 0.0, t))
                             })),
                     )
                     .child(
@@ -394,6 +389,7 @@ impl ColorPickerPopover {
     }
 }
 
+/// Converts normalized RGB channels to hue, saturation, and value.
 pub fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
@@ -412,6 +408,7 @@ pub fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     (h, s, max)
 }
 
+/// Converts hue, saturation, and value to normalized RGB channels.
 pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     let c = v * s;
     let x = c * (1.0 - (((h / 60.0) % 2.0) - 1.0).abs());
