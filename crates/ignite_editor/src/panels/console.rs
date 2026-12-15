@@ -598,3 +598,9 @@ fn render_log_row(
         )
         .into_any_element()
 }
+
+impl gpui::Render for ConsolePanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_panel(window, cx)
+    }
+}

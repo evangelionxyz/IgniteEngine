@@ -42,6 +42,10 @@ impl SceneRendererPanel {
         }
     }
 
+    pub fn is_stats_tab(&self) -> bool {
+        self.tab == RendererTab::Statistics
+    }
+
     pub fn render_panel(
         &mut self,
         _window: &mut Window,
@@ -557,5 +561,11 @@ impl SceneRendererPanel {
                     )
             }))
             .into_any_element()
+    }
+}
+
+impl gpui::Render for SceneRendererPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_panel(window, cx)
     }
 }

@@ -1550,3 +1550,9 @@ fn format_file_size(bytes: u64) -> String {
         format!("{bytes} B")
     }
 }
+
+impl gpui::Render for ContentBrowserPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_panel(window, cx)
+    }
+}

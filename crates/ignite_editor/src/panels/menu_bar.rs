@@ -135,6 +135,7 @@ pub struct MenuBarOverlayContext {
     pub nav_mode: i32,
     pub gizmo_op: i32,
     pub snap_enabled: bool,
+    pub prefab_isolation: (bool, String),
 }
 
 impl From<&DropdownContext> for MenuBarOverlayContext {
@@ -161,6 +162,7 @@ impl From<&DropdownContext> for MenuBarOverlayContext {
             nav_mode: d.nav_mode,
             gizmo_op: d.gizmo_op,
             snap_enabled: d.snap_enabled,
+            prefab_isolation: (false, "Prefab".to_string()),
         }
     }
 }
@@ -398,25 +400,17 @@ pub fn render_menu_bar_overlay(
     dispatch: Rc<dyn Fn(MenuCommand, &mut Window, &mut App)>,
     _cx: &mut App,
 ) -> AnyElement {
-    let (proj_name, scene_state, scene_saved, prefab_iso) = {
+    let (proj_name, scene_state, scene_saved) = {
         let eng = engine.borrow();
         (
             eng.project_name()
                 .unwrap_or_else(|| "No Project".to_string()),
             eng.scene_state(),
             eng.scene_is_saved(),
-            eng.prefab_isolation_json(),
         )
     };
-    let in_prefab = prefab_iso
-        .get("active")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let prefab_name = prefab_iso
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Prefab")
-        .to_string();
+    let in_prefab = menu_info.prefab_isolation.0;
+    let prefab_name = menu_info.prefab_isolation.1.clone();
     let menu_is_open = overlay.borrow().context_menu.is_some();
     if !menu_is_open {
         *active_top_menu.borrow_mut() = None;

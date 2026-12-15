@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
 use crate::engine::EngineBridge;
 use crate::panels::inspector::InspectorTarget;
@@ -15,12 +15,94 @@ use crate::ui::theme::{
 };
 use crate::ui::tooltip::TooltipExt;
 
+pub struct StatusBarPanel {
+    engine: Rc<RefCell<EngineBridge>>,
+    inspector_target: Rc<RefCell<InspectorTarget>>,
+    pub entity_count: usize,
+    pub fps: f32,
+    pub vsync: bool,
+    pub eng_status: serde_json::Value,
+    pub gi_status: serde_json::Value,
+}
+
+impl StatusBarPanel {
+    pub fn new(
+        engine: Rc<RefCell<EngineBridge>>,
+        inspector_target: Rc<RefCell<InspectorTarget>>,
+        entity_count: usize,
+    ) -> Self {
+        let (eng_status, gi_status, fps, vsync) = {
+            let eng = engine.borrow();
+            let live_fps = eng.last_fps();
+            (
+                eng.engine_status_json(),
+                eng.gi_status_json(),
+                if live_fps > 0.1 { live_fps } else { eng.fps },
+                eng.is_vsync(),
+            )
+        };
+        Self {
+            engine,
+            inspector_target,
+            entity_count,
+            fps,
+            vsync,
+            eng_status,
+            gi_status,
+        }
+    }
+
+    pub fn sync_snapshot(
+        &mut self,
+        entity_count: usize,
+        fps: f32,
+        vsync: bool,
+        eng_status: serde_json::Value,
+        gi_status: Option<serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = self.entity_count != entity_count
+            || self.vsync != vsync
+            || (self.fps - fps).abs() >= 0.4
+            || self.eng_status != eng_status;
+        self.entity_count = entity_count;
+        self.fps = fps;
+        self.vsync = vsync;
+        self.eng_status = eng_status;
+        if let Some(gi) = gi_status {
+            if self.gi_status != gi {
+                self.gi_status = gi;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+}
+
+impl gpui::Render for StatusBarPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        render_status_bar_from_snapshot(
+            &self.engine,
+            &self.inspector_target,
+            self.entity_count,
+            &self.gi_status,
+            &self.eng_status,
+            self.fps,
+            self.vsync,
+            window,
+            cx,
+        )
+    }
+}
+
 pub fn render_status_bar(
     engine: &Rc<RefCell<EngineBridge>>,
     inspector_target: &Rc<RefCell<InspectorTarget>>,
     entity_count: usize,
-    _window: &mut Window,
-    _cx: &mut App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let (gi, eng_status, fps, vsync) = {
         let eng = engine.borrow();
@@ -32,6 +114,30 @@ pub fn render_status_bar(
             eng.is_vsync(),
         )
     };
+    render_status_bar_from_snapshot(
+        engine,
+        inspector_target,
+        entity_count,
+        &gi,
+        &eng_status,
+        fps,
+        vsync,
+        window,
+        cx,
+    )
+}
+
+fn render_status_bar_from_snapshot(
+    engine: &Rc<RefCell<EngineBridge>>,
+    inspector_target: &Rc<RefCell<InspectorTarget>>,
+    entity_count: usize,
+    gi: &serde_json::Value,
+    eng_status: &serde_json::Value,
+    fps: f32,
+    vsync: bool,
+    _window: &mut Window,
+    _cx: &mut App,
+) -> AnyElement {
 
     let status_text = eng_status
         .get("status")

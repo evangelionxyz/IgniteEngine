@@ -72,6 +72,7 @@ pub struct GameViewportPanel {
     pub last_size: Rc<RefCell<(f32, f32)>>,
     pending_resize: Rc<RefCell<Option<((u32, u32), Instant)>>>,
     applied_size: Rc<RefCell<(u32, u32)>>,
+    shared_surface: Option<WindowsSharedSurface>,
 }
 
 impl GameViewportPanel {
@@ -84,7 +85,12 @@ impl GameViewportPanel {
             last_size: Rc::new(RefCell::new((640.0, 360.0))),
             pending_resize: Rc::new(RefCell::new(None)),
             applied_size: Rc::new(RefCell::new((0, 0))),
+            shared_surface: None,
         }
+    }
+
+    pub fn set_shared_surface(&mut self, surface: Option<WindowsSharedSurface>) {
+        self.shared_surface = surface;
     }
 
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
@@ -349,5 +355,11 @@ impl GameViewportPanel {
                         .inset_0(),
                     ),
             )
+    }
+}
+
+impl gpui::Render for GameViewportPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_panel(self.shared_surface, window, cx)
     }
 }

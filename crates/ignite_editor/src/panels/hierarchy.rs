@@ -119,6 +119,7 @@ pub struct HierarchyPanel {
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
+    hierarchy_cache: Rc<RefCell<Vec<HierarchyNodeJson>>>,
     tree_state: Rc<RefCell<TreeState>>,
     trigger_bounds: TriggerBoundsMap,
     search_input: Option<Entity<TextInput>>,
@@ -135,12 +136,17 @@ impl HierarchyPanel {
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
+            hierarchy_cache: Rc::new(RefCell::new(Vec::new())),
             tree_state: Rc::new(RefCell::new(TreeState::default())),
             trigger_bounds: new_trigger_bounds_map(),
             search_input: None,
             last_synced_selection: None,
             anchor_uid: None,
         }
+    }
+
+    pub fn set_hierarchy_cache(&mut self, cache: Rc<RefCell<Vec<HierarchyNodeJson>>>) {
+        self.hierarchy_cache = cache;
     }
 
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
@@ -202,7 +208,7 @@ impl HierarchyPanel {
         selected_uuid: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::AnyElement {
         if selected_uuid != self.last_synced_selection {
             self.last_synced_selection = selected_uuid;
             let mut st = self.tree_state.borrow_mut();
@@ -649,6 +655,7 @@ impl HierarchyPanel {
             )
             // Virtualized tree body
             .child(div().flex_1().min_h_0().child(tree_el))
+            .into_any_element()
     }
 }
 
@@ -768,5 +775,14 @@ fn flatten_tree(
                 meta,
             );
         }
+    }
+}
+
+impl gpui::Render for HierarchyPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected_uuid = self.engine.borrow().selected_entity;
+        let hierarchy = self.hierarchy_cache.clone();
+        let hierarchy_ref = hierarchy.borrow();
+        self.render_panel(&hierarchy_ref, selected_uuid, window, cx)
     }
 }

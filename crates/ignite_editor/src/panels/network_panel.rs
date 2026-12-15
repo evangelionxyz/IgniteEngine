@@ -440,3 +440,9 @@ fn sim_btn(
         .on_click(on_click)
         .child(label)
 }
+
+impl gpui::Render for NetworkPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_panel(window, cx)
+    }
+}

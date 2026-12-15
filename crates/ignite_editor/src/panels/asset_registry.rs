@@ -344,3 +344,9 @@ impl AssetRegistryPanel {
             }))
     }
 }
+
+impl gpui::Render for AssetRegistryPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_panel(window, cx)
+    }
+}

@@ -275,6 +275,16 @@ fn format_local_hhmmss() -> String {
     format!("{:02}:{:02}:{:02}.{:03}", st.hour, st.minute, st.second, st.milliseconds)
 }
 
+#[derive(Clone, Debug)]
+pub struct EngineTickResult {
+    pub surface: Option<WindowsSharedSurface>,
+    pub ui_dirty: bool,
+    pub fps_updated: bool,
+    pub selected_entity: Option<u64>,
+    pub logs_changed: bool,
+    pub gizmo_changed: bool,
+}
+
 pub struct EngineBridge {
     initialized: bool,
     rx: Receiver<EngineCallbackEvent>,
@@ -433,9 +443,16 @@ impl EngineBridge {
         self.initialized && unsafe { Ignite_GameSettings_Save() }
     }
 
-    pub fn tick(&mut self, dt: f32) -> (Option<WindowsSharedSurface>, bool, Option<u64>) {
+    pub fn tick(&mut self, dt: f32) -> EngineTickResult {
         if !self.initialized {
-            return (None, false, None);
+            return EngineTickResult {
+                surface: None,
+                ui_dirty: false,
+                fps_updated: false,
+                selected_entity: None,
+                logs_changed: false,
+                gizmo_changed: false,
+            };
         }
 
         let clamped_dt = dt.clamp(0.0001, 0.1);
@@ -444,16 +461,18 @@ impl EngineBridge {
         self.frame_count += 1;
         self.fps_accum += clamped_dt;
         let mut ui_dirty = false;
+        let mut fps_updated = false;
         let mut picked_entity = None;
+        let mut logs_changed = false;
+        let mut gizmo_changed = false;
         if self.fps_accum >= 0.5 {
             self.fps = self.frame_count as f32 / self.fps_accum;
             self.frame_count = 0;
             self.fps_accum = 0.0;
-            ui_dirty = true;
+            fps_updated = true;
         }
 
         while let Ok(ev) = self.rx.try_recv() {
-            ui_dirty = true;
             match ev {
                 EngineCallbackEvent::Log { level, message } => {
                     if self.logs.len() >= 1000 {
@@ -465,13 +484,16 @@ impl EngineBridge {
                         message,
                     });
                     self.logs_revision = self.logs_revision.wrapping_add(1);
+                    logs_changed = true;
                 }
                 EngineCallbackEvent::EntitySelected { uuid, .. } => {
                     self.selected_entity = if uuid == 0 { None } else { Some(uuid) };
                     picked_entity = Some(uuid);
+                    ui_dirty = true;
                 }
                 EngineCallbackEvent::GizmoOperationChanged(op) => {
                     self.gizmo_op = op;
+                    gizmo_changed = true;
                 }
             }
         }
@@ -492,7 +514,14 @@ impl EngineBridge {
             None
         };
 
-        (surface, ui_dirty, picked_entity)
+        EngineTickResult {
+            surface,
+            ui_dirty,
+            fps_updated,
+            selected_entity: picked_entity,
+            logs_changed,
+            gizmo_changed,
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {

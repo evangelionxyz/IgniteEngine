@@ -1,13 +1,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
     KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    PathPromptOptions, Pixels, Point, Render, Styled, Window, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, WindowsSharedSurface, canvas, div, prelude::*, px, relative, size,
+    PathPromptOptions, Pixels, Point, Render, StyleRefinement, Styled, Window, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, WindowsSharedSurface, canvas, div, prelude::*, px,
+    relative, size,
 };
 
 use crate::engine::{
@@ -34,7 +35,7 @@ use crate::panels::menu_bar::{
 use crate::panels::network_panel::NetworkPanel;
 use crate::panels::project_settings::{ProjectSettingsState, render_project_settings_modal};
 use crate::panels::scene_renderer::SceneRendererPanel;
-use crate::panels::status_bar::render_status_bar;
+use crate::panels::status_bar::StatusBarPanel;
 use crate::panels::viewport::{ViewportPanel, gpui_key_to_sdl, gpui_mods_to_sdl};
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
@@ -55,6 +56,109 @@ use crate::ui::theme::{
     DROP_LINE, FONT_UI, HEADER_BG, PANEL_BG, POPOVER_BG, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT,
     TEXT_MUTED, TEXT_SECONDARY, c, ca, font_md, font_sm, font_xs, shadow_modal,
 };
+
+fn cached_full_view<V: Render + 'static>(entity: &Entity<V>) -> AnyElement {
+    entity
+        .clone()
+        .cached(StyleRefinement::default().size_full())
+        .into_any_element()
+}
+
+fn cached_status_bar_view(entity: &Entity<StatusBarPanel>) -> AnyElement {
+    entity
+        .clone()
+        .cached(StyleRefinement::default().w_full().h(px(24.0)))
+        .into_any_element()
+}
+
+fn read_prefab_isolation_tuple(eng: &EngineBridge) -> (bool, String) {
+    let iso = eng.prefab_isolation_json();
+    let active = iso.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+    let name = iso
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Prefab")
+        .to_string();
+    (active, name)
+}
+
+pub struct AnimTimelinePanel {
+    engine: Rc<RefCell<EngineBridge>>,
+    asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
+    target_handle: Option<u64>,
+}
+
+impl AnimTimelinePanel {
+    pub fn new(
+        engine: Rc<RefCell<EngineBridge>>,
+        asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
+    ) -> Self {
+        Self {
+            engine,
+            asset_editors,
+            target_handle: None,
+        }
+    }
+
+    pub fn set_target_handle(&mut self, handle: Option<u64>) {
+        self.target_handle = handle;
+    }
+
+    fn is_timeline_asset_type(&self, handle: u64) -> bool {
+        let state = self.engine.borrow().asset_editor_state_json(handle);
+        matches!(
+            state.get("type").and_then(|v| v.as_str()),
+            Some("SkeletalAnimation" | "AnimationMontage")
+        )
+    }
+}
+
+impl Render for AnimTimelinePanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let editors = self.asset_editors.borrow().clone();
+        let mut target = self
+            .target_handle
+            .filter(|h| editors.contains_key(h) && self.is_timeline_asset_type(*h));
+        if target.is_none() {
+            let mut handles: Vec<u64> = editors.keys().copied().collect();
+            handles.sort_unstable();
+            for h in handles {
+                if self.is_timeline_asset_type(h) {
+                    target = Some(h);
+                    self.target_handle = Some(h);
+                    break;
+                }
+            }
+        }
+        if let Some(h) = target {
+            if let Some(ae) = editors.get(&h) {
+                return ae.update(cx, |p, cx| p.render_dedicated_timeline(window, cx));
+            }
+        }
+        div()
+            .size_full()
+            .bg(c(BG))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .p_4()
+            .child(
+                div()
+                    .text_size(font_sm())
+                    .text_color(c(TEXT_SECONDARY))
+                    .child("Animation Timeline"),
+            )
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child("Open a Skeletal Animation or Animation Montage asset to view and edit tracks & notifies."),
+            )
+            .into_any_element()
+    }
+}
 
 #[derive(Clone, Debug)]
 struct ActiveSplitterDrag {
@@ -84,20 +188,30 @@ pub struct EditorWorkspace {
     asset_registry_panel: Entity<AssetRegistryPanel>,
     network_panel: Entity<NetworkPanel>,
     console_panel: Entity<ConsolePanel>,
+    status_bar_panel: Entity<StatusBarPanel>,
+    anim_timeline_panel: Entity<AnimTimelinePanel>,
     project_settings_state: Rc<RefCell<ProjectSettingsState>>,
     asset_importer_state: Rc<RefCell<AssetImporterState>>,
     inspectors: HashMap<u8, Entity<InspectorPanel>>,
     content_browsers: HashMap<u8, Entity<ContentBrowserPanel>>,
-    asset_editors: HashMap<u64, Entity<AssetEditorPanel>>,
+    asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
     pending_close_asset: Option<u64>,
     shared_surface: Option<WindowsSharedSurface>,
     game_shared_surface: Option<WindowsSharedSurface>,
     modal_blocking: Rc<Cell<bool>>,
-    hierarchy_cache: Vec<HierarchyNodeJson>,
+    hierarchy_cache: Rc<RefCell<Vec<HierarchyNodeJson>>>,
     last_scene_revision: u64,
     last_logs_revision: u64,
     last_anim_timeline_handle: Option<u64>,
     last_tick: Instant,
+    last_status_poll: Instant,
+    last_play_sync: Instant,
+    last_stats_poll: Instant,
+    next_frame_scheduled: bool,
+    cached_prefab_isolation: (bool, String),
+    last_toolbar_state: (i32, i32, bool, bool, bool),
+    last_engine_busy: bool,
+    last_gi_baking: bool,
     focus_handle: FocusHandle,
     layout: EditorLayoutConfig,
     menu_trigger_bounds: MenuTriggerBounds,
@@ -131,9 +245,12 @@ impl EditorWorkspace {
         let inspector_target = Rc::new(RefCell::new(InspectorTarget::None));
         let modal_blocking = Rc::new(Cell::new(false));
 
+        let hierarchy_cache = Rc::new(RefCell::new(engine.borrow().scene_hierarchy()));
+        let asset_editors = Rc::new(RefCell::new(HashMap::new()));
         let hierarchy_panel = cx.new(|_| {
             let mut h = HierarchyPanel::new(engine.clone(), inspector_target.clone());
             h.set_overlay(overlay.clone());
+            h.set_hierarchy_cache(hierarchy_cache.clone());
             h
         });
         let viewport_panel = cx.new(|cx| {
@@ -175,6 +292,7 @@ impl EditorWorkspace {
             cx.new(|_| {
                 let mut insp = InspectorPanel::new(engine.clone(), inspector_target.clone());
                 insp.set_overlay(overlay.clone());
+                insp.set_shared_caches(hierarchy_cache.clone(), asset_editors.clone());
                 let w = ws_weak_i0.clone();
                 insp.set_on_spawn(Rc::new(move |win, cx| {
                     if let Some(ws) = w.upgrade() {
@@ -215,9 +333,27 @@ impl EditorWorkspace {
             let _ = engine.borrow().load_game_settings();
         }
 
-        let hierarchy_cache = engine.borrow().scene_hierarchy();
-        let initial_revision = engine.borrow().scene_revision();
-        let entity_count = count_entities_in_tree(&hierarchy_cache);
+        let (initial_revision, entity_count, cached_prefab_isolation, last_toolbar_state) = {
+            let eng = engine.borrow();
+            let tree = hierarchy_cache.borrow();
+            (
+                eng.scene_revision(),
+                count_entities_in_tree(&tree),
+                read_prefab_isolation_tuple(&eng),
+                (
+                    eng.nav_mode,
+                    eng.gizmo_op,
+                    eng.snap_enabled,
+                    eng.can_undo(),
+                    eng.can_redo(),
+                ),
+            )
+        };
+        let status_bar_panel = cx.new(|_| {
+            StatusBarPanel::new(engine.clone(), inspector_target.clone(), entity_count)
+        });
+        let anim_timeline_panel =
+            cx.new(|_| AnimTimelinePanel::new(engine.clone(), asset_editors.clone()));
         let cb_count = content_browsers
             .get(&0)
             .map(|cb| cb.read(cx).entry_count())
@@ -265,11 +401,13 @@ impl EditorWorkspace {
             asset_registry_panel,
             network_panel,
             console_panel,
+            status_bar_panel,
+            anim_timeline_panel,
             project_settings_state,
             asset_importer_state,
             inspectors,
             content_browsers,
-            asset_editors: HashMap::new(),
+            asset_editors,
             pending_close_asset: None,
             shared_surface: None,
             game_shared_surface: None,
@@ -279,6 +417,14 @@ impl EditorWorkspace {
             last_logs_revision: 0,
             last_anim_timeline_handle: None,
             last_tick: now,
+            last_status_poll: now,
+            last_play_sync: now,
+            last_stats_poll: now,
+            next_frame_scheduled: false,
+            cached_prefab_isolation,
+            last_toolbar_state,
+            last_engine_busy: false,
+            last_gi_baking: false,
             focus_handle,
             layout,
             menu_trigger_bounds: new_menu_trigger_bounds(),
@@ -336,6 +482,7 @@ impl EditorWorkspace {
         let ent = cx.new(|_| {
             let mut insp = InspectorPanel::new(self.engine.clone(), self.inspector_target.clone());
             insp.set_overlay(self.overlay.clone());
+            insp.set_shared_caches(self.hierarchy_cache.clone(), self.asset_editors.clone());
             insp.set_on_spawn(Rc::new(move |win, cx| {
                 if let Some(ws) = ws_weak.upgrade() {
                     ws.update(cx, |this, cx| {
@@ -418,7 +565,8 @@ impl EditorWorkspace {
                 || path_or_name.to_ascii_lowercase().ends_with(".ixprefab")
             {
                 if self.engine.borrow_mut().prefab_enter_isolation(handle) {
-                    self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                    *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
+                    self.cached_prefab_isolation = read_prefab_isolation_tuple(&self.engine.borrow());
                     *self.inspector_target.borrow_mut() = InspectorTarget::None;
                     if let Some(id) = self.inspector_panel_id() {
                         self.active_workspace_mut().root.focus_panel(id);
@@ -434,7 +582,7 @@ impl EditorWorkspace {
             log::warn!("Failed to open asset editor for handle {handle}");
             return;
         }
-        if !self.asset_editors.contains_key(&handle) {
+        if !self.asset_editors.borrow().contains_key(&handle) {
             let eng = self.engine.clone();
             let ov = self.overlay.clone();
             let tgt = self.inspector_target.clone();
@@ -443,7 +591,7 @@ impl EditorWorkspace {
                 p.set_inspector_target(tgt);
                 p
             });
-            self.asset_editors.insert(handle, ent);
+            self.asset_editors.borrow_mut().insert(handle, ent);
         }
         self.active_workspace_mut()
             .root
@@ -454,6 +602,10 @@ impl EditorWorkspace {
             .is_some_and(|(_, t)| t == "SkeletalAnimation" || t == "AnimationMontage")
         {
             self.last_anim_timeline_handle = Some(handle);
+            self.anim_timeline_panel.update(cx, |tl, cx| {
+                tl.set_target_handle(Some(handle));
+                cx.notify();
+            });
             let has_tl = self.active_workspace().root.contains_panel(PanelId::AnimTimeline)
                 || self.floating_windows.contains_key(&PanelId::AnimTimeline);
             if !has_tl {
@@ -493,7 +645,7 @@ impl EditorWorkspace {
     pub(crate) fn panel_title_for(&self, panel: PanelId, cx: &App) -> String {
         match panel {
             PanelId::AssetEditor(h) => {
-                if let Some(ed) = self.asset_editors.get(&h) {
+                if let Some(ed) = self.asset_editors.borrow().get(&h) {
                     let p = ed.read(cx);
                     if p.last_dirty {
                         format!("{} *", p.last_name)
@@ -593,7 +745,7 @@ impl EditorWorkspace {
 
     fn close_asset_editor_tab(&mut self, handle: u64, save: bool, cx: &mut Context<Self>) {
         self.engine.borrow().asset_editor_close(handle, save);
-        self.asset_editors.remove(&handle);
+        self.asset_editors.borrow_mut().remove(&handle);
         if let Some(win_handle) = self.floating_windows.remove(&PanelId::AssetEditor(handle)) {
             let _ = win_handle.update(cx, |_, w, _| w.remove_window());
         }
@@ -651,9 +803,17 @@ impl EditorWorkspace {
             || is_global_numeric_focused(window, cx)
     }
 
-    fn tick_frame(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn tick_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.next_frame_scheduled = false;
         if self.closing {
             return;
+        }
+        {
+            let weak = cx.entity().downgrade();
+            self.next_frame_scheduled = true;
+            window.on_next_frame(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| this.tick_frame(window, cx));
+            });
         }
 
         let now = Instant::now();
@@ -662,6 +822,7 @@ impl EditorWorkspace {
 
         // Reconcile floating window dock-backs / closures
         let redock_list: Vec<PanelId> = self.pending_redock.borrow_mut().drain(..).collect();
+        let had_redock = !redock_list.is_empty();
         for panel in redock_list {
             self.floating_windows.remove(&panel);
             let origin_opt = self.last_dock_origins.remove(&panel);
@@ -677,11 +838,12 @@ impl EditorWorkspace {
             ws.root.focus_panel(panel);
         }
         let closed_floats: Vec<PanelId> = self.pending_float_closed.borrow_mut().drain(..).collect();
+        let had_closed_float = !closed_floats.is_empty();
         for panel in closed_floats {
             self.floating_windows.remove(&panel);
             if let PanelId::AssetEditor(h) = panel {
                 self.engine.borrow().asset_editor_close(h, false);
-                self.asset_editors.remove(&h);
+                self.asset_editors.borrow_mut().remove(&h);
             }
         }
 
@@ -705,9 +867,9 @@ impl EditorWorkspace {
             }
         }
 
-        let (surface_opt, hierarchy_dirty, selected_opt) = self.engine.borrow_mut().tick(dt);
-        if surface_opt.is_some() {
-            self.shared_surface = surface_opt;
+        let tick_res = self.engine.borrow_mut().tick(dt);
+        if tick_res.surface.is_some() {
+            self.shared_surface = tick_res.surface;
         }
         if game_vp_open {
             if let Some(gs) = self.engine.borrow().game_viewport_shared_surface() {
@@ -716,7 +878,7 @@ impl EditorWorkspace {
         } else {
             self.game_shared_surface = None;
         }
-        if let Some(uuid) = selected_opt {
+        if let Some(uuid) = tick_res.selected_entity {
             *self.inspector_target.borrow_mut() = if uuid == 0 {
                 InspectorTarget::None
             } else {
@@ -724,6 +886,7 @@ impl EditorWorkspace {
             };
         }
 
+        let mut had_reveal = false;
         let reveal_opt = self.overlay.borrow_mut().pending_reveal_asset.take();
         if let Some(reveal_handle) = reveal_opt {
             let abs_opt = self.engine.borrow().project_asset_abs_path(reveal_handle);
@@ -739,10 +902,11 @@ impl EditorWorkspace {
                 }
                 let cb = self.ensure_content_browser(0, cx);
                 cb.update(cx, |panel, cx| panel.reveal_asset_path(abs_path, cx));
-                cx.notify();
+                had_reveal = true;
             }
         }
 
+        let mut had_timeline = false;
         if std::mem::take(&mut self.overlay.borrow_mut().pending_open_timeline) {
             if let Some(win_handle) = self.floating_windows.get(&PanelId::AnimTimeline).copied() {
                 let _ = win_handle.update(cx, |_, win, _| {
@@ -770,59 +934,194 @@ impl EditorWorkspace {
                     );
                 }
             }
-            cx.notify();
+            had_timeline = true;
         }
 
-        let rev = self.engine.borrow().scene_revision();
+        let (rev, current_proj, scene_state, toolbar_state) = {
+            let eng = self.engine.borrow();
+            (
+                eng.scene_revision(),
+                eng.project_directory(),
+                eng.scene_state(),
+                (
+                    eng.nav_mode,
+                    eng.gizmo_op,
+                    eng.snap_enabled,
+                    eng.can_undo(),
+                    eng.can_redo(),
+                ),
+            )
+        };
         let revision_changed = rev != self.last_scene_revision;
-        let current_proj = self.engine.borrow().project_directory();
         let project_changed = current_proj != self.last_project_dir;
+        let toolbar_changed = toolbar_state != self.last_toolbar_state;
+        if toolbar_changed {
+            self.last_toolbar_state = toolbar_state;
+        }
 
-        if hierarchy_dirty || revision_changed || self.engine.borrow().scene_state() != SceneState::Edit
-        {
-            self.last_scene_revision = rev;
-            self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+        let play_sync_due = scene_state != SceneState::Edit
+            && now.duration_since(self.last_play_sync) >= Duration::from_millis(160);
+        if revision_changed || play_sync_due {
+            if revision_changed {
+                self.last_scene_revision = rev;
+                self.cached_prefab_isolation = read_prefab_isolation_tuple(&self.engine.borrow());
+            }
+            if play_sync_due {
+                self.last_play_sync = now;
+            }
+            *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
         }
         if project_changed {
             self.last_project_dir = current_proj;
             self.sync_all_content_browsers(cx);
         }
 
-        let eng_status = self.engine.borrow().engine_status_json();
-        let engine_busy = eng_status
-            .get("isLoading")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || eng_status
-                .get("workerBusy")
+        let status_poll_due = tick_res.fps_updated
+            || revision_changed
+            || project_changed
+            || self.last_engine_busy
+            || self.last_gi_baking
+            || now.duration_since(self.last_status_poll) >= Duration::from_millis(250);
+        if status_poll_due {
+            self.last_status_poll = now;
+            let (eng_status, gi_status, fps, vsync) = {
+                let eng = self.engine.borrow();
+                let live_fps = eng.last_fps();
+                (
+                    eng.engine_status_json(),
+                    eng.gi_status_json(),
+                    if live_fps > 0.1 { live_fps } else { eng.fps },
+                    eng.is_vsync(),
+                )
+            };
+            self.last_engine_busy = eng_status
+                .get("isLoading")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                || eng_status
+                    .get("workerBusy")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            self.last_gi_baking = gi_status
+                .get("isBaking")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-        let logs_rev = self.engine.borrow().logs_revision;
-        let logs_changed = logs_rev != self.last_logs_revision;
-        if logs_changed {
-            self.last_logs_revision = logs_rev;
+            let entity_count = count_entities_in_tree(&self.hierarchy_cache.borrow());
+            self.status_bar_panel.update(cx, |sb, cx| {
+                sb.sync_snapshot(entity_count, fps, vsync, eng_status, Some(gi_status), cx);
+            });
+        }
+
+        if tick_res.logs_changed {
+            self.last_logs_revision = self.engine.borrow().logs_revision;
             self.console_panel.update(cx, |_, cx| cx.notify());
         }
-        if revision_changed || hierarchy_dirty || selected_opt.is_some() || engine_busy {
-            self.console_panel.update(cx, |_, cx| cx.notify());
+
+        let stats_poll_due = now.duration_since(self.last_stats_poll) >= Duration::from_millis(250);
+        if stats_poll_due {
+            self.last_stats_poll = now;
+        }
+
+        let hierarchy_needs_update =
+            revision_changed || play_sync_due || tick_res.selected_entity.is_some() || project_changed;
+        if hierarchy_needs_update {
             self.hierarchy_panel.update(cx, |_, cx| cx.notify());
             for insp in self.inspectors.values() {
                 insp.update(cx, |_, cx| cx.notify());
             }
+            self.asset_registry_panel.update(cx, |_, cx| cx.notify());
         }
 
-        self.viewport_panel.update(cx, |_, cx| cx.notify());
+        if revision_changed
+            || (stats_poll_due && self.scene_renderer_panel.read(cx).is_stats_tab())
+        {
+            self.scene_renderer_panel.update(cx, |_, cx| cx.notify());
+        }
+
+        let network_open = self.active_workspace().root.contains_panel(PanelId::Network)
+            || self.floating_windows.contains_key(&PanelId::Network);
+        if network_open && stats_poll_due {
+            self.network_panel.update(cx, |_, cx| cx.notify());
+        }
+
+        let prefab_iso = self.cached_prefab_isolation.clone();
+        self.viewport_panel.update(cx, |vp, cx| {
+            vp.set_frame_state(tick_res.surface, prefab_iso);
+            cx.notify();
+        });
+        if game_vp_open {
+            let gs = self.game_shared_surface;
+            self.game_viewport_panel.update(cx, |gv, cx| {
+                gv.set_shared_surface(gs);
+                cx.notify();
+            });
+        }
+
+        let active_ae = self.active_asset_editor_handle();
+        let ae_list: Vec<(u64, Entity<AssetEditorPanel>)> = {
+            let map = self.asset_editors.borrow();
+            map.iter()
+                .filter(|(h, _)| {
+                    Some(**h) == active_ae
+                        || self.floating_windows.contains_key(&PanelId::AssetEditor(**h))
+                })
+                .map(|(h, ent)| (*h, ent.clone()))
+                .collect()
+        };
+        for (_, ae) in &ae_list {
+            ae.update(cx, |_, cx| cx.notify());
+        }
+        let tl_open = self.active_workspace().root.contains_panel(PanelId::AnimTimeline)
+            || self.floating_windows.contains_key(&PanelId::AnimTimeline);
+        if tl_open && !ae_list.is_empty() && stats_poll_due {
+            self.anim_timeline_panel.update(cx, |_, cx| cx.notify());
+        }
+
         let cb_list: Vec<_> = self.content_browsers.values().cloned().collect();
         for cb in cb_list {
-            if cb.read(cx).has_pending_thumbnails() {
+            if project_changed || cb.read(cx).has_pending_thumbnails() {
                 cb.update(cx, |_, cx| cx.notify());
             }
         }
-        let float_handles: Vec<_> = self.floating_windows.values().copied().collect();
-        for fh in float_handles {
-            let _ = fh.update(cx, |_, _, cx| cx.notify());
+
+        let float_entries: Vec<(PanelId, WindowHandle<FloatingPanelWindow>)> = self
+            .floating_windows
+            .iter()
+            .map(|(p, h)| (*p, *h))
+            .collect();
+        for (panel, fh) in float_entries {
+            let should_notify = match panel {
+                PanelId::Viewport => true,
+                PanelId::GameViewport => game_vp_open,
+                PanelId::Console => tick_res.logs_changed,
+                PanelId::Hierarchy | PanelId::Inspector(_) | PanelId::AssetRegistry => {
+                    hierarchy_needs_update
+                }
+                PanelId::SceneRenderer => {
+                    revision_changed
+                        || (stats_poll_due && self.scene_renderer_panel.read(cx).is_stats_tab())
+                }
+                PanelId::Network => stats_poll_due,
+                PanelId::AnimTimeline => !ae_list.is_empty() && stats_poll_due,
+                PanelId::AssetEditor(_) => true,
+                PanelId::ContentBrowser(_) => project_changed,
+            };
+            if should_notify {
+                let _ = fh.update(cx, |_, _, cx| cx.notify());
+            }
         }
-        cx.notify();
+
+        if had_redock
+            || had_closed_float
+            || had_reveal
+            || had_timeline
+            || revision_changed
+            || project_changed
+            || toolbar_changed
+            || tick_res.gizmo_changed
+        {
+            cx.notify();
+        }
     }
 
     fn create_light_entity(&mut self, name: &str, comp_id: i32) {
@@ -837,7 +1136,7 @@ impl EditorWorkspace {
         if let Some(uid) = new_id {
             *self.inspector_target.borrow_mut() = InspectorTarget::Entity(uid);
         }
-        self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+        *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
     }
 
     fn execute_command(&mut self, cmd: MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
@@ -848,7 +1147,7 @@ impl EditorWorkspace {
             MenuCommand::NewScene => {
                 self.engine.borrow_mut().scene_new();
                 *self.inspector_target.borrow_mut() = InspectorTarget::None;
-                self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             }
             MenuCommand::OpenScene => {
                 let initial_dir = self
@@ -873,7 +1172,7 @@ impl EditorWorkspace {
                                     .borrow_mut()
                                     .scene_open(&path.to_string_lossy());
                                 *ws.inspector_target.borrow_mut() = InspectorTarget::None;
-                                ws.hierarchy_cache = ws.engine.borrow().scene_hierarchy();
+                                *ws.hierarchy_cache.borrow_mut() = ws.engine.borrow().scene_hierarchy();
                                 cx.notify();
                             });
                         }
@@ -932,7 +1231,7 @@ impl EditorWorkspace {
                                 log::info!("New project '{}' in '{}' -> {}", name, parent, ok);
                                 *ws.inspector_target.borrow_mut() = InspectorTarget::None;
                                 ws.sync_all_content_browsers(cx);
-                                ws.hierarchy_cache = ws.engine.borrow().scene_hierarchy();
+                                *ws.hierarchy_cache.borrow_mut() = ws.engine.borrow().scene_hierarchy();
                                 cx.notify();
                             });
                         }
@@ -959,7 +1258,7 @@ impl EditorWorkspace {
                                 log::info!("Open project '{}' -> {}", path_str, ok);
                                 *ws.inspector_target.borrow_mut() = InspectorTarget::None;
                                 ws.sync_all_content_browsers(cx);
-                                ws.hierarchy_cache = ws.engine.borrow().scene_hierarchy();
+                                *ws.hierarchy_cache.borrow_mut() = ws.engine.borrow().scene_hierarchy();
                                 ws.layout =
                                     load_editor_layout(ws.engine.borrow().project_directory().as_deref());
                                 Self::sanitize_layout(&mut ws.layout);
@@ -985,7 +1284,7 @@ impl EditorWorkspace {
                 self.engine.borrow_mut().project_close();
                 *self.inspector_target.borrow_mut() = InspectorTarget::None;
                 self.sync_all_content_browsers(cx);
-                self.hierarchy_cache.clear();
+                self.hierarchy_cache.borrow_mut().clear();
                 window.set_window_title("Ignite Editor");
             }
             MenuCommand::Exit => {
@@ -998,18 +1297,18 @@ impl EditorWorkspace {
             }
             MenuCommand::Undo => {
                 self.engine.borrow().undo();
-                self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             }
             MenuCommand::Redo => {
                 self.engine.borrow().redo();
-                self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             }
             MenuCommand::Duplicate => {
                 let sel = self.engine.borrow().selected_entity;
                 if let Some(uid) = sel {
                     if let Some(new_id) = self.engine.borrow_mut().duplicate_entity(uid) {
                         *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
-                        self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                        *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
                     }
                 }
             }
@@ -1018,7 +1317,7 @@ impl EditorWorkspace {
                 if let Some(uid) = sel {
                     if self.engine.borrow_mut().delete_entity(uid) {
                         *self.inspector_target.borrow_mut() = InspectorTarget::None;
-                        self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                        *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
                     }
                 }
             }
@@ -1238,33 +1537,33 @@ impl EditorWorkspace {
 
         if mods.control && key == "z" && !self.is_text_input_focused(window, cx) {
             if let Some(ah) = self.active_asset_editor_handle() {
-                if let Some(ed) = self.asset_editors.get(&ah).cloned() {
+                if let Some(ed) = self.asset_editors.borrow().get(&ah).cloned() {
                     ed.update(cx, |p, cx| p.trigger_undo(cx));
                     cx.notify();
                     return;
                 }
             }
             self.engine.borrow().undo();
-            self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+            *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             cx.notify();
             return;
         }
         if mods.control && key == "y" && !self.is_text_input_focused(window, cx) {
             if let Some(ah) = self.active_asset_editor_handle() {
-                if let Some(ed) = self.asset_editors.get(&ah).cloned() {
+                if let Some(ed) = self.asset_editors.borrow().get(&ah).cloned() {
                     ed.update(cx, |p, cx| p.trigger_redo(cx));
                     cx.notify();
                     return;
                 }
             }
             self.engine.borrow().redo();
-            self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+            *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             cx.notify();
             return;
         }
         if mods.control && key == "s" {
             if let Some(ah) = self.active_asset_editor_handle() {
-                if let Some(ed) = self.asset_editors.get(&ah).cloned() {
+                if let Some(ed) = self.asset_editors.borrow().get(&ah).cloned() {
                     ed.update(cx, |p, cx| p.trigger_save(cx));
                     cx.notify();
                     return;
@@ -1280,7 +1579,7 @@ impl EditorWorkspace {
             if let Some(uid) = sel {
                 if let Some(new_id) = self.engine.borrow_mut().duplicate_entity(uid) {
                     *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
-                    self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                    *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
                     cx.notify();
                 }
             }
@@ -1369,7 +1668,7 @@ impl EditorWorkspace {
                     if let Some(uid) = sel {
                         if self.engine.borrow_mut().delete_entity(uid) {
                             *self.inspector_target.borrow_mut() = InspectorTarget::None;
-                            self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                            *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
                             cx.notify();
                         }
                     }
@@ -1403,118 +1702,41 @@ impl EditorWorkspace {
         )
     }
 
-    fn render_anim_timeline_dock(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut target_handle = self
-            .active_asset_editor_handle()
-            .filter(|&h| self.asset_editors.contains_key(&h) && self.is_timeline_asset_type(h));
-
-        if let Some(h) = target_handle {
-            self.last_anim_timeline_handle = Some(h);
-        } else {
-            if let Some(prev) = self.last_anim_timeline_handle {
-                if self.asset_editors.contains_key(&prev) && self.is_timeline_asset_type(prev) {
-                    target_handle = Some(prev);
-                } else {
-                    self.last_anim_timeline_handle = None;
-                }
-            }
-            if target_handle.is_none() {
-                let mut handles: Vec<u64> = self.asset_editors.keys().copied().collect();
-                handles.sort_unstable();
-                for h in handles {
-                    if self.is_timeline_asset_type(h) {
-                        self.last_anim_timeline_handle = Some(h);
-                        target_handle = Some(h);
-                        break;
-                    }
-                }
-            }
-        }
-
-        if let Some(h) = target_handle {
-            if let Some(ae) = self.asset_editors.get(&h).cloned() {
-                return ae.update(cx, |p, cx| p.render_dedicated_timeline(window, cx));
-            }
-        }
-
-        div()
-            .size_full()
-            .bg(c(BG))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .p_4()
-            .child(
-                div()
-                    .text_size(font_sm())
-                    .text_color(c(TEXT_SECONDARY))
-                    .child("Animation Timeline"),
-            )
-            .child(
-                div()
-                    .text_size(font_xs())
-                    .text_color(c(TEXT_MUTED))
-                    .child("Open a Skeletal Animation or Animation Montage asset to view and edit tracks & notifies."),
-            )
-            .into_any_element()
-    }
-
     pub(crate) fn render_panel_content(
         &mut self,
         panel: PanelId,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match panel {
-            PanelId::Viewport => self.viewport_panel.update(cx, |vp, cx| {
-                vp.render_with_surface(self.shared_surface, window, cx)
-                    .into_any_element()
-            }),
-            PanelId::Hierarchy => {
-                let selected_uuid = self.engine.borrow().selected_entity;
-                self.hierarchy_panel.update(cx, |hp, cx| {
-                    hp.render_panel(&self.hierarchy_cache, selected_uuid, window, cx)
-                        .into_any_element()
-                })
-            }
+            PanelId::Viewport => cached_full_view(&self.viewport_panel),
+            PanelId::Hierarchy => cached_full_view(&self.hierarchy_panel),
             PanelId::Inspector(slot) => {
-                let selected_uuid = self.engine.borrow().selected_entity;
                 let insp = self.ensure_inspector(slot, cx);
-                let ae_map = &self.asset_editors;
-                insp.update(cx, |ip, cx| {
-                    ip.render_panel(&self.hierarchy_cache, selected_uuid, ae_map, window, cx)
-                        .into_any_element()
-                })
+                cached_full_view(&insp)
             }
             PanelId::ContentBrowser(slot) => {
                 let cb = self.ensure_content_browser(slot, cx);
-                cb.update(cx, |p, cx| p.render_panel(window, cx).into_any_element())
+                cached_full_view(&cb)
             }
-            PanelId::Console => self
-                .console_panel
-                .update(cx, |cp, cx| cp.render_panel(window, cx).into_any_element()),
-            PanelId::SceneRenderer => self.scene_renderer_panel.update(cx, |sr, cx| {
-                sr.render_panel(window, cx).into_any_element()
-            }),
-            PanelId::GameViewport => self.game_viewport_panel.update(cx, |gv, cx| {
-                gv.render_panel(self.game_shared_surface, window, cx)
-                    .into_any_element()
-            }),
-            PanelId::Network => self.network_panel.update(cx, |np, cx| {
-                np.render_panel(window, cx).into_any_element()
-            }),
-            PanelId::AssetRegistry => self.asset_registry_panel.update(cx, |ar, cx| {
-                ar.render_panel(window, cx).into_any_element()
-            }),
-            PanelId::AnimTimeline => self.render_anim_timeline_dock(window, cx),
+            PanelId::Console => cached_full_view(&self.console_panel),
+            PanelId::SceneRenderer => cached_full_view(&self.scene_renderer_panel),
+            PanelId::GameViewport => cached_full_view(&self.game_viewport_panel),
+            PanelId::Network => cached_full_view(&self.network_panel),
+            PanelId::AssetRegistry => cached_full_view(&self.asset_registry_panel),
+            PanelId::AnimTimeline => {
+                if let Some(h) = self
+                    .active_asset_editor_handle()
+                    .filter(|h| self.asset_editors.borrow().contains_key(h) && self.is_timeline_asset_type(*h))
+                {
+                    self.last_anim_timeline_handle = Some(h);
+                    self.anim_timeline_panel
+                        .update(cx, |tl, _| tl.set_target_handle(Some(h)));
+                }
+                cached_full_view(&self.anim_timeline_panel)
+            }
             PanelId::AssetEditor(handle) => {
-                if !self.asset_editors.contains_key(&handle) {
+                if !self.asset_editors.borrow().contains_key(&handle) {
                     let _ = self.engine.borrow().asset_editor_open(handle);
                     let eng = self.engine.clone();
                     let ov = self.overlay.clone();
@@ -1524,10 +1746,10 @@ impl EditorWorkspace {
                         p.set_inspector_target(tgt);
                         p
                     });
-                    self.asset_editors.insert(handle, ent);
+                    self.asset_editors.borrow_mut().insert(handle, ent);
                 }
-                let ent = self.asset_editors.get(&handle).unwrap().clone();
-                ent.update(cx, |ae, cx| ae.render_panel(window, cx))
+                let ent = self.asset_editors.borrow().get(&handle).unwrap().clone();
+                cached_full_view(&ent)
             }
         }
     }
@@ -1778,6 +2000,7 @@ impl EditorWorkspace {
                                                                     if let PanelId::AssetEditor(h) = panel {
                                                                         let dirty = this
                                                                             .asset_editors
+                                                                            .borrow()
                                                                             .get(&h)
                                                                             .is_some_and(|e| e.read(cx).last_dirty);
                                                                         if dirty {
@@ -1809,7 +2032,7 @@ impl EditorWorkspace {
                                         ))
                                         .child(match panel {
                                             PanelId::AssetEditor(h) => {
-                                                if let Some(ed) = self.asset_editors.get(&h) {
+                                                if let Some(ed) = self.asset_editors.borrow().get(&h) {
                                                     let p = ed.read(cx);
                                                     if p.last_dirty {
                                                         format!("{} •", p.last_name)
@@ -1847,6 +2070,7 @@ impl EditorWorkspace {
                                                             if let PanelId::AssetEditor(h) = panel {
                                                                 let dirty = this
                                                                     .asset_editors
+                                                                    .borrow()
                                                                     .get(&h)
                                                                     .is_some_and(|e| e.read(cx).last_dirty);
                                                                 if dirty {
@@ -1917,7 +2141,8 @@ impl Focusable for EditorWorkspace {
 
 impl Render for EditorWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.closing {
+        if !self.closing && !self.next_frame_scheduled {
+            self.next_frame_scheduled = true;
             let weak = cx.entity().downgrade();
             window.on_next_frame(move |window, cx| {
                 let _ = weak.update(cx, |this, cx| this.tick_frame(window, cx));
@@ -1953,6 +2178,7 @@ impl Render for EditorWorkspace {
                 nav_mode: eng.nav_mode,
                 gizmo_op: eng.gizmo_op,
                 snap_enabled: eng.snap_enabled,
+                prefab_isolation: self.cached_prefab_isolation.clone(),
             }
         };
         let ws_weak = cx.entity().downgrade();
@@ -1976,13 +2202,7 @@ impl Render for EditorWorkspace {
         );
         let root_node = self.active_workspace().root.clone();
         let dock_el = self.render_dock_node(&root_node, Vec::new(), window, cx);
-        let status_bar_el = render_status_bar(
-            &self.engine,
-            &self.inspector_target,
-            count_entities_in_tree(&self.hierarchy_cache),
-            window,
-            cx,
-        );
+        let status_bar_el = cached_status_bar_view(&self.status_bar_panel);
         let overlay_el = if self.floating_windows.is_empty() || window.is_window_active() {
             render_overlay_layer(&self.overlay, window.viewport_size(), window, cx)
         } else {
@@ -2010,6 +2230,7 @@ impl Render for EditorWorkspace {
         let pending_asset_modal = self.pending_close_asset.map(|ah| {
             let asset_name = self
                 .asset_editors
+                .borrow()
                 .get(&ah)
                 .map(|e| e.read(cx).last_name.clone())
                 .unwrap_or_else(|| format!("Asset {ah}"));
@@ -2127,7 +2348,12 @@ impl Render for EditorWorkspace {
                     return;
                 }
                 // 1. Forward numeric scrubbing to InspectorPanel instances
-                let insp_list: Vec<_> = this.inspectors.values().cloned().collect();
+                let insp_list: Vec<_> = this
+                    .inspectors
+                    .values()
+                    .filter(|insp| insp.read(cx).is_scrubbing())
+                    .cloned()
+                    .collect();
                 for insp in insp_list {
                     insp.update(cx, |ip, cx| ip.handle_root_mouse_move(ev.position, cx));
                 }

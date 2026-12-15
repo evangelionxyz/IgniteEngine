@@ -111,6 +111,8 @@ pub struct ViewportPanel {
     last_scroll_delta: Rc<RefCell<(f32, f32)>>,
     right_down_pos: Rc<RefCell<Option<Point<Pixels>>>>,
     cam_drag: Rc<RefCell<Option<CamDragState>>>,
+    shared_surface: Option<WindowsSharedSurface>,
+    prefab_isolation: (bool, String),
     pub is_dragging_splitter: bool,
 }
 
@@ -138,8 +140,21 @@ impl ViewportPanel {
             last_scroll_delta: Rc::new(RefCell::new((0.0, 0.0))),
             right_down_pos: Rc::new(RefCell::new(None)),
             cam_drag: Rc::new(RefCell::new(None)),
+            shared_surface: None,
+            prefab_isolation: (false, "Prefab".to_string()),
             is_dragging_splitter: false,
         }
+    }
+
+    pub fn set_frame_state(
+        &mut self,
+        surface: Option<WindowsSharedSurface>,
+        prefab_isolation: (bool, String),
+    ) {
+        if surface.is_some() {
+            self.shared_surface = surface;
+        }
+        self.prefab_isolation = prefab_isolation;
     }
 
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
@@ -369,7 +384,7 @@ impl ViewportPanel {
         let last_bounds = self.last_bounds.clone();
         let pending_resize = self.pending_resize.clone();
         let applied_size = self.applied_size.clone();
-        let (nav_mode, gizmo_op, gizmo_mode, snap_enabled, engine_vp_w, engine_vp_h, prefab_iso) = {
+        let (nav_mode, gizmo_op, gizmo_mode, snap_enabled, engine_vp_w, engine_vp_h) = {
             let eng = self.engine.borrow();
             (
                 eng.nav_mode,
@@ -378,18 +393,10 @@ impl ViewportPanel {
                 eng.snap_enabled,
                 eng.viewport_width,
                 eng.viewport_height,
-                eng.prefab_isolation_json(),
             )
         };
-        let in_prefab = prefab_iso
-            .get("active")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let prefab_name = prefab_iso
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Prefab")
-            .to_string();
+        let in_prefab = self.prefab_isolation.0;
+        let prefab_name = self.prefab_isolation.1.clone();
 
         let active_popover_tag = self
             .overlay
@@ -675,13 +682,14 @@ impl ViewportPanel {
                     }
                 }),
             )
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _cx| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if this.is_input_blocked() {
                     this.release_cam_drag();
                     return;
                 }
                 let cam_drag_snap = *this.cam_drag.borrow();
                 if let Some(drag) = cam_drag_snap {
+                    cx.stop_propagation();
                     if let Some((cur_x, cur_y)) = win_cursor::get_cursor_pos() {
                         let dx = (cur_x - drag.anchor_screen.0) as f32;
                         let dy = (cur_y - drag.anchor_screen.1) as f32;
@@ -1746,5 +1754,11 @@ pub fn gpui_key_to_sdl(key: &str) -> Option<i32> {
         "rshift" => Some(0x4000_00E5_u32 as i32),
         "ralt" => Some(0x4000_00E6_u32 as i32),
         _ => None,
+    }
+}
+
+impl gpui::Render for ViewportPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_with_surface(self.shared_surface, window, cx)
     }
 }

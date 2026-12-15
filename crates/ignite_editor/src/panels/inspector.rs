@@ -61,6 +61,8 @@ pub struct InspectorPanel {
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
+    hierarchy_cache: Rc<RefCell<Vec<HierarchyNodeJson>>>,
+    asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
     scroll_handle: ScrollHandle,
     collapsed_components: HashSet<String>,
     show_add_component: bool,
@@ -81,6 +83,8 @@ impl InspectorPanel {
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
+            hierarchy_cache: Rc::new(RefCell::new(Vec::new())),
+            asset_editors: Rc::new(RefCell::new(HashMap::new())),
             scroll_handle: ScrollHandle::new(),
             collapsed_components: HashSet::new(),
             show_add_component: false,
@@ -91,6 +95,19 @@ impl InspectorPanel {
             numeric_editor: Rc::new(RefCell::new(None)),
             name_input: None,
         }
+    }
+
+    pub fn set_shared_caches(
+        &mut self,
+        hierarchy_cache: Rc<RefCell<Vec<HierarchyNodeJson>>>,
+        asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
+    ) {
+        self.hierarchy_cache = hierarchy_cache;
+        self.asset_editors = asset_editors;
+    }
+
+    pub fn is_scrubbing(&self) -> bool {
+        self.active_scrub.borrow().is_some()
     }
 
     pub fn set_on_spawn(&mut self, cb: Rc<dyn Fn(&mut Window, &mut App)>) {
@@ -221,7 +238,7 @@ impl InspectorPanel {
         asset_editors: &HashMap<u64, Entity<AssetEditorPanel>>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let target = self.inspector_target.borrow().clone();
         let effective_uuid = self.locked_uuid.or(match target {
             InspectorTarget::Entity(uid) => Some(uid),
@@ -389,6 +406,7 @@ impl InspectorPanel {
                 AxisMode::Both,
                 body,
             ))
+            .into_any_element()
     }
 
     fn render_asset_inspector(&self, path: &PathBuf, cx: &mut Context<Self>) -> AnyElement {
@@ -2643,4 +2661,15 @@ fn json_vec4(comp: &Value, key: &str, default: [f32; 4]) -> [f32; 4] {
 #[allow(dead_code)]
 fn _unused_import_guard() {
     let _ = AXIS_W;
+}
+
+impl gpui::Render for InspectorPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected_uuid = self.engine.borrow().selected_entity;
+        let hierarchy_rc = self.hierarchy_cache.clone();
+        let ae_rc = self.asset_editors.clone();
+        let hierarchy_ref = hierarchy_rc.borrow();
+        let ae_map = ae_rc.borrow().clone();
+        self.render_panel(&hierarchy_ref, selected_uuid, &ae_map, window, cx)
+    }
 }
