@@ -47,10 +47,10 @@ pub const DROP_LINE: u32 = 0x38bdf8;
 
 // 13 Semantic Accent Colors (matching UI::Accent in ui_theme.hpp)
 pub const ACCENT_FOLDER: u32 = 0xf5bf42;
-pub const ACCENT_SOURCE_MESH: u32 = 0x0a0a2c;
+pub const ACCENT_SOURCE_MESH: u32 = 0x2FFF00;
 pub const ACCENT_STATIC_MESH: u32 = 0x34d399;
 pub const ACCENT_SKELETAL_MESH: u32 = 0xbc1140;
-pub const ACCENT_SKELETON: u32 = 0x233762;
+pub const ACCENT_SKELETON: u32 = 0x0057FF;
 pub const ACCENT_CAMERA: u32 = 0x38bdf8;
 pub const ACCENT_SCRIPT_CS: u32 = 0x60a5fa;
 pub const ACCENT_SCRIPT_LUA: u32 = 0x818cf8;

@@ -388,6 +388,10 @@ IGN_API void Ignite_AssetManager_Refresh()
 {
     if (auto am = ignite::AssetManager::GetInstance())
     {
+        if (auto project = ignite::Project::GetActive())
+        {
+            project->ValidateAssetRegistry();
+        }
         am->SyncFromRust();
     }
 }

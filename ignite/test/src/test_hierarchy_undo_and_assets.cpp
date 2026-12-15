@@ -306,6 +306,80 @@ TEST(AssetRegistryPersistence, MoveAndCopyHandlesSurviveProjectReload)
     reloaded.reset();
 }
 
+TEST(AssetRegistryPersistence, ValidationPrunesStalePathsAndRegistersDiscoveredAssets)
+{
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempTestProject("AssetRegistryValidation", projectDir);
+    ASSERT_NE(project, nullptr);
+    Project::SetActive(project);
+
+    AssetManager *am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+
+    const std::filesystem::path assetsDir = project->GetAssetDirectory();
+    const std::filesystem::path modelsDir = assetsDir / "Models";
+    const std::filesystem::path ignoredBinDir = projectDir / "Bin";
+    std::filesystem::create_directories(modelsDir);
+    std::filesystem::create_directories(ignoredBinDir);
+
+    const std::filesystem::path discoveredPath = modelsDir / "Y Bot.skmesh";
+    const std::filesystem::path sidecarPath = discoveredPath.string() + ".meta";
+    const std::filesystem::path ignoredPath = ignoredBinDir / "Ignored.skmesh";
+    std::ofstream(discoveredPath, std::ios::binary) << "skeletal mesh fixture";
+    std::ofstream(sidecarPath) << "{}";
+    std::ofstream(ignoredPath, std::ios::binary) << "build output";
+
+    const AssetHandle staleHandle;
+    AssetMetaData staleMetadata;
+    staleMetadata.filepath = "Assets/Y Bot.skmesh";
+    staleMetadata.type = AssetType::SkeletalMesh;
+    am->AssignMetaData(staleHandle, staleMetadata);
+
+    const AssetHandle existingHandle;
+    const std::filesystem::path existingPath = modelsDir / "Keep.skmesh";
+    std::ofstream(existingPath, std::ios::binary) << "registered skeletal mesh";
+    AssetMetaData existingMetadata;
+    existingMetadata.filepath = project->GetProjectRelativeFilepath(existingPath);
+    existingMetadata.type = AssetType::SkeletalMesh;
+    am->AssignMetaData(existingHandle, existingMetadata);
+
+    const std::filesystem::path projectFile = project->GetInfo().filepath;
+    ASSERT_TRUE(project->Serialize(projectFile));
+    Project::CloseActive();
+    project.reset();
+    project = Project::Open(projectFile);
+    ASSERT_NE(project, nullptr);
+    am = AssetManager::GetInstance();
+
+    EXPECT_FALSE(am->IsAssetHandleValid(staleHandle));
+    EXPECT_EQ(am->GetAssetHandle(existingMetadata.filepath), existingHandle);
+
+    const AssetHandle discoveredHandle = am->GetAssetHandle(project->GetProjectRelativeFilepath(discoveredPath));
+    ASSERT_NE(discoveredHandle, AssetHandle(0));
+    EXPECT_NE(discoveredHandle, staleHandle);
+    EXPECT_EQ(am->GetMetaData(discoveredHandle).filepath, project->GetProjectRelativeFilepath(discoveredPath));
+    EXPECT_EQ(am->GetMetaData(discoveredHandle).type, AssetType::SkeletalMesh);
+    EXPECT_EQ(am->GetAssetHandle(project->GetProjectRelativeFilepath(ignoredPath)), AssetHandle(0));
+    EXPECT_EQ(am->GetAssetHandle(project->GetProjectRelativeFilepath(sidecarPath)), AssetHandle(0));
+
+    // Revalidation keeps UUIDs for paths that are already registered.
+    project->ValidateAssetRegistry();
+    EXPECT_EQ(am->GetAssetHandle(project->GetProjectRelativeFilepath(discoveredPath)), discoveredHandle);
+
+    std::ifstream registryFile(projectDir / "AssetRegistry.ixreg");
+    const std::string registryContents((std::istreambuf_iterator<char>(registryFile)), std::istreambuf_iterator<char>());
+    EXPECT_NE(registryContents.find("Assets/Models/Y Bot.skmesh"), std::string::npos);
+    EXPECT_EQ(registryContents.find("Assets/Y Bot.skmesh"), std::string::npos);
+
+    std::filesystem::remove(discoveredPath);
+    project->ValidateAssetRegistry();
+    EXPECT_FALSE(am->IsAssetHandleValid(discoveredHandle));
+    EXPECT_EQ(am->GetAssetHandle(project->GetProjectRelativeFilepath(discoveredPath)), AssetHandle(0));
+
+    Project::CloseActive();
+    project.reset();
+}
+
 TEST(SceneHierarchy, ReorderFolderUndoAndSerializationRoundTrip)
 {
     Application::GetCommandManager()->ClearAll();

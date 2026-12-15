@@ -145,7 +145,7 @@ unsafe extern "C" {
     // Asset Manager API
     /// Returns the number of registered assets.
     pub fn Ignite_AssetManager_GetAssetCount() -> u32;
-    /// Refreshes native asset-manager state.
+    /// Reconciles the active project asset registry with disk and refreshes native state.
     pub fn Ignite_AssetManager_Refresh();
     /// Synchronizes native asset data from Rust.
     pub fn Ignite_AssetManager_SyncFromRust();

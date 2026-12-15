@@ -64,6 +64,7 @@ IGN_API const char *Ignite_Project_GetAssetDirectory();
 // Asset Manager API
 // ======================================
 IGN_API uint32_t Ignite_AssetManager_GetAssetCount();
+// Reconciles the active project registry with disk, then syncs native state.
 IGN_API void Ignite_AssetManager_Refresh();
 IGN_API void Ignite_AssetManager_SyncFromRust();
 
