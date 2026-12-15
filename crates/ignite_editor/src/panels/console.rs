@@ -4,16 +4,19 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, ScrollHandle, Styled, UniformListScrollHandle, Window, div,
-    prelude::*, px, uniform_list,
+    AnyElement, App, ClipboardItem, Context, Entity, EntityId, FocusHandle, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, ScrollHandle, Styled, UniformListScrollHandle,
+    Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::engine::{EngineBridge, LogEntry};
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::icons::Icon;
-use crate::ui::overlay::OverlayState;
+use crate::ui::overlay::{
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views,
+    register_editor_view, unregister_editor_view,
+};
 use crate::ui::scrollbar::{AxisMode, scroll_area, uniform_list_scrollbar};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
@@ -24,6 +27,7 @@ use crate::ui::theme::{
 use crate::ui::tooltip::TooltipExt;
 
 pub struct ConsolePanel {
+    entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
     overlay: Rc<RefCell<OverlayState>>,
     search_input: Option<Entity<TextInput>>,
@@ -42,6 +46,7 @@ pub struct ConsolePanel {
 impl ConsolePanel {
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
+            entity_id: None,
             engine,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
             search_input: None,
@@ -84,6 +89,11 @@ impl ConsolePanel {
     }
 
     pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.entity_id.is_none() {
+            let id = cx.entity_id();
+            self.entity_id = Some(id);
+            register_editor_view(EditorViewKind::Console, id);
+        }
         let search_ent = self.ensure_search(cx);
         let search_query = search_ent.read(cx).value.trim().to_ascii_lowercase();
         let search_el = search_ent.update(cx, |ti, cx| ti.render_input(window, cx));
@@ -138,26 +148,6 @@ impl ConsolePanel {
             }
             (out, count_trace, count_info, count_warn, count_error)
         };
-
-        let all_copy_text: String = filtered
-            .iter()
-            .map(|(e, count)| {
-                let lbl = match e.level {
-                    0 => "TRC",
-                    1 => "DBG",
-                    3 => "WARN",
-                    4 => "ERR",
-                    5 => "CRIT",
-                    _ => "INFO",
-                };
-                if *count > 1 {
-                    format!("[{lbl} x{count}] {}", e.message)
-                } else {
-                    format!("[{lbl}] {}", e.message)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
 
         let rows_rc = Rc::new(filtered);
         let row_count = rows_rc.len();
@@ -265,10 +255,29 @@ impl ConsolePanel {
                                     .with_tooltip("con-autoscroll", "Keep Latest Logs Pinned"),
                             )
                             .child({
-                                let copy_txt = all_copy_text.clone();
+                                let rows_copy = rows_rc.clone();
                                 ui_button("console-copy-all", "Copy", ButtonVariant::Ghost, ButtonSize::Xs, Some(Icon::Copy))
                                     .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(copy_txt.clone()));
+                                        let text = rows_copy
+                                            .iter()
+                                            .map(|(e, count)| {
+                                                let lbl = match e.level {
+                                                    0 => "TRC",
+                                                    1 => "DBG",
+                                                    3 => "WARN",
+                                                    4 => "ERR",
+                                                    5 => "CRIT",
+                                                    _ => "INFO",
+                                                };
+                                                if *count > 1 {
+                                                    format!("[{lbl} x{count}] {}", e.message)
+                                                } else {
+                                                    format!("[{lbl}] {}", e.message)
+                                                }
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
                                     })
                                     .with_tooltip("console-copy-all", "Copy Visible Logs to Clipboard")
                             })
@@ -529,12 +538,12 @@ fn render_log_row(
                 MenuItem::Separator,
                 MenuItem::action("Clear Console", move |_, cx| {
                     eng.borrow_mut().logs.clear();
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Console, cx);
                 })
                 .with_icon(Icon::Trash2, None),
             ];
             overlay.borrow_mut().open_context_menu(ev.position, items);
-            cx.refresh_windows();
+            notify_overlay_views(cx);
         })
         // Time column
         .child(
@@ -597,6 +606,14 @@ fn render_log_row(
                 }),
         )
         .into_any_element()
+}
+
+impl Drop for ConsolePanel {
+    fn drop(&mut self) {
+        if let Some(id) = self.entity_id {
+            unregister_editor_view(EditorViewKind::Console, id);
+        }
+    }
 }
 
 impl gpui::Render for ConsolePanel {

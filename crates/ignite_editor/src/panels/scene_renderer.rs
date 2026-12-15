@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, ElementId, IntoElement, ParentElement, ScrollHandle, Styled, Window, div,
-    prelude::*, px,
+    AnyElement, Context, ElementId, EntityId, IntoElement, ParentElement, ScrollHandle, Styled,
+    Window, div, prelude::*, px,
 };
 
 use crate::engine::EngineBridge;
@@ -13,6 +13,9 @@ use crate::ui::controls::{
     ButtonSize, ButtonVariant, collapsible_card, segmented_pill, ui_badge, ui_button, ui_switch,
 };
 use crate::ui::icons::Icon;
+use crate::ui::overlay::{
+    EditorViewKind, notify_editor_views, register_editor_view, unregister_editor_view,
+};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
     ACCENT_WIDGET, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM,
@@ -28,6 +31,7 @@ enum RendererTab {
 }
 
 pub struct SceneRendererPanel {
+    entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
     scroll_handle: ScrollHandle,
     tab: RendererTab,
@@ -36,6 +40,7 @@ pub struct SceneRendererPanel {
 impl SceneRendererPanel {
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
+            entity_id: None,
             engine,
             scroll_handle: ScrollHandle::new(),
             tab: RendererTab::Settings,
@@ -51,6 +56,11 @@ impl SceneRendererPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        if self.entity_id.is_none() {
+            let id = cx.entity_id();
+            self.entity_id = Some(id);
+            register_editor_view(EditorViewKind::SceneRenderer, id);
+        }
         div()
             .id("scene-renderer-panel")
             .size_full()
@@ -201,7 +211,7 @@ impl SceneRendererPanel {
                 .child(ui_switch(id, val, move |_, cx| {
                     eng.borrow()
                         .set_render_settings_json(&serde_json::json!({ key: !val }));
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
                 }))
         };
 
@@ -237,7 +247,7 @@ impl SceneRendererPanel {
                                     )
                                     .on_click(move |_, _, cx| {
                                         eng.borrow().apply_scalability_preset(idx as i32);
-                                        cx.refresh_windows();
+                                        notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                     })
                                 },
                             )),
@@ -270,7 +280,7 @@ impl SceneRendererPanel {
                                         eng.borrow().set_render_settings_json(
                                             &serde_json::json!({ "renderScale": next }),
                                         );
-                                        cx.refresh_windows();
+                                        notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                     }
                                 },
                             )),
@@ -301,7 +311,7 @@ impl SceneRendererPanel {
                                     segmented_pill(("sr-aa", idx), *lbl, None, sample_method == idx as i32)
                                         .on_click(move |_, _, cx| {
                                             eng.borrow().set_render_settings_json(&serde_json::json!({ "sampleMethod": idx }));
-                                            cx.refresh_windows();
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                         })
                                 }),
                             )),
@@ -322,7 +332,7 @@ impl SceneRendererPanel {
                                         segmented_pill(("sr-ao", idx), *lbl, None, ao_override == m)
                                             .on_click(move |_, _, cx| {
                                                 eng.borrow().set_render_settings_json(&serde_json::json!({ "aoModeOverride": m }));
-                                                cx.refresh_windows();
+                                                notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                             })
                                     }),
                             )),
@@ -339,7 +349,7 @@ impl SceneRendererPanel {
                                     segmented_pill(("sr-shd", idx), *lbl, None, shadow_q == idx as i32)
                                         .on_click(move |_, _, cx| {
                                             eng.borrow().set_render_settings_json(&serde_json::json!({ "shadowQuality": idx }));
-                                            cx.refresh_windows();
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                         })
                                 }),
                             )),
@@ -356,7 +366,7 @@ impl SceneRendererPanel {
                                     segmented_pill(("sr-fill", idx), *lbl, None, fill_mode == idx as i32)
                                         .on_click(move |_, _, cx| {
                                             eng.borrow().set_render_settings_json(&serde_json::json!({ "fillMode": idx }));
-                                            cx.refresh_windows();
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                         })
                                 }),
                             )),
@@ -561,6 +571,14 @@ impl SceneRendererPanel {
                     )
             }))
             .into_any_element()
+    }
+}
+
+impl Drop for SceneRendererPanel {
+    fn drop(&mut self) {
+        if let Some(id) = self.entity_id {
+            unregister_editor_view(EditorViewKind::SceneRenderer, id);
+        }
     }
 }
 

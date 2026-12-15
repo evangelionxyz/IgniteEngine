@@ -8,9 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage,
-    ScrollHandle, Styled, Window, canvas, div, img, point, prelude::*, px,
+    App, Bounds, ClipboardItem, Context, Entity, EntityId, FocusHandle, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, Styled,
+    UniformListScrollHandle, Window, canvas, div, img, prelude::*, px, uniform_list,
 };
 
 use crate::engine::EngineBridge;
@@ -20,12 +20,15 @@ use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
-use crate::ui::overlay::OverlayState;
+use crate::ui::overlay::{
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
+    register_editor_view, unregister_editor_view,
+};
 use crate::ui::popover::{
     PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, new_trigger_bounds_map,
     track_trigger_bounds,
 };
-use crate::ui::scrollbar::{AxisMode, scroll_area};
+use crate::ui::scrollbar::uniform_list_scrollbar;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_FOLDER, ACCENT_MATERIAL, ACCENT_MESH, ACCENT_PREFAB,
@@ -44,9 +47,14 @@ struct AssetEntry {
     tag: &'static str,
     icon: Icon,
     accent: u32,
+    handle: u64,
+    size_label: String,
+    type_label: String,
+    tooltip_text: String,
 }
 
 pub struct ContentBrowserPanel {
+    entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
@@ -59,11 +67,13 @@ pub struct ContentBrowserPanel {
     entries: Vec<AssetEntry>,
     path_to_handle: HashMap<String, u64>,
     thumb_cache: HashMap<u64, Option<Arc<RenderImage>>>,
-    size_cache: HashMap<PathBuf, u64>,
     recursive: bool,
     thumb_size: u8,
     tree_state: Rc<RefCell<TreeState>>,
-    grid_scroll_handle: ScrollHandle,
+    folder_tree_rows: Vec<TreeRow>,
+    folder_tree_map: HashMap<u64, PathBuf>,
+    folder_tree_dirty: bool,
+    grid_scroll_handle: UniformListScrollHandle,
     grid_bounds: Rc<RefCell<Bounds<Pixels>>>,
     tree_width: f32,
     tree_resizing: bool,
@@ -77,6 +87,7 @@ pub struct ContentBrowserPanel {
     last_scene_rev: u64,
     scene_thumb_wait: u8,
     pending_thumb_poll: bool,
+    allow_thumb_poll: bool,
 }
 
 impl ContentBrowserPanel {
@@ -85,6 +96,7 @@ impl ContentBrowserPanel {
         inspector_target: Rc<RefCell<InspectorTarget>>,
     ) -> Self {
         let mut panel = Self {
+            entity_id: None,
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
@@ -97,11 +109,13 @@ impl ContentBrowserPanel {
             entries: Vec::new(),
             path_to_handle: HashMap::new(),
             thumb_cache: HashMap::new(),
-            size_cache: HashMap::new(),
             recursive: false,
             thumb_size: 1,
             tree_state: Rc::new(RefCell::new(TreeState::default())),
-            grid_scroll_handle: ScrollHandle::new(),
+            folder_tree_rows: Vec::new(),
+            folder_tree_map: HashMap::new(),
+            folder_tree_dirty: true,
+            grid_scroll_handle: UniformListScrollHandle::new(),
             grid_bounds: Rc::new(RefCell::new(Bounds::default())),
             tree_width: 192.0,
             tree_resizing: false,
@@ -115,9 +129,14 @@ impl ContentBrowserPanel {
             last_scene_rev: 0,
             scene_thumb_wait: 0,
             pending_thumb_poll: false,
+            allow_thumb_poll: true,
         };
         panel.sync_project_root();
         panel
+    }
+
+    pub fn set_allow_thumb_poll(&mut self, allow: bool) {
+        self.allow_thumb_poll = allow;
     }
 
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
@@ -164,6 +183,7 @@ impl ContentBrowserPanel {
         self.navigate_to(target_dir);
         self.selected_path = Some(abs_path.clone());
         self.pending_reveal_scroll = Some(abs_path);
+        self.folder_tree_dirty = true;
         self.rescan();
         cx.notify();
     }
@@ -235,6 +255,7 @@ impl ContentBrowserPanel {
             self.root_dir = next_root.clone();
             self.current_dir = next_root;
             self.selected_path = None;
+            self.folder_tree_dirty = true;
             self.rescan();
         }
     }
@@ -246,21 +267,47 @@ impl ContentBrowserPanel {
     pub fn rescan(&mut self) {
         self.entries.clear();
         self.path_to_handle.clear();
-        self.size_cache.clear();
-        for item in self.engine.borrow().asset_registry_list_json() {
-            if let (Some(h), Some(p)) = (
-                item.get("handle").and_then(|v| v.as_u64()),
-                item.get("path").and_then(|v| v.as_str()),
-            ) {
-                self.path_to_handle
-                    .insert(p.replace('\\', "/").to_ascii_lowercase(), h);
-            }
+        self.folder_tree_dirty = true;
+        self.allow_thumb_poll = true;
+
+        let reg_entries = self.engine.borrow().asset_registry_entries();
+        let mut handle_to_type: HashMap<u64, String> = HashMap::with_capacity(reg_entries.len());
+        for item in &reg_entries {
+            self.path_to_handle.insert(item.norm_path.clone(), item.handle);
+            handle_to_type.insert(item.handle, item.asset_type.clone());
         }
         let Some(dir) = self.current_dir.clone() else {
             return;
         };
         let mut items: Vec<AssetEntry> = Vec::new();
         collect_entries_in_dir(&dir, self.recursive, &mut items);
+        for item in &mut items {
+            if item.is_dir {
+                item.handle = 0;
+                item.size_label = "Folder".to_string();
+                item.type_label = "Folder".to_string();
+            } else {
+                let h = self.resolve_handle_for_path(&item.path);
+                item.handle = h;
+                let bytes = std::fs::metadata(&item.path).map(|m| m.len()).unwrap_or(0);
+                item.size_label = format_file_size(bytes);
+                item.type_label = if h != 0 {
+                    handle_to_type
+                        .get(&h)
+                        .cloned()
+                        .unwrap_or_else(|| item.tag.to_string())
+                } else {
+                    item.tag.to_string()
+                };
+            }
+            item.tooltip_text = format!(
+                "{}\nType: {}\nSize: {}\nPath: {}",
+                item.name,
+                item.type_label,
+                item.size_label,
+                item.path.display()
+            );
+        }
         items.sort_by(|a, b| {
             b.is_dir
                 .cmp(&a.is_dir)
@@ -293,13 +340,22 @@ impl ContentBrowserPanel {
         self.pending_thumb_poll
     }
 
-    fn get_or_poll_thumbnail(&mut self, handle: u64) -> Option<Arc<RenderImage>> {
+    fn get_or_poll_thumbnail(
+        &mut self,
+        handle: u64,
+        probes_left: &mut usize,
+    ) -> Option<Arc<RenderImage>> {
         if handle == 0 {
             return None;
         }
         if let Some(cached) = self.thumb_cache.get(&handle) {
             return cached.clone();
         }
+        if !self.allow_thumb_poll || *probes_left == 0 {
+            self.pending_thumb_poll = true;
+            return None;
+        }
+        *probes_left -= 1;
         match self.engine.borrow().get_thumbnail_rgba(handle) {
             Ok(Some((w, h, rgba))) => {
                 if let Some(buf) = image::RgbaImage::from_raw(w, h, rgba) {
@@ -320,6 +376,16 @@ impl ContentBrowserPanel {
                 None
             }
         }
+    }
+
+    fn ensure_folder_tree_cache(&mut self) {
+        if !self.folder_tree_dirty {
+            return;
+        }
+        self.folder_tree_dirty = false;
+        let (rows, map) = self.collect_folder_tree_rows();
+        self.folder_tree_rows = rows;
+        self.folder_tree_map = map;
     }
 
     fn collect_folder_tree_rows(&self) -> (Vec<TreeRow>, HashMap<u64, PathBuf>) {
@@ -354,15 +420,17 @@ impl ContentBrowserPanel {
                     if std::fs::create_dir_all(&target).is_ok() {
                         engine.borrow().asset_manager_refresh();
                         *needs_rescan.borrow_mut() = true;
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::ContentBrowser, cx);
+                        notify_editor_views(EditorViewKind::AssetRegistry, cx);
                     }
                 }
+                notify_overlay_views(cx);
             },
             window,
             cx,
         );
         overlay.borrow_mut().open_modal(modal);
-        cx.refresh_windows();
+        notify_overlay_views(cx);
     }
 
     pub fn open_rename_asset_modal(
@@ -391,16 +459,18 @@ impl ContentBrowserPanel {
                         if std::fs::rename(&path, &dst).is_ok() {
                             engine.borrow().asset_manager_refresh();
                             *needs_rescan.borrow_mut() = true;
-                            cx.refresh_windows();
+                            notify_editor_views(EditorViewKind::ContentBrowser, cx);
+                            notify_editor_views(EditorViewKind::AssetRegistry, cx);
                         }
                     }
                 }
+                notify_overlay_views(cx);
             },
             window,
             cx,
         );
         overlay.borrow_mut().open_modal(modal);
-        cx.refresh_windows();
+        notify_overlay_views(cx);
     }
 
     pub fn open_delete_asset_modal(
@@ -429,15 +499,22 @@ impl ContentBrowserPanel {
                 if ok {
                     engine.borrow().asset_manager_refresh();
                     *needs_rescan.borrow_mut() = true;
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::ContentBrowser, cx);
+                    notify_editor_views(EditorViewKind::AssetRegistry, cx);
                 }
+                notify_overlay_views(cx);
             },
         );
         overlay.borrow_mut().open_modal(modal);
-        cx.refresh_windows();
+        notify_overlay_views(cx);
     }
 
     pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.entity_id.is_none() {
+            let id = cx.entity_id();
+            self.entity_id = Some(id);
+            register_editor_view(EditorViewKind::ContentBrowser, id);
+        }
         if *self.needs_rescan.borrow() {
             *self.needs_rescan.borrow_mut() = false;
             self.rescan();
@@ -455,8 +532,9 @@ impl ContentBrowserPanel {
         let search_query = search_ent.read(cx).value.trim().to_ascii_lowercase();
         let search_el = search_ent.update(cx, |ti, cx| ti.render_input(window, cx));
 
-        let (folder_rows, folder_map) = self.collect_folder_tree_rows();
-        let folder_map = Rc::new(folder_map);
+        self.ensure_folder_tree_cache();
+        let folder_rows = self.folder_tree_rows.clone();
+        let folder_map = Rc::new(self.folder_tree_map.clone());
         let crumbs = self.breadcrumbs();
         let can_up = match (&self.root_dir, &self.current_dir) {
             (Some(r), Some(c)) => c != r,
@@ -475,6 +553,7 @@ impl ContentBrowserPanel {
         let selected_path = self.selected_path.clone();
         let view_entity = cx.entity().clone();
         let view_toggle = view_entity.clone();
+        let view_collapse = view_entity.clone();
         let view_ctx = view_entity.clone();
         let fmap_select = folder_map.clone();
         let fmap_ctx = folder_map.clone();
@@ -498,7 +577,11 @@ impl ContentBrowserPanel {
                 if !st.collapsed.remove(&uid) {
                     st.collapsed.insert(uid);
                 }
-                cx.refresh_windows();
+                drop(st);
+                view_collapse.update(cx, |cb, cx| {
+                    cb.folder_tree_dirty = true;
+                    cx.notify();
+                });
             }),
             on_toggle_visibility: None,
             on_activate: Rc::new(move |uid, _, cx| {
@@ -560,12 +643,13 @@ impl ContentBrowserPanel {
                     MenuItem::action("Refresh Assets", move |_, cx| {
                         eng_r.borrow().asset_manager_refresh();
                         *res_r.borrow_mut() = true;
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::ContentBrowser, cx);
+                        notify_editor_views(EditorViewKind::AssetRegistry, cx);
                     })
                     .with_icon(Icon::RefreshCw, None),
                 ];
                 ov_tree.borrow_mut().open_context_menu(pos, items);
-                cx.refresh_windows();
+                notify_overlay_views(cx);
             }),
             on_drop: None,
             on_drop_root: None,
@@ -619,37 +703,30 @@ impl ContentBrowserPanel {
         }
 
         self.pending_thumb_poll = false;
-        let tile_metas: Vec<(AssetEntry, u64, Option<Arc<RenderImage>>, String, String)> = visible_entries
-            .iter()
+        let mut probes_left = 6usize;
+        let tile_metas: Vec<(AssetEntry, Option<Arc<RenderImage>>)> = visible_entries
+            .into_iter()
             .map(|e| {
-                let h = if e.is_dir {
-                    0
+                let thumb = if e.is_dir {
+                    None
                 } else {
-                    self.resolve_handle_for_path(&e.path)
+                    self.get_or_poll_thumbnail(e.handle, &mut probes_left)
                 };
-                let thumb = self.get_or_poll_thumbnail(h);
-                let size_label = if e.is_dir {
-                    "Folder".to_string()
-                } else {
-                    let bytes = *self.size_cache.entry(e.path.clone()).or_insert_with(|| {
-                        std::fs::metadata(&e.path).map(|m| m.len()).unwrap_or(0)
-                    });
-                    format_file_size(bytes)
-                };
-                let type_label = if e.is_dir {
-                    "Folder".to_string()
-                } else if h != 0 {
-                    self.engine
-                        .borrow()
-                        .asset_info_by_handle(h)
-                        .map(|(ty, _)| ty)
-                        .unwrap_or_else(|| e.tag.to_string())
-                } else {
-                    e.tag.to_string()
-                };
-                (e.clone(), h, thumb, size_label, type_label)
+                (e, thumb)
             })
             .collect();
+        self.allow_thumb_poll = false;
+
+        let raw_grid_w = f32::from(self.grid_bounds.borrow().size.width);
+        let grid_w = if raw_grid_w > 1.0 {
+            raw_grid_w
+        } else {
+            560.0
+        };
+        let usable_w = (grid_w - 16.0).max(tile_w);
+        let cols = ((usable_w + 8.0) / (tile_w + 8.0)).floor().max(1.0) as usize;
+        let items_count = tile_metas.len();
+        let row_count = items_count.div_ceil(cols);
 
         if let Some(reveal_target) = self.pending_reveal_scroll.take() {
             let folder_target = if reveal_target.is_dir() {
@@ -667,24 +744,13 @@ impl ContentBrowserPanel {
                     .scroll_handle
                     .scroll_to_item(f_idx, gpui::ScrollStrategy::Center);
             }
-            if let Some(item_idx) = tile_metas.iter().position(|(e, _, _, _, _)| e.path == reveal_target) {
-                let grid_w = f32::from(self.grid_bounds.borrow().size.width).max(tile_w + 16.0);
-                let usable_w = (grid_w - 16.0).max(tile_w);
-                let cols = ((usable_w + 8.0) / (tile_w + 8.0)).floor().max(1.0) as usize;
+            if let Some(item_idx) = tile_metas.iter().position(|(e, _)| e.path == reveal_target) {
                 let row = item_idx / cols;
-                let view_h = f32::from(self.grid_bounds.borrow().size.height);
-                let row_y = row as f32 * (tile_h + 8.0);
-                let target_y = if view_h > tile_h {
-                    (row_y - (view_h - tile_h) * 0.4).max(0.0)
-                } else {
-                    row_y
-                };
                 self.grid_scroll_handle
-                    .set_offset(point(px(0.0), px(-target_y)));
+                    .scroll_to_item(row, gpui::ScrollStrategy::Center);
             }
         }
 
-        let items_count = tile_metas.len();
         let gb_track = self.grid_bounds.clone();
 
         div()
@@ -833,6 +899,7 @@ impl ContentBrowserPanel {
                                             PopoverPlacement::BottomEnd,
                                             items,
                                         );
+                                        notify_overlay_views(cx);
                                         cx.notify();
                                     }))
                                     .with_tooltip("cb-create-menu", "Create New Asset or Folder"),
@@ -896,7 +963,7 @@ impl ContentBrowserPanel {
                                             asset_path: Some(path.to_string_lossy().into_owned()),
                                         },
                                     );
-                                    cx.refresh_windows();
+                                    notify_overlay_views(cx);
                                 }
                             }
                         }
@@ -951,376 +1018,422 @@ impl ContentBrowserPanel {
                                 .absolute()
                                 .inset_0(),
                             )
-                            .child(scroll_area(
-                                "cb-grid-scroll",
-                                &self.grid_scroll_handle,
-                                AxisMode::Vertical,
+                            .child(
                                 div()
-                                    .id("cb-grid")
-                                    .w_full()
-                                    .min_h_full()
-                                    .p_2()
-                                    .flex()
-                                    .flex_wrap()
-                                    .content_start()
-                                    .gap_2()
+                                    .id("cb-grid-container")
+                                    .size_full()
                                     .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
-                                let Some(dir) = cur_dir_bg.clone() else {
-                                    return;
-                                };
-                                let eng_r = eng_bg.clone();
-                                let res_r = rescan_bg.clone();
-                                let d_exp = dir.clone();
-                                let mut items = build_asset_create_menu(
-                                    dir.clone(),
-                                    eng_bg.clone(),
-                                    ov_bg.clone(),
-                                    rescan_bg.clone(),
-                                );
-                                items.push(MenuItem::Separator);
-                                items.push(
-                                    MenuItem::action("Refresh", move |_, cx| {
-                                        eng_r.borrow().asset_manager_refresh();
-                                        *res_r.borrow_mut() = true;
-                                        cx.refresh_windows();
-                                    })
-                                    .with_icon(Icon::RefreshCw, None),
-                                );
-                                items.push(
-                                    MenuItem::action("Open in Explorer", move |_, _| {
-                                        let _ = std::process::Command::new("explorer")
-                                            .arg(&d_exp)
-                                            .spawn();
-                                    })
-                                    .with_icon(Icon::ExternalLink, None),
-                                );
-                                ov_bg.borrow_mut().open_context_menu(ev.position, items);
-                                cx.refresh_windows();
-                            })
-                            .when(self.root_dir.is_none(), |this| {
-                                this.child(
-                                    div()
-                                        .text_size(font_xs())
-                                        .text_color(c(TEXT_MUTED))
-                                        .child("Open a project to browse assets."),
-                                )
-                            })
-                            .children(tile_metas.into_iter().enumerate().map(|(idx, (entry, asset_handle, thumb_opt, size_label, type_label))| {
-                                let is_selected = selected_path.as_ref() == Some(&entry.path);
-                                let path = entry.path.clone();
-                                let path_ctx = entry.path.clone();
-                                let is_dir = entry.is_dir;
-                                let eng_item = self.engine.clone();
-                                let tgt_item = self.inspector_target.clone();
-                                let ov_item = self.overlay.clone();
-                                let rescan_item = self.needs_rescan.clone();
-                                let view_item = cx.entity().clone();
-                                let e_name_drag = entry.name.clone();
-                                let e_icon_drag = entry.icon;
-                                let e_path_drag = entry.path.clone();
-                                let open_cb_ctx = self.on_open_asset.clone();
-                                let tile_tooltip = format!(
-                                    "{}\nType: {}\nSize: {}\nPath: {}",
-                                    entry.name,
-                                    type_label,
-                                    size_label,
-                                    entry.path.display()
-                                );
-
-                                div()
-                                    .id(("cb-tile", idx))
-                                    .relative()
-                                    .w(px(tile_w))
-                                    .h(px(tile_h))
-                                    .p_1p5()
-                                    .rounded(px(RADIUS_MD))
-                                    .overflow_hidden()
-                                    .flex()
-                                    .flex_col()
-                                    .justify_between()
-                                    .cursor_pointer()
-                                    .bg(c(if is_selected { PRIMARY_BG } else { SURFACE }))
-                                    .border_1()
-                                    .border_color(c(if is_selected {
-                                        PRIMARY_BG
-                                    } else {
-                                        BORDER_SUBTLE
-                                    }))
-                                    .hover(|s| {
-                                        if is_selected {
-                                            s
-                                        } else {
-                                            s.bg(c(BTN_BG)).border_color(c(BORDER_STRONG))
-                                        }
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        {
-                                            let e_path_down = e_path_drag.clone();
-                                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                                if ev.click_count >= 2 {
-                                                    this.pending_drag_tile = None;
-                                                    this.overlay.borrow_mut().drag_ghost = None;
-                                                    this.selected_path = Some(path.clone());
-                                                    if is_dir {
-                                                        this.navigate_to(path.clone());
-                                                    } else if path
-                                                        .extension()
-                                                        .is_some_and(|e| {
-                                                            e.eq_ignore_ascii_case("ixscene")
-                                                        })
-                                                    {
-                                                        this.engine
-                                                            .borrow_mut()
-                                                            .scene_open(&path.to_string_lossy());
-                                                        *this.inspector_target.borrow_mut() =
-                                                            InspectorTarget::None;
-                                                    } else if asset_handle != 0 {
-                                                        if let Some(cb) = &this.on_open_asset {
-                                                            cb(asset_handle, window, cx);
-                                                        }
-                                                    }
-                                                } else {
-                                                    this.pending_drag_tile = Some((
-                                                        e_path_down.clone(),
-                                                        ev.position,
-                                                        e_icon_drag,
-                                                        e_name_drag.clone(),
-                                                    ));
-                                                }
-                                                cx.notify();
+                                        let Some(dir) = cur_dir_bg.clone() else {
+                                            return;
+                                        };
+                                        let eng_r = eng_bg.clone();
+                                        let res_r = rescan_bg.clone();
+                                        let d_exp = dir.clone();
+                                        let mut items = build_asset_create_menu(
+                                            dir.clone(),
+                                            eng_bg.clone(),
+                                            ov_bg.clone(),
+                                            rescan_bg.clone(),
+                                        );
+                                        items.push(MenuItem::Separator);
+                                        items.push(
+                                            MenuItem::action("Refresh", move |_, cx| {
+                                                eng_r.borrow().asset_manager_refresh();
+                                                *res_r.borrow_mut() = true;
+                                                notify_editor_views(EditorViewKind::ContentBrowser, cx);
+                                                notify_editor_views(EditorViewKind::AssetRegistry, cx);
                                             })
-                                        },
-                                    )
-                                    .on_mouse_up(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            let was_dragging = this.overlay.borrow().drag_ghost.is_some()
-                                                || this.pending_drag_tile.is_none();
-                                            this.pending_drag_tile = None;
-                                            if !was_dragging {
-                                                this.selected_path = Some(e_path_drag.clone());
-                                                *this.inspector_target.borrow_mut() =
-                                                    InspectorTarget::Asset(e_path_drag.clone());
-                                                cx.notify();
-                                            }
-                                        }),
-                                    )
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        move |ev: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            let is_scene = path_ctx
-                                                .extension()
-                                                .is_some_and(|e| e.eq_ignore_ascii_case("ixscene"));
-                                            let p_open = path_ctx.clone();
-                                            let p_ren = path_ctx.clone();
-                                            let p_del = path_ctx.clone();
-                                            let p_copy = path_ctx.clone();
-                                            let p_exp = path_ctx.clone();
+                                            .with_icon(Icon::RefreshCw, None),
+                                        );
+                                        items.push(
+                                            MenuItem::action("Open in Explorer", move |_, _| {
+                                                let _ = std::process::Command::new("explorer")
+                                                    .arg(&d_exp)
+                                                    .spawn();
+                                            })
+                                            .with_icon(Icon::ExternalLink, None),
+                                        );
+                                        ov_bg.borrow_mut().open_context_menu(ev.position, items);
+                                        notify_overlay_views(cx);
+                                    })
+                                    .child(if self.root_dir.is_none() {
+                                        div()
+                                            .size_full()
+                                            .p_2()
+                                            .text_size(font_xs())
+                                            .text_color(c(TEXT_MUTED))
+                                            .child("Open a project to browse assets.")
+                                            .into_any_element()
+                                    } else {
+                                        let tile_metas_rc = Rc::new(tile_metas);
+                                        let thumb_cache_rc = Rc::new(
+                                            tile_metas_rc
+                                                .iter()
+                                                .filter_map(|(e, t)| t.as_ref().map(|_| e.handle))
+                                                .collect::<HashSet<u64>>(),
+                                        );
+                                        let view_grid = cx.entity().clone();
+                                        let eng_grid = self.engine.clone();
+                                        let tgt_grid = self.inspector_target.clone();
+                                        let ov_grid = self.overlay.clone();
+                                        let rescan_grid = self.needs_rescan.clone();
+                                        let open_cb_grid = self.on_open_asset.clone();
+                                        let sel_path_grid = selected_path.clone();
 
-                                            let eng_o = eng_item.clone();
-                                            let tgt_o = tgt_item.clone();
-                                            let v_o = view_item.clone();
-                                            let eng_ren = eng_item.clone();
-                                            let ov_ren = ov_item.clone();
-                                            let res_ren = rescan_item.clone();
-                                            let eng_del = eng_item.clone();
-                                            let ov_del = ov_item.clone();
-                                            let res_del = rescan_item.clone();
-                                            let eng_dup = eng_item.clone();
-                                            let res_dup = rescan_item.clone();
-                                            let eng_reimp = eng_item.clone();
-                                            let eng_def = eng_item.clone();
-
-                                            let mut items = Vec::new();
-                                            if is_dir {
-                                                items.push(
-                                                    MenuItem::action("Open Folder", move |_, cx| {
-                                                        let p = p_open.clone();
-                                                        v_o.update(cx, |cb, cx| {
-                                                            cb.navigate_to(p);
-                                                            cx.notify();
-                                                        });
-                                                    })
-                                                    .with_icon(Icon::FolderOpen, None),
-                                                );
-                                            } else if is_scene {
-                                                items.push(
-                                                    MenuItem::action("Open Scene", move |_, cx| {
-                                                        eng_o.borrow_mut().scene_open(
-                                                            &p_open.to_string_lossy(),
-                                                        );
-                                                        *tgt_o.borrow_mut() = InspectorTarget::None;
-                                                        cx.refresh_windows();
-                                                    })
-                                                    .with_icon(Icon::Globe, None),
-                                                );
-                                                if asset_handle != 0 {
-                                                    items.push(
-                                                        MenuItem::action("Set as Default Scene", move |_, cx| {
-                                                            eng_def.borrow().set_default_scene(asset_handle);
-                                                            cx.refresh_windows();
-                                                        })
-                                                        .with_icon(Icon::Check, None),
-                                                    );
-                                                }
-                                            } else if !is_dir && asset_handle != 0 {
-                                                if let Some(cb) = open_cb_ctx.clone() {
-                                                    items.push(
-                                                        MenuItem::action("Open in Asset Editor", move |win, cx| {
-                                                            cb(asset_handle, win, cx);
-                                                        })
-                                                        .with_icon(Icon::SquarePen, None),
-                                                    );
-                                                }
-                                            }
-                                            if !is_dir && asset_handle != 0 {
-                                                items.push(
-                                                    MenuItem::action("Duplicate", move |_, cx| {
-                                                        eng_dup.borrow().duplicate_asset(asset_handle);
-                                                        *res_dup.borrow_mut() = true;
-                                                        cx.refresh_windows();
-                                                    })
-                                                    .with_icon(Icon::Copy, None),
-                                                );
-                                                items.push(
-                                                    MenuItem::action("Reimport", move |_, cx| {
-                                                        eng_reimp.borrow().reimport_asset(asset_handle);
-                                                        cx.refresh_windows();
-                                                    })
-                                                    .with_icon(Icon::RefreshCw, None),
-                                                );
-                                            }
-                                            items.push(
-                                                MenuItem::action("Rename...", move |win, cx| {
-                                                    ContentBrowserPanel::open_rename_asset_modal(
-                                                        p_ren.clone(),
-                                                        eng_ren.clone(),
-                                                        ov_ren.clone(),
-                                                        res_ren.clone(),
-                                                        win,
-                                                        cx,
-                                                    );
-                                                })
-                                                .with_icon(Icon::Pencil, None),
-                                            );
-                                            items.push(
-                                                MenuItem::action("Copy Path", move |_, cx| {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(
-                                                            p_copy.to_string_lossy().into_owned(),
-                                                        ),
-                                                    );
-                                                })
-                                                .with_icon(Icon::Copy, None),
-                                            );
-                                            items.push(
-                                                MenuItem::action(
-                                                    "Reveal in Explorer",
-                                                    move |_, _| {
-                                                        let arg = format!(
-                                                            "/select,{}",
-                                                            p_exp.to_string_lossy()
-                                                        );
-                                                        let _ =
-                                                            std::process::Command::new("explorer")
-                                                                .arg(arg)
-                                                                .spawn();
-                                                    },
-                                                )
-                                                .with_icon(Icon::ExternalLink, None),
-                                            );
-                                            items.push(MenuItem::Separator);
-                                            items.push(
-                                                MenuItem::action("Delete...", move |_, cx| {
-                                                    ContentBrowserPanel::open_delete_asset_modal(
-                                                        p_del.clone(),
-                                                        is_dir,
-                                                        eng_del.clone(),
-                                                        ov_del.clone(),
-                                                        res_del.clone(),
-                                                        cx,
-                                                    );
-                                                })
-                                                .with_icon(Icon::Trash2, None)
-                                                .destructive(),
-                                            );
-                                            ov_item
-                                                .borrow_mut()
-                                                .open_context_menu(ev.position, items);
-                                            cx.refresh_windows();
-                                        },
-                                    )
-                                    .with_tooltip(format!("cb-tile-tip-{idx}"), tile_tooltip)
-                                    .child(
                                         div()
                                             .relative()
-                                            .w(px(thumb_side))
-                                            .h(px(thumb_side))
-                                            .rounded(px(RADIUS_SM))
-                                            .bg(c_alpha(PANEL_BG, 0x88))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .overflow_hidden()
-                                            .when_some(thumb_opt, |d, rimg| {
-                                                d.child(img(rimg).size_full().object_fit(ObjectFit::Contain))
-                                            })
-                                            .when(!entry.is_dir && resolve_thumb_missing(asset_handle, &self.thumb_cache), |d| {
-                                                d.child(lucide_icon(
-                                                    entry.icon,
-                                                    22.0,
-                                                    if is_selected { PRIMARY_FG } else { entry.accent },
-                                                ))
-                                            })
-                                            .when(entry.is_dir, |d| {
-                                                d.child(lucide_icon(
-                                                    entry.icon,
-                                                    22.0,
-                                                    if is_selected { PRIMARY_FG } else { entry.accent },
-                                                ))
-                                            })
+                                            .size_full()
                                             .child(
-                                                div()
-                                                    .absolute()
-                                                    .top_0p5()
-                                                    .right_0p5()
-                                                    .px_1()
-                                                    .rounded(px(RADIUS_XS))
-                                                    .bg(c_alpha(PANEL_BG, 0xCC))
-                                                    .text_size(font_xs())
-                                                    .text_color(c(if is_selected {
-                                                        PRIMARY_FG
-                                                    } else {
-                                                        entry.accent
-                                                    }))
-                                                    .child(entry.tag),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(font_xs())
-                                            .text_color(c(if is_selected {
-                                                PRIMARY_FG
-                                            } else {
-                                                TEXT_SECONDARY
-                                            }))
-                                            .truncate()
-                                            .child(entry.name),
-                                    )
-                                    // Colored bottom accent stripe
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .bottom_0()
-                                            .left_0()
-                                            .right_0()
-                                            .h(px(2.5))
-                                            .bg(c(entry.accent)),
-                                    )
-                            })),
-                            )),
+                                                uniform_list("cb-grid", row_count, move |range, _, _| {
+                                                    range
+                                                        .map(|row_idx| {
+                                                            let start = row_idx * cols;
+                                                            let end = (start + cols).min(tile_metas_rc.len());
+                                                            div()
+                                                                .id(("cb-grid-row", row_idx))
+                                                                .w_full()
+                                                                .h(px(tile_h + 8.0))
+                                                                .px_2()
+                                                                .pt_1()
+                                                                .flex()
+                                                                .flex_row()
+                                                                .gap_2()
+                                                                .children((start..end).map(|idx| {
+                                                                    let (entry, thumb_opt) = &tile_metas_rc[idx];
+                                                                    let asset_handle = entry.handle;
+                                                                    let has_thumb = thumb_opt.is_some()
+                                                                        || thumb_cache_rc.contains(&asset_handle);
+                                                                    let is_selected = sel_path_grid.as_ref() == Some(&entry.path);
+                                                                    let path = entry.path.clone();
+                                                                    let path_ctx = entry.path.clone();
+                                                                    let is_dir = entry.is_dir;
+                                                                    let eng_item = eng_grid.clone();
+                                                                    let tgt_item = tgt_grid.clone();
+                                                                    let ov_item = ov_grid.clone();
+                                                                    let rescan_item = rescan_grid.clone();
+                                                                    let view_item = view_grid.clone();
+                                                                    let view_down = view_grid.clone();
+                                                                    let view_up = view_grid.clone();
+                                                                    let e_name_drag = entry.name.clone();
+                                                                    let e_icon_drag = entry.icon;
+                                                                    let e_path_drag = entry.path.clone();
+                                                                    let open_cb_ctx = open_cb_grid.clone();
+                                                                    let tile_tooltip = entry.tooltip_text.clone();
+                                                                    let thumb_opt = thumb_opt.clone();
+
+                                                                    div()
+                                                                        .id(("cb-tile", idx))
+                                                                        .relative()
+                                                                        .w(px(tile_w))
+                                                                        .h(px(tile_h))
+                                                                        .p_1p5()
+                                                                        .rounded(px(RADIUS_MD))
+                                                                        .overflow_hidden()
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .justify_between()
+                                                                        .cursor_pointer()
+                                                                        .bg(c(if is_selected { PRIMARY_BG } else { SURFACE }))
+                                                                        .border_1()
+                                                                        .border_color(c(if is_selected {
+                                                                            PRIMARY_BG
+                                                                        } else {
+                                                                            BORDER_SUBTLE
+                                                                        }))
+                                                                        .hover(|s| {
+                                                                            if is_selected {
+                                                                                s
+                                                                            } else {
+                                                                                s.bg(c(BTN_BG)).border_color(c(BORDER_STRONG))
+                                                                            }
+                                                                        })
+                                                                        .on_mouse_down(
+                                                                            MouseButton::Left,
+                                                                            {
+                                                                                let e_path_down = e_path_drag.clone();
+                                                                                move |ev: &MouseDownEvent, window, cx| {
+                                                                                    view_down.update(cx, |this, cx| {
+                                                                                        if ev.click_count >= 2 {
+                                                                                            this.pending_drag_tile = None;
+                                                                                            this.overlay.borrow_mut().drag_ghost = None;
+                                                                                            notify_overlay_views(cx);
+                                                                                            this.selected_path = Some(path.clone());
+                                                                                            if is_dir {
+                                                                                                this.navigate_to(path.clone());
+                                                                                            } else if path
+                                                                                                .extension()
+                                                                                                .is_some_and(|e| {
+                                                                                                    e.eq_ignore_ascii_case("ixscene")
+                                                                                                })
+                                                                                            {
+                                                                                                this.engine
+                                                                                                    .borrow_mut()
+                                                                                                    .scene_open(&path.to_string_lossy());
+                                                                                                *this.inspector_target.borrow_mut() =
+                                                                                                    InspectorTarget::None;
+                                                                                                notify_scene_views(cx);
+                                                                                            } else if asset_handle != 0 {
+                                                                                                if let Some(cb) = &this.on_open_asset {
+                                                                                                    cb(asset_handle, window, cx);
+                                                                                                }
+                                                                                            }
+                                                                                        } else {
+                                                                                            this.pending_drag_tile = Some((
+                                                                                                e_path_down.clone(),
+                                                                                                ev.position,
+                                                                                                e_icon_drag,
+                                                                                                e_name_drag.clone(),
+                                                                                            ));
+                                                                                        }
+                                                                                        cx.notify();
+                                                                                    });
+                                                                                }
+                                                                            },
+                                                                        )
+                                                                        .on_mouse_up(
+                                                                            MouseButton::Left,
+                                                                            move |_, _, cx| {
+                                                                                view_up.update(cx, |this, cx| {
+                                                                                    let was_dragging = this.overlay.borrow().drag_ghost.is_some()
+                                                                                        || this.pending_drag_tile.is_none();
+                                                                                    this.pending_drag_tile = None;
+                                                                                    if !was_dragging {
+                                                                                        this.selected_path = Some(e_path_drag.clone());
+                                                                                        *this.inspector_target.borrow_mut() =
+                                                                                            InspectorTarget::Asset(e_path_drag.clone());
+                                                                                        notify_editor_views(EditorViewKind::Inspector, cx);
+                                                                                        cx.notify();
+                                                                                    }
+                                                                                });
+                                                                            },
+                                                                        )
+                                                                        .on_mouse_down(
+                                                                            MouseButton::Right,
+                                                                            move |ev: &MouseDownEvent, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                let is_scene = path_ctx
+                                                                                    .extension()
+                                                                                    .is_some_and(|e| e.eq_ignore_ascii_case("ixscene"));
+                                                                                let p_open = path_ctx.clone();
+                                                                                let p_ren = path_ctx.clone();
+                                                                                let p_del = path_ctx.clone();
+                                                                                let p_copy = path_ctx.clone();
+                                                                                let p_exp = path_ctx.clone();
+
+                                                                                let eng_o = eng_item.clone();
+                                                                                let tgt_o = tgt_item.clone();
+                                                                                let v_o = view_item.clone();
+                                                                                let eng_ren = eng_item.clone();
+                                                                                let ov_ren = ov_item.clone();
+                                                                                let res_ren = rescan_item.clone();
+                                                                                let eng_del = eng_item.clone();
+                                                                                let ov_del = ov_item.clone();
+                                                                                let res_del = rescan_item.clone();
+                                                                                let eng_dup = eng_item.clone();
+                                                                                let res_dup = rescan_item.clone();
+                                                                                let eng_reimp = eng_item.clone();
+                                                                                let eng_def = eng_item.clone();
+
+                                                                                let mut items = Vec::new();
+                                                                                if is_dir {
+                                                                                    items.push(
+                                                                                        MenuItem::action("Open Folder", move |_, cx| {
+                                                                                            let p = p_open.clone();
+                                                                                            v_o.update(cx, |cb, cx| {
+                                                                                                cb.navigate_to(p);
+                                                                                                cx.notify();
+                                                                                            });
+                                                                                        })
+                                                                                        .with_icon(Icon::FolderOpen, None),
+                                                                                    );
+                                                                                } else if is_scene {
+                                                                                    items.push(
+                                                                                        MenuItem::action("Open Scene", move |_, cx| {
+                                                                                            eng_o.borrow_mut().scene_open(
+                                                                                                &p_open.to_string_lossy(),
+                                                                                            );
+                                                                                            *tgt_o.borrow_mut() = InspectorTarget::None;
+                                                                                            notify_scene_views(cx);
+                                                                                        })
+                                                                                        .with_icon(Icon::Globe, None),
+                                                                                    );
+                                                                                    if asset_handle != 0 {
+                                                                                        items.push(
+                                                                                            MenuItem::action("Set as Default Scene", move |_, _| {
+                                                                                                eng_def.borrow().set_default_scene(asset_handle);
+                                                                                            })
+                                                                                            .with_icon(Icon::Check, None),
+                                                                                        );
+                                                                                    }
+                                                                                } else if !is_dir && asset_handle != 0 {
+                                                                                    if let Some(cb) = open_cb_ctx.clone() {
+                                                                                        items.push(
+                                                                                            MenuItem::action("Open in Asset Editor", move |win, cx| {
+                                                                                                cb(asset_handle, win, cx);
+                                                                                            })
+                                                                                            .with_icon(Icon::SquarePen, None),
+                                                                                        );
+                                                                                    }
+                                                                                }
+                                                                                if !is_dir && asset_handle != 0 {
+                                                                                    items.push(
+                                                                                        MenuItem::action("Duplicate", move |_, cx| {
+                                                                                            eng_dup.borrow().duplicate_asset(asset_handle);
+                                                                                            *res_dup.borrow_mut() = true;
+                                                                                            notify_editor_views(EditorViewKind::ContentBrowser, cx);
+                                                                                            notify_editor_views(EditorViewKind::AssetRegistry, cx);
+                                                                                        })
+                                                                                        .with_icon(Icon::Copy, None),
+                                                                                    );
+                                                                                    items.push(
+                                                                                        MenuItem::action("Reimport", move |_, cx| {
+                                                                                            eng_reimp.borrow().reimport_asset(asset_handle);
+                                                                                            notify_editor_views(EditorViewKind::ContentBrowser, cx);
+                                                                                        })
+                                                                                        .with_icon(Icon::RefreshCw, None),
+                                                                                    );
+                                                                                }
+                                                                                items.push(
+                                                                                    MenuItem::action("Rename...", move |win, cx| {
+                                                                                        ContentBrowserPanel::open_rename_asset_modal(
+                                                                                            p_ren.clone(),
+                                                                                            eng_ren.clone(),
+                                                                                            ov_ren.clone(),
+                                                                                            res_ren.clone(),
+                                                                                            win,
+                                                                                            cx,
+                                                                                        );
+                                                                                    })
+                                                                                    .with_icon(Icon::Pencil, None),
+                                                                                );
+                                                                                items.push(
+                                                                                    MenuItem::action("Copy Path", move |_, cx| {
+                                                                                        cx.write_to_clipboard(
+                                                                                            ClipboardItem::new_string(
+                                                                                                p_copy.to_string_lossy().into_owned(),
+                                                                                            ),
+                                                                                        );
+                                                                                    })
+                                                                                    .with_icon(Icon::Copy, None),
+                                                                                );
+                                                                                items.push(
+                                                                                    MenuItem::action(
+                                                                                        "Reveal in Explorer",
+                                                                                        move |_, _| {
+                                                                                            let arg = format!(
+                                                                                                "/select,{}",
+                                                                                                p_exp.to_string_lossy()
+                                                                                            );
+                                                                                            let _ =
+                                                                                                std::process::Command::new("explorer")
+                                                                                                    .arg(arg)
+                                                                                                    .spawn();
+                                                                                        },
+                                                                                    )
+                                                                                    .with_icon(Icon::ExternalLink, None),
+                                                                                );
+                                                                                items.push(MenuItem::Separator);
+                                                                                items.push(
+                                                                                    MenuItem::action("Delete...", move |_, cx| {
+                                                                                        ContentBrowserPanel::open_delete_asset_modal(
+                                                                                            p_del.clone(),
+                                                                                            is_dir,
+                                                                                            eng_del.clone(),
+                                                                                            ov_del.clone(),
+                                                                                            res_del.clone(),
+                                                                                            cx,
+                                                                                        );
+                                                                                    })
+                                                                                    .with_icon(Icon::Trash2, None)
+                                                                                    .destructive(),
+                                                                                );
+                                                                                ov_item
+                                                                                    .borrow_mut()
+                                                                                    .open_context_menu(ev.position, items);
+                                                                                notify_overlay_views(cx);
+                                                                            },
+                                                                        )
+                                                                        .with_tooltip(format!("cb-tile-tip-{idx}"), tile_tooltip)
+                                                                        .child(
+                                                                            div()
+                                                                                .relative()
+                                                                                .w(px(thumb_side))
+                                                                                .h(px(thumb_side))
+                                                                                .rounded(px(RADIUS_SM))
+                                                                                .bg(c_alpha(PANEL_BG, 0x88))
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .justify_center()
+                                                                                .overflow_hidden()
+                                                                                .when_some(thumb_opt, |d, rimg| {
+                                                                                    d.child(img(rimg).size_full().object_fit(ObjectFit::Contain))
+                                                                                })
+                                                                                .when(!entry.is_dir && !has_thumb, |d| {
+                                                                                    d.child(lucide_icon(
+                                                                                        entry.icon,
+                                                                                        22.0,
+                                                                                        if is_selected { PRIMARY_FG } else { entry.accent },
+                                                                                    ))
+                                                                                })
+                                                                                .when(entry.is_dir, |d| {
+                                                                                    d.child(lucide_icon(
+                                                                                        entry.icon,
+                                                                                        22.0,
+                                                                                        if is_selected { PRIMARY_FG } else { entry.accent },
+                                                                                    ))
+                                                                                })
+                                                                                .child(
+                                                                                    div()
+                                                                                        .absolute()
+                                                                                        .top_0p5()
+                                                                                        .right_0p5()
+                                                                                        .px_1()
+                                                                                        .rounded(px(RADIUS_XS))
+                                                                                        .bg(c_alpha(PANEL_BG, 0xCC))
+                                                                                        .text_size(font_xs())
+                                                                                        .text_color(c(if is_selected {
+                                                                                            PRIMARY_FG
+                                                                                        } else {
+                                                                                            entry.accent
+                                                                                        }))
+                                                                                        .child(entry.tag),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .text_size(font_xs())
+                                                                                .text_color(c(if is_selected {
+                                                                                    PRIMARY_FG
+                                                                                } else {
+                                                                                    TEXT_SECONDARY
+                                                                                }))
+                                                                                .truncate()
+                                                                                .child(entry.name.clone()),
+                                                                        )
+                                                                        // Colored bottom accent stripe
+                                                                        .child(
+                                                                            div()
+                                                                                .absolute()
+                                                                                .bottom_0()
+                                                                                .left_0()
+                                                                                .right_0()
+                                                                                .h(px(2.5))
+                                                                                .bg(c(entry.accent)),
+                                                                        )
+                                                                }))
+                                                        })
+                                                        .collect()
+                                                })
+                                                .track_scroll(&self.grid_scroll_handle)
+                                                .size_full(),
+                                            )
+                                            .when_some(
+                                                uniform_list_scrollbar("cb-grid-scroll", &self.grid_scroll_handle),
+                                                |d, bar| d.child(bar),
+                                            )
+                                            .into_any_element()
+                                    }),
+                            ),
                     ),
             )
     }
@@ -1457,6 +1570,10 @@ fn collect_entries_in_dir(dir: &Path, recursive: bool, out: &mut Vec<AssetEntry>
             tag,
             icon,
             accent,
+            handle: 0,
+            size_label: String::new(),
+            type_label: String::new(),
+            tooltip_text: String::new(),
         });
     }
 }
@@ -1482,7 +1599,8 @@ fn build_asset_create_menu(
             let dir_str = d.to_string_lossy();
             let _ = e.borrow().create_asset(kind, &dir_str, label);
             *r.borrow_mut() = true;
-            cx.refresh_windows();
+            notify_editor_views(EditorViewKind::ContentBrowser, cx);
+            notify_editor_views(EditorViewKind::AssetRegistry, cx);
         })
         .with_icon(ico, None)
     };
@@ -1548,6 +1666,14 @@ fn format_file_size(bytes: u64) -> String {
         format!("{:.1} KB", b / KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+impl Drop for ContentBrowserPanel {
+    fn drop(&mut self) {
+        if let Some(id) = self.entity_id {
+            unregister_editor_view(EditorViewKind::ContentBrowser, id);
+        }
     }
 }
 

@@ -1,9 +1,10 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
-    MouseMoveEvent, ParentElement, Styled, Window, WindowControlArea, div, prelude::*, px,
+    App, Context, Entity, EntityId, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
+    MouseMoveEvent, ParentElement, StyleRefinement, Styled, Window, WindowControlArea, div,
+    prelude::*, px,
 };
 
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
@@ -12,7 +13,10 @@ use crate::ui::drag_number::{
     handle_global_numeric_mouse_move, handle_global_numeric_mouse_up,
 };
 use crate::ui::icons::{Icon, lucide_icon};
-use crate::ui::overlay::{OverlayState, render_overlay_layer};
+use crate::ui::overlay::{
+    EditorViewKind, OverlayLayerView, OverlayState, notify_overlay_views, register_editor_view,
+    unregister_editor_view,
+};
 use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
 use crate::ui::theme::{
     BG, BORDER_SUBTLE, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM, TEXT, TEXT_SECONDARY,
@@ -22,9 +26,11 @@ use crate::ui::tooltip::TooltipExt;
 use crate::workspace::EditorWorkspace;
 
 pub struct FloatingPanelWindow {
+    entity_id: EntityId,
     pub panel: PanelId,
     workspace: Entity<EditorWorkspace>,
     overlay: Rc<RefCell<OverlayState>>,
+    overlay_layer: Entity<OverlayLayerView>,
     pending_redock: Rc<RefCell<Vec<PanelId>>>,
     pending_float_closed: Rc<RefCell<Vec<PanelId>>>,
     focus_handle: FocusHandle,
@@ -40,10 +46,16 @@ impl FloatingPanelWindow {
         pending_float_closed: Rc<RefCell<Vec<PanelId>>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let entity_id = cx.entity_id();
+        register_editor_view(EditorViewKind::FloatingWindow, entity_id);
+        let has_floats = Rc::new(Cell::new(true));
+        let overlay_layer = cx.new(|cx| OverlayLayerView::new(overlay.clone(), false, has_floats, cx));
         Self {
+            entity_id,
             panel,
             workspace,
             overlay,
+            overlay_layer,
             pending_redock,
             pending_float_closed,
             focus_handle: cx.focus_handle(),
@@ -54,6 +66,7 @@ impl FloatingPanelWindow {
 
 impl Drop for FloatingPanelWindow {
     fn drop(&mut self) {
+        unregister_editor_view(EditorViewKind::FloatingWindow, self.entity_id);
         if !self.redocked {
             self.pending_float_closed.borrow_mut().push(self.panel);
         }
@@ -79,17 +92,10 @@ impl Render for FloatingPanelWindow {
                 )
             });
 
-        let win_active = window.is_window_active();
-        let overlay_el = if win_active {
-            render_overlay_layer(
-                &self.overlay,
-                window.viewport_size(),
-                window,
-                cx,
-            )
-        } else {
-            None
-        };
+        let overlay_el = self
+            .overlay_layer
+            .clone()
+            .cached(StyleRefinement::default().absolute().inset_0());
 
         div()
             .id(("floating-win-root", panel_dom_seed(panel)))
@@ -106,7 +112,7 @@ impl Render for FloatingPanelWindow {
                     if ov.has_blocking_overlay() {
                         ov.dismiss_popovers();
                         ov.close_modal();
-                        cx.refresh_windows();
+                        notify_overlay_views(cx);
                     }
                 }
             }))
@@ -114,12 +120,18 @@ impl Render for FloatingPanelWindow {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     let mut ov = this.overlay.borrow_mut();
+                    let mut changed = false;
                     if ov.context_menu.is_some() {
                         ov.close_context_menu();
-                        cx.notify();
+                        changed = true;
                     }
                     if ov.anchored_popover.is_some() {
                         ov.close_anchored_popover();
+                        changed = true;
+                    }
+                    drop(ov);
+                    if changed {
+                        notify_overlay_views(cx);
                         cx.notify();
                     }
                 }),
@@ -189,7 +201,7 @@ impl Render for FloatingPanelWindow {
                                                 this.redocked = true;
                                                 this.pending_redock.borrow_mut().push(this.panel);
                                                 window.remove_window();
-                                                cx.refresh_windows();
+                                                crate::ui::overlay::notify_editor_views(EditorViewKind::Workspace, cx);
                                             },
                                         ))
                                         .with_tooltip("float-dock-back", "Dock Panel Back Into Main Window"),
@@ -248,7 +260,7 @@ impl Render for FloatingPanelWindow {
                                             this.redocked = true;
                                         }
                                         window.remove_window();
-                                        cx.refresh_windows();
+                                        crate::ui::overlay::notify_editor_views(EditorViewKind::Workspace, cx);
                                     }))
                                     .with_tooltip("float-win-close", "Close Floating Window")
                                     .child(lucide_icon(Icon::X, 12.0, TEXT)),
@@ -272,7 +284,7 @@ impl Render for FloatingPanelWindow {
                             .child(body_el),
                     ),
             )
-            .when_some(overlay_el, |this, el| this.child(el))
+            .child(overlay_el)
     }
 }
 

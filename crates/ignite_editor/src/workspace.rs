@@ -4,11 +4,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
-    KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    PathPromptOptions, Pixels, Point, Render, StyleRefinement, Styled, Window, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, WindowsSharedSurface, canvas, div, prelude::*, px,
-    relative, size,
+    AnyElement, App, Bounds, Context, Entity, EntityId, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, PathPromptOptions, Pixels, Point, Render, StyleRefinement, Styled, Window,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowsSharedSurface, canvas, div,
+    prelude::*, px, relative, size,
 };
 
 use crate::engine::{
@@ -48,7 +48,10 @@ use crate::ui::drag_number::{
     is_global_numeric_focused,
 };
 use crate::ui::icons::{Icon, lucide_icon};
-use crate::ui::overlay::{DragGhostState, OverlayState, render_overlay_layer};
+use crate::ui::overlay::{
+    DragGhostState, EditorViewKind, OverlayLayerView, OverlayState, notify_overlay_views,
+    register_editor_view, unregister_editor_view,
+};
 use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
 use crate::ui::tooltip::TooltipExt;
 use crate::ui::theme::{
@@ -178,8 +181,11 @@ struct ActiveTabDrag {
 }
 
 pub struct EditorWorkspace {
+    entity_id: EntityId,
     engine: Rc<RefCell<EngineBridge>>,
     overlay: Rc<RefCell<OverlayState>>,
+    overlay_layer: Entity<OverlayLayerView>,
+    has_floating_windows: Rc<Cell<bool>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     hierarchy_panel: Entity<HierarchyPanel>,
     viewport_panel: Entity<ViewportPanel>,
@@ -202,11 +208,13 @@ pub struct EditorWorkspace {
     hierarchy_cache: Rc<RefCell<Vec<HierarchyNodeJson>>>,
     last_scene_revision: u64,
     last_logs_revision: u64,
+    last_overlay_revision: u64,
     last_anim_timeline_handle: Option<u64>,
     last_tick: Instant,
     last_status_poll: Instant,
     last_play_sync: Instant,
     last_stats_poll: Instant,
+    last_thumb_poll: Instant,
     next_frame_scheduled: bool,
     cached_prefab_isolation: (bool, String),
     last_toolbar_state: (i32, i32, bool, bool, bool),
@@ -242,6 +250,14 @@ impl EditorWorkspace {
         }
 
         let overlay = Rc::new(RefCell::new(OverlayState::default()));
+        let has_floating_windows = Rc::new(Cell::new(false));
+        let overlay_layer = cx.new({
+            let ov = overlay.clone();
+            let hf = has_floating_windows.clone();
+            move |cx| OverlayLayerView::new(ov, true, hf, cx)
+        });
+        let entity_id = cx.entity_id();
+        register_editor_view(EditorViewKind::Workspace, entity_id);
         let inspector_target = Rc::new(RefCell::new(InspectorTarget::None));
         let modal_blocking = Rc::new(Cell::new(false));
 
@@ -391,8 +407,11 @@ impl EditorWorkspace {
 
         let now = Instant::now();
         Self {
+            entity_id,
             engine,
             overlay,
+            overlay_layer,
+            has_floating_windows,
             inspector_target,
             hierarchy_panel,
             viewport_panel,
@@ -415,11 +434,13 @@ impl EditorWorkspace {
             hierarchy_cache,
             last_scene_revision: initial_revision,
             last_logs_revision: 0,
+            last_overlay_revision: 0,
             last_anim_timeline_handle: None,
             last_tick: now,
             last_status_poll: now,
             last_play_sync: now,
             last_stats_poll: now,
+            last_thumb_poll: now,
             next_frame_scheduled: false,
             cached_prefab_isolation,
             last_toolbar_state,
@@ -820,6 +841,12 @@ impl EditorWorkspace {
         let dt = (now - self.last_tick).as_secs_f32();
         self.last_tick = now;
 
+        let overlay_rev = self.overlay.borrow().revision;
+        if overlay_rev != self.last_overlay_revision {
+            self.last_overlay_revision = overlay_rev;
+            notify_overlay_views(cx);
+        }
+
         // Reconcile floating window dock-backs / closures
         let redock_list: Vec<PanelId> = self.pending_redock.borrow_mut().drain(..).collect();
         let had_redock = !redock_list.is_empty();
@@ -982,9 +1009,10 @@ impl EditorWorkspace {
             || self.last_engine_busy
             || self.last_gi_baking
             || now.duration_since(self.last_status_poll) >= Duration::from_millis(250);
+        let mut asset_count_changed = false;
         if status_poll_due {
             self.last_status_poll = now;
-            let (eng_status, gi_status, fps, vsync) = {
+            let (eng_status, gi_status, fps, vsync, count_changed) = {
                 let eng = self.engine.borrow();
                 let live_fps = eng.last_fps();
                 (
@@ -992,8 +1020,10 @@ impl EditorWorkspace {
                     eng.gi_status_json(),
                     if live_fps > 0.1 { live_fps } else { eng.fps },
                     eng.is_vsync(),
+                    eng.sync_asset_registry_if_count_changed(),
                 )
             };
+            asset_count_changed = count_changed;
             self.last_engine_busy = eng_status
                 .get("isLoading")
                 .and_then(|v| v.as_bool())
@@ -1029,6 +1059,8 @@ impl EditorWorkspace {
             for insp in self.inspectors.values() {
                 insp.update(cx, |_, cx| cx.notify());
             }
+        }
+        if project_changed || asset_count_changed {
             self.asset_registry_panel.update(cx, |_, cx| cx.notify());
         }
 
@@ -1077,10 +1109,22 @@ impl EditorWorkspace {
             self.anim_timeline_panel.update(cx, |_, cx| cx.notify());
         }
 
+        let thumb_poll_due = now.duration_since(self.last_thumb_poll) >= Duration::from_millis(150);
+        if thumb_poll_due {
+            self.last_thumb_poll = now;
+        }
         let cb_list: Vec<_> = self.content_browsers.values().cloned().collect();
         for cb in cb_list {
-            if project_changed || cb.read(cx).has_pending_thumbnails() {
-                cb.update(cx, |_, cx| cx.notify());
+            if project_changed {
+                cb.update(cx, |p, cx| {
+                    p.set_allow_thumb_poll(true);
+                    cx.notify();
+                });
+            } else if thumb_poll_due && cb.read(cx).has_pending_thumbnails() {
+                cb.update(cx, |p, cx| {
+                    p.set_allow_thumb_poll(true);
+                    cx.notify();
+                });
             }
         }
 
@@ -1094,9 +1138,10 @@ impl EditorWorkspace {
                 PanelId::Viewport => true,
                 PanelId::GameViewport => game_vp_open,
                 PanelId::Console => tick_res.logs_changed,
-                PanelId::Hierarchy | PanelId::Inspector(_) | PanelId::AssetRegistry => {
+                PanelId::Hierarchy | PanelId::Inspector(_) => {
                     hierarchy_needs_update
                 }
+                PanelId::AssetRegistry => project_changed || asset_count_changed,
                 PanelId::SceneRenderer => {
                     revision_changed
                         || (stats_poll_due && self.scene_renderer_panel.read(cx).is_stats_tab())
@@ -1142,6 +1187,7 @@ impl EditorWorkspace {
     fn execute_command(&mut self, cmd: MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.borrow_mut().close_context_menu();
         *self.active_top_menu.borrow_mut() = None;
+        notify_overlay_views(cx);
 
         match cmd {
             MenuCommand::NewScene => {
@@ -1521,6 +1567,7 @@ impl EditorWorkspace {
             }
             if self.overlay.borrow_mut().dismiss_top() {
                 *self.active_top_menu.borrow_mut() = None;
+                notify_overlay_views(cx);
                 cx.notify();
                 return;
             }
@@ -2203,11 +2250,11 @@ impl Render for EditorWorkspace {
         let root_node = self.active_workspace().root.clone();
         let dock_el = self.render_dock_node(&root_node, Vec::new(), window, cx);
         let status_bar_el = cached_status_bar_view(&self.status_bar_panel);
-        let overlay_el = if self.floating_windows.is_empty() || window.is_window_active() {
-            render_overlay_layer(&self.overlay, window.viewport_size(), window, cx)
-        } else {
-            None
-        };
+        self.has_floating_windows.set(!self.floating_windows.is_empty());
+        let overlay_el = self
+            .overlay_layer
+            .clone()
+            .cached(StyleRefinement::default().absolute().inset_0());
         let project_settings_el = render_project_settings_modal(
             &self.engine,
             &self.overlay,
@@ -2400,6 +2447,7 @@ impl Render for EditorWorkspace {
                             asset_path: None,
                         });
                         this.active_tab_drag = Some(tdrag);
+                        notify_overlay_views(cx);
                         cx.notify();
                     } else {
                         this.active_tab_drag = Some(tdrag);
@@ -2408,6 +2456,7 @@ impl Render for EditorWorkspace {
                 if let Some(ghost) = this.overlay.borrow_mut().drag_ghost.as_mut() {
                     if ghost.asset_path.is_some() {
                         ghost.position = ev.position;
+                        notify_overlay_views(cx);
                     }
                 }
             }))
@@ -2437,6 +2486,7 @@ impl Render for EditorWorkspace {
 
                     if let Some(tdrag) = this.active_tab_drag.take() {
                         this.overlay.borrow_mut().drag_ghost = None;
+                        notify_overlay_views(cx);
                         if tdrag.dragging {
                             match tdrag.hover_target {
                                 Some(DockDropTarget::Group(target_gid, zone)) => {
@@ -2496,7 +2546,13 @@ impl Render for EditorWorkspace {
             .when_some(project_settings_el, |this, el| this.child(el))
             .when_some(asset_importer_el, |this, el| this.child(el))
             .when_some(pending_asset_modal, |this, el| this.child(el))
-            .when_some(overlay_el, |this, el| this.child(el))
+            .child(overlay_el)
+    }
+}
+
+impl Drop for EditorWorkspace {
+    fn drop(&mut self) {
+        unregister_editor_view(EditorViewKind::Workspace, self.entity_id);
     }
 }
 

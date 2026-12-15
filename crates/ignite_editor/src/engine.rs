@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -285,6 +285,103 @@ pub struct EngineTickResult {
     pub gizmo_changed: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct AssetRegistryEntry {
+    pub handle: u64,
+    pub path: String,
+    pub norm_path: String,
+    pub asset_type: String,
+    pub loaded: bool,
+}
+
+#[derive(Default)]
+struct AssetRegistryCache {
+    valid: bool,
+    last_asset_count: u32,
+    entries: Vec<AssetRegistryEntry>,
+    by_handle: HashMap<u64, usize>,
+    by_norm_path: HashMap<String, usize>,
+    raw_json_items: Vec<serde_json::Value>,
+}
+
+impl AssetRegistryCache {
+    fn populate_from_json_items(&mut self, items: Vec<serde_json::Value>, asset_count: u32) {
+        self.entries.clear();
+        self.by_handle.clear();
+        self.by_norm_path.clear();
+        self.entries.reserve(items.len());
+        self.by_handle.reserve(items.len());
+        self.by_norm_path.reserve(items.len());
+
+        for item in &items {
+            let Some(handle) = item.get("handle").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let path = item
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let norm_path = path.replace('\\', "/").to_ascii_lowercase();
+            let asset_type = item
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let loaded = item.get("loaded").and_then(|v| v.as_bool()).unwrap_or(false);
+
+            let idx = self.entries.len();
+            self.by_handle.insert(handle, idx);
+            if !norm_path.is_empty() {
+                self.by_norm_path.insert(norm_path.clone(), idx);
+            }
+            self.entries.push(AssetRegistryEntry {
+                handle,
+                path,
+                norm_path,
+                asset_type,
+                loaded,
+            });
+        }
+
+        self.raw_json_items = items;
+        self.last_asset_count = asset_count;
+        self.valid = true;
+    }
+
+    fn info_by_handle(&self, handle: u64) -> Option<(String, String)> {
+        let &idx = self.by_handle.get(&handle)?;
+        let entry = self.entries.get(idx)?;
+        Some((entry.path.clone(), entry.asset_type.clone()))
+    }
+
+    fn handle_by_norm_paths(
+        &self,
+        norm_input: &str,
+        rel_from_asset: Option<&str>,
+        rel_from_proj: Option<&str>,
+    ) -> Option<(u64, String)> {
+        for cand in [Some(norm_input), rel_from_asset, rel_from_proj]
+            .into_iter()
+            .flatten()
+        {
+            if !cand.is_empty() {
+                if let Some(&idx) = self.by_norm_path.get(cand) {
+                    let entry = &self.entries[idx];
+                    return Some((entry.handle, entry.asset_type.clone()));
+                }
+            }
+        }
+        for entry in &self.entries {
+            if !entry.norm_path.is_empty() && norm_input.ends_with(&format!("/{}", entry.norm_path))
+            {
+                return Some((entry.handle, entry.asset_type.clone()));
+            }
+        }
+        None
+    }
+}
+
 pub struct EngineBridge {
     initialized: bool,
     rx: Receiver<EngineCallbackEvent>,
@@ -300,6 +397,9 @@ pub struct EngineBridge {
     pub fps: f32,
     frame_count: u32,
     fps_accum: f32,
+    asset_registry_cache: RefCell<AssetRegistryCache>,
+    thumb_scratch: RefCell<Vec<u8>>,
+    component_cache_epoch: Cell<u64>,
 }
 
 impl EngineBridge {
@@ -369,6 +469,9 @@ impl EngineBridge {
             fps: 0.0,
             frame_count: 0,
             fps_accum: 0.0,
+            asset_registry_cache: RefCell::new(AssetRegistryCache::default()),
+            thumb_scratch: RefCell::new(Vec::new()),
+            component_cache_epoch: Cell::new(0),
         }
     }
 
@@ -581,6 +684,7 @@ impl EngineBridge {
             return false;
         };
         self.selected_entity = None;
+        self.invalidate_asset_registry_cache();
         self.initialized && unsafe { Ignite_Project_New(c_name.as_ptr(), c_dir.as_ptr()) }
     }
 
@@ -589,6 +693,7 @@ impl EngineBridge {
             return false;
         };
         self.selected_entity = None;
+        self.invalidate_asset_registry_cache();
         self.initialized && unsafe { Ignite_Project_Open(c_path.as_ptr()) }
     }
 
@@ -599,6 +704,7 @@ impl EngineBridge {
     pub fn project_close(&mut self) {
         if self.initialized {
             self.selected_entity = None;
+            self.invalidate_asset_registry_cache();
             unsafe { Ignite_Project_Close() };
         }
     }
@@ -606,6 +712,7 @@ impl EngineBridge {
     pub fn asset_manager_refresh(&self) {
         if self.initialized {
             unsafe { Ignite_AssetManager_Refresh() };
+            self.invalidate_asset_registry_cache();
         }
     }
 
@@ -631,7 +738,11 @@ impl EngineBridge {
         let Ok(c_path) = CString::new(filepath) else {
             return false;
         };
-        self.initialized && unsafe { Ignite_Scene_SaveAs(c_path.as_ptr()) }
+        let ok = self.initialized && unsafe { Ignite_Scene_SaveAs(c_path.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
     pub fn scene_filepath(&self) -> Option<String> {
@@ -857,11 +968,19 @@ impl EngineBridge {
     }
 
     pub fn add_component(&self, uuid: u64, comp_type: i32) -> bool {
-        self.initialized && unsafe { Ignite_Entity_AddComponent(uuid, comp_type) }
+        let ok = self.initialized && unsafe { Ignite_Entity_AddComponent(uuid, comp_type) };
+        if ok {
+            self.bump_component_cache_epoch();
+        }
+        ok
     }
 
     pub fn remove_component(&self, uuid: u64, comp_type: i32) -> bool {
-        self.initialized && unsafe { Ignite_Entity_RemoveComponent(uuid, comp_type) }
+        let ok = self.initialized && unsafe { Ignite_Entity_RemoveComponent(uuid, comp_type) };
+        if ok {
+            self.bump_component_cache_epoch();
+        }
+        ok
     }
 
     pub fn set_entity_transform(
@@ -1398,7 +1517,11 @@ impl EngineBridge {
 
     pub fn create_prefab_from_entity(&self, entity_uuid: u64, dest_dir: &str) -> Option<String> {
         let c_dir = CString::new(dest_dir).ok()?;
-        cstr_to_string(unsafe { Ignite_Prefab_CreateFromEntity(entity_uuid, c_dir.as_ptr()) })
+        let res = cstr_to_string(unsafe { Ignite_Prefab_CreateFromEntity(entity_uuid, c_dir.as_ptr()) });
+        if res.is_some() {
+            self.invalidate_asset_registry_cache();
+        }
+        res
     }
 
     pub fn apply_prefab(&self, entity_uuid: u64) -> bool {
@@ -1583,10 +1706,53 @@ impl EngineBridge {
         self.initialized && unsafe { Ignite_Project_SetDefaultScene(handle) }
     }
 
+    pub fn invalidate_asset_registry_cache(&self) {
+        self.asset_registry_cache.borrow_mut().valid = false;
+    }
+
+    pub fn sync_asset_registry_if_count_changed(&self) -> bool {
+        if !self.initialized {
+            return false;
+        }
+        let count = unsafe { Ignite_AssetManager_GetAssetCount() };
+        let mut cache = self.asset_registry_cache.borrow_mut();
+        if !cache.valid || cache.last_asset_count != count {
+            cache.valid = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn ensure_asset_registry_cache(&self) {
+        if self.asset_registry_cache.borrow().valid {
+            return;
+        }
+        let items: Vec<serde_json::Value> = if self.initialized {
+            cstr_to_string(unsafe { Ignite_AssetRegistry_ListJson() })
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let count = if self.initialized {
+            unsafe { Ignite_AssetManager_GetAssetCount() }
+        } else {
+            0
+        };
+        self.asset_registry_cache
+            .borrow_mut()
+            .populate_from_json_items(items, count);
+    }
+
+    pub fn asset_registry_entries(&self) -> Vec<AssetRegistryEntry> {
+        self.ensure_asset_registry_cache();
+        self.asset_registry_cache.borrow().entries.clone()
+    }
+
     pub fn asset_registry_list_json(&self) -> Vec<serde_json::Value> {
-        cstr_to_string(unsafe { Ignite_AssetRegistry_ListJson() })
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        self.ensure_asset_registry_cache();
+        self.asset_registry_cache.borrow().raw_json_items.clone()
     }
 
     /// Returns `(relative_path, asset_type)` for a known AssetHandle in the AssetRegistry.
@@ -1594,22 +1760,8 @@ impl EngineBridge {
         if handle == 0 {
             return None;
         }
-        for item in self.asset_registry_list_json() {
-            if item.get("handle").and_then(|v| v.as_u64()) == Some(handle) {
-                let path = item
-                    .get("path")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let typ = item
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                return Some((path, typ));
-            }
-        }
-        None
+        self.ensure_asset_registry_cache();
+        self.asset_registry_cache.borrow().info_by_handle(handle)
     }
 
     pub fn asset_display_name(&self, handle: u64) -> String {
@@ -1648,34 +1800,12 @@ impl EngineBridge {
             .as_deref()
             .and_then(|r| norm_input.strip_prefix(&format!("{r}/")));
 
-        let items = self.asset_registry_list_json();
-        for item in &items {
-            let Some(h) = item.get("handle").and_then(|v| v.as_u64()) else {
-                continue;
-            };
-            let item_path = item
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .replace('\\', "/")
-                .to_ascii_lowercase();
-            let item_typ = item
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if item_path.is_empty() {
-                continue;
-            }
-            if item_path == norm_input
-                || rel_from_asset.is_some_and(|r| item_path == r)
-                || rel_from_proj.is_some_and(|r| item_path == r)
-                || norm_input.ends_with(&format!("/{item_path}"))
-            {
-                return Some((h, item_typ));
-            }
-        }
-        None
+        self.ensure_asset_registry_cache();
+        self.asset_registry_cache.borrow().handle_by_norm_paths(
+            &norm_input,
+            rel_from_asset,
+            rel_from_proj,
+        )
     }
 
     /// Resolves an AssetHandle to an absolute path inside the active project for Content Browser reveal.
@@ -1761,7 +1891,11 @@ impl EngineBridge {
         if !self.initialized || handle == 0 {
             return Err(());
         }
-        let mut buf = vec![0u8; 256 * 256 * 4];
+        let mut buf = self.thumb_scratch.borrow_mut();
+        const BUF_LEN: usize = 256 * 256 * 4;
+        if buf.len() < BUF_LEN {
+            buf.resize(BUF_LEN, 0);
+        }
         let mut w: c_int = 0;
         let mut h: c_int = 0;
         let rc = unsafe {
@@ -1776,8 +1910,7 @@ impl EngineBridge {
         if rc == 1 && w > 0 && h > 0 {
             let len = (w as usize) * (h as usize) * 4;
             if len <= buf.len() {
-                buf.truncate(len);
-                return Ok(Some((w as u32, h as u32, buf)));
+                return Ok(Some((w as u32, h as u32, buf[..len].to_vec())));
             }
             return Ok(None);
         }
@@ -1792,41 +1925,75 @@ impl EngineBridge {
         let c_dir = CString::new(dest_dir).ok()?;
         let c_name = CString::new(name).ok()?;
         let h = unsafe { Ignite_Asset_Create(c_type.as_ptr(), c_dir.as_ptr(), c_name.as_ptr()) };
-        if h != 0 { Some(h) } else { None }
+        if h != 0 {
+            self.invalidate_asset_registry_cache();
+            Some(h)
+        } else {
+            None
+        }
     }
 
     pub fn duplicate_asset(&self, handle: u64) -> Option<u64> {
         let h = unsafe { Ignite_Asset_Duplicate(handle) };
-        if h != 0 { Some(h) } else { None }
+        if h != 0 {
+            self.invalidate_asset_registry_cache();
+            Some(h)
+        } else {
+            None
+        }
     }
 
     pub fn delete_asset(&self, handle: u64) -> bool {
-        self.initialized && unsafe { Ignite_Asset_Delete(handle) }
+        let ok = self.initialized && unsafe { Ignite_Asset_Delete(handle) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
     pub fn rename_asset(&self, handle: u64, new_name: &str) -> bool {
         let Ok(c_name) = CString::new(new_name) else { return false };
-        self.initialized && unsafe { Ignite_Asset_Rename(handle, c_name.as_ptr()) }
+        let ok = self.initialized && unsafe { Ignite_Asset_Rename(handle, c_name.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
     pub fn move_asset(&self, handle: u64, dest_dir: &str) -> bool {
         let Ok(c_dir) = CString::new(dest_dir) else { return false };
-        self.initialized && unsafe { Ignite_Asset_Move(handle, c_dir.as_ptr()) }
+        let ok = self.initialized && unsafe { Ignite_Asset_Move(handle, c_dir.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
     pub fn reimport_asset(&self, handle: u64) -> bool {
-        self.initialized && unsafe { Ignite_Asset_Reimport(handle) }
+        let ok = self.initialized && unsafe { Ignite_Asset_Reimport(handle) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
     pub fn create_asset_folder(&self, parent_dir: &str, name: &str) -> bool {
         let Ok(c_parent) = CString::new(parent_dir) else { return false };
         let Ok(c_name) = CString::new(name) else { return false };
-        self.initialized && unsafe { Ignite_Asset_CreateFolder(c_parent.as_ptr(), c_name.as_ptr()) }
+        let ok = self.initialized && unsafe { Ignite_Asset_CreateFolder(c_parent.as_ptr(), c_name.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
     pub fn delete_asset_folder(&self, folder_path: &str) -> bool {
         let Ok(c_path) = CString::new(folder_path) else { return false };
-        self.initialized && unsafe { Ignite_Asset_DeleteFolder(c_path.as_ptr()) }
+        let ok = self.initialized && unsafe { Ignite_Asset_DeleteFolder(c_path.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
     pub fn inspect_mesh_file(&self, filepath: &str) -> serde_json::Value {
@@ -1840,12 +2007,25 @@ impl EngineBridge {
         let Ok(c_src) = CString::new(source_path) else { return false };
         let Ok(c_dst) = CString::new(dest_dir) else { return false };
         let Ok(c_opts) = CString::new(options.to_string()) else { return false };
-        self.initialized && unsafe { Ignite_Importer_ImportMesh(c_src.as_ptr(), c_dst.as_ptr(), c_opts.as_ptr()) }
+        let ok = self.initialized && unsafe { Ignite_Importer_ImportMesh(c_src.as_ptr(), c_dst.as_ptr(), c_opts.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
     }
 
     // ======================================
     // M7 Generic Component Inspector
     // ======================================
+    pub fn component_cache_epoch(&self) -> u64 {
+        self.component_cache_epoch.get()
+    }
+
+    fn bump_component_cache_epoch(&self) {
+        self.component_cache_epoch
+            .set(self.component_cache_epoch.get().wrapping_add(1));
+    }
+
     pub fn has_component(&self, uuid: u64, comp_type: i32) -> bool {
         self.initialized && unsafe { Ignite_Entity_HasComponent(uuid, comp_type) }
     }
@@ -1858,13 +2038,21 @@ impl EngineBridge {
 
     pub fn component_set_json(&self, uuid: u64, comp_type: i32, value: &serde_json::Value) -> bool {
         let Ok(c_json) = CString::new(value.to_string()) else { return false };
-        self.initialized && unsafe { Ignite_Component_SetJson(uuid, comp_type, c_json.as_ptr()) }
+        let ok = self.initialized && unsafe { Ignite_Component_SetJson(uuid, comp_type, c_json.as_ptr()) };
+        if ok {
+            self.bump_component_cache_epoch();
+        }
+        ok
     }
 
     pub fn component_action(&self, uuid: u64, comp_type: i32, action: &str, arg: &serde_json::Value) -> bool {
         let Ok(c_act) = CString::new(action) else { return false };
         let Ok(c_arg) = CString::new(arg.to_string()) else { return false };
-        self.initialized && unsafe { Ignite_Component_Action(uuid, comp_type, c_act.as_ptr(), c_arg.as_ptr()) }
+        let ok = self.initialized && unsafe { Ignite_Component_Action(uuid, comp_type, c_act.as_ptr(), c_arg.as_ptr()) };
+        if ok {
+            self.bump_component_cache_epoch();
+        }
+        ok
     }
 
     // ======================================
@@ -2040,4 +2228,49 @@ fn cstr_to_string(ptr: *const c_char) -> Option<String> {
     }
     let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
     if s.is_empty() { None } else { Some(s) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_registry_cache_resolves_handles_and_paths() {
+        let mut cache = AssetRegistryCache::default();
+        let items = vec![
+            serde_json::json!({
+                "handle": 101u64,
+                "path": "Materials\\Wood.ixmat",
+                "type": "Material",
+                "loaded": true,
+            }),
+            serde_json::json!({
+                "handle": 202u64,
+                "path": "Scenes/Main.ixscene",
+                "type": "Scene",
+                "loaded": false,
+            }),
+        ];
+        cache.populate_from_json_items(items, 2);
+        assert!(cache.valid);
+        assert_eq!(cache.last_asset_count, 2);
+
+        // info_by_handle returns (path, type) in exact order
+        assert_eq!(
+            cache.info_by_handle(101),
+            Some(("Materials\\Wood.ixmat".to_string(), "Material".to_string()))
+        );
+        assert_eq!(cache.info_by_handle(999), None);
+
+        // handle_by_norm_paths resolves exact, relative, and suffix paths
+        assert_eq!(
+            cache.handle_by_norm_paths("d:/proj/assets/materials/wood.ixmat", Some("materials/wood.ixmat"), None),
+            Some((101, "Material".to_string()))
+        );
+        assert_eq!(
+            cache.handle_by_norm_paths("d:/proj/assets/scenes/main.ixscene", None, None),
+            Some((202, "Scene".to_string()))
+        );
+        assert_eq!(cache.handle_by_norm_paths("missing/file.png", None, None), None);
+    }
 }

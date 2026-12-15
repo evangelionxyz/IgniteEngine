@@ -13,7 +13,7 @@ use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::dock::PanelId;
 use crate::ui::icons::{Icon, lucide_icon};
-use crate::ui::overlay::OverlayState;
+use crate::ui::overlay::{EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views};
 use crate::ui::popover::PopoverPlacement;
 use crate::ui::theme::{
     BORDER, BORDER_SUBTLE, BTN_ACTIVE, BTN_BG, BTN_HOVER, DANGER_BG, DANGER_HOVER, DANGER_TEXT,
@@ -531,7 +531,8 @@ pub fn render_menu_bar_overlay(
                                 }
                                 *top_click.borrow_mut() = Some(menu);
                             }
-                            cx.refresh_windows();
+                            notify_editor_views(EditorViewKind::Workspace, cx);
+                            notify_overlay_views(cx);
                         })
                         .on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
                             if ov_hover.borrow().context_menu.is_some()
@@ -548,7 +549,8 @@ pub fn render_menu_bar_overlay(
                                         items,
                                     );
                                     *top_hover.borrow_mut() = Some(menu);
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                            notify_overlay_views(cx);
                                 }
                             }
                         })
@@ -583,7 +585,8 @@ pub fn render_menu_bar_overlay(
                         ui_button("tb-play", "Play", ButtonVariant::Primary, ButtonSize::Xs, Some(Icon::Play))
                             .on_click(move |_, _, cx| {
                                 eng_play.borrow().scene_play();
-                                cx.refresh_windows();
+                                notify_editor_views(EditorViewKind::Workspace, cx);
+                            notify_overlay_views(cx);
                             })
                             .with_tooltip("tb-play", "Play Scene in Runtime Mode"),
                     )
@@ -591,7 +594,8 @@ pub fn render_menu_bar_overlay(
                         ui_button("tb-simulate", "Simulate", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::Activity))
                             .on_click(move |_, _, cx| {
                                 eng_sim.borrow().scene_simulate();
-                                cx.refresh_windows();
+                                notify_editor_views(EditorViewKind::Workspace, cx);
+                            notify_overlay_views(cx);
                             })
                             .with_tooltip("tb-simulate", "Simulate Physics & Scripts in Editor Viewport"),
                     )
@@ -617,7 +621,8 @@ pub fn render_menu_bar_overlay(
                             .hover(|s| s.bg(c(BTN_HOVER)))
                             .on_click(move |_, _, cx| {
                                 eng_pause.borrow().scene_pause();
-                                cx.refresh_windows();
+                                notify_editor_views(EditorViewKind::Workspace, cx);
+                            notify_overlay_views(cx);
                             })
                             .child(lucide_icon(
                                 Icon::Pause,
@@ -635,7 +640,8 @@ pub fn render_menu_bar_overlay(
                         ui_button("tb-step", "Step", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::SkipForward))
                             .on_click(move |_, _, cx| {
                                 eng_step.borrow().scene_step();
-                                cx.refresh_windows();
+                                notify_editor_views(EditorViewKind::Workspace, cx);
+                            notify_overlay_views(cx);
                             })
                             .with_tooltip("tb-step", "Step One Frame Forward"),
                     )
@@ -643,7 +649,8 @@ pub fn render_menu_bar_overlay(
                         ui_button("tb-stop", "Stop", ButtonVariant::Destructive, ButtonSize::Xs, Some(Icon::Square))
                             .on_click(move |_, _, cx| {
                                 eng_stop.borrow().scene_stop();
-                                cx.refresh_windows();
+                                notify_editor_views(EditorViewKind::Workspace, cx);
+                            notify_overlay_views(cx);
                             })
                             .with_tooltip("tb-stop", "Stop Play / Simulate and Restore Scene"),
                     )

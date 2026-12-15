@@ -286,6 +286,7 @@ impl GameViewportPanel {
                                         PopoverPlacement::BottomEnd,
                                         items,
                                     );
+                                    crate::ui::overlay::notify_overlay_views(cx);
                                     cx.notify();
                                 })),
                             )

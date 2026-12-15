@@ -13,6 +13,7 @@ use crate::ui::controls::{
     ButtonSize, ButtonVariant, collapsible_card, ui_badge, ui_button,
 };
 use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::overlay::{EditorViewKind, notify_editor_views};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
@@ -324,7 +325,7 @@ impl NetworkPanel {
                                             let eng = self.engine.clone();
                                             move |next, cx| {
                                                 eng.borrow().network_set_simulation(next, sim_loss, 0.0);
-                                                cx.refresh_windows();
+                                                notify_editor_views(EditorViewKind::Workspace, cx);
                                             }
                                         },
                                     )),
@@ -348,7 +349,7 @@ impl NetworkPanel {
                                             let eng = self.engine.clone();
                                             move |next, cx| {
                                                 eng.borrow().network_set_simulation(sim_lag, next, 0.0);
-                                                cx.refresh_windows();
+                                                notify_editor_views(EditorViewKind::Workspace, cx);
                                             }
                                         },
                                     )),

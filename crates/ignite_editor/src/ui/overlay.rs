@@ -1,11 +1,11 @@
 #![allow(dead_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Entity, IntoElement, MouseButton, ParentElement, Pixels, Point, Size,
-    Styled, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, Entity, EntityId, IntoElement, MouseButton, ParentElement,
+    Pixels, Point, Render, Size, Styled, Window, div, prelude::*, px,
 };
 
 use crate::ui::color_picker::ColorPickerPopover;
@@ -18,6 +18,115 @@ use crate::ui::popover::{
 use crate::ui::theme::{
     ACCENT_CAMERA, POPOVER_BG, RADIUS_MD, TEXT, c, font_xs, shadow_popover,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorViewKind {
+    Overlay,
+    Workspace,
+    Hierarchy,
+    Inspector,
+    Viewport,
+    ContentBrowser,
+    AssetRegistry,
+    Console,
+    SceneRenderer,
+    FloatingWindow,
+}
+
+thread_local! {
+    static REGISTERED_VIEWS: RefCell<Vec<(EditorViewKind, EntityId)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn register_editor_view(kind: EditorViewKind, id: EntityId) {
+    REGISTERED_VIEWS.with(|cell| {
+        let mut list = cell.borrow_mut();
+        if !list.iter().any(|&(k, eid)| k == kind && eid == id) {
+            list.push((kind, id));
+        }
+    });
+}
+
+pub fn unregister_editor_view(kind: EditorViewKind, id: EntityId) {
+    REGISTERED_VIEWS.with(|cell| {
+        cell.borrow_mut().retain(|&(k, eid)| !(k == kind && eid == id));
+    });
+}
+
+pub fn notify_editor_views(kind: EditorViewKind, cx: &mut App) {
+    let ids: Vec<EntityId> = REGISTERED_VIEWS.with(|cell| {
+        cell.borrow()
+            .iter()
+            .filter_map(|&(k, id)| if k == kind { Some(id) } else { None })
+            .collect()
+    });
+    for id in ids {
+        cx.notify(id);
+    }
+}
+
+pub fn notify_overlay_views(cx: &mut App) {
+    notify_editor_views(EditorViewKind::Overlay, cx);
+}
+
+pub fn notify_selection_views(cx: &mut App) {
+    notify_editor_views(EditorViewKind::Hierarchy, cx);
+    notify_editor_views(EditorViewKind::Inspector, cx);
+    notify_editor_views(EditorViewKind::FloatingWindow, cx);
+}
+
+pub fn notify_scene_views(cx: &mut App) {
+    notify_editor_views(EditorViewKind::Workspace, cx);
+    notify_editor_views(EditorViewKind::Hierarchy, cx);
+    notify_editor_views(EditorViewKind::Inspector, cx);
+    notify_editor_views(EditorViewKind::Viewport, cx);
+    notify_editor_views(EditorViewKind::FloatingWindow, cx);
+}
+
+pub struct OverlayLayerView {
+    entity_id: EntityId,
+    overlay: Rc<RefCell<OverlayState>>,
+    main_window: bool,
+    has_floating_windows: Rc<Cell<bool>>,
+}
+
+impl OverlayLayerView {
+    pub fn new(
+        overlay: Rc<RefCell<OverlayState>>,
+        main_window: bool,
+        has_floating_windows: Rc<Cell<bool>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let entity_id = cx.entity_id();
+        register_editor_view(EditorViewKind::Overlay, entity_id);
+        Self {
+            entity_id,
+            overlay,
+            main_window,
+            has_floating_windows,
+        }
+    }
+}
+
+impl Drop for OverlayLayerView {
+    fn drop(&mut self) {
+        unregister_editor_view(EditorViewKind::Overlay, self.entity_id);
+    }
+}
+
+impl Render for OverlayLayerView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let should_show = if self.main_window {
+            !self.has_floating_windows.get() || window.is_window_active()
+        } else {
+            window.is_window_active()
+        };
+        if !should_show {
+            return div().into_any_element();
+        }
+        render_overlay_layer(&self.overlay, window.viewport_size(), window, cx)
+            .unwrap_or_else(|| div().into_any_element())
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct DragGhostState {
@@ -38,15 +147,21 @@ pub struct OverlayState {
     pub drag_ghost: Option<DragGhostState>,
     pub pending_reveal_asset: Option<u64>,
     pub pending_open_timeline: bool,
+    pub revision: u64,
 }
 
 impl OverlayState {
+    fn bump(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     pub fn open_context_menu(&mut self, anchor: Point<Pixels>, items: Vec<MenuItem>) {
         crate::ui::tooltip::clear_tooltip();
         self.color_picker = None;
         self.color_picker_anchor = None;
         self.anchored_popover = None;
         self.context_menu = Some(ContextMenuState::new(anchor, items));
+        self.bump();
     }
 
     pub fn open_anchored_menu(
@@ -60,6 +175,7 @@ impl OverlayState {
         self.color_picker_anchor = None;
         self.anchored_popover = None;
         self.context_menu = Some(ContextMenuState::anchored(trigger, placement, items));
+        self.bump();
     }
 
     pub fn open_anchored_popover(&mut self, popover: AnchoredPopoverState) {
@@ -68,14 +184,17 @@ impl OverlayState {
         self.color_picker = None;
         self.color_picker_anchor = None;
         self.anchored_popover = Some(popover);
+        self.bump();
     }
 
     pub fn close_anchored_popover(&mut self) {
         self.anchored_popover = None;
+        self.bump();
     }
 
     pub fn close_context_menu(&mut self) {
         self.context_menu = None;
+        self.bump();
     }
 
     pub fn open_modal(&mut self, modal: ModalState) {
@@ -84,10 +203,12 @@ impl OverlayState {
         self.color_picker = None;
         self.color_picker_anchor = None;
         self.modal = Some(modal);
+        self.bump();
     }
 
     pub fn close_modal(&mut self) {
         self.modal = None;
+        self.bump();
     }
 
     pub fn open_color_picker(
@@ -103,11 +224,13 @@ impl OverlayState {
         let picker = cx.new(|cx| ColorPickerPopover::new(initial, with_alpha, on_change, cx));
         self.color_picker = Some(picker);
         self.color_picker_anchor = Some(anchor);
+        self.bump();
     }
 
     pub fn close_color_picker(&mut self) {
         self.color_picker = None;
         self.color_picker_anchor = None;
+        self.bump();
     }
 
     pub fn dismiss_popovers(&mut self) {
@@ -115,24 +238,29 @@ impl OverlayState {
         self.anchored_popover = None;
         self.color_picker = None;
         self.color_picker_anchor = None;
+        self.bump();
     }
 
     pub fn dismiss_top(&mut self) -> bool {
         if self.context_menu.is_some() {
             self.context_menu = None;
+            self.bump();
             return true;
         }
         if self.anchored_popover.is_some() {
             self.anchored_popover = None;
+            self.bump();
             return true;
         }
         if self.color_picker.is_some() {
             self.color_picker = None;
             self.color_picker_anchor = None;
+            self.bump();
             return true;
         }
         if self.modal.is_some() {
             self.modal = None;
+            self.bump();
             return true;
         }
         false
@@ -178,7 +306,7 @@ pub fn render_overlay_layer(
             modal,
             Rc::new(move |_, cx| {
                 ov_close.borrow_mut().close_modal();
-                cx.refresh_windows();
+                notify_overlay_views(cx);
             }),
             window,
             cx,
@@ -196,7 +324,7 @@ pub fn render_overlay_layer(
                 .inset_0()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     ov_close.borrow_mut().close_color_picker();
-                    cx.refresh_windows();
+                    notify_overlay_views(cx);
                 })
                 .into_any_element(),
         );
@@ -230,11 +358,11 @@ pub fn render_overlay_layer(
                 .inset_0()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     ov_backdrop_l.borrow_mut().close_anchored_popover();
-                    cx.refresh_windows();
+                    notify_overlay_views(cx);
                 })
                 .on_mouse_down(MouseButton::Right, move |_, _, cx| {
                     ov_backdrop_r.borrow_mut().close_anchored_popover();
-                    cx.refresh_windows();
+                    notify_overlay_views(cx);
                 })
                 .into_any_element(),
         );
@@ -267,11 +395,11 @@ pub fn render_overlay_layer(
                 .inset_0()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     ov_backdrop_l.borrow_mut().close_context_menu();
-                    cx.refresh_windows();
+                    notify_overlay_views(cx);
                 })
                 .on_mouse_down(MouseButton::Right, move |_, _, cx| {
                     ov_backdrop_r.borrow_mut().close_context_menu();
-                    cx.refresh_windows();
+                    notify_overlay_views(cx);
                 })
                 .into_any_element(),
         );
@@ -283,13 +411,13 @@ pub fn render_overlay_layer(
             viewport,
             Rc::new(move |_, cx| {
                 ov_close.borrow_mut().close_context_menu();
-                cx.refresh_windows();
+                notify_overlay_views(cx);
             }),
             Rc::new(move |path, _, cx| {
                 if let Some(m) = &mut ov_path.borrow_mut().context_menu {
                     if m.open_path != path {
                         m.open_path = path;
-                        cx.refresh_windows();
+                        notify_overlay_views(cx);
                     }
                 }
             }),

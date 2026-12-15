@@ -9,6 +9,7 @@ use crate::engine::EngineBridge;
 use crate::panels::inspector::InspectorTarget;
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::overlay::{EditorViewKind, notify_editor_views, notify_scene_views};
 use crate::ui::theme::{
     BORDER_SUBTLE, FONT_UI, HEADER_BG, PRIMARY_BG, RADIUS_SM, STATUS_SUCCESS, STATUS_WARNING,
     SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
@@ -185,7 +186,7 @@ fn render_status_bar_from_snapshot(
                 if let Some(uid) = eng.borrow_mut().create_entity_preset(preset, 0) {
                     *tgt.borrow_mut() = InspectorTarget::Entity(uid);
                 }
-                cx.refresh_windows();
+                notify_scene_views(cx);
             })
             .with_tooltip(id, tip)
     };
@@ -312,7 +313,7 @@ fn render_status_bar_from_snapshot(
                         ui_button("sb-gi-cancel", "Cancel", ButtonVariant::Destructive, ButtonSize::Xs, Some(Icon::X))
                             .on_click(move |_, _, cx| {
                                 eng_cancel.borrow().cancel_gi_bake();
-                                cx.refresh_windows();
+                                notify_editor_views(EditorViewKind::Workspace, cx);
                             }),
                     )
                 })
@@ -322,7 +323,7 @@ fn render_status_bar_from_snapshot(
                             ui_button("sb-gi-bake", "Bake GI", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::Sun))
                                 .on_click(move |_, _, cx| {
                                     eng_bake.borrow().start_gi_bake();
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
                                 })
                                 .with_tooltip("sb-gi-bake", "Bake Global Illumination Light Probes"),
                         )

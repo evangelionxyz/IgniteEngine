@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle, Styled,
-    Window,
+    div, prelude::*, px, AnyElement, App, Context, Entity, EntityId, FocusHandle, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
+    ScrollHandle, Styled, Window,
 };
 use serde_json::Value;
 
@@ -29,7 +29,10 @@ use crate::ui::icons::{lucide_icon, Icon};
 use crate::ui::numeric_input::{
     format_compact_float, render_axis_tag, render_numeric_box, InlineNumericEditor,
 };
-use crate::ui::overlay::OverlayState;
+use crate::ui::overlay::{
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
+    register_editor_view, unregister_editor_view,
+};
 use crate::ui::scrollbar::{scroll_area, AxisMode};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
@@ -58,6 +61,7 @@ struct ActiveScrub {
 }
 
 pub struct InspectorPanel {
+    entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
@@ -72,6 +76,10 @@ pub struct InspectorPanel {
     active_scrub: Rc<RefCell<Option<ActiveScrub>>>,
     numeric_editor: Rc<RefCell<Option<(String, Entity<InlineNumericEditor>)>>>,
     name_input: Option<(u64, String, Entity<TextInput>)>,
+    cached_comp_key: Option<(u64, u64, u64)>,
+    cached_extra_comps: Vec<Value>,
+    cached_ext_json: Rc<RefCell<HashMap<(u64, i32), Value>>>,
+    cached_asset_meta: RefCell<Option<(PathBuf, String)>>,
 }
 
 impl InspectorPanel {
@@ -80,6 +88,7 @@ impl InspectorPanel {
         inspector_target: Rc<RefCell<InspectorTarget>>,
     ) -> Self {
         Self {
+            entity_id: None,
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
@@ -94,6 +103,10 @@ impl InspectorPanel {
             active_scrub: Rc::new(RefCell::new(None)),
             numeric_editor: Rc::new(RefCell::new(None)),
             name_input: None,
+            cached_comp_key: None,
+            cached_extra_comps: Vec::new(),
+            cached_ext_json: Rc::new(RefCell::new(HashMap::new())),
+            cached_asset_meta: RefCell::new(None),
         }
     }
 
@@ -153,7 +166,7 @@ impl InspectorPanel {
             if scrub.did_drag {
                 let next = scrub.start_val + dx * scrub.step;
                 (scrub.apply)(next);
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Inspector, cx);
             }
         }
     }
@@ -177,7 +190,7 @@ impl InspectorPanel {
                 });
                 *self.numeric_editor.borrow_mut() = Some((key, ent));
             }
-            cx.refresh_windows();
+            notify_editor_views(EditorViewKind::Inspector, cx);
             return true;
         }
         false
@@ -223,7 +236,7 @@ impl InspectorPanel {
                     let clean = val.trim();
                     if !clean.is_empty() {
                         eng.borrow().rename_entity(uuid, clean);
-                        cx.refresh_windows();
+                        notify_scene_views(cx);
                     }
                 })
         });
@@ -336,7 +349,7 @@ impl InspectorPanel {
                     if scrub.did_drag {
                         let next = scrub.start_val + dx * scrub.step;
                         (scrub.apply)(next);
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     }
                 }
             })
@@ -421,17 +434,31 @@ impl InspectorPanel {
             .unwrap_or_default();
         let size_str = if is_dir {
             "Folder".to_string()
-        } else if let Ok(meta) = std::fs::metadata(path) {
-            let b = meta.len();
-            if b < 1024 {
-                format!("{b} B")
-            } else if b < 1024 * 1024 {
-                format!("{:.1} KB", b as f64 / 1024.0)
-            } else {
-                format!("{:.2} MB", b as f64 / (1024.0 * 1024.0))
-            }
         } else {
-            "Unknown".to_string()
+            let cached = self
+                .cached_asset_meta
+                .borrow()
+                .as_ref()
+                .filter(|(p, _)| p == path)
+                .map(|(_, s)| s.clone());
+            if let Some(s) = cached {
+                s
+            } else {
+                let s = if let Ok(meta) = std::fs::metadata(path) {
+                    let b = meta.len();
+                    if b < 1024 {
+                        format!("{b} B")
+                    } else if b < 1024 * 1024 {
+                        format!("{:.1} KB", b as f64 / 1024.0)
+                    } else {
+                        format!("{:.2} MB", b as f64 / (1024.0 * 1024.0))
+                    }
+                } else {
+                    "Unknown".to_string()
+                };
+                *self.cached_asset_meta.borrow_mut() = Some((path.clone(), s.clone()));
+                s
+            }
         };
         let type_label = if is_dir {
             "Directory".to_string()
@@ -533,7 +560,7 @@ impl InspectorPanel {
         let is_folder = !node.children.is_empty() && node.components.len() <= 1;
         let subtree_count = count_entities_in_tree(&node.children);
 
-        // Merge serialized components with any dynamically added C++ components
+        // Merge serialized components with any dynamically added C++ components (cached per entity+revision+epoch)
         let mut all_comps = node.components.clone();
         let existing_types: HashSet<String> = all_comps
             .iter()
@@ -541,14 +568,21 @@ impl InspectorPanel {
             .collect();
         {
             let eng = self.engine.borrow();
-            for &(ctype, dname, cid) in ALL_INSPECTABLE_COMPONENTS {
-                if !existing_types.contains(ctype) && eng.has_component(uuid, cid) {
-                    all_comps.push(serde_json::json!({
-                        "type": ctype,
-                        "displayName": dname,
-                    }));
+            let key = (uuid, eng.scene_revision(), eng.component_cache_epoch());
+            if self.cached_comp_key != Some(key) {
+                self.cached_comp_key = Some(key);
+                self.cached_ext_json.borrow_mut().clear();
+                self.cached_extra_comps.clear();
+                for &(ctype, dname, cid) in ALL_INSPECTABLE_COMPONENTS {
+                    if !existing_types.contains(ctype) && eng.has_component(uuid, cid) {
+                        self.cached_extra_comps.push(serde_json::json!({
+                            "type": ctype,
+                            "displayName": dname,
+                        }));
+                    }
                 }
             }
+            all_comps.extend(self.cached_extra_comps.iter().cloned());
         }
 
         let (add_search_el, add_query) = if self.show_add_component {
@@ -613,7 +647,7 @@ impl InspectorPanel {
                                 if eng_ungrp.borrow_mut().ungroup_folder(uuid) {
                                     *tgt_ungrp.borrow_mut() = InspectorTarget::None;
                                 }
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             }),
                         ),
                 )
@@ -642,7 +676,7 @@ impl InspectorPanel {
                                 is_active,
                                 move |_, cx| {
                                     eng_active.borrow().set_entity_active(uuid, !is_active);
-                                    cx.refresh_windows();
+                                    notify_scene_views(cx);
                                 },
                             )
                         ),
@@ -897,13 +931,13 @@ impl InspectorPanel {
                     MenuItem::Separator,
                     MenuItem::action("Remove Component", move |_, cx| {
                         eng_rm.borrow().remove_component(uuid, comp_type_id);
-                        cx.refresh_windows();
+                        notify_scene_views(cx);
                     })
                     .with_icon(Icon::Trash2, None)
                     .destructive(),
                 ];
                 ov.borrow_mut().open_context_menu(pos, items);
-                cx.refresh_windows();
+                notify_overlay_views(cx);
             }))
         } else {
             None
@@ -2077,9 +2111,13 @@ impl InspectorPanel {
                     .into_any_element()
             }
             _ => {
-                if let Some(ext) =
-                    render_extended_component_body(&self.engine, &self.overlay, uuid, comp_type)
-                {
+                if let Some(ext) = render_extended_component_body(
+                    &self.engine,
+                    &self.overlay,
+                    &self.cached_ext_json,
+                    uuid,
+                    comp_type,
+                ) {
                     return ext;
                 }
                 let mut rows = Vec::new();
@@ -2275,7 +2313,7 @@ impl InspectorPanel {
             .gap(px(1.0))
             .child(render_axis_tag(axis_label, axis_hex, move |_, cx| {
                 apply_reset(default_val);
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Inspector, cx);
             }))
             .child(num_el)
             .into_any_element()
@@ -2345,7 +2383,7 @@ impl InspectorPanel {
                             });
                             if finished {
                                 *ed_ref_kd.borrow_mut() = None;
-                                cx.refresh_windows();
+                                notify_editor_views(EditorViewKind::Inspector, cx);
                             }
                         });
                     (true, info, fh, Some(kd))
@@ -2426,12 +2464,13 @@ impl InspectorPanel {
                             pos,
                             color,
                             with_alpha,
-                            Rc::new(move |next_rgba, _| {
+                            Rc::new(move |next_rgba, cx| {
                                 apply_cb(next_rgba);
+                                notify_editor_views(EditorViewKind::Inspector, cx);
                             }),
                             cx,
                         );
-                        cx.refresh_windows();
+                        notify_overlay_views(cx);
                     })),
             )
             .into_any_element()
@@ -2456,7 +2495,7 @@ impl InspectorPanel {
             )
             .child(ui_switch(id, current, move |_, cx| {
                 apply(!current);
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Inspector, cx);
             }))
             .into_any_element()
     }
@@ -2663,8 +2702,21 @@ fn _unused_import_guard() {
     let _ = AXIS_W;
 }
 
+impl Drop for InspectorPanel {
+    fn drop(&mut self) {
+        if let Some(id) = self.entity_id {
+            unregister_editor_view(EditorViewKind::Inspector, id);
+        }
+    }
+}
+
 impl gpui::Render for InspectorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.entity_id.is_none() {
+            let id = cx.entity_id();
+            self.entity_id = Some(id);
+            register_editor_view(EditorViewKind::Inspector, id);
+        }
         let selected_uuid = self.engine.borrow().selected_entity;
         let hierarchy_rc = self.hierarchy_cache.clone();
         let ae_rc = self.asset_editors.clone();

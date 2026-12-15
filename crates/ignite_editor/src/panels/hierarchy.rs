@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Styled, Window,
-    div, prelude::*, px,
+    App, Context, Entity, EntityId, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Styled,
+    Window, div, prelude::*, px,
 };
 
 use crate::engine::{EngineBridge, HierarchyNodeJson, count_entities_in_tree};
@@ -15,7 +15,10 @@ use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
-use crate::ui::overlay::OverlayState;
+use crate::ui::overlay::{
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
+    notify_selection_views, register_editor_view, unregister_editor_view,
+};
 use crate::ui::popover::{
     PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, new_trigger_bounds_map,
     track_trigger_bounds,
@@ -52,7 +55,7 @@ fn build_create_submenu(
             if let Some(id) = eng.borrow_mut().create_entity_preset(preset, parent_uid) {
                 *tgt.borrow_mut() = InspectorTarget::Entity(id);
             }
-            cx.refresh_windows();
+            notify_scene_views(cx);
         })
         .with_icon(icon, None)
     };
@@ -116,6 +119,7 @@ fn build_create_submenu(
 }
 
 pub struct HierarchyPanel {
+    entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
@@ -133,6 +137,7 @@ impl HierarchyPanel {
         inspector_target: Rc<RefCell<InspectorTarget>>,
     ) -> Self {
         Self {
+            entity_id: None,
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
@@ -192,14 +197,15 @@ impl HierarchyPanel {
                 let trimmed = new_name.trim();
                 if !trimmed.is_empty() {
                     engine.borrow().rename_entity(uid, trimmed);
-                    cx.refresh_windows();
+                    notify_scene_views(cx);
                 }
+                notify_overlay_views(cx);
             },
             window,
             cx,
         );
         overlay.borrow_mut().open_modal(modal);
-        cx.refresh_windows();
+        notify_overlay_views(cx);
     }
 
     pub fn render_panel(
@@ -209,6 +215,11 @@ impl HierarchyPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        if self.entity_id.is_none() {
+            let id = cx.entity_id();
+            self.entity_id = Some(id);
+            register_editor_view(EditorViewKind::Hierarchy, id);
+        }
         if selected_uuid != self.last_synced_selection {
             self.last_synced_selection = selected_uuid;
             let mut st = self.tree_state.borrow_mut();
@@ -293,24 +304,25 @@ impl HierarchyPanel {
                     eng_select.borrow_mut().select_entities(&selected_vec);
                     *tgt_select.borrow_mut() = InspectorTarget::Entity(uid);
                 }
-                cx.refresh_windows();
+                notify_selection_views(cx);
             }),
             on_toggle_collapse: Rc::new(move |uid, _, cx| {
                 let mut st = st_collapse.borrow_mut();
                 if !st.collapsed.remove(&uid) {
                     st.collapsed.insert(uid);
                 }
-                cx.refresh_windows();
+                drop(st);
+                notify_editor_views(EditorViewKind::Hierarchy, cx);
             }),
             on_toggle_visibility: Some(Rc::new(move |uid, _, cx| {
                 let cur_active = meta_vis.get(&uid).map(|m| m.is_active).unwrap_or(true);
                 eng_vis.borrow().set_entity_active(uid, !cur_active);
-                cx.refresh_windows();
+                notify_scene_views(cx);
             })),
             on_activate: Rc::new(move |uid, _, cx| {
                 eng_focus.borrow_mut().select_entity(Some(uid));
                 let _ = eng_focus.borrow().focus_selected_entity();
-                cx.refresh_windows();
+                notify_selection_views(cx);
             }),
             on_context_menu: Rc::new(move |opt_uid, pos, window, cx| {
                 let eng = eng_ctx.clone();
@@ -358,7 +370,7 @@ impl HierarchyPanel {
                             if let Some(id) = e_fld.borrow_mut().create_folder(uid, "Folder") {
                                 *t_fld.borrow_mut() = InspectorTarget::Entity(id);
                             }
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::FolderPlus, None),
                         MenuItem::Separator,
@@ -366,7 +378,7 @@ impl HierarchyPanel {
                             if let Some(id) = e_grp.borrow_mut().group_in_folder(&grp_ids) {
                                 *t_grp.borrow_mut() = InspectorTarget::Entity(id);
                             }
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::FolderPlus, Some(ACCENT_FOLDER)),
                     ];
@@ -377,7 +389,7 @@ impl HierarchyPanel {
                                 if e_ungrp.borrow_mut().ungroup_folder(uid) {
                                     *t_ungrp.borrow_mut() = InspectorTarget::None;
                                 }
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             })
                             .with_icon(Icon::FolderOpen, Some(ACCENT_FOLDER)),
                         );
@@ -386,7 +398,7 @@ impl HierarchyPanel {
                         list.push(
                             MenuItem::action("Extract Mesh Parts", move |_, cx| {
                                 e_ext.borrow().extract_mesh_parts(uid);
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             })
                             .with_icon(Icon::Layers, Some(ACCENT_MESH)),
                         );
@@ -396,7 +408,7 @@ impl HierarchyPanel {
                         MenuItem::action("Create Prefab from Entity", move |_, cx| {
                             let dest = e_p_create.borrow().project_asset_directory().unwrap_or_default();
                             let _ = e_p_create.borrow().create_prefab_from_entity(uid, &dest);
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::Package, Some(ACCENT_PREFAB)),
                     ];
@@ -404,21 +416,21 @@ impl HierarchyPanel {
                         prefab_items.push(
                             MenuItem::action("Apply Changes to Prefab", move |_, cx| {
                                 e_p_apply.borrow().apply_prefab(uid);
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             })
                             .with_icon(Icon::Check, Some(ACCENT_PREFAB)),
                         );
                         prefab_items.push(
                             MenuItem::action("Revert to Prefab", move |_, cx| {
                                 e_p_rev.borrow().revert_prefab(uid);
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             })
                             .with_icon(Icon::RefreshCw, None),
                         );
                         prefab_items.push(
                             MenuItem::action("Unpack Prefab", move |_, cx| {
                                 e_p_unp.borrow().unpack_prefab(uid);
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             })
                             .with_icon(Icon::Trash2, None),
                         );
@@ -430,7 +442,7 @@ impl HierarchyPanel {
                             if let Some(id) = e_dup.borrow_mut().duplicate_entity(uid) {
                                 *t_dup.borrow_mut() = InspectorTarget::Entity(id);
                             }
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::Copy, None)
                         .with_shortcut("Ctrl+D"),
@@ -451,7 +463,7 @@ impl HierarchyPanel {
                     );
                     list.push(MenuItem::toggle("Active", is_active, move |_, cx| {
                         e_act.borrow().set_entity_active(uid, !is_active);
-                        cx.refresh_windows();
+                        notify_scene_views(cx);
                     }));
                     list.push(MenuItem::Separator);
                     list.push(
@@ -459,7 +471,7 @@ impl HierarchyPanel {
                             if e_del.borrow_mut().delete_entity(uid) {
                                 *t_del.borrow_mut() = InspectorTarget::None;
                             }
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::Trash2, None)
                         .with_shortcut("Del")
@@ -476,7 +488,7 @@ impl HierarchyPanel {
                             if let Some(id) = e_fld.borrow_mut().create_folder(0, "Folder") {
                                 *t_fld.borrow_mut() = InspectorTarget::Entity(id);
                             }
-                            cx.refresh_windows();
+                            notify_scene_views(cx);
                         })
                         .with_icon(Icon::FolderPlus, None),
                     );
@@ -485,7 +497,7 @@ impl HierarchyPanel {
 
                 let _ = window;
                 ov.borrow_mut().open_context_menu(pos, items);
-                cx.refresh_windows();
+                notify_overlay_views(cx);
             }),
             on_drop: Some(Rc::new(move |dragged_ids, target_uid, drop_pos, _, cx| {
                 let drop_code = match drop_pos {
@@ -495,11 +507,11 @@ impl HierarchyPanel {
                 };
                 let eng = eng_drop.borrow();
                 eng.reorder_batch_relative_to(&dragged_ids, target_uid, drop_code);
-                cx.refresh_windows();
+                notify_scene_views(cx);
             })),
             on_drop_root: Some(Rc::new(move |dragged_ids, _, cx| {
                 eng_root.borrow().move_entities_to_root(&dragged_ids);
-                cx.refresh_windows();
+                notify_scene_views(cx);
             })),
             on_rename_commit: None,
             on_rename_cancel: None,
@@ -556,7 +568,7 @@ impl HierarchyPanel {
                             eng.delete_entity(uid);
                         }
                         *tgt_key.borrow_mut() = InspectorTarget::None;
-                        cx.refresh_windows();
+                        notify_scene_views(cx);
                     }
                 }
             })
@@ -774,6 +786,14 @@ fn flatten_tree(
                 out,
                 meta,
             );
+        }
+    }
+}
+
+impl Drop for HierarchyPanel {
+    fn drop(&mut self) {
+        if let Some(id) = self.entity_id {
+            unregister_editor_view(EditorViewKind::Hierarchy, id);
         }
     }
 }

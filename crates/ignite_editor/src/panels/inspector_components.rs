@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{AnyElement, App, ElementId, ParentElement, Styled, div, prelude::*, px};
@@ -12,7 +13,9 @@ use crate::ui::controls::{
 };
 use crate::ui::icons::Icon;
 use crate::ui::numeric_input::render_axis_tag;
-use crate::ui::overlay::OverlayState;
+use crate::ui::overlay::{
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
+};
 use crate::ui::theme::{
     AXIS_X, AXIS_Y, AXIS_Z, BTN_BG, BTN_HOVER, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, TEXT,
     TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
@@ -68,33 +71,51 @@ pub const ALL_INSPECTABLE_COMPONENTS: &[(&str, &str, i32)] = &[
 pub fn render_extended_component_body(
     engine: &Rc<RefCell<EngineBridge>>,
     overlay: &Rc<RefCell<OverlayState>>,
+    ext_cache: &Rc<RefCell<HashMap<(u64, i32), Value>>>,
     uuid: u64,
     comp_type: &str,
 ) -> Option<AnyElement> {
     let cid = comp_type_from_str(comp_type)?;
-    let j = engine.borrow().component_get_json(uuid, cid);
+    let j = {
+        let cached = ext_cache.borrow().get(&(uuid, cid)).cloned();
+        if let Some(v) = cached {
+            v
+        } else {
+            let v = engine.borrow().component_get_json(uuid, cid);
+            ext_cache.borrow_mut().insert((uuid, cid), v.clone());
+            v
+        }
+    };
     if !j.is_object() {
         return None;
     }
 
+    let set_field = {
+        let eng = engine.clone();
+        let cache = ext_cache.clone();
+        move |payload: serde_json::Value, cx: &mut App| {
+            eng.borrow().component_set_json(uuid, cid, &payload);
+            cache.borrow_mut().remove(&(uuid, cid));
+            notify_editor_views(EditorViewKind::Inspector, cx);
+        }
+    };
+
     let sw = |key: &'static str, label: &'static str| {
         let cur = j.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
-        let eng = engine.clone();
+        let sf = set_field.clone();
         bool_row(
             format!("{uuid}-{cid}-{key}"),
             label,
             cur,
             move |next, cx| {
-                eng.borrow()
-                    .component_set_json(uuid, cid, &serde_json::json!({ key: next }));
-                cx.refresh_windows();
+                sf(serde_json::json!({ key: next }), cx);
             },
         )
     };
 
     let flt = |key: &'static str, label: &'static str, step: f32, min_v: f32, max_v: f32| {
         let cur = j.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-        let eng = engine.clone();
+        let sf = set_field.clone();
         step_f32_row(
             format!("{uuid}-{cid}-{key}"),
             label,
@@ -103,16 +124,14 @@ pub fn render_extended_component_body(
             min_v,
             max_v,
             move |next, cx| {
-                eng.borrow()
-                    .component_set_json(uuid, cid, &serde_json::json!({ key: next }));
-                cx.refresh_windows();
+                sf(serde_json::json!({ key: next }), cx);
             },
         )
     };
 
     let int_r = |key: &'static str, label: &'static str, step: i64, min_v: i64, max_v: i64| {
         let cur = j.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
-        let eng = engine.clone();
+        let sf = set_field.clone();
         step_i64_row(
             format!("{uuid}-{cid}-{key}"),
             label,
@@ -121,26 +140,23 @@ pub fn render_extended_component_body(
             min_v,
             max_v,
             move |next, cx| {
-                eng.borrow()
-                    .component_set_json(uuid, cid, &serde_json::json!({ key: next }));
-                cx.refresh_windows();
+                sf(serde_json::json!({ key: next }), cx);
             },
         )
     };
 
     let v3 = |key: &'static str, label: &'static str, step: f32| {
         let arr = extract_vec3(&j, key, [0.0, 0.0, 0.0]);
-        let eng = engine.clone();
+        let sf = set_field.clone();
         vec3_row(format!("{uuid}-{cid}-{key}"), label, arr, step, move |next, cx| {
-            eng.borrow()
-                .component_set_json(uuid, cid, &serde_json::json!({ key: next }));
-            cx.refresh_windows();
+            sf(serde_json::json!({ key: next }), cx);
         })
     };
 
     let col = |key: &'static str, label: &'static str| {
         let rgba = extract_vec4(&j, key, [1.0, 1.0, 1.0, 1.0]);
         let eng = engine.clone();
+        let cache = ext_cache.clone();
         let ov = overlay.clone();
         div()
             .h(px(22.0))
@@ -154,6 +170,7 @@ pub fn render_extended_component_body(
                 rgba,
                 move |pos, _, cx| {
                     let eng_c = eng.clone();
+                    let cache_c = cache.clone();
                     ov.borrow_mut().open_color_picker(
                         pos,
                         rgba,
@@ -164,11 +181,12 @@ pub fn render_extended_component_body(
                                 cid,
                                 &serde_json::json!({ key: next_rgba }),
                             );
-                            cx.refresh_windows();
+                            cache_c.borrow_mut().remove(&(uuid, cid));
+                            notify_editor_views(EditorViewKind::Inspector, cx);
                         }),
                         cx,
                     );
-                    cx.refresh_windows();
+                    notify_overlay_views(cx);
                 },
             ))
             .into_any_element()
@@ -188,6 +206,7 @@ pub fn render_extended_component_body(
 
     let act_btn = |id: &'static str, lbl: &'static str, act: &'static str, ico: Icon| {
         let eng = engine.clone();
+        let cache = ext_cache.clone();
         ui_button(
             ElementId::Name(format!("{uuid}-{cid}-{id}").into()),
             lbl,
@@ -198,7 +217,8 @@ pub fn render_extended_component_body(
         .on_click(move |_, _, cx| {
             eng.borrow()
                 .component_action(uuid, cid, act, &serde_json::json!({}));
-            cx.refresh_windows();
+            cache.borrow_mut().remove(&(uuid, cid));
+            notify_editor_views(EditorViewKind::Inspector, cx);
         })
         .into_any_element()
     };
@@ -220,7 +240,7 @@ pub fn render_extended_component_body(
                     move |idx, cx| {
                         eng.borrow()
                             .component_set_json(uuid, cid, &serde_json::json!({ "mobility": idx }));
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
                 .child(sw("castShadow", "Cast Shadow"))
@@ -243,7 +263,7 @@ pub fn render_extended_component_body(
                 move |new_h, cx| {
                     eng.borrow()
                         .component_set_json(uuid, cid, &serde_json::json!({ "placeHolder": new_h }));
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Inspector, cx);
                 },
             )
         }
@@ -264,7 +284,7 @@ pub fn render_extended_component_body(
                         cid,
                         &serde_json::json!({ "widgetHandle": new_h }),
                     );
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Inspector, cx);
                 },
             )
         }
@@ -286,7 +306,7 @@ pub fn render_extended_component_body(
                     move |new_h, cx| {
                         eng.borrow()
                             .component_set_json(uuid, cid, &serde_json::json!({ "fontHandle": new_h }));
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
                 .child(flt("fontSize", "Font Size", 0.5, 1.0, 256.0))
@@ -322,7 +342,7 @@ pub fn render_extended_component_body(
                         eng_m
                             .borrow()
                             .component_set_json(uuid, cid, &serde_json::json!({ "handle": new_h }));
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
                 .child(flt("lodBias", "LOD Bias", 0.5, -4.0, 8.0));
@@ -346,7 +366,7 @@ pub fn render_extended_component_body(
                                 cid,
                                 &serde_json::json!({ "materialOverrides": next }),
                             );
-                            cx.refresh_windows();
+                            notify_editor_views(EditorViewKind::Inspector, cx);
                         }
                     },
                 ));
@@ -380,7 +400,7 @@ pub fn render_extended_component_body(
                         eng_m
                             .borrow()
                             .component_set_json(uuid, cid, &serde_json::json!({ "handle": new_h }));
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
                 .child(crate::ui::asset_slot::ui_asset_slot(
@@ -397,7 +417,7 @@ pub fn render_extended_component_body(
                             cid,
                             &serde_json::json!({ "animatorHandle": new_h }),
                         );
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ));
             for (idx, &ov_h) in overrides.iter().enumerate() {
@@ -420,7 +440,7 @@ pub fn render_extended_component_body(
                                 cid,
                                 &serde_json::json!({ "materialOverrides": next }),
                             );
-                            cx.refresh_windows();
+                            notify_editor_views(EditorViewKind::Inspector, cx);
                         }
                     },
                 ));
@@ -451,7 +471,7 @@ pub fn render_extended_component_body(
                             cid,
                             &serde_json::json!({ "runtimeMode": idx }),
                         );
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
                 .child(flt("intensity", "Intensity", 0.1, 0.0, 10.0))
@@ -491,7 +511,7 @@ pub fn render_extended_component_body(
                     move |new_h, cx| {
                         eng.borrow()
                             .component_set_json(uuid, cid, &serde_json::json!({ key: new_h }));
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 )
             };
@@ -532,7 +552,7 @@ pub fn render_extended_component_body(
                             cid,
                             &serde_json::json!({ "controllerHandle": new_h }),
                         );
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
                 .child(info_kv(
@@ -594,7 +614,7 @@ pub fn render_extended_component_body(
                     move |idx, cx| {
                         eng.borrow()
                             .component_set_json(uuid, cid, &serde_json::json!({ "type": idx }));
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
                 .child(sw("autoConfigureConnected", "Auto-Configure Anchor"))
@@ -675,7 +695,7 @@ pub fn render_extended_component_body(
                             cid,
                             &serde_json::json!({ "scriptHandle": new_h }),
                         );
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
                 .into_any_element()
@@ -703,7 +723,7 @@ pub fn render_extended_component_body(
                             cid,
                             &serde_json::json!({ "heightmapHandle": new_h }),
                         );
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
                 .child(crate::ui::asset_slot::ui_asset_slot(
@@ -720,7 +740,7 @@ pub fn render_extended_component_body(
                             cid,
                             &serde_json::json!({ "materialHandle": new_h }),
                         );
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
                 .child(flt("worldSize", "World Size", 10.0, 10.0, 4000.0))
@@ -763,7 +783,7 @@ pub fn render_extended_component_body(
                     move |idx, cx| {
                         eng.borrow()
                             .component_set_json(uuid, cid, &serde_json::json!({ "blendMode": idx }));
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Inspector, cx);
                     },
                 ))
                 .child(int_r("maxParticles", "Max Particles", 500, 10, 50000))
@@ -788,7 +808,7 @@ pub fn render_extended_component_body(
                                 cid,
                                 &serde_json::json!({ "textureHandle": new_h }),
                             );
-                            cx.refresh_windows();
+                            notify_editor_views(EditorViewKind::Inspector, cx);
                         }
                     },
                 ))
@@ -841,7 +861,7 @@ pub fn render_extended_component_body(
                             )
                             .on_click(move |_, _, cx| {
                                 eng_a.borrow().apply_prefab(uuid);
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             }),
                         )
                         .child(
@@ -854,7 +874,7 @@ pub fn render_extended_component_body(
                             )
                             .on_click(move |_, _, cx| {
                                 eng_r.borrow().revert_prefab(uuid);
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             }),
                         )
                         .child(
@@ -867,7 +887,7 @@ pub fn render_extended_component_body(
                             )
                             .on_click(move |_, _, cx| {
                                 eng_u.borrow().unpack_prefab(uuid);
-                                cx.refresh_windows();
+                                notify_scene_views(cx);
                             }),
                         ),
                 )

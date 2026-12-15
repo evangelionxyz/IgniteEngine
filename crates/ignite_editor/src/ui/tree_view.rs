@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::overlay::{EditorViewKind, notify_editor_views};
 use crate::ui::scrollbar::uniform_list_scrollbar;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
@@ -520,7 +521,8 @@ pub fn render_tree_view(
                 st.drag_anchor_uid = None;
                 st.dragging_ids = None;
                 st.drop_target = None;
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Hierarchy, cx);
+                notify_editor_views(EditorViewKind::ContentBrowser, cx);
                 return;
             }
             if let Some(start) = st.drag_start_pos {
@@ -550,7 +552,8 @@ pub fn render_tree_view(
                         .filter(|(uid, _)| !blocked.contains(uid));
                 if st.drop_target != next_target {
                     st.drop_target = next_target;
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Hierarchy, cx);
+                notify_editor_views(EditorViewKind::ContentBrowser, cx);
                 }
             }
         })
@@ -580,11 +583,13 @@ pub fn render_tree_view(
                             return;
                         }
                     }
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Hierarchy, cx);
+                notify_editor_views(EditorViewKind::ContentBrowser, cx);
                 } else if let Some(cb_root) = &cbs_up.on_drop_root {
                     cb_root(src, window, cx);
                 } else {
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Hierarchy, cx);
+                notify_editor_views(EditorViewKind::ContentBrowser, cx);
                 }
             } else if let (Some(p0), Some(uid)) = (start_pos, anchor_uid) {
                 let dx = f32::from(ev.position.x - p0.x);

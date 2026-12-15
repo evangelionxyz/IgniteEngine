@@ -21,17 +21,24 @@ thread_local! {
     static ACTIVE_TOOLTIP: RefCell<Option<ActiveTooltip>> = const { RefCell::new(None) };
 }
 
-pub fn show_tooltip(tag: &str, text: &str, trigger: Bounds<Pixels>) {
+pub fn show_tooltip(tag: &str, text: &str, trigger: Bounds<Pixels>) -> bool {
     if text.is_empty() {
-        return;
+        return false;
     }
     ACTIVE_TOOLTIP.with(|cell| {
-        *cell.borrow_mut() = Some(ActiveTooltip {
+        let mut slot = cell.borrow_mut();
+        if let Some(cur) = slot.as_ref() {
+            if cur.tag == tag && cur.text == text && cur.trigger == trigger {
+                return false;
+            }
+        }
+        *slot = Some(ActiveTooltip {
             tag: tag.to_string(),
             text: text.to_string(),
             trigger,
         });
-    });
+        true
+    })
 }
 
 pub fn update_tooltip_bounds_if_active(tag: &str, trigger: Bounds<Pixels>) {
@@ -44,19 +51,20 @@ pub fn update_tooltip_bounds_if_active(tag: &str, trigger: Bounds<Pixels>) {
     });
 }
 
-pub fn clear_tooltip() {
-    ACTIVE_TOOLTIP.with(|cell| {
-        *cell.borrow_mut() = None;
-    });
+pub fn clear_tooltip() -> bool {
+    ACTIVE_TOOLTIP.with(|cell| cell.borrow_mut().take().is_some())
 }
 
-pub fn clear_tooltip_tag(tag: &str) {
+pub fn clear_tooltip_tag(tag: &str) -> bool {
     ACTIVE_TOOLTIP.with(|cell| {
         let should_clear = cell.borrow().as_ref().is_some_and(|t| t.tag == tag);
         if should_clear {
             *cell.borrow_mut() = None;
+            true
+        } else {
+            false
         }
-    });
+    })
 }
 
 pub fn has_active_tooltip() -> bool {
@@ -93,12 +101,14 @@ pub fn with_tooltip(
             .inset_0(),
         )
         .on_hover(move |hovered, _, cx| {
-            if *hovered {
-                show_tooltip(&tag_hover, &text_hover, b_read.get());
+            let changed = if *hovered {
+                show_tooltip(&tag_hover, &text_hover, b_read.get())
             } else {
-                clear_tooltip_tag(&tag_hover);
+                clear_tooltip_tag(&tag_hover)
+            };
+            if changed {
+                crate::ui::overlay::notify_overlay_views(cx);
             }
-            cx.refresh_windows();
         })
 }
 
@@ -213,5 +223,20 @@ mod tests {
         let bot_btn = Bounds::new(gpui::point(px(100.0), px(696.0)), size(px(60.0), px(20.0)));
         let p_bot = compute_tooltip_origin(bot_btn, 140.0, 24.0, vp, 6.0);
         assert!(f32::from(p_bot.y) + 24.0 <= f32::from(bot_btn.top()) - 6.0);
+    }
+
+    #[test]
+    fn show_and_clear_tooltip_report_state_changes() {
+        clear_tooltip();
+        let b1 = Bounds::new(gpui::point(px(10.0), px(10.0)), size(px(24.0), px(24.0)));
+        let b2 = Bounds::new(gpui::point(px(40.0), px(10.0)), size(px(24.0), px(24.0)));
+
+        assert!(show_tooltip("btn-a", "Tooltip A", b1));
+        assert!(!show_tooltip("btn-a", "Tooltip A", b1));
+        assert!(show_tooltip("btn-a", "Tooltip A2", b1));
+        assert!(show_tooltip("btn-a", "Tooltip A2", b2));
+        assert!(!clear_tooltip_tag("other-tag"));
+        assert!(clear_tooltip_tag("btn-a"));
+        assert!(!clear_tooltip_tag("btn-a"));
     }
 }

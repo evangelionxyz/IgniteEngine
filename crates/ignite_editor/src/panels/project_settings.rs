@@ -14,7 +14,7 @@ use crate::ui::controls::{
 };
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
-use crate::ui::overlay::OverlayState;
+use crate::ui::overlay::{EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
     ACCENT_PHYSICS, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
@@ -89,7 +89,8 @@ pub fn render_project_settings_modal(
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
                 st_bg.borrow_mut().is_open = false;
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
             })
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
@@ -154,14 +155,16 @@ pub fn render_project_settings_modal(
                                         )
                                         .on_click(move |_, _, cx| {
                                             eng_save.borrow().project_save();
-                                            cx.refresh_windows();
+                                            notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                         }),
                                     )
                                     .child(
                                         icon_button("ps-close", Icon::X, false, 22.0).on_click(
                                             move |_, _, cx| {
                                                 st_close.borrow_mut().is_open = false;
-                                                cx.refresh_windows();
+                                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                             },
                                         ),
                                     ),
@@ -187,7 +190,8 @@ pub fn render_project_settings_modal(
                                 )
                                 .on_click(move |_, _, cx| {
                                     st_t0.borrow_mut().tab = ProjectSettingsTab::Physics;
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                 }),
                             )
                             .child(
@@ -199,7 +203,8 @@ pub fn render_project_settings_modal(
                                 )
                                 .on_click(move |_, _, cx| {
                                     st_t1.borrow_mut().tab = ProjectSettingsTab::Server;
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                 }),
                             )
                             .child(
@@ -211,7 +216,8 @@ pub fn render_project_settings_modal(
                                 )
                                 .on_click(move |_, _, cx| {
                                     st_t2.borrow_mut().tab = ProjectSettingsTab::Editor;
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                 }),
                             ),
                     )
@@ -310,7 +316,8 @@ fn render_physics_tab(
                                         e0.borrow().set_project_settings_json(
                                             &serde_json::json!({ "physics": { "gravity": next_g } }),
                                         );
-                                        cx.refresh_windows();
+                                        notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                     },
                                 ))
                         })),
@@ -336,7 +343,8 @@ fn render_physics_tab(
                                 e_dec_l.borrow().set_project_settings_json(
                                     &serde_json::json!({ "physics": { "layerCount": (next.round() as u32).clamp(1, 32) } }),
                                 );
-                                cx.refresh_windows();
+                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                             },
                         )),
                 ),
@@ -391,14 +399,16 @@ fn render_physics_tab(
                                                 eng_m.borrow().set_project_settings_json(
                                                     &serde_json::json!({ "physics": { "layerNames": updated } }),
                                                 );
-                                                cx.refresh_windows();
+                                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                             }
                                         },
                                         win,
                                         cx,
                                     );
                                     ov.borrow_mut().open_modal(modal);
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                 })
                                 .child(div().text_color(c(TEXT_MUTED)).child(format!("{i}:")))
                                 .child(div().text_color(c(TEXT)).child(name))
@@ -455,7 +465,8 @@ fn render_physics_tab(
                                     eng.borrow().set_project_settings_json(
                                         &serde_json::json!({ "physics": { "collisionMasks": next_masks } }),
                                     );
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                                 })
                                 .when(active, |d| d.child(lucide_icon(Icon::Check, 10.0, PRIMARY_FG)))
                         }))
@@ -493,7 +504,8 @@ fn render_server_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
                 move |next, cx| {
                     let v = (next.round() as i64).clamp(min, max);
                     e0.borrow().set_project_settings_json(&serde_json::json!({ "server": { key: v } }));
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                 },
             ))
     };
@@ -520,7 +532,8 @@ fn render_server_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
                     e_auto.borrow().set_project_settings_json(
                         &serde_json::json!({ "server": { "autoStart": !auto_start } }),
                     );
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                 })),
         )
         .into_any_element()
@@ -568,7 +581,8 @@ fn render_editor_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
                         e0.borrow().set_project_settings_json(
                             &serde_json::json!({ "editor": { "undoHistoryLimit": v } }),
                         );
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                     },
                 )),
         )
@@ -585,7 +599,8 @@ fn render_editor_tab(engine: &Rc<RefCell<EngineBridge>>, settings: &serde_json::
                     e_sel.borrow().set_project_settings_json(
                         &serde_json::json!({ "editor": { "recordSelectionUndo": !rec_sel } }),
                     );
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
                 })),
         )
         .child(

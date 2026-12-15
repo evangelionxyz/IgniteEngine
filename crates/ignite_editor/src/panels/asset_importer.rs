@@ -14,6 +14,7 @@ use crate::ui::controls::{
     ButtonSize, ButtonVariant, icon_button, ui_badge, ui_button, ui_switch,
 };
 use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::overlay::{EditorViewKind, notify_editor_views};
 use crate::ui::theme::{
     ACCENT_MESH, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
     RADIUS_LG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
@@ -146,7 +147,7 @@ pub fn render_asset_importer_modal(
             .child(lbl)
             .child(ui_switch(id, checked, move |_, cx| {
                 apply(&mut st.borrow_mut().options, !checked);
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Workspace, cx);
             }))
     };
 
@@ -166,7 +167,7 @@ pub fn render_asset_importer_modal(
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
                 st_bg.borrow_mut().is_open = false;
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Workspace, cx);
             })
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
@@ -218,7 +219,7 @@ pub fn render_asset_importer_modal(
                             .child(icon_button("imp-close", Icon::X, false, 22.0).on_click(
                                 move |_, _, cx| {
                                     st_cls.borrow_mut().is_open = false;
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
                                 },
                             )),
                     )
@@ -365,7 +366,7 @@ pub fn render_asset_importer_modal(
                                                 false,
                                                 move |next, cx| {
                                                     st_s0.borrow_mut().options.import_scale = next;
-                                                    cx.refresh_windows();
+                                                    notify_editor_views(EditorViewKind::Workspace, cx);
                                                 },
                                             )),
                                     )
@@ -399,7 +400,7 @@ pub fn render_asset_importer_modal(
                                                     true,
                                                     move |next, cx| {
                                                         st_l0.borrow_mut().options.lod_count = (next.round() as u32).clamp(1, 8);
-                                                        cx.refresh_windows();
+                                                        notify_editor_views(EditorViewKind::Workspace, cx);
                                                     },
                                                 )),
                                         )
@@ -472,7 +473,7 @@ pub fn render_asset_importer_modal(
                                         } else {
                                             st_imp.borrow_mut().status_message = Some((false, "Import failed — check Console log.".into()));
                                         }
-                                        cx.refresh_windows();
+                                        notify_editor_views(EditorViewKind::Workspace, cx);
                                     }
                                 }),
                             ),

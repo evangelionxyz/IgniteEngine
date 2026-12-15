@@ -11,7 +11,9 @@ use gpui::{
 use crate::engine::EngineBridge;
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::icons::Icon;
-use crate::ui::overlay::OverlayState;
+use crate::ui::overlay::{
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views,
+};
 use crate::ui::theme::{
     ACCENT_PREFAB, BORDER, BORDER_STRONG, RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c,
     font_xs,
@@ -111,7 +113,8 @@ pub fn ui_asset_slot(
                 ov_drop.borrow_mut().drag_ghost = None;
                 cx.stop_propagation();
                 (assign_drop)(new_h, cx);
-                cx.refresh_windows();
+                notify_overlay_views(cx);
+                notify_editor_views(EditorViewKind::Inspector, cx);
             }
         })
         .with_tooltip(
@@ -169,7 +172,7 @@ pub fn ui_asset_slot(
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {
                             ov_rev.borrow_mut().pending_reveal_asset = Some(current_handle);
-                            cx.refresh_windows();
+                            notify_editor_views(EditorViewKind::Workspace, cx);
                         })
                         .with_tooltip(
                             format!("tip-aslot-rev-{key}"),
@@ -189,7 +192,7 @@ pub fn ui_asset_slot(
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {
                             (assign_clr)(0, cx);
-                            cx.refresh_windows();
+                            notify_editor_views(EditorViewKind::Inspector, cx);
                         })
                         .with_tooltip(
                             format!("tip-aslot-clr-{key}"),

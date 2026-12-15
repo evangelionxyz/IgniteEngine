@@ -5,9 +5,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, ElementId, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    ScrollEvent, Styled, Window, WindowsSharedSurface, div, prelude::*, px, surface,
+    App, Bounds, Context, ElementId, EntityId, InteractiveElement, IntoElement, KeyDownEvent,
+    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, ScrollEvent, Styled, Window, WindowsSharedSurface, div, prelude::*, px, surface,
 };
 
 use crate::engine::EngineBridge;
@@ -18,7 +18,10 @@ use crate::ui::controls::{
 };
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::numeric_input::format_compact_float;
-use crate::ui::overlay::OverlayState;
+use crate::ui::overlay::{
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
+    notify_selection_views, register_editor_view, unregister_editor_view,
+};
 use crate::ui::popover::{
     AnchoredPopoverState, PopoverPlacement, TriggerBoundsMap, get_trigger_bounds,
     new_trigger_bounds_map, track_trigger_bounds, ui_combo_box,
@@ -101,6 +104,7 @@ struct CamDragState {
 }
 
 pub struct ViewportPanel {
+    entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
@@ -119,6 +123,9 @@ pub struct ViewportPanel {
 
 impl Drop for ViewportPanel {
     fn drop(&mut self) {
+        if let Some(id) = self.entity_id {
+            unregister_editor_view(EditorViewKind::Viewport, id);
+        }
         self.release_cam_drag();
     }
 }
@@ -127,9 +134,12 @@ impl ViewportPanel {
     pub fn new(
         engine: Rc<RefCell<EngineBridge>>,
         inspector_target: Rc<RefCell<InspectorTarget>>,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Self {
+        let entity_id = cx.entity_id();
+        register_editor_view(EditorViewKind::Viewport, entity_id);
         Self {
+            entity_id: Some(entity_id),
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
@@ -231,18 +241,18 @@ impl ViewportPanel {
                 if let Some(id) = eng_new.borrow_mut().create_entity("Entity", 0) {
                     *tgt_new.borrow_mut() = InspectorTarget::Entity(id);
                 }
-                cx.refresh_windows();
+                notify_scene_views(cx);
             })
             .with_icon(Icon::Plus, None),
             MenuItem::Separator,
             MenuItem::action("Focus Origin", move |_, cx| {
                 eng_focus.borrow().focus_on_position([0.0, 0.0, 0.0]);
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Viewport, cx);
             })
             .with_icon(Icon::Crosshair, None),
             MenuItem::action("Reset Camera", move |_, cx| {
                 eng_reset.borrow().reset_camera();
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Viewport, cx);
             })
             .with_icon(Icon::RefreshCw, None),
             MenuItem::Separator,
@@ -251,32 +261,32 @@ impl ViewportPanel {
                 vec![
                     MenuItem::action("Select", move |_, cx| {
                         eng_g_none.borrow_mut().set_gizmo_operation(-1);
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Viewport, cx);
                     })
                     .with_shortcut("Esc"),
                     MenuItem::action("Translate", move |_, cx| {
                         eng_g_t.borrow_mut().set_gizmo_operation(0);
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Viewport, cx);
                     })
                     .with_shortcut("T"),
                     MenuItem::action("Rotate", move |_, cx| {
                         eng_g_r.borrow_mut().set_gizmo_operation(1);
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Viewport, cx);
                     })
                     .with_shortcut("R"),
                     MenuItem::action("Scale", move |_, cx| {
                         eng_g_e.borrow_mut().set_gizmo_operation(2);
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Viewport, cx);
                     })
                     .with_shortcut("E"),
                     MenuItem::action("2D Bounds", move |_, cx| {
                         eng_g_q.borrow_mut().set_gizmo_operation(3);
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Viewport, cx);
                     })
                     .with_shortcut("Q"),
                     MenuItem::action("3D Bounds", move |_, cx| {
                         eng_g_b.borrow_mut().set_gizmo_operation(4);
-                        cx.refresh_windows();
+                        notify_editor_views(EditorViewKind::Viewport, cx);
                     })
                     .with_shortcut("B"),
                 ],
@@ -285,12 +295,13 @@ impl ViewportPanel {
             MenuItem::action("Toggle Snap Grid", move |_, cx| {
                 let cur = eng_snap.borrow().snap_enabled;
                 eng_snap.borrow_mut().set_snap_enabled(!cur);
-                cx.refresh_windows();
+                notify_editor_views(EditorViewKind::Viewport, cx);
             })
             .with_icon(Icon::Magnet, None),
         ];
 
         self.overlay.borrow_mut().open_context_menu(pos, items);
+        notify_overlay_views(cx);
         cx.notify();
     }
 
@@ -303,6 +314,7 @@ impl ViewportPanel {
             .is_some_and(|p| p.tag == "vp-snap");
         if already_open {
             self.overlay.borrow_mut().close_anchored_popover();
+            notify_overlay_views(cx);
             cx.notify();
             return;
         }
@@ -317,6 +329,7 @@ impl ViewportPanel {
             gap: 4.0,
             renderer: Rc::new(move |_, _| render_snap_popover_content(&eng)),
         });
+        notify_overlay_views(cx);
         cx.notify();
     }
 
@@ -329,6 +342,7 @@ impl ViewportPanel {
             .is_some_and(|p| p.tag == "vp-cam-cfg");
         if already_open {
             self.overlay.borrow_mut().close_anchored_popover();
+            notify_overlay_views(cx);
             cx.notify();
             return;
         }
@@ -343,6 +357,7 @@ impl ViewportPanel {
             gap: 4.0,
             renderer: Rc::new(move |_, _| render_camera_settings_popover_content(&eng)),
         });
+        notify_overlay_views(cx);
         cx.notify();
     }
 
@@ -355,6 +370,7 @@ impl ViewportPanel {
             .is_some_and(|p| p.tag == "vp-quality");
         if already_open {
             self.overlay.borrow_mut().close_anchored_popover();
+            notify_overlay_views(cx);
             cx.notify();
             return;
         }
@@ -369,6 +385,7 @@ impl ViewportPanel {
             gap: 4.0,
             renderer: Rc::new(move |_, _| render_scalability_popover_content(&eng)),
         });
+        notify_overlay_views(cx);
         cx.notify();
     }
 
@@ -501,6 +518,7 @@ impl ViewportPanel {
                         } else {
                             InspectorTarget::None
                         };
+                        notify_selection_views(cx);
                     } else if ev.modifiers.alt
                         && !gizmo_busy
                         && this.engine.borrow().nav_mode == 1
@@ -566,7 +584,8 @@ impl ViewportPanel {
                                         InspectorTarget::Entity(id);
                                 }
                             }
-                            cx.refresh_windows();
+                            notify_overlay_views(cx);
+                            notify_scene_views(cx);
                             return;
                         }
                     }
@@ -876,7 +895,7 @@ impl ViewportPanel {
                                     MenuItem::toggle(lbl, nav_mode == mode_id, move |_, cx| {
                                         let _ = ico;
                                         eng.borrow_mut().set_navigation_mode(mode_id);
-                                        cx.refresh_windows();
+                                        notify_editor_views(EditorViewKind::Viewport, cx);
                                     })
                                 })
                                 .collect();
@@ -885,6 +904,7 @@ impl ViewportPanel {
                                 PopoverPlacement::BottomStart,
                                 items,
                             );
+                            notify_overlay_views(cx);
                             cx.notify();
                         })),
                     )
@@ -1025,7 +1045,7 @@ impl ViewportPanel {
                                     let eng = this.engine.clone();
                                     MenuItem::action(lbl, move |_, cx| {
                                         eng.borrow().set_camera_view_preset(p_idx);
-                                        cx.refresh_windows();
+                                        notify_editor_views(EditorViewKind::Viewport, cx);
                                     })
                                 })
                                 .collect();
@@ -1039,6 +1059,7 @@ impl ViewportPanel {
                                 PopoverPlacement::BottomEnd,
                                 items,
                             );
+                            notify_overlay_views(cx);
                             cx.notify();
                         })),
                     )
@@ -1134,7 +1155,7 @@ impl ViewportPanel {
                                     .on_click(move |_, _, cx| {
                                         eng_save.borrow_mut().prefab_exit_isolation(true);
                                         *tgt_save.borrow_mut() = InspectorTarget::None;
-                                        cx.refresh_windows();
+                                        notify_scene_views(cx);
                                     }),
                                 )
                                 .child(
@@ -1148,7 +1169,7 @@ impl ViewportPanel {
                                     .on_click(move |_, _, cx| {
                                         eng_discard.borrow_mut().prefab_exit_isolation(false);
                                         *tgt_discard.borrow_mut() = InspectorTarget::None;
-                                        cx.refresh_windows();
+                                        notify_scene_views(cx);
                                     }),
                                 ),
                         ),
@@ -1235,15 +1256,13 @@ fn classify_viewport_drop(path: &str, engine: &EngineBridge) -> Option<(&'static
     {
         return Some(("mesh", "Drop to Place Mesh"));
     }
-    if let Some((handle, _)) = engine.asset_handle_by_path(path) {
-        if let Some((ty, _)) = engine.asset_info_by_handle(handle) {
-            return match ty.as_str() {
-                "Scene" => Some(("scene", "Drop to Open Scene")),
-                "Prefab" => Some(("prefab", "Drop to Place Prefab")),
-                "StaticMesh" | "SkeletalMesh" => Some(("mesh", "Drop to Place Mesh")),
-                _ => None,
-            };
-        }
+    if let Some((_, ty)) = engine.asset_handle_by_path(path) {
+        return match ty.as_str() {
+            "Scene" => Some(("scene", "Drop to Open Scene")),
+            "Prefab" => Some(("prefab", "Drop to Place Prefab")),
+            "StaticMesh" | "SkeletalMesh" => Some(("mesh", "Drop to Place Mesh")),
+            _ => None,
+        };
     }
     None
 }
@@ -1289,7 +1308,8 @@ fn render_snap_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpui::AnyE
                 )
                 .child(ui_switch("snap-pop-enable", snap_on, move |_, cx| {
                     eng_sw.borrow_mut().set_snap_enabled(!snap_on);
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::Viewport, cx);
+                    notify_overlay_views(cx);
                 })),
         )
         .child(snap_row(
@@ -1369,7 +1389,7 @@ fn snap_row(
                         let e_snap = e_dec.clone();
                         move |next, cx| {
                             e_snap.borrow().set_snap_value(op, next);
-                            cx.refresh_windows();
+                            notify_overlay_views(cx);
                         }
                     },
                 )),
@@ -1390,7 +1410,7 @@ fn snap_row(
                     )
                     .on_click(move |_, _, cx| {
                         e_p.borrow().set_snap_value(op, p);
-                        cx.refresh_windows();
+                        notify_overlay_views(cx);
                     })
                 })),
         )
@@ -1450,7 +1470,8 @@ fn render_scalability_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpu
                             segmented_pill(("vp-scal", i), *lbl, None, overall == i as i32)
                                 .on_click(move |_, _, cx| {
                                     eng.borrow().apply_scalability_preset(i as i32);
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    notify_overlay_views(cx);
                                 })
                         }),
                 )),
@@ -1474,7 +1495,8 @@ fn render_scalability_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpu
                                     eng.borrow().set_render_settings_json(
                                         &serde_json::json!({ "sampleMethod": i }),
                                     );
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    notify_overlay_views(cx);
                                 })
                         }),
                 )),
@@ -1499,7 +1521,8 @@ fn render_scalability_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpu
                                     eng.borrow().set_render_settings_json(
                                         &serde_json::json!({ "aoModeOverride": mode }),
                                     );
-                                    cx.refresh_windows();
+                                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    notify_overlay_views(cx);
                                 },
                             )
                         }),
@@ -1517,7 +1540,8 @@ fn render_scalability_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpu
                     eng_ssr
                         .borrow()
                         .set_render_settings_json(&serde_json::json!({ "enableSSR": !ssr }));
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                    notify_overlay_views(cx);
                 })),
         )
         .child(
@@ -1532,7 +1556,8 @@ fn render_scalability_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpu
                     eng_bloom
                         .borrow()
                         .set_render_settings_json(&serde_json::json!({ "enableBloom": !bloom }));
-                    cx.refresh_windows();
+                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                    notify_overlay_views(cx);
                 })),
         )
         .into_any_element()
@@ -1596,7 +1621,7 @@ fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) ->
                     )
                     .on_click(move |_, _, cx| {
                         e_reset.borrow().reset_camera();
-                        cx.refresh_windows();
+                        notify_overlay_views(cx);
                     }),
                 ),
         )
@@ -1664,7 +1689,7 @@ fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) ->
                 .child(ui_switch("cam-inertia", inertia, move |_, cx| {
                     e_in.borrow()
                         .set_camera_settings_json(&serde_json::json!({ "enableInertia": !inertia }));
-                    cx.refresh_windows();
+                    notify_overlay_views(cx);
                 })),
         )
         .into_any_element()
@@ -1735,7 +1760,7 @@ where
             false,
             move |next, cx| {
                 e_dec.borrow().set_camera_settings_json(&b_dec(next));
-                cx.refresh_windows();
+                notify_overlay_views(cx);
             },
         ))
         .into_any_element()

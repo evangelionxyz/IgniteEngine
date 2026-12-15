@@ -4,13 +4,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, ElementId, Entity, FocusHandle, IntoElement, ParentElement, Styled,
+    App, Context, ElementId, Entity, EntityId, FocusHandle, IntoElement, ParentElement, Styled,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::engine::EngineBridge;
 use crate::ui::controls::{ButtonSize, ButtonVariant, segmented_pill, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::overlay::{
+    EditorViewKind, notify_editor_views, register_editor_view, unregister_editor_view,
+};
 use crate::ui::scrollbar::uniform_list_scrollbar;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
@@ -20,6 +23,7 @@ use crate::ui::theme::{
 };
 
 pub struct AssetRegistryPanel {
+    entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
     search_input: Option<Entity<TextInput>>,
     type_filter: &'static str,
@@ -30,6 +34,7 @@ pub struct AssetRegistryPanel {
 impl AssetRegistryPanel {
     pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
         Self {
+            entity_id: None,
             engine,
             search_input: None,
             type_filter: "All",
@@ -64,11 +69,16 @@ impl AssetRegistryPanel {
     }
 
     pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.entity_id.is_none() {
+            let id = cx.entity_id();
+            self.entity_id = Some(id);
+            register_editor_view(EditorViewKind::AssetRegistry, id);
+        }
         let search_ent = self.ensure_search(cx);
         let query = search_ent.read(cx).value.trim().to_ascii_lowercase();
         let search_el = search_ent.update(cx, |ti, cx| ti.render_input(window, cx));
 
-        let raw_items = self.engine.borrow().asset_registry_list_json();
+        let raw_items = self.engine.borrow().asset_registry_entries();
         let total_count = raw_items.len();
 
         #[derive(Clone)]
@@ -81,29 +91,27 @@ impl AssetRegistryPanel {
 
         let rows: Vec<RegRow> = raw_items
             .into_iter()
-            .filter_map(|v| {
-                let handle = v.get("handle")?.as_u64()?;
-                let path = v.get("path")?.as_str()?.to_string();
-                let asset_type = v.get("type")?.as_str()?.to_string();
-                let loaded = v.get("loaded").and_then(|b| b.as_bool()).unwrap_or(false);
+            .filter_map(|e| {
+                let handle = e.handle;
                 if self.type_filter != "All"
-                    && !asset_type
+                    && !e
+                        .asset_type
                         .to_ascii_lowercase()
                         .contains(&self.type_filter.to_ascii_lowercase())
                 {
                     return None;
                 }
                 if !query.is_empty()
-                    && !path.to_ascii_lowercase().contains(&query)
+                    && !e.norm_path.contains(&query)
                     && !format!("{handle}").contains(&query)
                 {
                     return None;
                 }
                 Some(RegRow {
                     handle,
-                    path,
-                    asset_type,
-                    loaded,
+                    path: e.path,
+                    asset_type: e.asset_type,
+                    loaded: e.loaded,
                 })
             })
             .collect();
@@ -307,7 +315,7 @@ impl AssetRegistryPanel {
                                                         .cursor_pointer()
                                                         .on_click(move |_, _, cx| {
                                                             e_re.borrow().reimport_asset(h);
-                                                            cx.refresh_windows();
+                                                            notify_editor_views(EditorViewKind::AssetRegistry, cx);
                                                         })
                                                         .child("Reimport"),
                                                 )
@@ -325,7 +333,8 @@ impl AssetRegistryPanel {
                                                         .cursor_pointer()
                                                         .on_click(move |_, _, cx| {
                                                             e_del.borrow().delete_asset(h);
-                                                            cx.refresh_windows();
+                                                            notify_editor_views(EditorViewKind::AssetRegistry, cx);
+                                                            notify_editor_views(EditorViewKind::ContentBrowser, cx);
                                                         })
                                                         .child(lucide_icon(Icon::Trash2, 10.0, TEXT_SECONDARY)),
                                                 ),
@@ -342,6 +351,14 @@ impl AssetRegistryPanel {
                     })
                     .into_any_element()
             }))
+    }
+}
+
+impl Drop for AssetRegistryPanel {
+    fn drop(&mut self) {
+        if let Some(id) = self.entity_id {
+            unregister_editor_view(EditorViewKind::AssetRegistry, id);
+        }
     }
 }
 
