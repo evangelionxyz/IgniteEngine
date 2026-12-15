@@ -15,12 +15,19 @@ pub mod widget_editor;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetEditorPart {
+    Canvas,
+    Inspector,
+}
+
 use gpui::{
-    AnyElement, Context, InteractiveElement, ParentElement, Render, ScrollHandle, Styled, Window,
-    div, prelude::*, px,
+    AnyElement, Context, InteractiveElement, MouseButton, ParentElement, Render, ScrollHandle,
+    Styled, Window, div, prelude::*, px,
 };
 
 use crate::engine::EngineBridge;
+use crate::panels::inspector::InspectorTarget;
 use crate::panels::asset_editors::anim2d_editors::{
     Anim2DUiState, render_animation_2d_editor, render_animator_controller_2d_editor,
 };
@@ -54,6 +61,7 @@ use crate::ui::theme::{
     ACCENT_ANIMATION, ACCENT_PREFAB, BG, BORDER_SUBTLE, PANEL_BG, RADIUS_SM, TEXT, TEXT_MUTED,
     TEXT_SECONDARY, c, c_alpha, font_sm, font_xs,
 };
+use crate::ui::tooltip::TooltipExt;
 
 pub struct AssetEditorPanel {
     pub handle: u64,
@@ -67,6 +75,8 @@ pub struct AssetEditorPanel {
     pub blend_space_state: Rc<RefCell<BlendSpaceUiState>>,
     pub widget_state: Rc<RefCell<WidgetUiState>>,
     pub scroll_handle: ScrollHandle,
+    pub inspector_scroll_handle: ScrollHandle,
+    pub inspector_target: Option<Rc<RefCell<InspectorTarget>>>,
     pub trigger_bounds: TriggerBoundsMap,
     pub last_name: String,
     pub last_dirty: bool,
@@ -91,11 +101,17 @@ impl AssetEditorPanel {
             blend_space_state: Rc::new(RefCell::new(BlendSpaceUiState::default())),
             widget_state: Rc::new(RefCell::new(WidgetUiState::default())),
             scroll_handle: ScrollHandle::new(),
+            inspector_scroll_handle: ScrollHandle::new(),
+            inspector_target: None,
             trigger_bounds: new_trigger_bounds_map(),
             last_name: format!("Asset {handle}"),
             last_dirty: false,
             active_subtab: 0,
         }
+    }
+
+    pub fn set_inspector_target(&mut self, target: Rc<RefCell<InspectorTarget>>) {
+        self.inspector_target = Some(target);
     }
 
     pub fn trigger_save(&self, cx: &mut Context<Self>) {
@@ -140,6 +156,12 @@ impl AssetEditorPanel {
         let eng_save = self.engine.clone();
         let eng_undo = self.engine.clone();
         let eng_redo = self.engine.clone();
+        let is_inspected = self
+            .inspector_target
+            .as_ref()
+            .is_some_and(|t| matches!(&*t.borrow(), InspectorTarget::AssetEditor(h) if *h == handle));
+        let insp_tgt_btn = self.inspector_target.clone();
+        let insp_tgt_focus = self.inspector_target.clone();
 
         let toolbar = div()
             .h(px(34.0))
@@ -207,7 +229,8 @@ impl AssetEditorPanel {
                                 if eng_undo.borrow().asset_editor_undo(handle) {
                                     cx.refresh_windows();
                                 }
-                            }),
+                            })
+                            .with_tooltip("ae-undo", "Undo Asset Edit (Ctrl+Z)"),
                     )
                     .child(
                         ui_button(
@@ -221,7 +244,8 @@ impl AssetEditorPanel {
                                 if eng_redo.borrow().asset_editor_redo(handle) {
                                     cx.refresh_windows();
                                 }
-                            }),
+                            })
+                            .with_tooltip("ae-redo", "Redo Asset Edit (Ctrl+Y)"),
                     )
                     .child({
                         let ov_rev = self.overlay.clone();
@@ -236,6 +260,23 @@ impl AssetEditorPanel {
                             ov_rev.borrow_mut().pending_reveal_asset = Some(handle);
                             cx.refresh_windows();
                         })
+                        .with_tooltip("ae-reveal", "Reveal Asset in Content Browser")
+                    })
+                    .when_some(insp_tgt_btn, |row, tgt| {
+                        row.child(
+                            ui_button(
+                                "ae-inspect",
+                                "Properties",
+                                if is_inspected { ButtonVariant::Primary } else { ButtonVariant::Ghost },
+                                ButtonSize::Xs,
+                                Some(Icon::SlidersHorizontal),
+                            )
+                            .on_click(move |_, _, cx| {
+                                *tgt.borrow_mut() = InspectorTarget::AssetEditor(handle);
+                                cx.refresh_windows();
+                            })
+                            .with_tooltip("ae-inspect", "Show Controls in Contextual Inspector"),
+                        )
                     })
                     .child(
                         ui_button(
@@ -248,139 +289,199 @@ impl AssetEditorPanel {
                             .on_click(move |_, _, cx| {
                                 eng_save.borrow().asset_editor_save(handle);
                                 cx.refresh_windows();
-                            }),
+                            })
+                            .with_tooltip("ae-save", "Save Asset Changes (Ctrl+S)"),
                     ),
             );
 
-        let body: AnyElement = match asset_type.as_str() {
+        let body = self.render_editor_part(AssetEditorPart::Canvas, &data, &asset_type, window, cx);
+
+        div()
+            .id(gpui::ElementId::Name(format!("asset-editor-{handle}").into()))
+            .size_full()
+            .bg(c(BG))
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                if let Some(tgt) = &insp_tgt_focus {
+                    let needs = !matches!(&*tgt.borrow(), InspectorTarget::AssetEditor(h) if *h == handle);
+                    if needs {
+                        *tgt.borrow_mut() = InspectorTarget::AssetEditor(handle);
+                        cx.refresh_windows();
+                    }
+                }
+            })
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    pub fn render_inspector_sidebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let data = self.engine.borrow().asset_editor_state_json(self.handle);
+        let asset_type = json_str(&data, "type", "Unknown");
+        let name = json_str(&data, "name", &format!("Asset {}", self.handle));
+        self.last_name = name;
+        self.last_dirty = json_bool(&data, "dirty", false);
+        self.render_editor_part(AssetEditorPart::Inspector, &data, &asset_type, window, cx)
+    }
+
+    fn render_editor_part(
+        &mut self,
+        part: AssetEditorPart,
+        data: &serde_json::Value,
+        asset_type: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let handle = self.handle;
+        let scroll = if part == AssetEditorPart::Inspector {
+            &self.inspector_scroll_handle
+        } else {
+            &self.scroll_handle
+        };
+        match asset_type {
             "Material" => render_material_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.preview_state,
-                &self.scroll_handle,
+                scroll,
                 &self.trigger_bounds,
                 window,
+                part,
             ),
-            "Material2D" => render_material_2d_editor(
-                handle,
-                &data,
-                &self.engine,
-                &self.overlay,
-                &self.scroll_handle,
-            ),
-            "Texture" => {
-                render_texture_editor(handle, &data, &self.engine, &self.scroll_handle)
+            "Material2D" => {
+                if part == AssetEditorPart::Inspector {
+                    render_material_2d_editor(handle, data, &self.engine, &self.overlay, scroll)
+                } else {
+                    render_material_2d_editor(handle, data, &self.engine, &self.overlay, scroll)
+                }
             }
+            "Texture" => render_texture_editor(handle, data, &self.engine, scroll),
             "StaticMesh" => render_static_mesh_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.preview_state,
-                &self.scroll_handle,
+                scroll,
                 &self.trigger_bounds,
                 window,
+                part,
             ),
             "TerrainData" | "Terrain" => {
-                render_terrain_data_editor(handle, &data, &self.engine, &self.scroll_handle)
+                render_terrain_data_editor(handle, data, &self.engine, scroll)
             }
             "ScriptableObject" => {
-                render_scriptable_object_editor(handle, &data, &self.engine, &self.overlay, &self.scroll_handle)
+                render_scriptable_object_editor(handle, data, &self.engine, &self.overlay, scroll)
             }
             "SpriteSheet" => render_sprite_sheet_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.sprite_sheet_state,
-                &self.scroll_handle,
+                scroll,
                 cx,
+                part,
             ),
             "Animation2D" => render_animation_2d_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.anim2d_state,
-                &self.scroll_handle,
+                scroll,
+                part,
             ),
             "AnimatorController2D" => render_animator_controller_2d_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.anim2d_state,
-                &self.scroll_handle,
+                scroll,
+                part,
             ),
             "SkeletalMesh" => render_skeletal_mesh_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.preview_state,
                 &self.skeletal_state,
-                &self.scroll_handle,
+                scroll,
                 window,
+                part,
             ),
             "Skeleton" => render_skeleton_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.preview_state,
                 &self.skeletal_state,
-                &self.scroll_handle,
+                scroll,
                 window,
+                part,
             ),
             "SkeletalAnimation" => render_skeletal_animation_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.preview_state,
                 &self.skeletal_state,
-                &self.scroll_handle,
+                scroll,
                 window,
+                part,
             ),
             "AnimationMontage" => render_animation_montage_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.preview_state,
                 &self.skeletal_state,
-                &self.scroll_handle,
+                scroll,
                 window,
+                part,
             ),
             "AnimatorController" => render_animator_controller_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.animator_state,
-                &self.scroll_handle,
+                scroll,
+                part,
             ),
             "BlendSpace" => render_blend_space_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.preview_state,
                 &self.blend_space_state,
-                &self.scroll_handle,
+                scroll,
                 window,
+                part,
             ),
             "Widget" => render_widget_editor(
                 handle,
-                &data,
+                data,
                 &self.engine,
                 &self.overlay,
                 &self.preview_state,
                 &self.widget_state,
-                &self.scroll_handle,
+                scroll,
                 window,
+                part,
             ),
             other => div()
                 .size_full()
@@ -391,17 +492,7 @@ impl AssetEditorPanel {
                 .text_color(c(TEXT_MUTED))
                 .child(format!("Editor for '{other}' (handle {handle}) loading..."))
                 .into_any_element(),
-        };
-
-        div()
-            .id(gpui::ElementId::Name(format!("asset-editor-{handle}").into()))
-            .size_full()
-            .bg(c(BG))
-            .flex()
-            .flex_col()
-            .child(toolbar)
-            .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
+        }
     }
 }
 

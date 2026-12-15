@@ -11,6 +11,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::engine::EngineBridge;
+use crate::panels::asset_editors::AssetEditorPart;
 use crate::panels::asset_editors::helpers::{
     ae_card, ae_float_step_row, ae_int_step_row, ae_kv_row, ae_switch_row, apply_asset_patch,
     json_u64, json_vec2,
@@ -162,6 +163,7 @@ pub fn render_sprite_sheet_editor(
     ui_state: &Rc<RefCell<SpriteSheetUiState>>,
     scroll_handle: &ScrollHandle,
     cx: &App,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let tex_h = json_u64(data, "textureHandle", 0);
     let tex_w = json_u64(data, "textureWidth", 0);
@@ -324,11 +326,8 @@ pub fn render_sprite_sheet_editor(
     let sprites_add = sprites.clone();
 
     let right_col = div()
-        .w(px(330.0))
-        .flex_shrink_0()
-        .h_full()
-        .border_l_1()
-        .border_color(c(BORDER_SUBTLE))
+        .size_full()
+        .bg(c(PANEL_BG))
         .child(scroll_area(
             "ss-inspector-scroll",
             scroll_handle,
@@ -798,11 +797,8 @@ pub fn render_sprite_sheet_editor(
         );
 
     let _ = cx;
-    div()
-        .size_full()
-        .flex()
-        .flex_row()
-        .child(atlas_area)
-        .child(right_col)
-        .into_any_element()
+    match part {
+        AssetEditorPart::Canvas => atlas_area.into_any_element(),
+        AssetEditorPart::Inspector => right_col.into_any_element(),
+    }
 }

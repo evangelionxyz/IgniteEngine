@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -16,6 +16,7 @@ use crate::engine::{
     ADDABLE_COMPONENTS, EngineBridge, HierarchyNodeJson, comp_type_from_str,
     count_entities_in_tree, find_entity_in_tree,
 };
+use crate::panels::asset_editors::AssetEditorPanel;
 use crate::panels::inspector_components::{
     ALL_INSPECTABLE_COMPONENTS, render_extended_component_body,
 };
@@ -37,12 +38,14 @@ use crate::ui::theme::{
     BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
     POPOVER_BG, RADIUS_MD, RADIUS_SM, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY,
 };
+use crate::ui::tooltip::TooltipExt;
 
 #[derive(Clone, Debug)]
 pub enum InspectorTarget {
     None,
     Entity(u64),
     Asset(PathBuf),
+    AssetEditor(u64),
 }
 
 struct ActiveScrub {
@@ -215,6 +218,7 @@ impl InspectorPanel {
         &mut self,
         hierarchy: &[HierarchyNodeJson],
         selected_uuid: Option<u64>,
+        asset_editors: &HashMap<u64, Entity<AssetEditorPanel>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -222,7 +226,7 @@ impl InspectorPanel {
         let effective_uuid = self.locked_uuid.or(match target {
             InspectorTarget::Entity(uid) => Some(uid),
             InspectorTarget::None => selected_uuid,
-            InspectorTarget::Asset(_) => selected_uuid,
+            InspectorTarget::Asset(_) | InspectorTarget::AssetEditor(_) => selected_uuid,
         });
         let resolved_node = effective_uuid.and_then(|id| find_entity_in_tree(hierarchy, id).cloned());
         let is_locked = self.locked_uuid.is_some();
@@ -265,6 +269,28 @@ impl InspectorPanel {
                     "Asset".to_string(),
                     self.render_asset_inspector(path, cx),
                 ),
+                InspectorTarget::AssetEditor(handle) => {
+                    if let Some(ae) = asset_editors.get(handle) {
+                        ae.update(cx, |panel, cx| {
+                            let label = if panel.last_name.is_empty() {
+                                "Asset Editor".to_string()
+                            } else {
+                                format!("Editing: {}", panel.last_name)
+                            };
+                            (label, panel.render_inspector_sidebar(window, cx))
+                        })
+                    } else {
+                        (
+                            "Asset Editor".to_string(),
+                            div()
+                                .p_4()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_MUTED))
+                                .child("Asset editor tab is no longer open.")
+                                .into_any_element(),
+                        )
+                    }
+                }
             }
         };
 
@@ -344,12 +370,14 @@ impl InspectorPanel {
                                         }
                                         cx.notify();
                                     }),
-                                ),
+                                )
+                                .with_tooltip("insp-lock-btn", "Lock Inspector to Current Entity"),
                             )
                             .when_some(spawn_cb, |d, cb| {
                                 d.child(
                                     icon_button("insp-spawn-btn", Icon::Plus, false, 20.0)
-                                        .on_click(move |_, win, cx| cb(win, cx)),
+                                        .on_click(move |_, win, cx| cb(win, cx))
+                                        .with_tooltip("insp-spawn-btn", "Open Another Inspector Tab"),
                                 )
                             }),
                     ),

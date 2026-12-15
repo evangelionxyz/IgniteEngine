@@ -164,6 +164,13 @@ namespace ignite
         bool ClearGIBakedData();
         void CancelGIBake();
         std::string GetGIStatusJson() const;
+        std::string GetEngineStatusJson() const;
+
+        // Prefab Isolation Editing
+        bool EnterPrefabIsolation(uint64_t prefabHandle);
+        bool ExitPrefabIsolation(bool save);
+        bool IsInPrefabIsolation() const { return m_IsInPrefabIsolationMode; }
+        std::string GetPrefabIsolationJson() const;
 
         // M8/M9 Hosted Asset Editors
         bool OpenAssetEditor(uint64_t handle);
@@ -182,6 +189,7 @@ namespace ignite
     private:
 
         void DrawGizmo();
+        void SanitizeSelection();
         void InitHostedPreview(HostedAssetEditor &ed);
         std::string SerializeHostedAssetJson(HostedAssetEditor &ed) const;
         bool ApplyHostedAssetJson(HostedAssetEditor &ed, const std::string &jsonStr, bool pushUndo = true);
@@ -247,6 +255,8 @@ namespace ignite
         // M4 GI Baking
         GIBaker m_GIBaker;
         std::string m_LastGIError;
+        bool m_PendingSceneThumbnailCapture = false;
+        int m_SceneThumbnailWaitFrames = 0;
 
         // M8/M9 Hosted Asset Editors
         std::unordered_map<uint64_t, HostedAssetEditor> m_HostedAssetEditors;

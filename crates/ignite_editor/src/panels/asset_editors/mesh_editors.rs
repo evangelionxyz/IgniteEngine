@@ -7,6 +7,7 @@ use gpui::{AnyElement, ParentElement, ScrollHandle, Styled, Window, div, prelude
 use serde_json::{Value, json};
 
 use crate::engine::EngineBridge;
+use crate::panels::asset_editors::AssetEditorPart;
 use crate::panels::asset_editors::helpers::{
     ae_card, ae_float_step_row, ae_int_step_row, ae_kv_row, ae_switch_row, apply_asset_patch,
     json_bool, json_f32, json_i64, json_u64,
@@ -21,8 +22,7 @@ use crate::ui::popover::{
 };
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_MATERIAL, ACCENT_MESH, BORDER_SUBTLE, PANEL_BG, SURFACE, TEXT_MUTED, TEXT_SECONDARY, c,
-    font_xs,
+    ACCENT_MATERIAL, ACCENT_MESH, PANEL_BG, SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
 pub fn render_static_mesh_editor(
@@ -34,6 +34,7 @@ pub fn render_static_mesh_editor(
     scroll_handle: &ScrollHandle,
     trigger_bounds: &TriggerBoundsMap,
     window: &Window,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let wireframe = json_bool(data, "wireframe", false);
     let forced_lod = json_i64(data, "forcedLod", -1);
@@ -252,102 +253,93 @@ pub fn render_static_mesh_editor(
                 .into_any_element(),
         ));
 
+    if part == AssetEditorPart::Inspector {
+        return div()
+            .size_full()
+            .bg(c(PANEL_BG))
+            .child(scroll_area(
+                "sm-props-scroll",
+                scroll_handle,
+                AxisMode::Both,
+                props_body,
+            ))
+            .into_any_element();
+    }
+
     div()
         .size_full()
+        .p_2()
         .flex()
-        .flex_row()
+        .flex_col()
+        .gap_2()
         .child(
             div()
-                .w(px(340.0))
-                .h_full()
-                .p_2()
-                .border_r_1()
-                .border_color(c(BORDER_SUBTLE))
                 .flex()
-                .flex_col()
-                .gap_2()
+                .items_center()
+                .justify_between()
+                .gap_1p5()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_1p5()
-                        .child(
-                            ui_combo_box(
-                                "sm-forced-lod",
-                                lod_label,
-                                Some(Icon::Layers),
-                                false,
-                                None,
-                                format!("sm-lod-{handle}"),
-                                tb_lod.clone(),
-                            )
-                            .on_click(move |ev: &gpui::ClickEvent, _, cx| {
-                                let bounds =
-                                    get_trigger_bounds(&tb_lod, &format!("sm-lod-{handle}"), ev.position());
-                                let mut items = vec![{
-                                    let eng = e_lod.clone();
-                                    MenuItem::toggle("Auto", forced_lod < 0, move |_, cx| {
-                                        apply_asset_patch(&eng, handle, json!({ "forcedLod": -1 }), cx);
-                                    })
-                                }];
-                                for idx in 0..(lod_count.min(6) as i64) {
-                                    let eng = e_lod.clone();
-                                    items.push(MenuItem::toggle(
-                                        format!("LOD {idx}"),
-                                        forced_lod == idx,
-                                        move |_, cx| {
-                                            apply_asset_patch(
-                                                &eng,
-                                                handle,
-                                                json!({ "forcedLod": idx }),
-                                                cx,
-                                            );
-                                        },
-                                    ));
-                                }
-                                ov_lod.borrow_mut().open_anchored_menu(
-                                    bounds,
-                                    PopoverPlacement::BottomStart,
-                                    items,
-                                );
-                                cx.refresh_windows();
-                            }),
-                        )
-                        .child(
-                            segmented_pill("sm-wf", "Wireframe", Some(Icon::Grid2x2), wireframe)
-                                .on_click(move |_, _, cx| {
+                    ui_combo_box(
+                        "sm-forced-lod",
+                        lod_label,
+                        Some(Icon::Layers),
+                        false,
+                        None,
+                        format!("sm-lod-{handle}"),
+                        tb_lod.clone(),
+                    )
+                    .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                        let bounds =
+                            get_trigger_bounds(&tb_lod, &format!("sm-lod-{handle}"), ev.position());
+                        let mut items = vec![{
+                            let eng = e_lod.clone();
+                            MenuItem::toggle("Auto", forced_lod < 0, move |_, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "forcedLod": -1 }), cx);
+                            })
+                        }];
+                        for idx in 0..(lod_count.min(6) as i64) {
+                            let eng = e_lod.clone();
+                            items.push(MenuItem::toggle(
+                                format!("LOD {idx}"),
+                                forced_lod == idx,
+                                move |_, cx| {
                                     apply_asset_patch(
-                                        &e_wf,
+                                        &eng,
                                         handle,
-                                        json!({ "wireframe": !wireframe }),
+                                        json!({ "forcedLod": idx }),
                                         cx,
                                     );
-                                }),
-                        ),
+                                },
+                            ));
+                        }
+                        ov_lod.borrow_mut().open_anchored_menu(
+                            bounds,
+                            PopoverPlacement::BottomStart,
+                            items,
+                        );
+                        cx.refresh_windows();
+                    }),
                 )
                 .child(
-                    div().flex_1().min_h_0().child(render_asset_preview_3d(
-                        "sm-prev",
-                        handle,
-                        engine,
-                        preview_state,
-                        window,
-                    )),
+                    segmented_pill("sm-wf", "Wireframe", Some(Icon::Grid2x2), wireframe)
+                        .on_click(move |_, _, cx| {
+                            apply_asset_patch(
+                                &e_wf,
+                                handle,
+                                json!({ "wireframe": !wireframe }),
+                                cx,
+                            );
+                        }),
                 ),
         )
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .bg(c(PANEL_BG))
-                .child(scroll_area(
-                    "sm-props-scroll",
-                    scroll_handle,
-                    AxisMode::Both,
-                    props_body,
-                )),
+            div().flex_1().min_h_0().child(render_asset_preview_3d(
+                "sm-prev",
+                handle,
+                engine,
+                preview_state,
+                window,
+            )),
         )
         .into_any_element()
 }

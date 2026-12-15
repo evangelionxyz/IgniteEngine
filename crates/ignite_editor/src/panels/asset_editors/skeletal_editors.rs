@@ -11,6 +11,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::engine::EngineBridge;
+use crate::panels::asset_editors::AssetEditorPart;
 use crate::panels::asset_editors::helpers::{
     ae_card, ae_float_step_row, ae_int_step_row, ae_kv_row, ae_pill_choice_row, ae_switch_row,
     apply_asset_patch, json_bool, json_f32, json_i64, json_str, json_u64,
@@ -155,6 +156,7 @@ pub fn render_skeletal_mesh_editor(
     ui_state: &Rc<RefCell<SkeletalUiState>>,
     scroll_handle: &ScrollHandle,
     window: &Window,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let skel_h = json_u64(data, "skeletonHandle", 0);
     let anim_h = json_u64(data, "animatorHandle", 0);
@@ -177,11 +179,8 @@ pub fn render_skeletal_mesh_editor(
     ));
 
     let right = div()
-        .w(px(330.0))
-        .flex_shrink_0()
-        .h_full()
-        .border_l_1()
-        .border_color(c(BORDER_SUBTLE))
+        .size_full()
+        .bg(c(PANEL_BG))
         .child(scroll_area(
             "skm-scroll",
             scroll_handle,
@@ -246,13 +245,10 @@ pub fn render_skeletal_mesh_editor(
                 )),
         ));
 
-    div()
-        .size_full()
-        .flex()
-        .flex_row()
-        .child(preview)
-        .child(right)
-        .into_any_element()
+    match part {
+        AssetEditorPart::Canvas => preview.into_any_element(),
+        AssetEditorPart::Inspector => right.into_any_element(),
+    }
 }
 
 pub fn render_skeleton_editor(
@@ -264,6 +260,7 @@ pub fn render_skeleton_editor(
     ui_state: &Rc<RefCell<SkeletalUiState>>,
     scroll_handle: &ScrollHandle,
     window: &Window,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let _ = overlay;
     let joints: Vec<Value> = data
@@ -429,11 +426,8 @@ pub fn render_skeleton_editor(
     ));
 
     let right = div()
-        .w(px(340.0))
-        .flex_shrink_0()
-        .h_full()
-        .border_l_1()
-        .border_color(c(BORDER_SUBTLE))
+        .size_full()
+        .bg(c(PANEL_BG))
         .child(scroll_area(
             "skel-scroll",
             scroll_handle,
@@ -480,13 +474,10 @@ pub fn render_skeleton_editor(
                 )),
         ));
 
-    div()
-        .size_full()
-        .flex()
-        .flex_row()
-        .child(preview)
-        .child(right)
-        .into_any_element()
+    match part {
+        AssetEditorPart::Canvas => preview.into_any_element(),
+        AssetEditorPart::Inspector => right.into_any_element(),
+    }
 }
 
 pub fn render_skeletal_animation_editor(
@@ -498,6 +489,7 @@ pub fn render_skeletal_animation_editor(
     ui_state: &Rc<RefCell<SkeletalUiState>>,
     scroll_handle: &ScrollHandle,
     window: &Window,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let duration = json_f32(data, "duration", 1.0).max(0.05);
     let tps = json_f32(data, "ticksPerSeconds", 30.0);
@@ -652,11 +644,8 @@ pub fn render_skeletal_animation_editor(
     }
 
     let right_col = div()
-        .w(px(340.0))
-        .flex_shrink_0()
-        .h_full()
-        .border_l_1()
-        .border_color(c(BORDER_SUBTLE))
+        .size_full()
+        .bg(c(PANEL_BG))
         .child(scroll_area(
             "ska-scroll",
             scroll_handle,
@@ -742,13 +731,10 @@ pub fn render_skeletal_animation_editor(
                 )),
         ));
 
-    div()
-        .size_full()
-        .flex()
-        .flex_row()
-        .child(left_col)
-        .child(right_col)
-        .into_any_element()
+    match part {
+        AssetEditorPart::Canvas => left_col.into_any_element(),
+        AssetEditorPart::Inspector => right_col.into_any_element(),
+    }
 }
 
 pub fn render_animation_montage_editor(
@@ -760,6 +746,7 @@ pub fn render_animation_montage_editor(
     ui_state: &Rc<RefCell<SkeletalUiState>>,
     scroll_handle: &ScrollHandle,
     window: &Window,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let anim_h = json_u64(data, "animationHandle", 0);
     let skel_h = json_u64(data, "skeletonHandle", 0);
@@ -1035,11 +1022,8 @@ pub fn render_animation_montage_editor(
         .child(timeline);
 
     let right_col = div()
-        .w(px(340.0))
-        .flex_shrink_0()
-        .h_full()
-        .border_l_1()
-        .border_color(c(BORDER_SUBTLE))
+        .size_full()
+        .bg(c(PANEL_BG))
         .child(scroll_area(
             "mont-scroll",
             scroll_handle,
@@ -1062,11 +1046,8 @@ pub fn render_animation_montage_editor(
                 .child(tab_body),
         ));
 
-    div()
-        .size_full()
-        .flex()
-        .flex_row()
-        .child(left_col)
-        .child(right_col)
-        .into_any_element()
+    match part {
+        AssetEditorPart::Canvas => left_col.into_any_element(),
+        AssetEditorPart::Inspector => right_col.into_any_element(),
+    }
 }

@@ -269,6 +269,49 @@ impl DockNode {
         }
     }
 
+    pub fn panel_count(&self) -> usize {
+        match self {
+            DockNode::Tabs { tabs, .. } => tabs.len(),
+            DockNode::Split { children, .. } => children.iter().map(|c| c.node.panel_count()).sum(),
+        }
+    }
+
+    pub fn collect_group_ids(&self, out: &mut Vec<u64>) {
+        match self {
+            DockNode::Tabs { id, .. } => out.push(*id),
+            DockNode::Split { children, .. } => {
+                for ch in children {
+                    ch.node.collect_group_ids(out);
+                }
+            }
+        }
+    }
+
+    pub fn ensure_unique_group_ids(&mut self) {
+        fn reassign(node: &mut DockNode, seen: &mut std::collections::HashSet<u64>, next_id: &mut u64) {
+            match node {
+                DockNode::Tabs { id, .. } => {
+                    if *id == 0 || !seen.insert(*id) {
+                        while seen.contains(next_id) || *next_id == 0 {
+                            *next_id += 1;
+                        }
+                        *id = *next_id;
+                        seen.insert(*id);
+                        *next_id += 1;
+                    }
+                }
+                DockNode::Split { children, .. } => {
+                    for ch in children {
+                        reassign(&mut ch.node, seen, next_id);
+                    }
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut next_id = self.max_group_id().saturating_add(1).max(1);
+        reassign(self, &mut seen, &mut next_id);
+    }
+
     pub fn focus_panel(&mut self, panel: PanelId) -> bool {
         match self {
             DockNode::Tabs { tabs, active, .. } => {
@@ -370,11 +413,16 @@ impl DockNode {
         zone: DockDropZone,
         next_group_id: &mut u64,
     ) -> bool {
+        let Some((only_id, only_len)) = self.find_group_info(target_group_id) else {
+            return false;
+        };
         // Avoid splitting a 1-tab group onto itself
-        if let Some((only_id, only_len)) = self.find_group_info(target_group_id) {
-            if only_id == target_group_id && only_len == 1 && self.group_contains(target_group_id, panel) {
-                return false;
-            }
+        if only_id == target_group_id && only_len == 1 && self.group_contains(target_group_id, panel) {
+            return false;
+        }
+        let max_id = self.max_group_id();
+        if *next_group_id < max_id {
+            *next_group_id = max_id;
         }
 
         self.remove_panel_raw(panel);
@@ -588,5 +636,40 @@ mod tests {
         let json = serde_json::to_string_pretty(&cfg).unwrap();
         let decoded: EditorLayoutConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(cfg, decoded);
+    }
+
+    #[test]
+    fn dock_invalid_target_preserves_panel_and_dedupes_ids() {
+        let mut ws = WorkspaceLayout::default_workspace("Main");
+        let mut next_id = ws.root.max_group_id() + 1;
+        assert!(!ws.root.move_panel_to(PanelId::Console, 99999, DockDropZone::Left, &mut next_id));
+        assert!(ws.root.contains_panel(PanelId::Console));
+
+        let mut dup = DockNode::Split {
+            axis: SplitAxis::Horizontal,
+            children: vec![
+                DockChild {
+                    weight: 0.5,
+                    node: DockNode::Tabs {
+                        id: 7,
+                        tabs: vec![PanelId::Hierarchy],
+                        active: 0,
+                    },
+                },
+                DockChild {
+                    weight: 0.5,
+                    node: DockNode::Tabs {
+                        id: 7,
+                        tabs: vec![PanelId::Console],
+                        active: 0,
+                    },
+                },
+            ],
+        };
+        dup.ensure_unique_group_ids();
+        let mut ids = Vec::new();
+        dup.collect_group_ids(&mut ids);
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
     }
 }

@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, Point, Styled, UniformListScrollHandle, Window, canvas, div, prelude::*,
-    px, uniform_list,
+    MouseUpEvent, ParentElement, Pixels, Point, Styled, UniformListScrollHandle, Window, canvas,
+    div, prelude::*, px, uniform_list,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
@@ -269,23 +269,10 @@ pub fn render_tree_view(
                     cx.stop_propagation();
                     let mut st = state_down.borrow_mut();
                     st.drag_start_pos = Some(ev.position);
-                    if cb_drop_down.is_some() {
-                        let mut drag_list: Vec<u64> = if st.selected.contains(&uid) {
-                            st.selected.iter().copied().collect()
-                        } else {
-                            vec![uid]
-                        };
-                        if drag_list.is_empty() {
-                            drag_list.push(uid);
-                        }
-                        // Drag begins once cursor moves >= 5px; keep candidate in drag_start_pos
-                        let _ = drag_list;
-                    }
                     drop(st);
+                    let _ = &cb_drop_down;
                     if ev.click_count >= 2 {
                         cb_activate(uid, window, cx);
-                    } else {
-                        cb_select_left(uid, ev.modifiers.control, ev.modifiers.shift, window, cx);
                     }
                 })
                 .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {
@@ -318,17 +305,26 @@ pub fn render_tree_view(
                         }
                     }
                 })
-                .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                .on_mouse_up(MouseButton::Left, move |ev: &MouseUpEvent, window, cx| {
                     let mut st = state_up.borrow_mut();
-                    st.drag_start_pos = None;
+                    let start_pos = st.drag_start_pos.take();
                     let dragged = st.dragging_ids.take();
                     let target = st.drop_target.take();
                     drop(st);
                     if let (Some(src), Some((dst, pos)), Some(drop_fn)) =
-                        (dragged, target, &cb_drop_up)
+                        (dragged.as_ref(), target, &cb_drop_up)
                     {
                         if !src.contains(&dst) {
-                            drop_fn(src, dst, pos, window, cx);
+                            drop_fn(src.clone(), dst, pos, window, cx);
+                        }
+                    } else if dragged.is_none() {
+                        let was_click = start_pos.is_some_and(|p0| {
+                            let dx = f32::from(ev.position.x - p0.x);
+                            let dy = f32::from(ev.position.y - p0.y);
+                            (dx * dx + dy * dy) <= 25.0
+                        });
+                        if was_click && ev.click_count < 2 {
+                            cb_select_left(uid, ev.modifiers.control, ev.modifiers.shift, window, cx);
                         }
                     }
                 })

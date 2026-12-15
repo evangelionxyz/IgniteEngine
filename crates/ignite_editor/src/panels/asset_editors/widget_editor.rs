@@ -10,6 +10,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::engine::EngineBridge;
+use crate::panels::asset_editors::AssetEditorPart;
 use crate::panels::asset_editors::helpers::{
     ae_card, ae_int_step_row, ae_kv_row, ae_pill_choice_row, ae_switch_row, apply_asset_patch,
     json_bool, json_i64, json_str, json_u64, json_vec2,
@@ -80,6 +81,7 @@ pub fn render_widget_editor(
     ui_state: &Rc<RefCell<WidgetUiState>>,
     scroll_handle: &ScrollHandle,
     window: &Window,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let enabled = json_bool(data, "enabled", true);
     let blocks = json_bool(data, "blocksWidgetsBelow", false);
@@ -339,11 +341,8 @@ pub fn render_widget_editor(
     };
 
     let right_col = div()
-        .w(px(350.0))
-        .flex_shrink_0()
-        .h_full()
-        .border_l_1()
-        .border_color(c(BORDER_SUBTLE))
+        .size_full()
+        .bg(c(PANEL_BG))
         .child(scroll_area(
             "wdg-scroll",
             scroll_handle,
@@ -366,11 +365,8 @@ pub fn render_widget_editor(
                 .child(right_body),
         ));
 
-    div()
-        .size_full()
-        .flex()
-        .flex_row()
-        .child(preview_pane)
-        .child(right_col)
-        .into_any_element()
+    match part {
+        AssetEditorPart::Canvas => preview_pane.into_any_element(),
+        AssetEditorPart::Inspector => right_col.into_any_element(),
+    }
 }

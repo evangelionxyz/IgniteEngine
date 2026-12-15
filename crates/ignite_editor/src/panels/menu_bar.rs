@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, Styled, Window, canvas, div, prelude::*, px,
+    ParentElement, Pixels, Styled, Window, WindowControlArea, canvas, div, prelude::*, px,
 };
 
 use crate::engine::{EngineBridge, SceneState};
@@ -20,6 +20,7 @@ use crate::ui::theme::{
     FONT_UI, HEADER_BG, PRIMARY_BG, PRIMARY_FG, RADIUS_MD, RADIUS_SM, STATUS_SUCCESS,
     STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_sm, font_xs,
 };
+use crate::ui::tooltip::TooltipExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopMenu {
@@ -389,18 +390,29 @@ pub fn render_menu_bar_overlay(
     active_top_menu: &Rc<RefCell<Option<TopMenu>>>,
     menu_info: MenuBarOverlayContext,
     fps: f32,
+    is_maximized: bool,
     dispatch: Rc<dyn Fn(MenuCommand, &mut Window, &mut App)>,
     _cx: &mut App,
 ) -> AnyElement {
-    let (proj_name, scene_state, scene_saved) = {
+    let (proj_name, scene_state, scene_saved, prefab_iso) = {
         let eng = engine.borrow();
         (
             eng.project_name()
                 .unwrap_or_else(|| "No Project".to_string()),
             eng.scene_state(),
             eng.scene_is_saved(),
+            eng.prefab_isolation_json(),
         )
     };
+    let in_prefab = prefab_iso
+        .get("active")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let prefab_name = prefab_iso
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Prefab")
+        .to_string();
     let menu_is_open = overlay.borrow().context_menu.is_some();
     if !menu_is_open {
         *active_top_menu.borrow_mut() = None;
@@ -412,6 +424,7 @@ pub fn render_menu_bar_overlay(
     let eng_pause = engine.clone();
     let eng_step = engine.clone();
     let eng_stop = engine.clone();
+    let disp_close = dispatch.clone();
 
     let status_dot = if scene_saved {
         STATUS_SUCCESS
@@ -420,23 +433,46 @@ pub fn render_menu_bar_overlay(
     };
 
     div()
-        .h(px(30.0))
+        .id("custom-title-bar")
+        .h(px(34.0))
         .w_full()
-        .px_2p5()
+        .pl_2p5()
         .flex()
         .flex_row()
         .items_center()
-        .justify_between()
         .bg(c(HEADER_BG))
         .border_b_1()
         .border_color(c(BORDER_SUBTLE))
         .font_family(FONT_UI)
+        // Left: App badge + top-level menus
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_1()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .id("titlebar-brand")
+                        .mr_1()
+                        .px_1p5()
+                        .h(px(20.0))
+                        .rounded(px(RADIUS_SM))
+                        .bg(c_alpha(STATUS_WARNING, 0x22))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .window_control_area(WindowControlArea::Drag)
+                        .child(lucide_icon(Icon::Flame, 11.5, STATUS_WARNING))
+                        .child(
+                            div()
+                                .text_size(font_xs())
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(c(TEXT))
+                                .child("IGNITE"),
+                        ),
+                )
                 .children(TopMenu::ALL.into_iter().map(|menu| {
                     let is_open = menu_is_open && current_top == Some(menu);
                     let idx = menu.index();
@@ -521,9 +557,19 @@ pub fn render_menu_bar_overlay(
                         .child(menu.label())
                 })),
         )
+        // Left drag region
+        .child(
+            div()
+                .id("titlebar-drag-left")
+                .flex_1()
+                .h_full()
+                .min_w(px(16.0))
+                .window_control_area(WindowControlArea::Drag),
+        )
         // Transport controls capsule
         .child(
             div()
+                .flex_shrink_0()
                 .p(px(2.0))
                 .rounded(px(RADIUS_MD))
                 .bg(c(SURFACE))
@@ -533,20 +579,23 @@ pub fn render_menu_bar_overlay(
                 .flex_row()
                 .items_center()
                 .gap_1()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(scene_state == SceneState::Edit, |this| {
                     this.child(
                         ui_button("tb-play", "Play", ButtonVariant::Primary, ButtonSize::Xs, Some(Icon::Play))
                             .on_click(move |_, _, cx| {
                                 eng_play.borrow().scene_play();
                                 cx.refresh_windows();
-                            }),
+                            })
+                            .with_tooltip("tb-play", "Play Scene in Runtime Mode"),
                     )
                     .child(
                         ui_button("tb-simulate", "Simulate", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::Activity))
                             .on_click(move |_, _, cx| {
                                 eng_sim.borrow().scene_simulate();
                                 cx.refresh_windows();
-                            }),
+                            })
+                            .with_tooltip("tb-simulate", "Simulate Physics & Scripts in Editor Viewport"),
                     )
                 })
                 .when(scene_state != SceneState::Edit, |this| {
@@ -581,32 +630,64 @@ pub fn render_menu_bar_overlay(
                                     TEXT_SECONDARY
                                 },
                             ))
-                            .child("Pause"),
+                            .child("Pause")
+                            .with_tooltip("tb-pause", "Pause / Resume Execution"),
                     )
                     .child(
                         ui_button("tb-step", "Step", ButtonVariant::Secondary, ButtonSize::Xs, Some(Icon::SkipForward))
                             .on_click(move |_, _, cx| {
                                 eng_step.borrow().scene_step();
                                 cx.refresh_windows();
-                            }),
+                            })
+                            .with_tooltip("tb-step", "Step One Frame Forward"),
                     )
                     .child(
                         ui_button("tb-stop", "Stop", ButtonVariant::Destructive, ButtonSize::Xs, Some(Icon::Square))
                             .on_click(move |_, _, cx| {
                                 eng_stop.borrow().scene_stop();
                                 cx.refresh_windows();
-                            }),
+                            })
+                            .with_tooltip("tb-stop", "Stop Play / Simulate and Restore Scene"),
                     )
                 }),
         )
-        // Right status pill
+        // Right drag region
+        .child(
+            div()
+                .id("titlebar-drag-right")
+                .flex_1()
+                .h_full()
+                .min_w(px(16.0))
+                .window_control_area(WindowControlArea::Drag),
+        )
+        // Right status pills + native-style custom window caption buttons
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_1p5()
+                .flex_shrink_0()
+                .when(in_prefab, |d| {
+                    d.child(
+                        div()
+                            .h(px(20.0))
+                            .px_2()
+                            .rounded(px(RADIUS_SM))
+                            .bg(c_alpha(crate::ui::theme::ACCENT_PREFAB, 0x28))
+                            .border_1()
+                            .border_color(c(crate::ui::theme::ACCENT_PREFAB))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(font_xs())
+                            .text_color(c(crate::ui::theme::ACCENT_PREFAB))
+                            .child(lucide_icon(Icon::Package, 10.5, crate::ui::theme::ACCENT_PREFAB))
+                            .child(format!("Prefab: {prefab_name}")),
+                    )
+                })
                 .child(
                     div()
+                        .id("titlebar-proj-pill")
                         .h(px(20.0))
                         .px_2()
                         .rounded(px(RADIUS_SM))
@@ -618,6 +699,7 @@ pub fn render_menu_bar_overlay(
                         .gap_1p5()
                         .text_size(font_xs())
                         .text_color(c(TEXT_SECONDARY))
+                        .window_control_area(WindowControlArea::Drag)
                         .child(div().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(c(status_dot)))
                         .child(if scene_saved {
                             proj_name
@@ -638,6 +720,66 @@ pub fn render_menu_bar_overlay(
                         .text_size(font_xs())
                         .text_color(c(TEXT_MUTED))
                         .child(format!("{fps:.0} FPS")),
+                )
+                // Window caption buttons (Min / Max / Close)
+                .child(
+                    div()
+                        .ml_1()
+                        .flex()
+                        .items_center()
+                        .h(px(34.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .id("win-btn-min")
+                                .w(px(38.0))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BTN_HOVER)))
+                                .on_click(|_, window, _| window.minimize_window())
+                                .with_tooltip("win-btn-min", "Minimize Window")
+                                .child(lucide_icon(Icon::Minus, 13.0, TEXT_SECONDARY)),
+                        )
+                        .child(
+                            div()
+                                .id("win-btn-max")
+                                .w(px(38.0))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BTN_HOVER)))
+                                .on_click(|_, window, _| window.zoom_window())
+                                .with_tooltip(
+                                    "win-btn-max",
+                                    if is_maximized { "Restore Window" } else { "Maximize Window" },
+                                )
+                                .child(lucide_icon(
+                                    if is_maximized { Icon::Copy } else { Icon::Square },
+                                    11.5,
+                                    TEXT_SECONDARY,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("win-btn-close")
+                                .w(px(40.0))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(0xC42B1CFF)))
+                                .on_click(move |_, window, cx| {
+                                    disp_close(MenuCommand::Exit, window, cx);
+                                })
+                                .with_tooltip("win-btn-close", "Close Editor")
+                                .child(lucide_icon(Icon::X, 13.0, TEXT)),
+                        ),
                 ),
         )
         .into_any_element()

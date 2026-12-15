@@ -13,4 +13,5 @@ pub mod popover;
 pub mod scrollbar;
 pub mod text_input;
 pub mod theme;
+pub mod tooltip;
 pub mod tree_view;

@@ -316,6 +316,14 @@ IGN_API void        Ignite_AssetEditor_ResizePreview(uint64_t handle, uint32_t w
 IGN_API bool        Ignite_AssetEditor_GetPreviewSurfaceInfo(uint64_t handle, IgniteSharedSurfaceInfo *outInfo);
 IGN_API void        Ignite_AssetEditor_PreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons);
 
+// ======================================
+// Engine Status & Prefab Isolation API
+// ======================================
+IGN_API const char *Ignite_Editor_GetEngineStatusJson();
+IGN_API bool        Ignite_Prefab_EnterIsolation(uint64_t prefabHandle);
+IGN_API bool        Ignite_Prefab_ExitIsolation(bool save);
+IGN_API const char *Ignite_Prefab_GetIsolationJson();
+
 #ifdef __cplusplus
 }
 #endif

@@ -26,6 +26,7 @@ use crate::ui::theme::{
     ACCENT_PREFAB, ACCENT_SCRIPT_LUA, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, STATUS_WARNING,
     TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_sm, font_xs,
 };
+use crate::ui::tooltip::TooltipExt;
 use crate::ui::tree_view::{TreeCallbacks, TreeRow, TreeState, render_tree_view};
 
 #[derive(Clone)]
@@ -608,7 +609,8 @@ impl HierarchyPanel {
                                                 InspectorTarget::Entity(id);
                                         }
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .with_tooltip("hier-add-folder", "Create Folder in Hierarchy"),
                             )
                             .child(
                                 ui_button(
@@ -638,7 +640,8 @@ impl HierarchyPanel {
                                         items,
                                     );
                                     cx.notify();
-                                })),
+                                }))
+                                .with_tooltip("hier-add-entity", "Create New Entity"),
                             )
                     ),
             )

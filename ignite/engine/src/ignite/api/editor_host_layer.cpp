@@ -24,6 +24,8 @@
 #include "ignite/scene/component_property_command.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
 #include "ignite/graphics/thumbnail_generator.hpp"
+#include "ignite/graphics/texture.hpp"
+#include "ignite/serializer/binary_serializer.hpp"
 #include "ignite/graphics/renderer/asset_scene_renderer.hpp"
 #include "ignite/graphics/objects/material.hpp"
 #include "ignite/graphics/objects/material_2d.hpp"
@@ -395,6 +397,7 @@ namespace ignite
             }
 
             m_EditorCamera.UpdateMouseState();
+            SanitizeSelection();
 
             auto *imguiLayer = Application::GetInstance()->GetImGuiLayer();
             const bool blockMouse = imguiLayer ? imguiLayer->WantCaptureMouse() : false;
@@ -689,6 +692,69 @@ namespace ignite
             }
             ThumbnailGenerator::Get().ProcessFrame(frameContext);
         }
+
+        // Capture a Scene asset thumbnail from the editor viewport after opening/saving a scene
+        if (m_PendingSceneThumbnailCapture
+            && m_ActiveProject && activeScene
+            && !activeScene->IsPlaying()
+            && !m_IsInPrefabIsolationMode
+            && m_CurrentSceneHandle != AssetHandle(0)
+            && !m_CurrentSceneFilepath.empty())
+        {
+            const auto loadProg = activeScene->GetAssetLoadProgress();
+            if (loadProg.allReady && ++m_SceneThumbnailWaitFrames >= 10)
+            {
+                auto target = m_SceneRenderer->GetRenderTarget(cameraToUse);
+                auto sceneTexture = (target && target->compositeRT) ? target->compositeRT->GetColorAttachment(0) : nullptr;
+                if (sceneTexture && sceneTexture->GetWidth() > 0 && sceneTexture->GetHeight() > 0)
+                {
+                    const uint32_t srcW = sceneTexture->GetWidth();
+                    const uint32_t srcH = sceneTexture->GetHeight();
+                    std::vector<uint8_t> rawPixels(static_cast<size_t>(srcW) * srcH * 4u);
+                    if (sceneTexture->ReadPixelData(rawPixels.data(), rawPixels.size()))
+                    {
+                        m_PendingSceneThumbnailCapture = false;
+
+                        std::filesystem::path fullScenePath = m_CurrentSceneFilepath.is_absolute()
+                            ? m_CurrentSceneFilepath
+                            : m_ActiveProject->GetProjectFilepath(m_CurrentSceneFilepath);
+                        fullScenePath = fullScenePath.lexically_normal();
+
+                        const AssetHandle sceneHandle = m_CurrentSceneHandle;
+                        const std::filesystem::path cachePath = ThumbnailGenerator::GetCacheFilepath(
+                            m_ActiveProject.get(), sceneHandle, fullScenePath);
+
+                        AssetWorker::SubmitBackgroundJob([rawPixels = std::move(rawPixels), srcW, srcH, fullScenePath, cachePath, sceneHandle]() mutable
+                        {
+                            constexpr uint32_t kThumbSize = 256u;
+                            std::vector<uint8_t> thumbPixels(static_cast<size_t>(kThumbSize) * kThumbSize * 4u);
+                            const uint32_t side = std::min(srcW, srcH);
+                            const uint32_t offX = (srcW - side) / 2u;
+                            const uint32_t offY = (srcH - side) / 2u;
+                            std::vector<uint8_t> cropPixels(static_cast<size_t>(side) * side * 4u);
+                            for (uint32_t row = 0; row < side; ++row)
+                            {
+                                const uint8_t *srcRow = rawPixels.data() + ((static_cast<size_t>(offY + row) * srcW + offX) * 4u);
+                                std::memcpy(cropPixels.data() + static_cast<size_t>(row) * side * 4u, srcRow, static_cast<size_t>(side) * 4u);
+                            }
+                            texture_utils::DownSample(
+                                cropPixels.data(), thumbPixels.data(),
+                                static_cast<int>(side), static_cast<int>(side),
+                                static_cast<int>(kThumbSize), static_cast<int>(kThumbSize), 4);
+
+                            ThumbnailBinaryData binData{};
+                            binData.width = kThumbSize;
+                            binData.height = kThumbSize;
+                            binData.channels = 4;
+                            binData.sourceTimestamp = ThumbnailGenerator::GetFileTimestamp(fullScenePath);
+                            binData.assetHandle = static_cast<uint64_t>(sceneHandle);
+                            binData.pixels = std::move(thumbPixels);
+                            (void)BinarySerializer::SerializeThumbnail(binData, cachePath);
+                        });
+                    }
+                }
+            }
+        }
         m_RenderedToBackBuffer = (mainFramebuffer != nullptr);
     }
 
@@ -720,6 +786,9 @@ namespace ignite
 
         // Set new scene
         m_ActiveScene = scene;
+
+        // Re-validate or clear entity handles belonging to any previous scene
+        SanitizeSelection();
 
         // Update all systems with new scene
         m_SceneRenderer->SetActiveScene(scene);
@@ -815,6 +884,8 @@ namespace ignite
 
                     m_CurrentSceneFilepath = filepath;
                     m_CurrentSceneHandle = sceneHandle;
+                    m_PendingSceneThumbnailCapture = true;
+                    m_SceneThumbnailWaitFrames = 0;
 
                     AssetWorker::ReportStatus("Ready", 0.0f);
                 });
@@ -833,15 +904,27 @@ namespace ignite
         // Save Prefab Scene
         if (m_IsInPrefabIsolationMode)
         {
-            if (m_EditingPrefabHandle != AssetHandle(0))
+            if (m_EditingPrefab && m_EditingPrefabHandle != AssetHandle(0))
             {
-                // Get filepath to serialize
                 const auto &filepath = AssetManager::GetInstance()->GetFilepath(m_EditingPrefabHandle);
-                const auto &absPath = m_ActiveProject->GetProjectFilepath(filepath);
-
-                if (std::filesystem::exists(absPath))
+                const auto absPath = m_ActiveProject ? m_ActiveProject->GetProjectFilepath(filepath) : filepath;
+                if (!absPath.empty())
                 {
-                    return m_EditingPrefab->Serialize(absPath);
+                    if (AssetManager *am = AssetManager::GetInstance())
+                        am->SuppressWatchPath(absPath);
+                    if (m_EditingPrefab->Serialize(absPath))
+                    {
+                        if (auto scene = m_EditingPrefab->GetPrefabScene())
+                            scene->SetDirtyFlag(false);
+                        SceneManager::SyncAllPrefabInstancesAcrossProject(
+                            m_ActiveProject.get(),
+                            m_EditingPrefabHandle,
+                            { m_MainSceneBeforeIsolation.get(), m_EditorScene.get() },
+                            m_EditingPrefab);
+                        SignalBus::Emit(AssetChangeSignal{ m_EditingPrefabHandle, AssetType::Prefab });
+                        BumpSceneRevision();
+                        return true;
+                    }
                 }
             }
 
@@ -937,6 +1020,8 @@ namespace ignite
 
         m_CurrentSceneFilepath = path;
         m_CurrentSceneHandle = sceneToSave->handle;
+        m_PendingSceneThumbnailCapture = true;
+        m_SceneThumbnailWaitFrames = 0;
 
         LOG_INFO("[EditorHostLayer] Scene saved successfully: {}", path.generic_string());
         return true;
@@ -998,6 +1083,7 @@ namespace ignite
             m_ActiveScene->OnStop();
 
         SetActiveScene(m_EditorScene);
+        SanitizeSelection();
     }
 
     void EditorHostLayer::ScenePause()
@@ -1313,6 +1399,54 @@ namespace ignite
     bool EditorHostLayer::IsEntitySelected(UUID uuid) const
     {
         return m_SelectedEntities.find(uuid) != m_SelectedEntities.end();
+    }
+
+    void EditorHostLayer::SanitizeSelection()
+    {
+        if (m_SelectedEntities.empty())
+            return;
+
+        Scene *activePtr = m_ActiveScene.get();
+        bool changed = false;
+        std::vector<UUID> toRebind;
+        for (auto it = m_SelectedEntities.begin(); it != m_SelectedEntities.end();)
+        {
+            const UUID uuid = it->first;
+            const Entity &ent = it->second;
+            // Validate scene pointer before IsValid() so a destroyed Play/Simulate scene is never dereferenced.
+            if (!activePtr || ent.GetScene() != activePtr || !ent.IsValid())
+            {
+                it = m_SelectedEntities.erase(it);
+                if (activePtr)
+                    toRebind.push_back(uuid);
+                changed = true;
+            }
+            else
+            {
+                ++it;
+            }
+        }
+
+        if (activePtr && !toRebind.empty())
+        {
+            for (UUID uuid : toRebind)
+            {
+                Entity rebound = SceneManager::GetEntity(activePtr, uuid);
+                if (rebound.IsValid())
+                    m_SelectedEntities[uuid] = rebound;
+            }
+        }
+
+        if (changed && m_SceneRenderer)
+        {
+            m_SceneRenderer->ClearSelectedEntities();
+            for (const auto &[uuid, ent] : m_SelectedEntities)
+            {
+                (void)uuid;
+                if (ent.IsValid())
+                    m_SceneRenderer->SetSelectedEntity(ent);
+            }
+        }
     }
 
     Entity EditorHostLayer::ApplySingleSelection(Entity entity)
@@ -1647,6 +1781,8 @@ namespace ignite
     {
         if (!m_ActiveScene)
             return;
+
+        SanitizeSelection();
 
         const float vpW = static_cast<float>(std::max(1u, m_Width));
         const float vpH = static_cast<float>(std::max(1u, m_Height));
@@ -2494,6 +2630,165 @@ namespace ignite
             { "lastError", m_LastGIError }
         };
         return j.dump();
+    }
+
+    std::string EditorHostLayer::GetEngineStatusJson() const
+    {
+        const bool workerBusy = AssetWorker::IsBusy();
+        const int activeJobs = AssetWorker::GetActiveJobCount();
+        float progress = 0.0f;
+        std::string status = AssetWorker::GetLastStatus();
+        if (status.empty())
+            status = "Ready";
+
+        bool allReady = true;
+        uint32_t readyAssets = 0;
+        uint32_t totalAssets = 0;
+
+        if (m_ActiveScene)
+        {
+            const SceneAssetLoadProgress sap = m_ActiveScene->GetAssetLoadProgress();
+            allReady = sap.allReady;
+            readyAssets = sap.readyAssets;
+            totalAssets = sap.totalAssets;
+            if (!sap.allReady)
+            {
+                progress = std::clamp(sap.progress, 0.02f, 0.99f);
+                status = std::format("Loading scene assets ({}/{})...", sap.readyAssets, sap.totalAssets);
+            }
+        }
+
+        if (allReady && workerBusy)
+        {
+            const float wp = AssetWorker::GetProgress();
+            progress = wp > 0.0f ? wp : 0.15f;
+        }
+        else if (allReady && !workerBusy)
+        {
+            progress = 0.0f;
+            if (status.rfind("Loading scene assets", 0) == 0)
+                status = "Ready";
+        }
+
+        return nlohmann::json({
+            { "status", status },
+            { "progress", progress },
+            { "readyAssets", readyAssets },
+            { "totalAssets", totalAssets },
+            { "allReady", allReady },
+            { "workerBusy", workerBusy },
+            { "activeJobs", activeJobs }
+        }).dump();
+    }
+
+    bool EditorHostLayer::EnterPrefabIsolation(uint64_t prefabHandle)
+    {
+        if (prefabHandle == 0)
+            return false;
+
+        AssetManager *am = AssetManager::GetInstance();
+        if (!am)
+            return false;
+
+        Ref<Prefab> prefab = am->GetAssetImmediate<Prefab>(AssetHandle(prefabHandle));
+        if (!prefab || !prefab->GetPrefabScene())
+        {
+            LOG_ERROR("[EditorHostLayer] Failed to open prefab {} for isolation editing", prefabHandle);
+            return false;
+        }
+
+        SceneStop();
+        if (m_IsInPrefabIsolationMode)
+            ExitPrefabIsolation(true);
+
+        m_MainSceneBeforeIsolation = m_ActiveScene;
+        m_EditingPrefab = prefab;
+        m_EditingPrefabHandle = AssetHandle(prefabHandle);
+        m_IsInPrefabIsolationMode = true;
+
+        if (auto *cmdMgr = CommandManager::GetInstance())
+            cmdMgr->ClearSceneHistory();
+
+        SetActiveScene(prefab->GetPrefabScene());
+        return true;
+    }
+
+    bool EditorHostLayer::ExitPrefabIsolation(bool save)
+    {
+        if (!m_IsInPrefabIsolationMode)
+            return false;
+
+        AssetManager *am = AssetManager::GetInstance();
+        Ref<Prefab> savedPrefab = m_EditingPrefab;
+        const bool isDirty = savedPrefab && savedPrefab->GetPrefabScene() && savedPrefab->GetPrefabScene()->IsDirty();
+        bool savedAny = false;
+
+        if (save && isDirty && savedPrefab && m_EditingPrefabHandle != AssetHandle(0) && am)
+        {
+            const auto &meta = am->GetMetaData(m_EditingPrefabHandle);
+            if (!meta.filepath.empty())
+            {
+                const std::filesystem::path fullPath = m_ActiveProject
+                    ? m_ActiveProject->GetProjectFilepath(meta.filepath)
+                    : meta.filepath;
+                am->SuppressWatchPath(fullPath);
+                if (savedPrefab->Serialize(fullPath))
+                {
+                    if (auto ps = savedPrefab->GetPrefabScene())
+                        ps->SetDirtyFlag(false);
+                    savedAny = true;
+                }
+            }
+        }
+
+        Ref<Scene> prevScene = m_MainSceneBeforeIsolation ? m_MainSceneBeforeIsolation : m_EditorScene;
+        const AssetHandle editingHandle = m_EditingPrefabHandle;
+
+        m_IsInPrefabIsolationMode = false;
+        m_EditingPrefab.reset();
+        m_EditingPrefabHandle = AssetHandle(0);
+        m_MainSceneBeforeIsolation.reset();
+
+        if (auto *cmdMgr = CommandManager::GetInstance())
+            cmdMgr->ClearSceneHistory();
+
+        if (savedAny && editingHandle != AssetHandle(0))
+        {
+            SceneManager::SyncAllPrefabInstancesAcrossProject(
+                m_ActiveProject.get(),
+                editingHandle,
+                { prevScene.get(), m_EditorScene.get() },
+                savedPrefab);
+            SignalBus::Emit(AssetChangeSignal{ editingHandle, AssetType::Prefab });
+        }
+
+        if (prevScene)
+            SetActiveScene(prevScene);
+        BumpSceneRevision();
+        return true;
+    }
+
+    std::string EditorHostLayer::GetPrefabIsolationJson() const
+    {
+        std::string name;
+        bool dirty = false;
+        if (m_IsInPrefabIsolationMode)
+        {
+            if (AssetManager *am = AssetManager::GetInstance())
+            {
+                const auto &meta = am->GetMetaData(m_EditingPrefabHandle);
+                if (!meta.filepath.empty())
+                    name = meta.filepath.filename().string();
+            }
+            if (m_EditingPrefab && m_EditingPrefab->GetPrefabScene())
+                dirty = m_EditingPrefab->GetPrefabScene()->IsDirty();
+        }
+        return nlohmann::json({
+            { "active", m_IsInPrefabIsolationMode },
+            { "handle", static_cast<uint64_t>(m_EditingPrefabHandle) },
+            { "name", name },
+            { "dirty", dirty }
+        }).dump();
     }
 
     // =========================================================================

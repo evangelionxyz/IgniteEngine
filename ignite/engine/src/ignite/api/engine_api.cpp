@@ -2894,7 +2894,8 @@ IGN_API int Ignite_Asset_GetThumbnailRGBA(uint64_t handle, uint8_t *outPixels, i
 
     const ignite::AssetHandle h(handle);
     const auto &meta = am->GetMetaData(h);
-    if (!ignite::ThumbnailGenerator::IsSupportedAssetType(meta.type))
+    const bool isSceneThumb = (meta.type == ignite::AssetType::Scene);
+    if (!isSceneThumb && !ignite::ThumbnailGenerator::IsSupportedAssetType(meta.type))
         return -1;
 
     std::filesystem::path fullPath = meta.filepath.is_absolute()
@@ -2924,6 +2925,9 @@ IGN_API int Ignite_Asset_GetThumbnailRGBA(uint64_t handle, uint8_t *outPixels, i
             return 1;
         }
     }
+
+    if (isSceneThumb)
+        return -1;
 
     {
         std::lock_guard<std::mutex> lock(s_ThumbPendingMutex);
@@ -4333,6 +4337,34 @@ IGN_API void Ignite_AssetEditor_PreviewInput(uint64_t handle, int eventType, flo
 {
     if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
         s_EmbeddedApp->GetEditorHostLayer()->HandleAssetEditorPreviewInput(handle, eventType, x, y, dx, dy, buttons);
+}
+
+IGN_API const char *Ignite_Editor_GetEngineStatusJson()
+{
+    if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return "{}";
+    s_JsonResultBuffer = s_EmbeddedApp->GetEditorHostLayer()->GetEngineStatusJson();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Prefab_EnterIsolation(uint64_t prefabHandle)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->EnterPrefabIsolation(prefabHandle) : false;
+}
+
+IGN_API bool Ignite_Prefab_ExitIsolation(bool save)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->ExitPrefabIsolation(save) : false;
+}
+
+IGN_API const char *Ignite_Prefab_GetIsolationJson()
+{
+    if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return "{\"active\":false}";
+    s_JsonResultBuffer = s_EmbeddedApp->GetEditorHostLayer()->GetPrefabIsolationJson();
+    return s_JsonResultBuffer.c_str();
 }
 
 }

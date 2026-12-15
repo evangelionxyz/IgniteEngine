@@ -3,10 +3,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, ParentElement, ScrollHandle, Styled, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, ParentElement, ScrollHandle, Styled, Window, div, prelude::*};
 use serde_json::{Value, json};
 
 use crate::engine::EngineBridge;
+use crate::panels::asset_editors::AssetEditorPart;
 use crate::panels::asset_editors::helpers::{
     ae_card, ae_color_row, ae_float_step_row, ae_kv_row, ae_pill_choice_row, apply_asset_patch,
     json_f32, json_i64, json_str, json_u64, json_vec2, json_vec4,
@@ -19,7 +20,7 @@ use crate::ui::popover::{
     PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, ui_combo_box,
 };
 use crate::ui::scrollbar::{AxisMode, scroll_area};
-use crate::ui::theme::{ACCENT_MATERIAL, BORDER_SUBTLE, PANEL_BG, c};
+use crate::ui::theme::{ACCENT_MATERIAL, PANEL_BG, c};
 use crate::ui::context_menu::MenuItem;
 
 pub fn render_material_editor(
@@ -31,6 +32,7 @@ pub fn render_material_editor(
     scroll_handle: &ScrollHandle,
     trigger_bounds: &TriggerBoundsMap,
     window: &Window,
+    part: AssetEditorPart,
 ) -> AnyElement {
     let mesh_type = json_i64(data, "previewMeshType", 0);
     let mat_type = json_i64(data, "materialType", 0);
@@ -239,101 +241,92 @@ pub fn render_material_editor(
                 .into_any_element(),
         ));
 
+    if part == AssetEditorPart::Inspector {
+        return div()
+            .size_full()
+            .bg(c(PANEL_BG))
+            .child(scroll_area(
+                "mat-props-scroll",
+                scroll_handle,
+                AxisMode::Both,
+                props_body,
+            ))
+            .into_any_element();
+    }
+
     div()
         .size_full()
+        .p_2()
         .flex()
-        .flex_row()
+        .flex_col()
+        .gap_2()
         .child(
             div()
-                .w(px(340.0))
-                .h_full()
-                .p_2()
-                .border_r_1()
-                .border_color(c(BORDER_SUBTLE))
                 .flex()
-                .flex_col()
-                .gap_2()
+                .items_center()
+                .justify_between()
+                .gap_1p5()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_1p5()
-                        .child(
-                            ui_combo_box(
-                                "mat-preview-mesh",
-                                cur_mesh_label,
-                                Some(Icon::Box),
-                                false,
-                                None,
-                                format!("mat-mesh-{handle}"),
-                                tb_mesh.clone(),
-                            )
-                            .on_click(move |ev: &gpui::ClickEvent, _, cx| {
-                                let bounds = get_trigger_bounds(
-                                    &tb_mesh,
-                                    &format!("mat-mesh-{handle}"),
-                                    ev.position(),
-                                );
-                                let items: Vec<MenuItem> = mesh_labels
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(idx, &lbl)| {
-                                        let eng = e_mesh.clone();
-                                        MenuItem::toggle(lbl, mesh_type == idx as i64, move |_, cx| {
-                                            apply_asset_patch(
-                                                &eng,
-                                                handle,
-                                                json!({ "previewMeshType": idx }),
-                                                cx,
-                                            );
-                                        })
-                                    })
-                                    .collect();
-                                ov_mesh.borrow_mut().open_anchored_menu(
-                                    bounds,
-                                    PopoverPlacement::BottomStart,
-                                    items,
-                                );
-                                cx.refresh_windows();
-                            }),
-                        )
-                        .child(
-                            ui_button(
-                                "mat-reload-shaders",
-                                "Reload Shaders",
-                                ButtonVariant::Secondary,
-                                ButtonSize::Xs,
-                                Some(Icon::RefreshCw),
-                            )
-                            .on_click(move |_, _, cx| {
-                                e_sh.borrow().asset_editor_action(handle, "reload_shaders", &json!({}));
-                                cx.refresh_windows();
-                            }),
-                        ),
+                    ui_combo_box(
+                        "mat-preview-mesh",
+                        cur_mesh_label,
+                        Some(Icon::Box),
+                        false,
+                        None,
+                        format!("mat-mesh-{handle}"),
+                        tb_mesh.clone(),
+                    )
+                    .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                        let bounds = get_trigger_bounds(
+                            &tb_mesh,
+                            &format!("mat-mesh-{handle}"),
+                            ev.position(),
+                        );
+                        let items: Vec<MenuItem> = mesh_labels
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, &lbl)| {
+                                let eng = e_mesh.clone();
+                                MenuItem::toggle(lbl, mesh_type == idx as i64, move |_, cx| {
+                                    apply_asset_patch(
+                                        &eng,
+                                        handle,
+                                        json!({ "previewMeshType": idx }),
+                                        cx,
+                                    );
+                                })
+                            })
+                            .collect();
+                        ov_mesh.borrow_mut().open_anchored_menu(
+                            bounds,
+                            PopoverPlacement::BottomStart,
+                            items,
+                        );
+                        cx.refresh_windows();
+                    }),
                 )
                 .child(
-                    div().flex_1().min_h_0().child(render_asset_preview_3d(
-                        "mat-prev",
-                        handle,
-                        engine,
-                        preview_state,
-                        window,
-                    )),
+                    ui_button(
+                        "mat-reload-shaders",
+                        "Reload Shaders",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Xs,
+                        Some(Icon::RefreshCw),
+                    )
+                    .on_click(move |_, _, cx| {
+                        e_sh.borrow().asset_editor_action(handle, "reload_shaders", &json!({}));
+                        cx.refresh_windows();
+                    }),
                 ),
         )
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .bg(c(PANEL_BG))
-                .child(scroll_area(
-                    "mat-props-scroll",
-                    scroll_handle,
-                    AxisMode::Both,
-                    props_body,
-                )),
+            div().flex_1().min_h_0().child(render_asset_preview_3d(
+                "mat-prev",
+                handle,
+                engine,
+                preview_state,
+                window,
+            )),
         )
         .into_any_element()
 }

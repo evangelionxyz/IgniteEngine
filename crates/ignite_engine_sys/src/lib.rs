@@ -470,6 +470,12 @@ unsafe extern "C" {
         dy: f32,
         buttons: c_int,
     );
+
+    // Engine Status & Prefab Isolation API
+    pub fn Ignite_Editor_GetEngineStatusJson() -> *const c_char;
+    pub fn Ignite_Prefab_EnterIsolation(prefab_handle: u64) -> bool;
+    pub fn Ignite_Prefab_ExitIsolation(save: bool) -> bool;
+    pub fn Ignite_Prefab_GetIsolationJson() -> *const c_char;
 }
 
 #[cfg(test)]

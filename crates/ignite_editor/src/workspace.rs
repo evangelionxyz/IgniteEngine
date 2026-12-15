@@ -6,14 +6,15 @@ use std::time::Instant;
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
     KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    PathPromptOptions, Pixels, Point, Render, Styled, Window, WindowsSharedSurface, canvas, div,
-    prelude::*, px, relative,
+    PathPromptOptions, Pixels, Point, Render, Styled, Window, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, WindowsSharedSurface, canvas, div, prelude::*, px, relative, size,
 };
 
 use crate::engine::{
     ADDABLE_COMPONENTS, EngineBridge, HierarchyNodeJson, SceneState, count_entities_in_tree,
     get_or_init_engine,
 };
+use crate::floating_window::FloatingPanelWindow;
 use crate::layout_persistence::{
     EditorWindowsState, load_and_apply_editor_states, load_editor_layout, save_editor_layout,
     save_editor_states,
@@ -45,14 +46,13 @@ use crate::ui::drag_number::{
     is_global_numeric_focused,
 };
 use crate::ui::icons::{Icon, lucide_icon};
-use crate::ui::modal::ModalState;
 use crate::ui::overlay::{DragGhostState, OverlayState, render_overlay_layer};
 use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
+use crate::ui::tooltip::TooltipExt;
 use crate::ui::theme::{
-    ACCENT_PREFAB, BACKDROP_DIM, BG, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER,
-    DROP_HIGHLIGHT, DROP_LINE, FONT_UI, HEADER_BG, PANEL_BG, POPOVER_BG, RADIUS_LG, RADIUS_MD,
-    RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, WORKSPACE_BAR_H, c, ca, font_md, font_sm,
-    font_xs, shadow_modal,
+    BACKDROP_DIM, BG, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, DROP_HIGHLIGHT,
+    DROP_LINE, FONT_UI, HEADER_BG, PANEL_BG, POPOVER_BG, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT,
+    TEXT_MUTED, TEXT_SECONDARY, c, ca, font_md, font_sm, font_xs, shadow_modal,
 };
 
 #[derive(Clone, Debug)]
@@ -103,6 +103,9 @@ pub struct EditorWorkspace {
     group_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
     active_splitter_drag: Option<ActiveSplitterDrag>,
     active_tab_drag: Option<ActiveTabDrag>,
+    floating_windows: HashMap<PanelId, WindowHandle<FloatingPanelWindow>>,
+    pending_redock: Rc<RefCell<Vec<PanelId>>>,
+    pending_float_closed: Rc<RefCell<Vec<PanelId>>>,
     closing: bool,
     last_project_dir: Option<String>,
 }
@@ -272,6 +275,9 @@ impl EditorWorkspace {
             group_bounds: Rc::new(RefCell::new(HashMap::new())),
             active_splitter_drag: None,
             active_tab_drag: None,
+            floating_windows: HashMap::new(),
+            pending_redock: Rc::new(RefCell::new(Vec::new())),
+            pending_float_closed: Rc::new(RefCell::new(Vec::new())),
             closing: false,
             last_project_dir: project_dir,
         }
@@ -288,6 +294,7 @@ impl EditorWorkspace {
         }
         for ws in &mut layout.workspaces {
             ws.root.prune();
+            ws.root.ensure_unique_group_ids();
         }
     }
 
@@ -391,6 +398,24 @@ impl EditorWorkspace {
         if handle == 0 {
             return;
         }
+        let asset_info = self.engine.borrow().asset_info_by_handle(handle);
+        if let Some((path_or_name, typ)) = asset_info {
+            if typ.eq_ignore_ascii_case("Prefab")
+                || path_or_name.to_ascii_lowercase().ends_with(".ixprefab")
+            {
+                if self.engine.borrow_mut().prefab_enter_isolation(handle) {
+                    self.hierarchy_cache = self.engine.borrow().scene_hierarchy();
+                    *self.inspector_target.borrow_mut() = InspectorTarget::None;
+                    if let Some(id) = self.inspector_panel_id() {
+                        self.active_workspace_mut().root.focus_panel(id);
+                    }
+                    cx.notify();
+                } else {
+                    log::warn!("Failed to enter Prefab Isolation Mode for handle {handle}");
+                }
+                return;
+            }
+        }
         if !self.engine.borrow().asset_editor_open(handle) {
             log::warn!("Failed to open asset editor for handle {handle}");
             return;
@@ -398,23 +423,145 @@ impl EditorWorkspace {
         if !self.asset_editors.contains_key(&handle) {
             let eng = self.engine.clone();
             let ov = self.overlay.clone();
-            let ent = cx.new(|_| AssetEditorPanel::new(handle, eng, ov));
+            let tgt = self.inspector_target.clone();
+            let ent = cx.new(|_| {
+                let mut p = AssetEditorPanel::new(handle, eng, ov);
+                p.set_inspector_target(tgt);
+                p
+            });
             self.asset_editors.insert(handle, ent);
         }
         self.active_workspace_mut()
             .root
             .open_tab_with(PanelId::Viewport, PanelId::AssetEditor(handle));
+        *self.inspector_target.borrow_mut() = InspectorTarget::AssetEditor(handle);
+        cx.notify();
+    }
+
+    fn inspector_panel_id(&self) -> Option<PanelId> {
+        let mut panels = Vec::new();
+        self.active_workspace().root.collect_panels(&mut panels);
+        panels.into_iter().find(|p| matches!(p, PanelId::Inspector(_)))
+            .or_else(|| {
+                self.floating_windows
+                    .keys()
+                    .copied()
+                    .find(|p| matches!(p, PanelId::Inspector(_)))
+            })
+    }
+
+    pub(crate) fn panel_title_for(&self, panel: PanelId, cx: &App) -> String {
+        match panel {
+            PanelId::AssetEditor(h) => {
+                if let Some(ed) = self.asset_editors.get(&h) {
+                    let p = ed.read(cx);
+                    if p.last_dirty {
+                        format!("{} *", p.last_name)
+                    } else {
+                        p.last_name.clone()
+                    }
+                } else {
+                    panel.title()
+                }
+            }
+            _ => panel.title(),
+        }
+    }
+
+    pub(crate) fn float_panel(
+        &mut self,
+        panel: PanelId,
+        cursor_in_parent: Option<Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(existing) = self.floating_windows.get(&panel).copied() {
+            let _ = existing.update(cx, |_, win, _| win.activate_window());
+            return;
+        }
+        if self.active_workspace().root.panel_count() <= 1
+            && self.active_workspace().root.contains_panel(panel)
+        {
+            return;
+        }
+
+        self.active_workspace_mut().root.remove_panel(panel);
+        self.active_workspace_mut().root.prune();
+
+        let (default_w, default_h) = match panel {
+            PanelId::AssetEditor(_) | PanelId::GameViewport | PanelId::Viewport => (1080.0_f32, 700.0_f32),
+            PanelId::ContentBrowser(_) | PanelId::Console => (760.0_f32, 460.0_f32),
+            _ => (420.0_f32, 680.0_f32),
+        };
+        let parent_b = window.bounds();
+        let origin = if let Some(p) = cursor_in_parent {
+            gpui::point(
+                parent_b.origin.x + p.x - px(default_w * 0.25),
+                parent_b.origin.y + p.y - px(16.0),
+            )
+        } else {
+            gpui::point(
+                parent_b.origin.x + (parent_b.size.width - px(default_w)) * 0.5,
+                parent_b.origin.y + (parent_b.size.height - px(default_h)) * 0.5,
+            )
+        };
+        let bounds = Bounds::new(origin, size(px(default_w), px(default_h)));
+
+        let ws_entity = cx.entity().clone();
+        let ov = self.overlay.clone();
+        let redock = self.pending_redock.clone();
+        let closed = self.pending_float_closed.clone();
+        let title = panel.title();
+
+        let open_task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(title.into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                kind: WindowKind::Normal,
+                ..Default::default()
+            },
+            move |_, cx| {
+                cx.new(|cx| FloatingPanelWindow::new(panel, ws_entity, ov, redock, closed, cx))
+            },
+        );
+        cx.spawn(async move |ws_weak, cx| {
+            if let Ok(win_handle) = open_task.await {
+                let _ = ws_weak.update(cx, |this, cx| {
+                    this.floating_windows.insert(panel, win_handle);
+                    cx.notify();
+                });
+            } else {
+                let _ = ws_weak.update(cx, |this, cx| {
+                    let ws = this.active_workspace_mut();
+                    if !ws.root.contains_panel(panel) {
+                        ws.root.add_panel_fallback(panel);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         cx.notify();
     }
 
     fn close_asset_editor_tab(&mut self, handle: u64, save: bool, cx: &mut Context<Self>) {
         self.engine.borrow().asset_editor_close(handle, save);
         self.asset_editors.remove(&handle);
+        if let Some(win_handle) = self.floating_windows.remove(&PanelId::AssetEditor(handle)) {
+            let _ = win_handle.update(cx, |_, w, _| w.remove_window());
+        }
         self.active_workspace_mut()
             .root
             .remove_panel(PanelId::AssetEditor(handle));
         self.active_workspace_mut().root.prune();
         self.pending_close_asset = None;
+        if matches!(&*self.inspector_target.borrow(), InspectorTarget::AssetEditor(h) if *h == handle) {
+            *self.inspector_target.borrow_mut() = InspectorTarget::None;
+        }
         cx.notify();
     }
 
@@ -470,6 +617,25 @@ impl EditorWorkspace {
         let dt = (now - self.last_tick).as_secs_f32();
         self.last_tick = now;
 
+        // Reconcile floating window dock-backs / closures
+        let redock_list: Vec<PanelId> = self.pending_redock.borrow_mut().drain(..).collect();
+        for panel in redock_list {
+            self.floating_windows.remove(&panel);
+            let ws = self.active_workspace_mut();
+            if !ws.root.contains_panel(panel) {
+                ws.root.add_panel_fallback(panel);
+            }
+            ws.root.focus_panel(panel);
+        }
+        let closed_floats: Vec<PanelId> = self.pending_float_closed.borrow_mut().drain(..).collect();
+        for panel in closed_floats {
+            self.floating_windows.remove(&panel);
+            if let PanelId::AssetEditor(h) = panel {
+                self.engine.borrow().asset_editor_close(h, false);
+                self.asset_editors.remove(&h);
+            }
+        }
+
         let is_dragging_splitter = self.active_splitter_drag.is_some();
         if let Some((rw, rh)) = self
             .viewport_panel
@@ -478,7 +644,8 @@ impl EditorWorkspace {
             self.engine.borrow_mut().resize(rw, rh);
         }
 
-        let game_vp_open = self.active_workspace().root.contains_panel(PanelId::GameViewport);
+        let game_vp_open = self.active_workspace().root.contains_panel(PanelId::GameViewport)
+            || self.floating_windows.contains_key(&PanelId::GameViewport);
         self.engine.borrow().game_viewport_set_active(game_vp_open);
         if game_vp_open {
             if let Some((gw, gh)) = self
@@ -542,7 +709,16 @@ impl EditorWorkspace {
             self.sync_all_content_browsers(cx);
         }
 
-        if revision_changed || hierarchy_dirty || selected_opt.is_some() {
+        let eng_status = self.engine.borrow().engine_status_json();
+        let engine_busy = eng_status
+            .get("isLoading")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || eng_status
+                .get("workerBusy")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+        if revision_changed || hierarchy_dirty || selected_opt.is_some() || engine_busy {
             self.console_panel.update(cx, |_, cx| cx.notify());
             self.hierarchy_panel.update(cx, |_, cx| cx.notify());
             for insp in self.inspectors.values() {
@@ -551,6 +727,10 @@ impl EditorWorkspace {
         }
 
         self.viewport_panel.update(cx, |_, cx| cx.notify());
+        let float_handles: Vec<_> = self.floating_windows.values().copied().collect();
+        for fh in float_handles {
+            let _ = fh.update(cx, |_, _, cx| cx.notify());
+        }
         cx.notify();
     }
 
@@ -720,6 +900,9 @@ impl EditorWorkspace {
             MenuCommand::Exit => {
                 self.persist_all_state(Some(window));
                 self.closing = true;
+                for (_, wh) in self.floating_windows.drain() {
+                    let _ = wh.update(cx, |_, w, _| w.remove_window());
+                }
                 cx.quit();
             }
             MenuCommand::Undo => {
@@ -909,6 +1092,9 @@ impl EditorWorkspace {
         if panel == PanelId::Viewport && self.active_workspace().root.contains_panel(panel) {
             // Keep main Viewport open via View menu only if adding, or allow focus
             self.active_workspace_mut().root.focus_panel(panel);
+            return;
+        }
+        if self.floating_windows.contains_key(&panel) {
             return;
         }
         if self.active_workspace().root.contains_panel(panel) {
@@ -1118,230 +1304,7 @@ impl EditorWorkspace {
         }
     }
 
-    fn render_workspace_strip(&self, cx: &mut Context<Self>) -> AnyElement {
-        let active_idx = self.layout.active_workspace;
-        let ws_count = self.layout.workspaces.len();
-        let ws_entity = cx.entity().clone();
-
-        div()
-            .h(px(WORKSPACE_BAR_H))
-            .w_full()
-            .px_2()
-            .bg(c(BG))
-            .border_b_1()
-            .border_color(c(BORDER_SUBTLE))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .children(self.layout.workspaces.iter().enumerate().map(|(idx, ws)| {
-                        let is_active = idx == active_idx;
-                        let name = ws.name.clone();
-                        let ws_name_ctx = name.clone();
-                        let ws_ent_ctx = ws_entity.clone();
-                        let ov_ctx = self.overlay.clone();
-
-                        div()
-                            .id(("ws-tab", idx))
-                            .h(px(20.0))
-                            .px_2()
-                            .rounded(px(RADIUS_SM))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .text_size(font_xs())
-                            .cursor_pointer()
-                            .bg(c(if is_active { SURFACE } else { BG }))
-                            .border_1()
-                            .border_color(c(if is_active { BORDER_STRONG } else { BORDER_SUBTLE }))
-                            .text_color(c(if is_active { TEXT } else { TEXT_MUTED }))
-                            .hover(|s| {
-                                if is_active {
-                                    s
-                                } else {
-                                    s.bg(c(BTN_BG)).text_color(c(TEXT_SECONDARY))
-                                }
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.layout.active_workspace = idx;
-                                cx.notify();
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                move |ev: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    let w_ren = ws_ent_ctx.clone();
-                                    let o_ren = ov_ctx.clone();
-                                    let n_ren = ws_name_ctx.clone();
-                                    let w_dup = ws_ent_ctx.clone();
-                                    let w_rst = ws_ent_ctx.clone();
-                                    let w_wide = ws_ent_ctx.clone();
-                                    let w_cls = ws_ent_ctx.clone();
-
-                                    let items = vec![
-                                        MenuItem::action("Rename Workspace...", move |win, cx| {
-                                            let w_ren_m = w_ren.clone();
-                                            let modal = ModalState::prompt(
-                                                "Rename Workspace",
-                                                "Enter workspace tab name:",
-                                                "Workspace name",
-                                                n_ren.clone(),
-                                                "Rename",
-                                                move |new_name, _, cx| {
-                                                    let clean = new_name.trim();
-                                                    if !clean.is_empty() {
-                                                        w_ren_m.update(cx, |this, cx| {
-                                                            if let Some(w) = this
-                                                                .layout
-                                                                .workspaces
-                                                                .get_mut(idx)
-                                                            {
-                                                                w.name = clean.to_string();
-                                                            }
-                                                            cx.notify();
-                                                        });
-                                                    }
-                                                },
-                                                win,
-                                                cx,
-                                            );
-                                            o_ren.borrow_mut().open_modal(modal);
-                                            cx.refresh_windows();
-                                        })
-                                        .with_icon(Icon::Pencil, None),
-                                        MenuItem::action("Duplicate Workspace", move |_, cx| {
-                                            w_dup.update(cx, |this, cx| {
-                                                if let Some(src) =
-                                                    this.layout.workspaces.get(idx).cloned()
-                                                {
-                                                    let mut dup = src;
-                                                    dup.name = format!("{} (Copy)", dup.name);
-                                                    this.layout.workspaces.push(dup);
-                                                    this.layout.active_workspace =
-                                                        this.layout.workspaces.len() - 1;
-                                                    cx.notify();
-                                                }
-                                            });
-                                        })
-                                        .with_icon(Icon::Copy, None),
-                                        MenuItem::Separator,
-                                        MenuItem::action("Reset to Default", move |_, cx| {
-                                            w_rst.update(cx, |this, cx| {
-                                                if let Some(w) = this.layout.workspaces.get_mut(idx)
-                                                {
-                                                    let keep_name = w.name.clone();
-                                                    *w = WorkspaceLayout::default_workspace(
-                                                        keep_name,
-                                                    );
-                                                }
-                                                cx.notify();
-                                            });
-                                        })
-                                        .with_icon(Icon::RefreshCw, None),
-                                        MenuItem::action("Wide Viewport Preset", move |_, cx| {
-                                            w_wide.update(cx, |this, cx| {
-                                                if let Some(w) = this.layout.workspaces.get_mut(idx)
-                                                {
-                                                    let keep_name = w.name.clone();
-                                                    *w = WorkspaceLayout::wide_viewport_workspace(
-                                                        keep_name,
-                                                    );
-                                                }
-                                                cx.notify();
-                                            });
-                                        })
-                                        .with_icon(Icon::LayoutGrid, None),
-                                        MenuItem::Separator,
-                                        MenuItem::action("Close Workspace", move |_, cx| {
-                                            w_cls.update(cx, |this, cx| {
-                                                if this.layout.workspaces.len() > 1
-                                                    && idx < this.layout.workspaces.len()
-                                                {
-                                                    this.layout.workspaces.remove(idx);
-                                                    if this.layout.active_workspace
-                                                        >= this.layout.workspaces.len()
-                                                    {
-                                                        this.layout.active_workspace =
-                                                            this.layout.workspaces.len() - 1;
-                                                    }
-                                                    cx.notify();
-                                                }
-                                            });
-                                        })
-                                        .with_icon(Icon::X, None)
-                                        .enabled(ws_count > 1)
-                                        .destructive(),
-                                    ];
-                                    ov_ctx.borrow_mut().open_context_menu(ev.position, items);
-                                    cx.refresh_windows();
-                                },
-                            )
-                            .child(lucide_icon(
-                                Icon::LayoutGrid,
-                                10.5,
-                                if is_active { ACCENT_PREFAB } else { TEXT_MUTED },
-                            ))
-                            .child(name)
-                            .when(ws_count > 1, |d| {
-                                d.child(
-                                    div()
-                                        .id(("ws-close", idx))
-                                        .w(px(14.0))
-                                        .h(px(14.0))
-                                        .rounded(px(3.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .hover(|s| s.bg(c(BTN_HOVER)))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this.layout.workspaces.len() > 1
-                                                && idx < this.layout.workspaces.len()
-                                            {
-                                                this.layout.workspaces.remove(idx);
-                                                if this.layout.active_workspace
-                                                    >= this.layout.workspaces.len()
-                                                {
-                                                    this.layout.active_workspace =
-                                                        this.layout.workspaces.len() - 1;
-                                                }
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(lucide_icon(Icon::X, 9.5, TEXT_MUTED)),
-                                )
-                            })
-                    }))
-                    .child(
-                        icon_button("ws-add", Icon::Plus, false, 18.0).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let next_num = this.layout.workspaces.len() + 1;
-                                this.layout.workspaces.push(WorkspaceLayout::default_workspace(
-                                    format!("Workspace {next_num}"),
-                                ));
-                                this.layout.active_workspace = this.layout.workspaces.len() - 1;
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(font_xs())
-                    .text_color(c(TEXT_MUTED))
-                    .child("Drag tabs to dock • Drag dividers to resize"),
-            )
-            .into_any_element()
-    }
-
-    fn render_panel_content(
+    pub(crate) fn render_panel_content(
         &mut self,
         panel: PanelId,
         window: &mut Window,
@@ -1362,8 +1325,9 @@ impl EditorWorkspace {
             PanelId::Inspector(slot) => {
                 let selected_uuid = self.engine.borrow().selected_entity;
                 let insp = self.ensure_inspector(slot, cx);
+                let ae_map = &self.asset_editors;
                 insp.update(cx, |ip, cx| {
-                    ip.render_panel(&self.hierarchy_cache, selected_uuid, window, cx)
+                    ip.render_panel(&self.hierarchy_cache, selected_uuid, ae_map, window, cx)
                         .into_any_element()
                 })
             }
@@ -1392,7 +1356,12 @@ impl EditorWorkspace {
                     let _ = self.engine.borrow().asset_editor_open(handle);
                     let eng = self.engine.clone();
                     let ov = self.overlay.clone();
-                    let ent = cx.new(|_| AssetEditorPanel::new(handle, eng, ov));
+                    let tgt = self.inspector_target.clone();
+                    let ent = cx.new(|_| {
+                        let mut p = AssetEditorPanel::new(handle, eng, ov);
+                        p.set_inspector_target(tgt);
+                        p
+                    });
                     self.asset_editors.insert(handle, ent);
                 }
                 let ent = self.asset_editors.get(&handle).unwrap().clone();
@@ -1516,6 +1485,9 @@ impl EditorWorkspace {
                 let show_header = tabs.len() > 1
                     || active_panel.is_some_and(|p| p != PanelId::Viewport && p.can_close())
                     || self.active_tab_drag.as_ref().is_some_and(|d| d.dragging);
+                let total_panel_count = self.active_workspace().root.panel_count();
+                let ws_float_ctx = cx.entity().clone();
+                let ov_tab_ctx = self.overlay.clone();
 
                 let body = active_panel
                     .map(|p| self.render_panel_content(p, window, cx))
@@ -1568,7 +1540,7 @@ impl EditorWorkspace {
                                     let can_close = panel.can_close();
 
                                     div()
-                                        .id(("dock-tab", (group_id * 32 + t_idx as u64) as usize))
+                                        .id(("dock-tab", (group_id as usize) * 1024 + t_idx))
                                         .h(px(20.0))
                                         .px_2()
                                         .rounded(px(RADIUS_SM))
@@ -1599,6 +1571,10 @@ impl EditorWorkspace {
                                                 this.active_workspace_mut()
                                                     .root
                                                     .set_active_tab(group_id, t_idx);
+                                                if let PanelId::AssetEditor(h) = panel {
+                                                    *this.inspector_target.borrow_mut() =
+                                                        InspectorTarget::AssetEditor(h);
+                                                }
                                                 this.active_tab_drag = Some(ActiveTabDrag {
                                                     panel,
                                                     start_pos: ev.position,
@@ -1607,6 +1583,58 @@ impl EditorWorkspace {
                                                 });
                                                 cx.notify();
                                             }),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            {
+                                                let ws_f = ws_float_ctx.clone();
+                                                let ov_f = ov_tab_ctx.clone();
+                                                let allow_float = total_panel_count > 1;
+                                                move |ev: &MouseDownEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let right_pos = ev.position;
+                                                    let ws_f2 = ws_f.clone();
+                                                    let ws_c2 = ws_f.clone();
+                                                    let mut items = Vec::new();
+                                                    items.push(
+                                                        MenuItem::action("Float Window", move |win, cx| {
+                                                            ws_f2.update(cx, |this, cx| {
+                                                                this.float_panel(panel, Some(right_pos), win, cx);
+                                                            });
+                                                        })
+                                                        .with_icon(Icon::ExternalLink, None)
+                                                        .enabled(allow_float),
+                                                    );
+                                                    if can_close {
+                                                        items.push(
+                                                            MenuItem::action("Close Tab", move |_, cx| {
+                                                                ws_c2.update(cx, |this, cx| {
+                                                                    if let PanelId::AssetEditor(h) = panel {
+                                                                        let dirty = this
+                                                                            .asset_editors
+                                                                            .get(&h)
+                                                                            .is_some_and(|e| e.read(cx).last_dirty);
+                                                                        if dirty {
+                                                                            this.pending_close_asset = Some(h);
+                                                                            cx.notify();
+                                                                            return;
+                                                                        }
+                                                                        this.close_asset_editor_tab(h, false, cx);
+                                                                        return;
+                                                                    }
+                                                                    let ws = this.active_workspace_mut();
+                                                                    ws.root.remove_panel(panel);
+                                                                    ws.root.prune();
+                                                                    cx.notify();
+                                                                });
+                                                            })
+                                                            .with_icon(Icon::X, None),
+                                                        );
+                                                    }
+                                                    ov_f.borrow_mut().open_context_menu(ev.position, items);
+                                                    cx.refresh_windows();
+                                                }
+                                            },
                                         )
                                         .child(lucide_icon(
                                             panel.icon(),
@@ -1633,7 +1661,7 @@ impl EditorWorkspace {
                                                 div()
                                                     .id((
                                                         "dock-tab-x",
-                                                        (group_id * 32 + t_idx as u64) as usize,
+                                                        (group_id as usize) * 1024 + t_idx,
                                                     ))
                                                     .w(px(14.0))
                                                     .h(px(14.0))
@@ -1676,7 +1704,35 @@ impl EditorWorkspace {
                                                     )),
                                             )
                                         })
-                                })),
+                                }))
+                                .when_some(
+                                    active_panel.filter(|_| total_panel_count > 1),
+                                    |hdr, ap| {
+                                        hdr.child(
+                                            div()
+                                                .ml_auto()
+                                                .child(
+                                                    icon_button(
+                                                        ("dock-float", group_id as usize),
+                                                        Icon::ExternalLink,
+                                                        false,
+                                                        18.0,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, ev: &gpui::ClickEvent, win, cx| {
+                                                            this.float_panel(
+                                                                ap,
+                                                                Some(ev.position()),
+                                                                win,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .with_tooltip("dock-float-tip", "Pop Out Active Tab as Floating Window"),
+                                                ),
+                                        )
+                                    },
+                                ),
                         )
                     })
                     .child(div().flex_1().min_h_0().min_w_0().child(body))
@@ -1705,6 +1761,18 @@ impl Render for EditorWorkspace {
 
         let mut open_panels = Vec::new();
         self.active_workspace().root.collect_panels(&mut open_panels);
+        for fp in self.floating_windows.keys().copied() {
+            if !open_panels.contains(&fp) {
+                open_panels.push(fp);
+            }
+        }
+        let mut live_group_ids = Vec::new();
+        self.active_workspace()
+            .root
+            .collect_group_ids(&mut live_group_ids);
+        self.group_bounds
+            .borrow_mut()
+            .retain(|gid, _| live_group_ids.contains(gid));
 
         let menu_info = {
             let eng = self.engine.borrow();
@@ -1738,10 +1806,10 @@ impl Render for EditorWorkspace {
             &self.active_top_menu,
             menu_info,
             fps,
+            window.is_maximized(),
             dispatch,
             cx,
         );
-        let workspace_strip_el = self.render_workspace_strip(cx);
         let root_node = self.active_workspace().root.clone();
         let dock_el = self.render_dock_node(&root_node, Vec::new(), window, cx);
         let status_bar_el = render_status_bar(
@@ -1751,7 +1819,11 @@ impl Render for EditorWorkspace {
             window,
             cx,
         );
-        let overlay_el = render_overlay_layer(&self.overlay, window.viewport_size(), window, cx);
+        let overlay_el = if self.floating_windows.is_empty() || window.is_window_active() {
+            render_overlay_layer(&self.overlay, window.viewport_size(), window, cx)
+        } else {
+            None
+        };
         let project_settings_el = render_project_settings_modal(
             &self.engine,
             &self.overlay,
@@ -1978,6 +2050,8 @@ impl Render for EditorWorkspace {
                                 let mut next_gid = ws.root.max_group_id() + 1;
                                 ws.root.move_panel_to(panel, target_gid, zone, &mut next_gid);
                                 ws.root.prune();
+                            } else if this.active_workspace().root.panel_count() > 1 {
+                                this.float_panel(tdrag.panel, None, window, cx);
                             }
                         }
                         cx.notify();
@@ -1985,7 +2059,6 @@ impl Render for EditorWorkspace {
                 }),
             )
             .child(menu_bar_el)
-            .child(workspace_strip_el)
             .child(div().flex_1().min_h_0().p_1().child(dock_el))
             .child(status_bar_el)
             .when_some(project_settings_el, |this, el| this.child(el))

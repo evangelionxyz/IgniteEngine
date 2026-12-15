@@ -16,6 +16,7 @@ use crate::ui::theme::{
     ACCENT_PREFAB, BORDER, BORDER_STRONG, RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c,
     font_xs,
 };
+use crate::ui::tooltip::TooltipExt;
 
 pub fn drag_matches_types(
     path: &str,
@@ -113,6 +114,10 @@ pub fn ui_asset_slot(
                 cx.refresh_windows();
             }
         })
+        .with_tooltip(
+            format!("tip-aslot-drop-{key}"),
+            "Drag and drop an asset from Content Browser to assign",
+        )
         .child(
             div()
                 .flex_1()
@@ -165,7 +170,11 @@ pub fn ui_asset_slot(
                         .on_click(move |_, _, cx| {
                             ov_rev.borrow_mut().pending_reveal_asset = Some(current_handle);
                             cx.refresh_windows();
-                        }),
+                        })
+                        .with_tooltip(
+                            format!("tip-aslot-rev-{key}"),
+                            "Reveal asset in Content Browser",
+                        ),
                     )
                 })
                 .when(allow_clear && current_handle != 0, |d| {
@@ -181,7 +190,11 @@ pub fn ui_asset_slot(
                         .on_click(move |_, _, cx| {
                             (assign_clr)(0, cx);
                             cx.refresh_windows();
-                        }),
+                        })
+                        .with_tooltip(
+                            format!("tip-aslot-clr-{key}"),
+                            "Clear assigned asset",
+                        ),
                     )
                 }),
         )

@@ -43,6 +43,12 @@ namespace ignite
         }
     }
 
+    std::string AssetWorker::GetLastStatus()
+    {
+        std::lock_guard<std::mutex> lock(s_StatusMutex);
+        return s_LastStatus;
+    }
+
     int AssetWorker::GetActiveJobCount()
     {
         return s_ActiveJobs.load(std::memory_order_acquire);

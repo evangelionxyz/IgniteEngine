@@ -27,6 +27,7 @@ use crate::ui::theme::{
     ACCENT_CAMERA, BG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, PANEL_BG, RADIUS_MD, RADIUS_SM,
     TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs, shadow_hud,
 };
+use crate::ui::tooltip::TooltipExt;
 
 #[cfg(target_os = "windows")]
 mod win_cursor {
@@ -368,7 +369,7 @@ impl ViewportPanel {
         let last_bounds = self.last_bounds.clone();
         let pending_resize = self.pending_resize.clone();
         let applied_size = self.applied_size.clone();
-        let (nav_mode, gizmo_op, gizmo_mode, snap_enabled, engine_vp_w, engine_vp_h) = {
+        let (nav_mode, gizmo_op, gizmo_mode, snap_enabled, engine_vp_w, engine_vp_h, prefab_iso) = {
             let eng = self.engine.borrow();
             (
                 eng.nav_mode,
@@ -377,8 +378,18 @@ impl ViewportPanel {
                 eng.snap_enabled,
                 eng.viewport_width,
                 eng.viewport_height,
+                eng.prefab_isolation_json(),
             )
         };
+        let in_prefab = prefab_iso
+            .get("active")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let prefab_name = prefab_iso
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Prefab")
+            .to_string();
 
         let active_popover_tag = self
             .overlay
@@ -821,21 +832,24 @@ impl ViewportPanel {
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 eng_sel.borrow_mut().set_gizmo_operation(-1);
                                 cx.notify();
-                            })),
+                            }))
+                            .with_tooltip("hud-sel", "Select Only (Q)"),
                     )
                     .child(
                         segmented_pill("hud-move", "Move", Some(Icon::Move), gizmo_op == 0)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 eng_move.borrow_mut().set_gizmo_operation(0);
                                 cx.notify();
-                            })),
+                            }))
+                            .with_tooltip("hud-move", "Translate Gizmo (W)"),
                     )
                     .child(
                         segmented_pill("hud-rot", "Rot", Some(Icon::RotateCw), gizmo_op == 1)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 eng_rot.borrow_mut().set_gizmo_operation(1);
                                 cx.notify();
-                            })),
+                            }))
+                            .with_tooltip("hud-rot", "Rotate Gizmo (E)"),
                     )
                     .child(
                         segmented_pill(
@@ -847,23 +861,24 @@ impl ViewportPanel {
                         .on_click(cx.listener(move |_, _, _, cx| {
                             eng_scale.borrow_mut().set_gizmo_operation(2);
                             cx.notify();
-                        })),
+                        }))
+                        .with_tooltip("hud-scale", "Scale Gizmo (R)"),
                     )
                     .child(
-                        segmented_pill("hud-b2d", "2D B", None, gizmo_op == 3).on_click(
-                            cx.listener(move |_, _, _, cx| {
+                        segmented_pill("hud-b2d", "2D B", None, gizmo_op == 3)
+                            .on_click(cx.listener(move |_, _, _, cx| {
                                 eng_b2d.borrow_mut().set_gizmo_operation(3);
                                 cx.notify();
-                            }),
-                        ),
+                            }))
+                            .with_tooltip("hud-b2d", "2D Bounds Gizmo"),
                     )
                     .child(
-                        segmented_pill("hud-b3d", "3D B", None, gizmo_op == 4).on_click(
-                            cx.listener(move |_, _, _, cx| {
+                        segmented_pill("hud-b3d", "3D B", None, gizmo_op == 4)
+                            .on_click(cx.listener(move |_, _, _, cx| {
                                 eng_b3d.borrow_mut().set_gizmo_operation(4);
                                 cx.notify();
-                            }),
-                        ),
+                            }))
+                            .with_tooltip("hud-b3d", "3D Bounds Gizmo"),
                     )
                     .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
                     .child(
@@ -878,14 +893,16 @@ impl ViewportPanel {
                                 .borrow_mut()
                                 .set_gizmo_mode(if gizmo_mode == 1 { 0 } else { 1 });
                             cx.notify();
-                        })),
+                        }))
+                        .with_tooltip("hud-space", "Toggle World / Local Transform Space"),
                     )
                     .child(
                         segmented_pill("hud-snap", "Snap", Some(Icon::Magnet), snap_enabled)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 eng_snap.borrow_mut().set_snap_enabled(!snap_enabled);
                                 cx.notify();
-                            })),
+                            }))
+                            .with_tooltip("hud-snap", "Toggle Grid Snapping"),
                     )
                     .child(
                         icon_button(
@@ -898,7 +915,8 @@ impl ViewportPanel {
                         .child(track_trigger_bounds("vp-snap-more", self.trigger_bounds.clone()))
                         .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
                             this.toggle_snap_popover(ev.position(), cx);
-                        })),
+                        }))
+                        .with_tooltip("hud-snap-more", "Configure Move / Rotate / Scale Snap Values"),
                     ),
             )
             // Top-right floating HUD (View Presets + Focus + Camera Settings + Quality)
@@ -963,14 +981,14 @@ impl ViewportPanel {
                         })),
                     )
                     .child(
-                        icon_button("hud-focus", Icon::Crosshair, false, 20.0).on_click(
-                            cx.listener(move |_, _, _, cx| {
+                        icon_button("hud-focus", Icon::Crosshair, false, 20.0)
+                            .on_click(cx.listener(move |_, _, _, cx| {
                                 if !eng_focus.borrow().focus_selected_entity() {
                                     eng_focus.borrow().focus_on_position([0.0, 0.0, 0.0]);
                                 }
                                 cx.notify();
-                            }),
-                        ),
+                            }))
+                            .with_tooltip("hud-focus", "Focus Camera on Selected Entity Bounds (F)"),
                     )
                     .child(
                         icon_button(
@@ -983,7 +1001,8 @@ impl ViewportPanel {
                         .child(track_trigger_bounds("vp-cam-cfg", self.trigger_bounds.clone()))
                         .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
                             this.toggle_camera_settings_popover(ev.position(), cx);
-                        })),
+                        }))
+                        .with_tooltip("hud-cam-cfg", "Editor Camera Speed, FOV & Clip Settings"),
                     )
                     .child(
                         segmented_pill(
@@ -996,9 +1015,83 @@ impl ViewportPanel {
                         .child(track_trigger_bounds("vp-quality", self.trigger_bounds.clone()))
                         .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
                             this.toggle_scalability_popover(ev.position(), cx);
-                        })),
+                        }))
+                        .with_tooltip("hud-scal-btn", "Graphics Quality & Anti-Aliasing Settings"),
                     ),
             )
+            // Top-center Prefab Isolation Mode banner
+            .when(in_prefab, |this| {
+                let eng_save = self.engine.clone();
+                let eng_discard = self.engine.clone();
+                let tgt_save = self.inspector_target.clone();
+                let tgt_discard = self.inspector_target.clone();
+                this.child(
+                    div()
+                        .id("vp-prefab-banner-wrap")
+                        .absolute()
+                        .top(px(40.0))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .id("vp-prefab-banner")
+                                .h(px(28.0))
+                                .px_2p5()
+                                .rounded(px(RADIUS_MD))
+                                .bg(glass_bg)
+                                .border_1()
+                                .border_color(c(crate::ui::theme::ACCENT_PREFAB))
+                                .shadow(shadow_hud())
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                                .child(lucide_icon(
+                                    Icon::Package,
+                                    12.5,
+                                    crate::ui::theme::ACCENT_PREFAB,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(font_xs())
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(c(crate::ui::theme::ACCENT_PREFAB))
+                                        .child(format!("Editing Prefab: {prefab_name}")),
+                                )
+                                .child(
+                                    ui_button(
+                                        "vp-prefab-save-exit",
+                                        "Save & Exit",
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Xs,
+                                        Some(Icon::Check),
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        eng_save.borrow_mut().prefab_exit_isolation(true);
+                                        *tgt_save.borrow_mut() = InspectorTarget::None;
+                                        cx.refresh_windows();
+                                    }),
+                                )
+                                .child(
+                                    ui_button(
+                                        "vp-prefab-discard-exit",
+                                        "Exit Without Saving",
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Xs,
+                                        Some(Icon::X),
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        eng_discard.borrow_mut().prefab_exit_isolation(false);
+                                        *tgt_discard.borrow_mut() = InspectorTarget::None;
+                                        cx.refresh_windows();
+                                    }),
+                                ),
+                        ),
+                )
+            })
             // Bottom Left - Viewport Resolution
             .child(
                 div()

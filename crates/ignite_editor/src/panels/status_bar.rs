@@ -13,6 +13,7 @@ use crate::ui::theme::{
     BORDER_SUBTLE, FONT_UI, HEADER_BG, PRIMARY_BG, RADIUS_SM, STATUS_SUCCESS, STATUS_WARNING,
     SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
+use crate::ui::tooltip::TooltipExt;
 
 pub fn render_status_bar(
     engine: &Rc<RefCell<EngineBridge>>,
@@ -21,15 +22,43 @@ pub fn render_status_bar(
     _window: &mut Window,
     _cx: &mut App,
 ) -> AnyElement {
-    let (gi, fps, vsync) = {
+    let (gi, eng_status, fps, vsync) = {
         let eng = engine.borrow();
         let live_fps = eng.last_fps();
         (
             eng.gi_status_json(),
+            eng.engine_status_json(),
             if live_fps > 0.1 { live_fps } else { eng.fps },
             eng.is_vsync(),
         )
     };
+
+    let status_text = eng_status
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Ready")
+        .to_string();
+    let is_loading = eng_status
+        .get("isLoading")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let worker_busy = eng_status
+        .get("workerBusy")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let load_progress = eng_status
+        .get("progress")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0) as f32;
+    let load_completed = eng_status
+        .get("completed")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let load_total = eng_status
+        .get("total")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let show_load_bar = is_loading || worker_busy || load_total > 0;
 
     let is_baking = gi.get("isBaking").and_then(|v| v.as_bool()).unwrap_or(false);
     let has_vol = gi.get("hasVolume").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -38,17 +67,21 @@ pub fn render_status_bar(
     let completed = gi.get("completedProbes").and_then(|v| v.as_u64()).unwrap_or(0);
     let total = gi.get("totalProbes").and_then(|v| v.as_u64()).unwrap_or(0);
 
-    let spawn_btn = |id: &'static str, lbl: &'static str, preset: &'static str, ico: Icon| {
+    let spawn_btn = |id: &'static str,
+                     lbl: &'static str,
+                     preset: &'static str,
+                     tip: &'static str,
+                     ico: Icon| {
         let eng = engine.clone();
         let tgt = inspector_target.clone();
-        ui_button(id, lbl, ButtonVariant::Ghost, ButtonSize::Xs, Some(ico)).on_click(
-            move |_, _, cx| {
+        ui_button(id, lbl, ButtonVariant::Ghost, ButtonSize::Xs, Some(ico))
+            .on_click(move |_, _, cx| {
                 if let Some(uid) = eng.borrow_mut().create_entity_preset(preset, 0) {
                     *tgt.borrow_mut() = InspectorTarget::Entity(uid);
                 }
                 cx.refresh_windows();
-            },
-        )
+            })
+            .with_tooltip(id, tip)
     };
 
     let eng_bake = engine.clone();
@@ -74,17 +107,80 @@ pub fn render_status_bar(
                 .items_center()
                 .gap_1()
                 .child(div().text_size(font_xs()).text_color(c(TEXT_MUTED)).child("Quick Add:"))
-                .child(spawn_btn("sb-cube", "Cube", "Cube", Icon::Box))
-                .child(spawn_btn("sb-light", "Light", "PointLight", Icon::Lightbulb))
-                .child(spawn_btn("sb-cam", "Camera", "Camera", Icon::Camera))
-                .child(spawn_btn("sb-folder", "Folder", "Folder", Icon::FolderPlus)),
+                .child(spawn_btn("sb-cube", "Cube", "Cube", "Spawn a Cube entity", Icon::Box))
+                .child(spawn_btn("sb-light", "Light", "PointLight", "Spawn a Point Light", Icon::Lightbulb))
+                .child(spawn_btn("sb-cam", "Camera", "Camera", "Spawn a Camera entity", Icon::Camera))
+                .child(spawn_btn("sb-folder", "Folder", "Folder", "Create a new scene Folder", Icon::FolderPlus)),
         )
-        // Center: GI status / progress
+        // Center: Engine status / Asset load progress + GI status / progress
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_1p5()
+                .gap_2()
+                .when(show_load_bar, |this| {
+                    let frac = if is_loading && load_total > 0 {
+                        load_progress.clamp(0.0, 1.0)
+                    } else if worker_busy {
+                        0.45
+                    } else {
+                        1.0
+                    };
+                    let lbl = if is_loading && load_total > 0 {
+                        format!("{status_text} ({load_completed}/{load_total})")
+                    } else {
+                        status_text.clone()
+                    };
+                    this.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .w(px(108.0))
+                                    .h(px(8.0))
+                                    .rounded(px(4.0))
+                                    .bg(c(SURFACE))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(px((frac * 108.0).max(8.0)))
+                                            .rounded(px(4.0))
+                                            .bg(c(STATUS_WARNING)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .max_w(px(220.0))
+                                    .truncate()
+                                    .child(lbl),
+                            ),
+                    )
+                })
+                .when(!show_load_bar, |this| {
+                    this.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(font_xs())
+                            .text_color(c(TEXT_MUTED))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded(px(3.0))
+                                    .bg(c(STATUS_SUCCESS)),
+                            )
+                            .child(status_text.clone()),
+                    )
+                })
                 .when(is_baking, |this| {
                     this.child(
                         div()
@@ -121,7 +217,8 @@ pub fn render_status_bar(
                                 .on_click(move |_, _, cx| {
                                     eng_bake.borrow().start_gi_bake();
                                     cx.refresh_windows();
-                                }),
+                                })
+                                .with_tooltip("sb-gi-bake", "Bake Global Illumination Light Probes"),
                         )
                 })
                 .when(!is_baking && has_vol && !out_of_date, |this| {

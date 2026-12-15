@@ -41,6 +41,7 @@ pub struct OverlayState {
 
 impl OverlayState {
     pub fn open_context_menu(&mut self, anchor: Point<Pixels>, items: Vec<MenuItem>) {
+        crate::ui::tooltip::clear_tooltip();
         self.color_picker = None;
         self.color_picker_anchor = None;
         self.anchored_popover = None;
@@ -53,6 +54,7 @@ impl OverlayState {
         placement: PopoverPlacement,
         items: Vec<MenuItem>,
     ) {
+        crate::ui::tooltip::clear_tooltip();
         self.color_picker = None;
         self.color_picker_anchor = None;
         self.anchored_popover = None;
@@ -60,6 +62,7 @@ impl OverlayState {
     }
 
     pub fn open_anchored_popover(&mut self, popover: AnchoredPopoverState) {
+        crate::ui::tooltip::clear_tooltip();
         self.context_menu = None;
         self.color_picker = None;
         self.color_picker_anchor = None;
@@ -154,8 +157,14 @@ pub fn render_overlay_layer(
     let has_modal = state.modal.is_some();
     let has_picker = state.color_picker.is_some();
     let has_ghost = state.drag_ghost.is_some();
+    let has_tooltip = !has_menu
+        && !has_popover
+        && !has_modal
+        && !has_picker
+        && !has_ghost
+        && crate::ui::tooltip::has_active_tooltip();
 
-    if !has_menu && !has_popover && !has_modal && !has_picker && !has_ghost {
+    if !has_menu && !has_popover && !has_modal && !has_picker && !has_ghost && !has_tooltip {
         return None;
     }
 
@@ -317,6 +326,13 @@ pub fn render_overlay_layer(
                 .child(label)
                 .into_any_element(),
         );
+    }
+
+    // Non-overlapping hover tooltip (above any panel, omitted while blocking overlays or drags are open)
+    if has_tooltip {
+        if let Some(tip_el) = crate::ui::tooltip::render_active_tooltip(viewport, cx) {
+            children.push(tip_el);
+        }
     }
 
     Some(

@@ -241,8 +241,38 @@ impl From<i32> for SceneState {
 
 #[derive(Clone, Debug)]
 pub struct LogEntry {
+    pub time: String,
     pub level: i32,
     pub message: String,
+}
+
+fn format_local_hhmmss() -> String {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    unsafe extern "system" {
+        fn GetLocalTime(lp_system_time: *mut SystemTime);
+    }
+    let mut st = SystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    unsafe { GetLocalTime(&mut st) };
+    format!("{:02}:{:02}:{:02}.{:03}", st.hour, st.minute, st.second, st.milliseconds)
 }
 
 pub struct EngineBridge {
@@ -427,7 +457,11 @@ impl EngineBridge {
                     if self.logs.len() >= 1000 {
                         self.logs.pop_front();
                     }
-                    self.logs.push_back(LogEntry { level, message });
+                    self.logs.push_back(LogEntry {
+                        time: format_local_hhmmss(),
+                        level,
+                        message,
+                    });
                 }
                 EngineCallbackEvent::EntitySelected { uuid, .. } => {
                     self.selected_entity = if uuid == 0 { None } else { Some(uuid) };
@@ -1863,6 +1897,46 @@ impl EngineBridge {
         if self.initialized {
             unsafe { Ignite_AssetEditor_PreviewInput(handle, event_type, x, y, dx, dy, buttons) };
         }
+    }
+
+    pub fn engine_status_json(&self) -> serde_json::Value {
+        if !self.initialized {
+            return serde_json::json!({ "status": "Idle", "progress": 0.0, "allReady": true, "workerBusy": false });
+        }
+        cstr_to_string(unsafe { Ignite_Editor_GetEngineStatusJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({ "status": "Ready", "progress": 0.0, "allReady": true, "workerBusy": false }))
+    }
+
+    pub fn prefab_enter_isolation(&mut self, handle: u64) -> bool {
+        if !self.initialized || handle == 0 {
+            return false;
+        }
+        let ok = unsafe { Ignite_Prefab_EnterIsolation(handle) };
+        if ok {
+            self.selected_entity = None;
+        }
+        ok
+    }
+
+    pub fn prefab_exit_isolation(&mut self, save: bool) -> bool {
+        if !self.initialized {
+            return false;
+        }
+        let ok = unsafe { Ignite_Prefab_ExitIsolation(save) };
+        if ok {
+            self.selected_entity = None;
+        }
+        ok
+    }
+
+    pub fn prefab_isolation_json(&self) -> serde_json::Value {
+        if !self.initialized {
+            return serde_json::json!({ "active": false });
+        }
+        cstr_to_string(unsafe { Ignite_Prefab_GetIsolationJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({ "active": false }))
     }
 }
 

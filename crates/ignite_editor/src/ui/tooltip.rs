@@ -1,0 +1,217 @@
+#![allow(dead_code)]
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Bounds, InteractiveElement, ParentElement, Pixels, Point, Size, Stateful,
+    Styled, canvas, div, prelude::*, px,
+};
+
+use crate::ui::theme::{BORDER_STRONG, FONT_UI, POPOVER_BG, RADIUS_SM, TEXT, c, font_xs, shadow_popover};
+
+#[derive(Clone, Debug)]
+struct ActiveTooltip {
+    tag: String,
+    text: String,
+    trigger: Bounds<Pixels>,
+}
+
+thread_local! {
+    static ACTIVE_TOOLTIP: RefCell<Option<ActiveTooltip>> = const { RefCell::new(None) };
+}
+
+pub fn show_tooltip(tag: &str, text: &str, trigger: Bounds<Pixels>) {
+    if text.is_empty() {
+        return;
+    }
+    ACTIVE_TOOLTIP.with(|cell| {
+        *cell.borrow_mut() = Some(ActiveTooltip {
+            tag: tag.to_string(),
+            text: text.to_string(),
+            trigger,
+        });
+    });
+}
+
+pub fn update_tooltip_bounds_if_active(tag: &str, trigger: Bounds<Pixels>) {
+    ACTIVE_TOOLTIP.with(|cell| {
+        if let Some(tip) = cell.borrow_mut().as_mut() {
+            if tip.tag == tag {
+                tip.trigger = trigger;
+            }
+        }
+    });
+}
+
+pub fn clear_tooltip() {
+    ACTIVE_TOOLTIP.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+}
+
+pub fn clear_tooltip_tag(tag: &str) {
+    ACTIVE_TOOLTIP.with(|cell| {
+        let should_clear = cell.borrow().as_ref().is_some_and(|t| t.tag == tag);
+        if should_clear {
+            *cell.borrow_mut() = None;
+        }
+    });
+}
+
+pub fn has_active_tooltip() -> bool {
+    ACTIVE_TOOLTIP.with(|cell| cell.borrow().is_some())
+}
+
+pub fn with_tooltip(
+    el: Stateful<gpui::Div>,
+    tag: impl Into<String>,
+    text: impl Into<String>,
+) -> Stateful<gpui::Div> {
+    let tag_str = tag.into();
+    let text_str = text.into();
+    if text_str.is_empty() {
+        return el;
+    }
+    let bounds_cell = Rc::new(Cell::new(Bounds::default()));
+    let b_write = bounds_cell.clone();
+    let b_read = bounds_cell;
+    let tag_paint = tag_str.clone();
+    let tag_hover = tag_str;
+    let text_hover = text_str;
+
+    el.relative()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, _, _| {
+                    b_write.set(bounds);
+                    update_tooltip_bounds_if_active(&tag_paint, bounds);
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .on_hover(move |hovered, _, cx| {
+            if *hovered {
+                show_tooltip(&tag_hover, &text_hover, b_read.get());
+            } else {
+                clear_tooltip_tag(&tag_hover);
+            }
+            cx.refresh_windows();
+        })
+}
+
+pub trait TooltipExt: Sized {
+    fn with_tooltip(self, tag: impl Into<String>, text: impl Into<String>) -> Self;
+}
+
+impl TooltipExt for Stateful<gpui::Div> {
+    fn with_tooltip(self, tag: impl Into<String>, text: impl Into<String>) -> Self {
+        with_tooltip(self, tag, text)
+    }
+}
+
+/// Computes a non-overlapping screen origin for a tooltip around `trigger` inside `viewport`.
+/// Prefers below -> above -> right -> left with a strict minimum gap (`gap_px`) so the
+/// tooltip box never overlaps the hovered element.
+pub fn compute_tooltip_origin(
+    trigger: Bounds<Pixels>,
+    tip_w: f32,
+    tip_h: f32,
+    viewport: Size<Pixels>,
+    gap_px: f32,
+) -> Point<Pixels> {
+    let vw = f32::from(viewport.width).max(tip_w + 16.0);
+    let vh = f32::from(viewport.height).max(tip_h + 16.0);
+    let tx = f32::from(trigger.origin.x);
+    let ty = f32::from(trigger.origin.y);
+    let tw = f32::from(trigger.size.width);
+    let th = f32::from(trigger.size.height);
+    let margin = 6.0_f32;
+
+    if tw <= 0.0 || th <= 0.0 {
+        return gpui::point(px(margin), px(margin));
+    }
+
+    let centered_x = (tx + (tw - tip_w) * 0.5).clamp(margin, (vw - tip_w - margin).max(margin));
+
+    let below_y = ty + th + gap_px;
+    if below_y + tip_h <= vh - margin {
+        return gpui::point(px(centered_x), px(below_y));
+    }
+
+    let above_y = ty - gap_px - tip_h;
+    if above_y >= margin {
+        return gpui::point(px(centered_x), px(above_y));
+    }
+
+    let right_x = tx + tw + gap_px;
+    let centered_y = (ty + (th - tip_h) * 0.5).clamp(margin, (vh - tip_h - margin).max(margin));
+    if right_x + tip_w <= vw - margin {
+        return gpui::point(px(right_x), px(centered_y));
+    }
+
+    let left_x = (tx - gap_px - tip_w).max(margin);
+    gpui::point(px(left_x), px(centered_y))
+}
+
+pub fn render_active_tooltip(viewport: Size<Pixels>, _cx: &App) -> Option<AnyElement> {
+    let tip = ACTIVE_TOOLTIP.with(|cell| cell.borrow().clone())?;
+    if f32::from(tip.trigger.size.width) <= 0.0 || f32::from(tip.trigger.size.height) <= 0.0 {
+        return None;
+    }
+
+    let max_line_chars = tip
+        .text
+        .lines()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(10);
+    let line_count = tip.text.lines().count().max(1);
+    let est_w = (max_line_chars as f32 * 6.6 + 18.0).clamp(56.0, 340.0);
+    let est_h = (line_count as f32 * 16.0 + 8.0).max(24.0);
+
+    let origin = compute_tooltip_origin(tip.trigger, est_w, est_h, viewport, 6.0);
+
+    Some(
+        div()
+            .id("global-editor-tooltip")
+            .absolute()
+            .left(origin.x)
+            .top(origin.y)
+            .max_w(px(340.0))
+            .px_2()
+            .py_1()
+            .rounded(px(RADIUS_SM))
+            .bg(c(POPOVER_BG))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(shadow_popover())
+            .font_family(FONT_UI)
+            .text_size(font_xs())
+            .text_color(c(TEXT))
+            .child(tip.text)
+            .into_any_element(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+
+    #[test]
+    fn tooltip_never_overlaps_trigger_at_top_or_bottom() {
+        let vp = size(px(1280.0), px(720.0));
+        // Near top (titlebar) -> places below with >= 6px gap
+        let top_btn = Bounds::new(gpui::point(px(100.0), px(6.0)), size(px(60.0), px(22.0)));
+        let p_top = compute_tooltip_origin(top_btn, 140.0, 24.0, vp, 6.0);
+        assert!(f32::from(p_top.y) >= f32::from(top_btn.bottom()) + 6.0);
+
+        // Near bottom (status bar) -> flips above with >= 6px gap
+        let bot_btn = Bounds::new(gpui::point(px(100.0), px(696.0)), size(px(60.0), px(20.0)));
+        let p_bot = compute_tooltip_origin(bot_btn, 140.0, 24.0, vp, 6.0);
+        assert!(f32::from(p_bot.y) + 24.0 <= f32::from(bot_btn.top()) - 6.0);
+    }
+}

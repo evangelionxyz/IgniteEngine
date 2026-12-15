@@ -1,4 +1,5 @@
 mod engine;
+mod floating_window;
 mod layout_persistence;
 mod panels;
 mod theme;
@@ -38,6 +39,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("Ignite Editor".into()),
+                    appears_transparent: true,
                     ..Default::default()
                 }),
                 ..Default::default()
