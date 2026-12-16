@@ -403,7 +403,7 @@ fn render_physics_tab(
                                 .gap_1()
                                 .cursor_pointer()
                                 .text_size(font_xs())
-                                .on_click(move |_, win, cx| {
+                                .on_click(move |_, _, cx| {
                                     let eng_m = eng.clone();
                                     let names_m = all_names.clone();
                                     let modal = ModalState::prompt(
@@ -421,10 +421,9 @@ fn render_physics_tab(
                                                     &serde_json::json!({ "physics": { "layerNames": updated } }),
                                                 );
                                                 notify_editor_views(EditorViewKind::Workspace, cx);
-                                    notify_overlay_views(cx);
+                                                notify_overlay_views(cx);
                                             }
                                         },
-                                        win,
                                         cx,
                                     );
                                     ov.borrow_mut().open_modal(modal);

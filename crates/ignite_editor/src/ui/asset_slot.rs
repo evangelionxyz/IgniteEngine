@@ -87,7 +87,7 @@ pub fn ui_asset_slot(
         .id(ElementId::Name(format!("aslot-drop-{key}").into()))
         .flex_1()
         .min_w_0()
-        .h(px(20.0))
+        .h(px(32.0))
         .px_1p5()
         .rounded(px(RADIUS_SM))
         .bg(c(SURFACE))

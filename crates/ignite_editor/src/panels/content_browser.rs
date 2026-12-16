@@ -497,7 +497,6 @@ impl ContentBrowserPanel {
         engine: Rc<RefCell<EngineBridge>>,
         overlay: Rc<RefCell<OverlayState>>,
         needs_rescan: Rc<RefCell<bool>>,
-        window: &mut Window,
         cx: &mut App,
     ) {
         let modal = ModalState::prompt(
@@ -519,7 +518,6 @@ impl ContentBrowserPanel {
                 }
                 notify_overlay_views(cx);
             },
-            window,
             cx,
         );
         overlay.borrow_mut().open_modal(modal);
@@ -532,7 +530,6 @@ impl ContentBrowserPanel {
         engine: Rc<RefCell<EngineBridge>>,
         overlay: Rc<RefCell<OverlayState>>,
         needs_rescan: Rc<RefCell<bool>>,
-        window: &mut Window,
         cx: &mut App,
     ) {
         let cur_name = path
@@ -560,7 +557,6 @@ impl ContentBrowserPanel {
                 }
                 notify_overlay_views(cx);
             },
-            window,
             cx,
         );
         overlay.borrow_mut().open_modal(modal);
@@ -727,13 +723,12 @@ impl ContentBrowserPanel {
                         });
                     })
                     .with_icon(Icon::FolderOpen, None),
-                    MenuItem::action("New Folder...", move |win, cx| {
+                    MenuItem::action("New Folder...", move |_, cx| {
                         ContentBrowserPanel::open_new_folder_modal(
                             d_new.clone(),
                             eng_n.clone(),
                             ov_n.clone(),
                             res_n.clone(),
-                            win,
                             cx,
                         );
                     })
@@ -1590,13 +1585,12 @@ impl ContentBrowserPanel {
                                                                                     );
                                                                                 }
                                                                                 items.push(
-                                                                                    MenuItem::action("Rename...", move |win, cx| {
+                                                                                    MenuItem::action("Rename...", move |_, cx| {
                                                                                         ContentBrowserPanel::open_rename_asset_modal(
                                                                                             p_ren.clone(),
                                                                                             eng_ren.clone(),
                                                                                             ov_ren.clone(),
                                                                                             res_ren.clone(),
-                                                                                            win,
                                                                                             cx,
                                                                                         );
                                                                                     })
@@ -1926,13 +1920,12 @@ fn build_asset_create_menu(
     let r_fld = needs_rescan.clone();
 
     vec![
-        MenuItem::action("New Folder...", move |win, cx| {
+        MenuItem::action("New Folder...", move |_, cx| {
             ContentBrowserPanel::open_new_folder_modal(
                 d_fld.clone(),
                 e_fld.clone(),
                 o_fld.clone(),
                 r_fld.clone(),
-                win,
                 cx,
             );
         })

@@ -209,7 +209,6 @@ impl HierarchyPanel {
         overlay: Rc<RefCell<OverlayState>>,
         uid: u64,
         current_name: String,
-        window: &mut Window,
         cx: &mut App,
     ) {
         let modal = ModalState::prompt(
@@ -226,7 +225,6 @@ impl HierarchyPanel {
                 }
                 notify_overlay_views(cx);
             },
-            window,
             cx,
         );
         overlay.borrow_mut().open_modal(modal);
@@ -496,13 +494,12 @@ impl HierarchyPanel {
                         .with_shortcut("Ctrl+D"),
                     );
                     list.push(
-                        MenuItem::action("Rename...", move |win, cx| {
+                        MenuItem::action("Rename...", move |_, cx| {
                             HierarchyPanel::open_rename_modal(
                                 e_ren.clone(),
                                 o_ren.clone(),
                                 uid,
                                 name_ren.clone(),
-                                win,
                                 cx,
                             );
                         })
@@ -594,7 +591,7 @@ impl HierarchyPanel {
             .flex_col()
             .bg(c(PANEL_BG))
             .font_family(FONT_UI)
-            .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+            .on_key_down(move |ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.modifiers.control && ev.keystroke.key == "d" {
                     let selected = st_key.borrow().selected.clone();
                     let ids: Vec<u64> = order_key
@@ -632,7 +629,6 @@ impl HierarchyPanel {
                             ov_key.clone(),
                             uid,
                             name,
-                            window,
                             cx,
                         );
                     }

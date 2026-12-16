@@ -50,7 +50,7 @@ pub fn render_animation_2d_editor(
     part: AssetEditorPart,
 ) -> AnyElement {
     let name = json_str(data, "name", "Animation2D");
-    let tex_h = json_u64(data, "textureHandle", 0);
+    let texture_handle = json_u64(data, "textureHandle", 0);
     let fps = json_f32(data, "fps", 12.0).max(1.0);
     let looping = json_bool(data, "loop", true);
     let current_frame = json_i64(data, "currentFrame", 0).max(0) as usize;
@@ -416,7 +416,7 @@ pub fn render_animation_2d_editor(
                     .child(crate::ui::asset_slot::ui_asset_slot(
                         format!("a2d-{handle}-tex"),
                         "Texture",
-                        tex_h,
+                        texture_handle,
                         &["Texture"],
                         true,
                         engine,

@@ -56,7 +56,6 @@ impl ModalState {
         initial: impl Into<String>,
         confirm_label: impl Into<String>,
         on_confirm: impl Fn(String, &mut Window, &mut App) + 'static,
-        window: &mut Window,
         cx: &mut App,
     ) -> Self {
         let initial_str = initial.into();
@@ -64,7 +63,6 @@ impl ModalState {
         let input = cx.new(|cx| {
             let mut ti = TextInput::new(placeholder_str, cx).with_value(initial_str);
             ti.select_all();
-            window.focus(&ti.focus_handle, cx);
             ti
         });
         Self {
@@ -85,8 +83,8 @@ impl ModalState {
 pub fn render_modal(
     modal: &ModalState,
     on_close: Rc<dyn Fn(&mut Window, &mut App)>,
-    _window: &mut Window,
-    _cx: &mut App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let close_backdrop = on_close.clone();
     let close_x = on_close.clone();
@@ -94,6 +92,28 @@ pub fn render_modal(
     let close_ok = on_close.clone();
     let on_confirm = modal.on_confirm.clone();
     let input_entity = modal.input.clone();
+
+    if let Some(input) = &input_entity {
+        let focus_handle = input.read(cx).focus_handle.clone();
+        if !focus_handle.is_focused(window) {
+            window.defer(cx, move |window, cx| {
+                if !focus_handle.is_focused(window) {
+                    window.focus(&focus_handle, cx);
+                }
+            });
+        }
+
+        let close_on_submit = close_ok.clone();
+        let confirm_on_submit = on_confirm.clone();
+        let close_on_cancel = close_cancel.clone();
+        input.update(cx, |input, _| {
+            input.set_on_submit_callback(move |value, window, cx| {
+                close_on_submit(window, cx);
+                confirm_on_submit(Some(value.to_owned()), window, cx);
+            });
+            input.set_on_cancel_callback(move |window, cx| close_on_cancel(window, cx));
+        });
+    }
 
     let input_el = modal.input.clone();
 

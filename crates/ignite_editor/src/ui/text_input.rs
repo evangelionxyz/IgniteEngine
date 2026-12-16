@@ -156,10 +156,20 @@ impl TextInput {
         self
     }
 
+    /// Replaces the callback invoked when the user submits the input.
+    pub fn set_on_submit_callback(&mut self, cb: impl Fn(&str, &mut Window, &mut App) + 'static) {
+        self.on_submit = Some(Rc::new(cb));
+    }
+
     /// Registers a callback invoked when the user cancels the input.
     pub fn on_cancel(mut self, cb: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_cancel = Some(Rc::new(cb));
         self
+    }
+
+    /// Replaces the callback invoked when the user cancels the input.
+    pub fn set_on_cancel_callback(&mut self, cb: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_cancel = Some(Rc::new(cb));
     }
 
     /// Replaces the text and resets the cursor and selection.
