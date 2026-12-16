@@ -89,6 +89,7 @@ pub struct InspectorPanel {
     cached_extra_comps: Vec<Value>,
     cached_ext_json: Rc<RefCell<HashMap<(u64, i32), Value>>>,
     cached_asset_meta: RefCell<Option<(PathBuf, String)>>,
+    asset_details_path: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl InspectorPanel {
@@ -119,6 +120,7 @@ impl InspectorPanel {
             cached_extra_comps: Vec::new(),
             cached_ext_json: Rc::new(RefCell::new(HashMap::new())),
             cached_asset_meta: RefCell::new(None),
+            asset_details_path: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -130,6 +132,11 @@ impl InspectorPanel {
     ) {
         self.hierarchy_cache = hierarchy_cache;
         self.asset_editors = asset_editors;
+    }
+
+    /// Shares the Content Browser's selected asset with the details section.
+    pub fn set_asset_details_path(&mut self, path: Rc<RefCell<Option<PathBuf>>>) {
+        self.asset_details_path = path;
     }
 
     /// Reports whether a numeric field is currently being scrubbed.
@@ -379,7 +386,7 @@ impl InspectorPanel {
                                 .p_4()
                                 .text_size(font_xs())
                                 .text_color(c(TEXT_MUTED))
-                                .child("Select an entity or asset to inspect.")
+                                .child("Select an entity in the Hierarchy or Viewport to inspect.")
                                 .into_any_element(),
                         )
                     }
@@ -412,6 +419,8 @@ impl InspectorPanel {
             }
         };
 
+        let asset_details_path = self.asset_details_path.borrow().clone();
+        let asset_details = self.render_asset_details_section(asset_details_path.as_ref(), cx);
         let lock_target_uid = resolved_node.as_ref().map(|n| n.raw_id);
         let spawn_cb = self.on_spawn_inspector.clone();
 
@@ -503,8 +512,61 @@ impl InspectorPanel {
                 "inspector-scroll",
                 &self.scroll_handle,
                 AxisMode::Both,
-                body,
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    .child(asset_details)
+                    .into_any_element(),
             ))
+            .into_any_element()
+    }
+
+    fn render_asset_details_section(
+        &self,
+        path: Option<&PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let details = if let Some(path) = path {
+            self.render_asset_inspector(path, cx)
+        } else {
+            div()
+                .p_3()
+                .text_size(font_xs())
+                .text_color(c(TEXT_MUTED))
+                .child("Select an asset in the Content Browser to see its details.")
+                .into_any_element()
+        };
+
+        div()
+            .mx_2()
+            .mb_2()
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(28.0))
+                    .px_2p5()
+                    .bg(c(HEADER_BG))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(lucide_icon(Icon::File, 13.0, ACCENT_CAMERA))
+                    .child(
+                        div()
+                            .text_size(font_sm())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT))
+                            .child("Asset Details"),
+                    ),
+            )
+            .child(details)
             .into_any_element()
     }
 

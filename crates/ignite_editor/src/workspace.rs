@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -193,6 +194,7 @@ pub struct EditorWorkspace {
     overlay_layer: Entity<OverlayLayerView>,
     has_floating_windows: Rc<Cell<bool>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
+    asset_details_path: Rc<RefCell<Option<PathBuf>>>,
     hierarchy_panel: Entity<HierarchyPanel>,
     viewport_panel: Entity<ViewportPanel>,
     game_viewport_panel: Entity<GameViewportPanel>,
@@ -266,6 +268,7 @@ impl EditorWorkspace {
         let entity_id = cx.entity_id();
         register_editor_view(EditorViewKind::Workspace, entity_id);
         let inspector_target = Rc::new(RefCell::new(InspectorTarget::None));
+        let asset_details_path = Rc::new(RefCell::new(None));
         let modal_blocking = Rc::new(Cell::new(false));
 
         let hierarchy_cache = Rc::new(RefCell::new(engine.borrow().scene_hierarchy()));
@@ -316,6 +319,7 @@ impl EditorWorkspace {
                 let mut insp = InspectorPanel::new(engine.clone(), inspector_target.clone());
                 insp.set_overlay(overlay.clone());
                 insp.set_shared_caches(hierarchy_cache.clone(), asset_editors.clone());
+                insp.set_asset_details_path(asset_details_path.clone());
                 let w = ws_weak_i0.clone();
                 insp.set_on_spawn(Rc::new(move |win, cx| {
                     if let Some(ws) = w.upgrade() {
@@ -335,6 +339,7 @@ impl EditorWorkspace {
             cx.new(|_| {
                 let mut cb = ContentBrowserPanel::new(engine.clone(), inspector_target.clone());
                 cb.set_overlay(overlay.clone());
+                cb.set_asset_details_path(asset_details_path.clone());
                 cb.set_importer(asset_importer_state.clone());
                 let w = ws_weak_cb0.clone();
                 cb.set_on_open_asset(Rc::new(move |handle, _win, cx| {
@@ -419,6 +424,7 @@ impl EditorWorkspace {
             overlay_layer,
             has_floating_windows,
             inspector_target,
+            asset_details_path,
             hierarchy_panel,
             viewport_panel,
             game_viewport_panel,
@@ -510,6 +516,7 @@ impl EditorWorkspace {
             let mut insp = InspectorPanel::new(self.engine.clone(), self.inspector_target.clone());
             insp.set_overlay(self.overlay.clone());
             insp.set_shared_caches(self.hierarchy_cache.clone(), self.asset_editors.clone());
+            insp.set_asset_details_path(self.asset_details_path.clone());
             insp.set_on_spawn(Rc::new(move |win, cx| {
                 if let Some(ws) = ws_weak.upgrade() {
                     ws.update(cx, |this, cx| {
@@ -536,6 +543,7 @@ impl EditorWorkspace {
             let mut cb =
                 ContentBrowserPanel::new(self.engine.clone(), self.inspector_target.clone());
             cb.set_overlay(self.overlay.clone());
+            cb.set_asset_details_path(self.asset_details_path.clone());
             cb.set_importer(self.asset_importer_state.clone());
             let w = ws_weak.clone();
             cb.set_on_open_asset(Rc::new(move |handle, _win, cx| {

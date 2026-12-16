@@ -65,6 +65,7 @@ pub struct ContentBrowserPanel {
     entity_id: Option<EntityId>,
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
+    asset_details_path: Rc<RefCell<Option<PathBuf>>>,
     overlay: Rc<RefCell<OverlayState>>,
     importer_state: Option<Rc<RefCell<AssetImporterState>>>,
     root_dir: Option<PathBuf>,
@@ -113,6 +114,7 @@ impl ContentBrowserPanel {
             entity_id: None,
             engine,
             inspector_target,
+            asset_details_path: Rc::new(RefCell::new(None)),
             overlay: Rc::new(RefCell::new(OverlayState::default())),
             importer_state: None,
             root_dir: None,
@@ -162,6 +164,11 @@ impl ContentBrowserPanel {
     /// Connects the browser to shared overlay state.
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
+    }
+
+    /// Shares the selected asset path with the Inspector's details section.
+    pub fn set_asset_details_path(&mut self, path: Rc<RefCell<Option<PathBuf>>>) {
+        self.asset_details_path = path;
     }
 
     /// Sets the callback used to open a selected asset.
@@ -1026,12 +1033,6 @@ impl ContentBrowserPanel {
                                 }))
                                 .with_tooltip("cb-thumb-sz", "Cycle Asset Thumbnail Size (S / M / L)"),
                             )
-                            .child(
-                                div()
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(format!("{items_count}")),
-                            )
                             .when_some(cur_dir_create, |d, dir| {
                                 let eng_c = eng_create.clone();
                                 let res_c = rescan_create.clone();
@@ -1250,6 +1251,7 @@ impl ContentBrowserPanel {
                                 }),
                             ),
                     )
+                    // Right side ASSET TILE
                     .child(
                         div()
                             .relative()
@@ -1408,15 +1410,19 @@ impl ContentBrowserPanel {
                                                                             }
                                                                         })
                                                                         .on_mouse_down(
+                                                                            // Handle mouse down on the asset tile
                                                                             MouseButton::Left,
                                                                             {
                                                                                 let e_path_down = e_path_drag.clone();
                                                                                 move |ev: &MouseDownEvent, window, cx| {
                                                                                     view_down.update(cx, |this, cx| {
+                                                                                        // Double-click: open asset
                                                                                         if ev.click_count >= 2 {
                                                                                             this.pending_drag_tile = None;
                                                                                             this.selection.set_single(Some(path.clone()));
                                                                                             this.selected_path = Some(path.clone());
+                                                                                            *this.asset_details_path.borrow_mut() = Some(path.clone());
+                                                                                            notify_editor_views(EditorViewKind::Inspector, cx);
                                                                                             this.overlay.borrow_mut().drag_ghost = None;
                                                                                             notify_overlay_views(cx);
                                                                                             this.selected_path = Some(path.clone());
@@ -1478,9 +1484,7 @@ impl ContentBrowserPanel {
                                                                                     if !was_dragging {
                                                                                         let primary = this.selection.primary().cloned();
                                                                                         this.selected_path = primary.clone();
-                                                                                        *this.inspector_target.borrow_mut() = primary
-                                                                                            .map(InspectorTarget::Asset)
-                                                                                            .unwrap_or(InspectorTarget::None);
+                                                                                        *this.asset_details_path.borrow_mut() = primary;
                                                                                         notify_editor_views(EditorViewKind::Inspector, cx);
                                                                                         cx.notify();
                                                                                     }
@@ -1493,14 +1497,14 @@ impl ContentBrowserPanel {
                                                                                 cx.stop_propagation();
                                                                                 let context_path = path_ctx.clone();
                                                                                 view_context.update(cx, |this, cx| {
+                                                                                    *this.asset_details_path.borrow_mut() =
+                                                                                        Some(context_path.clone());
                                                                                     if !this.selection.contains(&context_path) {
                                                                                         this.selection.set_single(Some(context_path.clone()));
                                                                                         this.selected_path = Some(context_path.clone());
-                                                                                        *this.inspector_target.borrow_mut() =
-                                                                                            InspectorTarget::Asset(context_path.clone());
-                                                                                        notify_editor_views(EditorViewKind::Inspector, cx);
                                                                                         cx.notify();
                                                                                     }
+                                                                                    notify_editor_views(EditorViewKind::Inspector, cx);
                                                                                 });
                                                                                 let is_scene = path_ctx
                                                                                     .extension()
@@ -1681,11 +1685,7 @@ impl ContentBrowserPanel {
                                                                                         .rounded(px(RADIUS_XS))
                                                                                         .bg(c_alpha(PANEL_BG, 0xCC))
                                                                                         .text_size(font_xs())
-                                                                                        .text_color(c(if is_selected {
-                                                                                            PRIMARY_FG
-                                                                                        } else {
-                                                                                            entry.accent
-                                                                                        }))
+                                                                                        .text_color(c(TEXT))
                                                                                         .child(entry.tag),
                                                                                 ),
                                                                         )
@@ -1704,7 +1704,7 @@ impl ContentBrowserPanel {
                                                                         .child(
                                                                             div()
                                                                                 .absolute()
-                                                                                .bottom(px(2.0))
+                                                                                .bottom(px(8.0))
                                                                                 .left(px(RADIUS_MD))
                                                                                 .right(px(RADIUS_MD))
                                                                                 .h(px(2.5))
