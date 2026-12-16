@@ -1,19 +1,23 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
-use std::os::raw::c_char;
-use std::ffi::CStr;
-use std::collections::HashMap;
-use std::sync::Mutex;
-use ignite_ecs::{Scene, EntityId, TransformComponent};
+use crate::ecs::{EntityId, Scene, TransformComponent};
 use crate::ffi::result_ffi::IgniteResult;
+use std::collections::HashMap;
+use std::ffi::CStr;
+use std::os::raw::c_char;
+use std::sync::Mutex;
 
 static SCENES: Mutex<Option<HashMap<u64, Scene>>> = Mutex::new(None);
 static NEXT_SCENE_ID: Mutex<u64> = Mutex::new(1);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_scene_create(name_ptr: *const c_char) -> u64 {
+pub extern "C" fn Ignite_Rust_Scene_Create(name_ptr: *const c_char) -> u64 {
     let name_str = if !name_ptr.is_null() {
-        unsafe { CStr::from_ptr(name_ptr).to_str().unwrap_or("Untitled Scene") }
+        unsafe {
+            CStr::from_ptr(name_ptr)
+                .to_str()
+                .unwrap_or("Untitled Scene")
+        }
     } else {
         "Untitled Scene"
     };
@@ -35,7 +39,7 @@ pub extern "C" fn ignite_scene_create(name_ptr: *const c_char) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_scene_destroy(scene_handle: u64) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Scene_Destroy(scene_handle: u64) -> IgniteResult {
     if scene_handle == 0 {
         return IgniteResult::ErrInvalidHandle;
     }
@@ -52,7 +56,10 @@ pub extern "C" fn ignite_scene_destroy(scene_handle: u64) -> IgniteResult {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_scene_create_entity(scene_handle: u64, name_ptr: *const c_char) -> u64 {
+pub extern "C" fn Ignite_Rust_Scene_Create_Entity(
+    scene_handle: u64,
+    name_ptr: *const c_char,
+) -> u64 {
     if scene_handle == 0 {
         return 0;
     }
@@ -76,7 +83,10 @@ pub extern "C" fn ignite_scene_create_entity(scene_handle: u64, name_ptr: *const
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_scene_destroy_entity(scene_handle: u64, entity_id: u64) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Scene_Destroy_Entity(
+    scene_handle: u64,
+    entity_id: u64,
+) -> IgniteResult {
     if scene_handle == 0 || entity_id == 0 {
         return IgniteResult::ErrInvalidHandle;
     }
@@ -95,7 +105,7 @@ pub extern "C" fn ignite_scene_destroy_entity(scene_handle: u64, entity_id: u64)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_entity_get_name(
+pub extern "C" fn Ignite_Rust_Entity_Get_Name(
     scene_handle: u64,
     entity_id: u64,
     out_buf: *mut c_char,
@@ -114,7 +124,11 @@ pub extern "C" fn ignite_entity_get_name(
                 unsafe {
                     let bytes = tag.name.as_bytes();
                     let copy_len = bytes.len().min(max_len - 1);
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, out_buf, copy_len);
+                    std::ptr::copy_nonoverlapping(
+                        bytes.as_ptr() as *const c_char,
+                        out_buf,
+                        copy_len,
+                    );
                     *out_buf.add(copy_len) = 0; // null-terminate
                 }
                 return IgniteResult::Ok;
@@ -125,7 +139,7 @@ pub extern "C" fn ignite_entity_get_name(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_entity_set_transform(
+pub extern "C" fn Ignite_Rust_Entity_Set_Transform(
     scene_handle: u64,
     entity_id: u64,
     pos: *const f32,
@@ -157,14 +171,19 @@ pub extern "C" fn ignite_entity_set_transform(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_entity_get_transform(
+pub extern "C" fn Ignite_Rust_Entity_Get_Transform(
     scene_handle: u64,
     entity_id: u64,
     out_pos: *mut f32,
     out_rot: *mut f32,
     out_scale: *mut f32,
 ) -> IgniteResult {
-    if scene_handle == 0 || entity_id == 0 || out_pos.is_null() || out_rot.is_null() || out_scale.is_null() {
+    if scene_handle == 0
+        || entity_id == 0
+        || out_pos.is_null()
+        || out_rot.is_null()
+        || out_scale.is_null()
+    {
         return IgniteResult::ErrNullPointer;
     }
     let lock = match SCENES.lock() {

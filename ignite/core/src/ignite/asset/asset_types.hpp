@@ -138,48 +138,42 @@ typedef struct IgniteAssetRegistryEntryFFI
 } IgniteAssetRegistryEntryFFI;
 
 #ifdef __cplusplus
-extern "C" {
-#endif
-
-// Handle Primitives
-uint64_t ignite_asset_handle_create(uint64_t id);
-bool ignite_asset_handle_is_valid(uint64_t handle);
-const char *ignite_asset_type_to_string(Ignite_AssetType asset_type);
-Ignite_AssetType ignite_asset_type_from_string(const char *type_str);
-
-// Metadata & Asset Registry FFI
-IgniteResult ignite_asset_assign_metadata(uint64_t handle, const char *path, Ignite_AssetType asset_type);
-IgniteResult ignite_asset_get_metadata(uint64_t handle, char *out_path_buf, size_t max_len, Ignite_AssetType *out_type);
-IgniteResult ignite_asset_remove_metadata(uint64_t handle);
-
-// Bulk Registry Snapshot & Lifecycle FFI
-uint64_t ignite_asset_get_registry_version(void);
-size_t ignite_asset_get_registry_count(void);
-size_t ignite_asset_get_registry_snapshot(IgniteAssetRegistryEntryFFI *out_entries, size_t max_count);
-IgniteResult ignite_asset_request_import(uint64_t handle);
-size_t ignite_asset_poll_import_requests(uint64_t *out_handles, size_t max_count);
-IgniteResult ignite_asset_mark_ready(uint64_t handle);
-Ignite_AssetState ignite_asset_get_state(uint64_t handle);
-IgniteResult ignite_asset_set_state(uint64_t handle, Ignite_AssetState state);
-
-#ifdef __cplusplus
+namespace ignite::rust
+{
+    class Asset
+    {
+    public:
+        static uint64_t CreateHandle(uint64_t id);
+        static bool IsHandleValid(uint64_t handle);
+        static const char *TypeToString(Ignite_AssetType type);
+        static Ignite_AssetType TypeFromString(const char *type_str);
+        static IgniteResult AssignMetadata(uint64_t handle, const char *path, Ignite_AssetType type);
+        static IgniteResult GetMetadata(uint64_t handle, char *path, size_t max_len, Ignite_AssetType *type);
+        static IgniteResult RemoveMetadata(uint64_t handle);
+        static uint64_t GetRegistryVersion();
+        static size_t GetRegistryCount();
+        static size_t GetRegistrySnapshot(IgniteAssetRegistryEntryFFI *entries, size_t max_count);
+        static IgniteResult RequestImport(uint64_t handle);
+        static size_t PollImportRequests(uint64_t *handles, size_t max_count);
+        static IgniteResult MarkReady(uint64_t handle);
+        static Ignite_AssetState GetState(uint64_t handle);
+        static IgniteResult SetState(uint64_t handle, Ignite_AssetState state);
+    };
 }
-#endif
 
-#ifdef __cplusplus
 namespace ignite
 {
     class Project;
 
     static inline std::string AssetTypeToString(AssetType type)
     {
-        const char *str = ignite_asset_type_to_string(type);
+        const char *str = rust::Asset::TypeToString(type);
         return str ? std::string(str) : "Invalid";
     }
 
     static inline AssetType AssetTypeFromString(const std::string &typeStr)
     {
-        return ignite_asset_type_from_string(typeStr.c_str());
+        return rust::Asset::TypeFromString(typeStr.c_str());
     }
 
     static inline std::map<std::string, AssetType> s_AssetExtensionMap =
@@ -314,6 +308,10 @@ namespace ignite
         AssetType type = AssetType::Invalid;
     };
 }
+#endif
+
+#ifdef __cplusplus
+#include "ignite/core/rust/asset.hpp"
 #endif
 
 #endif // IGN_CORE_ASSET_TYPES_HPP

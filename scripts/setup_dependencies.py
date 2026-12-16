@@ -146,7 +146,7 @@ def install_premake5(target_directory):
             print(f"Premake5 found in PATH: {system_premake}")
             return Path(system_premake)
 
-    premake_version = "5.0.0-beta8"
+    premake_version = "5.0.0"
     premake_link_windows = f"https://github.com/premake/premake-core/releases/download/v{premake_version}/premake-{premake_version}-windows.zip"
     premake_link_linux = f"https://github.com/premake/premake-core/releases/download/v{premake_version}/premake-{premake_version}-linux.tar.gz"
     premake_archive_path = target_directory / ("premake.zip" if platform.system() == "Windows" else "premake.tar.gz")

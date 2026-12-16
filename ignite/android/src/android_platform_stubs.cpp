@@ -8,6 +8,7 @@
 #include "ignite/core/memory.hpp"
 #include "ignite/core/project.hpp"
 #include "ignite/core/result.hpp"
+#include "ignite/core/rust/ffi.hpp"
 #include "ignite/asset/asset_types.hpp"
 #include "ignite/asset/serial.hpp"
 #include "ignite/scene/ecs.hpp"
@@ -116,7 +117,7 @@ namespace
 
 extern "C"
 {
-    const char *ignite_result_to_string(IgniteResult result)
+    const char *Ignite_Rust_Result_To_String(IgniteResult result)
     {
         switch (result)
         {
@@ -132,22 +133,22 @@ extern "C"
         }
     }
 
-    size_t ignite_get_last_error(char *out_buf, size_t max_len)
+    size_t Ignite_Rust_Get_Last_Error(char *out_buf, size_t max_len)
     {
         if (out_buf && max_len > 0)
             out_buf[0] = '\0';
         return 0;
     }
 
-    int32_t ignite_test_connection(void) { return 1; }
-    bool ignite_engine_init(void) { g_EngineInit = true; return true; }
-    bool ignite_engine_shutdown(void) { g_EngineInit = false; return true; }
-    bool ignite_engine_is_initialized(void) { return g_EngineInit.load(); }
-    uint32_t ignite_engine_get_version(void) { return (0u << 22) | (1u << 12) | 0u; }
-    uint64_t ignite_uuid_new(void) { return NextRandomU64(); }
-    uint64_t ignite_uuid_from_u64(uint64_t value) { return value; }
+    int32_t Ignite_Rust_Test_Connection(void) { return 1; }
+    bool Ignite_Rust_Engine_Init(void) { g_EngineInit = true; return true; }
+    bool Ignite_Rust_Engine_Shutdown(void) { g_EngineInit = false; return true; }
+    bool Ignite_Rust_Engine_Is_Initialized(void) { return g_EngineInit.load(); }
+    uint32_t Ignite_Rust_Engine_Get_Version(void) { return (0u << 22) | (1u << 12) | 0u; }
+    uint64_t Ignite_Rust_UUID_New(void) { return NextRandomU64(); }
+    uint64_t Ignite_Rust_UUID_From_U64(uint64_t value) { return value; }
 
-    bool ignite_string_ends_with(const char *str, const char *ending)
+    bool Ignite_Rust_String_Ends_With(const char *str, const char *ending)
     {
         if (!str || !ending) return false;
         const size_t sLen = std::strlen(str);
@@ -155,7 +156,7 @@ extern "C"
         return eLen <= sLen && std::memcmp(str + (sLen - eLen), ending, eLen) == 0;
     }
 
-    size_t ignite_string_to_lower(const char *str, char *out_buf, size_t max_len)
+    size_t Ignite_Rust_String_To_Lower(const char *str, char *out_buf, size_t max_len)
     {
         if (!str || !out_buf || max_len == 0) return 0;
         size_t i = 0;
@@ -165,7 +166,7 @@ extern "C"
         return i;
     }
 
-    size_t ignite_string_trim(const char *str, char *out_buf, size_t max_len)
+    size_t Ignite_Rust_String_Trim(const char *str, char *out_buf, size_t max_len)
     {
         if (!str || !out_buf || max_len == 0) return 0;
         const char *begin = str;
@@ -178,12 +179,12 @@ extern "C"
         return n;
     }
 
-    uint64_t ignite_hash_combine(uint64_t seed, uint64_t hash_val)
+    uint64_t Ignite_Rust_Hash_Combine(uint64_t seed, uint64_t hash_val)
     {
         return seed ^ (hash_val + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2));
     }
 
-    uint64_t ignite_hash_string(const char *str)
+    uint64_t Ignite_Rust_Hash_String(const char *str)
     {
         if (!str) return 0;
         uint64_t h = 14695981039346656037ULL;
@@ -195,27 +196,27 @@ extern "C"
         return h;
     }
 
-    uint64_t ignite_timer_create(void) { return g_NextHandle.fetch_add(1); }
-    bool ignite_timer_reset(uint64_t) { return true; }
-    float ignite_timer_elapsed_seconds(uint64_t) { return 0.0f; }
-    bool ignite_timer_destroy(uint64_t) { return true; }
-    IgniteResult ignite_signal_publish(const char *, const uint8_t *, size_t) { return IgniteResult_Ok; }
+    uint64_t Ignite_Rust_Timer_Create(void) { return g_NextHandle.fetch_add(1); }
+    bool Ignite_Rust_Timer_Reset(uint64_t) { return true; }
+    float Ignite_Rust_Timer_Elapsed_Seconds(uint64_t) { return 0.0f; }
+    bool Ignite_Rust_Timer_Destroy(uint64_t) { return true; }
+    IgniteResult Ignite_Rust_Signal_Publish(const char *, const uint8_t *, size_t) { return IgniteResult_Ok; }
 
-    IgniteResult ignite_log_register_callback(LogCallbackFn callback)
+    IgniteResult Ignite_Rust_Log_Register_Callback(LogCallbackFn callback)
     {
         std::lock_guard<std::mutex> lock(g_LogMutex);
         g_LogCallback = callback;
         return IgniteResult_Ok;
     }
 
-    IgniteResult ignite_log_unregister_callback(void)
+    IgniteResult Ignite_Rust_Log_Unregister_Callback(void)
     {
         std::lock_guard<std::mutex> lock(g_LogMutex);
         g_LogCallback = nullptr;
         return IgniteResult_Ok;
     }
 
-    IgniteResult ignite_log(IgniteLogLevel level, const char *message)
+    IgniteResult Ignite_Rust_Log(IgniteLogLevel level, const char *message)
     {
         std::lock_guard<std::mutex> lock(g_LogMutex);
         if (g_LogCallback && message)
@@ -223,7 +224,7 @@ extern "C"
         return IgniteResult_Ok;
     }
 
-    IgniteResult ignite_engine_begin_frame(float delta_time)
+    IgniteResult Ignite_Rust_Engine_Begin_Frame(float delta_time)
     {
         g_DeltaTime = delta_time;
         g_TotalTime += static_cast<double>(delta_time);
@@ -232,19 +233,19 @@ extern "C"
         return IgniteResult_Ok;
     }
 
-    IgniteResult ignite_engine_end_frame(void)
+    IgniteResult Ignite_Rust_Engine_End_Frame(void)
     {
         g_InFrame = false;
         return IgniteResult_Ok;
     }
 
-    uint64_t ignite_get_frame_count(void) { return g_FrameCount.load(); }
-    double ignite_get_total_time(void) { return g_TotalTime; }
-    float ignite_get_delta_time(void) { return g_DeltaTime; }
-    bool ignite_is_in_frame(void) { return g_InFrame.load(); }
-    size_t ignite_get_pending_deferred_count(void) { return 0; }
+    uint64_t Ignite_Rust_Get_Frame_Count(void) { return g_FrameCount.load(); }
+    double Ignite_Rust_Get_Total_Time(void) { return g_TotalTime; }
+    float Ignite_Rust_Get_Delta_Time(void) { return g_DeltaTime; }
+    bool Ignite_Rust_Is_In_Frame(void) { return g_InFrame.load(); }
+    size_t Ignite_Rust_Get_Pending_Deferred_Count(void) { return 0; }
 
-    IgniteResult ignite_test_alloc_buffer(size_t size, uint8_t fill_byte, uint64_t *out_handle, const uint8_t **out_ptr)
+    IgniteResult Ignite_Rust_Test_Alloc_Buffer(size_t size, uint8_t fill_byte, uint64_t *out_handle, const uint8_t **out_ptr)
     {
         if (!out_handle || !out_ptr)
             return IgniteResult_ErrNullPointer;
@@ -257,16 +258,16 @@ extern "C"
         return IgniteResult_Ok;
     }
 
-    IgniteResult ignite_test_free_buffer(uint64_t handle)
+    IgniteResult Ignite_Rust_Test_Free_Buffer(uint64_t handle)
     {
         std::lock_guard<std::mutex> lock(g_BufferMutex);
         return g_Buffers.erase(handle) ? IgniteResult_Ok : IgniteResult_ErrInvalidHandle;
     }
 
-    uint64_t ignite_asset_handle_create(uint64_t id) { return id == 0 ? NextRandomU64() : id; }
-    bool ignite_asset_handle_is_valid(uint64_t handle) { return handle != 0; }
+    uint64_t Ignite_Rust_Asset_Handle_Create(uint64_t id) { return id == 0 ? NextRandomU64() : id; }
+    bool Ignite_Rust_Asset_Handle_Is_Valid(uint64_t handle) { return handle != 0; }
 
-    const char *ignite_asset_type_to_string(Ignite_AssetType asset_type)
+    const char *Ignite_Rust_Asset_Type_To_String(Ignite_AssetType asset_type)
     {
         for (const auto &e : kAssetTypeNames)
         {
@@ -276,7 +277,7 @@ extern "C"
         return "Invalid";
     }
 
-    Ignite_AssetType ignite_asset_type_from_string(const char *type_str)
+    Ignite_AssetType Ignite_Rust_Asset_Type_From_String(const char *type_str)
     {
         if (!type_str)
             return ignite::AssetType::Invalid;
@@ -288,7 +289,7 @@ extern "C"
         return ignite::AssetType::Invalid;
     }
 
-    IgniteResult ignite_asset_assign_metadata(uint64_t handle, const char *path, Ignite_AssetType asset_type)
+    IgniteResult Ignite_Rust_Asset_Assign_Metadata(uint64_t handle, const char *path, Ignite_AssetType asset_type)
     {
         if (handle == 0 || !path)
             return IgniteResult_ErrNullPointer;
@@ -300,7 +301,7 @@ extern "C"
         return IgniteResult_Ok;
     }
 
-    IgniteResult ignite_asset_get_metadata(uint64_t handle, char *out_path_buf, size_t max_len, Ignite_AssetType *out_type)
+    IgniteResult Ignite_Rust_Asset_Get_Metadata(uint64_t handle, char *out_path_buf, size_t max_len, Ignite_AssetType *out_type)
     {
         if (handle == 0 || !out_path_buf || !out_type || max_len == 0)
             return IgniteResult_ErrNullPointer;
@@ -315,7 +316,7 @@ extern "C"
         return IgniteResult_Ok;
     }
 
-    IgniteResult ignite_asset_remove_metadata(uint64_t handle)
+    IgniteResult Ignite_Rust_Asset_Remove_Metadata(uint64_t handle)
     {
         std::lock_guard<std::mutex> lock(g_AssetMutex);
         if (!g_Registry.erase(handle))
@@ -324,10 +325,10 @@ extern "C"
         return IgniteResult_Ok;
     }
 
-    uint64_t ignite_asset_get_registry_version(void) { return g_RegistryVersion.load(); }
-    size_t ignite_asset_get_registry_count(void) { std::lock_guard<std::mutex> lock(g_AssetMutex); return g_Registry.size(); }
+    uint64_t Ignite_Rust_Asset_Get_Registry_Version(void) { return g_RegistryVersion.load(); }
+    size_t Ignite_Rust_Asset_Get_Registry_Count(void) { std::lock_guard<std::mutex> lock(g_AssetMutex); return g_Registry.size(); }
 
-    size_t ignite_asset_get_registry_snapshot(IgniteAssetRegistryEntryFFI *out_entries, size_t max_count)
+    size_t Ignite_Rust_Asset_Get_Registry_Snapshot(IgniteAssetRegistryEntryFFI *out_entries, size_t max_count)
     {
         if (!out_entries || max_count == 0)
             return 0;
@@ -347,18 +348,18 @@ extern "C"
         return i;
     }
 
-    IgniteResult ignite_asset_request_import(uint64_t) { return IgniteResult_Ok; }
-    size_t ignite_asset_poll_import_requests(uint64_t *, size_t) { return 0; }
-    IgniteResult ignite_asset_mark_ready(uint64_t handle) { return ignite_asset_set_state(handle, AssetState_RS_Ready); }
+    IgniteResult Ignite_Rust_Asset_Request_Import(uint64_t) { return IgniteResult_Ok; }
+    size_t Ignite_Rust_Asset_Poll_Import_Requests(uint64_t *, size_t) { return 0; }
+    IgniteResult Ignite_Rust_Asset_Mark_Ready(uint64_t handle) { return Ignite_Rust_Asset_Set_State(handle, AssetState_RS_Ready); }
 
-    Ignite_AssetState ignite_asset_get_state(uint64_t handle)
+    Ignite_AssetState Ignite_Rust_Asset_Get_State(uint64_t handle)
     {
         std::lock_guard<std::mutex> lock(g_AssetMutex);
         auto it = g_Registry.find(handle);
         return it == g_Registry.end() ? AssetState_RS_Unloaded : it->second.state;
     }
 
-    IgniteResult ignite_asset_set_state(uint64_t handle, Ignite_AssetState state)
+    IgniteResult Ignite_Rust_Asset_Set_State(uint64_t handle, Ignite_AssetState state)
     {
         std::lock_guard<std::mutex> lock(g_AssetMutex);
         auto it = g_Registry.find(handle);
@@ -368,43 +369,43 @@ extern "C"
         return IgniteResult_Ok;
     }
 
-    IgniteResult ignite_serialize_metadata_yaml(uint64_t, const char *, Ignite_AssetType, char *, size_t) { return IgniteResult_ErrOperationFailed; }
-    IgniteResult ignite_deserialize_metadata_yaml(const char *, char *, size_t, Ignite_AssetType *) { return IgniteResult_ErrOperationFailed; }
-    IgniteResult ignite_serialize_metadata_binary(uint64_t, const char *, Ignite_AssetType, uint64_t *, const uint8_t **, size_t *) { return IgniteResult_ErrOperationFailed; }
-    size_t ignite_load_asset_registry_file(const char *) { return 0; }
-    uint64_t ignite_scene_load_file(const char *) { return 0; }
-    uint32_t ignite_scene_get_version(uint64_t) { return 0; }
-    size_t ignite_scene_get_entity_count(uint64_t) { return 0; }
-    IgniteResult ignite_scene_save_file(uint64_t, const char *) { return IgniteResult_ErrOperationFailed; }
-    IgniteResult ignite_scene_deserialize_hierarchy_json(const char *, char *, size_t) { return IgniteResult_ErrOperationFailed; }
-    IgniteResult ignite_scene_release(uint64_t) { return IgniteResult_Ok; }
-    uint64_t ignite_project_file_load(const char *) { return 0; }
-    IgniteResult ignite_project_file_save(uint64_t, const char *) { return IgniteResult_ErrOperationFailed; }
-    IgniteResult ignite_project_file_get_name(uint64_t, char *, size_t) { return IgniteResult_ErrNotFound; }
-    uint16_t ignite_project_file_get_server_port(uint64_t) { return 0; }
-    uint16_t ignite_project_file_get_server_tick_rate(uint64_t) { return 0; }
-    IgniteResult ignite_project_file_release(uint64_t) { return IgniteResult_Ok; }
+    IgniteResult Ignite_Rust_Serialize_Metadata_Yaml(uint64_t, const char *, Ignite_AssetType, char *, size_t) { return IgniteResult_ErrOperationFailed; }
+    IgniteResult Ignite_Rust_Deserialize_Metadata_Yaml(const char *, char *, size_t, Ignite_AssetType *) { return IgniteResult_ErrOperationFailed; }
+    IgniteResult Ignite_Rust_Serialize_Metadata_Binary(uint64_t, const char *, Ignite_AssetType, uint64_t *, const uint8_t **, size_t *) { return IgniteResult_ErrOperationFailed; }
+    size_t Ignite_Rust_Load_Asset_Registry_File(const char *) { return 0; }
+    uint64_t Ignite_Rust_Scene_Load_File(const char *) { return 0; }
+    uint32_t Ignite_Rust_Scene_Get_Version(uint64_t) { return 0; }
+    size_t Ignite_Rust_Scene_Get_Entity_Count(uint64_t) { return 0; }
+    IgniteResult Ignite_Rust_Scene_Save_File(uint64_t, const char *) { return IgniteResult_ErrOperationFailed; }
+    IgniteResult Ignite_Rust_Scene_Deserialize_Hierarchy_Json(const char *, char *, size_t) { return IgniteResult_ErrOperationFailed; }
+    IgniteResult Ignite_Rust_Scene_Release(uint64_t) { return IgniteResult_Ok; }
+    uint64_t Ignite_Rust_Project_File_Load(const char *) { return 0; }
+    IgniteResult Ignite_Rust_Project_File_Save(uint64_t, const char *) { return IgniteResult_ErrOperationFailed; }
+    IgniteResult Ignite_Rust_Project_File_Get_Name(uint64_t, char *, size_t) { return IgniteResult_ErrNotFound; }
+    uint16_t Ignite_Rust_Project_File_Get_Server_Port(uint64_t) { return 0; }
+    uint16_t Ignite_Rust_Project_File_Get_Server_Tick_Rate(uint64_t) { return 0; }
+    IgniteResult Ignite_Rust_Project_File_Release(uint64_t) { return IgniteResult_Ok; }
 
-    uint64_t ignite_project_create(const char *, const char *) { return g_NextHandle.fetch_add(1); }
-    IgniteResult ignite_project_destroy(uint64_t) { return IgniteResult_Ok; }
-    IgniteResult ignite_project_get_name(uint64_t, char *out_buf, size_t max_len) { if (out_buf && max_len) out_buf[0] = '\0'; return IgniteResult_Ok; }
-    IgniteResult ignite_project_get_asset_directory(uint64_t, char *out_buf, size_t max_len) { if (out_buf && max_len) out_buf[0] = '\0'; return IgniteResult_Ok; }
+    uint64_t Ignite_Rust_Project_Create(const char *, const char *) { return g_NextHandle.fetch_add(1); }
+    IgniteResult Ignite_Rust_Project_Destroy(uint64_t) { return IgniteResult_Ok; }
+    IgniteResult Ignite_Rust_Project_Get_Name(uint64_t, char *out_buf, size_t max_len) { if (out_buf && max_len) out_buf[0] = '\0'; return IgniteResult_Ok; }
+    IgniteResult Ignite_Rust_Project_Get_Asset_Directory(uint64_t, char *out_buf, size_t max_len) { if (out_buf && max_len) out_buf[0] = '\0'; return IgniteResult_Ok; }
 
-    IgniteResult ignite_script_register_tick_callback(MochiSharpTickCallback cb)
+    IgniteResult Ignite_Rust_Script_Register_Tick_Callback(MochiSharpTickCallback cb)
     {
         std::lock_guard<std::mutex> lock(g_ScriptMutex);
         g_TickCb = cb;
         return IgniteResult_Ok;
     }
 
-    IgniteResult ignite_script_unregister_tick_callback(void)
+    IgniteResult Ignite_Rust_Script_Unregister_Tick_Callback(void)
     {
         std::lock_guard<std::mutex> lock(g_ScriptMutex);
         g_TickCb = nullptr;
         return IgniteResult_Ok;
     }
 
-    bool ignite_script_trigger_tick(float delta_time)
+    bool Ignite_Rust_Script_Trigger_Tick(float delta_time)
     {
         std::lock_guard<std::mutex> lock(g_ScriptMutex);
         if (!g_TickCb)
@@ -413,13 +414,13 @@ extern "C"
         return true;
     }
 
-    uint64_t ignite_scene_create(const char *) { return g_NextHandle.fetch_add(1); }
-    IgniteResult ignite_scene_destroy(uint64_t) { return IgniteResult_Ok; }
-    uint64_t ignite_scene_create_entity(uint64_t, const char *) { return g_NextHandle.fetch_add(1); }
-    IgniteResult ignite_scene_destroy_entity(uint64_t, uint64_t) { return IgniteResult_Ok; }
-    IgniteResult ignite_entity_get_name(uint64_t, uint64_t, char *out_buf, size_t max_len) { if (out_buf && max_len) out_buf[0] = '\0'; return IgniteResult_Ok; }
-    IgniteResult ignite_entity_set_transform(uint64_t, uint64_t, const float *, const float *, const float *) { return IgniteResult_Ok; }
-    IgniteResult ignite_entity_get_transform(uint64_t, uint64_t, float *, float *, float *) { return IgniteResult_Ok; }
+    uint64_t Ignite_Rust_Scene_Create(const char *) { return g_NextHandle.fetch_add(1); }
+    IgniteResult Ignite_Rust_Scene_Destroy(uint64_t) { return IgniteResult_Ok; }
+    uint64_t Ignite_Rust_Scene_Create_Entity(uint64_t, const char *) { return g_NextHandle.fetch_add(1); }
+    IgniteResult Ignite_Rust_Scene_Destroy_Entity(uint64_t, uint64_t) { return IgniteResult_Ok; }
+    IgniteResult Ignite_Rust_Entity_Get_Name(uint64_t, uint64_t, char *out_buf, size_t max_len) { if (out_buf && max_len) out_buf[0] = '\0'; return IgniteResult_Ok; }
+    IgniteResult Ignite_Rust_Entity_Set_Transform(uint64_t, uint64_t, const float *, const float *, const float *) { return IgniteResult_Ok; }
+    IgniteResult Ignite_Rust_Entity_Get_Transform(uint64_t, uint64_t, float *, float *, float *) { return IgniteResult_Ok; }
 }
 
 // Lightweight Android stubs for Ignite-Server ignite::net::Client & Server (when GameNetworkingSockets is not built for Android)

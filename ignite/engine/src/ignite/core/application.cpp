@@ -28,6 +28,7 @@
 #include "ignite/core/core.hpp"
 #include "ignite/core/log.hpp"
 #include "ignite/core/frame.hpp"
+#include "ignite/core/rust.hpp"
 #include "ignite/core/agent_controller.hpp"
 
 #include "command.hpp"
@@ -134,7 +135,7 @@ namespace ignite
         Texture::ClearPendingUploads();
 
         // 9. Shutdown Rust engine
-        ignite_engine_shutdown();
+        ::ignite::rust::Core::Shutdown();
 
         // 10. Final GPU wait-idle before destroying the graphics device
         if (auto *dm = DeviceManager::GetInstance())
@@ -149,7 +150,7 @@ namespace ignite
         DeviceManager::GetInstance()->Destroy();
         m_Window->Destroy();
 
-        ignite_log_unregister_callback();
+        ::ignite::rust::Log::UnregisterCallback();
     }
 
     Application::Application(const ApplicationCreateInfo &createInfo)
@@ -251,11 +252,11 @@ namespace ignite
 
         {
             // Initialize Rust back-end
-            const int testConnResult = ignite_test_connection();
-            const IgniteResult res = ignite_log_register_callback(IgniteRustLogCallback);
+            const int testConnResult = ::ignite::rust::Core::TestConnection();
+            const IgniteResult res = ::ignite::rust::Log::RegisterCallback(IgniteRustLogCallback);
             LOG_ASSERT(res == IgniteResult_Ok, "[Application] Failed to initalize Rust Log Callback");
 
-            const bool initialized = ignite_engine_init();
+            const bool initialized = ::ignite::rust::Core::Init();
             LOG_ASSERT(initialized, "[Application] Rust backend Failed to initialized");
         }
 
@@ -770,7 +771,7 @@ namespace ignite
         }
 
         // Notify Rust engine of frame start (updates Rust-side timing and frame counter)
-        ignite_engine_begin_frame(m_DeltaTime);
+        ::ignite::rust::Frame::Begin(m_DeltaTime);
 
         ProcessMainThreadSubmissions();
 
@@ -856,7 +857,7 @@ namespace ignite
         }
 
         // Flush Rust-side deferred operations before frame ends
-        ignite_engine_end_frame();
+        ::ignite::rust::Frame::End();
 
         UpdateAverageTimeTime(m_DeltaTime);
         ++m_FrameIndex;

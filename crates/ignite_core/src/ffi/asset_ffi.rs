@@ -1,21 +1,21 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+use crate::asset::{AssetHandle, AssetType};
 use std::os::raw::c_char;
-use ignite_asset::{AssetHandle, AssetType};
 
 // Asset
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_handle_create(id: u64) -> u64 {
+pub extern "C" fn Ignite_Rust_Asset_Handle_Create(id: u64) -> u64 {
     AssetHandle::from_u64(id).0
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_handle_is_valid(handle: u64) -> bool {
+pub extern "C" fn Ignite_Rust_Asset_Handle_Is_Valid(handle: u64) -> bool {
     AssetHandle::from_u64(handle).is_valid()
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_type_to_string(asset_type: AssetType) -> *const c_char {
+pub extern "C" fn Ignite_Rust_Asset_Type_To_String(asset_type: AssetType) -> *const c_char {
     let s = asset_type.as_str();
     match s {
         "Invalid" => "Invalid\0".as_ptr() as *const c_char,
@@ -59,7 +59,7 @@ pub extern "C" fn ignite_asset_type_to_string(asset_type: AssetType) -> *const c
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_type_from_string(type_str: *const c_char) -> AssetType {
+pub extern "C" fn Ignite_Rust_Asset_Type_From_String(type_str: *const c_char) -> AssetType {
     if type_str.is_null() {
         return AssetType::Invalid;
     }

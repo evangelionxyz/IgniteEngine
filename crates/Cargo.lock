@@ -2238,30 +2238,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "ignite_asset"
-version = "0.1.0"
-dependencies = [
- "rand 0.10.2",
- "serde",
-]
-
-[[package]]
 name = "ignite_core"
 version = "0.1.0"
 dependencies = [
- "ignite_asset",
- "ignite_ecs",
- "ignite_project",
- "ignite_serial",
+ "bincode",
  "rand 0.10.2",
-]
-
-[[package]]
-name = "ignite_ecs"
-version = "0.1.0"
-dependencies = [
- "ignite_asset",
  "serde",
+ "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]
@@ -2283,27 +2267,6 @@ dependencies = [
 [[package]]
 name = "ignite_engine_sys"
 version = "0.1.0"
-
-[[package]]
-name = "ignite_project"
-version = "0.1.0"
-dependencies = [
- "ignite_asset",
- "ignite_ecs",
- "serde",
-]
-
-[[package]]
-name = "ignite_serial"
-version = "0.1.0"
-dependencies = [
- "bincode",
- "ignite_asset",
- "ignite_ecs",
- "serde",
- "serde_json",
- "serde_yaml",
-]
 
 [[package]]
 name = "image"

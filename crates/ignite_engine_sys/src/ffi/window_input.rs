@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Evangelion Manuhutu
+
+use std::ffi::c_int;
+
+unsafe extern "C" {
+    /// Registers the external window id for the window.
+    pub fn Ignite_Window_RegisterExternalWindowID(sdl_window_id: u32);
+
+    /// Unregisters the external window id for the window.
+    pub fn Ignite_Window_UnregisterExternalWindowID(sdl_window_id: u32);
+
+    /// Injects the key event for the input system.
+    pub fn Ignite_Input_InjectKeyEvent(
+        sdl_keycode: c_int,
+        is_down: bool,
+        mod_mask: u16,
+        repeat: bool,
+    );
+
+    /// Injects the mouse button for the input system.
+    pub fn Ignite_Input_InjectMouseButton(button: c_int, is_down: bool, x: f32, y: f32);
+
+    /// Injects the mouse move for the input system.
+    pub fn Ignite_Input_InjectMouseMove(x: f32, y: f32);
+
+    /// Injects the mouse scroll for the input system.
+    pub fn Ignite_Input_InjectMouseScroll(x_offset: f32, y_offset: f32);
+
+    /// Resets the mouse tracking for the input system.
+    pub fn Ignite_Input_ResetMouseTracking();
+
+    /// Reports whether vertical synchronization is enabled.
+    pub fn Ignite_Window_IsVsyncEnabled() -> bool;
+
+    /// Sets the vsync enabled for the window.
+    pub fn Ignite_Window_SetVsyncEnabled(enabled: bool);
+}

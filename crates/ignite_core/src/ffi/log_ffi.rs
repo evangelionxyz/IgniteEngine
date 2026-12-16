@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+use crate::ffi::result_ffi::IgniteResult;
 use std::os::raw::c_char;
 use std::sync::Mutex;
-use crate::ffi::result_ffi::IgniteResult;
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub type LogCallbackFn = extern "C" fn(level: IgniteLogLevel, message: *const c_
 static LOG_CALLBACK: Mutex<Option<LogCallbackFn>> = Mutex::new(None);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_log_register_callback(callback: LogCallbackFn) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Log_Register_Callback(callback: LogCallbackFn) -> IgniteResult {
     let mut lock = match LOG_CALLBACK.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -28,7 +28,7 @@ pub extern "C" fn ignite_log_register_callback(callback: LogCallbackFn) -> Ignit
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_log_unregister_callback() -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Log_Unregister_Callback() -> IgniteResult {
     let mut lock = match LOG_CALLBACK.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -38,16 +38,16 @@ pub extern "C" fn ignite_log_unregister_callback() -> IgniteResult {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_log(level: IgniteLogLevel, message: *const c_char) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Log(level: IgniteLogLevel, message: *const c_char) -> IgniteResult {
     if message.is_null() {
         return IgniteResult::ErrNullPointer;
     }
-    
+
     let lock = match LOG_CALLBACK.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    
+
     if let Some(cb) = *lock {
         cb(level, message);
         IgniteResult::Ok
@@ -58,6 +58,6 @@ pub extern "C" fn ignite_log(level: IgniteLogLevel, message: *const c_char) -> I
 
 pub fn log_internal(level: IgniteLogLevel, msg: &str) {
     if let Ok(c_str) = std::ffi::CString::new(msg) {
-        let _ = ignite_log(level, c_str.as_ptr());
+        let _ = Ignite_Rust_Log(level, c_str.as_ptr());
     }
 }

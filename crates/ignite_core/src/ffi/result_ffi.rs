@@ -42,7 +42,7 @@ pub fn clear_last_error() {
 /// The pointer is valid until the next FFI call on the same thread.
 /// Returns an empty string if no error has been set.
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_get_last_error(out_buf: *mut c_char, max_len: usize) -> usize {
+pub extern "C" fn Ignite_Rust_Get_Last_Error(out_buf: *mut c_char, max_len: usize) -> usize {
     if out_buf.is_null() || max_len == 0 {
         return 0;
     }
@@ -59,7 +59,7 @@ pub extern "C" fn ignite_get_last_error(out_buf: *mut c_char, max_len: usize) ->
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_result_to_string(result: IgniteResult) -> *const c_char {
+pub extern "C" fn Ignite_Rust_Result_To_String(result: IgniteResult) -> *const c_char {
     match result {
         IgniteResult::Ok => "Ok\0".as_ptr() as *const c_char,
         IgniteResult::ErrNullPointer => "ErrNullPointer\0".as_ptr() as *const c_char,

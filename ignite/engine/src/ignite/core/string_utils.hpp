@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 #include "ignite/core/core_utils.hpp"
+#include "ignite/core/rust/core_utils.hpp"
 
 namespace ignite::stringutils
 {
@@ -50,7 +51,7 @@ namespace ignite::stringutils
     static std::string ToLower(const std::string &str)
     {
         std::string result(str.size(), '\0');
-        size_t len = ignite_string_to_lower(str.c_str(), result.data(), result.size() + 1);
+        size_t len = ::ignite::rust::String::ToLower(str.c_str(), result.data(), result.size() + 1);
         result.resize(len);
         return result;
     }
@@ -67,7 +68,7 @@ namespace ignite::stringutils
     inline std::string Trim(const std::string &s)
     {
         std::string result(s.size(), '\0');
-        size_t len = ignite_string_trim(s.c_str(), result.data(), result.size() + 1);
+        size_t len = ::ignite::rust::String::Trim(s.c_str(), result.data(), result.size() + 1);
         result.resize(len);
         return result;
     }

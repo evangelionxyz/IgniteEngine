@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
-use std::os::raw::c_char;
-use std::ffi::CStr;
-use std::sync::Mutex;
-use ignite_asset::{AssetHandle, AssetManager, AssetMetaData, AssetType, AssetState};
+use crate::asset::{AssetHandle, AssetManager, AssetMetaData, AssetState, AssetType};
 use crate::ffi::result_ffi::IgniteResult;
+use std::ffi::CStr;
+use std::os::raw::c_char;
+use std::sync::Mutex;
 
 static GLOBAL_ASSET_MANAGER: Mutex<Option<AssetManager>> = Mutex::new(None);
 
@@ -33,7 +33,7 @@ pub struct IgniteAssetRegistryEntryFFI {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_assign_metadata(
+pub extern "C" fn Ignite_Rust_Asset_Assign_Metadata(
     handle: u64,
     path_ptr: *const c_char,
     asset_type: AssetType,
@@ -58,7 +58,7 @@ pub extern "C" fn ignite_asset_assign_metadata(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_get_metadata(
+pub extern "C" fn Ignite_Rust_Asset_Get_Metadata(
     handle: u64,
     out_path_buf: *mut c_char,
     max_len: usize,
@@ -73,7 +73,11 @@ pub extern "C" fn ignite_asset_get_metadata(
                 *out_type = meta.asset_type;
                 let bytes = meta.filepath.as_bytes();
                 let copy_len = bytes.len().min(max_len - 1);
-                std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, out_path_buf, copy_len);
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr() as *const c_char,
+                    out_path_buf,
+                    copy_len,
+                );
                 *out_path_buf.add(copy_len) = 0; // null terminate
             }
             IgniteResult::Ok
@@ -84,7 +88,7 @@ pub extern "C" fn ignite_asset_get_metadata(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_remove_metadata(handle: u64) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Asset_Remove_Metadata(handle: u64) -> IgniteResult {
     if handle == 0 {
         return IgniteResult::ErrInvalidHandle;
     }
@@ -98,17 +102,17 @@ pub extern "C" fn ignite_asset_remove_metadata(handle: u64) -> IgniteResult {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_get_registry_version() -> u64 {
+pub extern "C" fn Ignite_Rust_Asset_Get_Registry_Version() -> u64 {
     with_asset_manager(|mgr| mgr.registry_version)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_get_registry_count() -> usize {
+pub extern "C" fn Ignite_Rust_Asset_Get_Registry_Count() -> usize {
     with_asset_manager(|mgr| mgr.registry_count())
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_get_registry_snapshot(
+pub extern "C" fn Ignite_Rust_Asset_Get_Registry_Snapshot(
     out_entries: *mut IgniteAssetRegistryEntryFFI,
     max_count: usize,
 ) -> usize {
@@ -125,7 +129,11 @@ pub extern "C" fn ignite_asset_get_registry_snapshot(
                 (*entry_ptr).asset_type = meta.asset_type;
                 let bytes = meta.filepath.as_bytes();
                 let len = bytes.len().min(259);
-                std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, (*entry_ptr).filepath.as_mut_ptr(), len);
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr() as *const c_char,
+                    (*entry_ptr).filepath.as_mut_ptr(),
+                    len,
+                );
                 *(*entry_ptr).filepath.as_mut_ptr().add(len) = 0;
             }
         }
@@ -134,7 +142,7 @@ pub extern "C" fn ignite_asset_get_registry_snapshot(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_request_import(handle: u64) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Asset_Request_Import(handle: u64) -> IgniteResult {
     if handle == 0 {
         return IgniteResult::ErrInvalidHandle;
     }
@@ -148,7 +156,7 @@ pub extern "C" fn ignite_asset_request_import(handle: u64) -> IgniteResult {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_poll_import_requests(
+pub extern "C" fn Ignite_Rust_Asset_Poll_Import_Requests(
     out_handles: *mut u64,
     max_count: usize,
 ) -> usize {
@@ -167,7 +175,7 @@ pub extern "C" fn ignite_asset_poll_import_requests(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_mark_ready(handle: u64) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Asset_Mark_Ready(handle: u64) -> IgniteResult {
     if handle == 0 {
         return IgniteResult::ErrInvalidHandle;
     }
@@ -181,7 +189,7 @@ pub extern "C" fn ignite_asset_mark_ready(handle: u64) -> IgniteResult {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_get_state(handle: u64) -> AssetState {
+pub extern "C" fn Ignite_Rust_Asset_Get_State(handle: u64) -> AssetState {
     if handle == 0 {
         return AssetState::Unloaded;
     }
@@ -189,7 +197,7 @@ pub extern "C" fn ignite_asset_get_state(handle: u64) -> AssetState {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_asset_set_state(handle: u64, state: AssetState) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Asset_Set_State(handle: u64, state: AssetState) -> IgniteResult {
     if handle == 0 {
         return IgniteResult::ErrInvalidHandle;
     }
@@ -201,5 +209,3 @@ pub extern "C" fn ignite_asset_set_state(handle: u64, state: AssetState) -> Igni
         }
     })
 }
-
-

@@ -3,6 +3,7 @@
 #include "ignite_pch.hpp"
 
 #include "scene_serializer.hpp"
+#include "ignite/core/rust/serial.hpp"
 #include "entity_serializer.hpp"
 #include "ignite/scene/component.hpp"
 #include "ignite/physics/2d/physics_2d_component.hpp"
@@ -239,7 +240,7 @@ namespace ignite
     {
         // Delegate to fast Rust serde_json serializer
         std::string rustPath = filepath.string();
-        if (std::vector<char> buffer(2 * 1024 * 1024); ignite_scene_deserialize_hierarchy_json(rustPath.c_str(), buffer.data(), buffer.size()) == IgniteResult_Ok)
+        if (std::vector<char> buffer(2 * 1024 * 1024); ::ignite::rust::Serial::DeserializeSceneHierarchyJson(rustPath.c_str(), buffer.data(), buffer.size()) == IgniteResult_Ok)
         {
             return std::string(buffer.data());
         }

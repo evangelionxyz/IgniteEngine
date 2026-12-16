@@ -20,9 +20,7 @@ typedef enum IgniteLogLevel
 
 typedef void (*LogCallbackFn)(IgniteLogLevel level, const char *message);
 
-IgniteResult ignite_log_register_callback(LogCallbackFn callback);
-IgniteResult ignite_log_unregister_callback(void);
-IgniteResult ignite_log(IgniteLogLevel level, const char *message);
+
 
 #ifdef __cplusplus
 }

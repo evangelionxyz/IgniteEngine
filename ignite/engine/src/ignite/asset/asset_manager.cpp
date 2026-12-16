@@ -26,6 +26,7 @@
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/serial.hpp"
 #include "ignite/core/core.hpp"
+#include "ignite/core/rust.hpp"
 #ifndef IGN_PLATFORM_ANDROID
 #include <fbxsdk.h>
 #endif
@@ -352,7 +353,7 @@ namespace ignite
             std::unique_lock lock(m_AssetMutex);
 
             // Sync metadata with Rust AssetManager backend
-            ignite_asset_assign_metadata(static_cast<uint64_t>(handle),
+            ::ignite::rust::Asset::AssignMetadata(static_cast<uint64_t>(handle),
                 metadata.filepath.generic_string().c_str(), metadata.type);
         }
 
@@ -389,7 +390,7 @@ namespace ignite
             std::unique_lock lock(m_AssetMutex);
 
             // Sync removal with Rust AssetManager backend
-            ignite_asset_remove_metadata(static_cast<uint64_t>(handle));
+            ::ignite::rust::Asset::RemoveMetadata(static_cast<uint64_t>(handle));
         }
 
         SyncFromRust();
@@ -695,15 +696,15 @@ namespace ignite
 
     void AssetManager::SyncFromRust()
     {
-        const uint64_t rustVersion = ignite_asset_get_registry_version();
+        const uint64_t rustVersion = ::ignite::rust::Asset::GetRegistryVersion();
         if (rustVersion == m_LastSyncedRustVersion)
             return;
 
-        const size_t count = ignite_asset_get_registry_count();
+        const size_t count = ::ignite::rust::Asset::GetRegistryCount();
         std::vector<IgniteAssetRegistryEntryFFI> entries(count);
         const size_t fetched = count == 0
             ? 0
-            : ignite_asset_get_registry_snapshot(entries.data(), count);
+            : ::ignite::rust::Asset::GetRegistrySnapshot(entries.data(), count);
 
         std::vector<AssetHandle> newlyAddedMeshes;
         {

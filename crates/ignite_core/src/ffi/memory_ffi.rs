@@ -1,17 +1,17 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+use crate::ffi::result_ffi::IgniteResult;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use crate::ffi::result_ffi::IgniteResult;
 
 static ALLOCATED_BUFFERS: Mutex<Option<HashMap<u64, Vec<u8>>>> = Mutex::new(None);
 static NEXT_BUFFER_HANDLE: Mutex<u64> = Mutex::new(1);
 
 /// Test helper for memory boundary verification:
 /// Rust allocates a CPU buffer and stores it, returning an opaque handle and raw data pointer to C++.
-/// C++ accesses the data but NEVER frees the pointer directly. C++ must call `ignite_test_free_buffer(handle)`.
+/// C++ accesses the data but NEVER frees the pointer directly. C++ must call `Ignite_Rust_Test_Free_Buffer(handle)`.
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_test_alloc_buffer(
+pub extern "C" fn Ignite_Rust_Test_Alloc_Buffer(
     size: usize,
     fill_byte: u8,
     out_handle: *mut u64,
@@ -49,9 +49,9 @@ pub extern "C" fn ignite_test_alloc_buffer(
     IgniteResult::Ok
 }
 
-/// Frees a buffer allocated via `ignite_test_alloc_buffer` by handle.
+/// Frees a buffer allocated via `Ignite_Rust_Test_Alloc_Buffer` by handle.
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_test_free_buffer(handle: u64) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Test_Free_Buffer(handle: u64) -> IgniteResult {
     if handle == 0 {
         return IgniteResult::ErrInvalidHandle;
     }

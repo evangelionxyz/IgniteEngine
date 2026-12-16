@@ -1,21 +1,21 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
-use std::os::raw::c_char;
-use std::ffi::CStr;
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::fs;
-use ignite_asset::{AssetMetaData, AssetType};
-use ignite_serial as serial;
+use crate::asset::{AssetMetaData, AssetType};
+use crate::ffi::asset_manager_ffi::Ignite_Rust_Asset_Assign_Metadata;
+use crate::ffi::log_ffi::{IgniteLogLevel, log_internal};
 use crate::ffi::result_ffi::IgniteResult;
-use crate::ffi::asset_manager_ffi::ignite_asset_assign_metadata;
-use crate::ffi::log_ffi::{log_internal, IgniteLogLevel};
+use crate::serial;
+use std::collections::HashMap;
+use std::ffi::CStr;
+use std::fs;
+use std::os::raw::c_char;
+use std::sync::Mutex;
 
 static SERIAL_BUFFERS: Mutex<Option<HashMap<u64, Vec<u8>>>> = Mutex::new(None);
 static NEXT_SERIAL_HANDLE: Mutex<u64> = Mutex::new(1);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_serialize_metadata_yaml(
+pub extern "C" fn Ignite_Rust_Serialize_Metadata_Yaml(
     handle: u64,
     path_ptr: *const c_char,
     asset_type: AssetType,
@@ -45,7 +45,7 @@ pub extern "C" fn ignite_serialize_metadata_yaml(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_deserialize_metadata_yaml(
+pub extern "C" fn Ignite_Rust_Deserialize_Metadata_Yaml(
     yaml_str_ptr: *const c_char,
     out_path_buf: *mut c_char,
     max_len: usize,
@@ -64,7 +64,11 @@ pub extern "C" fn ignite_deserialize_metadata_yaml(
                 *out_type = meta.asset_type;
                 let bytes = meta.filepath.as_bytes();
                 let copy_len = bytes.len().min(max_len - 1);
-                std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, out_path_buf, copy_len);
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr() as *const c_char,
+                    out_path_buf,
+                    copy_len,
+                );
                 *out_path_buf.add(copy_len) = 0; // null terminate
                 IgniteResult::Ok
             }
@@ -74,7 +78,7 @@ pub extern "C" fn ignite_deserialize_metadata_yaml(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_serialize_metadata_binary(
+pub extern "C" fn Ignite_Rust_Serialize_Metadata_Binary(
     handle: u64,
     path_ptr: *const c_char,
     asset_type: AssetType,
@@ -82,7 +86,12 @@ pub extern "C" fn ignite_serialize_metadata_binary(
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> IgniteResult {
-    if handle == 0 || path_ptr.is_null() || out_handle.is_null() || out_ptr.is_null() || out_len.is_null() {
+    if handle == 0
+        || path_ptr.is_null()
+        || out_handle.is_null()
+        || out_ptr.is_null()
+        || out_len.is_null()
+    {
         return IgniteResult::ErrNullPointer;
     }
     unsafe {
@@ -124,7 +133,7 @@ pub extern "C" fn ignite_serialize_metadata_binary(
 /// Loads and parses an `.ixreg` YAML asset registry file in Rust,
 /// registering all deserialized metadata directly into the Rust AssetManager!
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_load_asset_registry_file(file_path_ptr: *const c_char) -> usize {
+pub extern "C" fn Ignite_Rust_Load_Asset_Registry_File(file_path_ptr: *const c_char) -> usize {
     if file_path_ptr.is_null() {
         return 0;
     }
@@ -136,7 +145,13 @@ pub extern "C" fn ignite_load_asset_registry_file(file_path_ptr: *const c_char) 
         let yaml_str = match fs::read_to_string(file_path) {
             Ok(s) => s,
             Err(e) => {
-                log_internal(IgniteLogLevel::Warn, &format!("[Rust Serializer] Failed to read asset registry file '{}': {}", file_path, e));
+                log_internal(
+                    IgniteLogLevel::Warn,
+                    &format!(
+                        "[Rust Serializer] Failed to read asset registry file '{}': {}",
+                        file_path, e
+                    ),
+                );
                 return 0;
             }
         };
@@ -148,15 +163,32 @@ pub extern "C" fn ignite_load_asset_registry_file(file_path_ptr: *const c_char) 
                         Ok(c) => c,
                         Err(_) => continue,
                     };
-                    if ignite_asset_assign_metadata(item.handle.into(), path_c.as_ptr(), item.asset_type) == IgniteResult::Ok {
+                    if Ignite_Rust_Asset_Assign_Metadata(
+                        item.handle.into(),
+                        path_c.as_ptr(),
+                        item.asset_type,
+                    ) == IgniteResult::Ok
+                    {
                         count += 1;
                     }
                 }
-                log_internal(IgniteLogLevel::Info, &format!("[Rust Serializer] Successfully loaded {} asset entries from '{}'", count, file_path));
+                log_internal(
+                    IgniteLogLevel::Info,
+                    &format!(
+                        "[Rust Serializer] Successfully loaded {} asset entries from '{}'",
+                        count, file_path
+                    ),
+                );
                 count
             }
             Err(err) => {
-                log_internal(IgniteLogLevel::Error, &format!("[Rust Serializer] YAML parse error in '{}': {}", file_path, err));
+                log_internal(
+                    IgniteLogLevel::Error,
+                    &format!(
+                        "[Rust Serializer] YAML parse error in '{}': {}",
+                        file_path, err
+                    ),
+                );
                 0
             }
         }
@@ -171,7 +203,7 @@ static SCENE_FILES: Mutex<Option<HashMap<u64, serial::scene::SceneFile>>> = Mute
 static NEXT_SCENE_FILE_HANDLE: Mutex<u64> = Mutex::new(1);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_scene_load_file(file_path_ptr: *const c_char) -> u64 {
+pub extern "C" fn Ignite_Rust_Scene_Load_File(file_path_ptr: *const c_char) -> u64 {
     if file_path_ptr.is_null() {
         return 0;
     }
@@ -213,7 +245,10 @@ pub extern "C" fn ignite_scene_load_file(file_path_ptr: *const c_char) -> u64 {
             Err(e) => {
                 log_internal(
                     IgniteLogLevel::Error,
-                    &format!("[Rust Scene Serializer] Failed to load scene from '{}': {}", file_path, e),
+                    &format!(
+                        "[Rust Scene Serializer] Failed to load scene from '{}': {}",
+                        file_path, e
+                    ),
                 );
                 0
             }
@@ -222,7 +257,7 @@ pub extern "C" fn ignite_scene_load_file(file_path_ptr: *const c_char) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_scene_get_version(scene_handle: u64) -> u32 {
+pub extern "C" fn Ignite_Rust_Scene_Get_Version(scene_handle: u64) -> u32 {
     if scene_handle == 0 {
         return 0;
     }
@@ -239,7 +274,7 @@ pub extern "C" fn ignite_scene_get_version(scene_handle: u64) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_scene_get_entity_count(scene_handle: u64) -> usize {
+pub extern "C" fn Ignite_Rust_Scene_Get_Entity_Count(scene_handle: u64) -> usize {
     if scene_handle == 0 {
         return 0;
     }
@@ -256,7 +291,10 @@ pub extern "C" fn ignite_scene_get_entity_count(scene_handle: u64) -> usize {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_scene_save_file(scene_handle: u64, file_path_ptr: *const c_char) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Scene_Save_File(
+    scene_handle: u64,
+    file_path_ptr: *const c_char,
+) -> IgniteResult {
     if scene_handle == 0 || file_path_ptr.is_null() {
         return IgniteResult::ErrNullPointer;
     }
@@ -283,7 +321,10 @@ pub extern "C" fn ignite_scene_save_file(scene_handle: u64, file_path_ptr: *cons
                     Err(e) => {
                         log_internal(
                             IgniteLogLevel::Error,
-                            &format!("[Rust Scene Serializer] Failed to write scene to '{}': {}", file_path, e),
+                            &format!(
+                                "[Rust Scene Serializer] Failed to write scene to '{}': {}",
+                                file_path, e
+                            ),
                         );
                         IgniteResult::ErrOperationFailed
                     }
@@ -295,7 +336,7 @@ pub extern "C" fn ignite_scene_save_file(scene_handle: u64, file_path_ptr: *cons
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_scene_deserialize_hierarchy_json(
+pub extern "C" fn Ignite_Rust_Scene_Deserialize_Hierarchy_Json(
     file_path_ptr: *const c_char,
     out_buf: *mut c_char,
     max_len: usize,
@@ -314,7 +355,11 @@ pub extern "C" fn ignite_scene_deserialize_hierarchy_json(
                 Ok(json_str) => {
                     let bytes = json_str.as_bytes();
                     let copy_len = bytes.len().min(max_len - 1);
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, out_buf, copy_len);
+                    std::ptr::copy_nonoverlapping(
+                        bytes.as_ptr() as *const c_char,
+                        out_buf,
+                        copy_len,
+                    );
                     *out_buf.add(copy_len) = 0;
                     IgniteResult::Ok
                 }
@@ -326,7 +371,7 @@ pub extern "C" fn ignite_scene_deserialize_hierarchy_json(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_scene_release(scene_handle: u64) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Scene_Release(scene_handle: u64) -> IgniteResult {
     if scene_handle == 0 {
         return IgniteResult::ErrInvalidHandle;
     }
@@ -342,7 +387,6 @@ pub extern "C" fn ignite_scene_release(scene_handle: u64) -> IgniteResult {
     IgniteResult::ErrNotFound
 }
 
-
 // -------------------------------------------------
 // Project (.ixproj) Serialization FFI
 // -------------------------------------------------
@@ -351,7 +395,7 @@ static PROJECT_FILES: Mutex<Option<HashMap<u64, serial::ProjectFile>>> = Mutex::
 static NEXT_PROJECT_FILE_HANDLE: Mutex<u64> = Mutex::new(1);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_project_file_load(file_path_ptr: *const c_char) -> u64 {
+pub extern "C" fn Ignite_Rust_Project_File_Load(file_path_ptr: *const c_char) -> u64 {
     if file_path_ptr.is_null() {
         return 0;
     }
@@ -381,7 +425,10 @@ pub extern "C" fn ignite_project_file_load(file_path_ptr: *const c_char) -> u64 
 
                 log_internal(
                     IgniteLogLevel::Info,
-                    &format!("[Rust Project Serializer] Loaded project '{}' from '{}' (handle: {})", name, file_path, handle),
+                    &format!(
+                        "[Rust Project Serializer] Loaded project '{}' from '{}' (handle: {})",
+                        name, file_path, handle
+                    ),
                 );
 
                 handle
@@ -389,7 +436,10 @@ pub extern "C" fn ignite_project_file_load(file_path_ptr: *const c_char) -> u64 
             Err(e) => {
                 log_internal(
                     IgniteLogLevel::Error,
-                    &format!("[Rust Project Serializer] Failed to load project from '{}': {}", file_path, e),
+                    &format!(
+                        "[Rust Project Serializer] Failed to load project from '{}': {}",
+                        file_path, e
+                    ),
                 );
                 0
             }
@@ -398,7 +448,10 @@ pub extern "C" fn ignite_project_file_load(file_path_ptr: *const c_char) -> u64 
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_project_file_save(proj_handle: u64, out_path_ptr: *const c_char) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Project_File_Save(
+    proj_handle: u64,
+    out_path_ptr: *const c_char,
+) -> IgniteResult {
     if proj_handle == 0 || out_path_ptr.is_null() {
         return IgniteResult::ErrInvalidHandle;
     }
@@ -425,7 +478,7 @@ pub extern "C" fn ignite_project_file_save(proj_handle: u64, out_path_ptr: *cons
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_project_file_get_name(
+pub extern "C" fn Ignite_Rust_Project_File_Get_Name(
     proj_handle: u64,
     out_buf: *mut c_char,
     max_len: usize,
@@ -452,7 +505,7 @@ pub extern "C" fn ignite_project_file_get_name(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_project_file_get_server_port(proj_handle: u64) -> u16 {
+pub extern "C" fn Ignite_Rust_Project_File_Get_Server_Port(proj_handle: u64) -> u16 {
     if proj_handle == 0 {
         return 0;
     }
@@ -471,7 +524,7 @@ pub extern "C" fn ignite_project_file_get_server_port(proj_handle: u64) -> u16 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_project_file_get_server_tick_rate(proj_handle: u64) -> u16 {
+pub extern "C" fn Ignite_Rust_Project_File_Get_Server_Tick_Rate(proj_handle: u64) -> u16 {
     if proj_handle == 0 {
         return 0;
     }
@@ -490,7 +543,7 @@ pub extern "C" fn ignite_project_file_get_server_tick_rate(proj_handle: u64) -> 
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_project_file_release(proj_handle: u64) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Project_File_Release(proj_handle: u64) -> IgniteResult {
     if proj_handle == 0 {
         return IgniteResult::ErrInvalidHandle;
     }

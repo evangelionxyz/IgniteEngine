@@ -1,17 +1,23 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
-use std::os::raw::c_char;
-use std::ffi::CStr;
-use std::collections::HashMap;
-use std::sync::Mutex;
-use ignite_project::{Project, MochiSharpTickCallback, register_script_tick_callback, unregister_script_tick_callback, trigger_script_tick};
 use crate::ffi::result_ffi::IgniteResult;
+use crate::project::{
+    MochiSharpTickCallback, Project, register_script_tick_callback, trigger_script_tick,
+    unregister_script_tick_callback,
+};
+use std::collections::HashMap;
+use std::ffi::CStr;
+use std::os::raw::c_char;
+use std::sync::Mutex;
 
 static PROJECTS: Mutex<Option<HashMap<u64, Project>>> = Mutex::new(None);
 static NEXT_PROJECT_ID: Mutex<u64> = Mutex::new(1);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_project_create(name_ptr: *const c_char, dir_ptr: *const c_char) -> u64 {
+pub extern "C" fn Ignite_Rust_Project_Create(
+    name_ptr: *const c_char,
+    dir_ptr: *const c_char,
+) -> u64 {
     if name_ptr.is_null() || dir_ptr.is_null() {
         return 0;
     }
@@ -43,7 +49,7 @@ pub extern "C" fn ignite_project_create(name_ptr: *const c_char, dir_ptr: *const
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_project_destroy(proj_handle: u64) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Project_Destroy(proj_handle: u64) -> IgniteResult {
     if proj_handle == 0 {
         return IgniteResult::ErrInvalidHandle;
     }
@@ -60,7 +66,7 @@ pub extern "C" fn ignite_project_destroy(proj_handle: u64) -> IgniteResult {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_project_get_name(
+pub extern "C" fn Ignite_Rust_Project_Get_Name(
     proj_handle: u64,
     out_buf: *mut c_char,
     max_len: usize,
@@ -87,7 +93,7 @@ pub extern "C" fn ignite_project_get_name(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_project_get_asset_directory(
+pub extern "C" fn Ignite_Rust_Project_Get_Asset_Directory(
     proj_handle: u64,
     out_buf: *mut c_char,
     max_len: usize,
@@ -101,7 +107,10 @@ pub extern "C" fn ignite_project_get_asset_directory(
     };
     if let Some(map) = lock.as_ref() {
         if let Some(proj) = map.get(&proj_handle) {
-            let path_str = proj.get_asset_directory_path().to_string_lossy().into_owned();
+            let path_str = proj
+                .get_asset_directory_path()
+                .to_string_lossy()
+                .into_owned();
             unsafe {
                 let bytes = path_str.as_bytes();
                 let copy_len = bytes.len().min(max_len - 1);
@@ -116,18 +125,20 @@ pub extern "C" fn ignite_project_get_asset_directory(
 
 // MochiSharp Scripting Bridge FFI
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_script_register_tick_callback(cb: MochiSharpTickCallback) -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Script_Register_Tick_Callback(
+    cb: MochiSharpTickCallback,
+) -> IgniteResult {
     register_script_tick_callback(cb);
     IgniteResult::Ok
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_script_unregister_tick_callback() -> IgniteResult {
+pub extern "C" fn Ignite_Rust_Script_Unregister_Tick_Callback() -> IgniteResult {
     unregister_script_tick_callback();
     IgniteResult::Ok
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ignite_script_trigger_tick(delta_time: f32) -> bool {
+pub extern "C" fn Ignite_Rust_Script_Trigger_Tick(delta_time: f32) -> bool {
     trigger_script_tick(delta_time)
 }

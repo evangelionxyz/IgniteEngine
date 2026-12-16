@@ -14,6 +14,7 @@
 #include "ignite/asset/asset_types.hpp"
 #include "ignite/asset/serial.hpp"
 #include "ignite/scene/ecs.hpp"
+#include "ignite/core/rust/api.hpp"
 
 #endif // IGN_CORE_RUST_HPP
 

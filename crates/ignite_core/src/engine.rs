@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
-use ignite_asset::AssetManager;
+use crate::asset::AssetManager;
 use std::sync::{Mutex, OnceLock};
 
 use crate::frame::FrameData;
@@ -16,7 +16,11 @@ pub const fn make_version(major: u32, minor: u32, patch: u32) -> u32 {
     (major << 22) | (minor << 12) | patch
 }
 
-pub const ENGINE_VERSION: u32 = make_version(ENGINE_VERSION_MAJOR, ENGINE_VERSION_MINOR, ENGINE_VERSION_PATCH);
+pub const ENGINE_VERSION: u32 = make_version(
+    ENGINE_VERSION_MAJOR,
+    ENGINE_VERSION_MINOR,
+    ENGINE_VERSION_PATCH,
+);
 
 pub struct IgniteEngine {
     pub asset_manager: AssetManager,
@@ -79,13 +83,19 @@ pub fn init_engine() -> bool {
     };
     if lock.is_none() {
         *lock = Some(IgniteEngine::new());
-        log_internal(IgniteLogLevel::Warn, &format!(
-            "Rust engine initialized (v{}.{}.{})",
-            ENGINE_VERSION_MAJOR, ENGINE_VERSION_MINOR, ENGINE_VERSION_PATCH
-        ));
+        log_internal(
+            IgniteLogLevel::Warn,
+            &format!(
+                "Rust engine initialized (v{}.{}.{})",
+                ENGINE_VERSION_MAJOR, ENGINE_VERSION_MINOR, ENGINE_VERSION_PATCH
+            ),
+        );
         true
     } else {
-        log_internal(IgniteLogLevel::Error, "Failed to initialize Rust engine: already initialized");
+        log_internal(
+            IgniteLogLevel::Error,
+            "Failed to initialize Rust engine: already initialized",
+        );
         false
     }
 }

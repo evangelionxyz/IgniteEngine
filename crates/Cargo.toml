@@ -1,13 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+
     "ignite_core",
-    "ignite_asset",
-    "ignite_ecs",
-    "ignite_serial",
-    "ignite_project",
-    "ignite_engine_sys",
     "ignite_editor",
+    "ignite_engine_sys",
 ]
 default-members = ["ignite_core"]
 
