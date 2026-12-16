@@ -20,8 +20,8 @@ use crate::ui::overlay::{
 };
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_WIDGET, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM, STATUS_INFO,
-    STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
+    BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS,
+    STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,30 +155,7 @@ impl SceneRendererPanel {
 
     fn render_settings_tab(&self, _cx: &mut Context<Self>) -> AnyElement {
         let rs = self.engine.borrow().render_settings_json();
-        let overall = rs
-            .get("scalability")
-            .and_then(|s| s.get("overall"))
-            .and_then(|v| v.as_i64())
-            .unwrap_or(2) as i32;
-        let sample_method = rs.get("sampleMethod").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
-        let ao_override = rs
-            .get("aoModeOverride")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(-1) as i32;
-        let shadow_q = rs
-            .get("shadowQuality")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(2) as i32;
         let fill_mode = rs.get("fillMode").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-        let render_scale = rs
-            .get("renderScale")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(1.0) as f32;
-
-        let enable_ssr = rs
-            .get("enableSSR")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
         let enable_bloom = rs
             .get("enableBloom")
             .and_then(|v| v.as_bool())
@@ -243,77 +220,8 @@ impl SceneRendererPanel {
             .flex_col()
             .gap_2()
             .child(collapsible_card(
-                "sr-card-scalability",
-                "Graphics Scalability",
-                Icon::Sparkles,
-                ACCENT_WIDGET,
-                false,
-                false,
-                |_, _| {},
-                None,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(
-                        div().flex().items_center().gap_1().children(
-                            ["Low", "Medium", "High", "Ultra"].iter().enumerate().map(
-                                |(idx, lbl)| {
-                                    let eng = self.engine.clone();
-                                    segmented_pill(
-                                        ("sr-scal", idx),
-                                        *lbl,
-                                        None,
-                                        overall == idx as i32,
-                                    )
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            eng.borrow().apply_scalability_preset(idx as i32);
-                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                                        },
-                                    )
-                                },
-                            ),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .h(px(24.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("Render Scale"),
-                            )
-                            .child(crate::ui::drag_number::ui_drag_number_with_steppers(
-                                "sr-render-scale",
-                                (render_scale * 100.0).round(),
-                                10.0,
-                                25.0,
-                                100.0,
-                                "%",
-                                Some(52.0),
-                                true,
-                                {
-                                    let eng = self.engine.clone();
-                                    move |pct, cx| {
-                                        let next = (pct / 100.0).clamp(0.25, 1.0);
-                                        eng.borrow().set_render_settings_json(
-                                            &serde_json::json!({ "renderScale": next }),
-                                        );
-                                        notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                                    }
-                                },
-                            )),
-                    )
-                    .into_any_element(),
-            ))
-            .child(collapsible_card(
-                "sr-card-aa-ao",
-                "Anti-Aliasing & Post Effects",
+                "sr-card-render-properties",
+                "Render Properties",
                 Icon::SlidersHorizontal,
                 STATUS_INFO,
                 false,
@@ -324,118 +232,6 @@ impl SceneRendererPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("AA Method"),
-                            )
-                            .child(div().flex().gap_1().children(
-                                ["None", "MSAA", "FXAA", "TAA"].iter().enumerate().map(
-                                    |(idx, lbl)| {
-                                        let eng = self.engine.clone();
-                                        segmented_pill(
-                                            ("sr-aa", idx),
-                                            *lbl,
-                                            None,
-                                            sample_method == idx as i32,
-                                        )
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                eng.borrow().set_render_settings_json(
-                                                    &serde_json::json!({ "sampleMethod": idx }),
-                                                );
-                                                notify_editor_views(
-                                                    EditorViewKind::SceneRenderer,
-                                                    cx,
-                                                );
-                                            },
-                                        )
-                                    },
-                                ),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("AO Override"),
-                            )
-                            .child(
-                                div().flex().gap_1().children(
-                                    [("Auto", -1), ("Off", 0), ("SSAO", 1), ("GTAO", 2)]
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(idx, (lbl, mode))| {
-                                            let eng = self.engine.clone();
-                                            let m = *mode;
-                                            segmented_pill(
-                                                ("sr-ao", idx),
-                                                *lbl,
-                                                None,
-                                                ao_override == m,
-                                            )
-                                            .on_click(
-                                                move |_, _, cx| {
-                                                    eng.borrow().set_render_settings_json(
-                                                        &serde_json::json!({ "aoModeOverride": m }),
-                                                    );
-                                                    notify_editor_views(
-                                                        EditorViewKind::SceneRenderer,
-                                                        cx,
-                                                    );
-                                                },
-                                            )
-                                        }),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("Shadow Quality"),
-                            )
-                            .child(div().flex().gap_1().children(
-                                ["Low", "Med", "High", "Ultra"].iter().enumerate().map(
-                                    |(idx, lbl)| {
-                                        let eng = self.engine.clone();
-                                        segmented_pill(
-                                            ("sr-shd", idx),
-                                            *lbl,
-                                            None,
-                                            shadow_q == idx as i32,
-                                        )
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                eng.borrow().set_render_settings_json(
-                                                    &serde_json::json!({ "shadowQuality": idx }),
-                                                );
-                                                notify_editor_views(
-                                                    EditorViewKind::SceneRenderer,
-                                                    cx,
-                                                );
-                                            },
-                                        )
-                                    },
-                                ),
-                            )),
-                    )
                     .child(
                         div()
                             .flex()
@@ -467,12 +263,6 @@ impl SceneRendererPanel {
                                 }),
                             )),
                     )
-                    .child(make_toggle(
-                        "sr-ssr",
-                        "Screen-Space Reflections (SSR)",
-                        "enableSSR",
-                        enable_ssr,
-                    ))
                     .child(make_toggle(
                         "sr-bloom",
                         "HDR Bloom",

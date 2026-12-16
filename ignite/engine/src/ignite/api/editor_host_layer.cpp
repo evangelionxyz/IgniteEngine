@@ -2383,6 +2383,7 @@ namespace ignite
             { "bloomMaxIterations", rs.bloomMaxIterations },
             { "sampleMethod", static_cast<int>(rs.sampleMethod) },
             { "renderScale", rs.renderScale },
+            { "upscalingMode", static_cast<int>(rs.upscalingMode) },
             { "shadowQuality", static_cast<int>(rs.shadowQuality) },
             { "fillMode", static_cast<int>(rs.fillMode) },
             { "taaBlendFactor", rs.taaProperties.blendFactor },
@@ -2440,7 +2441,8 @@ namespace ignite
             if (j.contains("bloomMaxIterations")) rs.bloomMaxIterations = std::clamp(j["bloomMaxIterations"].get<int>(), 1, 8);
             if (j.contains("sampleMethod")) rs.sampleMethod = static_cast<SampleMethod>(std::clamp(j["sampleMethod"].get<int>(), 0, 3));
             if (j.contains("renderScale")) rs.renderScale = glm::clamp(j["renderScale"].get<float>(), 0.25f, 1.0f);
-            if (j.contains("shadowQuality")) rs.shadowQuality = static_cast<ShadowMapQuality>(std::clamp(j["shadowQuality"].get<int>(), 0, 3));
+            if (j.contains("upscalingMode")) rs.upscalingMode = static_cast<UpscalingMode>(std::clamp(j["upscalingMode"].get<int>(), 0, 3));
+            if (j.contains("shadowQuality")) rs.shadowQuality = static_cast<ShadowMapQuality>(std::clamp(j["shadowQuality"].get<int>(), 0, 5));
             if (j.contains("fillMode")) rs.fillMode = static_cast<nri::FillMode>(std::clamp(j["fillMode"].get<int>(), 0, 1));
             if (j.contains("taaBlendFactor")) rs.taaProperties.blendFactor = glm::clamp(j["taaBlendFactor"].get<float>(), 0.01f, 0.99f);
             if (j.contains("msaaSamples")) rs.msaaProperties.sampleCount = std::clamp(j["msaaSamples"].get<uint32_t>(), 1u, 8u);
@@ -2468,6 +2470,7 @@ namespace ignite
             {
                 rs.SyncToScene(active.get(), &m_EditorCamera);
             }
+            SaveGameSettings();
             return true;
         }
         catch (...)

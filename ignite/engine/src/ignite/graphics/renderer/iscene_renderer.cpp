@@ -609,6 +609,7 @@ namespace ignite
             pp.enableSSAO = (effectiveAO != AOMode::Off);
             pp.aoMode = effectiveAO;
             pp.enableBloom = enableBloom;
+            pp.upscalingMode = upscalingMode;
             pp.renderScale = renderScale;
         };
 
@@ -659,6 +660,7 @@ namespace ignite
         aoModeOverride = static_cast<int>(effectiveAO);
 
         enableBloom = pp.enableBloom;
+        upscalingMode = pp.upscalingMode;
         renderScale = glm::clamp(pp.renderScale, 0.25f, 1.0f);
     }
 
@@ -699,6 +701,7 @@ namespace ignite
 
             sr.BeginMap("SceneRenderer");
             sr.AddKeyValue("RenderScale", renderScale);
+            sr.AddKeyValue("UpscalingMode", static_cast<int>(upscalingMode));
             sr.AddKeyValue("ShadowQuality", static_cast<int>(shadowQuality));
             sr.AddKeyValue("GIModeOverride", giModeOverride);
             sr.AddKeyValue("AOModeOverride", aoModeOverride);
@@ -767,6 +770,7 @@ namespace ignite
             }
             if (sr["SampleMethod"]) sampleMethod = static_cast<SampleMethod>(std::clamp(sr["SampleMethod"].as<int>(), 0, 3));
             if (sr["RenderScale"]) renderScale = std::clamp(sr["RenderScale"].as<float>(), 0.25f, 1.0f);
+            if (sr["UpscalingMode"]) upscalingMode = static_cast<UpscalingMode>(std::clamp(sr["UpscalingMode"].as<int>(), 0, 3));
             if (sr["ShadowQuality"]) shadowQuality = static_cast<ShadowMapQuality>(std::clamp(sr["ShadowQuality"].as<int>(), 0, 4));
             if (sr["GIModeOverride"]) giModeOverride = std::clamp(sr["GIModeOverride"].as<int>(), -1, 2);
             if (sr["AOModeOverride"])

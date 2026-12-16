@@ -645,6 +645,7 @@ namespace ignite
         }
 
         postProcessing.renderScale = glm::clamp(sceneRenderSettings.renderScale, 0.25f, 1.0f);
+        postProcessing.upscalingMode = sceneRenderSettings.upscalingMode;
         postProcessing.enableBloom = postProcessing.enableBloom && sceneRenderSettings.enableBloom;
 
         const AOMode effectiveAOMode = (sceneRenderSettings.aoModeOverride >= 0)

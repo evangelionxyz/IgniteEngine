@@ -410,16 +410,20 @@ impl ViewportPanel {
         }
         let bounds = get_trigger_bounds(&self.trigger_bounds, "vp-quality", fallback);
         let eng = self.engine.clone();
+        let overlay = self.overlay.clone();
+        let trigger_bounds = self.trigger_bounds.clone();
         self.overlay
             .borrow_mut()
             .open_anchored_popover(AnchoredPopoverState {
                 tag: "vp-quality".to_string(),
                 trigger: bounds,
                 placement: PopoverPlacement::BottomEnd,
-                width: 256.0,
-                est_height: 190.0,
+                width: 320.0,
+                est_height: 420.0,
                 gap: 4.0,
-                renderer: Rc::new(move |_, _| render_scalability_popover_content(&eng)),
+                renderer: Rc::new(move |_, _| {
+                    render_scalability_popover_content(&eng, &overlay, &trigger_bounds)
+                }),
             });
         notify_overlay_views(cx);
         cx.notify();
@@ -1506,14 +1510,51 @@ fn snap_row(
         .into_any_element()
 }
 
-fn render_scalability_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpui::AnyElement {
+fn render_scalability_popover_content(
+    engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<OverlayState>>,
+    trigger_bounds: &TriggerBoundsMap,
+) -> gpui::AnyElement {
     let rs = engine.borrow().render_settings_json();
-    let overall = rs
-        .get("scalability")
-        .and_then(|s| s.get("overall"))
+    let scalability = rs.get("scalability").unwrap_or(&serde_json::Value::Null);
+    let overall = scalability
+        .get("overall")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(2) as i32;
+    let shadow_scalability = scalability
+        .get("shadows")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(2) as i32;
+    let gi_scalability = scalability
+        .get("globalIllumination")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(2) as i32;
+    let ao_scalability = scalability
+        .get("ambientOcclusion")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(2) as i32;
+    let reflection_scalability = scalability
+        .get("reflections")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(2) as i32;
+    let resolution_scalability = scalability
+        .get("resolutionScale")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(2) as i32;
+    let post_scalability = scalability
+        .get("postProcessing")
         .and_then(|v| v.as_i64())
         .unwrap_or(2) as i32;
     let sample_method = rs.get("sampleMethod").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
+    let upscaling_mode = rs
+        .get("upscalingMode")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .clamp(0, 3) as usize;
+    let render_scale = rs
+        .get("renderScale")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0) as f32;
     let ao_mode = rs
         .get("aoModeOverride")
         .and_then(|v| v.as_i64())
@@ -1526,7 +1567,6 @@ fn render_scalability_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpu
         .get("enableBloom")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
-    let eng_ssr = engine.clone();
     let eng_bloom = engine.clone();
 
     div()
@@ -1573,6 +1613,119 @@ fn render_scalability_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpu
                     ),
                 ),
         )
+        .child(render_scalability_level_row(
+            engine,
+            "Shadows",
+            "shadows",
+            shadow_scalability,
+            overall,
+        ))
+        .child(render_scalability_level_row(
+            engine,
+            "Global Illumination",
+            "globalIllumination",
+            gi_scalability,
+            overall,
+        ))
+        .child(render_scalability_ao_row(engine, ao_scalability, overall))
+        .child(render_scalability_reflections_row(
+            engine,
+            reflection_scalability,
+            overall,
+            ssr,
+        ))
+        .child(render_scalability_level_row(
+            engine,
+            "Resolution Scale",
+            "resolutionScale",
+            resolution_scalability,
+            overall,
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child("Render Scale")
+                .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+                    "vp-render-scale",
+                    (render_scale * 100.0).round(),
+                    2.5,
+                    25.0,
+                    100.0,
+                    "%",
+                    Some(68.0),
+                    false,
+                    {
+                        let eng = engine.clone();
+                        move |percent, cx| {
+                            eng.borrow().set_render_settings_json(
+                                &serde_json::json!({ "renderScale": (percent / 100.0).clamp(0.25, 1.0) }),
+                            );
+                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                            notify_overlay_views(cx);
+                        }
+                    },
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child("Upscaling Method")
+                .child({
+                    let options = ["Off", "TAAU", "FSR 1.0", "FSR 3"];
+                    let selected = options[upscaling_mode];
+                    let trigger_key = "vp-upscaling-method";
+                    let eng = engine.clone();
+                    let overlay = overlay.clone();
+                    let trigger_bounds = trigger_bounds.clone();
+                    ui_combo_box(
+                        "vp-upscaling-method",
+                        selected,
+                        None,
+                        false,
+                        Some(128.0),
+                        trigger_key,
+                        trigger_bounds.clone(),
+                    )
+                    .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                        let bounds = get_trigger_bounds(&trigger_bounds, trigger_key, ev.position());
+                        let items: Vec<MenuItem> = options
+                            .iter()
+                            .enumerate()
+                            .map(|(index, option)| {
+                                let eng = eng.clone();
+                                MenuItem::toggle(*option, index == upscaling_mode, move |_, cx| {
+                                    eng.borrow().set_render_settings_json(
+                                        &serde_json::json!({ "upscalingMode": index }),
+                                    );
+                                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    notify_overlay_views(cx);
+                                })
+                            })
+                            .collect();
+                        overlay.borrow_mut().open_anchored_menu(
+                            bounds,
+                            PopoverPlacement::BottomStart,
+                            items,
+                        );
+                        notify_overlay_views(cx);
+                    })
+                }),
+        )
+        .child(render_scalability_level_row(
+            engine,
+            "Post Processing",
+            "postProcessing",
+            post_scalability,
+            overall,
+        ))
         .child(
             div()
                 .flex()
@@ -1629,22 +1782,7 @@ fn render_scalability_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpu
                     ),
                 ),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_size(font_xs())
-                .text_color(c(TEXT_SECONDARY))
-                .child("Screen-Space Reflections")
-                .child(ui_switch("vp-ssr-sw", ssr, move |_, cx| {
-                    eng_ssr
-                        .borrow()
-                        .set_render_settings_json(&serde_json::json!({ "enableSSR": !ssr }));
-                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                    notify_overlay_views(cx);
-                })),
-        )
+
         .child(
             div()
                 .flex()
@@ -1660,6 +1798,140 @@ fn render_scalability_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpu
                     notify_editor_views(EditorViewKind::SceneRenderer, cx);
                     notify_overlay_views(cx);
                 })),
+        )
+        .into_any_element()
+}
+
+fn render_scalability_level_row(
+    engine: &Rc<RefCell<EngineBridge>>,
+    label: &'static str,
+    key: &'static str,
+    current: i32,
+    overall: i32,
+) -> gpui::AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .text_size(font_xs())
+        .text_color(c(TEXT_SECONDARY))
+        .child(label)
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .children(
+                    ["Low", "Med", "High", "Ultra"]
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, name)| {
+                            let eng = engine.clone();
+                            segmented_pill(
+                                format!("vp-scal-level-{key}-{idx}"),
+                                *name,
+                                None,
+                                current == idx as i32,
+                            )
+                            .on_click(move |_, _, cx| {
+                                let mut scalability = serde_json::Map::new();
+                                scalability
+                                    .insert("overall".to_string(), serde_json::json!(overall));
+                                scalability.insert(key.to_string(), serde_json::json!(idx));
+                                eng.borrow().set_render_settings_json(
+                                    &serde_json::json!({ "scalability": scalability }),
+                                );
+                                notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                notify_overlay_views(cx);
+                            })
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_scalability_reflections_row(
+    engine: &Rc<RefCell<EngineBridge>>,
+    current: i32,
+    overall: i32,
+    enabled: bool,
+) -> gpui::AnyElement {
+    let selected = if enabled {
+        current.clamp(1, 3) as usize
+    } else {
+        0
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .text_size(font_xs())
+        .text_color(c(TEXT_SECONDARY))
+        .child("SSR Quality")
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .children(["Off", "Low", "High", "Ultra"].iter().enumerate().map(
+                    |(index, label)| {
+                        let eng = engine.clone();
+                        segmented_pill(("vp-ssr-quality", index), *label, None, selected == index)
+                            .on_click(move |_, _, cx| {
+                                let mut scalability = serde_json::Map::new();
+                                scalability
+                                    .insert("overall".to_string(), serde_json::json!(overall));
+                                scalability
+                                    .insert("reflections".to_string(), serde_json::json!(index));
+                                eng.borrow().set_render_settings_json(
+                                    &serde_json::json!({ "scalability": scalability }),
+                                );
+                                notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                notify_overlay_views(cx);
+                            })
+                    },
+                )),
+        )
+        .into_any_element()
+}
+
+fn render_scalability_ao_row(
+    engine: &Rc<RefCell<EngineBridge>>,
+    current: i32,
+    overall: i32,
+) -> gpui::AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .text_size(font_xs())
+        .text_color(c(TEXT_SECONDARY))
+        .child("Ambient Occlusion")
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .children(
+                    ["None", "SSAO", "GTAO"]
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, name)| {
+                            let eng = engine.clone();
+                            segmented_pill(("vp-scal-ao", idx), *name, None, current == idx as i32)
+                                .on_click(move |_, _, cx| {
+                                    let mut scalability = serde_json::Map::new();
+                                    scalability
+                                        .insert("overall".to_string(), serde_json::json!(overall));
+                                    scalability.insert(
+                                        "ambientOcclusion".to_string(),
+                                        serde_json::json!(idx),
+                                    );
+                                    eng.borrow().set_render_settings_json(
+                                        &serde_json::json!({ "scalability": scalability }),
+                                    );
+                                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    notify_overlay_views(cx);
+                                })
+                        }),
+                ),
         )
         .into_any_element()
 }

@@ -3745,6 +3745,10 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::CameraComponent>())
         {
             const auto &c = e.GetComponent<ignite::CameraComponent>();
+            const auto &lens = c.camera.lens;
+            const auto &pp = c.camera.postProcessing;
+            const auto &cg = pp.colorGrading;
+            const auto &ae = pp.autoExposure;
             j = {
                 { "primary", c.primary },
                 { "projectionType", static_cast<int>(c.camera.projectionType) },
@@ -3752,7 +3756,73 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
                 { "nearPlane", c.camera.nearPlane },
                 { "farPlane", c.camera.farPlane },
                 { "orthoSize", c.camera.orthoSize },
-                { "aspectPreset", static_cast<int>(c.camera.GetAspectRatioPreset()) }
+                { "aspectPreset", static_cast<int>(c.camera.GetAspectRatioPreset()) },
+                { "lens", {
+                    { "enabledDOF", lens.enabledDOF },
+                    { "focalLength", lens.focalLength },
+                    { "focalDistance", lens.focalDistance },
+                    { "fStop", lens.fStop },
+                    { "focusRange", lens.focusRange },
+                    { "blurAmount", lens.blurAmount }
+                } },
+                { "postProcessing", {
+                    { "enableVignette", pp.enableVignette },
+                    { "enableChromAb", pp.enableChromAb },
+                    { "enableBloom", pp.enableBloom },
+                    { "enableSSAO", pp.enableSSAO },
+                    { "debugSSAO", pp.debugSSAO },
+                    { "bloomIntensity", pp.bloomIntensity },
+                    { "bloomThreshold", pp.bloomThreshold },
+                    { "bloomKnee", pp.bloomKnee },
+                    { "bloomRadius", pp.bloomRadius },
+                    { "bloomIterations", pp.bloomIterations },
+                    { "vignetteRadius", pp.vignetteRadius },
+                    { "vignetteSoftness", pp.vignetteSoftness },
+                    { "vignetteIntensity", pp.vignetteIntensity },
+                    { "vignetteColor", Vec3Json(pp.vignetteColor) },
+                    { "chromAbAmount", pp.chromAbAmount },
+                    { "chromAbRadial", pp.chromAbRadial },
+                    { "aoMode", static_cast<int>(pp.aoMode) },
+                    { "aoRadius", pp.aoRadius },
+                    { "aoBias", pp.aoBias },
+                    { "aoIntensity", pp.aoIntensity },
+                    { "aoPower", pp.aoPower },
+                    { "sampleMethod", static_cast<int>(pp.sampleMethod) },
+                    { "taaProperties", { { "blendFactor", pp.taaProperties.blendFactor } } },
+                    { "msaaProperties", { { "sampleCount", pp.msaaProperties.sampleCount } } },
+                    { "fxaaProperties", {
+                        { "subpixQuality", pp.fxaaProperties.subpixQuality },
+                        { "edgeThreshold", pp.fxaaProperties.edgeThreshold },
+                        { "edgeThresholdMin", pp.fxaaProperties.edgeThresholdMin }
+                    } },
+                    { "renderScale", pp.renderScale },
+                    { "upscalingMode", static_cast<int>(pp.upscalingMode) },
+                    { "upscaleSharpness", pp.upscaleSharpness },
+                    { "tonemapMode", static_cast<int>(pp.tonemapMode) },
+                    { "colorGrading", {
+                        { "enabled", cg.enabled },
+                        { "exposure", cg.exposure },
+                        { "gamma", cg.gamma },
+                        { "temperature", cg.temperature },
+                        { "tint", cg.tint },
+                        { "contrast", cg.contrast },
+                        { "saturation", cg.saturation },
+                        { "vibrance", cg.vibrance },
+                        { "lift", Vec3Json(cg.lift) },
+                        { "gammaColor", Vec3Json(cg.gammaColor) },
+                        { "gain", Vec3Json(cg.gain) },
+                        { "lutTextureHandle", cg.lutTextureHandle },
+                        { "lutIntensity", cg.lutIntensity }
+                    } },
+                    { "autoExposure", {
+                        { "enabled", ae.enabled },
+                        { "minEV", ae.minEV },
+                        { "maxEV", ae.maxEV },
+                        { "adaptSpeedUp", ae.adaptSpeedUp },
+                        { "adaptSpeedDown", ae.adaptSpeedDown },
+                        { "exposureCompensation", ae.exposureCompensation }
+                    } }
+                } }
             };
         }
         break;
@@ -3841,13 +3911,55 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::WorldEnvironment>())
         {
             const auto &c = e.GetComponent<ignite::WorldEnvironment>();
+            const auto &atmo = c.atmosphereParams;
+            const auto &vf = c.volumetricFog;
+            const auto &vc = c.volumetricClouds;
             j = {
                 { "hdrHandle", static_cast<uint64_t>(c.hdrHandle) },
                 { "skyType", static_cast<int>(c.skyType) },
                 { "exposure", c.exposure }, { "gamma", c.gamma }, { "ambient", c.ambient }, { "enableIBL", c.enableIBL },
                 { "fogDensity", c.fogDensity }, { "fogColor", Vec4Json(c.fogColor) }, { "fogStart", c.fogStart }, { "fogEnd", c.fogEnd },
-                { "vfogEnabled", c.volumetricFog.enabled }, { "vfogDensity", c.volumetricFog.density }, { "vfogAnisotropy", c.volumetricFog.anisotropy },
-                { "cloudsEnabled", c.volumetricClouds.enabled }, { "cloudsCoverage", c.volumetricClouds.coverage }, { "cloudsDensity", c.volumetricClouds.density }
+                { "vfogEnabled", vf.enabled }, { "vfogDensity", vf.density }, { "vfogAnisotropy", vf.anisotropy },
+                { "cloudsEnabled", vc.enabled }, { "cloudsCoverage", vc.coverage }, { "cloudsDensity", vc.density },
+                { "atmosphere", {
+                    { "rayleighScattering", Vec3Json(atmo.rayleighScattering) },
+                    { "mieScattering", Vec3Json(atmo.mieScattering) },
+                    { "rayleighDensityH", atmo.rayleighDensityH },
+                    { "mieDensityH", atmo.mieDensityH },
+                    { "mieG", atmo.mieG },
+                    { "planetRadius", atmo.planetRadius },
+                    { "atmosphereRadius", atmo.atmosphereRadius },
+                    { "groundAlbedo", Vec3Json(atmo.groundAlbedo) }
+                } },
+                { "volumetricFog", {
+                    { "enabled", vf.enabled },
+                    { "density", vf.density },
+                    { "scattering", vf.scattering },
+                    { "absorption", vf.absorption },
+                    { "anisotropy", vf.anisotropy },
+                    { "heightFalloff", vf.heightFalloff },
+                    { "heightOffset", vf.heightOffset },
+                    { "maxDistance", vf.maxDistance },
+                    { "lightShaftIntensity", vf.lightShaftIntensity },
+                    { "temporalBlend", vf.temporalBlend },
+                    { "albedo", Vec3Json(vf.albedo) }
+                } },
+                { "volumetricClouds", {
+                    { "enabled", vc.enabled },
+                    { "coverage", vc.coverage },
+                    { "density", vc.density },
+                    { "cloudBottomAltitude", vc.cloudBottomAltitude },
+                    { "cloudTopAltitude", vc.cloudTopAltitude },
+                    { "scale", vc.scale },
+                    { "detailScale", vc.detailScale },
+                    { "windSpeed", vc.windSpeed },
+                    { "windDirection", Vec2Json(vc.windDirection) },
+                    { "silverLiningIntensity", vc.silverLiningIntensity },
+                    { "ambientIntensity", vc.ambientIntensity },
+                    { "cloudColor", Vec3Json(vc.cloudColor) },
+                    { "maxDistance", vc.maxDistance },
+                    { "temporalBlend", vc.temporalBlend }
+                } }
             };
         }
         break;
@@ -4084,13 +4196,126 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
             if (e.HasComponent<ignite::CameraComponent>())
             {
                 auto &c = e.GetComponent<ignite::CameraComponent>();
+                auto &camera = c.camera;
                 if (j.contains("primary")) c.primary = j["primary"].get<bool>();
-                if (j.contains("projectionType")) c.camera.projectionType = static_cast<ignite::ProjectionType>(std::clamp(j["projectionType"].get<int>(), 0, 1));
-                if (j.contains("fov")) c.camera.fov = j["fov"].get<float>();
-                if (j.contains("nearPlane")) c.camera.nearPlane = j["nearPlane"].get<float>();
-                if (j.contains("farPlane")) c.camera.farPlane = j["farPlane"].get<float>();
-                if (j.contains("orthoSize")) c.camera.orthoSize = j["orthoSize"].get<float>();
-                if (j.contains("aspectPreset")) c.camera.SetAspectRatioPreset(static_cast<ignite::SceneCamera::AspectRatioPreset>(std::clamp(j["aspectPreset"].get<int>(), 0, 5)));
+                if (j.contains("projectionType")) camera.projectionType = static_cast<ignite::ProjectionType>(std::clamp(j["projectionType"].get<int>(), 0, 1));
+                if (j.contains("fov")) camera.fov = j["fov"].get<float>();
+                if (j.contains("nearPlane")) camera.nearPlane = j["nearPlane"].get<float>();
+                if (j.contains("farPlane")) camera.farPlane = j["farPlane"].get<float>();
+                if (j.contains("orthoSize")) camera.orthoSize = j["orthoSize"].get<float>();
+                if (j.contains("aspectPreset")) camera.SetAspectRatioPreset(static_cast<ignite::SceneCamera::AspectRatioPreset>(std::clamp(j["aspectPreset"].get<int>(), 0, 5)));
+
+                if (j.contains("lens") && j["lens"].is_object())
+                {
+                    const auto &lensJson = j["lens"];
+                    auto &lens = camera.lens;
+                    if (lensJson.contains("enabledDOF")) lens.enabledDOF = lensJson["enabledDOF"].get<bool>();
+                    if (lensJson.contains("focalLength")) lens.focalLength = lensJson["focalLength"].get<float>();
+                    if (lensJson.contains("focalDistance")) lens.focalDistance = lensJson["focalDistance"].get<float>();
+                    if (lensJson.contains("fStop")) lens.fStop = lensJson["fStop"].get<float>();
+                    if (lensJson.contains("focusRange")) lens.focusRange = lensJson["focusRange"].get<float>();
+                    if (lensJson.contains("blurAmount")) lens.blurAmount = lensJson["blurAmount"].get<float>();
+                }
+
+                const bool hasPostProcessing = j.contains("postProcessing") && j["postProcessing"].is_object();
+                if (hasPostProcessing)
+                {
+                    const auto &ppJson = j["postProcessing"];
+                    auto &pp = camera.postProcessing;
+                    if (ppJson.contains("enableVignette")) pp.enableVignette = ppJson["enableVignette"].get<bool>();
+                    if (ppJson.contains("enableChromAb")) pp.enableChromAb = ppJson["enableChromAb"].get<bool>();
+                    if (ppJson.contains("enableBloom")) pp.enableBloom = ppJson["enableBloom"].get<bool>();
+                    if (ppJson.contains("enableSSAO")) pp.enableSSAO = ppJson["enableSSAO"].get<bool>();
+                    if (ppJson.contains("debugSSAO")) pp.debugSSAO = ppJson["debugSSAO"].get<bool>();
+                    if (ppJson.contains("bloomIntensity")) pp.bloomIntensity = ppJson["bloomIntensity"].get<float>();
+                    if (ppJson.contains("bloomThreshold")) pp.bloomThreshold = ppJson["bloomThreshold"].get<float>();
+                    if (ppJson.contains("bloomKnee")) pp.bloomKnee = ppJson["bloomKnee"].get<float>();
+                    if (ppJson.contains("bloomRadius")) pp.bloomRadius = ppJson["bloomRadius"].get<float>();
+                    if (ppJson.contains("bloomIterations")) pp.bloomIterations = ppJson["bloomIterations"].get<int>();
+                    if (ppJson.contains("vignetteRadius")) pp.vignetteRadius = ppJson["vignetteRadius"].get<float>();
+                    if (ppJson.contains("vignetteSoftness")) pp.vignetteSoftness = ppJson["vignetteSoftness"].get<float>();
+                    if (ppJson.contains("vignetteIntensity")) pp.vignetteIntensity = ppJson["vignetteIntensity"].get<float>();
+                    ReadVec3(ppJson, "vignetteColor", pp.vignetteColor);
+                    if (ppJson.contains("chromAbAmount")) pp.chromAbAmount = ppJson["chromAbAmount"].get<float>();
+                    if (ppJson.contains("chromAbRadial")) pp.chromAbRadial = ppJson["chromAbRadial"].get<float>();
+                    if (ppJson.contains("aoMode")) pp.aoMode = static_cast<ignite::AOMode>(std::clamp(ppJson["aoMode"].get<int>(), 0, 2));
+                    if (ppJson.contains("aoRadius")) pp.aoRadius = ppJson["aoRadius"].get<float>();
+                    if (ppJson.contains("aoBias")) pp.aoBias = ppJson["aoBias"].get<float>();
+                    if (ppJson.contains("aoIntensity")) pp.aoIntensity = ppJson["aoIntensity"].get<float>();
+                    if (ppJson.contains("aoPower")) pp.aoPower = ppJson["aoPower"].get<float>();
+                    if (ppJson.contains("sampleMethod")) pp.sampleMethod = static_cast<ignite::SampleMethod>(std::clamp(ppJson["sampleMethod"].get<int>(), 0, 3));
+                    if (ppJson.contains("taaProperties") && ppJson["taaProperties"].is_object() && ppJson["taaProperties"].contains("blendFactor"))
+                        pp.taaProperties.blendFactor = ppJson["taaProperties"]["blendFactor"].get<float>();
+                    if (ppJson.contains("msaaProperties") && ppJson["msaaProperties"].is_object() && ppJson["msaaProperties"].contains("sampleCount"))
+                        pp.msaaProperties.sampleCount = ppJson["msaaProperties"]["sampleCount"].get<int>();
+                    if (ppJson.contains("fxaaProperties") && ppJson["fxaaProperties"].is_object())
+                    {
+                        const auto &fxaaJson = ppJson["fxaaProperties"];
+                        if (fxaaJson.contains("subpixQuality")) pp.fxaaProperties.subpixQuality = fxaaJson["subpixQuality"].get<float>();
+                        if (fxaaJson.contains("edgeThreshold")) pp.fxaaProperties.edgeThreshold = fxaaJson["edgeThreshold"].get<float>();
+                        if (fxaaJson.contains("edgeThresholdMin")) pp.fxaaProperties.edgeThresholdMin = fxaaJson["edgeThresholdMin"].get<float>();
+                    }
+                    if (ppJson.contains("renderScale")) pp.renderScale = ppJson["renderScale"].get<float>();
+                    if (ppJson.contains("upscalingMode")) pp.upscalingMode = static_cast<ignite::UpscalingMode>(std::clamp(ppJson["upscalingMode"].get<int>(), 0, 3));
+                    if (ppJson.contains("upscaleSharpness")) pp.upscaleSharpness = ppJson["upscaleSharpness"].get<float>();
+                    if (ppJson.contains("tonemapMode")) pp.tonemapMode = static_cast<ignite::TonemapMode>(std::clamp(ppJson["tonemapMode"].get<int>(), 0, 4));
+                    if (ppJson.contains("colorGrading") && ppJson["colorGrading"].is_object())
+                    {
+                        const auto &cgJson = ppJson["colorGrading"];
+                        auto &cg = pp.colorGrading;
+                        if (cgJson.contains("enabled")) cg.enabled = cgJson["enabled"].get<bool>();
+                        if (cgJson.contains("exposure")) cg.exposure = cgJson["exposure"].get<float>();
+                        if (cgJson.contains("gamma")) cg.gamma = cgJson["gamma"].get<float>();
+                        if (cgJson.contains("temperature")) cg.temperature = cgJson["temperature"].get<float>();
+                        if (cgJson.contains("tint")) cg.tint = cgJson["tint"].get<float>();
+                        if (cgJson.contains("contrast")) cg.contrast = cgJson["contrast"].get<float>();
+                        if (cgJson.contains("saturation")) cg.saturation = cgJson["saturation"].get<float>();
+                        if (cgJson.contains("vibrance")) cg.vibrance = cgJson["vibrance"].get<float>();
+                        ReadVec3(cgJson, "lift", cg.lift);
+                        ReadVec3(cgJson, "gammaColor", cg.gammaColor);
+                        ReadVec3(cgJson, "gain", cg.gain);
+                        if (cgJson.contains("lutTextureHandle")) cg.lutTextureHandle = cgJson["lutTextureHandle"].get<uint64_t>();
+                        if (cgJson.contains("lutIntensity")) cg.lutIntensity = cgJson["lutIntensity"].get<float>();
+                    }
+                    if (ppJson.contains("autoExposure") && ppJson["autoExposure"].is_object())
+                    {
+                        const auto &aeJson = ppJson["autoExposure"];
+                        auto &ae = pp.autoExposure;
+                        if (aeJson.contains("enabled")) ae.enabled = aeJson["enabled"].get<bool>();
+                        if (aeJson.contains("minEV")) ae.minEV = aeJson["minEV"].get<float>();
+                        if (aeJson.contains("maxEV")) ae.maxEV = aeJson["maxEV"].get<float>();
+                        if (aeJson.contains("adaptSpeedUp")) ae.adaptSpeedUp = aeJson["adaptSpeedUp"].get<float>();
+                        if (aeJson.contains("adaptSpeedDown")) ae.adaptSpeedDown = aeJson["adaptSpeedDown"].get<float>();
+                        if (aeJson.contains("exposureCompensation")) ae.exposureCompensation = aeJson["exposureCompensation"].get<float>();
+                    }
+                }
+
+                const glm::uvec2 viewportSize = camera.GetViewportSize();
+                if (viewportSize.x > 0 && viewportSize.y > 0)
+                    camera.UpdateProjection(viewportSize.x, viewportSize.y);
+                c.dirty = true;
+
+                if (hasPostProcessing && s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+                {
+                    auto *host = s_EmbeddedApp->GetEditorHostLayer();
+                    if (auto sr = host->GetSceneRenderer())
+                    {
+                        sr->sceneRenderSettings.SyncFromPostProcessing(camera.postProcessing);
+                        sr->sceneRenderSettings.SyncToScene(scene.get(), &host->GetEditorCamera());
+
+                        auto &editorCamera = host->GetEditorCamera();
+                        const glm::uvec2 editorSize = editorCamera.GetViewportSize();
+                        if (editorSize.x > 0 && editorSize.y > 0)
+                        {
+                            editorCamera.UpdateProjection(editorSize.x, editorSize.y);
+                            host->Resize(editorSize.x, editorSize.y);
+                        }
+                        host->ResizeGameViewport(host->GetGameViewportWidth(), host->GetGameViewportHeight());
+
+                        if (Ref<ignite::Project> project = ignite::Project::GetActive())
+                            sr->sceneRenderSettings.SerializeToFile(project->GetDirectory() / "GameSettings.ign");
+                    }
+                }
             }
             break;
         case ignite::CompType_Sprite2D:
@@ -4181,7 +4406,20 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("shadowMaxBias")) c.shadowMaxBias = j["shadowMaxBias"].get<float>();
                 if (j.contains("pcfRadius")) c.pcfRadius = j["pcfRadius"].get<float>();
                 if (j.contains("shadowDistance")) c.shadowDistance = j["shadowDistance"].get<float>();
-                if (j.contains("shadowResolution")) c.shadowResolution = std::clamp(j["shadowResolution"].get<int>(), 0, 3);
+                if (j.contains("shadowResolution"))
+                {
+                    c.shadowResolution = static_cast<uint32_t>(std::clamp(j["shadowResolution"].get<int>(), 0, 4));
+                    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+                    {
+                        auto *host = s_EmbeddedApp->GetEditorHostLayer();
+                        if (auto sr = host->GetSceneRenderer())
+                        {
+                            sr->sceneRenderSettings.SyncFromDirectionalLight(c.shadowResolution);
+                            if (Ref<ignite::Project> project = ignite::Project::GetActive())
+                                sr->sceneRenderSettings.SerializeToFile(project->GetDirectory() / "GameSettings.ign");
+                        }
+                    }
+                }
                 if (j.contains("cascadeShadow")) c.cascadeShadow = j["cascadeShadow"].get<bool>();
                 if (j.contains("softShadows")) c.softShadows = j["softShadows"].get<bool>();
                 if (j.contains("bakeIndirect")) c.bakeIndirect = j["bakeIndirect"].get<bool>();
@@ -4255,8 +4493,8 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
             if (e.HasComponent<ignite::WorldEnvironment>())
             {
                 auto &c = e.GetComponent<ignite::WorldEnvironment>();
-                if (j.contains("hdrHandle")) { c.hdrHandle = ignite::AssetHandle(j["hdrHandle"].get<uint64_t>()); c.dirtyEnvironment = true; }
-                if (j.contains("skyType")) { c.skyType = static_cast<ignite::SkyType>(std::clamp(j["skyType"].get<int>(), 0, 1)); c.dirtyEnvironment = true; }
+                if (j.contains("hdrHandle")) c.hdrHandle = ignite::AssetHandle(j["hdrHandle"].get<uint64_t>());
+                if (j.contains("skyType")) c.skyType = static_cast<ignite::SkyType>(std::clamp(j["skyType"].get<int>(), 0, 1));
                 if (j.contains("exposure")) c.exposure = j["exposure"].get<float>();
                 if (j.contains("gamma")) c.gamma = j["gamma"].get<float>();
                 if (j.contains("ambient")) c.ambient = j["ambient"].get<float>();
@@ -4265,12 +4503,67 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 ReadVec4(j, "fogColor", c.fogColor);
                 if (j.contains("fogStart")) c.fogStart = j["fogStart"].get<float>();
                 if (j.contains("fogEnd")) c.fogEnd = j["fogEnd"].get<float>();
+
+                // Preserve the pre-nested inspector keys for older clients.
                 if (j.contains("vfogEnabled")) c.volumetricFog.enabled = j["vfogEnabled"].get<bool>();
                 if (j.contains("vfogDensity")) c.volumetricFog.density = j["vfogDensity"].get<float>();
                 if (j.contains("vfogAnisotropy")) c.volumetricFog.anisotropy = j["vfogAnisotropy"].get<float>();
                 if (j.contains("cloudsEnabled")) c.volumetricClouds.enabled = j["cloudsEnabled"].get<bool>();
                 if (j.contains("cloudsCoverage")) c.volumetricClouds.coverage = j["cloudsCoverage"].get<float>();
                 if (j.contains("cloudsDensity")) c.volumetricClouds.density = j["cloudsDensity"].get<float>();
+
+                if (j.contains("atmosphere") && j["atmosphere"].is_object())
+                {
+                    const auto &atmoJson = j["atmosphere"];
+                    auto &atmo = c.atmosphereParams;
+                    ReadVec3(atmoJson, "rayleighScattering", atmo.rayleighScattering);
+                    ReadVec3(atmoJson, "mieScattering", atmo.mieScattering);
+                    if (atmoJson.contains("rayleighDensityH")) atmo.rayleighDensityH = atmoJson["rayleighDensityH"].get<float>();
+                    if (atmoJson.contains("mieDensityH")) atmo.mieDensityH = atmoJson["mieDensityH"].get<float>();
+                    if (atmoJson.contains("mieG")) atmo.mieG = atmoJson["mieG"].get<float>();
+                    if (atmoJson.contains("planetRadius")) atmo.planetRadius = atmoJson["planetRadius"].get<float>();
+                    if (atmoJson.contains("atmosphereRadius")) atmo.atmosphereRadius = atmoJson["atmosphereRadius"].get<float>();
+                    ReadVec3(atmoJson, "groundAlbedo", atmo.groundAlbedo);
+                }
+                if (j.contains("volumetricFog") && j["volumetricFog"].is_object())
+                {
+                    const auto &fogJson = j["volumetricFog"];
+                    auto &vf = c.volumetricFog;
+                    if (fogJson.contains("enabled")) vf.enabled = fogJson["enabled"].get<bool>();
+                    if (fogJson.contains("density")) vf.density = fogJson["density"].get<float>();
+                    if (fogJson.contains("scattering")) vf.scattering = fogJson["scattering"].get<float>();
+                    if (fogJson.contains("absorption")) vf.absorption = fogJson["absorption"].get<float>();
+                    if (fogJson.contains("anisotropy")) vf.anisotropy = fogJson["anisotropy"].get<float>();
+                    if (fogJson.contains("heightFalloff")) vf.heightFalloff = fogJson["heightFalloff"].get<float>();
+                    if (fogJson.contains("heightOffset")) vf.heightOffset = fogJson["heightOffset"].get<float>();
+                    if (fogJson.contains("maxDistance")) vf.maxDistance = fogJson["maxDistance"].get<float>();
+                    if (fogJson.contains("lightShaftIntensity")) vf.lightShaftIntensity = fogJson["lightShaftIntensity"].get<float>();
+                    if (fogJson.contains("temporalBlend")) vf.temporalBlend = fogJson["temporalBlend"].get<float>();
+                    ReadVec3(fogJson, "albedo", vf.albedo);
+                }
+                if (j.contains("volumetricClouds") && j["volumetricClouds"].is_object())
+                {
+                    const auto &cloudJson = j["volumetricClouds"];
+                    auto &vc = c.volumetricClouds;
+                    if (cloudJson.contains("enabled")) vc.enabled = cloudJson["enabled"].get<bool>();
+                    if (cloudJson.contains("coverage")) vc.coverage = cloudJson["coverage"].get<float>();
+                    if (cloudJson.contains("density")) vc.density = cloudJson["density"].get<float>();
+                    if (cloudJson.contains("cloudBottomAltitude")) vc.cloudBottomAltitude = cloudJson["cloudBottomAltitude"].get<float>();
+                    if (cloudJson.contains("cloudTopAltitude")) vc.cloudTopAltitude = cloudJson["cloudTopAltitude"].get<float>();
+                    if (cloudJson.contains("scale")) vc.scale = cloudJson["scale"].get<float>();
+                    if (cloudJson.contains("detailScale")) vc.detailScale = cloudJson["detailScale"].get<float>();
+                    if (cloudJson.contains("windSpeed")) vc.windSpeed = cloudJson["windSpeed"].get<float>();
+                    ReadVec2(cloudJson, "windDirection", vc.windDirection);
+                    if (cloudJson.contains("silverLiningIntensity")) vc.silverLiningIntensity = cloudJson["silverLiningIntensity"].get<float>();
+                    if (cloudJson.contains("ambientIntensity")) vc.ambientIntensity = cloudJson["ambientIntensity"].get<float>();
+                    ReadVec3(cloudJson, "cloudColor", vc.cloudColor);
+                    if (cloudJson.contains("maxDistance")) vc.maxDistance = cloudJson["maxDistance"].get<float>();
+                    if (cloudJson.contains("temporalBlend")) vc.temporalBlend = cloudJson["temporalBlend"].get<float>();
+                }
+
+                c.dirtyEnvironment = true;
+                if (j.contains("hdrHandle") || j.contains("skyType"))
+                    c.gpuInitialized = false;
             }
             break;
         case ignite::CompType_Rigidbody:

@@ -36,6 +36,9 @@ use crate::ui::overlay::{
     EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
     register_editor_view, unregister_editor_view,
 };
+use crate::ui::popover::{
+    PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, new_trigger_bounds_map, ui_combo_box,
+};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
@@ -72,6 +75,7 @@ pub struct InspectorPanel {
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
+    dropdown_trigger_bounds: TriggerBoundsMap,
     hierarchy_cache: Rc<RefCell<Vec<HierarchyNodeJson>>>,
     asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
     scroll_handle: ScrollHandle,
@@ -103,6 +107,7 @@ impl InspectorPanel {
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
+            dropdown_trigger_bounds: new_trigger_bounds_map(),
             hierarchy_cache: Rc::new(RefCell::new(Vec::new())),
             asset_editors: Rc::new(RefCell::new(HashMap::new())),
             scroll_handle: ScrollHandle::new(),
@@ -1047,13 +1052,28 @@ impl InspectorPanel {
         let comp_type_id = comp_type_from_str(comp_type).unwrap_or(0);
         let (ico, accent) = component_icon_and_accent(comp_type);
 
+        let mut component_state = comp.clone();
+        if let Some(component_type_id) = comp_type_from_str(comp_type) {
+            let current_state = self
+                .engine
+                .borrow()
+                .component_get_json(uuid, component_type_id);
+            if let (Some(component), Some(current)) =
+                (component_state.as_object_mut(), current_state.as_object())
+            {
+                for (key, value) in current {
+                    component.insert(key.clone(), value.clone());
+                }
+            }
+        }
+
         let body = if is_collapsed {
             div().into_any_element()
         } else {
             div()
                 .flex()
                 .flex_col()
-                .child(self.render_component_body(uuid, comp_type, comp, cx))
+                .child(self.render_component_body(uuid, comp_type, &component_state, cx))
                 .into_any_element()
         };
 
@@ -1180,150 +1200,794 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "Camera" => {
-                let is_persp = json_bool(comp, "isPerspective", true);
-                let fov = json_f32(comp, "fov", 45.0);
-                let near = json_f32(comp, "near", 0.1);
-                let far = json_f32(comp, "far", 1000.0);
-                let ortho = json_f32(comp, "orthoSize", 10.0);
+                let camera = comp;
+                let pp = camera.get("postProcessing").unwrap_or(&Value::Null);
+                let cg = pp.get("colorGrading").unwrap_or(&Value::Null);
+                let ae = pp.get("autoExposure").unwrap_or(&Value::Null);
+                let lens = camera.get("lens").unwrap_or(&Value::Null);
+                let projection = json_i32(camera, "projectionType", 1).clamp(0, 1);
+                let aspect = json_i32(camera, "aspectPreset", 0).clamp(0, 5);
+                let primary = json_bool(camera, "primary", false);
+                let fov = json_f32(camera, "fov", 45.0);
+                let near = json_f32(camera, "nearPlane", 0.1);
+                let far = json_f32(camera, "farPlane", 1000.0);
+                let ortho = json_f32(camera, "orthoSize", 10.0);
                 let eng = self.engine.clone();
+                let mut rows = vec![
+                    self.segmented_pair("Projection", "cam_proj", "Perspective", "Orthographic", projection == 1, cx, {
+                        let eng = eng.clone();
+                        move |is_perspective| patch_component(&eng, uuid, 5, serde_json::json!({ "projectionType": if is_perspective { 1 } else { 0 } }))
+                    }),
+                    self.cycle_row("Aspect Ratio", ["Free", "16:9", "16:10", "4:3", "21:9", "1:1"][aspect as usize], "cam_aspect", cx, {
+                        let eng = eng.clone();
+                        move || patch_component(&eng, uuid, 5, serde_json::json!({ "aspectPreset": (aspect + 1) % 6 }))
+                    }),
+                    self.bool_row("Primary", "cam_primary", primary, {
+                        let eng = eng.clone();
+                        move |value| patch_component(&eng, uuid, 5, serde_json::json!({ "primary": value }))
+                    }),
+                    self.float_row(uuid, "Near", "cam_near", near, 0.025, cx, {
+                        let eng = eng.clone();
+                        move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "nearPlane": v.max(0.0) }))
+                    }),
+                    self.float_row(uuid, "Far", "cam_far", far, 0.025, cx, {
+                        let eng = eng.clone();
+                        move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "farPlane": v.max(0.0) }))
+                    }),
+                ];
+                if projection == 1 {
+                    rows.push(self.float_row(uuid, "FOV", "cam_fov", fov, 0.025, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            patch_component(&eng, uuid, 5, serde_json::json!({ "fov": v.max(0.0) }))
+                        }
+                    }));
+                } else {
+                    rows.push(
+                        self.float_row(uuid, "Ortho Size", "cam_ortho", ortho, 0.025, cx, {
+                            let eng = eng.clone();
+                            move |v| {
+                                patch_component(
+                                    &eng,
+                                    uuid,
+                                    5,
+                                    serde_json::json!({ "orthoSize": v.max(0.0) }),
+                                )
+                            }
+                        }),
+                    );
+                }
+                let mut sections = vec![
+                    self.inspector_group(
+                        uuid,
+                        "Camera",
+                        "cam-main",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(rows)
+                            .into_any_element(),
+                        cx,
+                    ),
+                ];
+
+                let dof_enabled = json_bool(lens, "enabledDOF", false);
+                let mut dof_rows = vec![self.bool_row("Enable DOF", "cam_dof", dof_enabled, {
+                    let eng = eng.clone();
+                    move |value| {
+                        patch_component(
+                            &eng,
+                            uuid,
+                            5,
+                            serde_json::json!({ "lens": { "enabledDOF": value } }),
+                        )
+                    }
+                })];
+                for (label, key, id, value, step, min) in [
+                    (
+                        "Focal Length",
+                        "focalLength",
+                        "cam_focal_len",
+                        json_f32(lens, "focalLength", 50.0),
+                        0.1,
+                        0.0,
+                    ),
+                    (
+                        "Focal Distance",
+                        "focalDistance",
+                        "cam_focal_dist",
+                        json_f32(lens, "focalDistance", 10.0),
+                        0.05,
+                        0.0,
+                    ),
+                    (
+                        "fStop",
+                        "fStop",
+                        "cam_fstop",
+                        json_f32(lens, "fStop", 2.8),
+                        0.05,
+                        0.0,
+                    ),
+                    (
+                        "Focus Range",
+                        "focusRange",
+                        "cam_focus_range",
+                        json_f32(lens, "focusRange", 5.0),
+                        0.05,
+                        0.0,
+                    ),
+                    (
+                        "Blur Amount",
+                        "blurAmount",
+                        "cam_blur",
+                        json_f32(lens, "blurAmount", 1.0),
+                        0.05,
+                        0.0,
+                    ),
+                ] {
+                    dof_rows.push(self.float_row(uuid, label, id, value, step, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                5,
+                                serde_json::json!({ "lens": { (key): v.max(min) } }),
+                            )
+                        }
+                    }));
+                }
+                sections.push(
+                    self.inspector_group(
+                        uuid,
+                        "Depth of Field",
+                        "cam-dof",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(dof_rows)
+                            .into_any_element(),
+                        cx,
+                    ),
+                );
+
+                let sample = json_i32(pp, "sampleMethod", 0).clamp(0, 3);
+                let mut aa_rows = vec![self.dropdown_row(
+                    uuid,
+                    "Method",
+                    "cam_sample",
+                    &["NONE", "TAA", "MSAA", "FXAA"],
+                    sample as usize,
+                    {
+                        let eng = eng.clone();
+                        move |idx, _cx| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                5,
+                                serde_json::json!({ "postProcessing": { "sampleMethod": idx } }),
+                            )
+                        }
+                    },
+                )];
+                match sample {
+                    1 => aa_rows.push(self.float_row(uuid, "Blend Factor", "cam_taa_blend", json_f32(pp.get("taaProperties").unwrap_or(&Value::Null), "blendFactor", 1.0), 0.025, cx, {
+                        let eng = eng.clone();
+                        move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "taaProperties": { "blendFactor": v.clamp(0.01, 1.0) } } }))
+                    })),
+                    2 => aa_rows.push(self.float_row(uuid, "Samples", "cam_msaa_samples", json_f32(pp.get("msaaProperties").unwrap_or(&Value::Null), "sampleCount", 4.0), 1.0, cx, {
+                        let eng = eng.clone();
+                        move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "msaaProperties": { "sampleCount": (v.round() as i32).clamp(1, 16) } } }))
+                    })),
+                    3 => {
+                        let fxaa = pp.get("fxaaProperties").unwrap_or(&Value::Null);
+                        for (label, key, id, value, step, min, max) in [
+                            ("Subpixel Quality", "subpixQuality", "cam_fxaa_subpix", json_f32(fxaa, "subpixQuality", 0.75), 0.02, 0.0, 1.0),
+                            ("Edge Threshold", "edgeThreshold", "cam_fxaa_edge", json_f32(fxaa, "edgeThreshold", 0.125), 0.01, 0.063, 0.333),
+                            ("Min Threshold", "edgeThresholdMin", "cam_fxaa_min", json_f32(fxaa, "edgeThresholdMin", 0.0417), 0.005, 0.015, 0.0833),
+                        ] {
+                            aa_rows.push(self.float_row(uuid, label, id, value, step, cx, {
+                                let eng = eng.clone();
+                                move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "fxaaProperties": { (key): v.clamp(min, max) } } }))
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+                sections.push(
+                    self.inspector_group(
+                        uuid,
+                        "Anti-Aliasing",
+                        "cam-aa",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(aa_rows)
+                            .into_any_element(),
+                        cx,
+                    ),
+                );
+
+                let upscale = json_i32(pp, "upscalingMode", 0).clamp(0, 3);
+                let mut scale_rows = vec![
+                    self.dropdown_row(
+                        uuid,
+                        "Upscaling Mode",
+                        "cam_upscale",
+                        &["Off", "TAAU", "FSR 1", "FSR 3"],
+                        upscale as usize,
+                        {
+                            let eng = eng.clone();
+                            move |idx, _cx| {
+                                patch_component(
+                                    &eng,
+                                    uuid,
+                                    5,
+                                    serde_json::json!({ "postProcessing": { "upscalingMode": idx } }),
+                                )
+                            }
+                        },
+                    ),
+                    self.float_row(uuid, "Render Scale", "cam_render_scale", json_f32(pp, "renderScale", 1.0), 0.025, cx, {
+                        let eng = eng.clone();
+                        move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "renderScale": v.clamp(0.25, 1.0) } }))
+                    }),
+                ];
+                if upscale != 0 {
+                    scale_rows.push(self.float_row(uuid, "Sharpness", "cam_sharpness", json_f32(pp, "upscaleSharpness", 0.25), 0.01, cx, {
+                        let eng = eng.clone();
+                        move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "upscaleSharpness": v.clamp(0.0, 1.0) } }))
+                    }));
+                }
+                sections.push(
+                    self.inspector_group(
+                        uuid,
+                        "Render Scale & Upscaling",
+                        "cam-scale",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(scale_rows)
+                            .into_any_element(),
+                        cx,
+                    ),
+                );
+
+                let tonemap = json_i32(pp, "tonemapMode", 0).clamp(0, 4);
+                let mut grade_rows = vec![self.dropdown_row(
+                    uuid,
+                    "Tonemap Mode",
+                    "cam_tonemap",
+                    &[
+                        "Reinhard",
+                        "Uncharted 2",
+                        "ACES Filmic",
+                        "AgX",
+                        "PBR Neutral",
+                    ],
+                    tonemap as usize,
+                    {
+                        let eng = eng.clone();
+                        move |idx, _cx| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                5,
+                                serde_json::json!({ "postProcessing": { "tonemapMode": idx } }),
+                            )
+                        }
+                    },
+                )];
+                let grade_enabled = json_bool(cg, "enabled", false);
+                grade_rows.push(self.bool_row("Enable Color Grading", "cam_cg_enabled", grade_enabled, {
+                    let eng = eng.clone();
+                    move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "colorGrading": { "enabled": v } } }))
+                }));
+                for (label, key, id, default, step, min, max) in [
+                    ("Exposure", "exposure", "cam_cg_exp", 1.0, 0.025, 0.05, 10.0),
+                    ("Gamma", "gamma", "cam_cg_gamma", 2.2, 0.025, 0.1, 5.0),
+                ] {
+                    grade_rows.push(self.float_row(uuid, label, id, json_f32(cg, key, default), step, cx, {
+                        let eng = eng.clone();
+                        move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "colorGrading": { (key): v.clamp(min, max) } } }))
+                    }));
+                }
+                for (label, key, id, default, step, min, max) in [
+                    (
+                        "Temperature",
+                        "temperature",
+                        "cam_cg_temp",
+                        0.0,
+                        0.01,
+                        -1.0,
+                        1.0,
+                    ),
+                    ("Tint", "tint", "cam_cg_tint", 0.0, 0.01, -1.0, 1.0),
+                    (
+                        "Contrast",
+                        "contrast",
+                        "cam_cg_contrast",
+                        1.0,
+                        0.01,
+                        0.0,
+                        2.0,
+                    ),
+                    (
+                        "Saturation",
+                        "saturation",
+                        "cam_cg_sat",
+                        1.0,
+                        0.01,
+                        0.0,
+                        2.0,
+                    ),
+                    ("Vibrance", "vibrance", "cam_cg_vib", 0.0, 0.01, -1.0, 1.0),
+                ] {
+                    grade_rows.push(self.float_row(uuid, label, id, json_f32(cg, key, default), step, cx, {
+                        let eng = eng.clone();
+                        move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "colorGrading": { (key): v.clamp(min, max) } } }))
+                    }));
+                }
+                for (label, key, id, default) in [
+                    ("Lift (Shadows)", "lift", "cam_cg_lift", [0.0, 0.0, 0.0]),
+                    (
+                        "Gamma (Midtones)",
+                        "gammaColor",
+                        "cam_cg_gamma_color",
+                        [1.0, 1.0, 1.0],
+                    ),
+                    ("Gain (Highlights)", "gain", "cam_cg_gain", [1.0, 1.0, 1.0]),
+                ] {
+                    let color = json_vec3(cg, key, default);
+                    grade_rows.push(self.color_row(label, id, [color[0], color[1], color[2], 1.0], false, {
+                        let eng = eng.clone();
+                        move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "colorGrading": { (key): [v[0], v[1], v[2]] } } }))
+                    }));
+                }
+                let lut_handle = cg
+                    .get("lutTextureHandle")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let eng_lut = eng.clone();
+                grade_rows.push(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-cam-lut"), "LUT Texture", lut_handle, &["Texture"], true,
+                    &self.engine, &self.overlay,
+                    move |h, _| patch_component(&eng_lut, uuid, 5, serde_json::json!({ "postProcessing": { "colorGrading": { "lutTextureHandle": h } } })),
+                ));
+                grade_rows.push(self.float_row(uuid, "LUT Intensity", "cam_lut_intensity", json_f32(cg, "lutIntensity", 1.0), 0.01, cx, {
+                    let eng = eng.clone();
+                    move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "colorGrading": { "lutIntensity": v.clamp(0.0, 1.0) } } }))
+                }));
+                let mut exposure_rows = vec![self.bool_row("Enable Auto Exposure", "cam_ae_enabled", json_bool(ae, "enabled", false), {
+                    let eng = eng.clone();
+                    move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "autoExposure": { "enabled": v } } }))
+                })];
+                for (label, key, id, default, step, min, max) in [
+                    ("Min EV", "minEV", "cam_ae_min", -4.0, 0.1, -10.0, 10.0),
+                    ("Max EV", "maxEV", "cam_ae_max", 8.0, 0.1, -10.0, 16.0),
+                    (
+                        "Adapt Speed Up",
+                        "adaptSpeedUp",
+                        "cam_ae_up",
+                        3.0,
+                        0.1,
+                        0.1,
+                        20.0,
+                    ),
+                    (
+                        "Adapt Speed Down",
+                        "adaptSpeedDown",
+                        "cam_ae_down",
+                        1.5,
+                        0.1,
+                        0.1,
+                        20.0,
+                    ),
+                    (
+                        "EV Compensation",
+                        "exposureCompensation",
+                        "cam_ae_comp",
+                        0.0,
+                        0.05,
+                        -6.0,
+                        6.0,
+                    ),
+                ] {
+                    exposure_rows.push(self.float_row(uuid, label, id, json_f32(ae, key, default), step, cx, {
+                        let eng = eng.clone();
+                        move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "autoExposure": { (key): v.clamp(min, max) } } }))
+                    }));
+                }
+                grade_rows.extend(exposure_rows);
+                sections.push(
+                    self.inspector_group(
+                        uuid,
+                        "Color Grading & Exposure",
+                        "cam-grade",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(grade_rows)
+                            .into_any_element(),
+                        cx,
+                    ),
+                );
+
+                for (label, key, id, enabled) in [
+                    (
+                        "Bloom",
+                        "enableBloom",
+                        "cam_bloom_en",
+                        json_bool(pp, "enableBloom", true),
+                    ),
+                    (
+                        "Vignette",
+                        "enableVignette",
+                        "cam_vignette_en",
+                        json_bool(pp, "enableVignette", false),
+                    ),
+                    (
+                        "Chromatic Aberration",
+                        "enableChromAb",
+                        "cam_chrom_en",
+                        json_bool(pp, "enableChromAb", false),
+                    ),
+                    (
+                        "Ambient Occlusion",
+                        "enableSSAO",
+                        "cam_ssao_en",
+                        json_bool(pp, "enableSSAO", false),
+                    ),
+                ] {
+                    let eng_toggle = eng.clone();
+                    let toggle_label = match key {
+                        "enableBloom" => "Enable Bloom",
+                        "enableVignette" => "Enable Vignette",
+                        "enableChromAb" => "Enable Chromatic Aberration",
+                        _ => "Enable Ambient Occlusion",
+                    };
+                    let toggle = self.bool_row(toggle_label, id, enabled, move |v| {
+                        patch_component(
+                            &eng_toggle,
+                            uuid,
+                            5,
+                            serde_json::json!({ "postProcessing": { (key): v } }),
+                        )
+                    });
+                    let mut effect_rows = vec![toggle];
+                    match key {
+                        "enableBloom" => {
+                            for (name, prop, field, default, step, min, max) in [
+                                (
+                                    "Intensity",
+                                    "bloomIntensity",
+                                    "cam_bloom_i",
+                                    0.1,
+                                    0.01,
+                                    0.0,
+                                    100.0,
+                                ),
+                                (
+                                    "Threshold",
+                                    "bloomThreshold",
+                                    "cam_bloom_t",
+                                    1.0,
+                                    0.01,
+                                    0.0,
+                                    10.0,
+                                ),
+                                ("Knee", "bloomKnee", "cam_bloom_k", 0.5, 0.01, 0.0, 10.0),
+                                ("Radius", "bloomRadius", "cam_bloom_r", 1.0, 0.01, 0.0, 10.0),
+                            ] {
+                                effect_rows.push(self.float_row(uuid, name, field, json_f32(pp, prop, default), step, cx, {
+                                    let eng = eng.clone();
+                                    move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { (prop): v.clamp(min, max) } }))
+                                }));
+                            }
+                            effect_rows.push(self.float_row(uuid, "Iterations", "cam_bloom_iter", json_f32(pp, "bloomIterations", 6.0), 1.0, cx, {
+                                let eng = eng.clone();
+                                move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "bloomIterations": (v.round() as i32).clamp(1, 16) } }))
+                            }));
+                        }
+                        "enableVignette" => {
+                            let color = json_vec3(pp, "vignetteColor", [0.0, 0.0, 0.0]);
+                            effect_rows.push(self.color_row("Color", "cam_vignette_col", [color[0], color[1], color[2], 1.0], false, {
+                                let eng = eng.clone();
+                                move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "vignetteColor": [v[0], v[1], v[2]] } }))
+                            }));
+                            for (name, prop, field, default) in [
+                                ("Radius", "vignetteRadius", "cam_vignette_r", 0.5),
+                                ("Softness", "vignetteSoftness", "cam_vignette_s", 0.5),
+                                ("Intensity", "vignetteIntensity", "cam_vignette_i", 1.0),
+                            ] {
+                                effect_rows.push(self.float_row(uuid, name, field, json_f32(pp, prop, default), 0.01, cx, {
+                                    let eng = eng.clone();
+                                    move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { (prop): v.clamp(0.0, 10.0) } }))
+                                }));
+                            }
+                        }
+                        "enableChromAb" => {
+                            for (name, prop, field, default, step, max) in [
+                                (
+                                    "Amount",
+                                    "chromAbAmount",
+                                    "cam_chrom_amount",
+                                    0.002,
+                                    0.0001,
+                                    0.1,
+                                ),
+                                (
+                                    "Radial",
+                                    "chromAbRadial",
+                                    "cam_chrom_radial",
+                                    0.5,
+                                    0.01,
+                                    10.0,
+                                ),
+                            ] {
+                                effect_rows.push(self.float_row(uuid, name, field, json_f32(pp, prop, default), step, cx, {
+                                    let eng = eng.clone();
+                                    move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { (prop): v.clamp(0.0, max) } }))
+                                }));
+                            }
+                        }
+                        _ => {
+                            effect_rows.push(self.bool_row("Debug SSAO", "cam_ssao_debug", json_bool(pp, "debugSSAO", false), {
+                                let eng = eng.clone();
+                                move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { "debugSSAO": v } }))
+                            }));
+                            let ao = json_i32(pp, "aoMode", 2).clamp(0, 2);
+                            effect_rows.push(self.dropdown_row(
+                                uuid,
+                                "AO Mode",
+                                "cam_ao_mode",
+                                &["None", "SSAO", "GTAO"],
+                                ao as usize,
+                                {
+                                    let eng = eng.clone();
+                                    move |idx, _cx| {
+                                        patch_component(
+                                            &eng,
+                                            uuid,
+                                            5,
+                                            serde_json::json!({ "postProcessing": { "aoMode": idx } }),
+                                        )
+                                    }
+                                },
+                            ));
+                            for (name, prop, field, default, step, min, max) in [
+                                ("Radius", "aoRadius", "cam_ao_radius", 0.5, 0.01, 0.05, 2.5),
+                                ("Bias", "aoBias", "cam_ao_bias", 0.025, 0.001, 0.0, 0.1),
+                                (
+                                    "Intensity",
+                                    "aoIntensity",
+                                    "cam_ao_intensity",
+                                    1.0,
+                                    0.05,
+                                    0.0,
+                                    3.0,
+                                ),
+                                ("Power", "aoPower", "cam_ao_power", 1.0, 0.025, 0.1, 5.0),
+                            ] {
+                                effect_rows.push(self.float_row(uuid, name, field, json_f32(pp, prop, default), step, cx, {
+                                    let eng = eng.clone();
+                                    move |v| patch_component(&eng, uuid, 5, serde_json::json!({ "postProcessing": { (prop): v.clamp(min, max) } }))
+                                }));
+                            }
+                        }
+                    }
+                    sections.push(
+                        self.inspector_group(
+                            uuid,
+                            label,
+                            id,
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .children(effect_rows)
+                                .into_any_element(),
+                            cx,
+                        ),
+                    );
+                }
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.segmented_pair(
-                        "Projection",
-                        "cam_proj",
-                        "Perspective",
-                        "Orthographic",
-                        is_persp,
-                        cx,
-                        {
-                            let eng = eng.clone();
-                            move |next| {
-                                eng.borrow().set_camera(uuid, next, fov, near, far, ortho);
-                            }
-                        },
-                    ))
-                    .child(self.float_row(uuid, "FOV", "cam_fov", fov, 0.25, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_camera(
-                                uuid,
-                                is_persp,
-                                v.clamp(10.0, 140.0),
-                                near,
-                                far,
-                                ortho,
-                            );
-                        }
-                    }))
-                    .child(self.float_row(uuid, "Near", "cam_near", near, 0.01, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow()
-                                .set_camera(uuid, is_persp, fov, v.max(0.001), far, ortho);
-                        }
-                    }))
-                    .child(self.float_row(uuid, "Far", "cam_far", far, 1.0, cx, {
-                        let eng = eng.clone();
-                        move |v| {
-                            eng.borrow().set_camera(
-                                uuid,
-                                is_persp,
-                                fov,
-                                near,
-                                v.max(near + 1.0),
-                                ortho,
-                            );
-                        }
-                    }))
-                    .when(!is_persp, |this| {
-                        this.child(self.float_row(
-                            uuid,
-                            "Ortho Size",
-                            "cam_ortho",
-                            ortho,
-                            0.1,
-                            cx,
-                            {
-                                let eng = eng.clone();
-                                move |v| {
-                                    eng.borrow().set_camera(
-                                        uuid,
-                                        is_persp,
-                                        fov,
-                                        near,
-                                        far,
-                                        v.max(0.1),
-                                    );
-                                }
-                            },
-                        ))
-                    })
+                    .children(sections)
                     .into_any_element()
             }
             "DirectionalLight" => {
                 let color = json_vec4(comp, "color", [1.0, 1.0, 1.0, 1.0]);
-                let intensity = json_f32(comp, "intensity", 1.0);
-                let shadow_dist = json_f32(comp, "shadowDistance", 100.0);
-                let cast = json_bool(comp, "castShadows", true);
                 let eng = self.engine.clone();
+                let mut light_rows = vec![self.color_row("Color", "dl_col", color, true, {
+                    let eng = eng.clone();
+                    move |v| patch_component(&eng, uuid, 13, serde_json::json!({ "color": v }))
+                })];
+                for (label, key, id, default, step, min, max) in [
+                    (
+                        "Intensity",
+                        "intensity",
+                        "dl_intensity",
+                        3.0,
+                        0.01,
+                        0.0,
+                        100.0,
+                    ),
+                    (
+                        "Angular Radius",
+                        "angularRadius",
+                        "dl_angular",
+                        45.0,
+                        0.01,
+                        0.0,
+                        45.0,
+                    ),
+                ] {
+                    light_rows.push(self.float_row(
+                        uuid,
+                        label,
+                        id,
+                        json_f32(comp, key, default),
+                        step,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                patch_component(
+                                    &eng,
+                                    uuid,
+                                    13,
+                                    serde_json::json!({ (key): v.clamp(min, max) }),
+                                )
+                            }
+                        },
+                    ));
+                }
+                let cascade = json_bool(comp, "cascadeShadow", true);
+                light_rows.push(self.bool_row("Cascade Shadow", "dl_cascade", cascade, {
+                    let eng = eng.clone();
+                    move |v| {
+                        patch_component(&eng, uuid, 13, serde_json::json!({ "cascadeShadow": v }))
+                    }
+                }));
+                light_rows.push(self.bool_row(
+                    "Bake Indirect",
+                    "dl_bake",
+                    json_bool(comp, "bakeIndirect", true),
+                    {
+                        let eng = eng.clone();
+                        move |v| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                13,
+                                serde_json::json!({ "bakeIndirect": v }),
+                            )
+                        }
+                    },
+                ));
+                let mut shadow_rows = vec![self.bool_row(
+                    "Soft Shadow Maps",
+                    "dl_soft",
+                    json_bool(comp, "softShadows", true),
+                    {
+                        let eng = eng.clone();
+                        move |v| {
+                            patch_component(&eng, uuid, 13, serde_json::json!({ "softShadows": v }))
+                        }
+                    },
+                )];
+                for (label, key, id, default, step, min, max) in [
+                    (
+                        "Strength",
+                        "shadowStrength",
+                        "dl_shadow_strength",
+                        1.0,
+                        0.01,
+                        0.0,
+                        1.0,
+                    ),
+                    (
+                        "Min Bias",
+                        "shadowMinBias",
+                        "dl_shadow_min_bias",
+                        0.0002,
+                        0.0001,
+                        0.0,
+                        0.1,
+                    ),
+                    (
+                        "Max Bias",
+                        "shadowMaxBias",
+                        "dl_shadow_max_bias",
+                        0.002,
+                        0.0001,
+                        0.0,
+                        0.1,
+                    ),
+                    ("PCF Radius", "pcfRadius", "dl_pcf", 1.5, 0.01, 0.0, 8.0),
+                    (
+                        "Shadow Distance",
+                        "shadowDistance",
+                        "dl_shadow_dist",
+                        200.0,
+                        1.0,
+                        10.0,
+                        2000.0,
+                    ),
+                ] {
+                    shadow_rows.push(self.float_row(
+                        uuid,
+                        label,
+                        id,
+                        json_f32(comp, key, default),
+                        step,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                patch_component(
+                                    &eng,
+                                    uuid,
+                                    13,
+                                    serde_json::json!({ (key): v.clamp(min, max) }),
+                                )
+                            }
+                        },
+                    ));
+                }
+                let resolution = json_i32(comp, "shadowResolution", 2).clamp(0, 3);
+                shadow_rows.push(self.dropdown_row(
+                    uuid,
+                    "Resolution",
+                    "dl_resolution",
+                    &[
+                        "Low - 512px",
+                        "Medium - 1024px",
+                        "High - 2048px",
+                        "Ultra - 4096px",
+                    ],
+                    resolution as usize,
+                    {
+                        let eng = eng.clone();
+                        move |idx, _cx| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                13,
+                                serde_json::json!({ "shadowResolution": idx }),
+                            )
+                        }
+                    },
+                ));
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.color_row("Color", "dl_col", color, true, {
-                        let eng = eng.clone();
-                        move |c| {
-                            eng.borrow().set_directional_light(
+                    .child(div().flex().flex_col().gap_1p5().children(light_rows))
+                    .when(cascade, |this| {
+                        this.child(
+                            self.inspector_group(
                                 uuid,
-                                c,
-                                intensity,
-                                shadow_dist,
-                                cast,
-                            );
-                        }
-                    }))
-                    .child(
-                        self.float_row(uuid, "Intensity", "dl_i", intensity, 0.05, cx, {
-                            let eng = eng.clone();
-                            move |v| {
-                                eng.borrow().set_directional_light(
-                                    uuid,
-                                    color,
-                                    v.max(0.0),
-                                    shadow_dist,
-                                    cast,
-                                );
-                            }
-                        }),
-                    )
-                    .child(
-                        self.float_row(uuid, "Shadow Dist", "dl_s", shadow_dist, 0.5, cx, {
-                            let eng = eng.clone();
-                            move |v| {
-                                eng.borrow().set_directional_light(
-                                    uuid,
-                                    color,
-                                    intensity,
-                                    v.max(1.0),
-                                    cast,
-                                );
-                            }
-                        }),
-                    )
-                    .child(self.bool_row("Cast Shadows", "dl_cast", cast, {
-                        let eng = eng.clone();
-                        move |b| {
-                            eng.borrow().set_directional_light(
-                                uuid,
-                                color,
-                                intensity,
-                                shadow_dist,
-                                b,
-                            );
-                        }
-                    }))
+                                "Shadow",
+                                "dl-shadow",
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1p5()
+                                    .children(shadow_rows)
+                                    .into_any_element(),
+                                cx,
+                            ),
+                        )
+                    })
                     .into_any_element()
             }
             "PointLight" => {
@@ -1631,7 +2295,7 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "Rigidbody" => {
-                let body_type = json_i32(comp, "bodyType", 0);
+                let body_type = json_i32(comp, "bodyType", 0).clamp(0, 2);
                 let mass = json_f32(comp, "mass", 1.0);
                 let lin_d = json_f32(comp, "linearDamping", 0.05);
                 let ang_d = json_f32(comp, "angularDamping", 0.05);
@@ -1639,23 +2303,25 @@ impl InspectorPanel {
                 let rest = json_f32(comp, "restitution", 0.0);
                 let grav = json_bool(comp, "useGravity", true);
                 let eng = self.engine.clone();
-                let type_label = match body_type {
-                    1 => "Kinematic",
-                    2 => "Dynamic",
-                    _ => "Static",
-                };
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.cycle_row("Body Type", type_label, "rb_bt", cx, {
-                        let eng = eng.clone();
-                        move || {
-                            let next = (body_type + 1) % 3;
-                            eng.borrow()
-                                .set_rigidbody(uuid, next, mass, lin_d, ang_d, fric, rest, grav);
-                        }
-                    }))
+                    .child(self.dropdown_row(
+                        uuid,
+                        "Body Type",
+                        "rb_bt",
+                        &["Static", "Kinematic", "Dynamic"],
+                        body_type as usize,
+                        {
+                            let eng = eng.clone();
+                            move |idx, _cx| {
+                                eng.borrow().set_rigidbody(
+                                    uuid, idx as i32, mass, lin_d, ang_d, fric, rest, grav,
+                                );
+                            }
+                        },
+                    ))
                     .child(self.float_row(uuid, "Mass", "rb_m", mass, 0.1, cx, {
                         let eng = eng.clone();
                         move |v| {
@@ -1713,7 +2379,7 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "Rigidbody2D" => {
-                let body_type = json_i32(comp, "bodyType", 0);
+                let body_type = json_i32(comp, "bodyType", 0).clamp(0, 2);
                 let grav_scale = json_f32(comp, "gravityScale", 1.0);
                 let lin_d = json_f32(comp, "linearDamping", 0.0);
                 let ang_d = json_f32(comp, "angularDamping", 0.0);
@@ -1721,24 +2387,26 @@ impl InspectorPanel {
                 let awake = json_bool(comp, "isAwake", true);
                 let enabled = json_bool(comp, "isEnabled", true);
                 let eng = self.engine.clone();
-                let type_label = match body_type {
-                    1 => "Kinematic",
-                    2 => "Dynamic",
-                    _ => "Static",
-                };
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(self.cycle_row("Body Type", type_label, "rb2_bt", cx, {
-                        let eng = eng.clone();
-                        move || {
-                            let next = (body_type + 1) % 3;
-                            eng.borrow().set_rigidbody_2d(
-                                uuid, next, grav_scale, lin_d, ang_d, fixed_rot, awake, enabled,
-                            );
-                        }
-                    }))
+                    .child(self.dropdown_row(
+                        uuid,
+                        "Body Type",
+                        "rb2_bt",
+                        &["Static", "Kinematic", "Dynamic"],
+                        body_type as usize,
+                        {
+                            let eng = eng.clone();
+                            move |idx, _cx| {
+                                eng.borrow().set_rigidbody_2d(
+                                    uuid, idx as i32, grav_scale, lin_d, ang_d, fixed_rot, awake,
+                                    enabled,
+                                );
+                            }
+                        },
+                    ))
                     .child(
                         self.float_row(uuid, "Gravity Scale", "rb2_gs", grav_scale, 0.05, cx, {
                             let eng = eng.clone();
@@ -2122,117 +2790,550 @@ impl InspectorPanel {
                     .into_any_element()
             }
             "WorldEnvironment" => {
-                let hdr_h = comp.get("hdrHandle").and_then(|v| v.as_u64()).unwrap_or(0);
-                let exposure = json_f32(comp, "exposure", 1.0);
-                let gamma = json_f32(comp, "gamma", 2.2);
-                let ambient = json_f32(comp, "ambient", 0.15);
-                let fog_density = json_f32(comp, "fogDensity", 0.0);
-                let fog_color = json_vec4(comp, "fogColor", [0.5, 0.6, 0.7, 1.0]);
-                let fog_start = json_f32(comp, "fogStart", 10.0);
-                let fog_end = json_f32(comp, "fogEnd", 100.0);
+                let sky_type = json_i32(comp, "skyType", 0).clamp(0, 1);
+                let hdr_h = comp.get("hdrHandle").and_then(Value::as_u64).unwrap_or(0);
+                let atmo = comp.get("atmosphere").unwrap_or(&Value::Null);
+                let vf = comp.get("volumetricFog").unwrap_or(&Value::Null);
+                let vc = comp.get("volumetricClouds").unwrap_or(&Value::Null);
                 let eng = self.engine.clone();
-                let eng_h = self.engine.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(crate::ui::asset_slot::ui_asset_slot(
+                let mut environment_rows = vec![
+                    self.dropdown_row(
+                        uuid,
+                        "Sky Type",
+                        "we_sky_type",
+                        &["HDRI", "Procedural Sky"],
+                        sky_type as usize,
+                        {
+                            let eng = eng.clone();
+                            move |idx, _cx| {
+                                patch_component(
+                                    &eng,
+                                    uuid,
+                                    25,
+                                    serde_json::json!({ "skyType": idx }),
+                                )
+                            }
+                        },
+                    ),
+                    self.bool_row(
+                        "IBL Environment Lighting",
+                        "we_ibl",
+                        json_bool(comp, "enableIBL", true),
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                patch_component(
+                                    &eng,
+                                    uuid,
+                                    25,
+                                    serde_json::json!({ "enableIBL": v }),
+                                )
+                            }
+                        },
+                    ),
+                ];
+                for (label, key, id, default, step, min) in [
+                    ("Exposure", "exposure", "we_exp", 1.0, 0.025, 0.1),
+                    ("Gamma", "gamma", "we_gamma", 2.2, 0.025, 1.4),
+                    ("Ambient", "ambient", "we_ambient", 0.5, 0.025, 0.0),
+                ] {
+                    environment_rows.push(self.float_row(
+                        uuid,
+                        label,
+                        id,
+                        json_f32(comp, key, default),
+                        step,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            let max = if key == "exposure" {
+                                4.0
+                            } else if key == "gamma" {
+                                2.8
+                            } else {
+                                f32::MAX
+                            };
+                            move |v| {
+                                patch_component(
+                                    &eng,
+                                    uuid,
+                                    25,
+                                    serde_json::json!({ (key): v.clamp(min, max) }),
+                                )
+                            }
+                        },
+                    ));
+                }
+                environment_rows.push(self.float_row(
+                    uuid,
+                    "Fog Density",
+                    "we_fog_density",
+                    json_f32(comp, "fogDensity", 0.0),
+                    0.01,
+                    cx,
+                    {
+                        let eng = eng.clone();
+                        move |v| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                25,
+                                serde_json::json!({ "fogDensity": v.max(0.0) }),
+                            )
+                        }
+                    },
+                ));
+                if json_f32(comp, "fogDensity", 0.0) > 0.0 {
+                    environment_rows.push(self.color_row(
+                        "Fog Color",
+                        "we_fog_color",
+                        json_vec4(comp, "fogColor", [0.5, 0.6, 0.7, 1.0]),
+                        true,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                patch_component(
+                                    &eng,
+                                    uuid,
+                                    25,
+                                    serde_json::json!({ "fogColor": v }),
+                                )
+                            }
+                        },
+                    ));
+                    for (label, key, id, default) in [
+                        ("Fog Start", "fogStart", "we_fog_start", 10.0),
+                        ("Fog End", "fogEnd", "we_fog_end", 100.0),
+                    ] {
+                        environment_rows.push(self.float_row(
+                            uuid,
+                            label,
+                            id,
+                            json_f32(comp, key, default),
+                            0.1,
+                            cx,
+                            {
+                                let eng = eng.clone();
+                                move |v| {
+                                    patch_component(
+                                        &eng,
+                                        uuid,
+                                        25,
+                                        serde_json::json!({ (key): v.max(0.0) }),
+                                    )
+                                }
+                            },
+                        ));
+                    }
+                }
+                if sky_type == 0 {
+                    let eng_hdr = eng.clone();
+                    environment_rows.push(crate::ui::asset_slot::ui_asset_slot(
                         format!("{uuid}-we-hdr"),
                         "Environment HDR",
                         hdr_h,
-                        &["Texture", "TextureCube", "Environment"],
+                        &["Texture"],
                         true,
                         &self.engine,
                         &self.overlay,
                         move |h, _| {
-                            eng_h.borrow().component_set_json(
+                            patch_component(
+                                &eng_hdr,
                                 uuid,
                                 25,
-                                &serde_json::json!({ "hdrHandle": h }),
-                            );
+                                serde_json::json!({ "hdrHandle": h }),
+                            )
                         },
-                    ))
-                    .child(
-                        self.float_row(uuid, "Exposure", "we_exp", exposure, 0.02, cx, {
+                    ));
+                }
+                let mut sections = vec![
+                    self.inspector_group(
+                        uuid,
+                        "World Environment",
+                        "we-main",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(environment_rows)
+                            .into_any_element(),
+                        cx,
+                    ),
+                ];
+
+                if sky_type == 1 {
+                    let mut atmosphere_rows = Vec::new();
+                    for (label, key, id, default) in [
+                        (
+                            "Rayleigh Scattering",
+                            "rayleighScattering",
+                            "we_rayleigh",
+                            [5.8, 13.5, 33.1],
+                        ),
+                        ("Mie Scattering", "mieScattering", "we_mie", [3.9, 3.9, 3.9]),
+                        (
+                            "Ground Albedo",
+                            "groundAlbedo",
+                            "we_ground",
+                            [0.3, 0.3, 0.3],
+                        ),
+                    ] {
+                        let v = json_vec3(atmo, key, default);
+                        atmosphere_rows.push(self.color_row(label, id, [v[0], v[1], v[2], 1.0], false, {
+                            let eng = eng.clone();
+                            move |c| patch_component(&eng, uuid, 25, serde_json::json!({ "atmosphere": { (key): [c[0], c[1], c[2]] } }))
+                        }));
+                    }
+                    for (label, key, id, default, step, min, max) in [
+                        (
+                            "Rayleigh Scale Height (km)",
+                            "rayleighDensityH",
+                            "we_rayleigh_h",
+                            8.0,
+                            0.025,
+                            0.1,
+                            50.0,
+                        ),
+                        (
+                            "Mie Scale Height (km)",
+                            "mieDensityH",
+                            "we_mie_h",
+                            1.2,
+                            0.025,
+                            0.1,
+                            20.0,
+                        ),
+                        (
+                            "Mie Anisotropy (g)",
+                            "mieG",
+                            "we_mie_g",
+                            0.76,
+                            0.01,
+                            0.0,
+                            0.99,
+                        ),
+                        (
+                            "Planet Radius (km)",
+                            "planetRadius",
+                            "we_planet_r",
+                            6360.0,
+                            10.0,
+                            100.0,
+                            100000.0,
+                        ),
+                        (
+                            "Atmosphere Radius (km)",
+                            "atmosphereRadius",
+                            "we_atmo_r",
+                            6460.0,
+                            10.0,
+                            100.0,
+                            100000.0,
+                        ),
+                    ] {
+                        atmosphere_rows.push(self.float_row(uuid, label, id, json_f32(atmo, key, default), step, cx, {
+                            let eng = eng.clone();
+                            move |v| patch_component(&eng, uuid, 25, serde_json::json!({ "atmosphere": { (key): v.clamp(min, max) } }))
+                        }));
+                    }
+                    sections.push(
+                        self.inspector_group(
+                            uuid,
+                            "Atmosphere Parameters",
+                            "we-atmosphere",
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .children(atmosphere_rows)
+                                .into_any_element(),
+                            cx,
+                        ),
+                    );
+                }
+
+                let fog_enabled = json_bool(vf, "enabled", false);
+                let mut fog_rows =
+                    vec![
+                        self.bool_row("Enable Volumetric Fog", "we_vfog_enabled", fog_enabled, {
                             let eng = eng.clone();
                             move |v| {
-                                eng.borrow().set_world_environment(
+                                patch_component(
+                                    &eng,
                                     uuid,
-                                    v.max(0.01),
-                                    gamma,
-                                    ambient,
-                                    fog_density,
-                                    fog_color,
-                                    fog_start,
-                                    fog_end,
-                                );
+                                    25,
+                                    serde_json::json!({ "volumetricFog": { "enabled": v } }),
+                                )
                             }
                         }),
-                    )
-                    .child(self.float_row(uuid, "Gamma", "we_gam", gamma, 0.02, cx, {
+                    ];
+                let fog_albedo = json_vec3(vf, "albedo", [0.85, 0.9, 1.0]);
+                fog_rows.push(self.color_row("Fog Albedo", "we_vfog_albedo", [fog_albedo[0], fog_albedo[1], fog_albedo[2], 1.0], false, {
+                    let eng = eng.clone();
+                    move |v| patch_component(&eng, uuid, 25, serde_json::json!({ "volumetricFog": { "albedo": [v[0], v[1], v[2]] } }))
+                }));
+                for (label, key, id, default, step, min, max) in [
+                    (
+                        "Density",
+                        "density",
+                        "we_vfog_density",
+                        0.02,
+                        0.002,
+                        0.0,
+                        1.0,
+                    ),
+                    (
+                        "Scattering",
+                        "scattering",
+                        "we_vfog_scattering",
+                        0.75,
+                        0.02,
+                        0.0,
+                        4.0,
+                    ),
+                    (
+                        "Absorption",
+                        "absorption",
+                        "we_vfog_absorption",
+                        0.15,
+                        0.02,
+                        0.0,
+                        4.0,
+                    ),
+                    (
+                        "Anisotropy (g)",
+                        "anisotropy",
+                        "we_vfog_anisotropy",
+                        0.55,
+                        0.02,
+                        -0.9,
+                        0.9,
+                    ),
+                    (
+                        "Height Falloff",
+                        "heightFalloff",
+                        "we_vfog_falloff",
+                        0.15,
+                        0.01,
+                        0.0,
+                        4.0,
+                    ),
+                    (
+                        "Height Offset",
+                        "heightOffset",
+                        "we_vfog_offset",
+                        0.0,
+                        0.25,
+                        -500.0,
+                        500.0,
+                    ),
+                    (
+                        "Max Distance",
+                        "maxDistance",
+                        "we_vfog_distance",
+                        120.0,
+                        2.0,
+                        10.0,
+                        1000.0,
+                    ),
+                    (
+                        "Light Shaft Intensity",
+                        "lightShaftIntensity",
+                        "we_vfog_shafts",
+                        1.0,
+                        0.05,
+                        0.0,
+                        8.0,
+                    ),
+                    (
+                        "Temporal Blend",
+                        "temporalBlend",
+                        "we_vfog_temporal",
+                        0.85,
+                        0.01,
+                        0.0,
+                        0.98,
+                    ),
+                ] {
+                    fog_rows.push(self.float_row(uuid, label, id, json_f32(vf, key, default), step, cx, {
+                        let eng = eng.clone();
+                        move |v| patch_component(&eng, uuid, 25, serde_json::json!({ "volumetricFog": { (key): v.clamp(min, max) } }))
+                    }));
+                }
+                sections.push(
+                    self.inspector_group(
+                        uuid,
+                        "Volumetric Fog & Light Shafts",
+                        "we-volumetric-fog",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(fog_rows)
+                            .into_any_element(),
+                        cx,
+                    ),
+                );
+
+                let cloud_enabled = json_bool(vc, "enabled", false);
+                let mut cloud_rows = vec![self.bool_row(
+                    "Enable Volumetric Clouds",
+                    "we_cloud_enabled",
+                    cloud_enabled,
+                    {
                         let eng = eng.clone();
                         move |v| {
-                            eng.borrow().set_world_environment(
+                            patch_component(
+                                &eng,
                                 uuid,
-                                exposure,
-                                v.max(0.1),
-                                ambient,
-                                fog_density,
-                                fog_color,
-                                fog_start,
-                                fog_end,
-                            );
+                                25,
+                                serde_json::json!({ "volumetricClouds": { "enabled": v } }),
+                            )
                         }
-                    }))
-                    .child(
-                        self.float_row(uuid, "Ambient", "we_amb", ambient, 0.01, cx, {
-                            let eng = eng.clone();
-                            move |v| {
-                                eng.borrow().set_world_environment(
-                                    uuid,
-                                    exposure,
-                                    gamma,
-                                    v.max(0.0),
-                                    fog_density,
-                                    fog_color,
-                                    fog_start,
-                                    fog_end,
-                                );
-                            }
-                        }),
-                    )
-                    .child(
-                        self.float_row(uuid, "Fog Density", "we_fg", fog_density, 0.005, cx, {
-                            let eng = eng.clone();
-                            move |v| {
-                                eng.borrow().set_world_environment(
-                                    uuid,
-                                    exposure,
-                                    gamma,
-                                    ambient,
-                                    v.max(0.0),
-                                    fog_color,
-                                    fog_start,
-                                    fog_end,
-                                );
-                            }
-                        }),
-                    )
-                    .child(self.color_row("Fog Color", "we_fgc", fog_color, false, {
+                    },
+                )];
+                let cloud_color = json_vec3(vc, "cloudColor", [1.0, 0.98, 0.95]);
+                cloud_rows.push(self.color_row("Cloud Color", "we_cloud_color", [cloud_color[0], cloud_color[1], cloud_color[2], 1.0], false, {
+                    let eng = eng.clone();
+                    move |v| patch_component(&eng, uuid, 25, serde_json::json!({ "volumetricClouds": { "cloudColor": [v[0], v[1], v[2]] } }))
+                }));
+                for (label, key, id, default, step, min, max) in [
+                    (
+                        "Coverage",
+                        "coverage",
+                        "we_cloud_coverage",
+                        0.52,
+                        0.01,
+                        0.0,
+                        1.0,
+                    ),
+                    (
+                        "Density",
+                        "density",
+                        "we_cloud_density",
+                        0.045,
+                        0.002,
+                        0.0,
+                        0.5,
+                    ),
+                    (
+                        "Bottom Altitude",
+                        "cloudBottomAltitude",
+                        "we_cloud_bottom",
+                        180.0,
+                        5.0,
+                        10.0,
+                        5000.0,
+                    ),
+                    (
+                        "Top Altitude",
+                        "cloudTopAltitude",
+                        "we_cloud_top",
+                        520.0,
+                        5.0,
+                        50.0,
+                        10000.0,
+                    ),
+                    (
+                        "Scale",
+                        "scale",
+                        "we_cloud_scale",
+                        0.0012,
+                        0.0001,
+                        0.0001,
+                        0.02,
+                    ),
+                    (
+                        "Detail Scale",
+                        "detailScale",
+                        "we_cloud_detail",
+                        0.0065,
+                        0.0005,
+                        0.0005,
+                        0.05,
+                    ),
+                    (
+                        "Wind Speed",
+                        "windSpeed",
+                        "we_cloud_wind_speed",
+                        8.0,
+                        0.25,
+                        0.0,
+                        100.0,
+                    ),
+                    (
+                        "Silver Lining",
+                        "silverLiningIntensity",
+                        "we_cloud_silver",
+                        1.4,
+                        0.05,
+                        0.0,
+                        5.0,
+                    ),
+                    (
+                        "Ambient Intensity",
+                        "ambientIntensity",
+                        "we_cloud_ambient",
+                        0.35,
+                        0.02,
+                        0.0,
+                        2.0,
+                    ),
+                    (
+                        "Max Distance",
+                        "maxDistance",
+                        "we_cloud_distance",
+                        12000.0,
+                        100.0,
+                        500.0,
+                        50000.0,
+                    ),
+                    (
+                        "Temporal Blend",
+                        "temporalBlend",
+                        "we_cloud_temporal",
+                        0.8,
+                        0.01,
+                        0.0,
+                        0.95,
+                    ),
+                ] {
+                    cloud_rows.push(self.float_row(uuid, label, id, json_f32(vc, key, default), step, cx, {
                         let eng = eng.clone();
-                        move |c| {
-                            eng.borrow().set_world_environment(
-                                uuid,
-                                exposure,
-                                gamma,
-                                ambient,
-                                fog_density,
-                                c,
-                                fog_start,
-                                fog_end,
-                            );
+                        move |v| patch_component(&eng, uuid, 25, serde_json::json!({ "volumetricClouds": { (key): v.clamp(min, max) } }))
+                    }));
+                }
+                let wind = json_vec2(vc, "windDirection", [1.0, 0.25]);
+                for (label, axis, value) in [("Wind Dir X", 0, wind[0]), ("Wind Dir Z", 1, wind[1])]
+                {
+                    cloud_rows.push(self.float_row(uuid, label, if axis == 0 { "we_cloud_wind_x" } else { "we_cloud_wind_z" }, value, 0.05, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            let mut direction = wind;
+                            direction[axis] = v.clamp(-1.0, 1.0);
+                            patch_component(&eng, uuid, 25, serde_json::json!({ "volumetricClouds": { "windDirection": direction } }));
                         }
-                    }))
+                    }));
+                }
+                sections.push(
+                    self.inspector_group(
+                        uuid,
+                        "Volumetric Clouds",
+                        "we-volumetric-clouds",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(cloud_rows)
+                            .into_any_element(),
+                        cx,
+                    ),
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .children(sections)
                     .into_any_element()
             }
             "LuaScript" => {
@@ -2308,6 +3409,38 @@ impl InspectorPanel {
                 }
             }
         }
+    }
+
+    fn inspector_group(
+        &self,
+        uuid: u64,
+        title: &'static str,
+        key: &'static str,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let collapse_key = format!("{uuid}:group:{key}");
+        let collapsed = self.collapsed_components.contains(&collapse_key);
+        let view = cx.entity().clone();
+        let toggle_key = collapse_key;
+        collapsible_card(
+            format!("inspector-group-{uuid}-{key}"),
+            title,
+            Icon::Layers,
+            ACCENT_CAMERA,
+            true,
+            collapsed,
+            move |_, cx| {
+                view.update(cx, |panel, cx| {
+                    if !panel.collapsed_components.remove(&toggle_key) {
+                        panel.collapsed_components.insert(toggle_key.clone());
+                    }
+                    cx.notify();
+                });
+            },
+            None,
+            body,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2728,6 +3861,66 @@ impl InspectorPanel {
             .into_any_element()
     }
 
+    fn dropdown_row(
+        &self,
+        uuid: u64,
+        label: &'static str,
+        id: &'static str,
+        options: &'static [&'static str],
+        selected: usize,
+        apply: impl Fn(usize, &mut App) + 'static,
+    ) -> AnyElement {
+        let selected = selected.min(options.len().saturating_sub(1));
+        let trigger_key = format!("inspector-dropdown-{uuid}-{id}");
+        let trigger_bounds = self.dropdown_trigger_bounds.clone();
+        let overlay = self.overlay.clone();
+        let apply = Rc::new(apply);
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(label),
+            )
+            .child(
+                ui_combo_box(
+                    format!("{trigger_key}-button"),
+                    options.get(selected).copied().unwrap_or_default(),
+                    None,
+                    false,
+                    Some(144.0),
+                    trigger_key.clone(),
+                    trigger_bounds.clone(),
+                )
+                .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                    let bounds = get_trigger_bounds(&trigger_bounds, &trigger_key, ev.position());
+                    let items: Vec<MenuItem> = options
+                        .iter()
+                        .enumerate()
+                        .map(|(index, option)| {
+                            let apply = apply.clone();
+                            MenuItem::toggle(*option, index == selected, move |_, cx| {
+                                apply(index, cx);
+                                notify_scene_views(cx);
+                            })
+                        })
+                        .collect();
+                    overlay.borrow_mut().open_anchored_menu(
+                        bounds,
+                        PopoverPlacement::BottomStart,
+                        items,
+                    );
+                    notify_overlay_views(cx);
+                }),
+            )
+            .into_any_element()
+    }
+
     fn cycle_row(
         &self,
         label: &'static str,
@@ -2809,6 +4002,17 @@ fn kv_row(key: impl Into<String>, val: impl Into<String>) -> AnyElement {
         .child(div().text_color(c(TEXT_MUTED)).child(key))
         .child(div().text_color(c(TEXT_SECONDARY)).truncate().child(val))
         .into_any_element()
+}
+
+fn patch_component(
+    engine: &Rc<RefCell<EngineBridge>>,
+    uuid: u64,
+    component_type: i32,
+    patch: Value,
+) {
+    engine
+        .borrow()
+        .component_set_json(uuid, component_type, &patch);
 }
 
 fn json_f32(comp: &Value, key: &str, default: f32) -> f32 {

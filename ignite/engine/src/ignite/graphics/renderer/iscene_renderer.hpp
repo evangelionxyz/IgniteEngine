@@ -43,7 +43,7 @@ namespace ignite
         Low = 0,
         Medium = 1,
         High = 2,
-        Ultra = 3
+        Ultra = 3,
     };
 
     inline const char *AOModeToString(AOMode mode)
@@ -135,6 +135,7 @@ namespace ignite
         TAAProperties taaProperties;   // Current-frame weight; lower is smoother, higher is more responsive
         MSAAProperties msaaProperties; // Requested MSAA sample count for compatible render paths
         FXAAProperties fxaaProperties; // Tunable FXAA quality/threshold parameters
+        UpscalingMode upscalingMode = UpscalingMode::Off;
         float renderScale = 1.0f;
 
         GraphicsScalability scalability;
