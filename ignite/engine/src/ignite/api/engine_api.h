@@ -63,10 +63,30 @@ IGN_API const char *Ignite_Project_GetAssetDirectory();
 // ======================================
 // Asset Manager API
 // ======================================
+struct IgniteAssetRegistrySnapshot;
+
+struct IgniteAssetRegistryEntry
+{
+    uint64_t handle;
+    uint32_t assetType;
+    uint32_t loaded;
+    uint32_t pathLength;
+};
+
+static_assert(sizeof(IgniteAssetRegistryEntry) == 24, "Unexpected asset registry entry ABI layout");
+
 IGN_API uint32_t Ignite_AssetManager_GetAssetCount();
-// Reconciles the active project registry with disk, then syncs native state.
+IGN_API uint64_t Ignite_AssetManager_GetAssetRegistryRevision();
+// Reconciles the active project registry with disk and refreshes native state.
 IGN_API void Ignite_AssetManager_Refresh();
-IGN_API void Ignite_AssetManager_SyncFromRust();
+IGN_API IgniteAssetRegistrySnapshot *Ignite_AssetRegistry_CreateSnapshot();
+IGN_API void Ignite_AssetRegistry_DestroySnapshot(IgniteAssetRegistrySnapshot *snapshot);
+IGN_API uint64_t Ignite_AssetRegistry_GetSnapshotRevision(const IgniteAssetRegistrySnapshot *snapshot);
+IGN_API uint32_t Ignite_AssetRegistry_GetSnapshotCount(const IgniteAssetRegistrySnapshot *snapshot);
+IGN_API bool Ignite_AssetRegistry_GetSnapshotEntry(
+    const IgniteAssetRegistrySnapshot *snapshot, uint32_t index, IgniteAssetRegistryEntry *outEntry);
+IGN_API bool Ignite_AssetRegistry_CopySnapshotPath(
+    const IgniteAssetRegistrySnapshot *snapshot, uint32_t index, char *outPath, uint32_t outCapacity);
 
 // ======================================
 // Editor Camera API
@@ -286,7 +306,6 @@ IGN_API float       Ignite_Engine_GetLastFPS();
 IGN_API const char *Ignite_Project_GetSettingsJson();
 IGN_API bool        Ignite_Project_SetSettingsJson(const char *json);
 IGN_API bool        Ignite_Project_SetDefaultScene(uint64_t handle);
-IGN_API const char *Ignite_AssetRegistry_ListJson();
 IGN_API const char *Ignite_Network_GetStatsJson();
 IGN_API const char *Ignite_Network_GetChatJson();
 IGN_API bool        Ignite_Network_Connect(const char *host, uint16_t port);

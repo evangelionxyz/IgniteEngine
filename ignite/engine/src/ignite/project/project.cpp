@@ -380,8 +380,7 @@ R"(<Project>
             }
         }
 
-        // Remove through AssetManager so the authoritative Rust registry and the
-        // native path lookup are both updated, rather than erasing only the mirror.
+        // Remove through AssetManager so both the registry and path index stay in sync.
         for (const auto &[handle, metadata] : invalidRegistry)
         {
             (void)metadata;
@@ -717,8 +716,6 @@ R"(<Project>
             }
             LOG_WARN("[Project] Deserializing Asset Registries took {}s", timer.Elapsed());
             timer.Reset();
-
-            assetManager->SyncFromRust();
         }
 
         return project;

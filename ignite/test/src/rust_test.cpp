@@ -2,6 +2,7 @@
 
 
 #include "ignite/core/rust.hpp"
+#include "ignite/asset/asset_manager.hpp"
 
 
 
@@ -56,43 +57,15 @@ TEST(RustInterop, EngineLifecycle)
     EXPECT_TRUE(::ignite::rust::Core::IsInitialized());
 }
 
-TEST(RustInterop, AssetHandleAndTypes)
+TEST(AssetTypes, NativeConversions)
 {
-    // Test Rust AssetHandle creation and validation
-    uint64_t nullHandle = ::ignite::rust::Asset::CreateHandle(0);
-    EXPECT_EQ(nullHandle, 0u);
-    EXPECT_FALSE(::ignite::rust::Asset::IsHandleValid(nullHandle));
-
-    uint64_t validHandle = ::ignite::rust::Asset::CreateHandle(0x123456789ABCDEF0ULL);
-    EXPECT_EQ(validHandle, 0x123456789ABCDEF0ULL);
-    EXPECT_TRUE(::ignite::rust::Asset::IsHandleValid(validHandle));
-
-    // Test Rust AssetType enum to string FFI conversion
-    const char *textureStr = ::ignite::rust::Asset::TypeToString(Ignite_AssetType::Texture);
-    ASSERT_NE(textureStr, nullptr);
-    EXPECT_STREQ(textureStr, "Texture");
-
-    const char *sceneStr = ::ignite::rust::Asset::TypeToString(Ignite_AssetType::Scene);
-    ASSERT_NE(sceneStr, nullptr);
-    EXPECT_STREQ(sceneStr, "Scene");
-
-    const char *meshStr = ::ignite::rust::Asset::TypeToString(Ignite_AssetType::Mesh);
-    ASSERT_NE(meshStr, nullptr);
-    EXPECT_STREQ(meshStr, "Mesh");
-
-    const char *prefabStr = ::ignite::rust::Asset::TypeToString(Ignite_AssetType::Prefab);
-    ASSERT_NE(prefabStr, nullptr);
-    EXPECT_STREQ(prefabStr, "Prefab");
-
-    const char *terrainStr = ::ignite::rust::Asset::TypeToString(Ignite_AssetType::Terrain);
-    ASSERT_NE(terrainStr, nullptr);
-    EXPECT_STREQ(terrainStr, "Terrain");
-
-    // Test reverse string to Ignite_AssetType
-    EXPECT_EQ(::ignite::rust::Asset::TypeFromString("Texture"), Ignite_AssetType::Texture);
-    EXPECT_EQ(::ignite::rust::Asset::TypeFromString("Scene"), Ignite_AssetType::Scene);
-    EXPECT_EQ(::ignite::rust::Asset::TypeFromString("Terrain"), Ignite_AssetType::Terrain);
-    EXPECT_EQ(::ignite::rust::Asset::TypeFromString("NonExistent"), Ignite_AssetType::Invalid);
+    EXPECT_EQ(::ignite::AssetTypeToString(::ignite::AssetType::Texture), "Texture");
+    EXPECT_EQ(::ignite::AssetTypeToString(::ignite::AssetType::Scene), "Scene");
+    EXPECT_EQ(::ignite::AssetTypeToString(::ignite::AssetType::Terrain), "Terrain");
+    EXPECT_EQ(::ignite::AssetTypeFromString("Texture"), ::ignite::AssetType::Texture);
+    EXPECT_EQ(::ignite::AssetTypeFromString("Scene"), ::ignite::AssetType::Scene);
+    EXPECT_EQ(::ignite::AssetTypeFromString("Terrain"), ::ignite::AssetType::Terrain);
+    EXPECT_EQ(::ignite::AssetTypeFromString("NonExistent"), ::ignite::AssetType::Invalid);
 }
 
 TEST(RustInterop, UUIDPrimitives)
@@ -248,32 +221,31 @@ TEST(RustInterop, Phase1SignalBus)
 }
 
 // -------------------------------------------------
-// Phase 2: Asset System & Pinning FFI Tests
+// C++-Owned Asset Registry Tests
 // -------------------------------------------------
 
-TEST(RustInterop, Phase2AssetRegistryAndMetadata)
+TEST(AssetManager, OwnsRegistryMetadata)
 {
-    const uint64_t handle = 0xABCD12345678ULL;
-    const char* path = "Assets/Textures/player.png";
+    ::ignite::AssetManager manager;
+    const ::ignite::AssetHandle handle(0xABCD12345678ULL);
+    ::ignite::AssetMetaData metadata;
+    metadata.filepath = "Assets/Textures/player.png";
+    metadata.type = ::ignite::AssetType::Texture;
 
-    // Assign metadata in Rust asset registry
-    IgniteResult assignRes = ::ignite::rust::Asset::AssignMetadata(handle, path, Ignite_AssetType::Texture);
-    EXPECT_EQ(assignRes, IgniteResult_Ok);
+    const uint64_t initialRevision = manager.GetAssetRegistryRevision();
+    manager.AssignMetaData(handle, metadata);
 
-    // Retrieve metadata
-    char outBuf[128] = {0};
-    Ignite_AssetType outType = Ignite_AssetType::Invalid;
-    IgniteResult getRes = ::ignite::rust::Asset::GetMetadata(handle, outBuf, sizeof(outBuf), &outType);
-    EXPECT_EQ(getRes, IgniteResult_Ok);
-    EXPECT_STREQ(outBuf, path);
-    EXPECT_EQ(outType, Ignite_AssetType::Texture);
+    const auto snapshot = manager.GetAssetRegistrySnapshot();
+    ASSERT_EQ(snapshot.entries.size(), 1u);
+    EXPECT_EQ(snapshot.entries.front().handle, handle);
+    EXPECT_EQ(snapshot.entries.front().filepath, "Assets/Textures/player.png");
+    EXPECT_EQ(snapshot.entries.front().type, ::ignite::AssetType::Texture);
+    EXPECT_GT(snapshot.revision, initialRevision);
+    EXPECT_TRUE(manager.IsAssetHandleValid(handle));
 
-    // Remove metadata
-    IgniteResult removeRes = ::ignite::rust::Asset::RemoveMetadata(handle);
-    EXPECT_EQ(removeRes, IgniteResult_Ok);
-
-    // Get after remove should return ErrNotFound
-    EXPECT_EQ(::ignite::rust::Asset::GetMetadata(handle, outBuf, sizeof(outBuf), &outType), IgniteResult_ErrNotFound);
+    manager.RemoveAsset(handle);
+    EXPECT_EQ(manager.GetAssetRegistryCount(), 0u);
+    EXPECT_FALSE(manager.IsAssetHandleValid(handle));
 }
 
 

@@ -1,12 +1,10 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
 pub mod asset;
-pub mod asset_manager;
 pub mod asset_types;
 pub mod uuid;
 
 pub use asset::*;
-pub use asset_manager::*;
 pub use asset_types::*;
 pub use uuid::*;
 
@@ -28,11 +26,5 @@ mod tests {
         assert_eq!(AssetType::Texture.as_str(), "Texture");
         assert_eq!(AssetType::Scene.as_str(), "Scene");
         assert_eq!(AssetType::Prefab.as_str(), "Prefab");
-    }
-
-    #[test]
-    fn test_asset_manager_creation() {
-        let manager = AssetManager::new();
-        assert!(manager.asset_registry.is_empty());
     }
 }

@@ -23,7 +23,7 @@ namespace ignite::rust
         {
             return ::Ignite_Rust_Serialize_Metadata_Binary(handle, path, type, out_handle, out_ptr, out_len);
         }
-        static size_t LoadAssetRegistryFile(const char *path) { return ::Ignite_Rust_Load_Asset_Registry_File(path); }
+
         static uint64_t LoadSceneFile(const char *path) { return ::Ignite_Rust_Scene_Load_File(path); }
         static uint32_t GetSceneVersion(uint64_t handle) { return ::Ignite_Rust_Scene_Get_Version(handle); }
         static size_t GetSceneEntityCount(uint64_t handle) { return ::Ignite_Rust_Scene_Get_Entity_Count(handle); }

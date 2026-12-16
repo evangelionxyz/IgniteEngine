@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
 use crate::asset::{AssetMetaData, AssetType};
-use crate::ffi::asset_manager_ffi::Ignite_Rust_Asset_Assign_Metadata;
+
 use crate::ffi::log_ffi::{IgniteLogLevel, log_internal};
 use crate::ffi::result_ffi::IgniteResult;
 use crate::serial;
 use std::collections::HashMap;
 use std::ffi::CStr;
-use std::fs;
+
 use std::os::raw::c_char;
 use std::sync::Mutex;
 
@@ -126,71 +126,6 @@ pub extern "C" fn Ignite_Rust_Serialize_Metadata_Binary(
                 IgniteResult::Ok
             }
             Err(_) => IgniteResult::ErrOperationFailed,
-        }
-    }
-}
-
-/// Loads and parses an `.ixreg` YAML asset registry file in Rust,
-/// registering all deserialized metadata directly into the Rust AssetManager!
-#[unsafe(no_mangle)]
-pub extern "C" fn Ignite_Rust_Load_Asset_Registry_File(file_path_ptr: *const c_char) -> usize {
-    if file_path_ptr.is_null() {
-        return 0;
-    }
-    unsafe {
-        let file_path = match CStr::from_ptr(file_path_ptr).to_str() {
-            Ok(s) => s,
-            Err(_) => return 0,
-        };
-        let yaml_str = match fs::read_to_string(file_path) {
-            Ok(s) => s,
-            Err(e) => {
-                log_internal(
-                    IgniteLogLevel::Warn,
-                    &format!(
-                        "[Rust Serializer] Failed to read asset registry file '{}': {}",
-                        file_path, e
-                    ),
-                );
-                return 0;
-            }
-        };
-        match serial::AssetRegistryFile::from_yaml(&yaml_str) {
-            Ok(reg_file) => {
-                let mut count = 0;
-                for item in reg_file.registry.assets {
-                    let path_c = match std::ffi::CString::new(item.filepath) {
-                        Ok(c) => c,
-                        Err(_) => continue,
-                    };
-                    if Ignite_Rust_Asset_Assign_Metadata(
-                        item.handle.into(),
-                        path_c.as_ptr(),
-                        item.asset_type,
-                    ) == IgniteResult::Ok
-                    {
-                        count += 1;
-                    }
-                }
-                log_internal(
-                    IgniteLogLevel::Info,
-                    &format!(
-                        "[Rust Serializer] Successfully loaded {} asset entries from '{}'",
-                        count, file_path
-                    ),
-                );
-                count
-            }
-            Err(err) => {
-                log_internal(
-                    IgniteLogLevel::Error,
-                    &format!(
-                        "[Rust Serializer] YAML parse error in '{}': {}",
-                        file_path, err
-                    ),
-                );
-                0
-            }
         }
     }
 }

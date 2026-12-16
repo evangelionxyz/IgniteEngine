@@ -14,6 +14,8 @@
 #include <stddef.h>
 
 #include <string>
+#include <string_view>
+#include <array>
 #include <map>
 #include <filesystem>
 
@@ -116,64 +118,34 @@ typedef Ignite_AssetType AssetType_RS;
 
 #endif
 
-// Matching Rust AssetState enum values
-typedef enum AssetState_RS
-{
-    AssetState_RS_Unloaded = 0,
-    AssetState_RS_Queued = 1,
-    AssetState_RS_Loading = 2,
-    AssetState_RS_Ready = 3,
-    AssetState_RS_Dirty = 4,
-    AssetState_RS_Unloading = 5,
-} AssetState_RS;
-
-typedef AssetState_RS Ignite_AssetState;
-
-// FFI struct for bulk snapshot copy
-typedef struct IgniteAssetRegistryEntryFFI
-{
-    uint64_t handle;
-    Ignite_AssetType asset_type;
-    char filepath[260];
-} IgniteAssetRegistryEntryFFI;
 
 #ifdef __cplusplus
-namespace ignite::rust
-{
-    class Asset
-    {
-    public:
-        static uint64_t CreateHandle(uint64_t id);
-        static bool IsHandleValid(uint64_t handle);
-        static const char *TypeToString(Ignite_AssetType type);
-        static Ignite_AssetType TypeFromString(const char *type_str);
-        static IgniteResult AssignMetadata(uint64_t handle, const char *path, Ignite_AssetType type);
-        static IgniteResult GetMetadata(uint64_t handle, char *path, size_t max_len, Ignite_AssetType *type);
-        static IgniteResult RemoveMetadata(uint64_t handle);
-        static uint64_t GetRegistryVersion();
-        static size_t GetRegistryCount();
-        static size_t GetRegistrySnapshot(IgniteAssetRegistryEntryFFI *entries, size_t max_count);
-        static IgniteResult RequestImport(uint64_t handle);
-        static size_t PollImportRequests(uint64_t *handles, size_t max_count);
-        static IgniteResult MarkReady(uint64_t handle);
-        static Ignite_AssetState GetState(uint64_t handle);
-        static IgniteResult SetState(uint64_t handle, Ignite_AssetState state);
-    };
-}
-
 namespace ignite
 {
-    class Project;
+    inline constexpr std::array<std::string_view, 38> kAssetTypeNames = {
+        "Invalid", "Metadata", "Auto", "Audio", "ScriptableObject", "AudioMixer",
+        "SoundCue", "Model", "Project", "Texture", "SpriteSheet", "Shader",
+        "Material", "Font", "TextureCube", "SkeletalAnimation", "AnimationMontage",
+        "BlendSpace", "LocomotionController", "Environment", "Anim2D", "Skeleton",
+        "Mesh", "StaticMesh", "SkeletalMesh", "InputMapping", "Scene", "Widget",
+        "AnimatorController", "Material2D", "Animation2D", "AnimatorController2D",
+        "Prefab", "Terrain", "LuaScript", "World", "RmlDocument", "RmlStyleSheet",
+    };
 
     static inline std::string AssetTypeToString(AssetType type)
     {
-        const char *str = rust::Asset::TypeToString(type);
-        return str ? std::string(str) : "Invalid";
+        const auto index = static_cast<uint32_t>(type);
+        return index < kAssetTypeNames.size() ? std::string(kAssetTypeNames[index]) : "Invalid";
     }
 
     static inline AssetType AssetTypeFromString(const std::string &typeStr)
     {
-        return rust::Asset::TypeFromString(typeStr.c_str());
+        for (uint32_t index = 0; index < kAssetTypeNames.size(); ++index)
+        {
+            if (kAssetTypeNames[index] == typeStr)
+                return static_cast<AssetType>(index);
+        }
+        return AssetType::Invalid;
     }
 
     static inline std::map<std::string, AssetType> s_AssetExtensionMap =
@@ -277,6 +249,8 @@ namespace ignite
         return AssetType::Invalid;
     }
 
+    class Project;
+
     struct AssetResolveKey
     {
         Project *project = nullptr;
@@ -308,10 +282,6 @@ namespace ignite
         AssetType type = AssetType::Invalid;
     };
 }
-#endif
-
-#ifdef __cplusplus
-#include "ignite/core/rust/asset.hpp"
 #endif
 
 #endif // IGN_CORE_ASSET_TYPES_HPP

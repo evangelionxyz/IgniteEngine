@@ -36,6 +36,20 @@ namespace ignite
 
     using AssetRegistry = std::map<AssetHandle, AssetMetaData>;
 
+    struct AssetRegistrySnapshotEntry
+    {
+        AssetHandle handle = AssetHandle(0);
+        AssetType type = AssetType::Invalid;
+        bool loaded = false;
+        std::string filepath;
+    };
+
+    struct AssetRegistrySnapshotData
+    {
+        uint64_t revision = 0;
+        std::vector<AssetRegistrySnapshotEntry> entries;
+    };
+
     struct AssetStatus
     {
         AssetState state = AssetState::Unloaded;
@@ -64,7 +78,9 @@ namespace ignite
         void Reset();
 
         void SetActiveProject(const Ref<Project> &project);
-        void SyncFromRust();
+        uint32_t GetAssetRegistryCount() const;
+        uint64_t GetAssetRegistryRevision() const;
+        AssetRegistrySnapshotData GetAssetRegistrySnapshot() const;
 
         Ref<Asset> Import(AssetHandle handle, const AssetMetaData &metadata, bool cacheResult = true);
 
@@ -247,7 +263,7 @@ namespace ignite
         std::queue<std::function<bool()>> m_OnChangeCallbacks;
 
         SignalToken m_AssetChangeToken = kInvalidSignalToken;
-        uint64_t m_LastSyncedRustVersion = 0;
+        std::atomic<uint64_t> m_AssetRegistryRevision{ 1 };
 
         mutable std::mutex m_WatchMutex;
         std::atomic<bool> m_AssetRegistryRefreshPending{ false };

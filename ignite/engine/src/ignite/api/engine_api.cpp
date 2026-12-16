@@ -55,6 +55,7 @@
 #include <imgui.h>
 #include <unordered_set>
 #include <vector>
+#include <cstring>
 
 static ignite::NativeEmbeddedApp *s_EmbeddedApp = nullptr;
 static bool s_HasLastInjectedMouse = false;
@@ -72,6 +73,11 @@ static std::string s_UndoNameBuffer;
 static std::string s_RedoNameBuffer;
 static std::string s_JsonResultBuffer;
 static std::string s_PrefabPathBuffer;
+
+struct IgniteAssetRegistrySnapshot
+{
+    ignite::AssetRegistrySnapshotData data;
+};
 
 namespace helper
 {
@@ -378,9 +384,14 @@ IGN_API const char *Ignite_Project_GetAssetDirectory()
 IGN_API uint32_t Ignite_AssetManager_GetAssetCount()
 {
     if (auto am = ignite::AssetManager::GetInstance())
-    {
-        return static_cast<uint32_t>(am->GetAssetAssetRegistry().size());
-    }
+        return am->GetAssetRegistryCount();
+    return 0;
+}
+
+IGN_API uint64_t Ignite_AssetManager_GetAssetRegistryRevision()
+{
+    if (auto am = ignite::AssetManager::GetInstance())
+        return am->GetAssetRegistryRevision();
     return 0;
 }
 
@@ -389,19 +400,66 @@ IGN_API void Ignite_AssetManager_Refresh()
     if (auto am = ignite::AssetManager::GetInstance())
     {
         if (auto project = ignite::Project::GetActive())
-        {
             project->ValidateAssetRegistry();
-        }
-        am->SyncFromRust();
     }
 }
 
-IGN_API void Ignite_AssetManager_SyncFromRust()
+IGN_API IgniteAssetRegistrySnapshot *Ignite_AssetRegistry_CreateSnapshot()
 {
-    if (auto am = ignite::AssetManager::GetInstance())
-    {
-        am->SyncFromRust();
-    }
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!am)
+        return nullptr;
+
+    auto *snapshot = new IgniteAssetRegistrySnapshot();
+    snapshot->data = am->GetAssetRegistrySnapshot();
+    return snapshot;
+}
+
+IGN_API void Ignite_AssetRegistry_DestroySnapshot(IgniteAssetRegistrySnapshot *snapshot)
+{
+    delete snapshot;
+}
+
+IGN_API uint64_t Ignite_AssetRegistry_GetSnapshotRevision(const IgniteAssetRegistrySnapshot *snapshot)
+{
+    return snapshot ? snapshot->data.revision : 0;
+}
+
+IGN_API uint32_t Ignite_AssetRegistry_GetSnapshotCount(const IgniteAssetRegistrySnapshot *snapshot)
+{
+    return snapshot ? static_cast<uint32_t>(snapshot->data.entries.size()) : 0;
+}
+
+IGN_API bool Ignite_AssetRegistry_GetSnapshotEntry(
+    const IgniteAssetRegistrySnapshot *snapshot, uint32_t index, IgniteAssetRegistryEntry *outEntry)
+{
+    if (!snapshot || !outEntry || index >= snapshot->data.entries.size())
+        return false;
+
+    const auto &entry = snapshot->data.entries[index];
+    if (entry.filepath.size() > UINT32_MAX)
+        return false;
+
+    outEntry->handle = static_cast<uint64_t>(entry.handle);
+    outEntry->assetType = static_cast<uint32_t>(entry.type);
+    outEntry->loaded = entry.loaded ? 1u : 0u;
+    outEntry->pathLength = static_cast<uint32_t>(entry.filepath.size());
+    return true;
+}
+
+IGN_API bool Ignite_AssetRegistry_CopySnapshotPath(
+    const IgniteAssetRegistrySnapshot *snapshot, uint32_t index, char *outPath, uint32_t outCapacity)
+{
+    if (!snapshot || !outPath || index >= snapshot->data.entries.size())
+        return false;
+
+    const std::string &path = snapshot->data.entries[index].filepath;
+    if (path.size() >= outCapacity)
+        return false;
+
+    std::memcpy(outPath, path.data(), path.size());
+    outPath[path.size()] = '\0';
+    return true;
 }
 
 // ======================================
@@ -3008,29 +3066,6 @@ IGN_API bool Ignite_Project_SetDefaultScene(uint64_t handle)
     return true;
 }
 
-IGN_API const char *Ignite_AssetRegistry_ListJson()
-{
-    auto *am = ignite::AssetManager::GetInstance();
-    if (!am)
-    {
-        s_JsonResultBuffer = "[]";
-        return s_JsonResultBuffer.c_str();
-    }
-    Json arr = Json::array();
-    for (const auto &[handle, meta] : am->GetAssetAssetRegistry())
-    {
-        const auto st = am->GetAssetStatus(handle);
-        arr.push_back({
-            { "handle", static_cast<uint64_t>(handle) },
-            { "path", meta.filepath.generic_string() },
-            { "type", ignite::AssetTypeToString(meta.type) },
-            { "state", static_cast<int>(st.state) },
-            { "loaded", am->IsAssetLoaded(handle) }
-        });
-    }
-    s_JsonResultBuffer = arr.dump();
-    return s_JsonResultBuffer.c_str();
-}
 
 IGN_API const char *Ignite_Network_GetStatsJson()
 {

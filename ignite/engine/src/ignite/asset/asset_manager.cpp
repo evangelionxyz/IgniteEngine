@@ -26,7 +26,6 @@
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/serial.hpp"
 #include "ignite/core/core.hpp"
-#include "ignite/core/rust.hpp"
 #ifndef IGN_PLATFORM_ANDROID
 #include <fbxsdk.h>
 #endif
@@ -59,11 +58,17 @@ namespace ignite
             return key;
         }
 
-        std::string ToLowerAscii(std::string s)
+        std::string PathToUtf8(const std::filesystem::path &path)
         {
-            std::transform(s.begin(), s.end(), s.begin(),
+            const std::u8string utf8Path = path.generic_u8string();
+            return std::string(reinterpret_cast<const char *>(utf8Path.data()), utf8Path.size());
+        }
+
+        std::string ToLowerAscii(std::string value)
+        {
+            std::transform(value.begin(), value.end(), value.begin(),
                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            return s;
+            return value;
         }
 
         bool ShouldIgnoreWatchedPath(const std::filesystem::path &path)
@@ -202,6 +207,7 @@ namespace ignite
             oldAssetRecords.swap(m_AssetRecords);
             oldAssetRegistry.swap(m_AssetRegistry);
             m_AssetHandleByPath.clear();
+            m_AssetRegistryRevision.fetch_add(1, std::memory_order_release);
         }
 
         for (auto &[h, rec] : oldAssetRecords)
@@ -221,7 +227,6 @@ namespace ignite
             std::lock_guard<std::mutex> projectLock(m_ProjectMutex);
             m_Project.reset();
         }
-        m_LastSyncedRustVersion = 0;
     }
 
     void AssetManager::SetActiveProject(const Ref<Project> &project)
@@ -239,6 +244,37 @@ namespace ignite
         {
             StartProjectAssetWatchers(project);
         }
+    }
+
+    uint32_t AssetManager::GetAssetRegistryCount() const
+    {
+        std::unique_lock lock(m_AssetMutex);
+        return static_cast<uint32_t>(m_AssetRegistry.size());
+    }
+
+    uint64_t AssetManager::GetAssetRegistryRevision() const
+    {
+        return m_AssetRegistryRevision.load(std::memory_order_acquire);
+    }
+
+    AssetRegistrySnapshotData AssetManager::GetAssetRegistrySnapshot() const
+    {
+        AssetRegistrySnapshotData snapshot;
+        std::unique_lock lock(m_AssetMutex);
+        snapshot.revision = m_AssetRegistryRevision.load(std::memory_order_relaxed);
+        snapshot.entries.reserve(m_AssetRegistry.size());
+
+        for (const auto &[handle, metadata] : m_AssetRegistry)
+        {
+            const auto loadedIt = m_LoadedAssets.find(handle);
+            snapshot.entries.push_back({
+                handle,
+                metadata.type,
+                loadedIt != m_LoadedAssets.end() && static_cast<bool>(loadedIt->second),
+                PathToUtf8(metadata.filepath),
+            });
+        }
+        return snapshot;
     }
 
     AssetManager *AssetManager::GetInstance()
@@ -349,20 +385,46 @@ namespace ignite
     {
         LOG_ASSERT(handle != AssetHandle(0), "[Asset Manager] Invalid asset handle");
 
+        const Ref<Project> activeProject = LockActiveProject();
+        const std::filesystem::path indexedPath = activeProject
+            ? activeProject->GetProjectFilepath(metadata.filepath)
+            : metadata.filepath;
+        bool wasMesh = false;
         {
             std::unique_lock lock(m_AssetMutex);
+            if (const auto existing = m_AssetRegistry.find(handle); existing != m_AssetRegistry.end())
+            {
+                wasMesh = existing->second.type == AssetType::StaticMesh || existing->second.type == AssetType::SkeletalMesh;
+            }
 
-            // Sync metadata with Rust AssetManager backend
-            ::ignite::rust::Asset::AssignMetadata(static_cast<uint64_t>(handle),
-                metadata.filepath.generic_string().c_str(), metadata.type);
+            for (auto it = m_AssetHandleByPath.begin(); it != m_AssetHandleByPath.end();)
+            {
+                if (it->second == handle)
+                    it = m_AssetHandleByPath.erase(it);
+                else
+                    ++it;
+            }
+
+            m_AssetRegistry[handle] = metadata;
+            auto &record = m_AssetRecords[handle];
+            if (!record)
+                record = std::make_shared<AssetRecord>();
+            record->metadata = metadata;
+
+            if (!metadata.filepath.empty())
+            {
+                m_AssetHandleByPath[indexedPath.generic_string()] = handle;
+                m_AssetHandleByPath[NormalizeWatchKey(indexedPath)] = handle;
+            }
+
+            m_AssetRegistryRevision.fetch_add(1, std::memory_order_release);
         }
 
-        SyncFromRust();
-
-        if (metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh)
-        {
+        const bool isMesh = metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh;
+        if (wasMesh && !isMesh)
+            UntrackMeshSourceAsset(handle);
+        if (isMesh)
             TrackMeshSourceAsset(handle);
-        }
     }
 
     const std::string AssetManager::GetAssetDisplayName(AssetHandle handle) const
@@ -388,12 +450,17 @@ namespace ignite
 
         {
             std::unique_lock lock(m_AssetMutex);
-
-            // Sync removal with Rust AssetManager backend
-            ::ignite::rust::Asset::RemoveMetadata(static_cast<uint64_t>(handle));
+            const bool removed = m_AssetRegistry.erase(handle) > 0;
+            for (auto it = m_AssetHandleByPath.begin(); it != m_AssetHandleByPath.end();)
+            {
+                if (it->second == handle)
+                    it = m_AssetHandleByPath.erase(it);
+                else
+                    ++it;
+            }
+            if (removed)
+                m_AssetRegistryRevision.fetch_add(1, std::memory_order_release);
         }
-
-        SyncFromRust();
     }
 
     void AssetManager::LoadAssetAsync(AssetHandle handle)
@@ -694,85 +761,11 @@ namespace ignite
         record->state.store(state, std::memory_order_release);
     }
 
-    void AssetManager::SyncFromRust()
-    {
-        const uint64_t rustVersion = ::ignite::rust::Asset::GetRegistryVersion();
-        if (rustVersion == m_LastSyncedRustVersion)
-            return;
-
-        const size_t count = ::ignite::rust::Asset::GetRegistryCount();
-        std::vector<IgniteAssetRegistryEntryFFI> entries(count);
-        const size_t fetched = count == 0
-            ? 0
-            : ::ignite::rust::Asset::GetRegistrySnapshot(entries.data(), count);
-
-        std::vector<AssetHandle> newlyAddedMeshes;
-        {
-            std::unique_lock lock(m_AssetMutex);
-            auto activeProject = LockActiveProject();
-            std::unordered_set<AssetHandle> previousHandles;
-            previousHandles.reserve(m_AssetRegistry.size());
-            for (const auto &[handle, _] : m_AssetRegistry)
-            {
-                previousHandles.insert(handle);
-            }
-
-            // The Rust registry is authoritative. Rebuild both maps so deleted or
-            // moved assets cannot keep resolving through a stale path entry.
-            m_AssetRegistry.clear();
-            m_AssetHandleByPath.clear();
-            m_AssetHandleByPath.reserve(fetched * 2);
-
-            for (size_t i = 0; i < fetched; ++i)
-            {
-                const AssetHandle handle = AssetHandle(entries[i].handle);
-                if (handle == AssetHandle(0))
-                    continue;
-
-                const bool isNewHandle = !previousHandles.contains(handle);
-
-                AssetMetaData metadata;
-                metadata.filepath = entries[i].filepath;
-                metadata.type = static_cast<AssetType>(entries[i].asset_type);
-                m_AssetRegistry.emplace(handle, metadata);
-
-                auto &record = m_AssetRecords[handle];
-                if (!record)
-                {
-                    record = std::make_shared<AssetRecord>();
-                }
-                record->metadata = metadata;
-
-                if (!metadata.filepath.empty())
-                {
-                    const std::filesystem::path absoluteMetadataPath = activeProject
-                        ? activeProject->GetProjectFilepath(metadata.filepath)
-                        : metadata.filepath;
-                    m_AssetHandleByPath[absoluteMetadataPath.generic_string()] = handle;
-                    m_AssetHandleByPath[NormalizeWatchKey(absoluteMetadataPath)] = handle;
-                }
-
-                if (isNewHandle && (metadata.type == AssetType::StaticMesh || metadata.type == AssetType::SkeletalMesh))
-                {
-                    newlyAddedMeshes.push_back(handle);
-                }
-            }
-
-            m_LastSyncedRustVersion = rustVersion;
-        }
-
-        for (AssetHandle meshHandle : newlyAddedMeshes)
-        {
-            TrackMeshSourceAsset(meshHandle);
-        }
-    }
 
     void AssetManager::OnUpdate(float deltaTime)
     {
         (void)deltaTime;
 
-        // Sync metadata registry from Rust source of truth
-        SyncFromRust();
 
         if (m_AssetRegistryRefreshPending.exchange(false, std::memory_order_acq_rel))
         {

@@ -16,7 +16,7 @@ extern "C" {
 IgniteResult Ignite_Rust_Serialize_Metadata_Yaml(uint64_t handle, const char *path, Ignite_AssetType asset_type, char *out_buf, size_t max_len);
 IgniteResult Ignite_Rust_Deserialize_Metadata_Yaml(const char *yaml_str, char *out_path_buf, size_t max_len, Ignite_AssetType *out_type);
 IgniteResult Ignite_Rust_Serialize_Metadata_Binary(uint64_t handle, const char *path, Ignite_AssetType asset_type, uint64_t *out_handle, const uint8_t **out_ptr, size_t *out_len);
-size_t Ignite_Rust_Load_Asset_Registry_File(const char *file_path);
+
 uint64_t Ignite_Rust_Scene_Load_File(const char *file_path);
 uint32_t Ignite_Rust_Scene_Get_Version(uint64_t scene_handle);
 size_t Ignite_Rust_Scene_Get_Entity_Count(uint64_t scene_handle);

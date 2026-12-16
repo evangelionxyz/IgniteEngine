@@ -62,6 +62,19 @@ mod tests {
     }
 
     #[test]
+    fn asset_registry_entry_matches_cpp_layout() {
+        assert_eq!(size_of::<IgniteAssetRegistryEntry>(), 24);
+        assert_eq!(align_of::<IgniteAssetRegistryEntry>(), 8);
+        assert_eq!(offset_of!(IgniteAssetRegistryEntry, handle), 0);
+        assert_eq!(offset_of!(IgniteAssetRegistryEntry, assetType), 8);
+        assert_eq!(offset_of!(IgniteAssetRegistryEntry, loaded), 12);
+        assert_eq!(offset_of!(IgniteAssetRegistryEntry, pathLength), 16);
+        assert_eq!(IgniteAssetType::Texture as u32, 9);
+        assert_eq!(IgniteAssetType::RmlStyleSheet as u32, 37);
+        assert_eq!(IgniteAssetType::try_from(26), Ok(IgniteAssetType::Scene));
+    }
+
+    #[test]
     fn shared_surface_info_matches_cpp_layout() {
         assert_eq!(size_of::<IgniteSharedSurfaceInfo>(), 48);
         assert_eq!(align_of::<IgniteSharedSurfaceInfo>(), 8);

@@ -2,10 +2,35 @@
 
 use std::ffi::{c_char, c_int};
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+/// Engine-owned asset registry entry metadata. The path bytes are copied separately.
+pub struct IgniteAssetRegistryEntry {
+    pub handle: u64,
+    pub assetType: u32,
+    pub loaded: u32,
+    pub pathLength: u32,
+}
+
 unsafe extern "C" {
-    /// Returns asset registry entries as JSON.
-    /// The returned string is borrowed engine-owned storage; do not free it, and copy it before a later call can replace its backing buffer.
-    pub fn Ignite_AssetRegistry_ListJson() -> *const c_char;
+    /// Creates an immutable snapshot of the native asset registry.
+    pub fn Ignite_AssetRegistry_CreateSnapshot() -> *mut std::ffi::c_void;
+    /// Releases a snapshot created by `Ignite_AssetRegistry_CreateSnapshot`.
+    pub fn Ignite_AssetRegistry_DestroySnapshot(snapshot: *mut std::ffi::c_void);
+    pub fn Ignite_AssetRegistry_GetSnapshotRevision(snapshot: *const std::ffi::c_void) -> u64;
+    pub fn Ignite_AssetRegistry_GetSnapshotCount(snapshot: *const std::ffi::c_void) -> u32;
+    pub fn Ignite_AssetRegistry_GetSnapshotEntry(
+        snapshot: *const std::ffi::c_void,
+        index: u32,
+        out_entry: *mut IgniteAssetRegistryEntry,
+    ) -> bool;
+    /// Copies a NUL-terminated UTF-8 path. `out_capacity` includes space for the terminator.
+    pub fn Ignite_AssetRegistry_CopySnapshotPath(
+        snapshot: *const std::ffi::c_void,
+        index: u32,
+        out_path: *mut c_char,
+        out_capacity: u32,
+    ) -> bool;
 
     /// Retrieves an asset thumbnail in RGBA format. Returns -1 on failure, 0 while pending, or 1 when ready.
     /// When supplied, `out_pixels` must be writable for up to `max_bytes` bytes; dimensions are written through the output pointers when supplied.

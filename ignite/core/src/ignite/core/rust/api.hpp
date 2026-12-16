@@ -10,7 +10,6 @@
 #include "ignite/core/rust/frame.hpp"
 #include "ignite/core/rust/memory.hpp"
 #include "ignite/core/rust/log.hpp"
-#include "ignite/core/rust/asset.hpp"
 #include "ignite/core/rust/serial.hpp"
 #include "ignite/core/rust/project.hpp"
 #include "ignite/core/rust/scene.hpp"

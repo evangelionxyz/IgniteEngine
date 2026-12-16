@@ -36,16 +36,6 @@ namespace
     std::mutex g_LogMutex;
     LogCallbackFn g_LogCallback = nullptr;
 
-    struct StubAssetEntry
-    {
-        std::string filepath;
-        Ignite_AssetType type = static_cast<Ignite_AssetType>(0);
-        Ignite_AssetState state = AssetState_RS_Unloaded;
-    };
-
-    std::mutex g_AssetMutex;
-    std::unordered_map<uint64_t, StubAssetEntry> g_Registry;
-    std::atomic<uint64_t> g_RegistryVersion{ 1 };
 
     std::mutex g_BufferMutex;
     std::unordered_map<uint64_t, std::vector<uint8_t>> g_Buffers;
@@ -67,52 +57,7 @@ namespace
         return v == 0 ? 1 : v;
     }
 
-    struct AssetTypeNameEntry
-    {
-        ignite::AssetType type;
-        const char *name;
-    };
 
-    constexpr AssetTypeNameEntry kAssetTypeNames[] = {
-        { ignite::AssetType::Invalid,              "Invalid" },
-        { ignite::AssetType::Metadata,             "Metadata" },
-        { ignite::AssetType::Auto,                 "Auto" },
-        { ignite::AssetType::Audio,                "Audio" },
-        { ignite::AssetType::ScriptableObject,     "ScriptableObject" },
-        { ignite::AssetType::AudioMixer,           "AudioMixer" },
-        { ignite::AssetType::SoundCue,             "SoundCue" },
-        { ignite::AssetType::Model,                "Model" },
-        { ignite::AssetType::Project,              "Project" },
-        { ignite::AssetType::Texture,              "Texture" },
-        { ignite::AssetType::SpriteSheet,          "SpriteSheet" },
-        { ignite::AssetType::Shader,               "Shader" },
-        { ignite::AssetType::Material,             "Material" },
-        { ignite::AssetType::Font,                 "Font" },
-        { ignite::AssetType::TextureCube,          "TextureCube" },
-        { ignite::AssetType::SkeletalAnimation,    "SkeletalAnimation" },
-        { ignite::AssetType::AnimationMontage,     "AnimationMontage" },
-        { ignite::AssetType::BlendSpace,           "BlendSpace" },
-        { ignite::AssetType::LocomotionController, "LocomotionController" },
-        { ignite::AssetType::Environment,          "Environment" },
-        { ignite::AssetType::Anim2D,               "Anim2D" },
-        { ignite::AssetType::Skeleton,             "Skeleton" },
-        { ignite::AssetType::Mesh,                 "Mesh" },
-        { ignite::AssetType::StaticMesh,           "StaticMesh" },
-        { ignite::AssetType::SkeletalMesh,         "SkeletalMesh" },
-        { ignite::AssetType::InputMapping,         "InputMapping" },
-        { ignite::AssetType::Scene,                "Scene" },
-        { ignite::AssetType::Widget,               "Widget" },
-        { ignite::AssetType::AnimatorController,   "AnimatorController" },
-        { ignite::AssetType::Material2D,           "Material2D" },
-        { ignite::AssetType::Animation2D,          "Animation2D" },
-        { ignite::AssetType::AnimatorController2D, "AnimatorController2D" },
-        { ignite::AssetType::Prefab,               "Prefab" },
-        { ignite::AssetType::Terrain,              "Terrain" },
-        { ignite::AssetType::LuaScript,            "LuaScript" },
-        { ignite::AssetType::World,                "World" },
-        { ignite::AssetType::RmlDocument,          "RmlDocument" },
-        { ignite::AssetType::RmlStyleSheet,        "RmlStyleSheet" },
-    };
 }
 
 extern "C"
@@ -264,115 +209,11 @@ extern "C"
         return g_Buffers.erase(handle) ? IgniteResult_Ok : IgniteResult_ErrInvalidHandle;
     }
 
-    uint64_t Ignite_Rust_Asset_Handle_Create(uint64_t id) { return id == 0 ? NextRandomU64() : id; }
-    bool Ignite_Rust_Asset_Handle_Is_Valid(uint64_t handle) { return handle != 0; }
-
-    const char *Ignite_Rust_Asset_Type_To_String(Ignite_AssetType asset_type)
-    {
-        for (const auto &e : kAssetTypeNames)
-        {
-            if (e.type == asset_type)
-                return e.name;
-        }
-        return "Invalid";
-    }
-
-    Ignite_AssetType Ignite_Rust_Asset_Type_From_String(const char *type_str)
-    {
-        if (!type_str)
-            return ignite::AssetType::Invalid;
-        for (const auto &e : kAssetTypeNames)
-        {
-            if (std::strcmp(e.name, type_str) == 0)
-                return e.type;
-        }
-        return ignite::AssetType::Invalid;
-    }
-
-    IgniteResult Ignite_Rust_Asset_Assign_Metadata(uint64_t handle, const char *path, Ignite_AssetType asset_type)
-    {
-        if (handle == 0 || !path)
-            return IgniteResult_ErrNullPointer;
-        std::lock_guard<std::mutex> lock(g_AssetMutex);
-        auto &entry = g_Registry[handle];
-        entry.filepath = path;
-        entry.type = asset_type;
-        g_RegistryVersion.fetch_add(1);
-        return IgniteResult_Ok;
-    }
-
-    IgniteResult Ignite_Rust_Asset_Get_Metadata(uint64_t handle, char *out_path_buf, size_t max_len, Ignite_AssetType *out_type)
-    {
-        if (handle == 0 || !out_path_buf || !out_type || max_len == 0)
-            return IgniteResult_ErrNullPointer;
-        std::lock_guard<std::mutex> lock(g_AssetMutex);
-        auto it = g_Registry.find(handle);
-        if (it == g_Registry.end())
-            return IgniteResult_ErrNotFound;
-        *out_type = it->second.type;
-        const size_t n = std::min(it->second.filepath.size(), max_len - 1);
-        std::memcpy(out_path_buf, it->second.filepath.data(), n);
-        out_path_buf[n] = '\0';
-        return IgniteResult_Ok;
-    }
-
-    IgniteResult Ignite_Rust_Asset_Remove_Metadata(uint64_t handle)
-    {
-        std::lock_guard<std::mutex> lock(g_AssetMutex);
-        if (!g_Registry.erase(handle))
-            return IgniteResult_ErrNotFound;
-        g_RegistryVersion.fetch_add(1);
-        return IgniteResult_Ok;
-    }
-
-    uint64_t Ignite_Rust_Asset_Get_Registry_Version(void) { return g_RegistryVersion.load(); }
-    size_t Ignite_Rust_Asset_Get_Registry_Count(void) { std::lock_guard<std::mutex> lock(g_AssetMutex); return g_Registry.size(); }
-
-    size_t Ignite_Rust_Asset_Get_Registry_Snapshot(IgniteAssetRegistryEntryFFI *out_entries, size_t max_count)
-    {
-        if (!out_entries || max_count == 0)
-            return 0;
-        std::lock_guard<std::mutex> lock(g_AssetMutex);
-        size_t i = 0;
-        for (const auto &[h, e] : g_Registry)
-        {
-            if (i >= max_count)
-                break;
-            out_entries[i].handle = h;
-            out_entries[i].asset_type = e.type;
-            const size_t n = std::min(e.filepath.size(), sizeof(out_entries[i].filepath) - 1);
-            std::memcpy(out_entries[i].filepath, e.filepath.data(), n);
-            out_entries[i].filepath[n] = '\0';
-            ++i;
-        }
-        return i;
-    }
-
-    IgniteResult Ignite_Rust_Asset_Request_Import(uint64_t) { return IgniteResult_Ok; }
-    size_t Ignite_Rust_Asset_Poll_Import_Requests(uint64_t *, size_t) { return 0; }
-    IgniteResult Ignite_Rust_Asset_Mark_Ready(uint64_t handle) { return Ignite_Rust_Asset_Set_State(handle, AssetState_RS_Ready); }
-
-    Ignite_AssetState Ignite_Rust_Asset_Get_State(uint64_t handle)
-    {
-        std::lock_guard<std::mutex> lock(g_AssetMutex);
-        auto it = g_Registry.find(handle);
-        return it == g_Registry.end() ? AssetState_RS_Unloaded : it->second.state;
-    }
-
-    IgniteResult Ignite_Rust_Asset_Set_State(uint64_t handle, Ignite_AssetState state)
-    {
-        std::lock_guard<std::mutex> lock(g_AssetMutex);
-        auto it = g_Registry.find(handle);
-        if (it == g_Registry.end())
-            return IgniteResult_ErrNotFound;
-        it->second.state = state;
-        return IgniteResult_Ok;
-    }
 
     IgniteResult Ignite_Rust_Serialize_Metadata_Yaml(uint64_t, const char *, Ignite_AssetType, char *, size_t) { return IgniteResult_ErrOperationFailed; }
     IgniteResult Ignite_Rust_Deserialize_Metadata_Yaml(const char *, char *, size_t, Ignite_AssetType *) { return IgniteResult_ErrOperationFailed; }
     IgniteResult Ignite_Rust_Serialize_Metadata_Binary(uint64_t, const char *, Ignite_AssetType, uint64_t *, const uint8_t **, size_t *) { return IgniteResult_ErrOperationFailed; }
-    size_t Ignite_Rust_Load_Asset_Registry_File(const char *) { return 0; }
+
     uint64_t Ignite_Rust_Scene_Load_File(const char *) { return 0; }
     uint32_t Ignite_Rust_Scene_Get_Version(uint64_t) { return 0; }
     size_t Ignite_Rust_Scene_Get_Entity_Count(uint64_t) { return 0; }

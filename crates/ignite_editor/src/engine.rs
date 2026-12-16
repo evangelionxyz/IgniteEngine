@@ -7,7 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -351,58 +351,29 @@ pub struct AssetRegistryEntry {
 #[derive(Default)]
 struct AssetRegistryCache {
     valid: bool,
-    last_asset_count: u32,
+    last_revision: u64,
     entries: Vec<AssetRegistryEntry>,
     by_handle: HashMap<u64, usize>,
     by_norm_path: HashMap<String, usize>,
-    raw_json_items: Vec<serde_json::Value>,
 }
 
 impl AssetRegistryCache {
-    fn populate_from_json_items(&mut self, items: Vec<serde_json::Value>, asset_count: u32) {
-        self.entries.clear();
+    fn populate_from_entries(&mut self, mut entries: Vec<AssetRegistryEntry>, revision: u64) {
         self.by_handle.clear();
         self.by_norm_path.clear();
-        self.entries.reserve(items.len());
-        self.by_handle.reserve(items.len());
-        self.by_norm_path.reserve(items.len());
+        self.by_handle.reserve(entries.len());
+        self.by_norm_path.reserve(entries.len());
 
-        for item in &items {
-            let Some(handle) = item.get("handle").and_then(|v| v.as_u64()) else {
-                continue;
-            };
-            let path = item
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let norm_path = path.replace('\\', "/").to_ascii_lowercase();
-            let asset_type = item
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let loaded = item
-                .get("loaded")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-
-            let idx = self.entries.len();
-            self.by_handle.insert(handle, idx);
-            if !norm_path.is_empty() {
-                self.by_norm_path.insert(norm_path.clone(), idx);
+        for (idx, entry) in entries.iter_mut().enumerate() {
+            entry.norm_path = entry.path.replace('\\', "/").to_ascii_lowercase();
+            self.by_handle.insert(entry.handle, idx);
+            if !entry.norm_path.is_empty() {
+                self.by_norm_path.insert(entry.norm_path.clone(), idx);
             }
-            self.entries.push(AssetRegistryEntry {
-                handle,
-                path,
-                norm_path,
-                asset_type,
-                loaded,
-            });
         }
 
-        self.raw_json_items = items;
-        self.last_asset_count = asset_count;
+        self.entries = entries;
+        self.last_revision = revision;
         self.valid = true;
     }
 
@@ -2066,14 +2037,14 @@ impl EngineBridge {
         self.asset_registry_cache.borrow_mut().valid = false;
     }
 
-    /// Refreshes the registry cache when the native asset count has changed.
-    pub fn sync_asset_registry_if_count_changed(&self) -> bool {
+    /// Refreshes the editor cache when the native asset registry changes.
+    pub fn sync_asset_registry_if_revision_changed(&self) -> bool {
         if !self.initialized {
             return false;
         }
-        let count = unsafe { Ignite_AssetManager_GetAssetCount() };
+        let revision = unsafe { Ignite_AssetManager_GetAssetRegistryRevision() };
         let mut cache = self.asset_registry_cache.borrow_mut();
-        if !cache.valid || cache.last_asset_count != count {
+        if !cache.valid || cache.last_revision != revision {
             cache.valid = false;
             true
         } else {
@@ -2085,33 +2056,20 @@ impl EngineBridge {
         if self.asset_registry_cache.borrow().valid {
             return;
         }
-        let items: Vec<serde_json::Value> = if self.initialized {
-            cstr_to_string(unsafe { Ignite_AssetRegistry_ListJson() })
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default()
+        let (revision, entries) = if self.initialized {
+            read_asset_registry_snapshot().unwrap_or_default()
         } else {
-            Vec::new()
-        };
-        let count = if self.initialized {
-            unsafe { Ignite_AssetManager_GetAssetCount() }
-        } else {
-            0
+            (0, Vec::new())
         };
         self.asset_registry_cache
             .borrow_mut()
-            .populate_from_json_items(items, count);
+            .populate_from_entries(entries, revision);
     }
 
     /// Returns cached asset metadata, synchronizing it with native state first.
     pub fn asset_registry_entries(&self) -> Vec<AssetRegistryEntry> {
         self.ensure_asset_registry_cache();
         self.asset_registry_cache.borrow().entries.clone()
-    }
-
-    /// Returns the native asset registry payload as JSON values.
-    pub fn asset_registry_list_json(&self) -> Vec<serde_json::Value> {
-        self.ensure_asset_registry_cache();
-        self.asset_registry_cache.borrow().raw_json_items.clone()
     }
 
     /// Returns `(relative_path, asset_type)` for a known AssetHandle in the AssetRegistry.
@@ -2704,6 +2662,63 @@ impl Drop for EngineBridge {
     }
 }
 
+struct AssetRegistrySnapshotGuard(*mut c_void);
+
+impl Drop for AssetRegistrySnapshotGuard {
+    fn drop(&mut self) {
+        unsafe { Ignite_AssetRegistry_DestroySnapshot(self.0) };
+    }
+}
+
+fn read_asset_registry_snapshot() -> Option<(u64, Vec<AssetRegistryEntry>)> {
+    let snapshot = unsafe { Ignite_AssetRegistry_CreateSnapshot() };
+    if snapshot.is_null() {
+        return None;
+    }
+    let snapshot = AssetRegistrySnapshotGuard(snapshot);
+    let revision = unsafe { Ignite_AssetRegistry_GetSnapshotRevision(snapshot.0) };
+    let count = unsafe { Ignite_AssetRegistry_GetSnapshotCount(snapshot.0) };
+    let mut entries = Vec::with_capacity(count as usize);
+
+    for index in 0..count {
+        let mut native_entry = IgniteAssetRegistryEntry::default();
+        if !unsafe { Ignite_AssetRegistry_GetSnapshotEntry(snapshot.0, index, &mut native_entry) } {
+            continue;
+        }
+
+        let Some(path_capacity) = (native_entry.pathLength as usize).checked_add(1) else {
+            continue;
+        };
+        let mut path_buffer = vec![0u8; path_capacity];
+        if !unsafe {
+            Ignite_AssetRegistry_CopySnapshotPath(
+                snapshot.0,
+                index,
+                path_buffer.as_mut_ptr() as *mut c_char,
+                path_capacity as u32,
+            )
+        } {
+            continue;
+        }
+        let path = unsafe { CStr::from_ptr(path_buffer.as_ptr() as *const c_char) }
+            .to_string_lossy()
+            .into_owned();
+        let asset_type = IgniteAssetType::try_from(native_entry.assetType)
+            .map(IgniteAssetType::as_str)
+            .unwrap_or("Invalid")
+            .to_string();
+        entries.push(AssetRegistryEntry {
+            handle: native_entry.handle,
+            path,
+            norm_path: String::new(),
+            asset_type,
+            loaded: native_entry.loaded != 0,
+        });
+    }
+
+    Some((revision, entries))
+}
+
 fn cstr_to_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
@@ -2739,32 +2754,32 @@ mod tests {
     #[test]
     fn asset_registry_cache_resolves_handles_and_paths() {
         let mut cache = AssetRegistryCache::default();
-        let items = vec![
-            serde_json::json!({
-                "handle": 101u64,
-                "path": "Materials\\Wood.ixmat",
-                "type": "Material",
-                "loaded": true,
-            }),
-            serde_json::json!({
-                "handle": 202u64,
-                "path": "Scenes/Main.ixscene",
-                "type": "Scene",
-                "loaded": false,
-            }),
+        let entries = vec![
+            AssetRegistryEntry {
+                handle: 101,
+                path: "Materials\\Wood.ixmat".to_string(),
+                norm_path: String::new(),
+                asset_type: "Material".to_string(),
+                loaded: true,
+            },
+            AssetRegistryEntry {
+                handle: 202,
+                path: "Scenes/Main.ixscene".to_string(),
+                norm_path: String::new(),
+                asset_type: "Scene".to_string(),
+                loaded: false,
+            },
         ];
-        cache.populate_from_json_items(items, 2);
+        cache.populate_from_entries(entries, 7);
         assert!(cache.valid);
-        assert_eq!(cache.last_asset_count, 2);
+        assert_eq!(cache.last_revision, 7);
 
-        // info_by_handle returns (path, type) in exact order
         assert_eq!(
             cache.info_by_handle(101),
             Some(("Materials\\Wood.ixmat".to_string(), "Material".to_string()))
         );
         assert_eq!(cache.info_by_handle(999), None);
 
-        // handle_by_norm_paths resolves exact, relative, and suffix paths
         assert_eq!(
             cache.handle_by_norm_paths(
                 "d:/proj/assets/materials/wood.ixmat",

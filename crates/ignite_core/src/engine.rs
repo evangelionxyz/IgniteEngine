@@ -1,6 +1,5 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
-use crate::asset::AssetManager;
 use std::sync::{Mutex, OnceLock};
 
 use crate::frame::FrameData;
@@ -23,14 +22,12 @@ pub const ENGINE_VERSION: u32 = make_version(
 );
 
 pub struct IgniteEngine {
-    pub asset_manager: AssetManager,
     pub frame: FrameData,
 }
 
 impl IgniteEngine {
     pub fn new() -> Self {
         Self {
-            asset_manager: AssetManager::new(),
             frame: FrameData::new(),
         }
     }

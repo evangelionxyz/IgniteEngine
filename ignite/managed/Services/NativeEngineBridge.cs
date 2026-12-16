@@ -92,9 +92,6 @@ public static class NativeEngineBridge
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void Ignite_AssetManager_Refresh();
 
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void Ignite_AssetManager_SyncFromRust();
-
     // Editor Camera API
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void Ignite_Camera_SetNavigationMode(int mode);

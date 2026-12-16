@@ -12,7 +12,6 @@
 #include "ignite/core/rust/ffi/frame.hpp"
 #include "ignite/core/rust/ffi/memory.hpp"
 #include "ignite/core/rust/ffi/log.hpp"
-#include "ignite/core/rust/ffi/asset.hpp"
 #include "ignite/core/rust/ffi/serial.hpp"
 #include "ignite/core/rust/ffi/project.hpp"
 #include "ignite/core/rust/ffi/scene.hpp"

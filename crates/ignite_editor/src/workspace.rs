@@ -1047,7 +1047,7 @@ impl EditorWorkspace {
                     eng.gi_status_json(),
                     if live_fps > 0.1 { live_fps } else { eng.fps },
                     eng.is_vsync(),
-                    eng.sync_asset_registry_if_count_changed(),
+                    eng.sync_asset_registry_if_revision_changed(),
                 )
             };
             asset_count_changed = count_changed;
