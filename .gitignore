@@ -22,7 +22,6 @@ CMakeCache.txt
 bin
 out
 lib
-cmake
 bin-cmake
 scripts/premake
 scripts/downloads
@@ -38,3 +37,6 @@ test-resources
 IgniteEditor/obj
 msbuild.binlog
 *.DotSettings.user
+
+# Keep the experimental CMake module directory tracked.
+!cmake/

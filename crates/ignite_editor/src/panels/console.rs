@@ -182,16 +182,10 @@ impl ConsolePanel {
         let row_count = rows_rc.len();
         let max_msg_chars = rows_rc
             .iter()
-            .map(|(e, _)| {
-                e.message
-                    .lines()
-                    .map(|l| l.chars().count())
-                    .max()
-                    .unwrap_or(0)
-            })
+            .map(|(e, _)| e.message.chars().filter(|&ch| ch != '\r').count())
             .max()
             .unwrap_or(40);
-        let table_min_w = (max_msg_chars as f32 * 7.2 + 210.0).clamp(520.0, 4800.0);
+        let table_min_w = (max_msg_chars as f32 * 7.2 + 210.0).max(520.0);
         let text_wrap = self.text_wrap;
         let eng_clear = self.engine.clone();
         let ov_base = self.overlay.clone();
@@ -416,7 +410,7 @@ impl ConsolePanel {
                                         .flex()
                                         .flex_col()
                                         .children((0..row_count).map(|vis_idx| {
-                                            let idx = row_count - 1 - vis_idx;
+                                            let idx = vis_idx;
                                             let (entry, dup_count) = &rows_rc[idx];
                                             let (short_lvl, badge_hex, msg_col) = match entry.level
                                             {
@@ -452,6 +446,7 @@ impl ConsolePanel {
                         let table_content = div()
                             .min_w_full()
                             .w(px(table_min_w))
+                            .flex_shrink_0()
                             .h_full()
                             .flex()
                             .flex_col()
@@ -461,7 +456,7 @@ impl ConsolePanel {
                                     uniform_list("console-ulist", row_count, move |range, _, _| {
                                         range
                                             .map(|vis_idx| {
-                                                let idx = row_count - 1 - vis_idx;
+                                                let idx = vis_idx;
                                                 let (entry, dup_count) = &rows_rc[idx];
                                                 let (short_lvl, badge_hex, msg_col) = match entry
                                                     .level

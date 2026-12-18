@@ -24,6 +24,21 @@ We actively develop on the `dev` branch. Clone with `--recursive` to initialize 
 git clone --recursive https://github.com/evangelionxyz/IgniteEngine.git -b dev
 ```
 
+## Experimental CMake Build
+
+CMake is being brought up in parallel with Premake. `scripts/premake5.lua`, `gen.bat`, and `gen.sh` remain the supported build path until the CMake build has been validated across the engine targets and CI. CMake binaries and managed outputs go to `bin-cmake/`; the Editor resource bundle is also copied to `bin/<config>/resources` for the existing runtime path.
+
+Configure and build the native targets with the same compiler toolchain and SDKs used by the Premake build:
+
+From a Visual Studio Developer PowerShell, configure with the VS 2026 multi-config generator so all six Ignite configurations are available:
+
+```cmd
+cmake -S . -B bin-cmake/vs2026-build -G "Visual Studio 18 2026" -A x64
+cmake --build bin-cmake/vs2026-build --config Debug --parallel 6
+```
+
+The CMake build includes `Ignite.Editor`, `Ignite.Runtime`, `Ignite.Network`, and `Ignite.Test` by default. The Rust core is built and linked by default because the native targets call its C ABI. The .NET build remains opt-in; enable it with `-DIGNITE_BUILD_MANAGED=ON`. Both custom build targets can also be invoked separately as `ignite-rust` and `ignite-managed`. Use `ctest --test-dir bin-cmake/vs2026-build -C Debug --output-on-failure` to run the registered native test target. This initial CMake pass still expects the external SDKs and bundled binary dependencies that the existing setup scripts provision; missing inputs should be resolved before considering it a Premake replacement.
+
 ## Windows Build
 
 1. Run the bootstrap script to download dependencies, build prerequisites, and generate Visual Studio project files:

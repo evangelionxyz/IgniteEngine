@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace ignite
 {
@@ -239,6 +240,303 @@ namespace ignite
     void MeshOptimizer::GenerateLODs(MeshPrimitive<VertexMeshAnim> &primitive, const MeshLODSettings &settings)
     {
         GenerateLODsImpl(primitive, settings);
+    }
+
+    bool MeshOptimizer::BuildVirtualGeometry(
+        const MeshPrimitive<VertexMeshStatic> &primitive,
+        VirtualGeometryData &outData,
+        const VirtualGeometryBuildConfig &config)
+    {
+        outData = {};
+
+        if (primitive.vertices.empty() || primitive.indices.size() < 3u)
+            return false;
+
+        const size_t maxVerts = std::clamp<size_t>(config.maxVerticesPerCluster, 16u, 255u);
+        const size_t maxTris = std::clamp<size_t>(config.maxTrianglesPerCluster, 16u, 128u);
+        const size_t targetGroupSize = std::max<size_t>(config.targetGroupSize, 2u);
+        const uint32_t maxLodLevels = std::clamp<uint32_t>(config.maxLodLevels, 1u, 16u);
+        const float simplifyRatio = std::clamp(config.simplifyRatio, 0.25f, 0.75f);
+        const float coneWeight = std::clamp(config.coneWeight, 0.0f, 1.0f);
+
+        const auto &vertices = primitive.vertices;
+        const size_t vertexCount = vertices.size();
+        const float *posPtr = &vertices[0].position.x;
+        constexpr size_t vertexStride = sizeof(VertexMeshStatic);
+
+        // Append meshlets built from `srcIndices` into `outData` and return their cluster IDs.
+        auto appendClustersFromIndices = [&](
+            const std::vector<uint32_t> &srcIndices,
+            uint32_t lodLevel,
+            float clusterLodError,
+            uint32_t groupId) -> std::vector<uint32_t>
+        {
+            std::vector<uint32_t> createdIds;
+            if (srcIndices.size() < 3u)
+                return createdIds;
+
+            const size_t maxMeshlets = meshopt_buildMeshletsBound(srcIndices.size(), maxVerts, maxTris);
+            std::vector<meshopt_Meshlet> meshlets(maxMeshlets);
+            std::vector<uint32_t> meshletVertices(srcIndices.size());
+            std::vector<uint8_t> meshletTriangles(srcIndices.size());
+
+            const size_t meshletCount = meshopt_buildMeshlets(
+                meshlets.data(),
+                meshletVertices.data(),
+                meshletTriangles.data(),
+                srcIndices.data(),
+                srcIndices.size(),
+                posPtr,
+                vertexCount,
+                vertexStride,
+                maxVerts,
+                maxTris,
+                coneWeight);
+
+            if (meshletCount == 0u)
+                return createdIds;
+
+            meshlets.resize(meshletCount);
+            createdIds.reserve(meshletCount);
+
+            for (const meshopt_Meshlet &m : meshlets)
+            {
+                if (m.triangle_count == 0u || m.vertex_count == 0u)
+                    continue;
+
+                meshopt_optimizeMeshlet(
+                    meshletVertices.data() + m.vertex_offset,
+                    meshletTriangles.data() + m.triangle_offset,
+                    m.triangle_count,
+                    m.vertex_count);
+
+                const meshopt_Bounds bounds = meshopt_computeMeshletBounds(
+                    meshletVertices.data() + m.vertex_offset,
+                    meshletTriangles.data() + m.triangle_offset,
+                    m.triangle_count,
+                    posPtr,
+                    vertexCount,
+                    vertexStride);
+
+                glm::vec3 aabbMin(std::numeric_limits<float>::max());
+                glm::vec3 aabbMax(std::numeric_limits<float>::lowest());
+                for (uint32_t v = 0u; v < m.vertex_count; ++v)
+                {
+                    const uint32_t vIdx = meshletVertices[m.vertex_offset + v];
+                    const glm::vec3 &p = vertices[vIdx].position;
+                    aabbMin = glm::min(aabbMin, p);
+                    aabbMax = glm::max(aabbMax, p);
+                }
+
+                VirtualClusterGPU cluster{};
+                cluster.boundCenter = glm::vec3(bounds.center[0], bounds.center[1], bounds.center[2]);
+                cluster.boundRadius = bounds.radius;
+                cluster.groupBoundCenter = cluster.boundCenter;
+                cluster.groupBoundRadius = cluster.boundRadius;
+                cluster.coneAxis = glm::vec3(bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2]);
+                cluster.coneCutoff = bounds.cone_cutoff;
+                cluster.aabbMin = aabbMin;
+                cluster.aabbMax = aabbMax;
+                cluster.vertexOffset = static_cast<uint32_t>(outData.clusterVertices.size());
+                cluster.triangleOffset = static_cast<uint32_t>(outData.clusterTriangles.size());
+                cluster.lodError = clusterLodError;
+                cluster.parentError = std::numeric_limits<float>::max();
+                cluster.vertexCount = m.vertex_count;
+                cluster.triangleCount = m.triangle_count;
+                cluster.lodLevel = lodLevel;
+                cluster.groupId = groupId;
+                cluster.materialIndex = config.materialIndex;
+
+                outData.clusterVertices.insert(
+                    outData.clusterVertices.end(),
+                    meshletVertices.begin() + static_cast<ptrdiff_t>(m.vertex_offset),
+                    meshletVertices.begin() + static_cast<ptrdiff_t>(m.vertex_offset + m.vertex_count));
+
+                outData.clusterTriangles.insert(
+                    outData.clusterTriangles.end(),
+                    meshletTriangles.begin() + static_cast<ptrdiff_t>(m.triangle_offset),
+                    meshletTriangles.begin() + static_cast<ptrdiff_t>(m.triangle_offset + m.triangle_count * 3u));
+
+                const uint32_t id = static_cast<uint32_t>(outData.clusters.size());
+                outData.clusters.push_back(cluster);
+                createdIds.push_back(id);
+            }
+
+            return createdIds;
+        };
+
+        // Level 0 (leaf clusters)
+        uint32_t nextGroupId = 0u;
+        std::vector<uint32_t> currentLevel = appendClustersFromIndices(primitive.indices, 0u, 0.0f, nextGroupId++);
+        if (currentLevel.empty())
+            return false;
+
+        outData.leafClusterCount = static_cast<uint32_t>(currentLevel.size());
+        outData.maxLodLevel = 0u;
+
+        // Build bottom-up Cluster DAG using meshopt_partitionClusters + boundary-locked simplification.
+        for (uint32_t lod = 1u; lod < maxLodLevels && currentLevel.size() > 1u; ++lod)
+        {
+            const size_t levelClusterCount = currentLevel.size();
+
+            // Flatten each cluster's global vertex indices for meshopt_partitionClusters.
+            std::vector<uint32_t> flatClusterIndices;
+            std::vector<uint32_t> clusterIndexCounts(levelClusterCount, 0u);
+            size_t totalLevelIndices = 0u;
+            for (size_t i = 0u; i < levelClusterCount; ++i)
+            {
+                const VirtualClusterGPU &c = outData.clusters[currentLevel[i]];
+                clusterIndexCounts[i] = c.triangleCount * 3u;
+                totalLevelIndices += clusterIndexCounts[i];
+            }
+
+            flatClusterIndices.reserve(totalLevelIndices);
+            for (size_t i = 0u; i < levelClusterCount; ++i)
+            {
+                const VirtualClusterGPU &c = outData.clusters[currentLevel[i]];
+                const uint32_t triIdxCount = c.triangleCount * 3u;
+                for (uint32_t k = 0u; k < triIdxCount; ++k)
+                {
+                    const uint8_t localV = outData.clusterTriangles[c.triangleOffset + k];
+                    flatClusterIndices.push_back(outData.clusterVertices[c.vertexOffset + localV]);
+                }
+            }
+
+            std::vector<uint32_t> partitionIds(levelClusterCount, 0u);
+            const size_t partitionCount = meshopt_partitionClusters(
+                partitionIds.data(),
+                flatClusterIndices.data(),
+                flatClusterIndices.size(),
+                clusterIndexCounts.data(),
+                levelClusterCount,
+                posPtr,
+                vertexCount,
+                vertexStride,
+                targetGroupSize);
+
+            if (partitionCount == 0u)
+                break;
+
+            std::vector<std::vector<uint32_t>> groups(partitionCount);
+            for (size_t i = 0u; i < levelClusterCount; ++i)
+            {
+                if (partitionIds[i] < partitionCount)
+                    groups[partitionIds[i]].push_back(currentLevel[i]);
+            }
+
+            std::vector<uint32_t> nextLevel;
+            size_t prevTriTotal = totalLevelIndices / 3u;
+            size_t nextTriTotal = 0u;
+
+            for (const auto &group : groups)
+            {
+                if (group.empty())
+                    continue;
+
+                const uint32_t groupId = nextGroupId++;
+                std::vector<uint32_t> groupIndices;
+                std::vector<glm::vec4> childSpheres;
+                childSpheres.reserve(group.size());
+
+                float maxChildError = 0.0f;
+                for (uint32_t cid : group)
+                {
+                    const VirtualClusterGPU &c = outData.clusters[cid];
+                    maxChildError = std::max(maxChildError, c.lodError);
+                    childSpheres.emplace_back(c.boundCenter, c.boundRadius);
+
+                    const uint32_t triIdxCount = c.triangleCount * 3u;
+                    for (uint32_t k = 0u; k < triIdxCount; ++k)
+                    {
+                        const uint8_t localV = outData.clusterTriangles[c.triangleOffset + k];
+                        groupIndices.push_back(outData.clusterVertices[c.vertexOffset + localV]);
+                    }
+                }
+
+                if (groupIndices.size() < 6u)
+                    continue;
+
+                const meshopt_Bounds groupSphere = meshopt_computeSphereBounds(
+                    &childSpheres[0].x,
+                    childSpheres.size(),
+                    sizeof(glm::vec4),
+                    &childSpheres[0].w,
+                    sizeof(glm::vec4));
+
+                size_t targetIndexCount = static_cast<size_t>(static_cast<double>(groupIndices.size()) * static_cast<double>(simplifyRatio));
+                targetIndexCount = std::max<size_t>((targetIndexCount / 3u) * 3u, 3u);
+
+                std::vector<uint32_t> simplified(groupIndices.size());
+                float simplifyError = 0.0f;
+                const unsigned int simplifyOptions =
+                    meshopt_SimplifyLockBorder |
+                    meshopt_SimplifySparse |
+                    meshopt_SimplifyErrorAbsolute;
+
+                size_t simplifiedCount = meshopt_simplify(
+                    simplified.data(),
+                    groupIndices.data(),
+                    groupIndices.size(),
+                    posPtr,
+                    vertexCount,
+                    vertexStride,
+                    targetIndexCount,
+                    std::numeric_limits<float>::max(),
+                    simplifyOptions,
+                    &simplifyError);
+
+                // Fallback without LockBorder only if locked simplification could not reduce at all on a multi-cluster group.
+                if (simplifiedCount >= groupIndices.size() && group.size() > 1u)
+                {
+                    simplifiedCount = meshopt_simplify(
+                        simplified.data(),
+                        groupIndices.data(),
+                        groupIndices.size(),
+                        posPtr,
+                        vertexCount,
+                        vertexStride,
+                        targetIndexCount,
+                        std::numeric_limits<float>::max(),
+                        meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute,
+                        &simplifyError);
+                }
+
+                if (simplifiedCount < 3u || simplifiedCount >= groupIndices.size())
+                    continue;
+
+                simplified.resize(simplifiedCount);
+                nextTriTotal += simplifiedCount / 3u;
+
+                // Monotonically increasing parent error guarantees crack-free DAG cuts.
+                const float groupParentError = std::max(maxChildError + 1e-5f, maxChildError + simplifyError);
+                const glm::vec3 groupCenter(groupSphere.center[0], groupSphere.center[1], groupSphere.center[2]);
+
+                // Update every child cluster in this group with the shared parent error and group sphere.
+                for (uint32_t cid : group)
+                {
+                    VirtualClusterGPU &child = outData.clusters[cid];
+                    child.parentError = groupParentError;
+                    child.groupBoundCenter = groupCenter;
+                    child.groupBoundRadius = groupSphere.radius;
+                    child.groupId = groupId;
+                }
+
+                std::vector<uint32_t> parentIds = appendClustersFromIndices(simplified, lod, groupParentError, groupId);
+                nextLevel.insert(nextLevel.end(), parentIds.begin(), parentIds.end());
+            }
+
+            if (nextLevel.empty() || nextTriTotal >= prevTriTotal)
+                break;
+
+            outData.maxLodLevel = lod;
+            currentLevel = std::move(nextLevel);
+        }
+
+        // Pad clusterTriangles to 4-byte alignment for safe HLSL ByteAddressBuffer.Load().
+        while ((outData.clusterTriangles.size() & 3u) != 0u)
+            outData.clusterTriangles.push_back(0u);
+
+        return outData.IsValid();
     }
 
     float MeshOptimizer::ComputeProjectedScreenSize(const AABB &worldAABB, const glm::vec3 &cameraPos, float projScaleY)
