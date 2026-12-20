@@ -15,7 +15,6 @@
             "command": "cmake",
             "args": ["--build", "bin/build", "--config", "Debug", "--target", "ignite-rust-editor", "ignite-managed", "--parallel", "6"],
             "options": { "cwd": "${workspaceFolder}" },
-            "dependsOn": "Configure CMake (VS 2026 x64)",
             "group": { "kind": "build", "isDefault": true },
             "problemMatcher": ["$msCompile", "$rustc"]
         },
@@ -25,7 +24,6 @@
             "command": "cmake",
             "args": ["--build", "bin/build", "--config", "Release", "--target", "ignite-rust-editor", "ignite-managed", "--parallel", "6"],
             "options": { "cwd": "${workspaceFolder}" },
-            "dependsOn": "Configure CMake (VS 2026 x64)",
             "group": { "kind": "build" },
             "problemMatcher": ["$msCompile", "$rustc"]
         },
@@ -35,7 +33,6 @@
             "command": "cmake",
             "args": ["--build", "bin/build", "--config", "Debug", "--target", "Ignite.Editor", "--parallel", "6"],
             "options": { "cwd": "${workspaceFolder}" },
-            "dependsOn": "Configure CMake (VS 2026 x64)",
             "problemMatcher": "$msCompile"
         },
         {
@@ -44,7 +41,6 @@
             "command": "cmake",
             "args": ["--build", "bin/build", "--config", "Release", "--target", "Ignite.Editor", "--parallel", "6"],
             "options": { "cwd": "${workspaceFolder}" },
-            "dependsOn": "Configure CMake (VS 2026 x64)",
             "problemMatcher": "$msCompile"
         },
         {
@@ -70,7 +66,6 @@
             "command": "cmake",
             "args": ["--build", "bin/build", "--config", "Debug", "--target", "Ignite.Test", "--parallel", "6"],
             "options": { "cwd": "${workspaceFolder}" },
-            "dependsOn": "Configure CMake (VS 2026 x64)",
             "problemMatcher": "$msCompile"
         },
         {
