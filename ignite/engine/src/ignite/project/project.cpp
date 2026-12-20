@@ -606,12 +606,21 @@ R"(<Project>
 
     Ref<Project> Project::Deserialize(const std::filesystem::path &filepath)
     {
-        bool exists = std::filesystem::exists(filepath);
-        LOG_ASSERT(exists, "[Project Serializer] File does not exists {}", filepath.string());
-        if (!exists)
+        if (!std::filesystem::exists(filepath))
         {
+            LOG_ERROR("[Project Serializer] File does not exists {}", filepath.string());
             return nullptr;
         }
+
+        // Check extension
+        if (filepath.extension() != ".ixproj")
+        {
+            LOG_ERROR("[Project Serializer] Invalid project file: {}", filepath.generic_string());
+            return nullptr;
+        }
+
+        // Unload Assets before load from disk again
+        CloseActive();
 
         JsonNode projectFileNode = Serializer::Deserialize(filepath);
         JsonNode projectNode = projectFileNode["Project"];
@@ -696,7 +705,7 @@ R"(<Project>
             JsonNode assetRegFileNode = Serializer::Deserialize(assetRegFilepath);
             JsonNode assetRegNode = assetRegFileNode["AssetRegistry"];
 
-			assetManager->SetActiveProject(project);
+            assetManager->SetActiveProject(project);
 
             const JsonNode assetNodes = assetRegNode["Assets"];
 
@@ -832,15 +841,8 @@ R"(<Project>
 
     Ref<Project> Project::Open(const std::filesystem::path &filepath)
     {
-        if (!std::filesystem::exists(filepath))
-        {
-            LOG_ERROR("[Project] File does not exist: {}", filepath.generic_string());
-            return nullptr;
-        }
-
-        CloseActive();
-
         Ref<Project> project = Project::Deserialize(filepath);
+
         if (!project)
         {
             LOG_ERROR("[Project] Failed to deserialize project: {}", filepath.generic_string());

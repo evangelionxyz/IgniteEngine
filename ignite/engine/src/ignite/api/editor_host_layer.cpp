@@ -1672,6 +1672,7 @@ namespace ignite
 
         if (m_SceneRenderer)
             m_SceneRenderer->SetActiveScene(nullptr);
+
         m_SelectedEntities.clear();
         if (auto *dm = DeviceManager::GetInstance())
         {
