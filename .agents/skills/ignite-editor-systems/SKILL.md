@@ -56,13 +56,27 @@ Use this skill when modifying asset import naming, FileWatcher hot-reload, GPU t
 - **Direct Submesh Materials & Component Thumbnails**: `StaticMeshComponent` and `SkeletalMeshComponent` no longer use `overrideMaterials`; submesh materials are read/written directly via `MeshInstance::GetMaterialAssetHandle()` / `SetMaterial()` (falling back to `Renderer::GetDefaultMaterial()`). `ScenePanel` renders Content Browser GPU thumbnails (`ContentBrowserPanel::GetAssetThumbnail`) on Mesh and Material slots.
 - **Gizmo First-Click Guard**: Clicking an entity in the viewport while a gizmo operation is active sets `m_Data.blockGizmoUntilMouseRelease = true` until mouse release so the initial selection click never accidentally translates/rotates/scales the entity.
 
-## 6. Verification
-Run the targeted C++ regression suite after modifying any of the subsystems above:
+## 6. Rust GPUI Editor, Flat FFI Structs & Input Pipeline
+- **Flat `#[repr(C)]` FFI over Hot-Path JSON** (`ignite/engine/src/ignite/api/engine_api.h`, `crates/ignite_engine_sys/src/types.rs`, `crates/ignite_editor/src/engine.rs`):
+  - Never serialize/parse JSON on per-frame, 250ms status, camera popover, or renderer stats paths. Use flat ABI-checked structs with matching C++ `static_assert(sizeof(...))` and Rust `size_of` unit tests: `IgniteCameraSettings` (64 B), `IgniteRenderSettings` (132 B), `IgniteRenderStats` (1232 B) + `IgniteGpuPassTiming` (72 B), `IgniteEngineStatus` (148 B), `IgniteGIStatus` (20 B), and `IgnitePrefabIsolation` (132 B).
+  - Keep `AssetType` ABI parity between `ignite/core/src/ignite/asset/asset_types.hpp` (C++ & C enums, `kAssetTypeNames`) and `crates/ignite_core/src/asset/asset_types.rs` (including `CSharpScript` = `.cs`).
+- **Low-Latency Win32 Input & Camera Pipeline**:
+  - `thirdparty/gpui/crates/gpui_platform_windows/src/window/events.rs`: `WM_GPUI_VSYNC_FRAME` calls `drain_pending_input_messages()` before `draw_window` so posted frame messages never starve `WM_KEYUP`/`WM_RBUTTONUP` on heavy scenes.
+  - `crates/ignite_editor/src/panels/viewport.rs` & `workspace.rs`: `ViewportPanel` keeps `.track_focus()` for blurring `TextInput`s on click, but `EditorWorkspace::on_global_key_down/up` is the **single** keyboard dispatcher (do not add duplicate key handlers on `ViewportPanel`). Relative camera drags poll deltas once per frame right before `Ignite_Tick(dt)` via `poll_camera_drag()` + `sync_nav_keys()` (`GetAsyncKeyState`), using `Ignite_Input_InjectMouseDelta` and `Ignite_Input_SetRelativeDragActive(true)` so `EditorCamera::UpdateMouseState()` never falls back to stale position subtraction.
+  - `Application::Tick()` (`ignite/engine/src/ignite/core/application.cpp`) runs `FileWatcher::Update()` for embedded hot-reload and calls `ResetMouseDelta()` at the **end** of `Tick()` (never the start).
+- **C++ Backend Validation & Canonical Extensions** (`ignite/engine/src/ignite/core/path_validator.hpp/.cpp`):
+  - `ignite::validation::ValidateProjectName` enforces `^[A-Za-z][A-Za-z0-9_]{1,63}$` and rejects Windows reserved names (`CON`, `NUL`, `COM1-9`, `LPT1-9`).
+  - `HasAllowedExtension` and `GetAssetTypeFromExtension` are ASCII case-insensitive. `Ignite_Asset_Create` derives extensions from `GetAssetExtensionFromType`.
+  - Enforce `IsPathContainedIn` on asset/folder/prefab/importer destination paths, run `Ignite_Project_New`/`Open` on the main thread, validate schema/name/dir before `CloseActive()`, and report rejections through thread-local `Ignite_GetLastError()`.
+
+## 7. Verification
+Run the targeted C++ and Rust regression suites after modifying any of the subsystems above:
 ```powershell
-Push-Location D:\Dev\Ignite\bin\Debug
-.\Ignite.Test.exe --gtest_filter="AssetImporterUniqueNaming*:SceneHierarchy*:SceneDuplication*:UndoRedoSystem*:WidgetCanvasUndo*:ThumbnailsAndWatcher*"
+Push-Location D:\Dev\IgniteEngine\bin\Debug
+.\Ignite.Test.exe --gtest_filter="PathValidatorAndExtensionTests*:InputDeltaPreservationTests*:SceneRenderSettingsIsolationTests*:AssetImporterUniqueNaming*:SceneHierarchy*:SceneDuplication*:UndoRedoSystem*:WidgetCanvasUndo*:ThumbnailsAndWatcher*"
 $code = $LASTEXITCODE
 Pop-Location
-exit $code
+if ($code -ne 0) { exit $code }
+cargo test --manifest-path D:\Dev\IgniteEngine\crates\Cargo.toml -p ignite_engine_sys -p ignite_editor
 ```
 

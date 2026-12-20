@@ -8,7 +8,7 @@ description: Control Ignite.Editor.exe, Ignite.Runtime.exe, packaged games, and 
 ## 1. Batch Script Execution (`--command-script`)
 Run reproducible Editor or Runtime automation workflows without manual clicking:
 ```powershell
-D:\Dev\Ignite\bin\Debug\Ignite.Editor.exe `
+D:\Dev\IgniteEngine\bin\Debug\Ignite.Editor.exe `
   --project="D:\Path\To\Project.ixproj" `
   --windowed `
   --command-script "D:\Path\To\commands.json" `
@@ -19,7 +19,7 @@ Supported presentation flags: `--windowed`, `--offscreen`, `--headless`, `--nogu
 `Application::Tick` checks `AgentController::IsAutomationActive()`, so simulation and rendering proceed even when the window does not have OS focus.
 
 ## 2. Live Interactive Session via MCP Server
-Start `python D:\Dev\Ignite\scripts\ignite_mcp_server.py` (stdio MCP JSON-RPC 2.0). Available MCP tools:
+Start `python D:\Dev\IgniteEngine\scripts\ignite_mcp_server.py` (stdio MCP JSON-RPC 2.0). Available MCP tools:
 - **Build & Test**: `ignite_build_solution`, `ignite_sync_shaders`, `ignite_run_tests`
 - **Live App Control**: `ignite_launch_app` (spawns target with `--watch-command-file` / `--response-file` and waits for `ping`), `ignite_send_command`, `ignite_stop_app`, `ignite_run_command_script`, `ignite_list_sessions`
 - **Packaging & Dedicated Server**: `ignite_package_game`, `ignite_start_server` (`Ignite.Network.exe`)

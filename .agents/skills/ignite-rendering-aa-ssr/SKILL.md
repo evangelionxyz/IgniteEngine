@@ -59,11 +59,15 @@ Every one of the bugs below has previously caused TAA to look like an oil painti
 
 ---
 
-## 3. Decoupled Anti-Aliasing & Scalability (`GameSettings.ign`)
+## 3. Decoupled Anti-Aliasing, Scalability & 3-Tier Settings Isolation (`GameSettings.ign`)
 
 - Anti-Aliasing is **independent** of `GraphicsScalability` (`Low`/`Medium`/`High`/`Ultra`). Changing scalability presets must never overwrite `sampleMethod`, `msaaProperties`, `fxaaProperties`, or `taaProperties`.
 - Supported modes: `NONE`, `MSAA` (`sampleCount`), `FXAA` (`subpixQuality`, `edgeThreshold`, `edgeThresholdMin`), and `TAA` (`blendFactor`).
 - `ISceneRenderer::SerializeToFile` / `DeserializeFromFile` persist a dedicated `"AntiAliasing"` JSON section in `GameSettings.ign` (with fallback reading of legacy `SceneRenderer` keys).
+- **Per-Scene Artistic Post-Processing Isolation**:
+  - `SceneRenderSettings::SyncToScene()` propagates `pp.sampleMethod` and quality budgets (`renderScale`, `upscalingMode`, AO override) but **never** overwrites `pp.enableBloom`.
+  - Editing `CameraComponent::postProcessing` (`Ignite_Component_SetJson(CompType_Camera)`) must never call `SyncFromPostProcessing`, `SyncToScene`, or write `GameSettings.ign`.
+  - `SceneRenderer::SetActiveScene()` and `CollectSceneLighting()` reset `m_SceneGPUData` environment defaults and `m_PostProcessingData`; `EditorHostLayer::SetActiveScene()` resets `m_EditorCamera.postProcessing` and `lens`; `SceneRenderer::Render()` starts from clean `PostProcessing{}` (`enableBloom = false`) when no primary camera exists.
 
 ---
 
