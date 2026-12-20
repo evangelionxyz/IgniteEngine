@@ -57,6 +57,9 @@ if(IGNITE_BUILD_RUST)
             VERBATIM
             USES_TERMINAL
         )
+        if(TARGET Ignite.EditorResources)
+            add_dependencies(ignite-rust-editor Ignite.EditorResources)
+        endif()
         if(TARGET Ignite.Editor)
             add_dependencies(Ignite.Editor ignite-rust-editor)
         endif()

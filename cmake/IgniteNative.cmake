@@ -178,7 +178,21 @@ target_link_libraries(Ignite.Engine PRIVATE
 )
 ignite_configure_native_target(Ignite.Engine)
 ignite_link_external_dependencies(Ignite.Engine)
-if(UNIX)
+if(WIN32)
+    set(_gns_root "${IGNITE_THIRDPARTY_ROOT}/Ignite-Server/ThirdParty/GameNetworkingSockets/lib/Windows")
+    ignite_stage_config_runtime_file(Ignite.Engine
+        "${_gns_root}/Debug/GameNetworkingSockets.dll"
+        "${_gns_root}/Release/GameNetworkingSockets.dll"
+    )
+    ignite_stage_config_runtime_file(Ignite.Engine
+        "${_gns_root}/Debug/libcrypto-3-x64.dll"
+        "${_gns_root}/Release/libcrypto-3-x64.dll"
+    )
+    ignite_stage_config_runtime_file(Ignite.Engine
+        "${_gns_root}/Debug/libprotobufd.dll"
+        "${_gns_root}/Release/libprotobuf.dll"
+    )
+elseif(UNIX)
     ignite_stage_existing_runtime_files(Ignite.Engine
         "${IGNITE_THIRDPARTY_ROOT}/Ignite-Server/ThirdParty/GameNetworkingSockets/lib/Linux/libGameNetworkingSockets.so"
         "${IGNITE_THIRDPARTY_ROOT}/Ignite-Server/ThirdParty/GameNetworkingSockets/lib/Linux/libprotobuf.so.23"
