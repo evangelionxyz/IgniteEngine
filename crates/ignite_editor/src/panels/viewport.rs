@@ -7,9 +7,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, ElementId, EntityId, InteractiveElement, IntoElement, KeyDownEvent,
-    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, ScrollEvent, Styled, Window, WindowsSharedSurface, div, prelude::*, px, surface,
+    AnimationExt, App, Bounds, Context, ElementId, EntityId, InteractiveElement, IntoElement,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, ScrollEvent, SpringAnimation, SpringConfig, Styled, Window,
+    WindowsSharedSurface, div, prelude::*, px, surface,
 };
 
 use crate::engine::{EngineBridge, hierarchy_entity_order};
@@ -139,6 +140,7 @@ pub struct ViewportPanel {
     cam_drag: Rc<RefCell<Option<CamDragState>>>,
     shared_surface: Option<WindowsSharedSurface>,
     prefab_isolation: (bool, String),
+    pub is_hud_gizmo_collapsed: bool,
     pub is_dragging_splitter: bool,
 }
 
@@ -175,6 +177,7 @@ impl ViewportPanel {
             cam_drag: Rc::new(RefCell::new(None)),
             shared_surface: None,
             prefab_isolation: (false, "Prefab".to_string()),
+            is_hud_gizmo_collapsed: false,
             is_dragging_splitter: false,
         }
     }
@@ -429,6 +432,11 @@ impl ViewportPanel {
         cx.notify();
     }
 
+    fn toggle_hud_gizmo_collapse(&mut self, cx: &mut Context<Self>) {
+        self.is_hud_gizmo_collapsed = !self.is_hud_gizmo_collapsed;
+        cx.notify();
+    }
+
     /// Renders the viewport using a shared native surface and input handlers.
     // Scene viewport surface with floating transform and camera toolbars.
     pub fn render_with_surface(
@@ -444,6 +452,8 @@ impl ViewportPanel {
         let last_bounds = self.last_bounds.clone();
         let pending_resize = self.pending_resize.clone();
         let applied_size = self.applied_size.clone();
+        let collapsed = self.is_hud_gizmo_collapsed;
+
         let (nav_mode, gizmo_op, gizmo_mode, snap_enabled, engine_vp_w, engine_vp_h) = {
             let eng = self.engine.borrow();
             (
@@ -520,6 +530,18 @@ impl ViewportPanel {
             } else {
                 None
             }
+        };
+
+        let collapse_icon = if collapsed {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronLeft
+        };
+
+        let collapse_tooltip = if collapsed {
+            "Expand gizmo HUD"
+        } else {
+            "Collapse gizmo HUD"
         };
 
         div()
@@ -936,145 +958,200 @@ impl ViewportPanel {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        ui_combo_box(
-                            "hud-cam-mode",
-                            cam_mode_label,
-                            Some(cam_mode_icon),
-                            false,
-                            None,
-                            "vp-cam-mode",
-                            self.trigger_bounds.clone(),
+                    // Render hud when NOT collapsed
+                    .when(!collapsed, |hud| {
+                        hud.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    ui_combo_box(
+                                        "hud-cam-mode",
+                                        cam_mode_label,
+                                        Some(cam_mode_icon),
+                                        false,
+                                        None,
+                                        "vp-cam-mode",
+                                        self.trigger_bounds.clone(),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, ev: &gpui::ClickEvent, _, cx| {
+                                            let bounds = get_trigger_bounds(
+                                                &this.trigger_bounds,
+                                                "vp-cam-mode",
+                                                ev.position(),
+                                            );
+                                            let modes = [
+                                                ("Orbit Camera", 0, Icon::Globe),
+                                                ("Fly Camera (RMB + WASD)", 1, Icon::Wind),
+                                                ("2D Ortho Camera", 2, Icon::Square),
+                                            ];
+                                            let items: Vec<MenuItem> = modes
+                                                .into_iter()
+                                                .map(|(lbl, mode_id, ico)| {
+                                                    let eng = this.engine.clone();
+                                                    MenuItem::toggle(
+                                                        lbl,
+                                                        nav_mode == mode_id,
+                                                        move |_, cx| {
+                                                            let _ = ico;
+                                                            eng.borrow_mut()
+                                                                .set_navigation_mode(mode_id);
+                                                            notify_editor_views(
+                                                                EditorViewKind::Viewport,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )
+                                                })
+                                                .collect();
+                                            this.overlay.borrow_mut().open_anchored_menu(
+                                                bounds,
+                                                PopoverPlacement::BottomStart,
+                                                items,
+                                            );
+                                            notify_overlay_views(cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
+                                .child(
+                                    segmented_pill("hud-sel", "", Some(Icon::Scan), gizmo_op < 0)
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            eng_sel.borrow_mut().set_gizmo_operation(-1);
+                                            cx.notify();
+                                        }))
+                                        .with_tooltip("hud-sel", "Select Only (Q)"),
+                                )
+                                .child(
+                                    segmented_pill("hud-move", "", Some(Icon::Move), gizmo_op == 0)
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            eng_move.borrow_mut().set_gizmo_operation(0);
+                                            cx.notify();
+                                        }))
+                                        .with_tooltip("hud-move", "Translate Gizmo (W)"),
+                                )
+                                .child(
+                                    segmented_pill(
+                                        "hud-rot",
+                                        "",
+                                        Some(Icon::RotateCw),
+                                        gizmo_op == 1,
+                                    )
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        eng_rot.borrow_mut().set_gizmo_operation(1);
+                                        cx.notify();
+                                    }))
+                                    .with_tooltip("hud-rot", "Rotate Gizmo (E)"),
+                                )
+                                .child(
+                                    segmented_pill(
+                                        "hud-scale",
+                                        "",
+                                        Some(Icon::Maximize2),
+                                        gizmo_op == 2,
+                                    )
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        eng_scale.borrow_mut().set_gizmo_operation(2);
+                                        cx.notify();
+                                    }))
+                                    .with_tooltip("hud-scale", "Scale Gizmo (R)"),
+                                )
+                                .child(
+                                    segmented_pill("hud-b2d", "2D B", None, gizmo_op == 3)
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            eng_b2d.borrow_mut().set_gizmo_operation(3);
+                                            cx.notify();
+                                        }))
+                                        .with_tooltip("hud-b2d", "2D Bounds Gizmo"),
+                                )
+                                .child(
+                                    segmented_pill("hud-b3d", "3D B", None, gizmo_op == 4)
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            eng_b3d.borrow_mut().set_gizmo_operation(4);
+                                            cx.notify();
+                                        }))
+                                        .with_tooltip("hud-b3d", "3D Bounds Gizmo"),
+                                )
+                                .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
+                                .child(
+                                    segmented_pill(
+                                        "hud-space",
+                                        if gizmo_mode == 1 { "Local" } else { "World" },
+                                        Some(Icon::Globe),
+                                        gizmo_mode == 1,
+                                    )
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        eng_space.borrow_mut().set_gizmo_mode(if gizmo_mode == 1 {
+                                            0
+                                        } else {
+                                            1
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .with_tooltip(
+                                        "hud-space",
+                                        "Toggle World / Local Transform Space",
+                                    ),
+                                )
+                                .child(
+                                    segmented_pill(
+                                        "hud-snap",
+                                        "Snap",
+                                        Some(Icon::Magnet),
+                                        snap_enabled,
+                                    )
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        eng_snap.borrow_mut().set_snap_enabled(!snap_enabled);
+                                        cx.notify();
+                                    }))
+                                    .with_tooltip("hud-snap", "Toggle Grid Snapping"),
+                                )
+                                .child(
+                                    icon_button(
+                                        "hud-snap-more",
+                                        Icon::Ellipsis,
+                                        active_popover_tag.as_deref() == Some("vp-snap"),
+                                        20.0,
+                                    )
+                                    .relative()
+                                    .child(track_trigger_bounds(
+                                        "vp-snap-more",
+                                        self.trigger_bounds.clone(),
+                                    ))
+                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                                        this.toggle_snap_popover(ev.position(), cx);
+                                    }))
+                                    .with_tooltip(
+                                        "hud-snap-more",
+                                        "Configure Move / Rotate / Scale Snap Values",
+                                    ),
+                                )
+                                .with_animation(
+                                    "gizmo-controls-enter",
+                                    crate::ui::surface_entrance_animation(),
+                                    |controls, progress| controls.opacity(progress),
+                                ),
                         )
-                        .on_click(cx.listener(
-                            move |this, ev: &gpui::ClickEvent, _, cx| {
-                                let bounds = get_trigger_bounds(
-                                    &this.trigger_bounds,
-                                    "vp-cam-mode",
-                                    ev.position(),
-                                );
-                                let modes = [
-                                    ("Orbit Camera", 0, Icon::Globe),
-                                    ("Fly Camera (RMB + WASD)", 1, Icon::Wind),
-                                    ("2D Ortho Camera", 2, Icon::Square),
-                                ];
-                                let items: Vec<MenuItem> = modes
-                                    .into_iter()
-                                    .map(|(lbl, mode_id, ico)| {
-                                        let eng = this.engine.clone();
-                                        MenuItem::toggle(lbl, nav_mode == mode_id, move |_, cx| {
-                                            let _ = ico;
-                                            eng.borrow_mut().set_navigation_mode(mode_id);
-                                            notify_editor_views(EditorViewKind::Viewport, cx);
-                                        })
-                                    })
-                                    .collect();
-                                this.overlay.borrow_mut().open_anchored_menu(
-                                    bounds,
-                                    PopoverPlacement::BottomStart,
-                                    items,
-                                );
-                                notify_overlay_views(cx);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
+                    })
                     .child(
-                        segmented_pill("hud-sel", "Sel", Some(Icon::Scan), gizmo_op < 0)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                eng_sel.borrow_mut().set_gizmo_operation(-1);
-                                cx.notify();
+                        icon_button("hud-collapse", collapse_icon, true, 20.0)
+                            .relative()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_hud_gizmo_collapse(cx);
                             }))
-                            .with_tooltip("hud-sel", "Select Only (Q)"),
+                            .with_tooltip("hud-collapse", collapse_tooltip),
                     )
-                    .child(
-                        segmented_pill("hud-move", "Move", Some(Icon::Move), gizmo_op == 0)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                eng_move.borrow_mut().set_gizmo_operation(0);
-                                cx.notify();
-                            }))
-                            .with_tooltip("hud-move", "Translate Gizmo (W)"),
-                    )
-                    .child(
-                        segmented_pill("hud-rot", "Rot", Some(Icon::RotateCw), gizmo_op == 1)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                eng_rot.borrow_mut().set_gizmo_operation(1);
-                                cx.notify();
-                            }))
-                            .with_tooltip("hud-rot", "Rotate Gizmo (E)"),
-                    )
-                    .child(
-                        segmented_pill("hud-scale", "Scale", Some(Icon::Maximize2), gizmo_op == 2)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                eng_scale.borrow_mut().set_gizmo_operation(2);
-                                cx.notify();
-                            }))
-                            .with_tooltip("hud-scale", "Scale Gizmo (R)"),
-                    )
-                    .child(
-                        segmented_pill("hud-b2d", "2D B", None, gizmo_op == 3)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                eng_b2d.borrow_mut().set_gizmo_operation(3);
-                                cx.notify();
-                            }))
-                            .with_tooltip("hud-b2d", "2D Bounds Gizmo"),
-                    )
-                    .child(
-                        segmented_pill("hud-b3d", "3D B", None, gizmo_op == 4)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                eng_b3d.borrow_mut().set_gizmo_operation(4);
-                                cx.notify();
-                            }))
-                            .with_tooltip("hud-b3d", "3D Bounds Gizmo"),
-                    )
-                    .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
-                    .child(
-                        segmented_pill(
-                            "hud-space",
-                            if gizmo_mode == 1 { "Local" } else { "World" },
-                            Some(Icon::Globe),
-                            gizmo_mode == 1,
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            eng_space.borrow_mut().set_gizmo_mode(if gizmo_mode == 1 {
-                                0
-                            } else {
-                                1
-                            });
-                            cx.notify();
-                        }))
-                        .with_tooltip("hud-space", "Toggle World / Local Transform Space"),
-                    )
-                    .child(
-                        segmented_pill("hud-snap", "Snap", Some(Icon::Magnet), snap_enabled)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                eng_snap.borrow_mut().set_snap_enabled(!snap_enabled);
-                                cx.notify();
-                            }))
-                            .with_tooltip("hud-snap", "Toggle Grid Snapping"),
-                    )
-                    .child(
-                        icon_button(
-                            "hud-snap-more",
-                            Icon::Ellipsis,
-                            active_popover_tag.as_deref() == Some("vp-snap"),
-                            20.0,
-                        )
-                        .relative()
-                        .child(track_trigger_bounds(
-                            "vp-snap-more",
-                            self.trigger_bounds.clone(),
-                        ))
-                        .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                            this.toggle_snap_popover(ev.position(), cx);
-                        }))
-                        .with_tooltip(
-                            "hud-snap-more",
-                            "Configure Move / Rotate / Scale Snap Values",
-                        ),
+                    .with_spring(
+                        "gizmo-button-container",
+                        SpringAnimation::new(SpringConfig::new(320.0, 35.0, 1.0))
+                            .to(if collapsed { 32.0 } else { 496.0 }),
+                        |button, width| button.w(px(width)),
                     ),
             )
             // Top-right floating HUD (View Presets + Focus + Camera Settings + Quality)

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EntityId, FocusHandle, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point,
-    RenderImage, Styled, UniformListScrollHandle, Window, canvas, div, img, prelude::*, px,
-    uniform_list,
+    RenderImage, ScrollHandle, Styled, UniformListScrollHandle, Window, canvas, div, img,
+    prelude::*, px, uniform_list,
 };
 
 use crate::engine::EngineBridge;
@@ -29,11 +29,13 @@ use crate::ui::overlay::{
     EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
     register_editor_view, unregister_editor_view,
 };
+use crate::ui::panel_layout::panel_header;
+
 use crate::ui::popover::{
     PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, new_trigger_bounds_map,
     track_trigger_bounds,
 };
-use crate::ui::scrollbar::uniform_list_scrollbar;
+use crate::ui::scrollbar::{horizontal_toolbar_scroll, uniform_list_scrollbar};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_FOLDER, ACCENT_MATERIAL, ACCENT_PREFAB,
@@ -101,6 +103,7 @@ pub struct ContentBrowserPanel {
     last_scene_rev: u64,
     scene_thumb_wait: u8,
     pending_thumb_poll: bool,
+    toolbar_scroll_handle: ScrollHandle,
     allow_thumb_poll: bool,
 }
 
@@ -150,6 +153,7 @@ impl ContentBrowserPanel {
             last_scene_rev: 0,
             scene_thumb_wait: 0,
             pending_thumb_poll: false,
+            toolbar_scroll_handle: ScrollHandle::new(),
             allow_thumb_poll: true,
         };
         panel.sync_project_root();
@@ -924,172 +928,186 @@ impl ContentBrowserPanel {
         let folder_tree_bounds_track = self.folder_tree_bounds.clone();
         self.folder_tile_bounds.borrow_mut().clear();
 
+        // LEFT Side: Navigation Buttons and Bradcrumbs
+        let navigation_buttons = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                icon_button("cb-back", Icon::ArrowLeft, false, 20.0)
+                    .when(can_back, |s| {
+                        s.on_click(cx.listener(|this, _, _, cx| {
+                            this.go_back();
+                            cx.notify();
+                        }))
+                    })
+                    .with_tooltip("cb-back", "Back"),
+            )
+            .child(
+                icon_button("cb-fwd", Icon::ArrowRight, false, 20.0)
+                    .when(can_fwd, |s| {
+                        s.on_click(cx.listener(|this, _, _, cx| {
+                            this.go_forward();
+                            cx.notify();
+                        }))
+                    })
+                    .with_tooltip("cb-fwd", "Forward"),
+            )
+            .child(
+                icon_button("cb-up", Icon::ArrowUp, false, 20.0)
+                    .when(can_up, |s| {
+                        s.on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(cur) = self_parent_dir(&this.current_dir) {
+                                this.navigate_to(cur);
+                                cx.notify();
+                            }
+                        }))
+                    })
+                    .with_tooltip("cb-up", "Up to Parent Folder"),
+            )
+            .children(crumbs.into_iter().enumerate().map(|(idx, (label, path))| {
+                div()
+                    .id(("cb-crumb", idx))
+                    .h(px(20.0))
+                    .px_1p5()
+                    .rounded(px(RADIUS_SM))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_SECONDARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(BTN_BG)).text_color(c(TEXT)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate_to(path.clone());
+                        cx.notify();
+                    }))
+                    .child(label)
+                    .child(div().text_color(c(TEXT_MUTED)).child("/"))
+            }));
+
+        // RIGHT SIDE: Content Browser Settings & Options
+        let cb_options = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().w(px(140.0)).child(search_ent))
+            .child(
+                icon_button("cb-rec", Icon::Layers, self.recursive, 20.0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.recursive = !this.recursive;
+                        this.rescan();
+                        cx.notify();
+                    }))
+                    .with_tooltip("cb-rec", "Show Subfolder Contents Recursively"),
+            )
+            .child(
+                ui_button(
+                    "cb-thumb-sz",
+                    match self.thumb_size {
+                        0 => "S",
+                        2 => "L",
+                        _ => "M",
+                    },
+                    ButtonVariant::Ghost,
+                    ButtonSize::Xs,
+                    Some(Icon::Grid2x2),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.thumb_size = (this.thumb_size + 1) % 3;
+                    cx.notify();
+                }))
+                .with_tooltip("cb-thumb-sz", "Cycle Asset Thumbnail Size (S / M / L)"),
+            )
+            .when_some(cur_dir_create, |d, dir| {
+                let eng_c = eng_create.clone();
+                let res_c = rescan_create.clone();
+                d.child(
+                    ui_button(
+                        "cb-create-menu",
+                        "Create",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Xs,
+                        Some(Icon::Plus),
+                    )
+                    .relative()
+                    .child(track_trigger_bounds(
+                        "cb-create",
+                        self.trigger_bounds.clone(),
+                    ))
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        let items = build_asset_create_menu(
+                            dir.clone(),
+                            eng_c.clone(),
+                            this.overlay.clone(),
+                            res_c.clone(),
+                        );
+                        let bounds =
+                            get_trigger_bounds(&this.trigger_bounds, "cb-create", ev.position());
+                        this.overlay.borrow_mut().open_anchored_menu(
+                            bounds,
+                            PopoverPlacement::BottomEnd,
+                            items,
+                        );
+                        notify_overlay_views(cx);
+                        cx.notify();
+                    }))
+                    .with_tooltip("cb-create-menu", "Create New Asset or Folder"),
+                )
+            })
+            .child(
+                ui_button(
+                    "cb-import-btn",
+                    "Import...",
+                    ButtonVariant::Primary,
+                    ButtonSize::Xs,
+                    Some(Icon::FilePlus),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(imp) = &this.importer_state {
+                        imp.borrow_mut()
+                            .open(this.current_dir.clone(), &this.engine.borrow());
+                    }
+                    cx.notify();
+                }))
+                .with_tooltip("cb-import-btn", "Import 3D Model, Texture, Audio or Script"),
+            )
+            .child(
+                icon_button("cb-refresh", Icon::RefreshCw, false, 20.0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.thumb_cache.clear();
+                        this.engine.borrow().asset_manager_refresh();
+                        this.rescan();
+                        cx.notify();
+                    }))
+                    .with_tooltip("cb-refresh", "Rescan Assets & Refresh Thumbnails"),
+            );
+
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(c(PANEL_BG))
             .font_family(FONT_UI)
-            // Toolbar: Back/Forward/Up + breadcrumbs + search + size/recursive + Create + Import
+            // TOOLBAR: Back/Forward/Up + breadcrumbs + search + size/recursive + Create + Import
             .child(
-                crate::ui::panel_layout::panel_header()
-                    .gap_2()
-                    .child(
+                panel_header()
+                    // TOOLBAR Horizontal Scroll Area
+                    .child(horizontal_toolbar_scroll(
+                        "content-browser-toolbar-scroll",
+                        &self.toolbar_scroll_handle,
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .min_w_0()
-                            .child(
-                                icon_button("cb-back", Icon::ArrowLeft, false, 20.0)
-                                    .when(can_back, |s| {
-                                        s.on_click(cx.listener(|this, _, _, cx| {
-                                            this.go_back();
-                                            cx.notify();
-                                        }))
-                                    })
-                                    .with_tooltip("cb-back", "Back"),
-                            )
-                            .child(
-                                icon_button("cb-fwd", Icon::ArrowRight, false, 20.0)
-                                    .when(can_fwd, |s| {
-                                        s.on_click(cx.listener(|this, _, _, cx| {
-                                            this.go_forward();
-                                            cx.notify();
-                                        }))
-                                    })
-                                    .with_tooltip("cb-fwd", "Forward"),
-                            )
-                            .child(
-                                icon_button("cb-up", Icon::ArrowUp, false, 20.0)
-                                    .when(can_up, |s| {
-                                        s.on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(cur) = self_parent_dir(&this.current_dir) {
-                                                this.navigate_to(cur);
-                                                cx.notify();
-                                            }
-                                        }))
-                                    })
-                                    .with_tooltip("cb-up", "Up to Parent Folder"),
-                            )
-                            .children(crumbs.into_iter().enumerate().map(|(idx, (label, path))| {
-                                div()
-                                    .id(("cb-crumb", idx))
-                                    .h(px(20.0))
-                                    .px_1p5()
-                                    .rounded(px(RADIUS_SM))
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BTN_BG)).text_color(c(TEXT)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.navigate_to(path.clone());
-                                        cx.notify();
-                                    }))
-                                    .child(label)
-                                    .child(div().text_color(c(TEXT_MUTED)).child("/"))
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(div().w(px(140.0)).child(search_ent))
-                            .child(
-                                icon_button("cb-rec", Icon::Layers, self.recursive, 20.0)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.recursive = !this.recursive;
-                                        this.rescan();
-                                        cx.notify();
-                                    }))
-                                    .with_tooltip("cb-rec", "Show Subfolder Contents Recursively"),
-                            )
-                            .child(
-                                ui_button(
-                                    "cb-thumb-sz",
-                                    match self.thumb_size {
-                                        0 => "S",
-                                        2 => "L",
-                                        _ => "M",
-                                    },
-                                    ButtonVariant::Ghost,
-                                    ButtonSize::Xs,
-                                    Some(Icon::Grid2x2),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.thumb_size = (this.thumb_size + 1) % 3;
-                                    cx.notify();
-                                }))
-                                .with_tooltip("cb-thumb-sz", "Cycle Asset Thumbnail Size (S / M / L)"),
-                            )
-                            .when_some(cur_dir_create, |d, dir| {
-                                let eng_c = eng_create.clone();
-                                let res_c = rescan_create.clone();
-                                d.child(
-                                    ui_button(
-                                        "cb-create-menu",
-                                        "Create",
-                                        ButtonVariant::Secondary,
-                                        ButtonSize::Xs,
-                                        Some(Icon::Plus),
-                                    )
-                                    .relative()
-                                    .child(track_trigger_bounds("cb-create", self.trigger_bounds.clone()))
-                                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
-                                        let items = build_asset_create_menu(
-                                            dir.clone(),
-                                            eng_c.clone(),
-                                            this.overlay.clone(),
-                                            res_c.clone(),
-                                        );
-                                        let bounds = get_trigger_bounds(
-                                            &this.trigger_bounds,
-                                            "cb-create",
-                                            ev.position(),
-                                        );
-                                        this.overlay.borrow_mut().open_anchored_menu(
-                                            bounds,
-                                            PopoverPlacement::BottomEnd,
-                                            items,
-                                        );
-                                        notify_overlay_views(cx);
-                                        cx.notify();
-                                    }))
-                                    .with_tooltip("cb-create-menu", "Create New Asset or Folder"),
-                                )
-                            })
-                            .child(
-                                ui_button(
-                                    "cb-import-btn",
-                                    "Import...",
-                                    ButtonVariant::Primary,
-                                    ButtonSize::Xs,
-                                    Some(Icon::FilePlus),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(imp) = &this.importer_state {
-                                        imp.borrow_mut().open(this.current_dir.clone(), &this.engine.borrow());
-                                    }
-                                    cx.notify();
-                                }))
-                                .with_tooltip("cb-import-btn", "Import 3D Model, Texture, Audio or Script"),
-                            )
-                            .child(
-                                icon_button("cb-refresh", Icon::RefreshCw, false, 20.0)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.thumb_cache.clear();
-                                        this.engine.borrow().asset_manager_refresh();
-                                        this.rescan();
-                                        cx.notify();
-                                    }))
-                                    .with_tooltip("cb-refresh", "Rescan Assets & Refresh Thumbnails"),
-                            ),
-                    ),
+                            .justify_between()
+                            .gap_2()
+                            .min_w_full()
+                            .flex_shrink_0()
+                            .child(navigation_buttons)
+                            .child(cb_options),
+                    )),
             )
+
             // Body: resizable folder tree + 1:1 asset grid
             .child(
                 div()

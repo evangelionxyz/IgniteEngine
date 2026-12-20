@@ -120,6 +120,32 @@ pub fn scroll_area(
         .into_any_element()
 }
 
+pub fn scroll_horizontally(ev: &gpui::ScrollEvent, handle: &ScrollHandle) {
+    let delta = ev.delta.pixel_delta(px(20.0));
+    let horizontal_delta = if delta.x != px(0.0) { delta.x } else { delta.y };
+    let mut offset = handle.offset();
+    let max_x = f32::from(handle.max_offset().x);
+    offset.x = px((f32::from(offset.x) + f32::from(horizontal_delta)).clamp(-max_x, 0.0));
+    handle.set_offset(offset);
+}
+
+pub fn horizontal_toolbar_scroll(
+    id: impl Into<ElementId>,
+    handle: &ScrollHandle,
+    content: impl IntoElement,
+) -> AnyElement {
+    div()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .track_scroll(handle)
+        .overflow_x_scroll()
+        .child(content)
+        .into_any_element()
+}
+
 /// Renders a vertical scrollbar for a GPUI uniform list.
 pub fn uniform_list_scrollbar(
     id: impl Into<ElementId>,

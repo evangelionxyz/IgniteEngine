@@ -231,7 +231,7 @@ pub fn render_tree_view(
             let is_renaming = renaming_id == Some(uid);
             let is_drag_source = is_dragging && dragging_set.contains(&uid);
             let can_receive_drop = is_dragging && !blocked_set.contains(&uid);
-            let indent = px(6.0 + (row.depth as f32) * 14.0);
+            let indent = px(row.depth as f32 * 14.0);
             let row_drop = if can_receive_drop {
                 drop_target.and_then(|(tid, pos)| if tid == uid { Some(pos) } else { None })
             } else {
