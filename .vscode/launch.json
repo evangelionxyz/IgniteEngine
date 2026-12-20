@@ -5,8 +5,20 @@
             "name": "Launch Ignite.Editor (Debug)",
             "type": "cppvsdbg",
             "request": "launch",
+            "program": "${workspaceFolder}/bin/Debug/Ignite.EditorRs.exe",
+            "cwd": "${workspaceFolder}/bin/Debug",
+            "externalConsole": false,
+            "stopAtEntry": false,
+            "symbolSearchPath": "${workspaceFolder}/bin/Debug;${workspaceFolder}/bin/build/cargo/debug",
+            "preLaunchTask": "Build Rust GPUI Editor (Debug)"
+        },
+        {
+            "name": "Launch Ignite.Editor C++ (Debug)",
+            "type": "cppvsdbg",
+            "request": "launch",
             "program": "${workspaceFolder}/bin/Debug/Ignite.Editor.exe",
-            "cwd": "${workspaceFolder}/ignite/editor",
+            "cwd": "${workspaceFolder}/bin/Debug",
+            "symbolSearchPath": "${workspaceFolder}/bin/Debug;${workspaceFolder}/bin/build/cargo/debug",
             "externalConsole": false,
             "stopAtEntry": false,
             "preLaunchTask": "Build Editor (Debug)"
@@ -48,7 +60,8 @@
             "type": "cppvsdbg",
             "request": "launch",
             "program": "${workspaceFolder}/bin/Release/Ignite.Editor.exe",
-            "cwd": "${workspaceFolder}/ignite/editor",
+            "cwd": "${workspaceFolder}/bin/Release",
+            "symbolSearchPath": "${workspaceFolder}/bin/Release;${workspaceFolder}/bin/build/cargo/release",
             "externalConsole": false,
             "stopAtEntry": false,
             "preLaunchTask": "Build Editor (Release)"
@@ -58,7 +71,8 @@
             "type": "cppvsdbg",
             "request": "launch",
             "program": "${workspaceFolder}/bin/Debug/Ignite.Test.exe",
-            "cwd": "${workspaceFolder}/ignite/test",
+            "cwd": "${workspaceFolder}/bin/Debug",
+            "symbolSearchPath": "${workspaceFolder}/bin/Debug;${workspaceFolder}/bin/build/cargo/debug",
             "externalConsole": false,
             "stopAtEntry": false,
             "preLaunchTask": "Build Test (Debug)"
