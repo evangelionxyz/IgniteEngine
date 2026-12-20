@@ -416,6 +416,7 @@ impl EditorWorkspace {
             true
         });
 
+        gpui_platform::set_vsync_enabled(engine.borrow().is_vsync());
         let now = Instant::now();
         Self {
             entity_id,
@@ -868,6 +869,17 @@ impl EditorWorkspace {
         }
 
         let now = Instant::now();
+        let is_focused = window.is_window_active()
+            || self.floating_windows.values().any(|fh| {
+                fh.update(cx, |_, fw, _| fw.is_window_active())
+                    .unwrap_or(false)
+            });
+
+        const UNFOCUSED_TICK_INTERVAL: Duration = Duration::from_millis(50); // ~20 FPS when unfocused
+        if !is_focused && now.duration_since(self.last_tick) < UNFOCUSED_TICK_INTERVAL {
+            return;
+        }
+
         let dt = (now - self.last_tick).as_secs_f32();
         self.last_tick = now;
 
@@ -1414,8 +1426,9 @@ impl EditorWorkspace {
                 }
             }
             MenuCommand::ToggleVsync => {
-                let cur = self.engine.borrow().is_vsync();
-                self.engine.borrow().set_vsync(!cur);
+                let next = !self.engine.borrow().is_vsync();
+                self.engine.borrow().set_vsync(next);
+                gpui_platform::set_vsync_enabled(next);
             }
             MenuCommand::ToggleHierarchy => self.toggle_panel(PanelId::Hierarchy),
             MenuCommand::ToggleInspector => self.toggle_panel(PanelId::Inspector(0)),

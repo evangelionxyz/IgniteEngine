@@ -12,6 +12,8 @@ mod theme;
 mod ui;
 mod workspace;
 
+use std::time::Duration;
+
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use workspace::EditorWorkspace;
@@ -48,6 +50,11 @@ fn main() {
                     appears_transparent: true,
                     ..Default::default()
                 }),
+                // Keep real-time rendering unthrottled while active; only lower
+                // the frame rate when the window is unfocused.
+                inactive_frame_interval: Some(Duration::from_millis(50)),
+                low_power_frame_interval: None,
+                thermal_frame_interval: None,
                 ..Default::default()
             },
             move |window, cx| cx.new(|cx| EditorWorkspace::new(window, initial_project, cx)),
