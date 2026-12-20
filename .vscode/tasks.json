@@ -20,20 +20,39 @@
             "problemMatcher": ["$msCompile", "$rustc"]
         },
         {
-            "label": "Generate Solutions (Premake5)",
-            "type": "shell",
-            "command": "premake5 vs2026 --file=scripts/premake5.lua",
-            "group": "none",
-            "problemMatcher": []
+            "label": "Build Rust GPUI Editor (Release)",
+            "type": "process",
+            "command": "cmake",
+            "args": ["--build", "bin/build", "--config", "Release", "--target", "ignite-rust-editor", "ignite-managed", "--parallel", "6"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "dependsOn": "Configure CMake (VS 2026 x64)",
+            "group": { "kind": "build" },
+            "problemMatcher": ["$msCompile", "$rustc"]
         },
         {
-            "label": "Build Editor (Debug)",
+            "label": "Build C++ ImGui Editor (Debug)",
             "type": "process",
             "command": "cmake",
             "args": ["--build", "bin/build", "--config", "Debug", "--target", "Ignite.Editor", "--parallel", "6"],
             "options": { "cwd": "${workspaceFolder}" },
             "dependsOn": "Configure CMake (VS 2026 x64)",
             "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "Build C++ ImGui Editor (Release)",
+            "type": "process",
+            "command": "cmake",
+            "args": ["--build", "bin/build", "--config", "Release", "--target", "Ignite.Editor", "--parallel", "6"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "dependsOn": "Configure CMake (VS 2026 x64)",
+            "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "Generate Solutions (Premake5)",
+            "type": "shell",
+            "command": "premake5 vs2026 --file=scripts/premake5.lua",
+            "group": "none",
+            "problemMatcher": []
         },
         {
             "label": "Run Editor (No Debugger)",
@@ -44,15 +63,6 @@
             },
             "dependsOn": "Build Rust GPUI Editor (Debug)",
             "problemMatcher": []
-        },
-        {
-            "label": "Build Editor (Release)",
-            "type": "process",
-            "command": "cmake",
-            "args": ["--build", "bin/build", "--config", "Release", "--target", "Ignite.Editor", "--parallel", "6"],
-            "options": { "cwd": "${workspaceFolder}" },
-            "dependsOn": "Configure CMake (VS 2026 x64)",
-            "problemMatcher": "$msCompile"
         },
         {
             "label": "Build Test (Debug)",

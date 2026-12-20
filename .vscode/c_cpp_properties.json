@@ -2,9 +2,14 @@
     "configurations": [
         {
             "name": "Win32",
+            "configurationProvider": "ms-vscode.cmake-tools",
             "includePath": [
+                "${workspaceFolder}/ignite/core/src",
                 "${workspaceFolder}/ignite/engine/src",
+                "${workspaceFolder}/ignite/physics/src",
                 "${workspaceFolder}/ignite/editor/src",
+                "${workspaceFolder}/ignite/runtime/src",
+                "${workspaceFolder}/ignite/net/src",
                 "${workspaceFolder}/ignite/test/src",
                 "${workspaceFolder}/thirdparty/SDL3/include",
                 "${workspaceFolder}/thirdparty/entt",
@@ -70,9 +75,14 @@
         },
         {
             "name": "Linux",
+            "configurationProvider": "ms-vscode.cmake-tools",
             "includePath": [
+                "${workspaceFolder}/ignite/core/src",
                 "${workspaceFolder}/ignite/engine/src",
+                "${workspaceFolder}/ignite/physics/src",
                 "${workspaceFolder}/ignite/editor/src",
+                "${workspaceFolder}/ignite/runtime/src",
+                "${workspaceFolder}/ignite/net/src",
                 "${workspaceFolder}/ignite/test/src",
                 "${workspaceFolder}/thirdparty/SDL3/include",
                 "${workspaceFolder}/thirdparty/entt",

@@ -2,26 +2,59 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Launch Ignite.Editor (Debug)",
+            "name": "Launch Ignite.Editor GPUI (Debug)",
             "type": "cppvsdbg",
             "request": "launch",
             "program": "${workspaceFolder}/bin/Debug/Ignite.EditorRs.exe",
             "cwd": "${workspaceFolder}/bin/Debug",
-            "externalConsole": false,
+            "console": "externalTerminal",
             "stopAtEntry": false,
             "symbolSearchPath": "${workspaceFolder}/bin/Debug;${workspaceFolder}/bin/build/cargo/debug",
             "preLaunchTask": "Build Rust GPUI Editor (Debug)"
         },
         {
-            "name": "Launch Ignite.Editor C++ (Debug)",
+            "name": "Launch Ignite.Editor GPUI (Release)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/bin/Release/Ignite.EditorRs.exe",
+            "cwd": "${workspaceFolder}/bin/Release",
+            "console": "externalTerminal",
+            "stopAtEntry": false,
+            "symbolSearchPath": "${workspaceFolder}/bin/Release;${workspaceFolder}/bin/build/cargo/release",
+            "preLaunchTask": "Build Rust GPUI Editor (Release)"
+        },
+        {
+            "name": "Launch Ignite.Editor ImGui (Debug)",
             "type": "cppvsdbg",
             "request": "launch",
             "program": "${workspaceFolder}/bin/Debug/Ignite.Editor.exe",
             "cwd": "${workspaceFolder}/bin/Debug",
             "symbolSearchPath": "${workspaceFolder}/bin/Debug;${workspaceFolder}/bin/build/cargo/debug",
-            "externalConsole": false,
+            "console": "externalTerminal",
             "stopAtEntry": false,
             "preLaunchTask": "Build Editor (Debug)"
+        },
+        {
+            "name": "Launch Ignite.Editor ImGui (Release)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/bin/Release/Ignite.Editor.exe",
+            "cwd": "${workspaceFolder}/bin/Release",
+            "symbolSearchPath": "${workspaceFolder}/bin/Release;${workspaceFolder}/bin/build/cargo/release",
+            "console": "externalTerminal",
+            "stopAtEntry": false,
+            "preLaunchTask": "Build Editor (Release)"
+        },
+        {
+            "name": "Launch Ignite.Test (Debug)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/bin/Debug/Ignite.Test.exe",
+            "cwd": "${workspaceFolder}/bin/Debug",
+            "symbolSearchPath": "${workspaceFolder}/bin/Debug;${workspaceFolder}/bin/build/cargo/debug",
+            "console": "externalTerminal",
+            "stopAtEntry": false,
+            "preLaunchTask": "Build Test (Debug)"
         },
         {
             "name": "Attach C# (.NET Core)",
@@ -54,28 +87,6 @@
             "sourceFileMap": {
                 "d:\\Dev\\Ignite": "${workspaceFolder}"
             }
-        },
-        {
-            "name": "Launch Ignite.Editor (Release)",
-            "type": "cppvsdbg",
-            "request": "launch",
-            "program": "${workspaceFolder}/bin/Release/Ignite.Editor.exe",
-            "cwd": "${workspaceFolder}/bin/Release",
-            "symbolSearchPath": "${workspaceFolder}/bin/Release;${workspaceFolder}/bin/build/cargo/release",
-            "externalConsole": false,
-            "stopAtEntry": false,
-            "preLaunchTask": "Build Editor (Release)"
-        },
-        {
-            "name": "Launch Ignite.Test (Debug)",
-            "type": "cppvsdbg",
-            "request": "launch",
-            "program": "${workspaceFolder}/bin/Debug/Ignite.Test.exe",
-            "cwd": "${workspaceFolder}/bin/Debug",
-            "symbolSearchPath": "${workspaceFolder}/bin/Debug;${workspaceFolder}/bin/build/cargo/debug",
-            "externalConsole": false,
-            "stopAtEntry": false,
-            "preLaunchTask": "Build Test (Debug)"
         }
     ]
 }
