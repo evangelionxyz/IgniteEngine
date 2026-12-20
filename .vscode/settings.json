@@ -6,11 +6,17 @@
     "cmake.ignoreCMakeListsMissing": true,
     "files.associations": {
         "*.lua": "lua",
-        "*.scene": "yaml",
-        "*.ac": "yaml",
-        "*.ac2d": "yaml",
-        "*.anim2d": "yaml",
-        "*.ixinput": "yaml",
+        
+        "*.ign": "json",
+        "*.ixreg": "json",
+        "*.ixproj": "json",
+        "*.ixscene": "json",
+        "*.ixmat": "json",
+        "*.ac": "json",
+        "*.ac2d": "json",
+        "*.anim2d": "json",
+        "*.ixinput": "json",
+
         "xstring": "cpp",
         "xutility": "cpp",
         "chrono": "cpp",

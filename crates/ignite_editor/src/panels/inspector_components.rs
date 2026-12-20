@@ -72,6 +72,7 @@ pub const ALL_INSPECTABLE_COMPONENTS: &[(&str, &str, i32)] = &[
 ];
 
 /// Renders the extended component-specific fields for a scene entity.
+// Builds the property fields for additional engine component types.
 pub fn render_extended_component_body(
     engine: &Rc<RefCell<EngineBridge>>,
     overlay: &Rc<RefCell<OverlayState>>,
@@ -1056,6 +1057,8 @@ fn bool_row(
         .into_any_element()
 }
 
+// Numeric property fields share the same compact row as integer fields.
+// The drag control handles input while the caller applies the new value.
 fn step_f32_row(
     id: String,
     label: &'static str,
@@ -1065,15 +1068,9 @@ fn step_f32_row(
     max_v: f32,
     on_change: impl Fn(f32, &mut App) + Clone + 'static,
 ) -> AnyElement {
-    div()
-        .h(px(22.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .text_size(font_xs())
-        .child(div().text_color(c(TEXT_MUTED)).child(label))
-        .child(crate::ui::drag_number::ui_drag_number(
+    crate::ui::property_row::compact_property_row(
+        label,
+        crate::ui::drag_number::ui_drag_number(
             id,
             val,
             step,
@@ -1083,8 +1080,8 @@ fn step_f32_row(
             Some(92.0),
             false,
             on_change,
-        ))
-        .into_any_element()
+        ),
+    )
 }
 
 fn step_i64_row(
@@ -1096,15 +1093,9 @@ fn step_i64_row(
     max_v: i64,
     on_change: impl Fn(i64, &mut App) + Clone + 'static,
 ) -> AnyElement {
-    div()
-        .h(px(22.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .text_size(font_xs())
-        .child(div().text_color(c(TEXT_MUTED)).child(label))
-        .child(crate::ui::drag_number::ui_drag_number(
+    crate::ui::property_row::compact_property_row(
+        label,
+        crate::ui::drag_number::ui_drag_number(
             id,
             val as f32,
             step.max(1) as f32,
@@ -1116,8 +1107,8 @@ fn step_i64_row(
             move |next, cx| {
                 on_change((next.round() as i64).clamp(min_v, max_v), cx);
             },
-        ))
-        .into_any_element()
+        ),
+    )
 }
 
 fn vec3_row(

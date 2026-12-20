@@ -131,6 +131,7 @@ impl GameViewportPanel {
     }
 
     /// Renders the game surface with aspect-ratio and camera controls.
+    // Game camera toolbar and the rendered game surface.
     pub fn render_panel(
         &mut self,
         shared_surface: Option<WindowsSharedSurface>,

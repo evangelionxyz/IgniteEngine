@@ -22,8 +22,8 @@ use crate::ui::controls::{ButtonSize, ButtonVariant, ui_badge, ui_button};
 use crate::ui::icons::Icon;
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_PREFAB, ACCENT_WIDGET, BG, BORDER_SUBTLE, FONT_MONO, PANEL_BG, RADIUS_MD, RADIUS_SM,
-    SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
+    ACCENT_PREFAB, ACCENT_WIDGET, BG, FONT_MONO, PANEL_BG, RADIUS_MD, RADIUS_SM, SURFACE, TEXT,
+    TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
 #[derive(Default)]
@@ -33,6 +33,7 @@ pub struct WidgetUiState {
     pub selected_child: usize,
 }
 
+// Widget document hierarchy rows.
 fn render_dom_nodes(nodes: &[Value], depth: usize) -> Vec<AnyElement> {
     let mut out = Vec::new();
     for (i, n) in nodes.iter().enumerate() {
@@ -76,6 +77,7 @@ fn render_dom_nodes(nodes: &[Value], depth: usize) -> Vec<AnyElement> {
 }
 
 /// Renders the widget canvas and its selected-widget properties.
+// Widget preview canvas and document properties.
 pub fn render_widget_editor(
     handle: u64,
     data: &Value,
@@ -111,6 +113,7 @@ pub fn render_widget_editor(
     let st_tabs = ui_state.clone();
     let eng_dbg = engine.clone();
 
+    // Widget preview canvas beside the document properties.
     let preview_pane = div()
         .flex_1()
         .min_w_0()
@@ -119,15 +122,7 @@ pub fn render_widget_editor(
         .flex_col()
         .bg(c(BG))
         .child(
-            div()
-                .h(px(30.0))
-                .px_2()
-                .bg(c(PANEL_BG))
-                .border_b_1()
-                .border_color(c(BORDER_SUBTLE))
-                .flex()
-                .items_center()
-                .justify_between()
+            crate::ui::panel_layout::canvas_header()
                 .child(
                     div()
                         .flex()
@@ -189,6 +184,7 @@ pub fn render_widget_editor(
         );
 
     let right_body: AnyElement = match tab {
+        // Properties for the widget document.
         0 => ae_card(
             "wdg-props",
             "Widget Settings",
@@ -342,6 +338,7 @@ pub fn render_widget_editor(
                 .flex()
                 .flex_col()
                 .gap_2()
+                // Document node hierarchy for the widget.
                 .child(ae_card(
                     "wdg-dom",
                     "DOM Tree",
@@ -353,6 +350,7 @@ pub fn render_widget_editor(
                         .children(dom_rows)
                         .into_any_element(),
                 ))
+                // Nested widget layers in the document.
                 .child(ae_card(
                     "wdg-children",
                     "Child Widget Layers",
@@ -372,6 +370,7 @@ pub fn render_widget_editor(
             .flex()
             .flex_col()
             .gap_2()
+            // Document markup source editor.
             .child(ae_card(
                 "wdg-rml-src",
                 "RML Markup",
@@ -391,6 +390,7 @@ pub fn render_widget_editor(
                     })
                     .into_any_element(),
             ))
+            // Widget stylesheet source editor.
             .child(ae_card(
                 "wdg-rcss-src",
                 "RCSS Stylesheet",
@@ -417,11 +417,7 @@ pub fn render_widget_editor(
         "wdg-scroll",
         scroll_handle,
         AxisMode::Both,
-        div()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
+        crate::ui::panel_layout::asset_property_stack()
             .child(ae_pill_choice_row(
                 "wdg-tabs",
                 "View",

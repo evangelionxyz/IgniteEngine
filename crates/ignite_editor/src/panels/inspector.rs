@@ -341,6 +341,7 @@ impl InspectorPanel {
     }
 
     /// Renders the active target's component or asset property controls.
+    // Routes the inspector to the selected entity or asset.
     pub fn render_panel(
         &mut self,
         hierarchy: &[HierarchyNodeJson],
@@ -527,6 +528,7 @@ impl InspectorPanel {
             .into_any_element()
     }
 
+    // Read-only asset metadata shown in the inspector.
     fn render_asset_details_section(
         &self,
         path: Option<&PathBuf>,
@@ -575,6 +577,7 @@ impl InspectorPanel {
             .into_any_element()
     }
 
+    // Asset details and editor-specific property controls.
     fn render_asset_inspector(&self, path: &PathBuf, cx: &mut Context<Self>) -> AnyElement {
         let name = path
             .file_name()
@@ -693,6 +696,7 @@ impl InspectorPanel {
             .into_any_element()
     }
 
+    // Entity header and the stack of component cards.
     fn render_entity_inspector(
         &mut self,
         node: &HierarchyNodeJson,
@@ -1027,6 +1031,7 @@ impl InspectorPanel {
             .into_any_element()
     }
 
+    // Component header, actions and expandable property body.
     fn render_component_card(
         &self,
         uuid: u64,
@@ -1135,6 +1140,7 @@ impl InspectorPanel {
         )
     }
 
+    // Property controls for the selected component type.
     fn render_component_body(
         &self,
         uuid: u64,
@@ -3615,6 +3621,8 @@ impl InspectorPanel {
             .into_any_element()
     }
 
+    // Property fields: each row supplies a widget to the shared label layout.
+    // The inspector retains ownership of edits and view notifications.
     #[allow(clippy::too_many_arguments)]
     fn float_row(
         &self,
@@ -3627,23 +3635,12 @@ impl InspectorPanel {
         apply: impl Fn(f32) + 'static,
     ) -> AnyElement {
         let apply = Rc::new(apply);
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(font_xs())
-                    .text_color(c(TEXT_MUTED))
-                    .child(label),
-            )
-            .child(
-                div()
-                    .w(px(110.0))
-                    .child(self.numeric_field_el(uuid, id_prefix, 0, value, step, cx, apply)),
-            )
-            .into_any_element()
+        crate::ui::property_row::property_row(
+            label,
+            div()
+                .w(px(110.0))
+                .child(self.numeric_field_el(uuid, id_prefix, 0, value, step, cx, apply)),
+        )
     }
 
     fn numeric_field_el(
@@ -3742,44 +3739,33 @@ impl InspectorPanel {
         let g_u8 = (color[1].clamp(0.0, 1.0) * 255.0).round() as u8;
         let b_u8 = (color[2].clamp(0.0, 1.0) * 255.0).round() as u8;
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(font_xs())
-                    .text_color(c(TEXT_MUTED))
-                    .child(label),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT_MUTED))
-                            .child(format!("#{r_u8:02X}{g_u8:02X}{b_u8:02X}")),
-                    )
-                    .child(color_swatch(id, color, move |pos, _, cx| {
-                        let apply_cb = apply.clone();
-                        ov.borrow_mut().open_color_picker(
-                            pos,
-                            color,
-                            with_alpha,
-                            Rc::new(move |next_rgba, cx| {
-                                apply_cb(next_rgba);
-                                notify_editor_views(EditorViewKind::Inspector, cx);
-                            }),
-                            cx,
-                        );
-                        notify_overlay_views(cx);
-                    })),
-            )
-            .into_any_element()
+        crate::ui::property_row::property_row(
+            label,
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child(format!("#{r_u8:02X}{g_u8:02X}{b_u8:02X}")),
+                )
+                .child(color_swatch(id, color, move |pos, _, cx| {
+                    let apply_cb = apply.clone();
+                    ov.borrow_mut().open_color_picker(
+                        pos,
+                        color,
+                        with_alpha,
+                        Rc::new(move |next_rgba, cx| {
+                            apply_cb(next_rgba);
+                            notify_editor_views(EditorViewKind::Inspector, cx);
+                        }),
+                        cx,
+                    );
+                    notify_overlay_views(cx);
+                })),
+        )
     }
 
     fn bool_row(
@@ -3789,21 +3775,13 @@ impl InspectorPanel {
         current: bool,
         apply: impl Fn(bool) + 'static,
     ) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(font_xs())
-                    .text_color(c(TEXT_MUTED))
-                    .child(label),
-            )
-            .child(ui_switch(id, current, move |_, cx| {
+        crate::ui::property_row::property_row(
+            label,
+            ui_switch(id, current, move |_, cx| {
                 apply(!current);
                 notify_editor_views(EditorViewKind::Inspector, cx);
-            }))
-            .into_any_element()
+            }),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3820,45 +3798,34 @@ impl InspectorPanel {
         let apply = Rc::new(apply);
         let a_t = apply.clone();
         let a_f = apply;
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(font_xs())
-                    .text_color(c(TEXT_MUTED))
-                    .child(label),
-            )
-            .child(
-                div()
-                    .p(px(2.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(c(PANEL_BG))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .child(
-                        segmented_pill((id_prefix, 0usize), true_lbl, None, current).on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                a_t(true);
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        segmented_pill((id_prefix, 1usize), false_lbl, None, !current).on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                a_f(false);
-                                cx.notify();
-                            }),
-                        ),
+        crate::ui::property_row::property_row(
+            label,
+            div()
+                .p(px(2.0))
+                .rounded(px(RADIUS_SM))
+                .bg(c(PANEL_BG))
+                .border_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .child(
+                    segmented_pill((id_prefix, 0usize), true_lbl, None, current).on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            a_t(true);
+                            cx.notify();
+                        }),
                     ),
-            )
-            .into_any_element()
+                )
+                .child(
+                    segmented_pill((id_prefix, 1usize), false_lbl, None, !current).on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            a_f(false);
+                            cx.notify();
+                        }),
+                    ),
+                ),
+        )
     }
 
     fn dropdown_row(
@@ -3876,49 +3843,38 @@ impl InspectorPanel {
         let overlay = self.overlay.clone();
         let apply = Rc::new(apply);
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(font_xs())
-                    .text_color(c(TEXT_MUTED))
-                    .child(label),
+        crate::ui::property_row::property_row(
+            label,
+            ui_combo_box(
+                format!("{trigger_key}-button"),
+                options.get(selected).copied().unwrap_or_default(),
+                None,
+                false,
+                Some(144.0),
+                trigger_key.clone(),
+                trigger_bounds.clone(),
             )
-            .child(
-                ui_combo_box(
-                    format!("{trigger_key}-button"),
-                    options.get(selected).copied().unwrap_or_default(),
-                    None,
-                    false,
-                    Some(144.0),
-                    trigger_key.clone(),
-                    trigger_bounds.clone(),
-                )
-                .on_click(move |ev: &gpui::ClickEvent, _, cx| {
-                    let bounds = get_trigger_bounds(&trigger_bounds, &trigger_key, ev.position());
-                    let items: Vec<MenuItem> = options
-                        .iter()
-                        .enumerate()
-                        .map(|(index, option)| {
-                            let apply = apply.clone();
-                            MenuItem::toggle(*option, index == selected, move |_, cx| {
-                                apply(index, cx);
-                                notify_scene_views(cx);
-                            })
+            .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                let bounds = get_trigger_bounds(&trigger_bounds, &trigger_key, ev.position());
+                let items: Vec<MenuItem> = options
+                    .iter()
+                    .enumerate()
+                    .map(|(index, option)| {
+                        let apply = apply.clone();
+                        MenuItem::toggle(*option, index == selected, move |_, cx| {
+                            apply(index, cx);
+                            notify_scene_views(cx);
                         })
-                        .collect();
-                    overlay.borrow_mut().open_anchored_menu(
-                        bounds,
-                        PopoverPlacement::BottomStart,
-                        items,
-                    );
-                    notify_overlay_views(cx);
-                }),
-            )
-            .into_any_element()
+                    })
+                    .collect();
+                overlay.borrow_mut().open_anchored_menu(
+                    bounds,
+                    PopoverPlacement::BottomStart,
+                    items,
+                );
+                notify_overlay_views(cx);
+            }),
+        )
     }
 
     fn cycle_row(
@@ -3929,30 +3885,20 @@ impl InspectorPanel {
         cx: &mut Context<Self>,
         apply: impl Fn() + 'static,
     ) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(font_xs())
-                    .text_color(c(TEXT_MUTED))
-                    .child(label),
+        crate::ui::property_row::property_row(
+            label,
+            ui_button(
+                id,
+                current_text,
+                ButtonVariant::Secondary,
+                ButtonSize::Xs,
+                None,
             )
-            .child(
-                ui_button(
-                    id,
-                    current_text,
-                    ButtonVariant::Secondary,
-                    ButtonSize::Xs,
-                    None,
-                )
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    apply();
-                    cx.notify();
-                })),
-            )
-            .into_any_element()
+            .on_click(cx.listener(move |_, _, _, cx| {
+                apply();
+                cx.notify();
+            })),
+        )
     }
 }
 
@@ -3991,17 +3937,13 @@ fn component_icon_and_accent(comp_type: &str) -> (Icon, u32) {
 }
 
 fn kv_row(key: impl Into<String>, val: impl Into<String>) -> AnyElement {
-    let key: String = key.into();
-    let val: String = val.into();
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .text_size(font_xs())
-        .child(div().text_color(c(TEXT_MUTED)).child(key))
-        .child(div().text_color(c(TEXT_SECONDARY)).truncate().child(val))
-        .into_any_element()
+    crate::ui::property_row::property_row(
+        key,
+        div()
+            .text_color(c(TEXT_SECONDARY))
+            .truncate()
+            .child(val.into()),
+    )
 }
 
 fn patch_component(

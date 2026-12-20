@@ -43,6 +43,7 @@ impl AssetPreviewState {
 }
 
 /// Renders an interactive 3D asset preview with camera controls.
+// Interactive 3D preview surface with camera input handling.
 pub fn render_asset_preview_3d(
     id_prefix: &'static str,
     handle: u64,

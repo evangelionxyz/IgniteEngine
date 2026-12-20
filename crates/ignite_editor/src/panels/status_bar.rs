@@ -106,6 +106,7 @@ impl gpui::Render for StatusBarPanel {
 }
 
 /// Renders the editor's bottom status bar from a status panel snapshot.
+// Collects engine status for the bottom editor bar.
 pub fn render_status_bar(
     engine: &Rc<RefCell<EngineBridge>>,
     inspector_target: &Rc<RefCell<InspectorTarget>>,
@@ -136,6 +137,7 @@ pub fn render_status_bar(
     )
 }
 
+// Quick spawn actions, engine progress and viewport statistics.
 fn render_status_bar_from_snapshot(
     engine: &Rc<RefCell<EngineBridge>>,
     inspector_target: &Rc<RefCell<InspectorTarget>>,

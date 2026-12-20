@@ -29,8 +29,8 @@ use crate::ui::popover::{
     new_trigger_bounds_map, track_trigger_bounds, ui_combo_box,
 };
 use crate::ui::theme::{
-    ACCENT_CAMERA, BG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, PANEL_BG, RADIUS_MD, RADIUS_SM,
-    TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs, shadow_hud,
+    ACCENT_CAMERA, BG, BORDER_SUBTLE, FONT_UI, PANEL_BG, RADIUS_MD, RADIUS_SM, TEXT, TEXT_MUTED,
+    TEXT_SECONDARY, c, c_alpha, font_xs, shadow_hud,
 };
 use crate::ui::tooltip::TooltipExt;
 
@@ -430,6 +430,7 @@ impl ViewportPanel {
     }
 
     /// Renders the viewport using a shared native surface and input handlers.
+    // Scene viewport surface with floating transform and camera toolbars.
     pub fn render_with_surface(
         &mut self,
         shared_surface: Option<WindowsSharedSurface>,
@@ -1360,6 +1361,7 @@ fn classify_viewport_drop(
     None
 }
 
+// Grid and transform snapping controls.
 fn render_snap_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpui::AnyElement {
     let (move_snap, rot_snap, scale_snap, snap_on) = {
         let eng = engine.borrow();
@@ -1510,6 +1512,7 @@ fn snap_row(
         .into_any_element()
 }
 
+// Graphics quality presets and individual scalability settings.
 fn render_scalability_popover_content(
     engine: &Rc<RefCell<EngineBridge>>,
     overlay: &Rc<RefCell<OverlayState>>,
@@ -1936,6 +1939,7 @@ fn render_scalability_ao_row(
         .into_any_element()
 }
 
+// Scene camera navigation and projection settings.
 fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpui::AnyElement {
     let cs = engine.borrow().camera_settings_json();
     let fov = cs.get("fov").and_then(|v| v.as_f64()).unwrap_or(60.0) as f32;
@@ -2082,19 +2086,7 @@ fn step_mini_btn(
     label: &'static str,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .w(px(18.0))
-        .h(px(18.0))
-        .rounded(px(RADIUS_SM))
-        .bg(c(BTN_BG))
-        .hover(|s| s.bg(c(BTN_HOVER)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(font_xs())
-        .text_color(c(TEXT))
-        .cursor_pointer()
+    crate::ui::controls::mini_button(id)
         .on_click(on_click)
         .child(label)
 }
@@ -2118,19 +2110,9 @@ where
     let e_dec = engine.clone();
     let e_inc = engine;
     let _ = (&e_dec, &b_dec, &e_inc, &b_inc);
-    div()
-        .h(px(22.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(
-            div()
-                .text_size(font_xs())
-                .text_color(c(TEXT_SECONDARY))
-                .child(label),
-        )
-        .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+    crate::ui::property_row::secondary_property_row(
+        label,
+        crate::ui::drag_number::ui_drag_number_with_steppers(
             format!("cam-val-{label}"),
             val,
             step,
@@ -2143,8 +2125,9 @@ where
                 e_dec.borrow().set_camera_settings_json(&b_dec(next));
                 notify_overlay_views(cx);
             },
-        ))
-        .into_any_element()
+        ),
+        22.0,
+    )
 }
 
 /// Converts GPUI modifier flags to SDL modifier bits.

@@ -26,6 +26,7 @@ use crate::ui::theme::{
 };
 
 /// Renders the inspection and import settings for a static mesh asset.
+// Static mesh preview and material slot properties.
 pub fn render_static_mesh_editor(
     handle: u64,
     data: &Value,
@@ -77,11 +78,13 @@ pub fn render_static_mesh_editor(
         format!("Forced LOD: {forced_lod}")
     };
 
+    // Mesh metrics, LOD generation and material slot cards.
     let props_body = div()
         .p_2()
         .flex()
         .flex_col()
         .gap_2()
+        // Mesh counts and the current preview level of detail.
         .child(ae_card(
             "sm-stats-card",
             "Mesh & Live LOD Metrics",
@@ -100,6 +103,7 @@ pub fn render_static_mesh_editor(
                 ))
                 .into_any_element(),
         ))
+        // Settings used when generating mesh levels of detail.
         .child(ae_card(
             "sm-lod-cfg",
             "LOD Generation (meshoptimizer)",
@@ -188,6 +192,7 @@ pub fn render_static_mesh_editor(
                 )
                 .into_any_element(),
         ))
+        // Per-level mesh detail information.
         .child(ae_card(
             "sm-lod-tbl",
             "LOD Table",
@@ -219,6 +224,7 @@ pub fn render_static_mesh_editor(
                 }))
                 .into_any_element(),
         ))
+        // Material assignments for individual submeshes.
         .child(ae_card(
             "sm-submeshes",
             "Submesh Material Slots",

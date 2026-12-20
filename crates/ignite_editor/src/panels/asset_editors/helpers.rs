@@ -13,9 +13,7 @@ use crate::engine::EngineBridge;
 use crate::ui::controls::{collapsible_card, color_swatch, segmented_pill, ui_switch};
 use crate::ui::icons::Icon;
 use crate::ui::overlay::OverlayState;
-use crate::ui::theme::{
-    BTN_BG, BTN_HOVER, RADIUS_SM, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
-};
+use crate::ui::theme::{TEXT_SECONDARY, c, font_xs};
 
 /// Applies a JSON patch to an asset editor and refreshes the displayed state.
 pub fn apply_asset_patch(
@@ -54,21 +52,7 @@ pub fn ae_card(
 
 /// Renders a label/value row for asset metadata.
 pub fn ae_kv_row(label: impl Into<String>, val: impl Into<String>) -> AnyElement {
-    div()
-        .h(px(20.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .text_size(font_xs())
-        .child(div().text_color(c(TEXT_MUTED)).child(label.into()))
-        .child(
-            div()
-                .text_color(c(TEXT_SECONDARY))
-                .truncate()
-                .child(val.into()),
-        )
-        .into_any_element()
+    crate::ui::property_row::metadata_row(label, val)
 }
 
 /// Renders a labeled switch row for a boolean asset property.
@@ -78,17 +62,7 @@ pub fn ae_switch_row(
     checked: bool,
     on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    div()
-        .h(px(22.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .text_size(font_xs())
-        .text_color(c(TEXT_SECONDARY))
-        .child(label.into())
-        .child(ui_switch(id, checked, on_toggle))
-        .into_any_element()
+    crate::ui::property_row::secondary_property_row(label, ui_switch(id, checked, on_toggle), 22.0)
 }
 
 /// Renders a labeled RGBA color field and its picker action.
@@ -100,23 +74,17 @@ pub fn ae_color_row(
     with_alpha: bool,
     on_apply: Rc<dyn Fn([f32; 4], &mut gpui::App)>,
 ) -> AnyElement {
-    div()
-        .h(px(24.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .text_size(font_xs())
-        .text_color(c(TEXT_SECONDARY))
-        .child(label)
-        .child(color_swatch(id, rgba, move |pos: Point<Pixels>, _, cx| {
+    crate::ui::property_row::secondary_property_row(
+        label,
+        color_swatch(id, rgba, move |pos: Point<Pixels>, _, cx| {
             let apply = on_apply.clone();
             overlay
                 .borrow_mut()
                 .open_color_picker(pos, rgba, with_alpha, apply, cx);
             cx.refresh_windows();
-        }))
-        .into_any_element()
+        }),
+        24.0,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -131,19 +99,9 @@ pub fn ae_float_step_row(
     unit: &'static str,
     on_set: Rc<dyn Fn(f32, &mut gpui::App)>,
 ) -> AnyElement {
-    div()
-        .h(px(22.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(
-            div()
-                .text_size(font_xs())
-                .text_color(c(TEXT_SECONDARY))
-                .child(label),
-        )
-        .child(crate::ui::drag_number::ui_drag_number(
+    crate::ui::property_row::secondary_property_row(
+        label,
+        crate::ui::drag_number::ui_drag_number(
             id_prefix,
             val,
             step,
@@ -153,8 +111,9 @@ pub fn ae_float_step_row(
             Some(88.0),
             false,
             move |next, cx| on_set(next, cx),
-        ))
-        .into_any_element()
+        ),
+        22.0,
+    )
 }
 
 /// Renders a labeled integer control with step-based editing.
@@ -167,19 +126,9 @@ pub fn ae_int_step_row(
     max_v: i64,
     on_set: Rc<dyn Fn(i64, &mut gpui::App)>,
 ) -> AnyElement {
-    div()
-        .h(px(22.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(
-            div()
-                .text_size(font_xs())
-                .text_color(c(TEXT_SECONDARY))
-                .child(label),
-        )
-        .child(crate::ui::drag_number::ui_drag_number_with_steppers(
+    crate::ui::property_row::secondary_property_row(
+        label,
+        crate::ui::drag_number::ui_drag_number_with_steppers(
             id_prefix,
             val as f32,
             step.max(1) as f32,
@@ -189,8 +138,9 @@ pub fn ae_int_step_row(
             Some(56.0),
             true,
             move |next, cx| on_set((next.round() as i64).clamp(min_v, max_v), cx),
-        ))
-        .into_any_element()
+        ),
+        22.0,
+    )
 }
 
 /// Renders a row of mutually exclusive pill choices.
@@ -236,19 +186,7 @@ fn mini_btn(
     label: &'static str,
     on_click: impl Fn(&mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .w(px(18.0))
-        .h(px(18.0))
-        .rounded(px(RADIUS_SM))
-        .bg(c(BTN_BG))
-        .hover(|s| s.bg(c(BTN_HOVER)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(font_xs())
-        .text_color(c(TEXT))
-        .cursor_pointer()
+    crate::ui::controls::mini_button(id)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, _, cx| on_click(cx))
         .child(label)

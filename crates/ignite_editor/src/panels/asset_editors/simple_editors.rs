@@ -29,6 +29,7 @@ use crate::ui::theme::{
 };
 
 /// Renders the editable properties of a 2D material asset.
+// 2D material preview and property controls.
 pub fn render_material_2d_editor(
     handle: u64,
     data: &Value,
@@ -77,6 +78,7 @@ pub fn render_material_2d_editor(
                         None,
                     )),
             )
+            // 2D material color and rendering properties.
             .child(ae_card(
                 "m2d-props",
                 "Material2D Properties",
@@ -207,6 +209,7 @@ pub fn render_material_2d_editor(
 }
 
 /// Renders a texture asset preview and its sampling/import settings.
+// Texture preview and import settings.
 pub fn render_texture_editor(
     handle: u64,
     data: &Value,
@@ -403,6 +406,7 @@ pub fn render_texture_editor(
                         }),
                     ),
             )
+            // Source dimensions and texture format information.
             .child(ae_card(
                 "tex-info-card",
                 "Texture Info",
@@ -418,6 +422,7 @@ pub fn render_texture_editor(
                     .child(ae_kv_row("GPU Format", format_name))
                     .into_any_element(),
             ))
+            // Import options that affect the generated texture.
             .child(ae_card(
                 "tex-meta-card",
                 "Texture Import Settings",
@@ -579,6 +584,7 @@ pub fn render_texture_editor(
 }
 
 /// Renders the editable fields of a terrain-data asset.
+// Terrain data properties and preview controls.
 pub fn render_terrain_data_editor(
     handle: u64,
     data: &Value,
@@ -600,11 +606,8 @@ pub fn render_terrain_data_editor(
         "td-scroll",
         scroll_handle,
         AxisMode::Both,
-        div()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
+        crate::ui::panel_layout::asset_property_stack()
+            // Terrain dimensions and height data settings.
             .child(ae_card(
                 "td-props",
                 "TerrainData Parameters",
@@ -630,6 +633,7 @@ pub fn render_terrain_data_editor(
                     .child(ae_kv_row("Paint Layers / Foliage", format!("{layers} layers / {foliage} types")))
                     .into_any_element(),
             ))
+            // Controls for generating terrain height data.
             .child(ae_card(
                 "td-gen",
                 "Heightmap Generation",
@@ -675,6 +679,7 @@ pub fn render_terrain_data_editor(
 }
 
 /// Renders serialized fields for a scriptable-object asset.
+// Scriptable object property fields.
 pub fn render_scriptable_object_editor(
     handle: u64,
     data: &Value,
@@ -719,6 +724,7 @@ pub fn render_scriptable_object_editor(
                     )
                     .child(ui_badge(format!("{} Fields", fields.len()), Some(ACCENT_SCRIPT_CS))),
             )
+            // Editable fields exposed by the scriptable object.
             .child(ae_card(
                 "so-fields-card",
                 "Reflected Properties",

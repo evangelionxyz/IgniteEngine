@@ -45,6 +45,7 @@ impl Default for BlendSpaceUiState {
 }
 
 /// Renders blend-space axes, sample configuration, and interactive canvas.
+// Blend space canvas and sample property list.
 pub fn render_blend_space_editor(
     handle: u64,
     data: &Value,
@@ -95,6 +96,7 @@ pub fn render_blend_space_editor(
     let eng_mv = engine.clone();
     let samples_mv = raw_samples.clone();
 
+    // Blend space plot with sample positions.
     let canvas_el = render_blend_space_canvas(
         "bs-canvas",
         &ax_x,
@@ -148,6 +150,7 @@ pub fn render_blend_space_editor(
                 .child(canvas_el),
         );
 
+    // Editable sample entries.
     let mut s_list = div().flex().flex_col().gap_1();
     for (idx, s) in raw_samples.iter().enumerate() {
         let p = json_vec2(s, "position", [0.0, 0.0]);
@@ -209,11 +212,8 @@ pub fn render_blend_space_editor(
             "bs-scroll",
             scroll_handle,
             AxisMode::Both,
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
+            crate::ui::panel_layout::asset_property_stack()
+                // Axis ranges and blend space settings.
                 .child(ae_card(
                     "bs-axes",
                     "BlendSpace Config",
@@ -277,6 +277,7 @@ pub fn render_blend_space_editor(
                         }))
                         .into_any_element(),
                 ))
+                // Animation clips and their positions in the blend space.
                 .child(ae_card(
                     "bs-samples",
                     "Samples",

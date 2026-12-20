@@ -17,9 +17,8 @@ use crate::ui::overlay::{EditorViewKind, notify_editor_views};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
-    ACCENT_NETWORK, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM,
-    STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c,
-    font_sm, font_xs,
+    ACCENT_NETWORK, BORDER_SUBTLE, FONT_UI, PANEL_BG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS,
+    STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_sm, font_xs,
 };
 
 /// Panel for connecting to a server and configuring multiplayer simulation.
@@ -83,6 +82,7 @@ impl NetworkPanel {
     }
 
     /// Renders the network connection, server, and simulation controls.
+    // Network status, connection controls, simulation settings and chat.
     pub fn render_panel(
         &mut self,
         _window: &mut Window,
@@ -158,15 +158,7 @@ impl NetworkPanel {
             .bg(c(PANEL_BG))
             .font_family(FONT_UI)
             .child(
-                div()
-                    .h(px(30.0))
-                    .px_2()
-                    .bg(c(HEADER_BG))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                crate::ui::panel_layout::panel_header()
                     .child(
                         div()
                             .flex()
@@ -194,6 +186,7 @@ impl NetworkPanel {
                         .flex()
                         .flex_col()
                         .gap_2()
+                        // Host, port and connection actions for the network session.
                         .child(div().flex_shrink_0().child(collapsible_card(
                         "net-session",
                         "Session & Transport",
@@ -301,6 +294,7 @@ impl NetworkPanel {
                             )
                             .into_any_element(),
                     )))
+                    // Live network statistics and simulated connection conditions.
                     .child(div().flex_shrink_0().child(collapsible_card(
                         "net-stats-card",
                         "Statistics & Emulation",
@@ -378,6 +372,7 @@ impl NetworkPanel {
                             )
                             .into_any_element(),
                     )))
+                    // Messages and the chat input for the current session.
                     .child(div().flex_shrink_0().child(collapsible_card(
                         "net-chat-card",
                         "Session Chat",
@@ -451,19 +446,7 @@ fn sim_btn(
     label: &'static str,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .w(px(18.0))
-        .h(px(18.0))
-        .rounded(px(RADIUS_SM))
-        .bg(c(BTN_BG))
-        .hover(|s| s.bg(c(BTN_HOVER)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(font_xs())
-        .text_color(c(TEXT))
-        .cursor_pointer()
+    crate::ui::controls::mini_button(id)
         .on_click(on_click)
         .child(label)
 }

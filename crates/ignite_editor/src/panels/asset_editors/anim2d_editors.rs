@@ -40,6 +40,7 @@ pub struct Anim2DUiState {
 }
 
 /// Renders the animation clip editor, including keyframe controls.
+// 2D animation preview and frame timeline.
 pub fn render_animation_2d_editor(
     handle: u64,
     data: &Value,
@@ -177,6 +178,7 @@ pub fn render_animation_2d_editor(
                 }),
             ));
         }
+        // Frame bounds determine the sampled region of the sprite sheet.
         ae_card(
             "a2d-frame-edit",
             "Selected Frame UVs",
@@ -185,6 +187,7 @@ pub fn render_animation_2d_editor(
             col.into_any_element(),
         )
     } else {
+        // Frame bounds determine the sampled region of the sprite sheet.
         ae_card(
             "a2d-frame-edit",
             "Selected Frame UVs",
@@ -207,6 +210,7 @@ pub fn render_animation_2d_editor(
     let frames_add = frames.clone();
     let frame_count = frames.len();
 
+    // Preview surface for the selected animation frame.
     let preview_pane = div()
         .flex_1()
         .min_w_0()
@@ -399,11 +403,8 @@ pub fn render_animation_2d_editor(
         "a2d-scroll",
         scroll_handle,
         AxisMode::Both,
-        div()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
+        crate::ui::panel_layout::asset_property_stack()
+            // Animation timing and playback properties for the clip.
             .child(ae_card(
                 "a2d-props",
                 "Animation2D Properties",
@@ -480,6 +481,7 @@ pub fn render_animation_2d_editor(
 }
 
 /// Renders the 2D animator controller state and transitions.
+// 2D animator graph with state, parameter and transition panels.
 pub fn render_animator_controller_2d_editor(
     handle: u64,
     data: &Value,
@@ -936,6 +938,7 @@ pub fn render_animator_controller_2d_editor(
     let states_gm = states.clone();
     let eng_gc = engine.clone();
     let trs_gc = transitions.clone();
+    // Interactive state graph for the animator.
     let node_graph_el = render_node_graph(
         "ac2d-ng",
         graph_nodes,
@@ -983,6 +986,7 @@ pub fn render_animator_controller_2d_editor(
         },
     );
 
+    // Canvas pane containing the graph and its toolbar.
     let left_canvas = div()
         .flex_1()
         .min_w_0()
@@ -991,15 +995,7 @@ pub fn render_animator_controller_2d_editor(
         .flex()
         .flex_col()
         .child(
-            div()
-                .h(px(30.0))
-                .px_2()
-                .bg(c(PANEL_BG))
-                .border_b_1()
-                .border_color(c(BORDER_SUBTLE))
-                .flex()
-                .items_center()
-                .justify_between()
+            crate::ui::panel_layout::canvas_header()
                 .child(
                     div()
                         .text_size(font_xs())
@@ -1079,11 +1075,8 @@ pub fn render_animator_controller_2d_editor(
         "ac2d-scroll",
         scroll_handle,
         AxisMode::Both,
-        div()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
+        crate::ui::panel_layout::asset_property_stack()
+            // State list and the controls for managing animation states.
             .child(ae_card(
                 "ac2d-states",
                 "States",
@@ -1124,6 +1117,7 @@ pub fn render_animator_controller_2d_editor(
                     })
                     .into_any_element(),
             ))
+            // Values used by transition conditions.
             .child(ae_card(
                 "ac2d-params",
                 "Parameters",
@@ -1158,6 +1152,7 @@ pub fn render_animator_controller_2d_editor(
                     .child(param_editor)
                     .into_any_element(),
             ))
+            // Connections and conditions between animation states.
             .child(ae_card(
                 "ac2d-trs",
                 "Transitions",

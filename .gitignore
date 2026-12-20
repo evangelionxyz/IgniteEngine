@@ -23,6 +23,7 @@ bin
 out
 lib
 bin-cmake
+build
 scripts/premake
 scripts/downloads
 scriptengine/obj

@@ -16,9 +16,9 @@ use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_badge, ui_b
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::{EditorViewKind, notify_editor_views};
 use crate::ui::theme::{
-    ACCENT_STATIC_MESH, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
-    RADIUS_LG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
-    TEXT_SECONDARY, c, font_md, font_xs, shadow_modal,
+    ACCENT_STATIC_MESH, BORDER, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_LG, RADIUS_SM,
+    STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c,
+    font_md, font_xs, shadow_modal,
 };
 
 #[derive(Clone, Debug)]
@@ -97,6 +97,7 @@ impl AssetImporterState {
 }
 
 /// Renders the import dialog and applies its selected options on confirmation.
+// Asset import dialog with file selection, inspection results, options and import actions.
 pub fn render_asset_importer_modal(
     engine: &Rc<RefCell<EngineBridge>>,
     state: &Rc<RefCell<AssetImporterState>>,
@@ -502,19 +503,7 @@ fn imp_step(
     lbl: &'static str,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .w(px(18.0))
-        .h(px(18.0))
-        .rounded(px(RADIUS_SM))
-        .bg(c(BTN_BG))
-        .hover(|s| s.bg(c(BTN_HOVER)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(font_xs())
-        .text_color(c(TEXT))
-        .cursor_pointer()
+    crate::ui::controls::mini_button(id)
         .on_click(move |_, w, cx| on_click(w, cx))
         .child(lbl)
 }

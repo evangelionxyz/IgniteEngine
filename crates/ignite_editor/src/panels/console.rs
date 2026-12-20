@@ -114,6 +114,7 @@ impl ConsolePanel {
     }
 
     /// Renders the log list, filters, and context actions.
+    // Console search and severity filters above the log table.
     pub fn render_panel(
         &mut self,
         _window: &mut Window,
@@ -198,16 +199,8 @@ impl ConsolePanel {
             .font_family(FONT_UI)
             // Toolbar header
             .child(
-                div()
-                    .h(px(30.0))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                crate::ui::panel_layout::panel_header()
                     .gap_2()
-                    .bg(c(HEADER_BG))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
                     .child(
                         div()
                             .flex()
@@ -443,6 +436,7 @@ impl ConsolePanel {
                             )
                             .into_any_element()
                     } else {
+                        // Scrollable log rows beneath the column headings.
                         let table_content = div()
                             .min_w_full()
                             .w(px(table_min_w))
@@ -512,6 +506,7 @@ impl ConsolePanel {
     }
 }
 
+// Column headings for the console log table.
 fn render_console_table_header(wrap: bool) -> AnyElement {
     div()
         .h(px(22.0))
@@ -586,6 +581,7 @@ fn level_pill(
 }
 
 #[allow(clippy::too_many_arguments)]
+// One log entry with time, severity and message columns.
 fn render_log_row(
     idx: usize,
     time_str: &str,

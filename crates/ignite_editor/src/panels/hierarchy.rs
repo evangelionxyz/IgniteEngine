@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gpui::{
     App, Context, Entity, EntityId, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Styled,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*,
 };
 
 use crate::engine::{
@@ -31,8 +31,8 @@ use crate::ui::popover::{
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_FOLDER, ACCENT_PHYSICS, ACCENT_PREFAB,
-    ACCENT_SCRIPT_LUA, ACCENT_STATIC_MESH, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG,
-    STATUS_WARNING, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_sm, font_xs,
+    ACCENT_SCRIPT_LUA, ACCENT_STATIC_MESH, BORDER_SUBTLE, FONT_UI, PANEL_BG, STATUS_WARNING, TEXT,
+    TEXT_MUTED, TEXT_SECONDARY, c, font_sm, font_xs,
 };
 use crate::ui::tooltip::TooltipExt;
 use crate::ui::tree_view::{TreeCallbacks, TreeRow, TreeState, render_tree_view};
@@ -232,6 +232,7 @@ impl HierarchyPanel {
     }
 
     /// Renders the entity tree and its selection and hierarchy actions.
+    // Scene hierarchy header, search field and selectable entity tree.
     pub fn render_panel(
         &mut self,
         hierarchy: &[HierarchyNodeJson],
@@ -650,15 +651,7 @@ impl HierarchyPanel {
             })
             // Header
             .child(
-                div()
-                    .h(px(30.0))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .bg(c(HEADER_BG))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
+                crate::ui::panel_layout::panel_header()
                     .child(
                         div()
                             .flex()

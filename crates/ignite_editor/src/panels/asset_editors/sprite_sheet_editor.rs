@@ -160,6 +160,7 @@ fn handle_uvs(uv0: [f32; 2], uv1: [f32; 2]) -> [[f32; 2]; 8] {
 }
 
 /// Renders a sprite sheet with frame selection and atlas editing controls.
+// Sprite sheet canvas, selection tools and sprite properties.
 pub fn render_sprite_sheet_editor(
     handle: u64,
     data: &Value,
@@ -193,6 +194,7 @@ pub fn render_sprite_sheet_editor(
         )
     };
 
+    // Sprite strip entries in the properties pane.
     let mut strip_list = div().flex().flex_col().gap_1();
     for (idx, sp) in sprites.iter().enumerate() {
         let active = sel_idx == Some(idx);
@@ -293,6 +295,7 @@ pub fn render_sprite_sheet_editor(
                 }),
             ));
         }
+        // Bounds and metadata for the selected sprite.
         ae_card(
             "ss-selected",
             "Selected Sprite",
@@ -301,6 +304,7 @@ pub fn render_sprite_sheet_editor(
             detail.into_any_element(),
         )
     } else {
+        // Bounds and metadata for the selected sprite.
         ae_card(
             "ss-selected",
             "Selected Sprite",
@@ -314,6 +318,7 @@ pub fn render_sprite_sheet_editor(
         )
     };
 
+    // Shared canvas interaction state for sprite selection.
     let st_canvas = ui_state.clone();
     let st_paint = ui_state.clone();
     let st_down_l = ui_state.clone();
@@ -323,6 +328,7 @@ pub fn render_sprite_sheet_editor(
     let st_up_r = ui_state.clone();
     let st_scroll = ui_state.clone();
 
+    // Sprite bounds drawn on the sheet.
     let sprites_canvas = sprites.clone();
     let sprites_down = sprites.clone();
     let sprites_up = sprites.clone();
@@ -340,11 +346,8 @@ pub fn render_sprite_sheet_editor(
         "ss-inspector-scroll",
         scroll_handle,
         AxisMode::Both,
-        div()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
+        crate::ui::panel_layout::asset_property_stack()
+            // Source texture and sheet slicing settings.
             .child(ae_card(
                 "ss-meta",
                 "Sprite Sheet",
@@ -466,6 +469,7 @@ pub fn render_sprite_sheet_editor(
                     .into_any_element(),
             ))
             .child(selected_card)
+            // List of sprites defined by the sheet.
             .child(ae_card(
                 "ss-list",
                 "Sprites",
@@ -498,15 +502,7 @@ pub fn render_sprite_sheet_editor(
         .flex_col()
         .bg(c(BG))
         .child(
-            div()
-                .h(px(30.0))
-                .px_2()
-                .bg(c(PANEL_BG))
-                .border_b_1()
-                .border_color(c(BORDER_SUBTLE))
-                .flex()
-                .items_center()
-                .justify_between()
+            crate::ui::panel_layout::canvas_header()
                 .child(
                     div()
                         .flex()

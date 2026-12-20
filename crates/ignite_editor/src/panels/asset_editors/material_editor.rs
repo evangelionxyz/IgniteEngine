@@ -24,6 +24,7 @@ use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{ACCENT_MATERIAL, PANEL_BG, c};
 
 /// Renders editable properties for a material asset.
+// Material preview and editable shader parameters.
 pub fn render_material_editor(
     handle: u64,
     data: &Value,
@@ -103,11 +104,13 @@ pub fn render_material_editor(
         ("Emissive Map", "emissiveTexture"),
     ];
 
+    // Material property cards grouped by surface, shading and textures.
     let props_body = div()
         .p_2()
         .flex()
         .flex_col()
         .gap_2()
+        // Surface rendering and blending options.
         .child(ae_card(
             "mat-surf-card",
             "Surface & Blend",
@@ -182,6 +185,7 @@ pub fn render_material_editor(
                 ))
                 .into_any_element(),
         ))
+        // Base color and emissive material parameters.
         .child(ae_card(
             "mat-pbr-card",
             "OpenPBR Base & Emission",
@@ -269,6 +273,7 @@ pub fn render_material_editor(
                 ))
                 .into_any_element(),
         ))
+        // Advanced surface response parameters.
         .child(ae_card(
             "mat-spec-card",
             "Specular, Coat, Subsurface & Fuzz",
@@ -424,6 +429,7 @@ pub fn render_material_editor(
                 ))
                 .into_any_element(),
         ))
+        // Texture assignments and packed channel settings.
         .child(ae_card(
             "mat-tex-card",
             "Textures & Channel Packing",

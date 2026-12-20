@@ -16,6 +16,24 @@ use crate::ui::theme::{
     RADIUS_SM, RADIUS_XS, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_sm, font_xs,
 };
 
+/// Compact text button used for toolbar steps and simulation controls.
+/// Callers attach their own click handlers and label.
+pub fn mini_button(id: impl Into<gpui::ElementId>) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(18.0))
+        .h(px(18.0))
+        .rounded(px(RADIUS_SM))
+        .bg(c(BTN_BG))
+        .hover(|s| s.bg(c(BTN_HOVER)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(font_xs())
+        .text_color(c(TEXT))
+        .cursor_pointer()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Visual treatment used by [`ui_button`].
 pub enum ButtonVariant {
@@ -325,6 +343,7 @@ pub fn collapsible_card(
 ) -> AnyElement {
     let title_str = title.into();
     let id = id.into();
+    // Card frame and header. The header contains the accent, title and menu.
     div()
         .rounded(px(RADIUS_MD))
         .bg(c(SURFACE))
@@ -403,6 +422,7 @@ pub fn collapsible_card(
                     )
                 }),
         )
+        // The body is mounted only while the card is expanded.
         .when(!collapsed, |d| {
             d.child(
                 div()

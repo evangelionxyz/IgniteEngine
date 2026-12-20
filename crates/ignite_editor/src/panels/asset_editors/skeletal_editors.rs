@@ -79,6 +79,7 @@ fn json_vec3(v: &Value, key: &str, default: [f32; 3]) -> [f32; 3] {
         .unwrap_or(default)
 }
 
+// Scrollable skeleton joint hierarchy.
 fn render_joint_tree(
     joints: &[Value],
     ui_state: &Rc<RefCell<SkeletalUiState>>,
@@ -309,6 +310,7 @@ fn render_joint_tree(
 }
 
 /// Renders skeletal mesh metadata and associated mesh settings.
+// Skeletal mesh preview and material properties.
 pub fn render_skeletal_mesh_editor(
     handle: u64,
     data: &Value,
@@ -332,6 +334,7 @@ pub fn render_skeletal_mesh_editor(
         .cloned()
         .unwrap_or_default();
 
+    // Preview pane for the skeletal asset.
     let preview = div()
         .flex_1()
         .min_w_0()
@@ -349,11 +352,8 @@ pub fn render_skeletal_mesh_editor(
         "skm-scroll",
         scroll_handle,
         AxisMode::Both,
-        div()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
+        crate::ui::panel_layout::asset_property_stack()
+            // Summary of the mesh and its associated skeleton.
             .child(ae_card(
                 "skm-summary",
                 "Skeletal Mesh",
@@ -414,6 +414,7 @@ pub fn render_skeletal_mesh_editor(
                     }))
                     .into_any_element(),
             ))
+            // Joint structure used by the skeletal mesh.
             .child(ae_card(
                 "skm-joints",
                 "Rig Hierarchy",
@@ -430,6 +431,7 @@ pub fn render_skeletal_mesh_editor(
 }
 
 /// Renders the bone hierarchy and skeleton asset controls.
+// Skeleton preview and joint hierarchy.
 pub fn render_skeleton_editor(
     handle: u64,
     data: &Value,
@@ -596,6 +598,7 @@ pub fn render_skeleton_editor(
     let socks_add = sockets.clone();
     let sel_j_default = ui_state.borrow().selected_joint.unwrap_or(0).max(0);
 
+    // Preview pane for the skeletal asset.
     let preview = div()
         .flex_1()
         .min_w_0()
@@ -613,11 +616,8 @@ pub fn render_skeleton_editor(
         "skel-scroll",
         scroll_handle,
         AxisMode::Both,
-        div()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
+        crate::ui::panel_layout::asset_property_stack()
+            // Bone hierarchy for the skeleton asset.
             .child(ae_card(
                 "skel-bones",
                 "Skeleton Hierarchy",
@@ -625,6 +625,7 @@ pub fn render_skeleton_editor(
                 ACCENT_ANIMATION,
                 render_joint_tree(&joints, ui_state, false),
             ))
+            // Named attachment points on the skeleton.
             .child(ae_card(
                 "skel-sockets",
                 "Sockets",
@@ -668,6 +669,7 @@ pub fn render_skeleton_editor(
 }
 
 /// Renders the skeletal animation clip and its timeline controls.
+// Animation preview, playback and timeline properties.
 pub fn render_skeletal_animation_editor(
     handle: u64,
     data: &Value,
@@ -720,6 +722,7 @@ pub fn render_skeletal_animation_editor(
             )),
     );
 
+    // Animation event entries.
     let mut ev_list = div().flex().flex_col().gap_1();
     for (idx, ev) in events.iter().enumerate() {
         let ename = json_str(ev, "name", "Event");
@@ -775,11 +778,8 @@ pub fn render_skeletal_animation_editor(
         "ska-scroll",
         scroll_handle,
         AxisMode::Both,
-        div()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
+        crate::ui::panel_layout::asset_property_stack()
+            // Clip timing and playback properties.
             .child(ae_card(
                 "ska-props",
                 "Skeletal Animation",
@@ -810,6 +810,7 @@ pub fn render_skeletal_animation_editor(
                     }))
                     .into_any_element(),
             ))
+            // Events associated with positions in the animation.
             .child(ae_card(
                 "ska-events",
                 "Animation Events",
@@ -869,6 +870,7 @@ pub fn render_skeletal_animation_editor(
                     })
                     .into_any_element(),
             ))
+            // Animation tracks grouped by bone.
             .child(ae_card(
                 "ska-channels",
                 "Animated Bone Channels",
@@ -885,6 +887,7 @@ pub fn render_skeletal_animation_editor(
 }
 
 /// Renders animation montage sections and their timing properties.
+// Montage sections, slots and timeline controls.
 pub fn render_animation_montage_editor(
     handle: u64,
     data: &Value,
@@ -924,6 +927,7 @@ pub fn render_animation_montage_editor(
     };
 
     let tab_body: AnyElement = match tab {
+        // Playback settings for the montage.
         0 => ae_card(
             "mont-settings",
             "Montage Settings",
@@ -970,6 +974,7 @@ pub fn render_animation_montage_editor(
         1 => {
             let eng_add = engine.clone();
             let notifies_add = notifies.clone();
+            // Montage notify entries.
             let mut n_list = div().flex().flex_col().gap_1();
             for (idx, n) in notifies.iter().enumerate() {
                 let nname = json_str(n, "name", "Notify");
@@ -1025,6 +1030,7 @@ pub fn render_animation_montage_editor(
                         ),
                 );
             }
+            // Notifications placed along the montage timeline.
             ae_card(
                 "mont-callbacks",
                 "Montage Notifies",
@@ -1110,6 +1116,7 @@ pub fn render_animation_montage_editor(
                     },
                 ));
             }
+            // Bone groups included in the montage mask.
             ae_card(
                 "mont-bodyparts",
                 "Body Parts Mask",
@@ -1139,11 +1146,7 @@ pub fn render_animation_montage_editor(
         "mont-scroll",
         scroll_handle,
         AxisMode::Both,
-        div()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
+        crate::ui::panel_layout::asset_property_stack()
             .child(ae_pill_choice_row(
                 "mont-tabs",
                 "Section",
@@ -1164,6 +1167,7 @@ pub fn render_animation_montage_editor(
 }
 
 /// Renders the timeline-only view for a skeletal animation asset.
+// Standalone skeletal animation timeline pane.
 pub fn render_skeletal_timeline_only(
     handle: u64,
     data: &Value,
@@ -1229,6 +1233,7 @@ pub fn render_skeletal_timeline_only(
         ("ska-tl", m, false, events)
     };
 
+    // Dedicated animation timeline surface.
     let timeline = render_anim_timeline(
         id_prefix,
         anim_time,

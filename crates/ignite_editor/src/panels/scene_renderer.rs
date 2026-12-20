@@ -20,8 +20,8 @@ use crate::ui::overlay::{
 };
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS,
-    STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
+    BORDER_SUBTLE, FONT_UI, PANEL_BG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING,
+    SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +56,7 @@ impl SceneRendererPanel {
     }
 
     /// Renders renderer settings, GI controls, or GPU diagnostics.
+    // Renderer header, tab selector and active tab content.
     pub fn render_panel(
         &mut self,
         _window: &mut Window,
@@ -75,64 +76,48 @@ impl SceneRendererPanel {
             .font_family(FONT_UI)
             // Header + Tab Switcher
             .child(
-                div()
-                    .h(px(30.0))
-                    .px_2()
-                    .bg(c(HEADER_BG))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                segmented_pill(
-                                    "sr-tab-settings",
-                                    "Settings",
-                                    None,
-                                    self.tab == RendererTab::Settings,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.tab = RendererTab::Settings;
-                                        cx.notify();
-                                    },
-                                )),
+                crate::ui::panel_layout::panel_header().gap_2().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            segmented_pill(
+                                "sr-tab-settings",
+                                "Settings",
+                                None,
+                                self.tab == RendererTab::Settings,
                             )
-                            .child(
-                                segmented_pill(
-                                    "sr-tab-stats",
-                                    "Statistics",
-                                    None,
-                                    self.tab == RendererTab::Statistics,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.tab = RendererTab::Statistics;
-                                        cx.notify();
-                                    },
-                                )),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tab = RendererTab::Settings;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            segmented_pill(
+                                "sr-tab-stats",
+                                "Statistics",
+                                None,
+                                self.tab == RendererTab::Statistics,
                             )
-                            .child(
-                                segmented_pill(
-                                    "sr-tab-shaders",
-                                    "Shaders",
-                                    None,
-                                    self.tab == RendererTab::Shaders,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.tab = RendererTab::Shaders;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    ),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tab = RendererTab::Statistics;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            segmented_pill(
+                                "sr-tab-shaders",
+                                "Shaders",
+                                None,
+                                self.tab == RendererTab::Shaders,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tab = RendererTab::Shaders;
+                                cx.notify();
+                            })),
+                        ),
+                ),
             )
             // Scrollable body
             .child(scroll_area(
@@ -153,6 +138,7 @@ impl SceneRendererPanel {
             ))
     }
 
+    // Scene rendering, lighting and quality controls.
     fn render_settings_tab(&self, _cx: &mut Context<Self>) -> AnyElement {
         let rs = self.engine.borrow().render_settings_json();
         let fill_mode = rs.get("fillMode").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -219,6 +205,7 @@ impl SceneRendererPanel {
             .flex()
             .flex_col()
             .gap_2()
+            // Scene rendering features and quality switches.
             .child(collapsible_card(
                 "sr-card-render-properties",
                 "Render Properties",
@@ -289,6 +276,7 @@ impl SceneRendererPanel {
                     ))
                     .into_any_element(),
             ))
+            // Debug overlays drawn over the scene viewport.
             .child(collapsible_card(
                 "sr-card-debug",
                 "Viewport Overlays",
@@ -343,6 +331,7 @@ impl SceneRendererPanel {
             .into_any_element()
     }
 
+    // Renderer performance statistics and GPU timings.
     fn render_stats_tab(&self) -> AnyElement {
         let stats = self.engine.borrow().renderer_stats_json();
         let total_ms = stats
@@ -409,6 +398,7 @@ impl SceneRendererPanel {
             .flex()
             .flex_col()
             .gap_2()
+            // Frame statistics and renderer buffer information.
             .child(collapsible_card(
                 "sr-stats-frame",
                 "Frame Counters & Buffers",
@@ -432,6 +422,7 @@ impl SceneRendererPanel {
                     .child(kv("GPU Buffers Total", format!("{total_mem_mb:.2} MB")))
                     .into_any_element(),
             ))
+            // GPU duration breakdown by render pass.
             .child(collapsible_card(
                 "sr-stats-passes",
                 "GPU Pass Timings",
@@ -468,6 +459,7 @@ impl SceneRendererPanel {
             .into_any_element()
     }
 
+    // Shader information and reload controls.
     fn render_shaders_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let shaders = self.engine.borrow().shader_list_json();
         div()

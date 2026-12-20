@@ -144,6 +144,7 @@ impl AssetEditorPanel {
     }
 
     /// Renders the selected asset editor and its toolbars.
+    // Asset editor toolbar, undo controls and active editor content.
     pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let data = self.engine.borrow().asset_editor_state_json(self.handle);
         let undo_info = self
@@ -176,6 +177,7 @@ impl AssetEditorPanel {
         let insp_tgt_btn = self.inspector_target.clone();
         let insp_tgt_focus = self.inspector_target.clone();
 
+        // Asset actions, undo and redo controls above the editor.
         let toolbar = div()
             .h(px(34.0))
             .px_3()
@@ -347,6 +349,7 @@ impl AssetEditorPanel {
                     ),
             );
 
+        // Active asset editor canvas.
         let body = self.render_editor_part(AssetEditorPart::Canvas, &data, &asset_type, window, cx);
 
         div()
@@ -373,6 +376,7 @@ impl AssetEditorPanel {
     }
 
     /// Renders the asset-specific Inspector sidebar.
+    // Property sidebar for the active asset editor.
     pub fn render_inspector_sidebar(
         &mut self,
         window: &mut Window,
@@ -387,6 +391,7 @@ impl AssetEditorPanel {
     }
 
     /// Renders a dedicated animation timeline when the asset supports one.
+    // Timeline pane for asset types with dedicated animation controls.
     pub fn render_dedicated_timeline(
         &mut self,
         _window: &mut Window,
@@ -433,6 +438,7 @@ impl AssetEditorPanel {
         }
     }
 
+    // Routes each editor pane to the matching asset type.
     fn render_editor_part(
         &mut self,
         part: AssetEditorPart,

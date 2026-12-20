@@ -52,6 +52,7 @@ impl Default for AnimatorUiState {
 }
 
 /// Renders the animator-controller graph and its state/transition controls.
+// Animator state graph and its state, parameter and transition properties.
 pub fn render_animator_controller_editor(
     handle: u64,
     data: &Value,
@@ -152,6 +153,7 @@ pub fn render_animator_controller_editor(
     let eng_conn = engine.clone();
     let tr_conn = transitions.clone();
 
+    // Interactive graph of animator states and transitions.
     let graph_el = render_node_graph(
         "ac3d-graph",
         graph_nodes,
@@ -199,6 +201,7 @@ pub fn render_animator_controller_editor(
 
     let eng_add_st = engine.clone();
     let states_add = states.clone();
+    // Graph pane with its asset toolbar.
     let left_graph = div()
         .flex_1()
         .min_w_0()
@@ -206,15 +209,7 @@ pub fn render_animator_controller_editor(
         .flex()
         .flex_col()
         .child(
-            div()
-                .h(px(30.0))
-                .px_2()
-                .bg(c(PANEL_BG))
-                .border_b_1()
-                .border_color(c(BORDER_SUBTLE))
-                .flex()
-                .items_center()
-                .justify_between()
+            crate::ui::panel_layout::canvas_header()
                 .child(
                     div()
                         .w(px(230.0))
@@ -265,6 +260,7 @@ pub fn render_animator_controller_editor(
     let st_tabs = ui_state.clone();
     let right_body: AnyElement = match right_tab {
         0 => {
+            // State cards shown beside the graph.
             let mut state_list = div().flex().flex_col().gap_1();
             for (idx, s) in states.iter().enumerate() {
                 let sname = json_str(s, "name", "State");
@@ -364,6 +360,7 @@ pub fn render_animator_controller_editor(
                     let to = json_str(tr, "toState", "");
                     let has_exit = json_bool(tr, "hasExitTime", true);
                     let dur = json_f32(tr, "duration", 0.2);
+                    // Settings for the currently selected graph connection.
                     ae_card(
                         "ac3d-tr-insp",
                         "Selected Transition",
@@ -431,6 +428,7 @@ pub fn render_animator_controller_editor(
                     } else {
                         &["SkeletalAnimation"]
                     };
+                    // Properties for the state selected in the graph.
                     ae_card(
                         "ac3d-st-insp",
                         "Selected State",
@@ -510,6 +508,7 @@ pub fn render_animator_controller_editor(
                 .flex()
                 .flex_col()
                 .gap_2()
+                // State list and the controls for managing animation states.
                 .child(ae_card(
                     "ac3d-states",
                     "States",
@@ -523,6 +522,7 @@ pub fn render_animator_controller_editor(
         1 => {
             let eng_add_p = engine.clone();
             let prm_add = params.clone();
+            // Editable animator parameters.
             let mut prm_list = div().flex().flex_col().gap_1();
             for (idx, p) in params.iter().enumerate() {
                 let pname = json_str(p, "name", "Param");
@@ -578,6 +578,7 @@ pub fn render_animator_controller_editor(
                         ),
                 );
             }
+            // Values used by transition conditions.
             ae_card(
                 "ac3d-params",
                 "Parameters",
@@ -615,6 +616,7 @@ pub fn render_animator_controller_editor(
         _ => {
             let eng_add_l = engine.clone();
             let layers_add = layers.clone();
+            // Animation layer controls.
             let mut l_list = div().flex().flex_col().gap_1p5();
             for (idx, l) in layers.iter().enumerate() {
                 let lname = json_str(l, "name", "Layer");
@@ -705,6 +707,7 @@ pub fn render_animator_controller_editor(
                         )),
                 );
             }
+            // Layer configuration for combining animation states.
             ae_card(
                 "ac3d-layers",
                 "Animation Layers",
@@ -745,11 +748,7 @@ pub fn render_animator_controller_editor(
         "ac3d-scroll",
         scroll_handle,
         AxisMode::Both,
-        div()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
+        crate::ui::panel_layout::asset_property_stack()
             .child(ae_pill_choice_row(
                 "ac3d-tabs",
                 "Tab",

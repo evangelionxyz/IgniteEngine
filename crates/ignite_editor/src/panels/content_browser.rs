@@ -39,8 +39,8 @@ use crate::ui::theme::{
     ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_FOLDER, ACCENT_MATERIAL, ACCENT_PREFAB,
     ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, ACCENT_SKELETAL_MESH, ACCENT_SKELETON, ACCENT_SOURCE_MESH,
     ACCENT_STATIC_MESH, ACCENT_UNKONW_FILES, ACCENT_WIDGET, BORDER_STRONG, BORDER_SUBTLE, BTN_BG,
-    FONT_UI, HEADER_BG, PANEL_BG, PRIMARY_BG, PRIMARY_FG, RADIUS_FULL, RADIUS_MD, RADIUS_SM,
-    RADIUS_XS, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
+    FONT_UI, PANEL_BG, PRIMARY_BG, PRIMARY_FG, RADIUS_FULL, RADIUS_MD, RADIUS_SM, RADIUS_XS,
+    SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 use crate::ui::tooltip::TooltipExt;
 use crate::ui::tree_view::{DropPosition, TreeCallbacks, TreeRow, TreeState, render_tree_view};
@@ -608,6 +608,7 @@ impl ContentBrowserPanel {
     }
 
     /// Renders the directory listing, navigation controls, and asset actions.
+    // Content browser navigation and search above the folder tree and asset grid.
     pub fn render_panel(
         &mut self,
         window: &mut Window,
@@ -931,16 +932,8 @@ impl ContentBrowserPanel {
             .font_family(FONT_UI)
             // Toolbar: Back/Forward/Up + breadcrumbs + search + size/recursive + Create + Import
             .child(
-                div()
-                    .h(px(30.0))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                crate::ui::panel_layout::panel_header()
                     .gap_2()
-                    .bg(c(HEADER_BG))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
                     .child(
                         div()
                             .flex()

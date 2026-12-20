@@ -41,6 +41,26 @@ if(IGNITE_BUILD_RUST)
             add_dependencies("${_target}" ignite-rust)
         endif()
     endforeach()
+
+    # The Rust editor imports the engine DLL. Build it after the native import
+    # library exists, while keeping the independent Rust core ahead of native links.
+    if(WIN32 AND IGNITE_BUILD_EDITOR)
+        add_custom_target(ignite-rust-editor ALL
+            COMMAND "${CMAKE_COMMAND}"
+                "-DIGNITE_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+                "-DIGNITE_BUILD_DIR=${PROJECT_BINARY_DIR}"
+                "-DIGNITE_OUTPUT_DIR=${IGNITE_OUTPUT_ROOT}/$<CONFIG>"
+                "-DIGNITE_CONFIG=$<CONFIG>"
+                "-DIGNITE_ENGINE_LIB_DIR=$<TARGET_LINKER_FILE_DIR:Ignite.Engine>"
+                -P "${_ignite_cmake_scripts}/BuildRustEditor.cmake"
+            DEPENDS Ignite.Engine ignite-rust
+            VERBATIM
+            USES_TERMINAL
+        )
+        if(TARGET Ignite.Editor)
+            add_dependencies(Ignite.Editor ignite-rust-editor)
+        endif()
+    endif()
 endif()
 
 if(IGNITE_BUILD_MANAGED)

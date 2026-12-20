@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <!-- The project files also set IntermediateOutputPath for standalone builds. -->
+    <IntermediateOutputPath>$(IGNITE_CMAKE_OBJ_DIR)/$(Configuration)/$(MSBuildProjectName)/</IntermediateOutputPath>
+    <!-- Common targets may have calculated this before the override above. -->
+    <TargetRefPath Condition="'$(ProduceReferenceAssembly)' == 'true' and '$(ProduceReferenceAssemblyInOutDir)' != 'true'">$(IntermediateOutputPath)ref/$(TargetFileName)</TargetRefPath>
+  </PropertyGroup>
+</Project>

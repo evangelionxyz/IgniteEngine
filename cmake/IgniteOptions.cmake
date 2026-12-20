@@ -40,7 +40,7 @@ endif()
 
 set(IGNITE_SOURCE_ROOT "${PROJECT_SOURCE_DIR}")
 set(IGNITE_THIRDPARTY_ROOT "${PROJECT_SOURCE_DIR}/thirdparty")
-set(IGNITE_OUTPUT_ROOT "${PROJECT_SOURCE_DIR}/bin-cmake" CACHE PATH
+set(IGNITE_OUTPUT_ROOT "${PROJECT_SOURCE_DIR}/bin" CACHE PATH
     "Output directory for CMake builds (kept separate from Premake's bin directory)"
 )
 

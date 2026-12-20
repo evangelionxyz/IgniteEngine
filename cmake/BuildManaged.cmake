@@ -9,51 +9,20 @@ else()
     set(_managed_config Release)
 endif()
 
-set(_managed_config_dir "${IGNITE_BUILD_DIR}/managed-cmake")
 set(_managed_obj_dir "${IGNITE_BUILD_DIR}/managed-obj")
-set(_managed_props "${_managed_config_dir}/Ignite.Directory.Build.props")
-set(_managed_targets "${_managed_config_dir}/Ignite.Directory.Build.targets")
-file(MAKE_DIRECTORY "${IGNITE_OUTPUT_DIR}" "${_managed_config_dir}" "${_managed_obj_dir}")
+set(_managed_props "${CMAKE_CURRENT_LIST_DIR}/managed/Directory.Build.props")
+set(_managed_targets "${CMAKE_CURRENT_LIST_DIR}/managed/Directory.Build.targets")
+file(MAKE_DIRECTORY "${IGNITE_OUTPUT_DIR}" "${_managed_obj_dir}")
 
-set(_managed_props_content [=[<Project>
-  <PropertyGroup>
-    <BaseIntermediateOutputPath>$(IGNITE_CMAKE_OBJ_DIR)/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
-    <DebugType>pdbonly</DebugType>
-    <Nullable>enable</Nullable>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
-    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
-    <EnableDynamicLoading>true</EnableDynamicLoading>
-    <ImplicitUsings>enable</ImplicitUsings>
-  </PropertyGroup>
-</Project>
-]=])
-set(_managed_targets_content [=[<Project>
-  <PropertyGroup>
-    <IntermediateOutputPath>$(IGNITE_CMAKE_OBJ_DIR)/$(Configuration)/$(MSBuildProjectName)/</IntermediateOutputPath>
-  </PropertyGroup>
-</Project>
-]=])
-
-function(ignite_write_file_if_different path content)
-    if(EXISTS "${path}")
-        file(READ "${path}" _existing_content)
-    else()
-        set(_existing_content "")
-    endif()
-    if(NOT "${_existing_content}" STREQUAL "${content}")
-        file(WRITE "${path}" "${content}")
-    endif()
-endfunction()
-
-ignite_write_file_if_different("${_managed_props}" "${_managed_props_content}")
-ignite_write_file_if_different("${_managed_targets}" "${_managed_targets_content}")
-
+# Keep the managed project graph within one MSBuild invocation. CMake may
+# already be building several native projects in parallel.
+set(ENV{DOTNET_CLI_TELEMETRY_OPTOUT} 1)
 execute_process(
     COMMAND "${IGNITE_DOTNET_EXECUTABLE}" build
         "${IGNITE_SOURCE_DIR}/IGN-Managed.slnx"
         --configuration "${_managed_config}"
+        --disable-build-servers
+        -m:1
         -p:Platform=x64
         "-p:OutputPath=${IGNITE_OUTPUT_DIR}/"
         "-p:BaseOutputPath=${IGNITE_OUTPUT_DIR}/"

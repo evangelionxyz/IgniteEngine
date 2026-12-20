@@ -20,9 +20,9 @@ use crate::ui::overlay::{
 use crate::ui::scrollbar::uniform_list_scrollbar;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
-    ACCENT_PREFAB, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_MONO, FONT_UI, HEADER_BG, PANEL_BG,
-    RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
-    TEXT_SECONDARY, c, font_sm, font_xs,
+    ACCENT_PREFAB, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_MONO, FONT_UI, PANEL_BG, RADIUS_SM,
+    STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c,
+    font_sm, font_xs,
 };
 
 /// Panel that lists registered assets and opens them in their editor.
@@ -94,6 +94,7 @@ impl AssetRegistryPanel {
     }
 
     /// Renders the registry table and its asset actions.
+    // Asset registry toolbar, type filters and virtualized asset list.
     pub fn render_panel(
         &mut self,
         _window: &mut Window,
@@ -158,15 +159,7 @@ impl AssetRegistryPanel {
             .font_family(FONT_UI)
             // Header
             .child(
-                div()
-                    .h(px(30.0))
-                    .px_2()
-                    .bg(c(HEADER_BG))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                crate::ui::panel_layout::panel_header()
                     .gap_2()
                     .child(
                         div()

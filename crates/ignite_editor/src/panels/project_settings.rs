@@ -47,6 +47,7 @@ impl Default for ProjectSettingsTab {
 }
 
 /// Renders project settings and routes edits through the engine bridge.
+// Project settings dialog with tabs and a scrollable settings body.
 pub fn render_project_settings_modal(
     engine: &Rc<RefCell<EngineBridge>>,
     overlay: &Rc<RefCell<OverlayState>>,
@@ -247,6 +248,7 @@ pub fn render_project_settings_modal(
     )
 }
 
+// Gravity, physics layers and collision settings.
 fn render_physics_tab(
     engine: &Rc<RefCell<EngineBridge>>,
     overlay: &Rc<RefCell<OverlayState>>,
@@ -495,6 +497,7 @@ fn render_physics_tab(
         .into_any_element()
 }
 
+// Server configuration fields.
 fn render_server_tab(
     engine: &Rc<RefCell<EngineBridge>>,
     settings: &serde_json::Value,
@@ -607,6 +610,7 @@ fn render_server_tab(
         .into_any_element()
 }
 
+// Editor preferences and undo settings.
 fn render_editor_tab(
     engine: &Rc<RefCell<EngineBridge>>,
     settings: &serde_json::Value,
@@ -745,19 +749,7 @@ fn small_step(
     lbl: &'static str,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .w(px(18.0))
-        .h(px(18.0))
-        .rounded(px(RADIUS_SM))
-        .bg(c(BTN_BG))
-        .hover(|s| s.bg(c(BTN_HOVER)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(font_xs())
-        .text_color(c(TEXT))
-        .cursor_pointer()
+    crate::ui::controls::mini_button(id)
         .on_click(move |_, win, cx| on_click(win, cx))
         .child(lbl)
 }

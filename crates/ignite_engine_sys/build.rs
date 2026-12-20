@@ -8,7 +8,9 @@ fn main() {
         .expect("Failed to locate workspace root");
 
     let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
-    let cfg_dir = if profile.eq_ignore_ascii_case("release") {
+    let cfg_dir = if let Some(dir) = std::env::var_os("IGNITE_ENGINE_LIB_DIR") {
+        PathBuf::from(dir)
+    } else if profile.eq_ignore_ascii_case("release") {
         let release_dir = wks_root.join("bin").join("Release");
         if release_dir.join("Ignite.Engine.lib").exists() {
             release_dir
@@ -21,6 +23,8 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", cfg_dir.display());
     println!("cargo:rustc-link-lib=dylib=Ignite.Engine");
+    println!("cargo:rerun-if-env-changed=IGNITE_ENGINE_LIB_DIR");
+    println!("cargo:rerun-if-changed={}", cfg_dir.join("Ignite.Engine.lib").display());
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!(
         "cargo:rerun-if-changed={}",

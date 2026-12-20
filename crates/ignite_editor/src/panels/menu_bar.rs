@@ -406,6 +406,7 @@ pub fn build_top_menu_items(
 }
 
 /// Renders the context-aware menu overlay opened from the menu bar.
+// Top menu bar with transport controls, status and window actions.
 pub fn render_menu_bar_overlay(
     engine: &Rc<RefCell<EngineBridge>>,
     overlay: &Rc<RefCell<OverlayState>>,
@@ -845,6 +846,7 @@ pub fn render_menu_bar_overlay(
 
 // Legacy wrapper preserved during incremental transition before workspace.rs updates in M2.
 /// Renders the editor's top-level menu bar and tracks menu trigger bounds.
+// Menu bar entry point for the workspace.
 pub fn render_menu_bar<V: 'static>(
     engine: &Rc<RefCell<EngineBridge>>,
     open_menu: Option<TopMenu>,
@@ -1009,6 +1011,7 @@ fn transport_btn(
 }
 
 /// Renders a dropdown menu and sends selected commands to the workspace.
+// Legacy menu dropdown and its action rows.
 pub fn render_menu_dropdown<V: 'static>(
     menu: TopMenu,
     info: DropdownContext,
