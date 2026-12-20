@@ -267,17 +267,27 @@ namespace ignite
         farPlane = 500.0f;
     }
 
+    void EditorCamera::ResetMouseTracking()
+    {
+        const glm::vec2 pos = InputSystem::GetMousePositionFloat();
+        mouse.position = pos;
+        mouse.lastPosition = pos;
+        mouse.delta = glm::vec2(0.0f);
+        m_AngularVelocity = glm::vec2(0.0f);
+    }
+
     void EditorCamera::UpdateMouseState()
     {
-        // store last position before updating
+        // Store last position before updating
         mouse.lastPosition = mouse.position;
 
-        // update current position
-        mouse.position = InputSystem::GetMousePosition();
+        // Read sub-pixel float position so normal cursor drags avoid int truncation jitter
+        mouse.position = InputSystem::GetMousePositionFloat();
 
-        // When relative mouse mode (infinite movement) is active, use raw relative delta from SDL
-        // because OS cursor coordinates stay clamped/frozen.
-        if (InputSystem::GetCursorMode() == CursorMode::Disabled)
+        // During an explicit relative drag (GPUI frame-polled camera drag or SDL
+        // relative mouse mode), ALWAYS consume raw relative delta — never fall back
+        // to position subtraction even when delta is (0, 0), or idle frames jump.
+        if (InputSystem::IsRelativeDragActive() || InputSystem::GetCursorMode() == CursorMode::Disabled)
         {
             mouse.delta = InputSystem::GetMouseDelta();
         }
@@ -351,19 +361,16 @@ namespace ignite
                     m_ViewPreset = EditorViewPreset::Orthographic2_5D;
                 }
 
-                // apply mouse movement to angular velocity for inertia
-                if (controls.enableInertia && projectionType == ProjectionType::Perspective)
-                {
-                    m_AngularVelocity.x += delta.x * controls.mouseSensitivity;
-                    m_AngularVelocity.y += delta.y * controls.mouseSensitivity;
-                }
-
-                // directly update angles for immediate response
+                // Apply direct 1:1 rotation while dragging so mouse feel stays crisp and stutter-free.
+                // Only record smoothed angular velocity without double-integrating the same frame.
                 yaw += delta.x * controls.mouseSensitivity;
                 pitch += delta.y * controls.mouseSensitivity;
-
-                // Clamp pitch to prevent camera flipping
                 pitch = glm::clamp(pitch, controls.minPitch, controls.maxPitch);
+
+                if (controls.enableInertia && projectionType == ProjectionType::Perspective)
+                {
+                    m_AngularVelocity = glm::vec2(0.0f);
+                }
             }
         }
     }

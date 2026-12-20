@@ -25,6 +25,8 @@
 #include "ignite/graphics/ui/game_ui_system.hpp"
 #include "ignite/graphics/thumbnail_generator.hpp"
 #include "ignite/graphics/texture.hpp"
+#include "ignite/graphics/bindless_system.hpp"
+#include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/serializer/binary_serializer.hpp"
 #include "ignite/graphics/renderer/asset_scene_renderer.hpp"
 #include "ignite/graphics/objects/material.hpp"
@@ -700,13 +702,166 @@ namespace ignite
             if (loadProg.allReady && ++m_SceneThumbnailWaitFrames >= 10)
             {
                 auto target = m_SceneRenderer->GetRenderTarget(cameraToUse);
-                auto sceneTexture = (target && target->compositeRT) ? target->compositeRT->GetColorAttachment(0) : nullptr;
-                if (sceneTexture && sceneTexture->GetWidth() > 0 && sceneTexture->GetHeight() > 0)
+                RenderTarget *captureRT = mainFramebuffer ? mainFramebuffer : (target ? target->compositeRT.get() : nullptr);
+                auto sceneTexture = captureRT ? captureRT->GetColorAttachment(0) : nullptr;
+                auto *dm = DeviceManager::GetInstance();
+                if (sceneTexture && sceneTexture->GetHandle() && sceneTexture->GetWidth() > 0 && sceneTexture->GetHeight() > 0
+                    && dm && dm->GetDevice() && dm->GetGraphicsQueue())
                 {
-                    const uint32_t srcW = sceneTexture->GetWidth();
-                    const uint32_t srcH = sceneTexture->GetHeight();
-                    std::vector<uint8_t> rawPixels(static_cast<size_t>(srcW) * srcH * 4u);
-                    if (sceneTexture->ReadPixelData(rawPixels.data(), rawPixels.size()))
+                    const auto &nri = dm->GetCoreInterface();
+                    nri::Device *device = dm->GetDevice();
+                    nri::Queue *graphicsQueue = dm->GetGraphicsQueue();
+                    const nri::DeviceDesc &deviceDesc = nri.GetDeviceDesc(*device);
+                    const nri::TextureDesc &texDesc = nri.GetTextureDesc(*sceneTexture->GetHandle());
+
+                    const uint32_t srcW = static_cast<uint32_t>(sceneTexture->GetWidth());
+                    const uint32_t srcH = static_cast<uint32_t>(sceneTexture->GetHeight());
+                    const uint32_t rowAlign = std::max(1u, deviceDesc.memoryAlignment.uploadBufferTextureRow);
+                    const uint32_t sliceAlign = std::max(1u, deviceDesc.memoryAlignment.uploadBufferTextureSlice);
+                    const uint32_t alignedRowPitch = ((srcW * 4u + rowAlign - 1u) / rowAlign) * rowAlign;
+                    const uint32_t slicePitch = ((alignedRowPitch * srcH + sliceAlign - 1u) / sliceAlign) * sliceAlign;
+
+                    nri::Buffer *readbackBuf = nullptr;
+                    nri::CommandAllocator *allocator = nullptr;
+                    nri::CommandBuffer *cmd = nullptr;
+                    nri::Fence *fence = nullptr;
+
+                    nri::BufferDesc bufDesc{};
+                    bufDesc.size = static_cast<uint64_t>(slicePitch);
+                    bufDesc.usage = nri::BufferUsageBits::NONE;
+
+                    nri::FenceDesc fenceDesc{};
+                    fenceDesc.initialValue = 0;
+
+                    bool captured = false;
+                    std::vector<uint8_t> rawPixels;
+
+                    if (nri.CreateCommittedBuffer(*device, nri::MemoryLocation::HOST_READBACK, 1.0f, bufDesc, readbackBuf) == nri::Result::SUCCESS && readbackBuf
+                        && nri.CreateCommandAllocator(*graphicsQueue, allocator) == nri::Result::SUCCESS && allocator
+                        && nri.CreateCommandBuffer(*allocator, cmd) == nri::Result::SUCCESS && cmd
+                        && nri.CreateFence(*device, fenceDesc, fence) == nri::Result::SUCCESS && fence
+                        && nri.BeginCommandBuffer(*cmd, BindlessSystem::GetDescriptorPool()) == nri::Result::SUCCESS)
+                    {
+                        const nri::AccessLayoutStage prevState{
+                            sceneTexture->GetCurrentAccess(),
+                            sceneTexture->GetCurrentLayout(),
+                            sceneTexture->GetCurrentStages()
+                        };
+                        const nri::AccessLayoutStage restoreState = (prevState.layout == nri::Layout::UNDEFINED)
+                            ? nri::AccessLayoutStage{ nri::AccessBits::COLOR_ATTACHMENT, nri::Layout::COLOR_ATTACHMENT, nri::StageBits::COLOR_ATTACHMENT }
+                            : prevState;
+
+                        nri::TextureBarrierDesc preBarrier{};
+                        preBarrier.texture = sceneTexture->GetHandle();
+                        preBarrier.before = prevState;
+                        preBarrier.after = { nri::AccessBits::COPY_SOURCE, nri::Layout::COPY_SOURCE, nri::StageBits::COPY };
+                        preBarrier.mipOffset = 0;
+                        preBarrier.mipNum = 1;
+                        preBarrier.layerOffset = 0;
+                        preBarrier.layerNum = 1;
+                        preBarrier.planes = nri::PlaneBits::ALL;
+
+                        nri::BarrierDesc barrierDesc{};
+                        barrierDesc.textures = &preBarrier;
+                        barrierDesc.textureNum = 1;
+                        nri.CmdBarrier(*cmd, barrierDesc);
+
+                        nri::TextureDataLayoutDesc dstLayout{};
+                        dstLayout.offset = 0;
+                        dstLayout.rowPitch = alignedRowPitch;
+                        dstLayout.slicePitch = slicePitch;
+
+                        nri::TextureRegionDesc srcRegion{};
+                        srcRegion.x = 0;
+                        srcRegion.y = 0;
+                        srcRegion.z = 0;
+                        srcRegion.width = static_cast<nri::Dim_t>(srcW);
+                        srcRegion.height = static_cast<nri::Dim_t>(srcH);
+                        srcRegion.depth = 1;
+                        srcRegion.mipOffset = 0;
+                        srcRegion.layerOffset = 0;
+                        srcRegion.planes = nri::PlaneBits::ALL;
+
+                        nri.CmdReadbackTextureToBuffer(*cmd, *readbackBuf, dstLayout, *sceneTexture->GetHandle(), srcRegion);
+
+                        nri::TextureBarrierDesc postBarrier{};
+                        postBarrier.texture = sceneTexture->GetHandle();
+                        postBarrier.before = preBarrier.after;
+                        postBarrier.after = restoreState;
+                        postBarrier.mipOffset = 0;
+                        postBarrier.mipNum = 1;
+                        postBarrier.layerOffset = 0;
+                        postBarrier.layerNum = 1;
+                        postBarrier.planes = nri::PlaneBits::ALL;
+
+                        barrierDesc.textures = &postBarrier;
+                        nri.CmdBarrier(*cmd, barrierDesc);
+                        sceneTexture->SetCurrentState(restoreState.layout, restoreState.access, restoreState.stages);
+
+                        if (nri.EndCommandBuffer(*cmd) == nri::Result::SUCCESS)
+                        {
+                            nri::FenceSubmitDesc signalFence{};
+                            signalFence.fence = fence;
+                            signalFence.value = 1;
+                            signalFence.stages = nri::StageBits::COPY;
+
+                            nri::QueueSubmitDesc submitDesc{};
+                            submitDesc.commandBuffers = &cmd;
+                            submitDesc.commandBufferNum = 1;
+                            submitDesc.signalFences = &signalFence;
+                            submitDesc.signalFenceNum = 1;
+
+                            nri::Result submitRes = nri::Result::FAILURE;
+                            {
+                                std::lock_guard<std::mutex> lock(GPUUploadSync::GetQueueMutex());
+                                submitRes = nri.QueueSubmit(*graphicsQueue, submitDesc);
+                            }
+
+                            if (submitRes == nri::Result::SUCCESS)
+                            {
+                                nri.Wait(*fence, 1);
+                                if (const auto *mapped = static_cast<const uint8_t *>(nri.MapBuffer(*readbackBuf, 0, static_cast<uint64_t>(slicePitch))))
+                                {
+                                    rawPixels.resize(static_cast<size_t>(srcW) * srcH * 4u);
+                                    const bool isBGRA = (texDesc.format == nri::Format::BGRA8_UNORM || texDesc.format == nri::Format::BGRA8_SRGB);
+                                    for (uint32_t row = 0; row < srcH; ++row)
+                                    {
+                                        const uint8_t *srcRow = mapped + static_cast<size_t>(row) * alignedRowPitch;
+                                        uint8_t *dstRow = rawPixels.data() + static_cast<size_t>(row) * srcW * 4u;
+                                        if (isBGRA)
+                                        {
+                                            for (uint32_t col = 0; col < srcW; ++col)
+                                            {
+                                                dstRow[col * 4u + 0u] = srcRow[col * 4u + 2u];
+                                                dstRow[col * 4u + 1u] = srcRow[col * 4u + 1u];
+                                                dstRow[col * 4u + 2u] = srcRow[col * 4u + 0u];
+                                                dstRow[col * 4u + 3u] = 255u;
+                                            }
+                                        }
+                                        else
+                                        {
+                                            for (uint32_t col = 0; col < srcW; ++col)
+                                            {
+                                                dstRow[col * 4u + 0u] = srcRow[col * 4u + 0u];
+                                                dstRow[col * 4u + 1u] = srcRow[col * 4u + 1u];
+                                                dstRow[col * 4u + 2u] = srcRow[col * 4u + 2u];
+                                                dstRow[col * 4u + 3u] = 255u;
+                                            }
+                                        }
+                                    }
+                                    nri.UnmapBuffer(*readbackBuf);
+                                    captured = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if (fence) nri.DestroyFence(fence);
+                    if (cmd) nri.DestroyCommandBuffer(cmd);
+                    if (allocator) nri.DestroyCommandAllocator(allocator);
+                    if (readbackBuf) nri.DestroyBuffer(readbackBuf);
+
+                    if (captured)
                     {
                         m_PendingSceneThumbnailCapture = false;
 
@@ -774,6 +929,10 @@ namespace ignite
 
         // Clear references in all systems before changing active scene
         m_SceneRenderer->SetActiveScene(nullptr); // null will clear
+        // Reset editor camera post-processing/lens so artistic settings (Bloom, DOF, Vignette)
+        // never leak from a previously opened scene into a scene without a primary camera.
+        m_EditorCamera.postProcessing = PostProcessing{};
+        m_EditorCamera.lens = CameraLens{};
         if (auto project = Project::GetActive())
         {
             project->SetActiveScene(scene);
@@ -827,6 +986,28 @@ namespace ignite
 
     bool EditorHostLayer::SceneOpen(const std::filesystem::path &filepath)
     {
+        if (filepath.empty())
+        {
+            LOG_ERROR("[EditorHostLayer] Cannot open scene: filepath is empty");
+            return false;
+        }
+        if (filepath.extension() != ".ixscene" && filepath.extension() != ".IXSCENE")
+        {
+            std::string ext = filepath.extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (ext != ".ixscene")
+            {
+                LOG_ERROR("[EditorHostLayer] Invalid scene extension '{}': expected .ixscene", filepath.generic_string());
+                return false;
+            }
+        }
+        std::error_code ec;
+        if (!std::filesystem::exists(filepath, ec) || !std::filesystem::is_regular_file(filepath, ec))
+        {
+            LOG_ERROR("[EditorHostLayer] Scene file does not exist: {}", filepath.generic_string());
+            return false;
+        }
+
         const AssetHandle sceneHandle = AssetManager::GetInstance()->GetAssetHandle(filepath);
         if (m_CurrentSceneHandle == sceneHandle && m_CurrentSceneHandle != AssetHandle(0))
         {
@@ -834,8 +1015,7 @@ namespace ignite
             return false;
         }
 
-        m_CurrentSceneHandle = sceneHandle;
-
+        // Do NOT overwrite m_CurrentSceneHandle until async deserialization succeeds.
         // Submit heavy I/O work to asset worker
         AssetWorker::SubmitJob([this, filepath, sceneHandle]()
         {
@@ -887,7 +1067,8 @@ namespace ignite
             }
             else
             {
-                LOG_ASSERT(false, "Failed to load scene: {}", filepath.generic_string());
+                LOG_ERROR("[EditorHostLayer] Failed to load scene: {}", filepath.generic_string());
+                AssetWorker::ReportStatus("Ready", 0.0f);
             }
         });
 
@@ -953,7 +1134,9 @@ namespace ignite
         }
 
         std::filesystem::path path = filepath;
-        if (path.extension() != ".ixscene")
+        std::string lowerExt = path.extension().string();
+        std::transform(lowerExt.begin(), lowerExt.end(), lowerExt.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lowerExt != ".ixscene")
         {
             path += ".ixscene";
         }
@@ -2295,6 +2478,62 @@ namespace ignite
         return j.dump();
     }
 
+    bool EditorHostLayer::GetCameraSettings(IgniteCameraSettings *outSettings) const
+    {
+        if (!outSettings)
+            return false;
+        *outSettings = {};
+        outSettings->navigationMode = static_cast<int32_t>(m_EditorCamera.GetNavigationMode());
+        outSettings->viewPreset = static_cast<int32_t>(m_EditorCamera.GetViewPreset());
+        outSettings->projectionType = static_cast<int32_t>(m_EditorCamera.projectionType);
+        outSettings->flySpeed = m_EditorCamera.GetFlySpeed();
+        outSettings->focusSpeed = m_EditorCamera.GetFocusSpeed();
+        outSettings->mouseSensitivity = m_EditorCamera.controls.mouseSensitivity;
+        outSettings->panSensitivity = m_EditorCamera.controls.panSensitivity;
+        outSettings->zoomSensitivity = m_EditorCamera.controls.zoomSensitivity;
+        outSettings->inertiaDamping = m_EditorCamera.controls.inertiaDamping;
+        outSettings->zoomDamping = m_EditorCamera.controls.zoomDamping;
+        outSettings->fov = m_EditorCamera.fov;
+        outSettings->nearPlane = m_EditorCamera.nearPlane;
+        outSettings->farPlane = m_EditorCamera.farPlane;
+        outSettings->orthoSize = m_EditorCamera.orthoSize;
+        outSettings->panSnapValue = m_EditorCamera.GetPanSnapValue();
+        outSettings->enableInertia = m_EditorCamera.controls.enableInertia ? 1 : 0;
+        return true;
+    }
+
+    bool EditorHostLayer::SetCameraSettings(const IgniteCameraSettings *settings)
+    {
+        if (!settings)
+            return false;
+        SetNavigationMode(settings->navigationMode);
+        m_EditorCamera.projectionType = static_cast<ProjectionType>(std::clamp(settings->projectionType, 0, 1));
+        if (std::isfinite(settings->flySpeed)) m_EditorCamera.SetFlySpeed(settings->flySpeed);
+        if (std::isfinite(settings->focusSpeed)) m_EditorCamera.SetFocusSpeed(settings->focusSpeed);
+        if (std::isfinite(settings->mouseSensitivity)) m_EditorCamera.controls.mouseSensitivity = glm::clamp(settings->mouseSensitivity, 0.0002f, 0.05f);
+        if (std::isfinite(settings->panSensitivity)) m_EditorCamera.controls.panSensitivity = glm::clamp(settings->panSensitivity, 0.0001f, 0.05f);
+        if (std::isfinite(settings->zoomSensitivity)) m_EditorCamera.controls.zoomSensitivity = glm::clamp(settings->zoomSensitivity, 0.1f, 20.0f);
+        m_EditorCamera.controls.enableInertia = (settings->enableInertia != 0);
+        if (std::isfinite(settings->inertiaDamping)) m_EditorCamera.controls.inertiaDamping = glm::clamp(settings->inertiaDamping, 0.0f, 0.99f);
+        if (std::isfinite(settings->zoomDamping)) m_EditorCamera.controls.zoomDamping = glm::clamp(settings->zoomDamping, 0.0f, 0.99f);
+        if (std::isfinite(settings->fov)) m_EditorCamera.fov = glm::clamp(settings->fov, 10.0f, 140.0f);
+        if (std::isfinite(settings->nearPlane)) m_EditorCamera.nearPlane = glm::max(settings->nearPlane, 0.001f);
+        if (std::isfinite(settings->farPlane)) m_EditorCamera.farPlane = glm::max(settings->farPlane, m_EditorCamera.nearPlane + 1.0f);
+        if (std::isfinite(settings->orthoSize)) m_EditorCamera.orthoSize = glm::max(settings->orthoSize, 0.01f);
+        if (std::isfinite(settings->panSnapValue)) m_EditorCamera.SetPanSnapValue(glm::max(settings->panSnapValue, 0.0f));
+        m_EditorCamera.UpdateView();
+        m_EditorCamera.UpdateProjection(m_Width, m_Height);
+        return true;
+    }
+
+    bool EditorHostLayer::ResetCameraSettings()
+    {
+        m_EditorCamera.ResetControlSettings();
+        m_EditorCamera.UpdateView();
+        m_EditorCamera.UpdateProjection(m_Width, m_Height);
+        return true;
+    }
+
     bool EditorHostLayer::SetCameraSettingsJson(const char *jsonStr)
     {
         if (!jsonStr || !*jsonStr)
@@ -2480,6 +2719,169 @@ namespace ignite
         }
     }
 
+    bool EditorHostLayer::GetRenderSettings(IgniteRenderSettings *outSettings) const
+    {
+        if (!outSettings || !m_SceneRenderer)
+            return false;
+        const auto &rs = m_SceneRenderer->sceneRenderSettings;
+        *outSettings = {};
+        outSettings->giModeOverride = rs.giModeOverride;
+        outSettings->aoModeOverride = rs.aoModeOverride;
+        outSettings->sampleMethod = static_cast<int32_t>(rs.sampleMethod);
+        outSettings->upscalingMode = static_cast<int32_t>(rs.upscalingMode);
+        outSettings->shadowQuality = static_cast<int32_t>(rs.shadowQuality);
+        outSettings->fillMode = static_cast<int32_t>(rs.fillMode);
+        outSettings->msaaSamples = static_cast<int32_t>(rs.msaaProperties.sampleCount);
+        outSettings->bloomMaxIterations = rs.bloomMaxIterations;
+        outSettings->gtaoSliceCount = rs.gtaoSliceCount;
+        outSettings->gtaoStepsPerSlice = rs.gtaoStepsPerSlice;
+        outSettings->gtaoDenoiseRadius = rs.gtaoDenoiseRadius;
+        outSettings->gtaoUpsampleMode = rs.gtaoUpsampleMode;
+        outSettings->ssrMaxSteps = rs.ssrMaxSteps;
+        outSettings->ssrBinarySearchSteps = rs.ssrBinarySearchSteps;
+        outSettings->scalabilityOverall = static_cast<int32_t>(rs.scalability.overall);
+        outSettings->scalabilityShadows = static_cast<int32_t>(rs.scalability.shadows);
+        outSettings->scalabilityGI = static_cast<int32_t>(rs.scalability.globalIllumination);
+        outSettings->scalabilityAO = static_cast<int32_t>(rs.scalability.ambientOcclusion);
+        outSettings->scalabilityReflections = static_cast<int32_t>(rs.scalability.reflections);
+        outSettings->scalabilityResolutionScale = static_cast<int32_t>(rs.scalability.resolutionScale);
+        outSettings->scalabilityPostProcessing = static_cast<int32_t>(rs.scalability.postProcessing);
+        outSettings->ssrIntensity = rs.ssrIntensity;
+        outSettings->ssrMaxRoughness = rs.ssrMaxRoughness;
+        outSettings->ssrResolutionScale = rs.ssrResolutionScale;
+        outSettings->gtaoResolutionScale = rs.gtaoResolutionScale;
+        outSettings->bloomResolutionScale = rs.bloomResolutionScale;
+        outSettings->renderScale = rs.renderScale;
+        outSettings->taaBlendFactor = rs.taaProperties.blendFactor;
+        outSettings->fxaaEdgeThreshold = rs.fxaaProperties.edgeThreshold;
+        outSettings->gridCellSize3D = rs.worldGrid3D.cellSize;
+        outSettings->showBoundingBox = rs.showBoundingBox ? 1 : 0;
+        outSettings->showPhysicsCollider = rs.showPhysicsCollider ? 1 : 0;
+        outSettings->showEntityNames = rs.showEntityNames ? 1 : 0;
+        outSettings->showGIProbes = rs.showGIProbes ? 1 : 0;
+        outSettings->showNavMesh = rs.showNavMesh ? 1 : 0;
+        outSettings->renderEnvironment = rs.renderEnvironment ? 1 : 0;
+        outSettings->enableDepthPrepass = rs.enableDepthPrepass ? 1 : 0;
+        outSettings->enableGPUCulling = rs.enableGPUCulling ? 1 : 0;
+        outSettings->enableSpecularAA = rs.enableSpecularAA ? 1 : 0;
+        outSettings->enableSSR = rs.enableSSR ? 1 : 0;
+        outSettings->enableBloom = rs.enableBloom ? 1 : 0;
+        outSettings->gridEnabled3D = rs.worldGrid3D.enabled ? 1 : 0;
+        return true;
+    }
+
+    bool EditorHostLayer::SetRenderSettings(const IgniteRenderSettings *settings)
+    {
+        if (!settings || !m_SceneRenderer)
+            return false;
+        auto &rs = m_SceneRenderer->sceneRenderSettings;
+        auto clampScal = [](int32_t v) { return static_cast<ScalabilityLevel>(std::clamp(v, 0, 3)); };
+
+        const bool scalabilityChanged =
+            static_cast<int32_t>(rs.scalability.shadows) != settings->scalabilityShadows ||
+            static_cast<int32_t>(rs.scalability.globalIllumination) != settings->scalabilityGI ||
+            static_cast<int32_t>(rs.scalability.ambientOcclusion) != settings->scalabilityAO ||
+            static_cast<int32_t>(rs.scalability.reflections) != settings->scalabilityReflections ||
+            static_cast<int32_t>(rs.scalability.resolutionScale) != settings->scalabilityResolutionScale ||
+            static_cast<int32_t>(rs.scalability.postProcessing) != settings->scalabilityPostProcessing;
+
+        rs.showBoundingBox = (settings->showBoundingBox != 0);
+        rs.showPhysicsCollider = (settings->showPhysicsCollider != 0);
+        rs.showEntityNames = (settings->showEntityNames != 0);
+        rs.showGIProbes = (settings->showGIProbes != 0);
+        rs.showNavMesh = (settings->showNavMesh != 0);
+        rs.renderEnvironment = (settings->renderEnvironment != 0);
+        rs.giModeOverride = settings->giModeOverride;
+        rs.aoModeOverride = settings->aoModeOverride;
+        rs.enableDepthPrepass = (settings->enableDepthPrepass != 0);
+        rs.enableGPUCulling = (settings->enableGPUCulling != 0);
+        rs.enableSpecularAA = (settings->enableSpecularAA != 0);
+        rs.enableSSR = (settings->enableSSR != 0);
+        rs.enableBloom = (settings->enableBloom != 0);
+        if (std::isfinite(settings->ssrIntensity)) rs.ssrIntensity = glm::clamp(settings->ssrIntensity, 0.0f, 3.0f);
+        if (std::isfinite(settings->ssrMaxRoughness)) rs.ssrMaxRoughness = glm::clamp(settings->ssrMaxRoughness, 0.0f, 1.0f);
+        if (std::isfinite(settings->ssrResolutionScale)) rs.ssrResolutionScale = glm::clamp(settings->ssrResolutionScale, 0.25f, 1.0f);
+        rs.ssrMaxSteps = std::clamp(settings->ssrMaxSteps, 4u, 128u);
+        rs.ssrBinarySearchSteps = std::clamp(settings->ssrBinarySearchSteps, 0u, 16u);
+        if (std::isfinite(settings->gtaoResolutionScale)) rs.gtaoResolutionScale = glm::clamp(settings->gtaoResolutionScale, 0.25f, 1.0f);
+        rs.gtaoSliceCount = std::clamp(settings->gtaoSliceCount, 1u, 8u);
+        rs.gtaoStepsPerSlice = std::clamp(settings->gtaoStepsPerSlice, 1u, 16u);
+        rs.gtaoDenoiseRadius = std::clamp(settings->gtaoDenoiseRadius, 0u, 8u);
+        rs.gtaoUpsampleMode = std::min(settings->gtaoUpsampleMode, 2u);
+        if (std::isfinite(settings->bloomResolutionScale)) rs.bloomResolutionScale = glm::clamp(settings->bloomResolutionScale, 0.25f, 1.0f);
+        rs.bloomMaxIterations = std::clamp(settings->bloomMaxIterations, 1, 8);
+        rs.sampleMethod = static_cast<SampleMethod>(std::clamp(settings->sampleMethod, 0, 3));
+        if (std::isfinite(settings->renderScale)) rs.renderScale = glm::clamp(settings->renderScale, 0.25f, 1.0f);
+        rs.upscalingMode = static_cast<UpscalingMode>(std::clamp(settings->upscalingMode, 0, 3));
+        rs.shadowQuality = static_cast<ShadowMapQuality>(std::clamp(settings->shadowQuality, 0, 5));
+        rs.fillMode = static_cast<nri::FillMode>(std::clamp(settings->fillMode, 0, 1));
+        if (std::isfinite(settings->taaBlendFactor)) rs.taaProperties.blendFactor = glm::clamp(settings->taaBlendFactor, 0.01f, 0.99f);
+        rs.msaaProperties.sampleCount = std::clamp(settings->msaaSamples, 1, 8);
+        if (std::isfinite(settings->fxaaEdgeThreshold)) rs.fxaaProperties.edgeThreshold = glm::clamp(settings->fxaaEdgeThreshold, 0.01f, 0.5f);
+        rs.worldGrid3D.enabled = (settings->gridEnabled3D != 0);
+        if (std::isfinite(settings->gridCellSize3D)) rs.worldGrid3D.cellSize = glm::clamp(settings->gridCellSize3D, 0.05f, 10.0f);
+
+        if (scalabilityChanged)
+        {
+            rs.scalability.shadows = clampScal(settings->scalabilityShadows);
+            rs.scalability.globalIllumination = clampScal(settings->scalabilityGI);
+            rs.scalability.ambientOcclusion = static_cast<AOMode>(std::clamp(settings->scalabilityAO, 0, 2));
+            rs.scalability.reflections = clampScal(settings->scalabilityReflections);
+            rs.scalability.resolutionScale = clampScal(settings->scalabilityResolutionScale);
+            rs.scalability.postProcessing = clampScal(settings->scalabilityPostProcessing);
+            if (settings->scalabilityOverall <= 3)
+            {
+                rs.ApplyIndividualScalability();
+            }
+        }
+
+        if (Ref<Scene> active = GetActiveScene())
+        {
+            rs.SyncToScene(active.get(), &m_EditorCamera);
+        }
+        SaveGameSettings();
+        return true;
+    }
+
+    bool EditorHostLayer::GetRendererStats(IgniteRenderStats *outStats) const
+    {
+        if (!outStats || !m_SceneRenderer)
+            return false;
+        *outStats = {};
+        const auto &timings = m_SceneRenderer->GetLastGPUTimingsMs();
+        const auto &stats = Renderer::Stats;
+        double totalGpuMs = 0.0;
+        uint32_t count = 0;
+        for (const auto &[name, ms] : timings)
+        {
+            totalGpuMs += ms;
+            if (count < 16)
+            {
+                const size_t n = std::min(name.size(), size_t(63));
+                std::memcpy(outStats->timings[count].name, name.data(), n);
+                outStats->timings[count].name[n] = '\0';
+                outStats->timings[count].ms = ms;
+                ++count;
+            }
+        }
+        outStats->totalGpuMs = totalGpuMs;
+        outStats->indicesSubmitted = stats.indexCount3D;
+        outStats->gpuVertexBufferBytes = stats.gpuVertexBufferBytes;
+        outStats->gpuIndexBufferBytes = stats.gpuIndexBufferBytes;
+        outStats->gpuConstantBufferBytes = stats.gpuConstantBufferBytes;
+        outStats->drawCalls = static_cast<uint32_t>(stats.drawCallCount);
+        outStats->shadowDrawCalls = static_cast<uint32_t>(stats.shadowDrawCallCount);
+        outStats->staticMeshes = static_cast<uint32_t>(stats.staticMeshCount);
+        outStats->skeletalMeshes = static_cast<uint32_t>(stats.skeletalMeshCount);
+        outStats->quads2D = static_cast<uint32_t>(stats.quadCount);
+        outStats->lines2D = static_cast<uint32_t>(stats.lineCount);
+        outStats->circles2D = static_cast<uint32_t>(stats.circleCount);
+        outStats->textGlyphs2D = static_cast<uint32_t>(stats.textCount);
+        outStats->pointLights2D = static_cast<uint32_t>(stats.pointLight2dCount);
+        outStats->timingCount = count;
+        return true;
+    }
+
     std::string EditorHostLayer::GetRendererStatsJson() const
     {
         if (!m_SceneRenderer)
@@ -2647,6 +3049,27 @@ namespace ignite
         return j.dump();
     }
 
+    bool EditorHostLayer::GetGIStatus(IgniteGIStatus *outStatus) const
+    {
+        if (!outStatus)
+            return false;
+        *outStatus = {};
+        Ref<Scene> activeScene = m_ActiveScene ? m_ActiveScene : (m_ActiveProject ? m_ActiveProject->LockActiveScene() : nullptr);
+        if (activeScene && activeScene->registry)
+        {
+            const bool hasVolume = !activeScene->registry->view<IrradianceVolumeComponent>().empty();
+            outStatus->hasVolume = hasVolume ? 1 : 0;
+            outStatus->outOfDate = (hasVolume && IsSceneGIOutOfDate(activeScene.get())) ? 1 : 0;
+            outStatus->reflectionProbeCount = static_cast<int32_t>(activeScene->registry->view<ReflectionProbeComponent>().size());
+        }
+        outStatus->isBaking = m_GIBaker.IsBaking() ? 1 : 0;
+        outStatus->progress = m_GIBaker.GetProgress();
+        outStatus->completedProbes = static_cast<uint32_t>(m_GIBaker.GetCompletedProbes());
+        outStatus->totalProbes = static_cast<uint32_t>(m_GIBaker.GetTotalProbes());
+        outStatus->finishedOk = m_GIBaker.DidFinishSuccessfully() ? 1 : 0;
+        return true;
+    }
+
     std::string EditorHostLayer::GetEngineStatusJson() const
     {
         const bool workerBusy = AssetWorker::IsBusy();
@@ -2694,6 +3117,57 @@ namespace ignite
             { "workerBusy", workerBusy },
             { "activeJobs", activeJobs }
         }).dump();
+    }
+
+    bool EditorHostLayer::GetEngineStatus(IgniteEngineStatus *outStatus) const
+    {
+        if (!outStatus)
+            return false;
+        *outStatus = {};
+        const bool workerBusy = AssetWorker::IsBusy();
+        const int activeJobs = AssetWorker::GetActiveJobCount();
+        float progress = 0.0f;
+        std::string status = AssetWorker::GetLastStatus();
+        if (status.empty())
+            status = "Ready";
+
+        bool allReady = true;
+        uint32_t readyAssets = 0;
+        uint32_t totalAssets = 0;
+        if (m_ActiveScene)
+        {
+            const SceneAssetLoadProgress sap = m_ActiveScene->GetAssetLoadProgress();
+            allReady = sap.allReady;
+            readyAssets = static_cast<uint32_t>(sap.readyAssets);
+            totalAssets = static_cast<uint32_t>(sap.totalAssets);
+            if (!sap.allReady)
+            {
+                progress = std::clamp(sap.progress, 0.02f, 0.99f);
+                status = std::format("Loading scene assets ({}/{})...", sap.readyAssets, sap.totalAssets);
+            }
+        }
+        if (allReady && workerBusy)
+        {
+            const float wp = AssetWorker::GetProgress();
+            progress = wp > 0.0f ? wp : 0.15f;
+        }
+        else if (allReady && !workerBusy)
+        {
+            progress = 0.0f;
+            if (status.rfind("Loading scene assets", 0) == 0)
+                status = "Ready";
+        }
+
+        outStatus->completed = readyAssets;
+        outStatus->total = totalAssets;
+        outStatus->activeJobs = activeJobs;
+        outStatus->progress = progress;
+        outStatus->isLoading = !allReady ? 1 : 0;
+        outStatus->workerBusy = workerBusy ? 1 : 0;
+        const size_t n = std::min(status.size(), size_t(127));
+        std::memcpy(outStatus->status, status.data(), n);
+        outStatus->status[n] = '\0';
+        return true;
     }
 
     bool EditorHostLayer::EnterPrefabIsolation(uint64_t prefabHandle)
@@ -2806,6 +3280,30 @@ namespace ignite
             { "name", name },
             { "dirty", dirty }
         }).dump();
+    }
+
+    bool EditorHostLayer::GetPrefabIsolation(IgnitePrefabIsolation *outInfo) const
+    {
+        if (!outInfo)
+            return false;
+        *outInfo = {};
+        outInfo->active = m_IsInPrefabIsolationMode ? 1 : 0;
+        std::string name;
+        if (m_IsInPrefabIsolationMode)
+        {
+            if (AssetManager *am = AssetManager::GetInstance())
+            {
+                const auto &meta = am->GetMetaData(m_EditingPrefabHandle);
+                if (!meta.filepath.empty())
+                    name = meta.filepath.filename().string();
+            }
+            if (name.empty())
+                name = "Prefab";
+        }
+        const size_t n = std::min(name.size(), size_t(127));
+        std::memcpy(outInfo->name, name.data(), n);
+        outInfo->name[n] = '\0';
+        return true;
     }
 
     // =========================================================================

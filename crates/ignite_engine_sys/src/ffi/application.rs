@@ -33,4 +33,7 @@ unsafe extern "C" {
     /// Registers or clears the engine log callback.
     /// The callback may be invoked after this call; keep its code available until replaced or engine shutdown. Pass `None` to clear it.
     pub fn Ignite_SetLogCallback(callback: IgniteLogCallback);
+
+    /// Returns the most recent thread-local backend validation or error message.
+    pub fn Ignite_GetLastError() -> *const std::ffi::c_char;
 }

@@ -69,6 +69,201 @@ pub struct IgniteCameraState {
     pub projectionType: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Flat editor camera settings matching C++ `IgniteCameraSettings` (no JSON overhead).
+pub struct IgniteCameraSettings {
+    pub navigationMode: i32,
+    pub viewPreset: i32,
+    pub projectionType: i32,
+    pub flySpeed: f32,
+    pub focusSpeed: f32,
+    pub mouseSensitivity: f32,
+    pub panSensitivity: f32,
+    pub zoomSensitivity: f32,
+    pub inertiaDamping: f32,
+    pub zoomDamping: f32,
+    pub fov: f32,
+    pub nearPlane: f32,
+    pub farPlane: f32,
+    pub orthoSize: f32,
+    pub panSnapValue: f32,
+    pub enableInertia: u8,
+    pub _pad: [u8; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Flat scene renderer & scalability settings matching C++ `IgniteRenderSettings`.
+pub struct IgniteRenderSettings {
+    pub giModeOverride: i32,
+    pub aoModeOverride: i32,
+    pub sampleMethod: i32,
+    pub upscalingMode: i32,
+    pub shadowQuality: i32,
+    pub fillMode: i32,
+    pub msaaSamples: i32,
+    pub bloomMaxIterations: i32,
+    pub gtaoSliceCount: u32,
+    pub gtaoStepsPerSlice: u32,
+    pub gtaoDenoiseRadius: u32,
+    pub gtaoUpsampleMode: u32,
+    pub ssrMaxSteps: u32,
+    pub ssrBinarySearchSteps: u32,
+    pub scalabilityOverall: i32,
+    pub scalabilityShadows: i32,
+    pub scalabilityGI: i32,
+    pub scalabilityAO: i32,
+    pub scalabilityReflections: i32,
+    pub scalabilityResolutionScale: i32,
+    pub scalabilityPostProcessing: i32,
+    pub ssrIntensity: f32,
+    pub ssrMaxRoughness: f32,
+    pub ssrResolutionScale: f32,
+    pub gtaoResolutionScale: f32,
+    pub bloomResolutionScale: f32,
+    pub renderScale: f32,
+    pub taaBlendFactor: f32,
+    pub fxaaEdgeThreshold: f32,
+    pub gridCellSize3D: f32,
+    pub showBoundingBox: u8,
+    pub showPhysicsCollider: u8,
+    pub showEntityNames: u8,
+    pub showGIProbes: u8,
+    pub showNavMesh: u8,
+    pub renderEnvironment: u8,
+    pub enableDepthPrepass: u8,
+    pub enableGPUCulling: u8,
+    pub enableSpecularAA: u8,
+    pub enableSSR: u8,
+    pub enableBloom: u8,
+    pub gridEnabled3D: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+/// Single GPU pass timing entry matching C++ `IgniteGpuPassTiming`.
+pub struct IgniteGpuPassTiming {
+    pub name: [c_char; 64],
+    pub ms: f64,
+}
+
+impl Default for IgniteGpuPassTiming {
+    fn default() -> Self {
+        Self {
+            name: [0; 64],
+            ms: 0.0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+/// Flat frame counters and GPU pass timings matching C++ `IgniteRenderStats`.
+pub struct IgniteRenderStats {
+    pub totalGpuMs: f64,
+    pub indicesSubmitted: u64,
+    pub gpuVertexBufferBytes: u64,
+    pub gpuIndexBufferBytes: u64,
+    pub gpuConstantBufferBytes: u64,
+    pub drawCalls: u32,
+    pub shadowDrawCalls: u32,
+    pub staticMeshes: u32,
+    pub skeletalMeshes: u32,
+    pub quads2D: u32,
+    pub lines2D: u32,
+    pub circles2D: u32,
+    pub textGlyphs2D: u32,
+    pub pointLights2D: u32,
+    pub timingCount: u32,
+    pub timings: [IgniteGpuPassTiming; 16],
+}
+
+impl Default for IgniteRenderStats {
+    fn default() -> Self {
+        Self {
+            totalGpuMs: 0.0,
+            indicesSubmitted: 0,
+            gpuVertexBufferBytes: 0,
+            gpuIndexBufferBytes: 0,
+            gpuConstantBufferBytes: 0,
+            drawCalls: 0,
+            shadowDrawCalls: 0,
+            staticMeshes: 0,
+            skeletalMeshes: 0,
+            quads2D: 0,
+            lines2D: 0,
+            circles2D: 0,
+            textGlyphs2D: 0,
+            pointLights2D: 0,
+            timingCount: 0,
+            timings: [IgniteGpuPassTiming::default(); 16],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+/// Flat engine/asset-worker status snapshot matching C++ `IgniteEngineStatus`.
+pub struct IgniteEngineStatus {
+    pub completed: u32,
+    pub total: u32,
+    pub activeJobs: i32,
+    pub progress: f32,
+    pub isLoading: u8,
+    pub workerBusy: u8,
+    pub _pad: [u8; 2],
+    pub status: [c_char; 128],
+}
+
+impl Default for IgniteEngineStatus {
+    fn default() -> Self {
+        Self {
+            completed: 0,
+            total: 0,
+            activeJobs: 0,
+            progress: 0.0,
+            isLoading: 0,
+            workerBusy: 0,
+            _pad: [0; 2],
+            status: [0; 128],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Flat GI bake status snapshot matching C++ `IgniteGIStatus`.
+pub struct IgniteGIStatus {
+    pub reflectionProbeCount: i32,
+    pub completedProbes: u32,
+    pub totalProbes: u32,
+    pub progress: f32,
+    pub hasVolume: u8,
+    pub outOfDate: u8,
+    pub isBaking: u8,
+    pub finishedOk: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+/// Flat prefab isolation state matching C++ `IgnitePrefabIsolation`.
+pub struct IgnitePrefabIsolation {
+    pub active: u8,
+    pub _pad: [u8; 3],
+    pub name: [c_char; 128],
+}
+
+impl Default for IgnitePrefabIsolation {
+    fn default() -> Self {
+        Self {
+            active: 0,
+            _pad: [0; 3],
+            name: [0; 128],
+        }
+    }
+}
+
 /// Asset type values shared with the native engine's `ignite::AssetType` enum.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+use crate::types::IgnitePrefabIsolation;
 use std::ffi::c_char;
 
 unsafe extern "C" {
@@ -33,4 +34,7 @@ unsafe extern "C" {
     /// Returns prefab-isolation state as JSON.
     /// The returned string is borrowed engine-owned storage; do not free it, and copy it before a later call can replace its backing buffer.
     pub fn Ignite_Prefab_GetIsolationJson() -> *const c_char;
+
+    /// Reads flat prefab isolation status without JSON overhead.
+    pub fn Ignite_Prefab_GetIsolation(out_info: *mut IgnitePrefabIsolation) -> bool;
 }

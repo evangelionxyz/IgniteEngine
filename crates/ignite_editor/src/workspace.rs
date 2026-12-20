@@ -78,14 +78,7 @@ fn cached_status_bar_view(entity: &Entity<StatusBarPanel>) -> AnyElement {
 }
 
 fn read_prefab_isolation_tuple(eng: &EngineBridge) -> (bool, String) {
-    let iso = eng.prefab_isolation_json();
-    let active = iso.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
-    let name = iso
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Prefab")
-        .to_string();
-    (active, name)
+    eng.prefab_isolation()
 }
 
 /// Timeline panel wrapper that follows the currently selected animation asset.
@@ -940,6 +933,17 @@ impl EditorWorkspace {
             }
         }
 
+        // Poll relative camera drag delta and reconcile live physical key/button state
+        // right before native tick so heavy frames never delay releasing WASD or RMB.
+        self.viewport_panel.read(cx).poll_camera_drag();
+        let allow_nav_keys = is_focused
+            && !self.is_modal_active()
+            && !self.overlay.borrow().has_blocking_overlay()
+            && !self.is_text_input_focused(window, cx)
+            && (self.viewport_panel.read(cx).is_camera_dragging()
+                || self.engine.borrow().scene_state() != SceneState::Edit);
+        self.viewport_panel.read(cx).sync_nav_keys(allow_nav_keys);
+
         let tick_res = self.engine.borrow_mut().tick(dt);
         if tick_res.surface.is_some() {
             self.shared_surface = tick_res.surface;
@@ -1063,26 +1067,16 @@ impl EditorWorkspace {
                 let eng = self.engine.borrow();
                 let live_fps = eng.last_fps();
                 (
-                    eng.engine_status_json(),
-                    eng.gi_status_json(),
+                    eng.engine_status(),
+                    eng.gi_status(),
                     if live_fps > 0.1 { live_fps } else { eng.fps },
                     eng.is_vsync(),
                     eng.sync_asset_registry_if_revision_changed(),
                 )
             };
             asset_count_changed = count_changed;
-            self.last_engine_busy = eng_status
-                .get("isLoading")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-                || eng_status
-                    .get("workerBusy")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-            self.last_gi_baking = gi_status
-                .get("isBaking")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            self.last_engine_busy = eng_status.isLoading != 0 || eng_status.workerBusy != 0;
+            self.last_gi_baking = gi_status.isBaking != 0;
             let entity_count = count_entities_in_tree(&self.hierarchy_cache.borrow());
             self.status_bar_panel.update(cx, |sb, cx| {
                 sb.sync_snapshot(entity_count, fps, vsync, eng_status, Some(gi_status), cx);
@@ -1154,8 +1148,11 @@ impl EditorWorkspace {
                 .map(|(h, ent)| (*h, ent.clone()))
                 .collect()
         };
-        for (_, ae) in &ae_list {
-            ae.update(cx, |_, cx| cx.notify());
+        // Avoid forcing full asset-editor JSON serialization on every frame when idle.
+        if revision_changed || stats_poll_due || tick_res.ui_dirty {
+            for (_, ae) in &ae_list {
+                ae.update(cx, |_, cx| cx.notify());
+            }
         }
         let tl_open = self
             .active_workspace()
@@ -1756,27 +1753,27 @@ impl EditorWorkspace {
         let cam_dragging = self.viewport_panel.read(cx).is_camera_dragging();
         let nav_mode = self.engine.borrow().nav_mode;
         let scene_playing = self.engine.borrow().scene_state() != SceneState::Edit;
+        let is_nav_key = matches!(
+            key,
+            "w" | "a"
+                | "s"
+                | "d"
+                | "shift"
+                | "lshift"
+                | "control"
+                | "lctrl"
+                | "alt"
+                | "lalt"
+                | "space"
+        );
         if let Some(sdl_code) = gpui_key_to_sdl(key) {
             let mod_mask = gpui_mods_to_sdl(mods);
-            if scene_playing
-                || cam_dragging
-                || matches!(
-                    key,
-                    "w" | "a"
-                        | "s"
-                        | "d"
-                        | "shift"
-                        | "lshift"
-                        | "control"
-                        | "lctrl"
-                        | "alt"
-                        | "lalt"
-                        | "space"
-                )
-            {
+            // Skip OS auto-repeat spam for navigation keys — their held state is
+            // reconciled directly from live hardware state in `sync_nav_keys()`.
+            if !(is_nav_key && ev.is_held) && (scene_playing || cam_dragging || is_nav_key) {
                 self.engine
                     .borrow()
-                    .inject_key(sdl_code, true, mod_mask, false);
+                    .inject_key(sdl_code, true, mod_mask, ev.is_held);
             }
         }
         if nav_mode == 1 && cam_dragging {
@@ -1849,10 +1846,9 @@ impl EditorWorkspace {
         }
     }
 
-    fn on_global_key_up(&mut self, ev: &KeyUpEvent, window: &mut Window, _cx: &mut Context<Self>) {
-        if self.is_modal_active() || self.is_text_input_focused(window, _cx) {
-            return;
-        }
+    fn on_global_key_up(&mut self, ev: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        // Always forward key-up events to the native InputSystem even if focus moved
+        // to a TextInput or modal while the key was held, preventing stuck WASD/modifier keys.
         let key = ev.keystroke.key.as_str();
         if let Some(sdl_code) = gpui_key_to_sdl(key) {
             let mod_mask = gpui_mods_to_sdl(&ev.keystroke.modifiers);

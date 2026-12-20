@@ -587,6 +587,8 @@ namespace ignite
     {
         auto applyPP = [&](PostProcessing &pp)
         {
+            // Always propagate the active AA method so quality settings never leave stale AA modes.
+            pp.sampleMethod = sampleMethod;
             switch (sampleMethod)
             {
             case SampleMethod::NONE:
@@ -608,7 +610,8 @@ namespace ignite
             const AOMode effectiveAO = (aoModeOverride >= 0) ? static_cast<AOMode>(std::clamp(aoModeOverride, 0, 2)) : scalability.ambientOcclusion;
             pp.enableSSAO = (effectiveAO != AOMode::Off);
             pp.aoMode = effectiveAO;
-            pp.enableBloom = enableBloom;
+            // NOTE: Do NOT overwrite pp.enableBloom here! Artistic post-processing toggles
+            // belong to each scene's CameraComponent::postProcessing, not global quality settings.
             pp.upscalingMode = upscalingMode;
             pp.renderScale = renderScale;
         };

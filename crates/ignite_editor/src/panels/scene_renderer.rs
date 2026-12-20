@@ -10,7 +10,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 
-use crate::engine::EngineBridge;
+use crate::engine::{EngineBridge, fixed_c_buf_to_string};
 use crate::ui::controls::{
     ButtonSize, ButtonVariant, collapsible_card, segmented_pill, ui_badge, ui_button, ui_switch,
 };
@@ -138,50 +138,20 @@ impl SceneRendererPanel {
             ))
     }
 
-    // Scene rendering, lighting and quality controls.
+    // Scene rendering, lighting and quality controls (flat C struct, zero JSON).
     fn render_settings_tab(&self, _cx: &mut Context<Self>) -> AnyElement {
-        let rs = self.engine.borrow().render_settings_json();
-        let fill_mode = rs.get("fillMode").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-        let enable_bloom = rs
-            .get("enableBloom")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let enable_depth = rs
-            .get("enableDepthPrepass")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let enable_gpu_cull = rs
-            .get("enableGPUCulling")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let enable_spec_aa = rs
-            .get("enableSpecularAA")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let show_grid = rs
-            .get("gridEnabled3D")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let show_bbox = rs
-            .get("showBoundingBox")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let show_coll = rs
-            .get("showPhysicsCollider")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let show_names = rs
-            .get("showEntityNames")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let show_gi = rs
-            .get("showGIProbes")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let show_nav = rs
-            .get("showNavMesh")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let rs = self.engine.borrow().render_settings();
+        let fill_mode = rs.fillMode;
+        let enable_bloom = rs.enableBloom != 0;
+        let enable_depth = rs.enableDepthPrepass != 0;
+        let enable_gpu_cull = rs.enableGPUCulling != 0;
+        let enable_spec_aa = rs.enableSpecularAA != 0;
+        let show_grid = rs.gridEnabled3D != 0;
+        let show_bbox = rs.showBoundingBox != 0;
+        let show_coll = rs.showPhysicsCollider != 0;
+        let show_names = rs.showEntityNames != 0;
+        let show_gi = rs.showGIProbes != 0;
+        let show_nav = rs.showNavMesh != 0;
 
         let eng_s = self.engine.clone();
         let make_toggle = |id: &'static str, lbl: &'static str, key: &'static str, val: bool| {
@@ -195,8 +165,22 @@ impl SceneRendererPanel {
                 .text_color(c(TEXT_SECONDARY))
                 .child(lbl)
                 .child(ui_switch(id, val, move |_, cx| {
-                    eng.borrow()
-                        .set_render_settings_json(&serde_json::json!({ key: !val }));
+                    let mut next = rs;
+                    let b = if val { 0 } else { 1 };
+                    match key {
+                        "enableBloom" => next.enableBloom = b,
+                        "enableDepthPrepass" => next.enableDepthPrepass = b,
+                        "enableGPUCulling" => next.enableGPUCulling = b,
+                        "enableSpecularAA" => next.enableSpecularAA = b,
+                        "gridEnabled3D" => next.gridEnabled3D = b,
+                        "showBoundingBox" => next.showBoundingBox = b,
+                        "showPhysicsCollider" => next.showPhysicsCollider = b,
+                        "showEntityNames" => next.showEntityNames = b,
+                        "showGIProbes" => next.showGIProbes = b,
+                        "showNavMesh" => next.showNavMesh = b,
+                        _ => {}
+                    }
+                    eng.borrow().set_render_settings(&next);
                     notify_editor_views(EditorViewKind::SceneRenderer, cx);
                 }))
         };
@@ -241,9 +225,9 @@ impl SceneRendererPanel {
                                     )
                                     .on_click(
                                         move |_, _, cx| {
-                                            eng.borrow().set_render_settings_json(
-                                                &serde_json::json!({ "fillMode": idx }),
-                                            );
+                                            let mut next = rs;
+                                            next.fillMode = idx as i32;
+                                            eng.borrow().set_render_settings(&next);
                                             notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                         },
                                     )
@@ -252,10 +236,16 @@ impl SceneRendererPanel {
                     )
                     .child(make_toggle(
                         "sr-bloom",
-                        "HDR Bloom",
+                        "Allow HDR Bloom (Quality Cap)",
                         "enableBloom",
                         enable_bloom,
                     ))
+                    .child(
+                        div()
+                            .text_size(font_xs())
+                            .text_color(c(TEXT_MUTED))
+                            .child("Artistic Bloom, Vignette, DOF, and Tone Mapping are configured per-scene on the Primary Camera."),
+                    )
                     .child(make_toggle(
                         "sr-prepass",
                         "Depth/Normal Prepass",
@@ -331,55 +321,25 @@ impl SceneRendererPanel {
             .into_any_element()
     }
 
-    // Renderer performance statistics and GPU timings.
+    // Renderer performance statistics and GPU timings (flat C struct, zero JSON).
     fn render_stats_tab(&self) -> AnyElement {
-        let stats = self.engine.borrow().renderer_stats_json();
-        let total_ms = stats
-            .get("totalGpuMs")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let draws = stats.get("drawCalls").and_then(|v| v.as_u64()).unwrap_or(0);
-        let sh_draws = stats
-            .get("shadowDrawCalls")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let static_m = stats
-            .get("staticMeshes")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let skel_m = stats
-            .get("skeletalMeshes")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let indices = stats
-            .get("indicesSubmitted")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let vb = stats
-            .get("gpuVertexBufferBytes")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let ib = stats
-            .get("gpuIndexBufferBytes")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let cb = stats
-            .get("gpuConstantBufferBytes")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+        let stats = self.engine.borrow().renderer_stats();
+        let total_ms = stats.totalGpuMs;
+        let draws = stats.drawCalls as u64;
+        let sh_draws = stats.shadowDrawCalls as u64;
+        let static_m = stats.staticMeshes as u64;
+        let skel_m = stats.skeletalMeshes as u64;
+        let indices = stats.indicesSubmitted;
+        let vb = stats.gpuVertexBufferBytes;
+        let ib = stats.gpuIndexBufferBytes;
+        let cb = stats.gpuConstantBufferBytes;
         let total_mem_mb = (vb + ib + cb) as f64 / (1024.0 * 1024.0);
 
-        let mut timings: Vec<(String, f64)> = stats
-            .get("gpuTimings")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|e| {
-                        Some((e.get("name")?.as_str()?.to_string(), e.get("ms")?.as_f64()?))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let count = (stats.timingCount as usize).min(stats.timings.len());
+        let mut timings: Vec<(String, f64)> = stats.timings[..count]
+            .iter()
+            .map(|t| (fixed_c_buf_to_string(&t.name), t.ms))
+            .collect();
         timings.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
         let kv = |k: &'static str, val: String| {

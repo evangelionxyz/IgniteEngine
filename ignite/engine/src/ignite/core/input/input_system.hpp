@@ -39,6 +39,7 @@ namespace ignite
 		static bool IsModifierPressed(KeyModCode modcode);
 		static bool IsMouseButtonPressed(MouseCode button);
 		static glm::ivec2 GetMousePosition();
+		static glm::vec2 GetMousePositionFloat();
 		static glm::vec2 GetMouseDelta();
 
 		static bool IsActionPressed(const std::string &actionName);
@@ -55,6 +56,7 @@ namespace ignite
 
 		static void SetWindow(Window* win);
 		static Window* GetWindow();
+		static bool IsRelativeDragActive();
 
 		static void SetMouseToCenter();
 		static void SetCursorMode(CursorMode mode);
@@ -69,6 +71,7 @@ namespace ignite
 		bool IsModifierPressedImpl(KeyModCode modcode) const;
 		bool IsMouseButtonPressedImpl(MouseCode button) const;
 		glm::ivec2 GetMousePositionImpl() const { return m_MousePosition; }
+		glm::vec2 GetMousePositionFloatImpl() const { return m_MousePositionFloat; }
 
 		bool IsActionPressedImpl(const std::string &actionName) const;
 		void SetInputMappingImpl(Ref<class InputMapping> mapping);
@@ -78,8 +81,10 @@ namespace ignite
 		void SetMouseButton(MouseCode button, bool pressed);
 		void SetJoystickButton(uint8_t button, bool pressed);
 		void SetMousePosition(int x, int y);
+		void SetMousePosition(float x, float y);
 		void AddMouseDelta(float dx, float dy);
 		void ResetMouseDelta();
+		void SetRelativeDragActive(bool active) { m_RelativeDragActive = active; }
 		void SetCursorModeImpl(CursorMode mode);
 		void SetCursorForceUnlockedImpl(bool forceUnlocked);
 		void ResetCursorStateImpl();
@@ -95,7 +100,9 @@ namespace ignite
 		std::unordered_map<MouseCode, bool> m_MouseButtonState;
 		std::unordered_map<uint8_t, bool> m_JoystickButtonState;
 		glm::ivec2 m_MousePosition{ 0 };
+		glm::vec2 m_MousePositionFloat{ 0.0f };
 		glm::vec2 m_MouseDelta{ 0.0f };
+		bool m_RelativeDragActive = false;
 		CursorMode m_CursorMode = CursorMode::Normal;
 		CursorMode m_RequestedCursorMode = CursorMode::Normal;
 		bool m_CursorForceUnlocked = false;

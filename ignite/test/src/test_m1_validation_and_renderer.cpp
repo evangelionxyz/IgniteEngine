@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Evangelion Manuhutu
+
+#include <gtest/gtest.h>
+
+#include "ignite/core/path_validator.hpp"
+#include "ignite/core/input/input_system.hpp"
+#include "ignite/asset/asset_types.hpp"
+#include "ignite/graphics/renderer/iscene_renderer.hpp"
+#include "ignite/scene/scene.hpp"
+#include "ignite/scene/scene_manager.hpp"
+#include "ignite/scene/component.hpp"
+#include "ignite/project/project.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+namespace
+{
+    TEST(PathValidatorAndExtensionTests, ProjectNameValidationRules)
+    {
+        std::string err;
+        EXPECT_TRUE(ignite::validation::ValidateProjectName("MyGame", &err));
+        EXPECT_TRUE(ignite::validation::ValidateProjectName("Project_01", &err));
+        EXPECT_TRUE(ignite::validation::ValidateProjectName("A1", &err));
+
+        EXPECT_FALSE(ignite::validation::ValidateProjectName("", &err));
+        EXPECT_FALSE(ignite::validation::ValidateProjectName("a", &err));
+        EXPECT_FALSE(ignite::validation::ValidateProjectName("My Game", &err));
+        EXPECT_FALSE(ignite::validation::ValidateProjectName("My-Game", &err));
+        EXPECT_FALSE(ignite::validation::ValidateProjectName("123Game", &err));
+        EXPECT_FALSE(ignite::validation::ValidateProjectName("_Game", &err));
+        EXPECT_FALSE(ignite::validation::ValidateProjectName("My$Game", &err));
+        EXPECT_FALSE(ignite::validation::ValidateProjectName("foo/bar", &err));
+        EXPECT_FALSE(ignite::validation::ValidateProjectName("CON", &err));
+        EXPECT_FALSE(ignite::validation::ValidateProjectName("nul", &err));
+        EXPECT_FALSE(ignite::validation::ValidateProjectName("com1", &err));
+    }
+
+    TEST(PathValidatorAndExtensionTests, ExtensionValidationIsCaseInsensitive)
+    {
+        EXPECT_TRUE(ignite::validation::HasAllowedExtension("scene.ixscene", { ".ixscene" }));
+        EXPECT_TRUE(ignite::validation::HasAllowedExtension("SCENE.IXSCENE", { ".ixscene" }));
+        EXPECT_TRUE(ignite::validation::HasAllowedExtension("proj.IxProj", { ".ixproj" }));
+        EXPECT_FALSE(ignite::validation::HasAllowedExtension("scene.txt", { ".ixscene" }));
+        EXPECT_FALSE(ignite::validation::HasAllowedExtension("no_extension", { ".ixscene" }));
+
+        EXPECT_EQ(ignite::GetAssetTypeFromExtension(".PNG"), ignite::AssetType::Texture);
+        EXPECT_EQ(ignite::GetAssetTypeFromExtension(".FBX"), ignite::AssetType::Mesh);
+        EXPECT_EQ(ignite::GetAssetTypeFromExtension(".LUA"), ignite::AssetType::LuaScript);
+        EXPECT_EQ(ignite::GetAssetTypeFromExtension(".CS"), ignite::AssetType::CSharpScript);
+        EXPECT_EQ(ignite::GetAssetTypeFromExtension(".IXSCENE"), ignite::AssetType::Scene);
+
+        const ignite::AssetType createdTypes[] = {
+            ignite::AssetType::Material,
+            ignite::AssetType::Material2D,
+            ignite::AssetType::SpriteSheet,
+            ignite::AssetType::Animation2D,
+            ignite::AssetType::AnimatorController2D,
+            ignite::AssetType::AnimatorController,
+            ignite::AssetType::BlendSpace,
+            ignite::AssetType::AnimationMontage,
+            ignite::AssetType::LocomotionController,
+            ignite::AssetType::Terrain,
+            ignite::AssetType::Widget,
+            ignite::AssetType::Scene,
+            ignite::AssetType::LuaScript,
+            ignite::AssetType::CSharpScript,
+        };
+        for (ignite::AssetType type : createdTypes)
+        {
+            const std::string ext = ignite::GetAssetExtensionFromType(type);
+            EXPECT_NE(ext, ".invalid");
+            EXPECT_EQ(ignite::GetAssetTypeFromExtension(ext), type) << "Mismatch for extension " << ext;
+        }
+    }
+
+    TEST(PathValidatorAndExtensionTests, PathContainmentBlocksTraversalAndPrefixAttacks)
+    {
+        const std::filesystem::path tempBase = std::filesystem::temp_directory_path() / "ignite_m1_contain_test";
+        const std::filesystem::path projRoot = tempBase / "Proj";
+        const std::filesystem::path siblingPrefix = tempBase / "Proj2";
+        const std::filesystem::path child = projRoot / "Assets" / "test.ixmat";
+        const std::filesystem::path traversal = projRoot / "Assets" / ".." / ".." / "outside.txt";
+
+        EXPECT_TRUE(ignite::validation::IsPathContainedIn(projRoot, projRoot));
+        EXPECT_TRUE(ignite::validation::IsPathContainedIn(child, projRoot));
+        EXPECT_FALSE(ignite::validation::IsPathContainedIn(siblingPrefix, projRoot));
+        EXPECT_FALSE(ignite::validation::IsPathContainedIn(traversal, projRoot));
+    }
+
+    TEST(InputDeltaPreservationTests, FloatDeltaPreservedUntilReset)
+    {
+        ignite::EditorInputSystem input;
+        ignite::InputSystem *prev = ignite::InputSystem::GetActiveSystem();
+        ignite::InputSystem::SetActiveSystem(&input);
+
+        input.ResetMouseDelta();
+        input.AddMouseDelta(1.25f, -0.75f);
+        input.AddMouseDelta(0.5f, 0.25f);
+
+        const glm::vec2 delta = ignite::InputSystem::GetMouseDelta();
+        EXPECT_NEAR(delta.x, 1.75f, 1e-5f);
+        EXPECT_NEAR(delta.y, -0.5f, 1e-5f);
+
+        input.ResetMouseDelta();
+        const glm::vec2 afterReset = ignite::InputSystem::GetMouseDelta();
+        EXPECT_FLOAT_EQ(afterReset.x, 0.0f);
+        EXPECT_FLOAT_EQ(afterReset.y, 0.0f);
+
+        input.SetMousePosition(10.5f, 20.75f);
+        const glm::vec2 fpos = ignite::InputSystem::GetMousePositionFloat();
+        EXPECT_NEAR(fpos.x, 10.5f, 1e-5f);
+        EXPECT_NEAR(fpos.y, 20.75f, 1e-5f);
+
+        ignite::InputSystem::SetActiveSystem(prev);
+    }
+
+    TEST(SceneRenderSettingsIsolationTests, SyncToSceneDoesNotOverwriteBloomAndPropagatesAA)
+    {
+        ignite::PostProcessing defaultPP{};
+        EXPECT_FALSE(defaultPP.enableBloom);
+
+        ignite::SceneRenderSettings settings;
+        settings.enableBloom = true;
+        settings.sampleMethod = ignite::SampleMethod::TAA;
+        settings.taaProperties.blendFactor = 0.25f;
+        settings.renderScale = 0.85f;
+
+        ignite::Scene scene(nullptr);
+        ignite::Entity camEntity = ignite::SceneManager::CreateCamera(&scene, "Cam");
+        auto &cc = camEntity.GetComponent<ignite::CameraComponent>();
+        cc.camera.postProcessing.enableBloom = false;
+        cc.camera.postProcessing.sampleMethod = ignite::SampleMethod::FXAA;
+
+        settings.SyncToScene(&scene, nullptr);
+
+        EXPECT_FALSE(cc.camera.postProcessing.enableBloom);
+        EXPECT_EQ(cc.camera.postProcessing.sampleMethod, ignite::SampleMethod::TAA);
+        EXPECT_NEAR(cc.camera.postProcessing.taaProperties.blendFactor, 0.25f, 1e-5f);
+        EXPECT_NEAR(cc.camera.postProcessing.renderScale, 0.85f, 1e-5f);
+    }
+
+    TEST(PathValidatorAndExtensionTests, ProjectNewRejectsInvalidNamesAndExistingDir)
+    {
+        const std::filesystem::path tempParent = std::filesystem::temp_directory_path() / "ignite_m1_proj_validation";
+        std::error_code ec;
+        std::filesystem::remove_all(tempParent, ec);
+        std::filesystem::create_directories(tempParent, ec);
+
+        EXPECT_EQ(ignite::Project::New("Bad Name", tempParent), nullptr);
+        EXPECT_EQ(ignite::Project::New("Bad-Name", tempParent), nullptr);
+        EXPECT_EQ(ignite::Project::New("CON", tempParent), nullptr);
+
+        const std::filesystem::path existing = tempParent / "ExistingProj";
+        std::filesystem::create_directories(existing, ec);
+        EXPECT_EQ(ignite::Project::New("ExistingProj", tempParent), nullptr);
+
+        ignite::Project::CloseActive();
+        std::filesystem::remove_all(tempParent, ec);
+    }
+}

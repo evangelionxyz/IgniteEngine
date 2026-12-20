@@ -1606,11 +1606,107 @@ impl EngineBridge {
         }
     }
 
+    /// Returns the most recent backend validation or error message, if any.
+    pub fn last_error(&self) -> String {
+        unsafe { cstr_to_string(Ignite_GetLastError()).unwrap_or_default() }
+    }
+
     /// Forwards a mouse-move event in viewport coordinates to the engine.
     pub fn inject_mouse_move(&self, x: f32, y: f32) {
         if self.initialized {
             unsafe { Ignite_Input_InjectMouseMove(x, y) };
         }
+    }
+
+    /// Forwards pure sub-pixel relative mouse motion to the engine without integer truncation.
+    pub fn inject_mouse_delta(&self, dx: f32, dy: f32) {
+        if self.initialized && (dx != 0.0 || dy != 0.0) {
+            unsafe { Ignite_Input_InjectMouseDelta(dx, dy) };
+        }
+    }
+
+    /// Enables or disables strict relative-delta mouse drag mode so idle frames never jump.
+    pub fn set_relative_drag_active(&self, active: bool) {
+        if self.initialized {
+            unsafe { Ignite_Input_SetRelativeDragActive(active) };
+        }
+    }
+
+    /// Reads flat editor camera settings without JSON serialization overhead.
+    pub fn camera_settings(&self) -> IgniteCameraSettings {
+        let mut s = IgniteCameraSettings::default();
+        if self.initialized {
+            unsafe { Ignite_Camera_GetSettings(&mut s) };
+        }
+        s
+    }
+
+    /// Writes flat editor camera settings without JSON parsing overhead.
+    pub fn set_camera_settings(&self, settings: &IgniteCameraSettings) -> bool {
+        self.initialized && unsafe { Ignite_Camera_SetSettings(settings) }
+    }
+
+    /// Resets editor camera control settings to defaults without JSON overhead.
+    pub fn reset_camera_settings(&self) -> bool {
+        self.initialized && unsafe { Ignite_Camera_ResetSettings() }
+    }
+
+    /// Reads flat scene renderer & scalability settings without JSON overhead.
+    pub fn render_settings(&self) -> IgniteRenderSettings {
+        let mut s = IgniteRenderSettings::default();
+        if self.initialized {
+            unsafe { Ignite_SceneRenderer_GetSettings(&mut s) };
+        }
+        s
+    }
+
+    /// Writes flat scene renderer & scalability settings without JSON overhead.
+    pub fn set_render_settings(&self, settings: &IgniteRenderSettings) -> bool {
+        self.initialized && unsafe { Ignite_SceneRenderer_SetSettings(settings) }
+    }
+
+    /// Reads flat frame counters and GPU pass timings without JSON overhead.
+    pub fn renderer_stats(&self) -> IgniteRenderStats {
+        let mut s = IgniteRenderStats::default();
+        if self.initialized {
+            unsafe { Ignite_SceneRenderer_GetStats(&mut s) };
+        }
+        s
+    }
+
+    /// Reads flat engine/asset-worker status without JSON overhead.
+    pub fn engine_status(&self) -> IgniteEngineStatus {
+        let mut s = IgniteEngineStatus::default();
+        if self.initialized {
+            unsafe { Ignite_Editor_GetEngineStatus(&mut s) };
+        }
+        s
+    }
+
+    /// Reads flat GI bake status without JSON overhead.
+    pub fn gi_status(&self) -> IgniteGIStatus {
+        let mut s = IgniteGIStatus::default();
+        if self.initialized {
+            unsafe { Ignite_GI_GetStatus(&mut s) };
+        }
+        s
+    }
+
+    /// Reads flat prefab isolation state without JSON overhead.
+    pub fn prefab_isolation(&self) -> (bool, String) {
+        let mut info = IgnitePrefabIsolation::default();
+        if self.initialized && unsafe { Ignite_Prefab_GetIsolation(&mut info) } {
+            let name = fixed_c_buf_to_string(&info.name);
+            return (
+                info.active != 0,
+                if name.is_empty() {
+                    "Prefab".to_string()
+                } else {
+                    name
+                },
+            );
+        }
+        (false, "Prefab".to_string())
     }
 
     /// Forwards a mouse-wheel delta to the engine.
@@ -2717,6 +2813,16 @@ fn read_asset_registry_snapshot() -> Option<(u64, Vec<AssetRegistryEntry>)> {
     }
 
     Some((revision, entries))
+}
+
+/// Decodes a fixed-size NUL-terminated C byte buffer into a Rust `String`.
+pub fn fixed_c_buf_to_string(buf: &[c_char]) -> String {
+    let bytes: Vec<u8> = buf
+        .iter()
+        .take_while(|&&ch| ch != 0)
+        .map(|&ch| ch as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn cstr_to_string(ptr: *const c_char) -> Option<String> {

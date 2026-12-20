@@ -46,6 +46,8 @@ IGN_API bool Ignite_ReadbackViewportPixels(void *outBuffer, uint32_t bufferSize)
 
 typedef void (*IgniteLogCallback)(int level, const char *message);
 IGN_API void Ignite_SetLogCallback(IgniteLogCallback callback);
+/// Returns the most recent thread-local validation or backend error message.
+IGN_API const char *Ignite_GetLastError();
 
 // ======================================
 // Project API
@@ -104,6 +106,137 @@ struct IgniteCameraState
     float focusTarget[3];
     int32_t projectionType;
 };
+
+struct IgniteCameraSettings
+{
+    int32_t navigationMode;
+    int32_t viewPreset;
+    int32_t projectionType;
+    float flySpeed;
+    float focusSpeed;
+    float mouseSensitivity;
+    float panSensitivity;
+    float zoomSensitivity;
+    float inertiaDamping;
+    float zoomDamping;
+    float fov;
+    float nearPlane;
+    float farPlane;
+    float orthoSize;
+    float panSnapValue;
+    uint8_t enableInertia;
+    uint8_t _pad[3];
+};
+static_assert(sizeof(IgniteCameraSettings) == 64, "Unexpected IgniteCameraSettings ABI layout");
+
+struct IgniteRenderSettings
+{
+    int32_t giModeOverride;
+    int32_t aoModeOverride;
+    int32_t sampleMethod;
+    int32_t upscalingMode;
+    int32_t shadowQuality;
+    int32_t fillMode;
+    int32_t msaaSamples;
+    int32_t bloomMaxIterations;
+    uint32_t gtaoSliceCount;
+    uint32_t gtaoStepsPerSlice;
+    uint32_t gtaoDenoiseRadius;
+    uint32_t gtaoUpsampleMode;
+    uint32_t ssrMaxSteps;
+    uint32_t ssrBinarySearchSteps;
+    int32_t scalabilityOverall;
+    int32_t scalabilityShadows;
+    int32_t scalabilityGI;
+    int32_t scalabilityAO;
+    int32_t scalabilityReflections;
+    int32_t scalabilityResolutionScale;
+    int32_t scalabilityPostProcessing;
+    float ssrIntensity;
+    float ssrMaxRoughness;
+    float ssrResolutionScale;
+    float gtaoResolutionScale;
+    float bloomResolutionScale;
+    float renderScale;
+    float taaBlendFactor;
+    float fxaaEdgeThreshold;
+    float gridCellSize3D;
+    uint8_t showBoundingBox;
+    uint8_t showPhysicsCollider;
+    uint8_t showEntityNames;
+    uint8_t showGIProbes;
+    uint8_t showNavMesh;
+    uint8_t renderEnvironment;
+    uint8_t enableDepthPrepass;
+    uint8_t enableGPUCulling;
+    uint8_t enableSpecularAA;
+    uint8_t enableSSR;
+    uint8_t enableBloom;
+    uint8_t gridEnabled3D;
+};
+static_assert(sizeof(IgniteRenderSettings) == 132, "Unexpected IgniteRenderSettings ABI layout");
+
+struct IgniteGpuPassTiming
+{
+    char name[64];
+    double ms;
+};
+static_assert(sizeof(IgniteGpuPassTiming) == 72, "Unexpected IgniteGpuPassTiming ABI layout");
+
+struct IgniteRenderStats
+{
+    double totalGpuMs;
+    uint64_t indicesSubmitted;
+    uint64_t gpuVertexBufferBytes;
+    uint64_t gpuIndexBufferBytes;
+    uint64_t gpuConstantBufferBytes;
+    uint32_t drawCalls;
+    uint32_t shadowDrawCalls;
+    uint32_t staticMeshes;
+    uint32_t skeletalMeshes;
+    uint32_t quads2D;
+    uint32_t lines2D;
+    uint32_t circles2D;
+    uint32_t textGlyphs2D;
+    uint32_t pointLights2D;
+    uint32_t timingCount;
+    IgniteGpuPassTiming timings[16];
+};
+static_assert(sizeof(IgniteRenderStats) == 1232, "Unexpected IgniteRenderStats ABI layout");
+
+struct IgniteEngineStatus
+{
+    uint32_t completed;
+    uint32_t total;
+    int32_t activeJobs;
+    float progress;
+    uint8_t isLoading;
+    uint8_t workerBusy;
+    uint8_t _pad[2];
+    char status[128];
+};
+static_assert(sizeof(IgniteEngineStatus) == 148, "Unexpected IgniteEngineStatus ABI layout");
+
+struct IgniteGIStatus
+{
+    int32_t reflectionProbeCount;
+    uint32_t completedProbes;
+    uint32_t totalProbes;
+    float progress;
+    uint8_t hasVolume;
+    uint8_t outOfDate;
+    uint8_t isBaking;
+    uint8_t finishedOk;
+};
+static_assert(sizeof(IgniteGIStatus) == 20, "Unexpected IgniteGIStatus ABI layout");
+
+struct IgnitePrefabIsolation
+{
+    uint8_t active;
+    uint8_t _pad[3];
+    char name[128];
+};
+static_assert(sizeof(IgnitePrefabIsolation) == 132, "Unexpected IgnitePrefabIsolation ABI layout");
 
 // Push the editor camera matrices from C# into the native engine each tick.
 // The matrices are column-major float[16] (glm/HLSL convention).
@@ -228,6 +361,10 @@ IGN_API void     Ignite_Window_UnregisterExternalWindowID(uint32_t sdlWindowId);
 IGN_API void     Ignite_Input_InjectKeyEvent(int sdlKeycode, bool isDown, uint16_t mod, bool repeat);
 IGN_API void     Ignite_Input_InjectMouseButton(int button, bool isDown, float x, float y);
 IGN_API void     Ignite_Input_InjectMouseMove(float x, float y);
+/// Injects pure sub-pixel relative mouse delta without integer position truncation.
+IGN_API void     Ignite_Input_InjectMouseDelta(float dx, float dy);
+/// Enables or disables strict relative-delta mouse drag mode (prevents stale position fallback).
+IGN_API void     Ignite_Input_SetRelativeDragActive(bool active);
 IGN_API void     Ignite_Input_InjectMouseScroll(float xOffset, float yOffset);
 IGN_API void     Ignite_Input_ResetMouseTracking();
 
@@ -273,6 +410,9 @@ IGN_API bool        Ignite_Camera_FocusSelected();
 IGN_API void        Ignite_Camera_SetViewPreset(int preset);
 IGN_API const char *Ignite_Camera_GetSettingsJson();
 IGN_API bool        Ignite_Camera_SetSettingsJson(const char *json);
+IGN_API bool        Ignite_Camera_GetSettings(IgniteCameraSettings *outSettings);
+IGN_API bool        Ignite_Camera_SetSettings(const IgniteCameraSettings *settings);
+IGN_API bool        Ignite_Camera_ResetSettings();
 IGN_API uint64_t    Ignite_Viewport_DropAsset(const char *assetPath, float screenX, float screenY);
 
 IGN_API bool        Ignite_GameViewport_HasPrimaryCamera();
@@ -288,8 +428,11 @@ IGN_API bool        Ignite_GameViewport_GetSharedSurfaceInfo(IgniteSharedSurface
 // ======================================
 IGN_API const char *Ignite_SceneRenderer_GetSettingsJson();
 IGN_API bool        Ignite_SceneRenderer_SetSettingsJson(const char *json);
+IGN_API bool        Ignite_SceneRenderer_GetSettings(IgniteRenderSettings *outSettings);
+IGN_API bool        Ignite_SceneRenderer_SetSettings(const IgniteRenderSettings *settings);
 IGN_API bool        Ignite_SceneRenderer_ApplyScalabilityPreset(int level);
 IGN_API const char *Ignite_SceneRenderer_GetStatsJson();
+IGN_API bool        Ignite_SceneRenderer_GetStats(IgniteRenderStats *outStats);
 IGN_API const char *Ignite_Shader_ListJson();
 IGN_API bool        Ignite_Shader_Recompile(const char *nameOrPath);
 IGN_API int         Ignite_Shader_RecompileAll();
@@ -298,6 +441,7 @@ IGN_API bool        Ignite_GI_BakeReflectionProbes();
 IGN_API bool        Ignite_GI_ClearBakedData();
 IGN_API void        Ignite_GI_CancelBake();
 IGN_API const char *Ignite_GI_GetStatusJson();
+IGN_API bool        Ignite_GI_GetStatus(IgniteGIStatus *outStatus);
 IGN_API float       Ignite_Engine_GetLastFPS();
 
 // ======================================
@@ -360,9 +504,11 @@ IGN_API int         Ignite_AssetEditor_GetTextureRGBA(uint64_t handle, uint8_t *
 // Engine Status & Prefab Isolation API
 // ======================================
 IGN_API const char *Ignite_Editor_GetEngineStatusJson();
+IGN_API bool        Ignite_Editor_GetEngineStatus(IgniteEngineStatus *outStatus);
 IGN_API bool        Ignite_Prefab_EnterIsolation(uint64_t prefabHandle);
 IGN_API bool        Ignite_Prefab_ExitIsolation(bool save);
 IGN_API const char *Ignite_Prefab_GetIsolationJson();
+IGN_API bool        Ignite_Prefab_GetIsolation(IgnitePrefabIsolation *outInfo);
 
 #ifdef __cplusplus
 }

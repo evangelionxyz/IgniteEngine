@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
-use crate::types::IgniteCameraState;
+use crate::types::{IgniteCameraSettings, IgniteCameraState};
 use std::ffi::{c_char, c_int};
 
 unsafe extern "C" {
@@ -31,4 +31,13 @@ unsafe extern "C" {
     /// Applies editor camera settings from JSON.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_Camera_SetSettingsJson(json: *const c_char) -> bool;
+
+    /// Reads flat editor camera settings without JSON serialization overhead.
+    pub fn Ignite_Camera_GetSettings(out_settings: *mut IgniteCameraSettings) -> bool;
+
+    /// Writes flat editor camera settings without JSON parsing overhead.
+    pub fn Ignite_Camera_SetSettings(settings: *const IgniteCameraSettings) -> bool;
+
+    /// Resets editor camera control settings to defaults.
+    pub fn Ignite_Camera_ResetSettings() -> bool;
 }

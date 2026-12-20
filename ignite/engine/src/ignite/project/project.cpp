@@ -11,6 +11,7 @@
 #include "ignite/scripting/scriptable_object.hpp"
 #include "ignite/core/platform_utils.hpp"
 #include "ignite/core/application.hpp"
+#include "ignite/core/path_validator.hpp"
 
 #include "ignite/core/time.hpp"
 #include "ignite/physics/3d/physics_3d.hpp"
@@ -612,18 +613,23 @@ R"(<Project>
             return nullptr;
         }
 
-        // Check extension
-        if (filepath.extension() != ".ixproj")
+        // Check extension (case-insensitive)
+        if (!validation::HasAllowedExtension(filepath, { ".ixproj" }))
         {
             LOG_ERROR("[Project Serializer] Invalid project file: {}", filepath.generic_string());
             return nullptr;
         }
 
-        // Unload Assets before load from disk again
-        CloseActive();
-
+        // Parse and validate schema BEFORE tearing down the currently active project
+        // so malformed .ixproj files never destroy an open session.
         JsonNode projectFileNode = Serializer::Deserialize(filepath);
         JsonNode projectNode = projectFileNode["Project"];
+        if (!projectNode || !projectNode["Name"] || !projectNode["AssetPath"] ||
+            !projectNode["AssetRegistry"] || !projectNode["DefaultSceneHandle"])
+        {
+            LOG_ERROR("[Project Serializer] Invalid or incomplete project schema: {}", filepath.generic_string());
+            return nullptr;
+        }
 
         ProjectInfo info;
         info.name = projectNode["Name"].as<std::string>();
@@ -632,6 +638,9 @@ R"(<Project>
         info.assetDirectory = projectNode["AssetPath"].as<std::string>();
         info.assetRegistryFilepath = projectNode["AssetRegistry"].as<std::string>();
         info.defaultSceneHandle = AssetHandle(projectNode["DefaultSceneHandle"].as<uint64_t>());
+
+        // Now safe to unload previous project
+        CloseActive();
 
         if (projectNode["Configuration"])
         {
@@ -758,22 +767,38 @@ R"(<Project>
 
     Ref<Project> Project::New(const std::string &name, const std::filesystem::path &parentDirectory)
     {
-        std::string cleanName = name;
-        while (cleanName.find(' ') != std::string::npos)
+        std::string validationError;
+        if (!validation::ValidateProjectName(name, &validationError))
         {
-            const size_t spacePos = cleanName.find(' ');
-            cleanName.replace(spacePos, 1, "");
-        }
-
-        if (cleanName.empty())
-        {
-            LOG_ERROR("[Project] Cannot create project with an empty name");
+            LOG_ERROR("[Project] Invalid project name '{}': {}", name, validationError);
             return nullptr;
         }
 
+        std::error_code ec;
+        if (parentDirectory.empty() || !std::filesystem::exists(parentDirectory, ec) ||
+            !std::filesystem::is_directory(parentDirectory, ec))
+        {
+            LOG_ERROR("[Project] Parent directory does not exist: '{}'", parentDirectory.generic_string());
+            return nullptr;
+        }
+
+        std::filesystem::path projectRoot = parentDirectory / name;
+        if (std::filesystem::exists(projectRoot, ec))
+        {
+            LOG_ERROR("[Project] Refusing to overwrite existing directory: '{}'", projectRoot.generic_string());
+            return nullptr;
+        }
+
+        if (!std::filesystem::create_directories(projectRoot, ec) || ec)
+        {
+            LOG_ERROR("[Project] Could not create project directory '{}': {}", projectRoot.generic_string(), ec.message());
+            return nullptr;
+        }
+
+        // Close any active project only after validation & directory creation succeed.
         CloseActive();
 
-        std::filesystem::path projectRoot = parentDirectory / cleanName;
+        const std::string cleanName = name;
         std::filesystem::path projectFile = projectRoot / (cleanName + ".ixproj");
 
         ProjectInfo info;

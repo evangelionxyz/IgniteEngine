@@ -39,6 +39,9 @@ namespace ignite
         void SetOrientationFromView(const glm::mat4 &view);
 
         void UpdateMouseState();
+        /// Synchronizes last mouse position with current position and clears pending delta
+        /// so starting or ending a drag never produces a bogus first-frame jump.
+        void ResetMouseTracking();
         void UpdateSphericalPosition();
         void HandleOrbit(float deltaTime);
         void HandleFly(float deltaTime);

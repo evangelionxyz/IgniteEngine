@@ -71,6 +71,15 @@ namespace ignite
         return glm::ivec2(0);
     }
 
+    glm::vec2 InputSystem::GetMousePositionFloat()
+    {
+        if (s_ActiveSystem)
+        {
+            return s_ActiveSystem->GetMousePositionFloatImpl();
+        }
+        return glm::vec2(0.0f);
+    }
+
     glm::vec2 InputSystem::GetMouseDelta()
     {
         if (s_ActiveSystem)
@@ -78,6 +87,11 @@ namespace ignite
             return s_ActiveSystem->m_MouseDelta;
         }
         return glm::vec2(0.0f);
+    }
+
+    bool InputSystem::IsRelativeDragActive()
+    {
+        return s_ActiveSystem && s_ActiveSystem->m_RelativeDragActive;
     }
 
     bool InputSystem::IsActionPressed(const std::string &actionName)
@@ -398,6 +412,13 @@ namespace ignite
     void InputSystem::SetMousePosition(int x, int y)
     {
         m_MousePosition = glm::ivec2(x, y);
+        m_MousePositionFloat = glm::vec2(static_cast<float>(x), static_cast<float>(y));
+    }
+
+    void InputSystem::SetMousePosition(float x, float y)
+    {
+        m_MousePositionFloat = glm::vec2(x, y);
+        m_MousePosition = glm::ivec2(static_cast<int>(x), static_cast<int>(y));
     }
 
     void InputSystem::AddMouseDelta(float dx, float dy)

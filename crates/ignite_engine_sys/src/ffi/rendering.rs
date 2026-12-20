@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+use crate::types::{IgniteGIStatus, IgniteRenderSettings, IgniteRenderStats};
 use std::ffi::{c_char, c_int};
 
 unsafe extern "C" {
@@ -32,12 +33,21 @@ unsafe extern "C" {
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_SceneRenderer_SetSettingsJson(json: *const c_char) -> bool;
 
+    /// Reads flat scene renderer settings without JSON overhead.
+    pub fn Ignite_SceneRenderer_GetSettings(out_settings: *mut IgniteRenderSettings) -> bool;
+
+    /// Writes flat scene renderer settings without JSON overhead.
+    pub fn Ignite_SceneRenderer_SetSettings(settings: *const IgniteRenderSettings) -> bool;
+
     /// Applies the selected graphics scalability preset.
     pub fn Ignite_SceneRenderer_ApplyScalabilityPreset(level: c_int) -> bool;
 
     /// Returns scene renderer statistics as JSON.
     /// The returned string is borrowed engine-owned storage; do not free it, and copy it before a later call can replace its backing buffer.
     pub fn Ignite_SceneRenderer_GetStatsJson() -> *const c_char;
+
+    /// Reads flat renderer counters and GPU timings without JSON overhead.
+    pub fn Ignite_SceneRenderer_GetStats(out_stats: *mut IgniteRenderStats) -> bool;
 
     /// Returns the available shader list as JSON.
     /// The returned string is borrowed engine-owned storage; do not free it, and copy it before a later call can replace its backing buffer.
@@ -65,6 +75,9 @@ unsafe extern "C" {
     /// Returns global-illumination bake status as JSON.
     /// The returned string is borrowed engine-owned storage; do not free it, and copy it before a later call can replace its backing buffer.
     pub fn Ignite_GI_GetStatusJson() -> *const c_char;
+
+    /// Reads flat GI bake status without JSON overhead.
+    pub fn Ignite_GI_GetStatus(out_status: *mut IgniteGIStatus) -> bool;
 
     /// Returns the engine’s most recently reported frames per second.
     pub fn Ignite_Engine_GetLastFPS() -> f32;

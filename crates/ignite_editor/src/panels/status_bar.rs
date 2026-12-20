@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px,
 };
 
-use crate::engine::EngineBridge;
+use crate::engine::{EngineBridge, fixed_c_buf_to_string};
 use crate::panels::inspector::InspectorTarget;
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
@@ -19,16 +19,17 @@ use crate::ui::theme::{
     SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 use crate::ui::tooltip::TooltipExt;
+use ignite_engine_sys::{IgniteEngineStatus, IgniteGIStatus};
 
-/// Status bar state for project, scene, FPS, and bake information.
+/// Status bar state for project, scene, FPS, and bake information (flat C structs, zero JSON).
 pub struct StatusBarPanel {
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     pub entity_count: usize,
     pub fps: f32,
     pub vsync: bool,
-    pub eng_status: serde_json::Value,
-    pub gi_status: serde_json::Value,
+    pub eng_status: IgniteEngineStatus,
+    pub gi_status: IgniteGIStatus,
 }
 
 impl StatusBarPanel {
@@ -42,8 +43,8 @@ impl StatusBarPanel {
             let eng = engine.borrow();
             let live_fps = eng.last_fps();
             (
-                eng.engine_status_json(),
-                eng.gi_status_json(),
+                eng.engine_status(),
+                eng.gi_status(),
                 if live_fps > 0.1 { live_fps } else { eng.fps },
                 eng.is_vsync(),
             )
@@ -65,8 +66,8 @@ impl StatusBarPanel {
         entity_count: usize,
         fps: f32,
         vsync: bool,
-        eng_status: serde_json::Value,
-        gi_status: Option<serde_json::Value>,
+        eng_status: IgniteEngineStatus,
+        gi_status: Option<IgniteGIStatus>,
         cx: &mut Context<Self>,
     ) {
         let mut changed = self.entity_count != entity_count
@@ -118,8 +119,8 @@ pub fn render_status_bar(
         let eng = engine.borrow();
         let live_fps = eng.last_fps();
         (
-            eng.gi_status_json(),
-            eng.engine_status_json(),
+            eng.gi_status(),
+            eng.engine_status(),
             if live_fps > 0.1 { live_fps } else { eng.fps },
             eng.is_vsync(),
         )
@@ -142,58 +143,32 @@ fn render_status_bar_from_snapshot(
     engine: &Rc<RefCell<EngineBridge>>,
     inspector_target: &Rc<RefCell<InspectorTarget>>,
     entity_count: usize,
-    gi: &serde_json::Value,
-    eng_status: &serde_json::Value,
+    gi: &IgniteGIStatus,
+    eng_status: &IgniteEngineStatus,
     fps: f32,
     vsync: bool,
     _window: &mut Window,
     _cx: &mut App,
 ) -> AnyElement {
-    let status_text = eng_status
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Ready")
-        .to_string();
-    let is_loading = eng_status
-        .get("isLoading")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let worker_busy = eng_status
-        .get("workerBusy")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let load_progress = eng_status
-        .get("progress")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0) as f32;
-    let load_completed = eng_status
-        .get("completed")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let load_total = eng_status
-        .get("total")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
+    let raw_status = fixed_c_buf_to_string(&eng_status.status);
+    let status_text = if raw_status.is_empty() {
+        "Ready".to_string()
+    } else {
+        raw_status
+    };
+    let is_loading = eng_status.isLoading != 0;
+    let worker_busy = eng_status.workerBusy != 0;
+    let load_progress = eng_status.progress;
+    let load_completed = eng_status.completed as u64;
+    let load_total = eng_status.total as u64;
     let show_load_bar = is_loading || worker_busy || load_total > 0;
 
-    let is_baking = gi
-        .get("isBaking")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let has_vol = gi
-        .get("hasVolume")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let out_of_date = gi
-        .get("outOfDate")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let progress = gi.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-    let completed = gi
-        .get("completedProbes")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let total = gi.get("totalProbes").and_then(|v| v.as_u64()).unwrap_or(0);
+    let is_baking = gi.isBaking != 0;
+    let has_vol = gi.hasVolume != 0;
+    let out_of_date = gi.outOfDate != 0;
+    let progress = gi.progress;
+    let completed = gi.completedProbes as u64;
+    let total = gi.totalProbes as u64;
 
     let spawn_btn = |id: &'static str,
                      lbl: &'static str,

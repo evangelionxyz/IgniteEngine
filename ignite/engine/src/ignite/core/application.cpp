@@ -743,11 +743,12 @@ namespace ignite
         m_DeltaTime = deltaTime;
         IGN_PROFILE_PLOT("Delta Time (s)", m_DeltaTime);
 
-        // Reset per-frame relative mouse delta before processing new events
-        if (auto* activeInput = InputSystem::GetActiveSystem())
-        {
-            activeInput->ResetMouseDelta();
-        }
+        // Keep FileWatcher debounced callbacks alive in embedded GPUI mode (asset/Lua hot-reload).
+        FileWatcher::Update();
+
+        // NOTE: Do NOT reset per-frame mouse delta here! Host frontends (GPUI) inject
+        // relative mouse deltas between ticks; ResetMouseDelta() runs at the END of Tick()
+        // so OnUpdate / EditorCamera / scripts receive all accumulated sub-pixel motion.
 
         SDL_Event sdlEvent;
         while (SDL_PollEvent(&sdlEvent))
@@ -858,6 +859,12 @@ namespace ignite
 
         // Flush Rust-side deferred operations before frame ends
         ::ignite::rust::Frame::End();
+
+        // Clear accumulated relative mouse delta after layers have consumed it.
+        if (auto* activeInput = InputSystem::GetActiveSystem())
+        {
+            activeInput->ResetMouseDelta();
+        }
 
         UpdateAverageTimeTime(m_DeltaTime);
         ++m_FrameIndex;

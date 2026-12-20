@@ -12,6 +12,7 @@
 #include "ignite/graphics/gi/gi_baker.hpp"
 #include "ignite/graphics/texture.hpp"
 #include "ignite/core/device/device_manager.hpp"
+#include "engine_api.h"
 
 #include <unordered_map>
 
@@ -160,6 +161,9 @@ namespace ignite
         void SetCameraViewPreset(int preset);
         std::string GetCameraSettingsJson() const;
         bool SetCameraSettingsJson(const char *jsonStr);
+        bool GetCameraSettings(IgniteCameraSettings *outSettings) const;
+        bool SetCameraSettings(const IgniteCameraSettings *settings);
+        bool ResetCameraSettings();
         void SetUseGameCamera(bool enabled) { m_UseGameCamera = enabled; }
         bool GetUseGameCamera() const { return m_UseGameCamera; }
         void SetGameViewportActive(bool active);
@@ -170,19 +174,25 @@ namespace ignite
         // M4 Render Settings, Stats & GI Extensions
         std::string GetRenderSettingsJson() const;
         bool SetRenderSettingsJson(const char *jsonStr);
+        bool GetRenderSettings(IgniteRenderSettings *outSettings) const;
+        bool SetRenderSettings(const IgniteRenderSettings *settings);
         std::string GetRendererStatsJson() const;
+        bool GetRendererStats(IgniteRenderStats *outStats) const;
         bool StartGIBake();
         bool BakeReflectionProbes();
         bool ClearGIBakedData();
         void CancelGIBake();
         std::string GetGIStatusJson() const;
+        bool GetGIStatus(IgniteGIStatus *outStatus) const;
         std::string GetEngineStatusJson() const;
+        bool GetEngineStatus(IgniteEngineStatus *outStatus) const;
 
         // Prefab Isolation Editing
         bool EnterPrefabIsolation(uint64_t prefabHandle);
         bool ExitPrefabIsolation(bool save);
         bool IsInPrefabIsolation() const { return m_IsInPrefabIsolationMode; }
         std::string GetPrefabIsolationJson() const;
+        bool GetPrefabIsolation(IgnitePrefabIsolation *outInfo) const;
 
         // M8/M9 Hosted Asset Editors
         bool OpenAssetEditor(uint64_t handle);

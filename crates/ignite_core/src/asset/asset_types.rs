@@ -44,6 +44,7 @@ pub enum AssetType {
     World,
     RmlDocument,
     RmlStyleSheet,
+    CSharpScript,
 }
 
 impl AssetType {
@@ -87,6 +88,7 @@ impl AssetType {
             AssetType::World => "World",
             AssetType::RmlDocument => "RmlDocument",
             AssetType::RmlStyleSheet => "RmlStyleSheet",
+            AssetType::CSharpScript => "CSharpScript",
         }
     }
 
@@ -129,6 +131,7 @@ impl AssetType {
             "World" => AssetType::World,
             "RmlDocument" => AssetType::RmlDocument,
             "RmlStyleSheet" => AssetType::RmlStyleSheet,
+            "CSharpScript" => AssetType::CSharpScript,
             _ => AssetType::Invalid,
         }
     }

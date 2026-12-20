@@ -7,10 +7,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt, App, Bounds, Context, ElementId, EntityId, InteractiveElement, IntoElement,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, ScrollEvent, SpringAnimation, SpringConfig, Styled, Window,
-    WindowsSharedSurface, div, prelude::*, px, surface,
+    AnimationExt, App, Bounds, Context, ElementId, EntityId, FocusHandle,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, SpringAnimation,
+    SpringConfig, Styled, Window, WindowsSharedSurface, div, prelude::*, px, surface,
 };
 
 use crate::engine::{EngineBridge, hierarchy_entity_order};
@@ -52,6 +52,13 @@ mod win_cursor {
         pub fn GetCursorPos(lpPoint: *mut POINT) -> i32;
         /// Moves the Windows cursor to screen coordinates.
         pub fn SetCursorPos(X: i32, Y: i32) -> i32;
+        /// Reads live physical key/button state bypassing the posted message queue.
+        pub fn GetAsyncKeyState(vKey: i32) -> i16;
+    }
+
+    /// Returns `Some(true)` if the virtual key/button is currently physically pressed.
+    pub fn is_vk_down(vkey: i32) -> Option<bool> {
+        Some(unsafe { (GetAsyncKeyState(vkey) as u16 & 0x8000) != 0 })
     }
 
     /// Reads the current cursor position in screen coordinates.
@@ -106,19 +113,21 @@ mod win_cursor {
     pub fn hide_cursor() {}
     /// Shows the cursor when supported by the current platform.
     pub fn show_cursor() {}
+    /// Returns `None` on platforms without live physical key polling.
+    pub fn is_vk_down(_vkey: i32) -> Option<bool> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 struct CamDragState {
     /// SDL mouse-button number currently held by the native camera.
     button: u8,
-    /// Desktop cursor position to which the real cursor is returned during virtual dragging.
+    /// Desktop cursor position to which the OS cursor is locked during frame-polled dragging.
     anchor_screen: (i32, i32),
-    /// Most recent desktop cursor position used to derive the next relative delta.
-    last_screen: (i32, i32),
     /// GPUI position where the drag began, used to reject click-sized pointer jitter.
     start_local: Point<Pixels>,
-    /// Physical-pixel viewport position accumulated for native input while the OS cursor is hidden.
+    /// Physical-pixel viewport position accumulated for native button-up consistency.
     virtual_local: (f32, f32),
     /// Whether this drag has crossed the threshold and hidden the OS cursor.
     cursor_hidden: bool,
@@ -127,6 +136,7 @@ struct CamDragState {
 /// Scene viewport that forwards input and displays the engine's shared surface.
 pub struct ViewportPanel {
     entity_id: Option<EntityId>,
+    focus_handle: FocusHandle,
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
@@ -138,6 +148,8 @@ pub struct ViewportPanel {
     last_scroll_delta: Rc<RefCell<(f32, f32)>>,
     right_down_pos: Rc<RefCell<Option<Point<Pixels>>>>,
     cam_drag: Rc<RefCell<Option<CamDragState>>>,
+    /// Bitmask of camera/navigation keys currently injected as held via `sync_nav_keys`.
+    held_nav_mask: Cell<u16>,
     shared_surface: Option<WindowsSharedSurface>,
     prefab_isolation: (bool, String),
     pub is_hud_gizmo_collapsed: bool,
@@ -164,6 +176,7 @@ impl ViewportPanel {
         register_editor_view(EditorViewKind::Viewport, entity_id);
         Self {
             entity_id: Some(entity_id),
+            focus_handle: cx.focus_handle(),
             engine,
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
@@ -175,6 +188,7 @@ impl ViewportPanel {
             last_scroll_delta: Rc::new(RefCell::new((0.0, 0.0))),
             right_down_pos: Rc::new(RefCell::new(None)),
             cam_drag: Rc::new(RefCell::new(None)),
+            held_nav_mask: Cell::new(0),
             shared_surface: None,
             prefab_isolation: (false, "Prefab".to_string()),
             is_hud_gizmo_collapsed: false,
@@ -217,14 +231,107 @@ impl ViewportPanel {
     pub fn release_cam_drag(&self) {
         if let Some(drag) = self.cam_drag.borrow_mut().take() {
             if drag.cursor_hidden {
-                // The cursor may have been warped to keep it inside the viewport. Restore its
-                // original desktop position before showing it, then clear SDL's accumulated
-                // mouse delta so that the warp is not interpreted as another camera movement.
                 win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
                 win_cursor::show_cursor();
             }
-            self.engine.borrow().reset_mouse_tracking();
+            let eng = self.engine.borrow();
+            eng.set_relative_drag_active(false);
+            eng.reset_mouse_tracking();
         }
+    }
+
+    /// Polls relative cursor delta once per frame immediately before `Ignite_Tick(dt)`.
+    /// Keeping `GetCursorPos`/`SetCursorPos` strictly per-frame avoids asynchronous
+    /// synthetic `WM_MOUSEMOVE` warp races and eliminates frame-skipping camera stutter.
+    pub fn poll_camera_drag(&self) {
+        let Some(mut drag) = *self.cam_drag.borrow() else {
+            return;
+        };
+        if self.is_input_blocked() {
+            self.release_cam_drag();
+            return;
+        }
+        // Reconcile held drag mouse button against live hardware state so releasing RMB/MMB/LMB
+        // during a heavy frame stops camera motion immediately without waiting on WM_*BUTTONUP.
+        let button_vk = match drag.button {
+            1 => 0x01, // VK_LBUTTON
+            2 => 0x04, // VK_MBUTTON
+            3 => 0x02, // VK_RBUTTON
+            _ => 0,
+        };
+        if button_vk != 0 && win_cursor::is_vk_down(button_vk) == Some(false) {
+            let (vx, vy) = drag.virtual_local;
+            let btn = drag.button as i32;
+            self.release_cam_drag();
+            self.engine.borrow().inject_mouse_button(btn, false, vx, vy);
+            return;
+        }
+        let Some((cur_x, cur_y)) = win_cursor::get_cursor_pos() else {
+            return;
+        };
+        let dx = (cur_x - drag.anchor_screen.0) as f32;
+        let dy = (cur_y - drag.anchor_screen.1) as f32;
+        if !drag.cursor_hidden {
+            if (dx * dx + dy * dy) > 9.0 {
+                win_cursor::hide_cursor();
+                win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
+                drag.cursor_hidden = true;
+                drag.virtual_local = (drag.virtual_local.0 + dx, drag.virtual_local.1 + dy);
+                *self.cam_drag.borrow_mut() = Some(drag);
+                self.engine.borrow().inject_mouse_delta(dx, dy);
+            }
+        } else if dx != 0.0 || dy != 0.0 {
+            win_cursor::set_cursor_pos(drag.anchor_screen.0, drag.anchor_screen.1);
+            drag.virtual_local = (drag.virtual_local.0 + dx, drag.virtual_local.1 + dy);
+            *self.cam_drag.borrow_mut() = Some(drag);
+            self.engine.borrow().inject_mouse_delta(dx, dy);
+        }
+    }
+
+    /// Reconciles live physical state of camera navigation keys (`W/A/S/D/Shift/Ctrl/Alt/Space`)
+    /// directly against `GetAsyncKeyState` right before `Ignite_Tick(dt)`, eliminating delayed
+    /// stops (500ms–1s) caused by queued OS key-repeat/message-loop backlog on heavy scenes.
+    pub fn sync_nav_keys(&self, allow_press: bool) {
+        const NAV_KEYS: &[(i32, i32, u16)] = &[
+            (0x57, 'w' as i32, 1 << 0),           // W
+            (0x41, 'a' as i32, 1 << 1),           // A
+            (0x53, 's' as i32, 1 << 2),           // S
+            (0x44, 'd' as i32, 1 << 3),           // D
+            (0xA0, 0x4000_00E1_u32 as i32, 1 << 4), // LShift
+            (0xA2, 0x4000_00E0_u32 as i32, 1 << 5), // LCtrl
+            (0xA4, 0x4000_00E2_u32 as i32, 1 << 6), // LAlt
+            (0x20, 0x20, 1 << 7),                 // Space
+        ];
+
+        let mut mods = 0u16;
+        if win_cursor::is_vk_down(0x10).unwrap_or(false) {
+            mods |= 0x0001 | 0x0002; // Shift
+        }
+        if win_cursor::is_vk_down(0x11).unwrap_or(false) {
+            mods |= 0x0040 | 0x0080; // Ctrl
+        }
+        if win_cursor::is_vk_down(0x12).unwrap_or(false) {
+            mods |= 0x0100 | 0x0200; // Alt
+        }
+
+        let mut mask = self.held_nav_mask.get();
+        let eng = self.engine.borrow();
+        for &(vk, sdl, bit) in NAV_KEYS {
+            let was_down = (mask & bit) != 0;
+            let phys_down = if allow_press {
+                win_cursor::is_vk_down(vk).unwrap_or(false)
+            } else {
+                false
+            };
+            if phys_down && !was_down {
+                eng.inject_key(sdl, true, mods, false);
+                mask |= bit;
+            } else if !phys_down && was_down {
+                eng.inject_key(sdl, false, mods, false);
+                mask &= !bit;
+            }
+        }
+        self.held_nav_mask.set(mask);
     }
 
     /// Returns a debounced viewport resize request when ready to apply.
@@ -546,6 +653,7 @@ impl ViewportPanel {
 
         div()
             .id("viewport-panel")
+            .track_focus(&self.focus_handle)
             .relative()
             .size_full()
             .bg(c(BG))
@@ -557,6 +665,9 @@ impl ViewportPanel {
                     if this.is_input_blocked() {
                         return;
                     }
+                    // Transfer keyboard focus to the viewport so any previously focused TextInput
+                    // blurs immediately and WASD fly navigation keys are never dropped.
+                    window.focus(&this.focus_handle, cx);
                     let bounds = *this.last_bounds.borrow();
                     let (lx, ly) = Self::local_coords(&bounds, ev.position);
                     let sf = window.scale_factor();
@@ -596,10 +707,12 @@ impl ViewportPanel {
                     } else if ev.modifiers.alt && !gizmo_busy && this.engine.borrow().nav_mode == 1
                     {
                         if let Some(anchor_screen) = win_cursor::get_cursor_pos() {
+                            let eng = this.engine.borrow();
+                            eng.reset_mouse_tracking();
+                            eng.set_relative_drag_active(true);
                             *this.cam_drag.borrow_mut() = Some(CamDragState {
                                 button: 1,
                                 anchor_screen,
-                                last_screen: anchor_screen,
                                 start_local: ev.position,
                                 virtual_local: (lx * sf, ly * sf),
                                 cursor_hidden: false,
@@ -671,19 +784,22 @@ impl ViewportPanel {
             )
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(|this, ev: &MouseDownEvent, window, _cx| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     if this.is_input_blocked() {
                         return;
                     }
+                    window.focus(&this.focus_handle, cx);
                     let bounds = *this.last_bounds.borrow();
                     let (lx, ly) = Self::local_coords(&bounds, ev.position);
                     let sf = window.scale_factor();
                     if !this.engine.borrow().is_gizmo_being_used() {
                         if let Some(anchor_screen) = win_cursor::get_cursor_pos() {
+                            let eng = this.engine.borrow();
+                            eng.reset_mouse_tracking();
+                            eng.set_relative_drag_active(true);
                             *this.cam_drag.borrow_mut() = Some(CamDragState {
                                 button: 2,
                                 anchor_screen,
-                                last_screen: anchor_screen,
                                 start_local: ev.position,
                                 virtual_local: (lx * sf, ly * sf),
                                 cursor_hidden: false,
@@ -721,20 +837,23 @@ impl ViewportPanel {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, ev: &MouseDownEvent, window, _cx| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     if this.is_input_blocked() {
                         return;
                     }
+                    window.focus(&this.focus_handle, cx);
                     *this.right_down_pos.borrow_mut() = Some(ev.position);
                     let bounds = *this.last_bounds.borrow();
                     let (lx, ly) = Self::local_coords(&bounds, ev.position);
                     let sf = window.scale_factor();
                     if !this.engine.borrow().is_gizmo_being_used() {
                         if let Some(anchor_screen) = win_cursor::get_cursor_pos() {
+                            let eng = this.engine.borrow();
+                            eng.reset_mouse_tracking();
+                            eng.set_relative_drag_active(true);
                             *this.cam_drag.borrow_mut() = Some(CamDragState {
                                 button: 3,
                                 anchor_screen,
-                                last_screen: anchor_screen,
                                 start_local: ev.position,
                                 virtual_local: (lx * sf, ly * sf),
                                 cursor_hidden: false,
@@ -784,81 +903,11 @@ impl ViewportPanel {
                     this.release_cam_drag();
                     return;
                 }
-                let cam_drag_snap = *this.cam_drag.borrow();
-                if let Some(drag) = cam_drag_snap {
+                // Camera drag deltas are sampled once per frame in `poll_camera_drag()` right
+                // before `Ignite_Tick(dt)` to avoid asynchronous `SetCursorPos` warp races.
+                if this.cam_drag.borrow().is_some() {
                     cx.stop_propagation();
-                    if let Some((cur_x, cur_y)) = win_cursor::get_cursor_pos() {
-                        let dx = (cur_x - drag.last_screen.0) as f32;
-                        let dy = (cur_y - drag.last_screen.1) as f32;
-                        let moved_local_x = f32::from(ev.position.x - drag.start_local.x);
-                        let moved_local_y = f32::from(ev.position.y - drag.start_local.y);
-
-                        // Only warp back to anchor when drifting outside a small window
-                        // around anchor or outside viewport bounds; calling SetCursorPos
-                        // on every move generates synthetic WM_MOUSEMOVE feedback traffic.
-                        let bounds = *this.last_bounds.borrow();
-                        let near_edge = f32::from(ev.position.x) < f32::from(bounds.origin.x) + 8.0
-                            || f32::from(ev.position.x) > f32::from(bounds.right()) - 8.0
-                            || f32::from(ev.position.y) < f32::from(bounds.origin.y) + 8.0
-                            || f32::from(ev.position.y) > f32::from(bounds.bottom()) - 8.0;
-                        let far_from_anchor = (cur_x - drag.anchor_screen.0).abs() > 48
-                            || (cur_y - drag.anchor_screen.1).abs() > 48
-                            || near_edge;
-
-                        if !drag.cursor_hidden {
-                            if (dx * dx + dy * dy) > 6.25
-                                || (moved_local_x * moved_local_x + moved_local_y * moved_local_y)
-                                    > 6.25
-                            {
-                                // Accumulate relative desktop motion into a virtual viewport
-                                // point. Once movement is intentional, hide the cursor and keep
-                                // it near its anchor; camera rotation can then continue without
-                                // the OS pointer reaching a screen edge.
-                                let next_virtual =
-                                    (drag.virtual_local.0 + dx, drag.virtual_local.1 + dy);
-                                win_cursor::hide_cursor();
-                                let next_last = if far_from_anchor {
-                                    win_cursor::set_cursor_pos(
-                                        drag.anchor_screen.0,
-                                        drag.anchor_screen.1,
-                                    );
-                                    drag.anchor_screen
-                                } else {
-                                    (cur_x, cur_y)
-                                };
-                                *this.cam_drag.borrow_mut() = Some(CamDragState {
-                                    cursor_hidden: true,
-                                    last_screen: next_last,
-                                    virtual_local: next_virtual,
-                                    ..drag
-                                });
-                                this.engine
-                                    .borrow()
-                                    .inject_mouse_move(next_virtual.0, next_virtual.1);
-                            }
-                        } else if dx != 0.0 || dy != 0.0 {
-                            let next_virtual =
-                                (drag.virtual_local.0 + dx, drag.virtual_local.1 + dy);
-                            let next_last = if far_from_anchor {
-                                win_cursor::set_cursor_pos(
-                                    drag.anchor_screen.0,
-                                    drag.anchor_screen.1,
-                                );
-                                drag.anchor_screen
-                            } else {
-                                (cur_x, cur_y)
-                            };
-                            *this.cam_drag.borrow_mut() = Some(CamDragState {
-                                last_screen: next_last,
-                                virtual_local: next_virtual,
-                                ..drag
-                            });
-                            this.engine
-                                .borrow()
-                                .inject_mouse_move(next_virtual.0, next_virtual.1);
-                        }
-                        return;
-                    }
+                    return;
                 }
                 let bounds = *this.last_bounds.borrow();
                 let (lx, ly) = Self::local_coords(&bounds, ev.position);
@@ -886,26 +935,8 @@ impl ViewportPanel {
                 }
                 this.engine.borrow().inject_mouse_scroll(dx, dy);
             }))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, _cx| {
-                if this.is_input_blocked() {
-                    return;
-                }
-                if let Some(code) = gpui_key_to_sdl(&ev.keystroke.key) {
-                    let mods = gpui_mods_to_sdl(&ev.keystroke.modifiers);
-                    this.engine
-                        .borrow()
-                        .inject_key(code, true, mods, ev.is_held);
-                }
-            }))
-            .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _cx| {
-                if this.modal_blocking.get() {
-                    return;
-                }
-                if let Some(code) = gpui_key_to_sdl(&ev.keystroke.key) {
-                    let mods = gpui_mods_to_sdl(&ev.keystroke.modifiers);
-                    this.engine.borrow().inject_key(code, false, mods, false);
-                }
-            }))
+            // Keyboard input is routed solely by `EditorWorkspace::on_global_key_down/up`
+            // so focused viewport events are never double-injected.
             .child(shared_surface_view)
             .child(
                 gpui::canvas(
@@ -1595,58 +1626,20 @@ fn render_scalability_popover_content(
     overlay: &Rc<RefCell<OverlayState>>,
     trigger_bounds: &TriggerBoundsMap,
 ) -> gpui::AnyElement {
-    let rs = engine.borrow().render_settings_json();
-    let scalability = rs.get("scalability").unwrap_or(&serde_json::Value::Null);
-    let overall = scalability
-        .get("overall")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(2) as i32;
-    let shadow_scalability = scalability
-        .get("shadows")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(2) as i32;
-    let gi_scalability = scalability
-        .get("globalIllumination")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(2) as i32;
-    let ao_scalability = scalability
-        .get("ambientOcclusion")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(2) as i32;
-    let reflection_scalability = scalability
-        .get("reflections")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(2) as i32;
-    let resolution_scalability = scalability
-        .get("resolutionScale")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(2) as i32;
-    let post_scalability = scalability
-        .get("postProcessing")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(2) as i32;
-    let sample_method = rs.get("sampleMethod").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
-    let upscaling_mode = rs
-        .get("upscalingMode")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
-        .clamp(0, 3) as usize;
-    let render_scale = rs
-        .get("renderScale")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(1.0) as f32;
-    let ao_mode = rs
-        .get("aoModeOverride")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(-1) as i32;
-    let ssr = rs
-        .get("enableSSR")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let bloom = rs
-        .get("enableBloom")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let rs = engine.borrow().render_settings();
+    let overall = rs.scalabilityOverall;
+    let shadow_scalability = rs.scalabilityShadows;
+    let gi_scalability = rs.scalabilityGI;
+    let ao_scalability = rs.scalabilityAO;
+    let reflection_scalability = rs.scalabilityReflections;
+    let resolution_scalability = rs.scalabilityResolutionScale;
+    let post_scalability = rs.scalabilityPostProcessing;
+    let sample_method = rs.sampleMethod;
+    let upscaling_mode = rs.upscalingMode.clamp(0, 3) as usize;
+    let render_scale = rs.renderScale.clamp(0.25, 1.0);
+    let ao_mode = rs.aoModeOverride;
+    let ssr = rs.enableSSR != 0;
+    let bloom = rs.enableBloom != 0;
     let eng_bloom = engine.clone();
 
     div()
@@ -1698,20 +1691,20 @@ fn render_scalability_popover_content(
             "Shadows",
             "shadows",
             shadow_scalability,
-            overall,
+            rs,
         ))
         .child(render_scalability_level_row(
             engine,
             "Global Illumination",
             "globalIllumination",
             gi_scalability,
-            overall,
+            rs,
         ))
-        .child(render_scalability_ao_row(engine, ao_scalability, overall))
+        .child(render_scalability_ao_row(engine, ao_scalability, rs))
         .child(render_scalability_reflections_row(
             engine,
             reflection_scalability,
-            overall,
+            rs,
             ssr,
         ))
         .child(render_scalability_level_row(
@@ -1719,7 +1712,7 @@ fn render_scalability_popover_content(
             "Resolution Scale",
             "resolutionScale",
             resolution_scalability,
-            overall,
+            rs,
         ))
         .child(
             div()
@@ -1741,9 +1734,9 @@ fn render_scalability_popover_content(
                     {
                         let eng = engine.clone();
                         move |percent, cx| {
-                            eng.borrow().set_render_settings_json(
-                                &serde_json::json!({ "renderScale": (percent / 100.0).clamp(0.25, 1.0) }),
-                            );
+                            let mut next = rs;
+                            next.renderScale = (percent / 100.0).clamp(0.25, 1.0);
+                            eng.borrow().set_render_settings(&next);
                             notify_editor_views(EditorViewKind::SceneRenderer, cx);
                             notify_overlay_views(cx);
                         }
@@ -1782,9 +1775,9 @@ fn render_scalability_popover_content(
                             .map(|(index, option)| {
                                 let eng = eng.clone();
                                 MenuItem::toggle(*option, index == upscaling_mode, move |_, cx| {
-                                    eng.borrow().set_render_settings_json(
-                                        &serde_json::json!({ "upscalingMode": index }),
-                                    );
+                                    let mut next = rs;
+                                    next.upscalingMode = index as i32;
+                                    eng.borrow().set_render_settings(&next);
                                     notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                     notify_overlay_views(cx);
                                 })
@@ -1804,7 +1797,7 @@ fn render_scalability_popover_content(
             "Post Processing",
             "postProcessing",
             post_scalability,
-            overall,
+            rs,
         ))
         .child(
             div()
@@ -1823,9 +1816,9 @@ fn render_scalability_popover_content(
                                 let eng = engine.clone();
                                 segmented_pill(("vp-aa", i), *lbl, None, sample_method == i as i32)
                                     .on_click(move |_, _, cx| {
-                                        eng.borrow().set_render_settings_json(
-                                            &serde_json::json!({ "sampleMethod": i }),
-                                        );
+                                        let mut next = rs;
+                                        next.sampleMethod = i as i32;
+                                        eng.borrow().set_render_settings(&next);
                                         notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                         notify_overlay_views(cx);
                                     })
@@ -1851,9 +1844,9 @@ fn render_scalability_popover_content(
                                 let mode = *m;
                                 segmented_pill(("vp-ao", i), *lbl, None, ao_mode == mode).on_click(
                                     move |_, _, cx| {
-                                        eng.borrow().set_render_settings_json(
-                                            &serde_json::json!({ "aoModeOverride": mode }),
-                                        );
+                                        let mut next = rs;
+                                        next.aoModeOverride = mode;
+                                        eng.borrow().set_render_settings(&next);
                                         notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                         notify_overlay_views(cx);
                                     },
@@ -1862,7 +1855,6 @@ fn render_scalability_popover_content(
                     ),
                 ),
         )
-
         .child(
             div()
                 .flex()
@@ -1870,11 +1862,11 @@ fn render_scalability_popover_content(
                 .justify_between()
                 .text_size(font_xs())
                 .text_color(c(TEXT_SECONDARY))
-                .child("Bloom")
+                .child("Allow Bloom")
                 .child(ui_switch("vp-bloom-sw", bloom, move |_, cx| {
-                    eng_bloom
-                        .borrow()
-                        .set_render_settings_json(&serde_json::json!({ "enableBloom": !bloom }));
+                    let mut next = rs;
+                    next.enableBloom = if bloom { 0 } else { 1 };
+                    eng_bloom.borrow().set_render_settings(&next);
                     notify_editor_views(EditorViewKind::SceneRenderer, cx);
                     notify_overlay_views(cx);
                 })),
@@ -1887,7 +1879,7 @@ fn render_scalability_level_row(
     label: &'static str,
     key: &'static str,
     current: i32,
-    overall: i32,
+    base: ignite_engine_sys::IgniteRenderSettings,
 ) -> gpui::AnyElement {
     div()
         .flex()
@@ -1913,13 +1905,16 @@ fn render_scalability_level_row(
                                 current == idx as i32,
                             )
                             .on_click(move |_, _, cx| {
-                                let mut scalability = serde_json::Map::new();
-                                scalability
-                                    .insert("overall".to_string(), serde_json::json!(overall));
-                                scalability.insert(key.to_string(), serde_json::json!(idx));
-                                eng.borrow().set_render_settings_json(
-                                    &serde_json::json!({ "scalability": scalability }),
-                                );
+                                let mut next = base;
+                                let v = idx as i32;
+                                match key {
+                                    "shadows" => next.scalabilityShadows = v,
+                                    "globalIllumination" => next.scalabilityGI = v,
+                                    "resolutionScale" => next.scalabilityResolutionScale = v,
+                                    "postProcessing" => next.scalabilityPostProcessing = v,
+                                    _ => {}
+                                }
+                                eng.borrow().set_render_settings(&next);
                                 notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                 notify_overlay_views(cx);
                             })
@@ -1932,7 +1927,7 @@ fn render_scalability_level_row(
 fn render_scalability_reflections_row(
     engine: &Rc<RefCell<EngineBridge>>,
     current: i32,
-    overall: i32,
+    base: ignite_engine_sys::IgniteRenderSettings,
     enabled: bool,
 ) -> gpui::AnyElement {
     let selected = if enabled {
@@ -1956,14 +1951,9 @@ fn render_scalability_reflections_row(
                         let eng = engine.clone();
                         segmented_pill(("vp-ssr-quality", index), *label, None, selected == index)
                             .on_click(move |_, _, cx| {
-                                let mut scalability = serde_json::Map::new();
-                                scalability
-                                    .insert("overall".to_string(), serde_json::json!(overall));
-                                scalability
-                                    .insert("reflections".to_string(), serde_json::json!(index));
-                                eng.borrow().set_render_settings_json(
-                                    &serde_json::json!({ "scalability": scalability }),
-                                );
+                                let mut next = base;
+                                next.scalabilityReflections = index as i32;
+                                eng.borrow().set_render_settings(&next);
                                 notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                 notify_overlay_views(cx);
                             })
@@ -1976,7 +1966,7 @@ fn render_scalability_reflections_row(
 fn render_scalability_ao_row(
     engine: &Rc<RefCell<EngineBridge>>,
     current: i32,
-    overall: i32,
+    base: ignite_engine_sys::IgniteRenderSettings,
 ) -> gpui::AnyElement {
     div()
         .flex()
@@ -1997,16 +1987,9 @@ fn render_scalability_ao_row(
                             let eng = engine.clone();
                             segmented_pill(("vp-scal-ao", idx), *name, None, current == idx as i32)
                                 .on_click(move |_, _, cx| {
-                                    let mut scalability = serde_json::Map::new();
-                                    scalability
-                                        .insert("overall".to_string(), serde_json::json!(overall));
-                                    scalability.insert(
-                                        "ambientOcclusion".to_string(),
-                                        serde_json::json!(idx),
-                                    );
-                                    eng.borrow().set_render_settings_json(
-                                        &serde_json::json!({ "scalability": scalability }),
-                                    );
+                                    let mut next = base;
+                                    next.scalabilityAO = idx as i32;
+                                    eng.borrow().set_render_settings(&next);
                                     notify_editor_views(EditorViewKind::SceneRenderer, cx);
                                     notify_overlay_views(cx);
                                 })
@@ -2016,28 +1999,16 @@ fn render_scalability_ao_row(
         .into_any_element()
 }
 
-// Scene camera navigation and projection settings.
+// Scene camera navigation and projection settings (direct float/int struct, zero JSON).
 fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) -> gpui::AnyElement {
-    let cs = engine.borrow().camera_settings_json();
-    let fov = cs.get("fov").and_then(|v| v.as_f64()).unwrap_or(60.0) as f32;
-    let fly = cs.get("flySpeed").and_then(|v| v.as_f64()).unwrap_or(10.0) as f32;
-    let mouse_sens = cs
-        .get("mouseSensitivity")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.002) as f32;
-    let zoom_sens = cs
-        .get("zoomSensitivity")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(1.5) as f32;
-    let inertia = cs
-        .get("enableInertia")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let near_p = cs.get("nearPlane").and_then(|v| v.as_f64()).unwrap_or(0.1) as f32;
-    let far_p = cs
-        .get("farPlane")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(1000.0) as f32;
+    let cs = engine.borrow().camera_settings();
+    let fov = cs.fov;
+    let fly = cs.flySpeed;
+    let mouse_sens = cs.mouseSensitivity;
+    let zoom_sens = cs.zoomSensitivity;
+    let inertia = cs.enableInertia != 0;
+    let near_p = cs.nearPlane;
+    let far_p = cs.farPlane;
     let e_reset = engine.clone();
     let e_in = engine.clone();
 
@@ -2074,7 +2045,7 @@ fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) ->
                         Some(Icon::RefreshCw),
                     )
                     .on_click(move |_, _, cx| {
-                        e_reset.borrow().reset_camera();
+                        e_reset.borrow().reset_camera_settings();
                         notify_overlay_views(cx);
                     }),
                 ),
@@ -2087,7 +2058,8 @@ fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) ->
             120.0,
             "deg",
             engine.clone(),
-            |val| serde_json::json!({ "fov": val }),
+            cs,
+            |s, val| s.fov = val,
         ))
         .child(cam_step_row(
             "Fly Speed",
@@ -2097,7 +2069,8 @@ fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) ->
             100.0,
             "m/s",
             engine.clone(),
-            |val| serde_json::json!({ "flySpeed": val }),
+            cs,
+            |s, val| s.flySpeed = val,
         ))
         .child(cam_step_row(
             "Mouse Sens",
@@ -2107,7 +2080,8 @@ fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) ->
             20.0,
             "",
             engine.clone(),
-            |val| serde_json::json!({ "mouseSensitivity": val / 1000.0 }),
+            cs,
+            |s, val| s.mouseSensitivity = val / 1000.0,
         ))
         .child(cam_step_row(
             "Zoom Speed",
@@ -2117,7 +2091,8 @@ fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) ->
             10.0,
             "",
             engine.clone(),
-            |val| serde_json::json!({ "zoomSensitivity": val }),
+            cs,
+            |s, val| s.zoomSensitivity = val,
         ))
         .child(cam_step_row(
             "Near Clip",
@@ -2127,7 +2102,8 @@ fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) ->
             10.0,
             "",
             engine.clone(),
-            |val| serde_json::json!({ "nearPlane": val }),
+            cs,
+            |s, val| s.nearPlane = val,
         ))
         .child(cam_step_row(
             "Far Clip",
@@ -2137,7 +2113,8 @@ fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) ->
             20000.0,
             "",
             engine.clone(),
-            |val| serde_json::json!({ "farPlane": val }),
+            cs,
+            |s, val| s.farPlane = val,
         ))
         .child(
             div()
@@ -2148,9 +2125,9 @@ fn render_camera_settings_popover_content(engine: &Rc<RefCell<EngineBridge>>) ->
                 .text_color(c(TEXT_SECONDARY))
                 .child("Camera Inertia")
                 .child(ui_switch("cam-inertia", inertia, move |_, cx| {
-                    e_in.borrow().set_camera_settings_json(
-                        &serde_json::json!({ "enableInertia": !inertia }),
-                    );
+                    let mut next = cs;
+                    next.enableInertia = if inertia { 0 } else { 1 };
+                    e_in.borrow().set_camera_settings(&next);
                     notify_overlay_views(cx);
                 })),
         )
@@ -2177,16 +2154,12 @@ fn cam_step_row<F>(
     max_v: f32,
     unit: &'static str,
     engine: Rc<RefCell<EngineBridge>>,
-    build_json: F,
+    base: ignite_engine_sys::IgniteCameraSettings,
+    apply: F,
 ) -> gpui::AnyElement
 where
-    F: Fn(f32) -> serde_json::Value + Clone + 'static,
+    F: Fn(&mut ignite_engine_sys::IgniteCameraSettings, f32) + 'static,
 {
-    let b_dec = build_json.clone();
-    let b_inc = build_json;
-    let e_dec = engine.clone();
-    let e_inc = engine;
-    let _ = (&e_dec, &b_dec, &e_inc, &b_inc);
     crate::ui::property_row::secondary_property_row(
         label,
         crate::ui::drag_number::ui_drag_number_with_steppers(
@@ -2199,7 +2172,9 @@ where
             Some(62.0),
             false,
             move |next, cx| {
-                e_dec.borrow().set_camera_settings_json(&b_dec(next));
+                let mut updated = base;
+                apply(&mut updated, next);
+                engine.borrow().set_camera_settings(&updated);
                 notify_overlay_views(cx);
             },
         ),
@@ -2253,6 +2228,12 @@ pub fn gpui_key_to_sdl(key: &str) -> Option<i32> {
         "rshift" => Some(0x4000_00E5_u32 as i32),
         "ralt" => Some(0x4000_00E6_u32 as i32),
         _ => None,
+    }
+}
+
+impl gpui::Focusable for ViewportPanel {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
     }
 }
 

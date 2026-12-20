@@ -64,6 +64,7 @@ namespace ignite
         World,
         RmlDocument,
         RmlStyleSheet,
+        CSharpScript,
     };
 }
 
@@ -112,6 +113,7 @@ typedef enum Ignite_AssetType
     Ignite_AssetType_World,
     Ignite_AssetType_RmlDocument,
     Ignite_AssetType_RmlStyleSheet,
+    Ignite_AssetType_CSharpScript,
 } Ignite_AssetType;
 
 typedef Ignite_AssetType AssetType_RS;
@@ -122,7 +124,7 @@ typedef Ignite_AssetType AssetType_RS;
 #ifdef __cplusplus
 namespace ignite
 {
-    inline constexpr std::array<std::string_view, 38> kAssetTypeNames = {
+    inline constexpr std::array<std::string_view, 39> kAssetTypeNames = {
         "Invalid", "Metadata", "Auto", "Audio", "ScriptableObject", "AudioMixer",
         "SoundCue", "Model", "Project", "Texture", "SpriteSheet", "Shader",
         "Material", "Font", "TextureCube", "SkeletalAnimation", "AnimationMontage",
@@ -130,6 +132,7 @@ namespace ignite
         "Mesh", "StaticMesh", "SkeletalMesh", "InputMapping", "Scene", "Widget",
         "AnimatorController", "Material2D", "Animation2D", "AnimatorController2D",
         "Prefab", "Terrain", "LuaScript", "World", "RmlDocument", "RmlStyleSheet",
+        "CSharpScript",
     };
 
     static inline std::string AssetTypeToString(AssetType type)
@@ -202,6 +205,7 @@ namespace ignite
         { ".ac2d", AssetType::AnimatorController2D },
         { ".ter", AssetType::Terrain },
         { ".lua", AssetType::LuaScript },
+        { ".cs", AssetType::CSharpScript },
         { ".rml", AssetType::RmlDocument },
         { ".rcss", AssetType::RmlStyleSheet },
     };
@@ -235,6 +239,7 @@ namespace ignite
             case AssetType::AnimatorController2D: return ".ac2d";
             case AssetType::Terrain: return ".ter";
             case AssetType::LuaScript: return ".lua";
+            case AssetType::CSharpScript: return ".cs";
             case AssetType::World: return ".ixworld";
             case AssetType::RmlDocument: return ".rml";
             case AssetType::RmlStyleSheet: return ".rcss";
@@ -244,8 +249,18 @@ namespace ignite
 
     static inline AssetType GetAssetTypeFromExtension(const std::string &ext)
     {
-        if (s_AssetExtensionMap.contains(ext))
-            return s_AssetExtensionMap.at(ext);
+        // Case-insensitive lookup so uppercase extensions (.PNG, .FBX, .IXSCENE) resolve cleanly.
+        std::string lower;
+        lower.reserve(ext.size());
+        for (unsigned char ch : ext)
+        {
+            if (ch >= 'A' && ch <= 'Z')
+                lower.push_back(static_cast<char>(ch - 'A' + 'a'));
+            else
+                lower.push_back(static_cast<char>(ch));
+        }
+        if (s_AssetExtensionMap.contains(lower))
+            return s_AssetExtensionMap.at(lower);
         return AssetType::Invalid;
     }
 

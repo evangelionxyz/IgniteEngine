@@ -23,6 +23,12 @@ unsafe extern "C" {
     /// Injects the mouse move for the input system.
     pub fn Ignite_Input_InjectMouseMove(x: f32, y: f32);
 
+    /// Injects pure sub-pixel relative mouse delta without integer position truncation.
+    pub fn Ignite_Input_InjectMouseDelta(dx: f32, dy: f32);
+
+    /// Enables or disables strict relative-delta mouse drag mode (prevents stale position fallback).
+    pub fn Ignite_Input_SetRelativeDragActive(active: bool);
+
     /// Injects the mouse scroll for the input system.
     pub fn Ignite_Input_InjectMouseScroll(x_offset: f32, y_offset: f32);
 

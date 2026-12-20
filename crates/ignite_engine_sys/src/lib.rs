@@ -87,4 +87,15 @@ mod tests {
         assert_eq!(offset_of!(IgniteSharedSurfaceInfo, dxgiFormat), 40);
         assert_eq!(offset_of!(IgniteSharedSurfaceInfo, bufferIndex), 44);
     }
+
+    #[test]
+    fn flat_hot_path_structs_match_cpp_layout() {
+        assert_eq!(size_of::<IgniteCameraSettings>(), 64);
+        assert_eq!(size_of::<IgniteRenderSettings>(), 132);
+        assert_eq!(size_of::<IgniteGpuPassTiming>(), 72);
+        assert_eq!(size_of::<IgniteRenderStats>(), 1232);
+        assert_eq!(size_of::<IgniteEngineStatus>(), 148);
+        assert_eq!(size_of::<IgniteGIStatus>(), 20);
+        assert_eq!(size_of::<IgnitePrefabIsolation>(), 132);
+    }
 }

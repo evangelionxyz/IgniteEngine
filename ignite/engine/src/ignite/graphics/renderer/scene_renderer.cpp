@@ -162,6 +162,14 @@ namespace ignite
 
         ClearResources();
 
+        // Reset cached scene-wide GPU lighting & post-process state so nothing leaks across scenes.
+        m_SceneGPUData.exposure = 1.1f;
+        m_SceneGPUData.gamma = 2.2f;
+        m_SceneGPUData.ambient = 0.03f;
+        m_SceneGPUData.skyType = 0;
+        m_SceneGPUData.enableIBL = 1;
+        m_PostProcessingData = {};
+
         if (m_RuntimeMaterial)
         {
             m_RuntimeMaterial->InvalidateBindingSet();
@@ -612,8 +620,9 @@ namespace ignite
 
         EnsureSceneEnvironmentMap();
 
-        // Scene post processing
-        PostProcessing postProcessing = camera->postProcessing;
+        // Tier 2: Per-scene artistic post-processing defaults to clean PostProcessing{}
+        // (enableBloom = false) when a scene has no primary CameraComponent.
+        PostProcessing postProcessing{};
         CameraLens cameraLens = camera->lens;
 
         bool isGameCamera = false;
@@ -626,6 +635,8 @@ namespace ignite
             isGameCamera = camera == &cc.camera;
         }
 
+        // Tier 1: Apply global Graphics Quality & Anti-Aliasing ceilings from GameSettings.ign.
+        postProcessing.sampleMethod = sceneRenderSettings.sampleMethod;
         switch (sceneRenderSettings.sampleMethod)
         {
         case SampleMethod::NONE:
@@ -1889,6 +1900,12 @@ namespace ignite
         if (!m_Scene || !m_Scene->registry)
             return;
 
+        // Reset environment fields to neutral defaults before scanning WorldEnvironment
+        // so scenes without a WorldEnvironment never inherit the previous scene's lighting.
+        m_SceneGPUData.exposure = 1.1f;
+        m_SceneGPUData.gamma = 2.2f;
+        m_SceneGPUData.ambient = 0.03f;
+        m_SceneGPUData.skyType = 0;
         m_SceneGPUData.enableIBL = 1;
         auto worldEnvView = m_Scene->registry->view<WorldEnvironment>();
         for (entt::entity e : worldEnvView)

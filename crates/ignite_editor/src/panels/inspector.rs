@@ -3941,6 +3941,7 @@ fn kv_row(key: impl Into<String>, val: impl Into<String>) -> AnyElement {
         key,
         div()
             .text_color(c(TEXT_SECONDARY))
+            .text_size(font_md())
             .truncate()
             .child(val.into()),
     )
