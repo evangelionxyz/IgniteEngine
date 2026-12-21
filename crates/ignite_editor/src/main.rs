@@ -3,20 +3,11 @@
 //! Startup arguments can select a project with `--project <path>`, while
 //! native engine shutdown is deferred until the GPUI event loop has exited.
 
-mod engine;
-mod floating_window;
-mod layout_persistence;
-mod panels;
-mod selection;
-mod theme;
-mod ui;
-mod workspace;
-
 use std::time::Duration;
 
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
-use workspace::EditorWorkspace;
+use ignite_editor::{engine, ui, workspace::EditorWorkspace};
 
 fn parse_startup_project() -> Option<String> {
     let mut args = std::env::args().skip(1);

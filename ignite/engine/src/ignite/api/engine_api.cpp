@@ -45,6 +45,10 @@
 #include "ignite/animation/locomotion.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
 #include "ignite/terrain/terrain.hpp"
+#include "ignite/scripting/script_engine.hpp"
+#include "ignite/scripting/script_class.hpp"
+#include "ignite/scripting/lua/lua_script.hpp"
+#include "ignite/animation/skeleton.hpp"
 #include <nlohmann/json.hpp>
 
 #include "native_embedded_app.h"
@@ -227,6 +231,14 @@ IGN_API void Ignite_Resize(uint32_t width, uint32_t height)
     if (s_EmbeddedApp)
     {
         s_EmbeddedApp->ResizeEmbedded(width, height);
+    }
+}
+
+IGN_API void Ignite_ResizeCamera(uint32_t width, uint32_t height)
+{
+    if (s_EmbeddedApp)
+    {
+        s_EmbeddedApp->ResizeCamera(width, height);
     }
 }
 
@@ -1271,6 +1283,13 @@ IGN_API bool Ignite_Entity_AddComponent(uint64_t uuid, int componentType)
             added = true;
         }
         break;
+    case ignite::CompType_Arrow:
+        if (!entity.HasComponent<ignite::ArrowComponent>())
+        {
+            entity.AddComponent<ignite::ArrowComponent>();
+            added = true;
+        }
+        break;
     case ignite::CompType_Camera:
         if (!entity.HasComponent<ignite::CameraComponent>())
         {
@@ -1485,6 +1504,9 @@ IGN_API bool Ignite_Entity_RemoveComponent(uint64_t uuid, int componentType)
     {
     case ignite::CompType_Rendering:
         if (entity.HasComponent<ignite::RenderingComponent>()) { entity.RemoveComponent<ignite::RenderingComponent>(); removed = true; }
+        break;
+    case ignite::CompType_Arrow:
+        if (entity.HasComponent<ignite::ArrowComponent>()) { entity.RemoveComponent<ignite::ArrowComponent>(); removed = true; }
         break;
     case ignite::CompType_Camera:
         if (entity.HasComponent<ignite::CameraComponent>()) { entity.RemoveComponent<ignite::CameraComponent>(); removed = true; }
@@ -3050,6 +3072,12 @@ IGN_API void Ignite_GameViewport_Resize(uint32_t width, uint32_t height)
         s_EmbeddedApp->GetEditorHostLayer()->ResizeGameViewport(width, height);
 }
 
+IGN_API void Ignite_GameViewport_ResizeCamera(uint32_t width, uint32_t height)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->ResizeGameViewportCamera(width, height);
+}
+
 IGN_API bool Ignite_GameViewport_GetSharedSurfaceInfo(IgniteSharedSurfaceInfo *outInfo)
 {
     if (!outInfo)
@@ -4062,7 +4090,13 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
     case ignite::CompType_Arrow:
         if (e.HasComponent<ignite::ArrowComponent>())
         {
-            j = { { "placeHolder", static_cast<uint64_t>(e.GetComponent<ignite::ArrowComponent>().placeHolder) } };
+            const auto &c = e.GetComponent<ignite::ArrowComponent>();
+            j = {
+                { "color", Vec4Json(c.color) },
+                { "length", c.length },
+                { "headSize", c.headSize },
+                { "editorOnly", c.editorOnly }
+            };
         }
         break;
     case ignite::CompType_Widget:
@@ -4227,7 +4261,16 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::IrradianceVolumeComponent>())
         {
             const auto &c = e.GetComponent<ignite::IrradianceVolumeComponent>();
-            j = { { "extents", Vec3Json(c.extents) }, { "spacing", c.spacing }, { "bounces", c.bounces }, { "captureResolution", c.captureResolution }, { "runtimeMode", c.runtimeMode }, { "skyVisibilitySplit", c.skyVisibilitySplit }, { "normalBias", c.normalBias }, { "viewBias", c.viewBias }, { "edgeFade", c.edgeFade }, { "intensity", c.intensity }, { "priority", c.priority }, { "dynamicRelight", c.dynamicRelight }, { "bakedAssetPath", c.bakedAssetPath } };
+            j = {
+                { "extents", Vec3Json(c.extents) }, { "spacing", c.spacing }, { "bounces", c.bounces },
+                { "captureResolution", c.captureResolution }, { "runtimeMode", c.runtimeMode },
+                { "skyVisibilitySplit", c.skyVisibilitySplit }, { "normalBias", c.normalBias },
+                { "viewBias", c.viewBias }, { "edgeFade", c.edgeFade }, { "intensity", c.intensity },
+                { "priority", c.priority }, { "dynamicRelight", c.dynamicRelight },
+                { "relightProbesPerFrame", c.relightProbesPerFrame },
+                { "relightHysteresis", c.relightHysteresis },
+                { "bakedAssetPath", c.bakedAssetPath }
+            };
         }
         break;
     case ignite::CompType_ReflectionProbe:
@@ -4297,7 +4340,17 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::RigidbodyComponent>())
         {
             const auto &c = e.GetComponent<ignite::RigidbodyComponent>();
-            j = { { "layer", c.layer }, { "mass", c.mass }, { "gravityFactor", c.gravityFactor }, { "linearDamping", c.linearDamping }, { "angularDamping", c.angularDamping }, { "friction", c.friction }, { "restitution", c.restitution }, { "useGravity", c.useGravity }, { "isSensor", c.isSensor }, { "allowSleeping", c.allowSleeping }, { "rotateX", c.rotateX }, { "rotateY", c.rotateY }, { "rotateZ", c.rotateZ }, { "moveX", c.moveX }, { "moveY", c.moveY }, { "moveZ", c.moveZ }, { "centerMass", Vec3Json(c.centerMass) } };
+            j = {
+                { "bodyType", static_cast<int>(c.bodyType) },
+                { "motionQuality", static_cast<int>(c.motionQuality) },
+                { "layer", c.layer }, { "mass", c.mass }, { "gravityFactor", c.gravityFactor },
+                { "linearDamping", c.linearDamping }, { "angularDamping", c.angularDamping },
+                { "friction", c.friction }, { "restitution", c.restitution },
+                { "useGravity", c.useGravity }, { "isSensor", c.isSensor }, { "allowSleeping", c.allowSleeping },
+                { "rotateX", c.rotateX }, { "rotateY", c.rotateY }, { "rotateZ", c.rotateZ },
+                { "moveX", c.moveX }, { "moveY", c.moveY }, { "moveZ", c.moveZ },
+                { "centerMass", Vec3Json(c.centerMass) }
+            };
         }
         break;
     case ignite::CompType_BoxCollider:
@@ -4360,14 +4413,69 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::VehicleComponent>())
         {
             const auto &c = e.GetComponent<ignite::VehicleComponent>();
-            j = { { "enabled", c.enabled }, { "speedKmh", c.runtimeSpeedKmh }, { "rpm", c.runtimeEngineRPM }, { "gear", c.runtimeGear } };
+            Json wheelsJson = Json::array();
+            for (const auto &w : c.desc.wheels)
+            {
+                wheelsJson.push_back({
+                    { "attachmentPoint", Vec3Json(w.attachmentPoint) },
+                    { "suspensionMinLength", w.suspensionMinLength },
+                    { "suspensionMaxLength", w.suspensionMaxLength },
+                    { "suspensionFrequency", w.suspensionFrequency },
+                    { "suspensionDamping", w.suspensionDamping },
+                    { "radius", w.radius },
+                    { "width", w.width },
+                    { "maxSteerAngle", w.maxSteerAngle },
+                    { "maxBrakeTorque", w.maxBrakeTorque },
+                    { "maxHandBrakeTorque", w.maxHandBrakeTorque },
+                    { "driven", w.driven }
+                });
+            }
+            j = {
+                { "enabled", c.enabled },
+                { "speedKmh", c.runtimeSpeedKmh },
+                { "rpm", c.runtimeEngineRPM },
+                { "gear", c.runtimeGear },
+                { "up", Vec3Json(c.desc.up) },
+                { "forward", Vec3Json(c.desc.forward) },
+                { "maxPitchRollAngle", c.desc.maxPitchRollAngle },
+                { "maxEngineTorque", c.desc.maxEngineTorque },
+                { "minRPM", c.desc.minRPM },
+                { "maxRPM", c.desc.maxRPM },
+                { "differentialRatio", c.desc.differentialRatio },
+                { "wheels", wheelsJson }
+            };
         }
         break;
     case ignite::CompType_Ragdoll:
         if (e.HasComponent<ignite::RagdollComponent>())
         {
             const auto &c = e.GetComponent<ignite::RagdollComponent>();
-            j = { { "active", c.active }, { "totalMass", c.totalMass }, { "blendWeight", c.blendWeight }, { "physicsLayer", c.physicsLayer }, { "boneCount", c.boneConfigs.size() } };
+            Json bonesJson = Json::array();
+            for (const auto &bc : c.boneConfigs)
+            {
+                bonesJson.push_back({
+                    { "jointIndex", bc.jointIndex },
+                    { "jointName", bc.jointName },
+                    { "halfExtents", Vec3Json(bc.halfExtents) },
+                    { "colliderOffset", Vec3Json(bc.colliderOffset) },
+                    { "useCapsule", bc.useCapsule },
+                    { "capsuleRadius", bc.capsuleRadius },
+                    { "capsuleHalfHeight", bc.capsuleHalfHeight },
+                    { "mass", bc.mass },
+                    { "swingConeDeg", bc.swingConeDeg },
+                    { "twistMinDeg", bc.twistMinDeg },
+                    { "twistMaxDeg", bc.twistMaxDeg },
+                    { "jointFriction", bc.jointFriction }
+                });
+            }
+            j = {
+                { "active", c.active },
+                { "totalMass", c.totalMass },
+                { "blendWeight", c.blendWeight },
+                { "physicsLayer", c.physicsLayer },
+                { "boneCount", c.boneConfigs.size() },
+                { "boneConfigs", bonesJson }
+            };
         }
         break;
     case ignite::CompType_Rigidbody2D:
@@ -4402,7 +4510,16 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::AudioSourceComponent>())
         {
             const auto &c = e.GetComponent<ignite::AudioSourceComponent>();
-            j = { { "handle", static_cast<uint64_t>(c.handle) }, { "volume", c.volume }, { "pitch", c.pitch }, { "pan", c.pan }, { "playOnStart", c.playOnStart }, { "loop", c.loop }, { "spatial", c.spatial }, { "minDistance", c.minDistance }, { "maxDistance", c.maxDistance }, { "mixerBus", c.mixerBus }, { "enableOcclusion", c.enableOcclusion }, { "occlusionStrength", c.occlusionStrength } };
+            j = {
+                { "handle", static_cast<uint64_t>(c.handle) }, { "volume", c.volume }, { "pitch", c.pitch },
+                { "pan", c.pan }, { "playOnStart", c.playOnStart }, { "loop", c.loop }, { "spatial", c.spatial },
+                { "minDistance", c.minDistance }, { "maxDistance", c.maxDistance },
+                { "rolloffMode", static_cast<int>(c.rolloffMode) },
+                { "mixerBus", c.mixerBus },
+                { "enableOcclusion", c.enableOcclusion },
+                { "occlusionStrength", c.occlusionStrength },
+                { "occlusionSmoothSpeed", c.occlusionSmoothSpeed }
+            };
         }
         break;
     case ignite::CompType_AudioListener:
@@ -4415,13 +4532,169 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
     case ignite::CompType_Script:
         if (e.HasComponent<ignite::ScriptComponent>())
         {
-            j = { { "className", e.GetComponent<ignite::ScriptComponent>().className } };
+            const auto &c = e.GetComponent<ignite::ScriptComponent>();
+            Json fieldDefs = Json::array();
+            Json fieldsObj = Json::object();
+
+            auto serializeInstanceFieldValue = [](const ignite::ScriptField &def, const ignite::ScriptInstanceField &inst) -> Json
+            {
+                switch (def.Type)
+                {
+                case ignite::ScriptFieldType::Bool:    return inst.GetValue<bool>();
+                case ignite::ScriptFieldType::Byte:    return static_cast<int>(inst.GetValue<uint8_t>());
+                case ignite::ScriptFieldType::SByte:   return static_cast<int>(inst.GetValue<int8_t>());
+                case ignite::ScriptFieldType::Short:   return static_cast<int>(inst.GetValue<int16_t>());
+                case ignite::ScriptFieldType::UShort:  return static_cast<int>(inst.GetValue<uint16_t>());
+                case ignite::ScriptFieldType::Int:     return inst.GetValue<int32_t>();
+                case ignite::ScriptFieldType::UInt:    return inst.GetValue<uint32_t>();
+                case ignite::ScriptFieldType::Long:    return inst.GetValue<int64_t>();
+                case ignite::ScriptFieldType::ULong:   return inst.GetValue<uint64_t>();
+                case ignite::ScriptFieldType::Float:   return inst.GetValue<float>();
+                case ignite::ScriptFieldType::Double:  return inst.GetValue<double>();
+                case ignite::ScriptFieldType::String:  return inst.GetValue<std::string>();
+                case ignite::ScriptFieldType::Vector2: { auto v = inst.GetValue<glm::vec2>(); return Json::array({ v.x, v.y }); }
+                case ignite::ScriptFieldType::Vector3: { auto v = inst.GetValue<glm::vec3>(); return Json::array({ v.x, v.y, v.z }); }
+                case ignite::ScriptFieldType::Vector4:
+                case ignite::ScriptFieldType::Color:   { auto v = inst.GetValue<glm::vec4>(); return Json::array({ v.x, v.y, v.z, v.w }); }
+                case ignite::ScriptFieldType::Enum:    return inst.GetValue<int32_t>();
+                case ignite::ScriptFieldType::Entity:
+                case ignite::ScriptFieldType::Asset:   return inst.GetValue<uint64_t>();
+                default: return nullptr;
+                }
+            };
+
+            if (ignite::ScriptEngine *se = ignite::ScriptEngine::GetInstance(); se && se->IsEntityClassExists(c.className))
+            {
+                if (Ref<ignite::ScriptClass> sc = se->GetEntityClassByName(c.className))
+                {
+                    const auto &defsMap = sc->GetFields();
+                    const auto &defaultsMap = sc->GetDefaultFields();
+                    const auto *instMap = sc->GetInstanceFieldsById(e.GetUUID());
+                    std::vector<std::string> names = sc->GetOrderedFieldNames();
+                    if (names.empty())
+                    {
+                        for (const auto &[fn, _] : defsMap)
+                            names.push_back(fn);
+                    }
+                    for (const std::string &fn : names)
+                    {
+                        auto it = defsMap.find(fn);
+                        if (it == defsMap.end())
+                            continue;
+                        const auto &fd = it->second;
+                        if (!fd.IsPublic && !fd.HasSerializeFieldAttribute)
+                            continue;
+                        Json d = {
+                            { "name", fn },
+                            { "type", ignite::ScriptFieldTypeToString(fd.Type) },
+                            { "managedTypeName", fd.ManagedTypeName },
+                            { "uiType", fd.uiType == ignite::FieldUIType::Slider ? "Slider" : "Default" },
+                            { "minValue", fd.minValue },
+                            { "maxValue", fd.maxValue },
+                            { "hasMin", fd.minValue > -FLT_MAX * 0.5f },
+                            { "hasMax", fd.maxValue < FLT_MAX * 0.5f },
+                            { "speed", fd.speed },
+                            { "enumNames", fd.EnumNames },
+                            { "enumValues", fd.EnumValues }
+                        };
+                        fieldDefs.push_back(d);
+
+                        if (instMap && instMap->contains(fn))
+                            fieldsObj[fn] = serializeInstanceFieldValue(fd, instMap->at(fn));
+                        else if (defaultsMap.contains(fn))
+                            fieldsObj[fn] = serializeInstanceFieldValue(fd, defaultsMap.at(fn));
+                    }
+                }
+            }
+
+            j = {
+                { "className", c.className },
+                { "fieldDefs", fieldDefs },
+                { "fields", fieldsObj }
+            };
         }
         break;
     case ignite::CompType_LuaScript:
         if (e.HasComponent<ignite::LuaScriptComponent>())
         {
-            j = { { "scriptHandle", static_cast<uint64_t>(e.GetComponent<ignite::LuaScriptComponent>().scriptHandle) } };
+            const auto &c = e.GetComponent<ignite::LuaScriptComponent>();
+            auto luaValueToJson = [](const ignite::LuaFieldValue &val) -> Json
+            {
+                return std::visit([](const auto &v) -> Json
+                {
+                    using T = std::decay_t<decltype(v)>;
+                    if constexpr (std::is_same_v<T, std::monostate>) return nullptr;
+                    else if constexpr (std::is_same_v<T, glm::vec2>) return Json::array({ v.x, v.y });
+                    else if constexpr (std::is_same_v<T, glm::vec3>) return Json::array({ v.x, v.y, v.z });
+                    else if constexpr (std::is_same_v<T, glm::vec4>) return Json::array({ v.x, v.y, v.z, v.w });
+                    else return v;
+                }, val);
+            };
+
+            std::filesystem::path resolvedPath = c.scriptPath;
+            if (resolvedPath.empty() && c.scriptHandle != ignite::AssetHandle(0))
+            {
+                if (auto *am = ignite::AssetManager::GetInstance())
+                {
+                    const auto &meta = am->GetMetaData(c.scriptHandle);
+                    resolvedPath = meta.filepath;
+                }
+            }
+
+            std::filesystem::path absPath = resolvedPath;
+            if (!resolvedPath.empty() && !resolvedPath.is_absolute())
+            {
+                if (Ref<ignite::Project> proj = ignite::Project::GetActive())
+                {
+                    auto pAsset = proj->GetAssetDirectory() / resolvedPath;
+                    auto pProj = proj->GetDirectory() / resolvedPath;
+                    if (std::filesystem::exists(pAsset)) absPath = pAsset;
+                    else if (std::filesystem::exists(pProj)) absPath = pProj;
+                }
+            }
+
+            Json fieldDefs = Json::array();
+            Json fieldsObj = Json::object();
+            if (!absPath.empty() && std::filesystem::exists(absPath))
+            {
+                auto defs = ignite::lua::Script::GetOrInspectFields(absPath);
+                for (const auto &fd : defs)
+                {
+                    Json d = {
+                        { "name", fd.name },
+                        { "type", ignite::ScriptFieldTypeToString(fd.type) },
+                        { "uiType", fd.uiType == ignite::FieldUIType::Slider ? "Slider" : "Default" },
+                        { "minValue", fd.minValue },
+                        { "maxValue", fd.maxValue },
+                        { "hasMin", fd.hasMin },
+                        { "hasMax", fd.hasMax },
+                        { "speed", fd.speed },
+                        { "enumNames", fd.enumNames },
+                        { "assetTypeFilter", fd.assetTypeFilter },
+                        { "tooltip", fd.tooltip },
+                        { "defaultValue", luaValueToJson(fd.defaultValue) }
+                    };
+                    fieldDefs.push_back(d);
+
+                    if (auto it = c.fields.find(fd.name); it != c.fields.end())
+                        fieldsObj[fd.name] = luaValueToJson(it->second.value);
+                    else
+                        fieldsObj[fd.name] = luaValueToJson(fd.defaultValue);
+                }
+            }
+
+            for (const auto &[name, field] : c.fields)
+            {
+                if (!fieldsObj.contains(name))
+                    fieldsObj[name] = luaValueToJson(field.value);
+            }
+
+            j = {
+                { "scriptHandle", static_cast<uint64_t>(c.scriptHandle) },
+                { "scriptPath", resolvedPath.generic_string() },
+                { "fieldDefs", fieldDefs },
+                { "fields", fieldsObj }
+            };
         }
         break;
     case ignite::CompType_Terrain:
@@ -4477,7 +4750,7 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::DecalComponent>())
         {
             const auto &c = e.GetComponent<ignite::DecalComponent>();
-            j = { { "albedoTexture", static_cast<uint64_t>(c.albedoTexture) }, { "normalTexture", static_cast<uint64_t>(c.normalTexture) }, { "roughnessTexture", static_cast<uint64_t>(c.roughnessTexture) }, { "tint", Vec4Json(c.tint) }, { "boxExtents", Vec3Json(c.boxExtents) }, { "opacity", c.opacity }, { "roughnessOverride", c.roughnessOverride }, { "metallicOverride", c.metallicOverride }, { "angleFadeThreshold", c.angleFadeThreshold }, { "visible", c.visible } };
+            j = { { "albedoTexture", static_cast<uint64_t>(c.albedoTexture) }, { "normalTexture", static_cast<uint64_t>(c.normalTexture) }, { "roughnessTexture", static_cast<uint64_t>(c.roughnessTexture) }, { "tint", Vec4Json(c.tint) }, { "boxExtents", Vec3Json(c.boxExtents) }, { "opacity", c.opacity }, { "roughnessOverride", c.roughnessOverride }, { "metallicOverride", c.metallicOverride }, { "angleFadeThreshold", c.angleFadeThreshold }, { "sortPriority", c.sortPriority }, { "visible", c.visible } };
         }
         break;
     default:
@@ -4515,8 +4788,17 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
             }
             break;
         case ignite::CompType_Arrow:
-            if (e.HasComponent<ignite::ArrowComponent>() && j.contains("placeHolder"))
-                e.GetComponent<ignite::ArrowComponent>().placeHolder = ignite::AssetHandle(j["placeHolder"].get<uint64_t>());
+            if (e.HasComponent<ignite::ArrowComponent>())
+            {
+                auto &c = e.GetComponent<ignite::ArrowComponent>();
+                ReadVec4(j, "color", c.color);
+                if (j.contains("length") && ignite::validation::IsFiniteFloat(j["length"].get<float>()))
+                    c.length = std::clamp(j["length"].get<float>(), 0.05f, 1000.0f);
+                if (j.contains("headSize") && ignite::validation::IsFiniteFloat(j["headSize"].get<float>()))
+                    c.headSize = std::clamp(j["headSize"].get<float>(), 0.01f, 100.0f);
+                if (j.contains("editorOnly"))
+                    c.editorOnly = j["editorOnly"].get<bool>();
+            }
             break;
         case ignite::CompType_Widget:
             if (e.HasComponent<ignite::WidgetComponent>() && j.contains("widgetHandle"))
@@ -4783,6 +5065,8 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("intensity")) c.intensity = j["intensity"].get<float>();
                 if (j.contains("priority")) c.priority = j["priority"].get<int>();
                 if (j.contains("dynamicRelight")) c.dynamicRelight = j["dynamicRelight"].get<bool>();
+                if (j.contains("relightProbesPerFrame")) c.relightProbesPerFrame = std::clamp(j["relightProbesPerFrame"].get<uint32_t>(), 1u, 256u);
+                if (j.contains("relightHysteresis")) c.relightHysteresis = std::clamp(j["relightHysteresis"].get<float>(), 0.0f, 0.99f);
             }
             break;
         case ignite::CompType_ReflectionProbe:
@@ -4882,6 +5166,8 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
             if (e.HasComponent<ignite::RigidbodyComponent>())
             {
                 auto &c = e.GetComponent<ignite::RigidbodyComponent>();
+                if (j.contains("bodyType")) c.bodyType = static_cast<ignite::physics::BodyType>(std::clamp(j["bodyType"].get<int>(), 0, 2));
+                if (j.contains("motionQuality")) c.motionQuality = static_cast<ignite::physics::MotionQuality>(std::clamp(j["motionQuality"].get<int>(), 0, 1));
                 if (j.contains("layer")) c.layer = j["layer"].get<uint32_t>();
                 if (j.contains("mass")) c.mass = j["mass"].get<float>();
                 if (j.contains("gravityFactor")) c.gravityFactor = j["gravityFactor"].get<float>();
@@ -4985,17 +5271,68 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
             }
             break;
         case ignite::CompType_Vehicle:
-            if (e.HasComponent<ignite::VehicleComponent>() && j.contains("enabled"))
-                e.GetComponent<ignite::VehicleComponent>().enabled = j["enabled"].get<bool>();
+            if (e.HasComponent<ignite::VehicleComponent>())
+            {
+                auto &c = e.GetComponent<ignite::VehicleComponent>();
+                if (j.contains("enabled")) c.enabled = j["enabled"].get<bool>();
+                ReadVec3(j, "up", c.desc.up);
+                ReadVec3(j, "forward", c.desc.forward);
+                if (j.contains("maxPitchRollAngle")) c.desc.maxPitchRollAngle = std::clamp(j["maxPitchRollAngle"].get<float>(), 5.0f, 89.0f);
+                if (j.contains("maxEngineTorque")) c.desc.maxEngineTorque = std::max(0.0f, j["maxEngineTorque"].get<float>());
+                if (j.contains("minRPM")) c.desc.minRPM = std::max(100.0f, j["minRPM"].get<float>());
+                if (j.contains("maxRPM")) c.desc.maxRPM = std::max(c.desc.minRPM + 100.0f, j["maxRPM"].get<float>());
+                if (j.contains("differentialRatio")) c.desc.differentialRatio = std::clamp(j["differentialRatio"].get<float>(), 0.1f, 20.0f);
+                if (j.contains("wheels") && j["wheels"].is_array())
+                {
+                    c.desc.wheels.clear();
+                    for (const auto &wj : j["wheels"])
+                    {
+                        ignite::physics::WheelDesc w;
+                        ReadVec3(wj, "attachmentPoint", w.attachmentPoint);
+                        if (wj.contains("suspensionMinLength")) w.suspensionMinLength = wj["suspensionMinLength"].get<float>();
+                        if (wj.contains("suspensionMaxLength")) w.suspensionMaxLength = std::max(w.suspensionMinLength, wj["suspensionMaxLength"].get<float>());
+                        if (wj.contains("suspensionFrequency")) w.suspensionFrequency = std::max(0.1f, wj["suspensionFrequency"].get<float>());
+                        if (wj.contains("suspensionDamping")) w.suspensionDamping = std::max(0.0f, wj["suspensionDamping"].get<float>());
+                        if (wj.contains("radius")) w.radius = std::max(0.05f, wj["radius"].get<float>());
+                        if (wj.contains("width")) w.width = std::max(0.02f, wj["width"].get<float>());
+                        if (wj.contains("maxSteerAngle")) w.maxSteerAngle = std::clamp(wj["maxSteerAngle"].get<float>(), 0.0f, 75.0f);
+                        if (wj.contains("maxBrakeTorque")) w.maxBrakeTorque = std::max(0.0f, wj["maxBrakeTorque"].get<float>());
+                        if (wj.contains("maxHandBrakeTorque")) w.maxHandBrakeTorque = std::max(0.0f, wj["maxHandBrakeTorque"].get<float>());
+                        if (wj.contains("driven")) w.driven = wj["driven"].get<bool>();
+                        c.desc.wheels.push_back(w);
+                    }
+                }
+            }
             break;
         case ignite::CompType_Ragdoll:
             if (e.HasComponent<ignite::RagdollComponent>())
             {
                 auto &c = e.GetComponent<ignite::RagdollComponent>();
                 if (j.contains("active")) c.active = j["active"].get<bool>();
-                if (j.contains("totalMass")) c.totalMass = j["totalMass"].get<float>();
-                if (j.contains("blendWeight")) c.blendWeight = j["blendWeight"].get<float>();
+                if (j.contains("totalMass")) c.totalMass = std::max(0.5f, j["totalMass"].get<float>());
+                if (j.contains("blendWeight")) c.blendWeight = std::clamp(j["blendWeight"].get<float>(), 0.0f, 1.0f);
                 if (j.contains("physicsLayer")) c.physicsLayer = j["physicsLayer"].get<uint32_t>();
+                if (j.contains("boneConfigs") && j["boneConfigs"].is_array())
+                {
+                    c.boneConfigs.clear();
+                    for (const auto &bj : j["boneConfigs"])
+                    {
+                        ignite::RagdollBoneConfig bc;
+                        if (bj.contains("jointIndex")) bc.jointIndex = bj["jointIndex"].get<int32_t>();
+                        if (bj.contains("jointName")) bc.jointName = bj["jointName"].get<std::string>();
+                        ReadVec3(bj, "halfExtents", bc.halfExtents);
+                        ReadVec3(bj, "colliderOffset", bc.colliderOffset);
+                        if (bj.contains("useCapsule")) bc.useCapsule = bj["useCapsule"].get<bool>();
+                        if (bj.contains("capsuleRadius")) bc.capsuleRadius = std::max(0.01f, bj["capsuleRadius"].get<float>());
+                        if (bj.contains("capsuleHalfHeight")) bc.capsuleHalfHeight = std::max(0.01f, bj["capsuleHalfHeight"].get<float>());
+                        if (bj.contains("mass")) bc.mass = std::max(0.05f, bj["mass"].get<float>());
+                        if (bj.contains("swingConeDeg")) bc.swingConeDeg = std::clamp(bj["swingConeDeg"].get<float>(), 0.0f, 180.0f);
+                        if (bj.contains("twistMinDeg")) bc.twistMinDeg = std::clamp(bj["twistMinDeg"].get<float>(), -180.0f, 180.0f);
+                        if (bj.contains("twistMaxDeg")) bc.twistMaxDeg = std::clamp(bj["twistMaxDeg"].get<float>(), -180.0f, 180.0f);
+                        if (bj.contains("jointFriction")) bc.jointFriction = std::max(0.0f, bj["jointFriction"].get<float>());
+                        c.boneConfigs.push_back(std::move(bc));
+                    }
+                }
             }
             break;
         case ignite::CompType_Rigidbody2D:
@@ -5053,9 +5390,11 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("spatial")) c.spatial = j["spatial"].get<bool>();
                 if (j.contains("minDistance")) c.minDistance = j["minDistance"].get<float>();
                 if (j.contains("maxDistance")) c.maxDistance = j["maxDistance"].get<float>();
+                if (j.contains("rolloffMode")) c.rolloffMode = static_cast<ignite::AudioSourceComponent::AudioRolloffMode>(std::clamp(j["rolloffMode"].get<int>(), 0, 3));
                 if (j.contains("mixerBus")) c.mixerBus = j["mixerBus"].get<std::string>();
                 if (j.contains("enableOcclusion")) c.enableOcclusion = j["enableOcclusion"].get<bool>();
                 if (j.contains("occlusionStrength")) c.occlusionStrength = j["occlusionStrength"].get<float>();
+                if (j.contains("occlusionSmoothSpeed")) c.occlusionSmoothSpeed = std::max(0.0f, j["occlusionSmoothSpeed"].get<float>());
             }
             break;
         case ignite::CompType_AudioListener:
@@ -5069,13 +5408,168 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("rolloffScale")) c.rolloffScale = j["rolloffScale"].get<float>();
             }
             break;
+        case ignite::CompType_Prefab:
+            if (e.HasComponent<ignite::PrefabComponent>())
+            {
+                auto &c = e.GetComponent<ignite::PrefabComponent>();
+                if (j.contains("prefabHandle")) c.prefabHandle = ignite::AssetHandle(j["prefabHandle"].get<uint64_t>());
+                if (j.contains("isRoot")) c.isRoot = j["isRoot"].get<bool>();
+            }
+            break;
         case ignite::CompType_Script:
-            if (e.HasComponent<ignite::ScriptComponent>() && j.contains("className"))
-                e.GetComponent<ignite::ScriptComponent>().className = j["className"].get<std::string>();
+            if (e.HasComponent<ignite::ScriptComponent>())
+            {
+                auto &c = e.GetComponent<ignite::ScriptComponent>();
+                if (j.contains("className")) c.className = j["className"].get<std::string>();
+                if (j.contains("fields") && j["fields"].is_object())
+                {
+                    if (ignite::ScriptEngine *se = ignite::ScriptEngine::GetInstance(); se && se->IsEntityClassExists(c.className))
+                    {
+                        if (Ref<ignite::ScriptClass> sc = se->GetEntityClassByName(c.className))
+                        {
+                            auto &defsMap = sc->GetFields();
+                            auto *instMapPtr = sc->GetInstanceFieldsById(e.GetUUID());
+                            std::unordered_map<std::string, ignite::ScriptInstanceField> updated =
+                                instMapPtr ? *instMapPtr : sc->GetDefaultFields();
+                            for (const auto &[fn, fval] : j["fields"].items())
+                            {
+                                auto dit = defsMap.find(fn);
+                                if (dit == defsMap.end())
+                                    continue;
+                                ignite::ScriptInstanceField &slot = updated[fn];
+                                slot.field = dit->second;
+                                switch (dit->second.Type)
+                                {
+                                case ignite::ScriptFieldType::Bool:    slot.SetValue<bool>(fval.get<bool>()); break;
+                                case ignite::ScriptFieldType::Byte:    slot.SetValue<uint8_t>(static_cast<uint8_t>(fval.get<int>())); break;
+                                case ignite::ScriptFieldType::SByte:   slot.SetValue<int8_t>(static_cast<int8_t>(fval.get<int>())); break;
+                                case ignite::ScriptFieldType::Short:   slot.SetValue<int16_t>(static_cast<int16_t>(fval.get<int>())); break;
+                                case ignite::ScriptFieldType::UShort:  slot.SetValue<uint16_t>(static_cast<uint16_t>(fval.get<int>())); break;
+                                case ignite::ScriptFieldType::Int:
+                                case ignite::ScriptFieldType::Enum:    slot.SetValue<int32_t>(fval.get<int32_t>()); break;
+                                case ignite::ScriptFieldType::UInt:    slot.SetValue<uint32_t>(fval.get<uint32_t>()); break;
+                                case ignite::ScriptFieldType::Long:    slot.SetValue<int64_t>(fval.get<int64_t>()); break;
+                                case ignite::ScriptFieldType::ULong:
+                                case ignite::ScriptFieldType::Entity:
+                                case ignite::ScriptFieldType::Asset:   slot.SetValue<uint64_t>(fval.get<uint64_t>()); break;
+                                case ignite::ScriptFieldType::Float:   slot.SetValue<float>(fval.get<float>()); break;
+                                case ignite::ScriptFieldType::Double:  slot.SetValue<double>(fval.get<double>()); break;
+                                case ignite::ScriptFieldType::String:  slot.SetValue<std::string>(fval.get<std::string>()); break;
+                                case ignite::ScriptFieldType::Vector2:
+                                    if (fval.is_array() && fval.size() >= 2)
+                                        slot.SetValue<glm::vec2>({ fval[0].get<float>(), fval[1].get<float>() });
+                                    break;
+                                case ignite::ScriptFieldType::Vector3:
+                                    if (fval.is_array() && fval.size() >= 3)
+                                        slot.SetValue<glm::vec3>({ fval[0].get<float>(), fval[1].get<float>(), fval[2].get<float>() });
+                                    break;
+                                case ignite::ScriptFieldType::Vector4:
+                                case ignite::ScriptFieldType::Color:
+                                    if (fval.is_array() && fval.size() >= 4)
+                                        slot.SetValue<glm::vec4>({ fval[0].get<float>(), fval[1].get<float>(), fval[2].get<float>(), fval[3].get<float>() });
+                                    break;
+                                default: break;
+                                }
+                            }
+                            sc->InsertInstanceFields(e.GetUUID(), updated);
+                        }
+                    }
+                }
+            }
             break;
         case ignite::CompType_LuaScript:
-            if (e.HasComponent<ignite::LuaScriptComponent>() && j.contains("scriptHandle"))
-                e.GetComponent<ignite::LuaScriptComponent>().scriptHandle = ignite::AssetHandle(j["scriptHandle"].get<uint64_t>());
+            if (e.HasComponent<ignite::LuaScriptComponent>())
+            {
+                auto &c = e.GetComponent<ignite::LuaScriptComponent>();
+                if (j.contains("scriptHandle"))
+                {
+                    c.scriptHandle = ignite::AssetHandle(j["scriptHandle"].get<uint64_t>());
+                    if (c.scriptHandle == ignite::AssetHandle(0))
+                    {
+                        c.scriptPath.clear();
+                    }
+                    else if (auto *am = ignite::AssetManager::GetInstance())
+                    {
+                        const auto &meta = am->GetMetaData(c.scriptHandle);
+                        c.scriptPath = meta.filepath;
+                    }
+                }
+                if (j.contains("scriptPath") && j["scriptPath"].is_string())
+                {
+                    c.scriptPath = j["scriptPath"].get<std::string>();
+                }
+                if (j.contains("fields") && j["fields"].is_object())
+                {
+                    std::unordered_map<std::string, ignite::LuaFieldDesc> defsByName;
+                    std::filesystem::path absPath = c.scriptPath;
+                    if (!absPath.empty() && !absPath.is_absolute())
+                    {
+                        if (Ref<ignite::Project> proj = ignite::Project::GetActive())
+                        {
+                            auto pAsset = proj->GetAssetDirectory() / absPath;
+                            auto pProj = proj->GetDirectory() / absPath;
+                            if (std::filesystem::exists(pAsset)) absPath = pAsset;
+                            else if (std::filesystem::exists(pProj)) absPath = pProj;
+                        }
+                    }
+                    if (!absPath.empty() && std::filesystem::exists(absPath))
+                    {
+                        for (auto &d : ignite::lua::Script::GetOrInspectFields(absPath))
+                            defsByName[d.name] = d;
+                    }
+
+                    for (const auto &[fn, fval] : j["fields"].items())
+                    {
+                        ignite::ScriptFieldType ftype = ignite::ScriptFieldType::Invalid;
+                        auto dit = defsByName.find(fn);
+                        if (dit != defsByName.end())
+                            ftype = dit->second.type;
+                        else if (auto eit = c.fields.find(fn); eit != c.fields.end())
+                            ftype = eit->second.type;
+                        else if (fval.is_boolean()) ftype = ignite::ScriptFieldType::Bool;
+                        else if (fval.is_number_integer()) ftype = ignite::ScriptFieldType::Int;
+                        else if (fval.is_number_float()) ftype = ignite::ScriptFieldType::Float;
+                        else if (fval.is_string()) ftype = ignite::ScriptFieldType::String;
+
+                        ignite::LuaFieldValue val;
+                        switch (ftype)
+                        {
+                        case ignite::ScriptFieldType::Bool:   val = fval.get<bool>(); break;
+                        case ignite::ScriptFieldType::Int:    val = fval.get<int32_t>(); break;
+                        case ignite::ScriptFieldType::Float:  val = fval.get<float>(); break;
+                        case ignite::ScriptFieldType::String: val = fval.get<std::string>(); break;
+                        case ignite::ScriptFieldType::Vector2:
+                            if (fval.is_array() && fval.size() >= 2)
+                                val = glm::vec2(fval[0].get<float>(), fval[1].get<float>());
+                            break;
+                        case ignite::ScriptFieldType::Vector3:
+                            if (fval.is_array() && fval.size() >= 3)
+                                val = glm::vec3(fval[0].get<float>(), fval[1].get<float>(), fval[2].get<float>());
+                            break;
+                        case ignite::ScriptFieldType::Vector4:
+                        case ignite::ScriptFieldType::Color:
+                            if (fval.is_array() && fval.size() >= 4)
+                                val = glm::vec4(fval[0].get<float>(), fval[1].get<float>(), fval[2].get<float>(), fval[3].get<float>());
+                            break;
+                        case ignite::ScriptFieldType::Entity:
+                        case ignite::ScriptFieldType::Asset:
+                            val = fval.get<uint64_t>();
+                            break;
+                        case ignite::ScriptFieldType::Enum:
+                            if (fval.is_string()) val = fval.get<std::string>();
+                            else val = fval.get<int32_t>();
+                            break;
+                        default: break;
+                        }
+                        if (dit != defsByName.end())
+                            val = ignite::ClampLuaFieldValue(dit->second, val);
+                        if (ignite::IsLuaFieldValueCompatible(ftype, val))
+                        {
+                            c.fields[fn] = ignite::LuaSerializedField{ ftype, std::move(val) };
+                        }
+                    }
+                }
+            }
             break;
         case ignite::CompType_Terrain:
             if (e.HasComponent<ignite::TerrainComponent>())
@@ -5179,6 +5673,7 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("roughnessOverride")) c.roughnessOverride = j["roughnessOverride"].get<float>();
                 if (j.contains("metallicOverride")) c.metallicOverride = j["metallicOverride"].get<float>();
                 if (j.contains("angleFadeThreshold")) c.angleFadeThreshold = j["angleFadeThreshold"].get<float>();
+                if (j.contains("sortPriority")) c.sortPriority = j["sortPriority"].get<int32_t>();
                 if (j.contains("visible")) c.visible = j["visible"].get<bool>();
             }
             break;
@@ -5230,7 +5725,111 @@ IGN_API bool Ignite_Component_Action(uint64_t uuid, int componentType, const cha
     {
         return Ignite_GI_BakeReflectionProbes();
     }
+    if (componentType == ignite::CompType_NavMesh && e.HasComponent<ignite::NavMeshComponent>())
+    {
+        auto &nm = e.GetComponent<ignite::NavMeshComponent>();
+        if (act == "bake")
+        {
+            const bool ok = scene->BakeNavMesh(e);
+            if (ok) { scene->SetDirtyFlag(true); ignite::EditorHostLayer::BumpSceneRevision(); }
+            return ok;
+        }
+        if (act == "clear")
+        {
+            if (nm.navMesh) nm.navMesh->Clear();
+            scene->SetDirtyFlag(true);
+            ignite::EditorHostLayer::BumpSceneRevision();
+            return true;
+        }
+    }
+    if (componentType == ignite::CompType_Ragdoll && e.HasComponent<ignite::RagdollComponent>())
+    {
+        auto &rc = e.GetComponent<ignite::RagdollComponent>();
+        if (act == "auto_generate_bones")
+        {
+            if (!e.HasComponent<ignite::SkeletalMeshComponent>())
+            {
+                SetLastError("Ragdoll auto-generation requires a SkeletalMeshComponent.");
+                return false;
+            }
+            const auto &smc = e.GetComponent<ignite::SkeletalMeshComponent>();
+            auto *am = ignite::AssetManager::GetInstance();
+            if (!am || smc.handle == ignite::AssetHandle(0))
+            {
+                SetLastError("SkeletalMeshComponent has no mesh asset assigned.");
+                return false;
+            }
+            if (Ref<ignite::SkeletalMesh> mesh = am->GetAsset<ignite::SkeletalMesh>(smc.handle))
+            {
+                const ignite::AssetHandle skelHandle = mesh->GetSkeletonHandle();
+                if (skelHandle != ignite::AssetHandle(0))
+                {
+                    if (Ref<ignite::Skeleton> skeleton = am->GetAsset<ignite::Skeleton>(skelHandle))
+                    {
+                        rc.boneConfigs = ignite::RagdollInstance::AutoGenerateBoneConfigs(*skeleton, rc.totalMass);
+                        scene->SetDirtyFlag(true);
+                        ignite::EditorHostLayer::BumpSceneRevision();
+                        return true;
+                    }
+                }
+            }
+            SetLastError("Failed to resolve skeleton for Ragdoll auto-generation.");
+            return false;
+        }
+        if (act == "clear_bones")
+        {
+            rc.boneConfigs.clear();
+            scene->SetDirtyFlag(true);
+            ignite::EditorHostLayer::BumpSceneRevision();
+            return true;
+        }
+    }
+    if (componentType == ignite::CompType_Vehicle && e.HasComponent<ignite::VehicleComponent>())
+    {
+        auto &vc = e.GetComponent<ignite::VehicleComponent>();
+        if (act == "reset_default_wheels")
+        {
+            vc.desc = ignite::physics::VehicleDesc::DefaultFourWheel();
+            scene->SetDirtyFlag(true);
+            ignite::EditorHostLayer::BumpSceneRevision();
+            return true;
+        }
+        if (act == "add_wheel")
+        {
+            ignite::physics::WheelDesc w;
+            vc.desc.wheels.push_back(w);
+            scene->SetDirtyFlag(true);
+            ignite::EditorHostLayer::BumpSceneRevision();
+            return true;
+        }
+        if (act == "remove_wheel")
+        {
+            if (!vc.desc.wheels.empty())
+            {
+                vc.desc.wheels.pop_back();
+                scene->SetDirtyFlag(true);
+                ignite::EditorHostLayer::BumpSceneRevision();
+                return true;
+            }
+            return false;
+        }
+    }
     return false;
+}
+
+IGN_API const char *Ignite_Script_GetClassListJson()
+{
+    s_JsonResultBuffer = "[]";
+    if (ignite::ScriptEngine *se = ignite::ScriptEngine::GetInstance(); se && se->IsReady())
+    {
+        Json arr = Json::array();
+        for (const auto &cls : se->GetEntityScriptClassStorage())
+        {
+            arr.push_back(cls);
+        }
+        s_JsonResultBuffer = arr.dump();
+    }
+    return s_JsonResultBuffer.c_str();
 }
 
 // ======================================

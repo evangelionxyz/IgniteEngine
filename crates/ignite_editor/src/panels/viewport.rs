@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnimationExt, App, Bounds, Context, ElementId, EntityId, FocusHandle,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, SpringAnimation,
-    SpringConfig, Styled, Window, WindowsSharedSurface, div, prelude::*, px, surface,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, ScrollEvent,
+    Styled, Window, WindowsSharedSurface, div, prelude::*, px, surface,
 };
 
 use crate::engine::{EngineBridge, hierarchy_entity_order};
@@ -143,8 +143,12 @@ pub struct ViewportPanel {
     modal_blocking: Rc<Cell<bool>>,
     trigger_bounds: TriggerBoundsMap,
     last_bounds: Rc<RefCell<Bounds<Pixels>>>,
-    pending_resize: Rc<RefCell<Option<((u32, u32), Instant)>>>,
+    pending_camera_resize: Rc<RefCell<Option<(u32, u32)>>>,
+    applied_camera_size: Rc<Cell<(u32, u32)>>,
+    pending_texture_resize: Rc<RefCell<Option<((u32, u32), Instant)>>>,
     applied_size: Rc<RefCell<(u32, u32)>>,
+    last_surface_size: Rc<Cell<(u32, u32)>>,
+    was_resizing: Cell<bool>,
     last_scroll_delta: Rc<RefCell<(f32, f32)>>,
     right_down_pos: Rc<RefCell<Option<Point<Pixels>>>>,
     cam_drag: Rc<RefCell<Option<CamDragState>>>,
@@ -183,8 +187,12 @@ impl ViewportPanel {
             modal_blocking: Rc::new(Cell::new(false)),
             trigger_bounds: new_trigger_bounds_map(),
             last_bounds: Rc::new(RefCell::new(Bounds::default())),
-            pending_resize: Rc::new(RefCell::new(None)),
+            pending_camera_resize: Rc::new(RefCell::new(None)),
+            applied_camera_size: Rc::new(Cell::new((0, 0))),
+            pending_texture_resize: Rc::new(RefCell::new(None)),
             applied_size: Rc::new(RefCell::new((0, 0))),
+            last_surface_size: Rc::new(Cell::new((0, 0))),
+            was_resizing: Cell::new(false),
             last_scroll_delta: Rc::new(RefCell::new((0.0, 0.0))),
             right_down_pos: Rc::new(RefCell::new(None)),
             cam_drag: Rc::new(RefCell::new(None)),
@@ -334,30 +342,52 @@ impl ViewportPanel {
         self.held_nav_mask.set(mask);
     }
 
-    /// Returns a debounced viewport resize request when ready to apply.
-    pub fn take_ready_resize(
-        &self,
-        now: Instant,
-        is_dragging_splitter: bool,
-    ) -> Option<(u32, u32)> {
-        // Resizing the render target during every splitter frame is expensive and can churn
-        // shared surfaces. Wait until the layout has been still for 100 ms, and don't apply a
-        // pending size while either the viewport or a dock splitter is actively being resized.
-        if self.is_dragging_splitter || is_dragging_splitter {
-            return None;
-        }
-        let pending = *self.pending_resize.borrow();
-        if let Some((target_size, at)) = pending {
-            if now.duration_since(at) >= Duration::from_millis(100) {
-                *self.pending_resize.borrow_mut() = None;
-                let cur = *self.applied_size.borrow();
-                if target_size != cur {
-                    *self.applied_size.borrow_mut() = target_size;
-                    return Some(target_size);
-                }
-            }
+    /// Returns a live camera-projection resize immediately (even while dragging splitters or window borders).
+    pub fn take_camera_resize(&self) -> Option<(u32, u32)> {
+        let target = self.pending_camera_resize.borrow_mut().take()?;
+        if target != self.applied_camera_size.get() {
+            self.applied_camera_size.set(target);
+            return Some(target);
         }
         None
+    }
+
+    /// Defers GPU texture reallocation until mouse-up (or brief settle for non-drag discrete resizes).
+    pub fn take_texture_resize(
+        &self,
+        now: Instant,
+        is_actively_resizing: bool,
+    ) -> Option<(u32, u32)> {
+        let active = is_actively_resizing || self.is_dragging_splitter;
+        let prev = self.was_resizing.replace(active);
+        if active {
+            return None;
+        }
+        let pending = *self.pending_texture_resize.borrow();
+        let (target_size, changed_at) = pending?;
+        if !prev && now.duration_since(changed_at) < Duration::from_millis(32) {
+            return None;
+        }
+        *self.pending_texture_resize.borrow_mut() = None;
+        if target_size != self.last_surface_size.get() {
+            *self.applied_size.borrow_mut() = target_size;
+            return Some(target_size);
+        }
+        None
+    }
+
+    /// Queues a viewport layout size directly (useful for headless tests and programmatic updates).
+    pub fn queue_resize_for_test(&self, width: u32, height: u32, surface_size: (u32, u32)) {
+        let target = (width.max(1), height.max(1));
+        self.last_surface_size.set(surface_size);
+        if target != self.applied_camera_size.get() {
+            *self.pending_camera_resize.borrow_mut() = Some(target);
+        }
+        if target != surface_size {
+            *self.pending_texture_resize.borrow_mut() = Some((target, Instant::now()));
+        } else {
+            *self.pending_texture_resize.borrow_mut() = None;
+        }
     }
 
     fn local_coords(bounds: &Bounds<Pixels>, pos: Point<Pixels>) -> (f32, f32) {
@@ -557,7 +587,9 @@ impl ViewportPanel {
         }
 
         let last_bounds = self.last_bounds.clone();
-        let pending_resize = self.pending_resize.clone();
+        let pending_camera_resize = self.pending_camera_resize.clone();
+        let applied_camera_size = self.applied_camera_size.clone();
+        let pending_texture_resize = self.pending_texture_resize.clone();
         let applied_size = self.applied_size.clone();
         let collapsed = self.is_hud_gizmo_collapsed;
 
@@ -598,9 +630,13 @@ impl ViewportPanel {
         } else {
             (engine_vp_w.max(1), engine_vp_h.max(1))
         };
+        self.last_surface_size.set((vp_w, vp_h));
 
         let shared_surface_view: gpui::AnyElement = if let Some(shared) = shared_surface {
-            surface(shared).size_full().into_any_element()
+            surface(shared)
+                .object_fit(ObjectFit::Fill)
+                .size_full()
+                .into_any_element()
         } else {
             div()
                 .size_full()
@@ -952,21 +988,24 @@ impl ViewportPanel {
                         let phys_h = (f32::from(bounds.size.height) * scale_factor)
                             .round()
                             .max(64.0) as u32;
-                        if phys_w != vp_w || phys_h != vp_h {
-                            let target = (phys_w, phys_h);
-                            if target != *applied_size.borrow() {
-                                let mut pending = pending_resize.borrow_mut();
-                                let needs_update = pending
-                                    .as_ref()
-                                    .map(|(sz, _)| *sz != target)
-                                    .unwrap_or(true);
-                                if needs_update {
-                                    *pending = Some((target, Instant::now()));
-                                }
+                        let target = (phys_w, phys_h);
+                        // Path 1: Camera projection updates live on every frame.
+                        if target != applied_camera_size.get() {
+                            *pending_camera_resize.borrow_mut() = Some(target);
+                        }
+                        // Path 2: GPU texture reallocation waits for mouse-up / settle.
+                        if target != (vp_w, vp_h) {
+                            let mut pending = pending_texture_resize.borrow_mut();
+                            let needs_update = pending
+                                .as_ref()
+                                .map(|(sz, _)| *sz != target)
+                                .unwrap_or(true);
+                            if needs_update {
+                                *pending = Some((target, Instant::now()));
                             }
                         } else {
-                            *pending_resize.borrow_mut() = None;
-                            *applied_size.borrow_mut() = (phys_w, phys_h);
+                            *pending_texture_resize.borrow_mut() = None;
+                            *applied_size.borrow_mut() = target;
                         }
                     },
                 )
@@ -1180,8 +1219,10 @@ impl ViewportPanel {
                     )
                     .with_spring(
                         "gizmo-button-container",
-                        SpringAnimation::new(SpringConfig::new(320.0, 35.0, 1.0))
-                            .to(if collapsed { 32.0 } else { 496.0 }),
+                        crate::ui::motion::spring_to(
+                            crate::ui::motion::SPRING_SNAPPY,
+                            if collapsed { 32.0_f32 } else { 496.0_f32 },
+                        ),
                         |button, width| button.w(px(width)),
                     ),
             )

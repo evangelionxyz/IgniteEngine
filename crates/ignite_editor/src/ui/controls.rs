@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, AnyElement, App, IntoElement, MouseButton, ParentElement, Point, SpringAnimation,
-    SpringConfig, Styled, Window, div, prelude::*, px,
+    AnimationExt, AnyElement, App, IntoElement, MouseButton, ParentElement, Point, Styled, Window,
+    div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, lucide_icon};
@@ -218,11 +218,10 @@ pub fn ui_checkbox(
                 .justify_center()
                 .with_spring(
                     "checkbox-check-reveal",
-                    SpringAnimation::new(SpringConfig::new(320.0, 35.0, 1.0)).to(if checked {
-                        1.0
-                    } else {
-                        0.0
-                    }),
+                    crate::ui::motion::spring_to(
+                        crate::ui::motion::SPRING_SNAPPY,
+                        if checked { 1.0 } else { 0.0 },
+                    ),
                     |icon, opacity| icon.opacity(opacity),
                 )
                 .child(lucide_icon(Icon::Check, 11.0, PRIMARY_FG)),
@@ -259,11 +258,10 @@ pub fn ui_switch(
                 .bg(c(if checked { PRIMARY_FG } else { TEXT_SECONDARY }))
                 .with_spring(
                     "switch-knob-position",
-                    SpringAnimation::new(SpringConfig::new(320.0, 35.0, 1.0)).to(px(if checked {
-                        14.0
-                    } else {
-                        0.0
-                    })),
+                    crate::ui::motion::spring_to(
+                        crate::ui::motion::SPRING_SNAPPY,
+                        px(if checked { 14.0 } else { 0.0 }),
+                    ),
                     |knob, offset| knob.ml(offset),
                 ),
         )
@@ -433,8 +431,11 @@ pub fn collapsible_card(
                     .child(body)
                     .with_animation(
                         (id, "collapsible-card-body"),
-                        crate::ui::surface_entrance_animation(),
-                        |body, progress| body.opacity(progress).top(px(4.0 * (1.0 - progress))),
+                        crate::ui::motion::panel_entrance_animation(),
+                        |body, progress| {
+                            body.opacity(progress.clamp(0.0, 1.0))
+                                .top(px(5.0 * (1.0 - progress)))
+                        },
                     ),
             )
         })

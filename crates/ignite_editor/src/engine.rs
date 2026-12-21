@@ -16,6 +16,7 @@ use gpui::WindowsSharedSurface;
 use ignite_engine_sys::*;
 use serde::Deserialize;
 
+use crate::mock_engine::MockEngineState;
 use crate::selection::SelectionState;
 
 #[derive(Clone, Debug)]
@@ -220,6 +221,7 @@ pub fn comp_type_from_str(kind: &str) -> Option<i32> {
 pub const ADDABLE_COMPONENTS: &[(&str, &str, i32)] = &[
     // Core & Rendering
     ("Rendering", "Core", 2),
+    ("Arrow", "Core", 3),
     ("Camera", "Camera", 5),
     ("Widget", "UI", 6),
     // Lighting & Environment
@@ -428,6 +430,8 @@ pub struct EngineBridge {
     pub nav_mode: i32,
     pub viewport_width: u32,
     pub viewport_height: u32,
+    pub camera_width: u32,
+    pub camera_height: u32,
     pub fps: f32,
     frame_count: u32,
     fps_accum: f32,
@@ -435,6 +439,7 @@ pub struct EngineBridge {
     thumb_scratch: RefCell<Vec<u8>>,
     component_cache_epoch: Cell<u64>,
     hierarchy_dirty: Cell<bool>,
+    mock: Option<RefCell<MockEngineState>>,
 }
 
 impl EngineBridge {
@@ -504,6 +509,8 @@ impl EngineBridge {
             },
             viewport_width: width.max(1),
             viewport_height: height.max(1),
+            camera_width: width.max(1),
+            camera_height: height.max(1),
             fps: 0.0,
             frame_count: 0,
             fps_accum: 0.0,
@@ -511,7 +518,52 @@ impl EngineBridge {
             thumb_scratch: RefCell::new(Vec::new()),
             component_cache_epoch: Cell::new(0),
             hierarchy_dirty: Cell::new(false),
+            mock: None,
         }
+    }
+
+    /// Creates a headless mock-backed `EngineBridge` for `#[gpui::test]` suites.
+    ///
+    /// No native C++ engine, Vulkan device, or SDL3 window is initialized.
+    pub fn new_mock(state: MockEngineState) -> Self {
+        let (_tx, rx) = unbounded();
+        let assets = state.assets.clone();
+        let mut cache = AssetRegistryCache::default();
+        cache.populate_from_entries(assets, state.scene_revision);
+        Self {
+            initialized: false,
+            rx,
+            logs: VecDeque::from(state.logs.clone()),
+            logs_revision: 0,
+            selected_entity: None,
+            selection: SelectionState::default(),
+            gizmo_op: 0,
+            gizmo_mode: 0,
+            snap_enabled: true,
+            nav_mode: 1,
+            viewport_width: 1280,
+            viewport_height: 720,
+            camera_width: 1280,
+            camera_height: 720,
+            fps: 60.0,
+            frame_count: 0,
+            fps_accum: 0.0,
+            asset_registry_cache: RefCell::new(cache),
+            thumb_scratch: RefCell::new(Vec::new()),
+            component_cache_epoch: Cell::new(0),
+            hierarchy_dirty: Cell::new(false),
+            mock: Some(RefCell::new(state)),
+        }
+    }
+
+    /// Borrows the attached mock engine state when running in headless test mode.
+    pub fn mock_state(&self) -> Option<std::cell::Ref<'_, MockEngineState>> {
+        self.mock.as_ref().map(|m| m.borrow())
+    }
+
+    /// Mutably borrows the attached mock engine state when running in headless test mode.
+    pub fn mock_state_mut(&self) -> Option<std::cell::RefMut<'_, MockEngineState>> {
+        self.mock.as_ref().map(|m| m.borrow_mut())
     }
 
     /// Reports whether the native engine initialized successfully and is active.
@@ -526,6 +578,9 @@ impl EngineBridge {
 
     /// Returns the active scene's change revision, or zero when unavailable.
     pub fn scene_revision(&self) -> u64 {
+        if let Some(m) = &self.mock {
+            return m.borrow().scene_revision;
+        }
         if !self.initialized {
             return 0;
         }
@@ -692,6 +747,10 @@ impl EngineBridge {
         let surface = if unsafe { Ignite_Viewport_GetSharedSurfaceInfo(&mut info) }
             && !info.sharedTextureHandle.is_null()
         {
+            if info.width > 0 && info.height > 0 {
+                self.viewport_width = info.width;
+                self.viewport_height = info.height;
+            }
             Some(WindowsSharedSurface {
                 texture_handle: info.sharedTextureHandle as usize,
                 fence_handle: info.sharedFenceHandle as usize,
@@ -714,10 +773,26 @@ impl EngineBridge {
         }
     }
 
+    /// Updates only the editor camera projection aspect ratio without reallocating GPU textures.
+    pub fn resize_camera(&mut self, width: u32, height: u32) {
+        let w = width.max(1);
+        let h = height.max(1);
+        if self.camera_width == w && self.camera_height == h {
+            return;
+        }
+        self.camera_width = w;
+        self.camera_height = h;
+        if self.initialized {
+            unsafe { Ignite_ResizeCamera(w, h) };
+        }
+    }
+
     /// Resizes the offscreen viewport, clamping each dimension to at least one.
     pub fn resize(&mut self, width: u32, height: u32) {
         let w = width.max(1);
         let h = height.max(1);
+        self.camera_width = w;
+        self.camera_height = h;
         if !self.initialized || (self.viewport_width == w && self.viewport_height == h) {
             return;
         }
@@ -742,11 +817,22 @@ impl EngineBridge {
     // ---- Project ----
     /// Reports whether a project is currently open.
     pub fn project_is_open(&self) -> bool {
+        if let Some(m) = &self.mock {
+            return m.borrow().project_open;
+        }
         self.initialized && unsafe { Ignite_Project_IsOpen() }
     }
 
     /// Returns the active project name, if a project is open.
     pub fn project_name(&self) -> Option<String> {
+        if let Some(m) = &self.mock {
+            let st = m.borrow();
+            return if st.project_open {
+                st.project_name.clone()
+            } else {
+                None
+            };
+        }
         if !self.project_is_open() {
             return None;
         }
@@ -755,6 +841,14 @@ impl EngineBridge {
 
     /// Returns the active project root directory.
     pub fn project_directory(&self) -> Option<String> {
+        if let Some(m) = &self.mock {
+            let st = m.borrow();
+            return if st.project_open {
+                st.project_dir.clone()
+            } else {
+                None
+            };
+        }
         if !self.project_is_open() {
             return None;
         }
@@ -763,6 +857,14 @@ impl EngineBridge {
 
     /// Returns the active project's asset directory.
     pub fn project_asset_directory(&self) -> Option<String> {
+        if let Some(m) = &self.mock {
+            let st = m.borrow();
+            return if st.project_open {
+                st.project_asset_dir.clone()
+            } else {
+                None
+            };
+        }
         if !self.project_is_open() {
             return None;
         }
@@ -905,6 +1007,9 @@ impl EngineBridge {
 
     /// Returns the current scene hierarchy as a recursive node tree.
     pub fn scene_hierarchy(&self) -> Vec<HierarchyNodeJson> {
+        if let Some(m) = &self.mock {
+            return m.borrow().hierarchy.clone();
+        }
         if !self.initialized {
             return Vec::new();
         }
@@ -1131,6 +1236,13 @@ impl EngineBridge {
 
     /// Changes an entity's display name.
     pub fn rename_entity(&self, uuid: u64, name: &str) -> bool {
+        if let Some(m) = &self.mock {
+            let ok = m.borrow_mut().rename_entity(uuid, name);
+            if ok {
+                self.mark_hierarchy_dirty();
+            }
+            return ok;
+        }
         let Ok(c_name) = CString::new(name) else {
             return false;
         };
@@ -1143,6 +1255,13 @@ impl EngineBridge {
 
     /// Enables or disables an entity in the active scene.
     pub fn set_entity_active(&self, uuid: u64, active: bool) -> bool {
+        if let Some(m) = &self.mock {
+            let ok = m.borrow_mut().set_entity_active(uuid, active);
+            if ok {
+                self.mark_hierarchy_dirty();
+            }
+            return ok;
+        }
         let ok = self.initialized && unsafe { Ignite_Entity_SetActive(uuid, active) };
         if ok {
             self.mark_hierarchy_dirty();
@@ -1152,6 +1271,18 @@ impl EngineBridge {
 
     /// Adds a native component type to an entity.
     pub fn add_component(&self, uuid: u64, comp_type: i32) -> bool {
+        if let Some(m) = &self.mock {
+            let mut st = m.borrow_mut();
+            let inserted = st
+                .components
+                .entry((uuid, comp_type))
+                .or_insert_with(|| serde_json::json!({}));
+            let _ = inserted;
+            st.scene_revision = st.scene_revision.wrapping_add(1);
+            self.bump_component_cache_epoch();
+            self.mark_hierarchy_dirty();
+            return true;
+        }
         let ok = self.initialized && unsafe { Ignite_Entity_AddComponent(uuid, comp_type) };
         if ok {
             self.bump_component_cache_epoch();
@@ -1162,6 +1293,16 @@ impl EngineBridge {
 
     /// Removes a native component type from an entity.
     pub fn remove_component(&self, uuid: u64, comp_type: i32) -> bool {
+        if let Some(m) = &self.mock {
+            let mut st = m.borrow_mut();
+            let ok = st.components.remove(&(uuid, comp_type)).is_some();
+            if ok {
+                st.scene_revision = st.scene_revision.wrapping_add(1);
+                self.bump_component_cache_epoch();
+                self.mark_hierarchy_dirty();
+            }
+            return ok;
+        }
         let ok = self.initialized && unsafe { Ignite_Entity_RemoveComponent(uuid, comp_type) };
         if ok {
             self.bump_component_cache_epoch();
@@ -1608,6 +1749,9 @@ impl EngineBridge {
 
     /// Returns the most recent backend validation or error message, if any.
     pub fn last_error(&self) -> String {
+        if let Some(m) = &self.mock {
+            return m.borrow().last_error.clone();
+        }
         unsafe { cstr_to_string(Ignite_GetLastError()).unwrap_or_default() }
     }
 
@@ -1991,6 +2135,13 @@ impl EngineBridge {
         }
     }
 
+    /// Updates only the game viewport camera projection without reallocating GPU textures.
+    pub fn game_viewport_resize_camera(&self, width: u32, height: u32) {
+        if self.initialized {
+            unsafe { Ignite_GameViewport_ResizeCamera(width.max(32), height.max(32)) };
+        }
+    }
+
     /// Returns the shared render surface for the game viewport, if available.
     pub fn game_viewport_shared_surface(&self) -> Option<WindowsSharedSurface> {
         if !self.initialized {
@@ -2135,6 +2286,15 @@ impl EngineBridge {
 
     /// Refreshes the editor cache when the native asset registry changes.
     pub fn sync_asset_registry_if_revision_changed(&self) -> bool {
+        if let Some(m) = &self.mock {
+            let revision = m.borrow().scene_revision;
+            let mut cache = self.asset_registry_cache.borrow_mut();
+            if !cache.valid || cache.last_revision != revision {
+                cache.valid = false;
+                return true;
+            }
+            return false;
+        }
         if !self.initialized {
             return false;
         }
@@ -2150,6 +2310,13 @@ impl EngineBridge {
 
     fn ensure_asset_registry_cache(&self) {
         if self.asset_registry_cache.borrow().valid {
+            return;
+        }
+        if let Some(m) = &self.mock {
+            let st = m.borrow();
+            self.asset_registry_cache
+                .borrow_mut()
+                .populate_from_entries(st.assets.clone(), st.scene_revision);
             return;
         }
         let (revision, entries) = if self.initialized {
@@ -2513,11 +2680,22 @@ impl EngineBridge {
 
     /// Reports whether an entity has a component of the requested native type.
     pub fn has_component(&self, uuid: u64, comp_type: i32) -> bool {
+        if let Some(m) = &self.mock {
+            return m.borrow().components.contains_key(&(uuid, comp_type));
+        }
         self.initialized && unsafe { Ignite_Entity_HasComponent(uuid, comp_type) }
     }
 
     /// Reads an entity component's editable state as JSON.
     pub fn component_get_json(&self, uuid: u64, comp_type: i32) -> serde_json::Value {
+        if let Some(m) = &self.mock {
+            return m
+                .borrow()
+                .components
+                .get(&(uuid, comp_type))
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+        }
         cstr_to_string(unsafe { Ignite_Component_GetJson(uuid, comp_type) })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
@@ -2525,6 +2703,16 @@ impl EngineBridge {
 
     /// Replaces editable component state from a JSON value.
     pub fn component_set_json(&self, uuid: u64, comp_type: i32, value: &serde_json::Value) -> bool {
+        if let Some(m) = &self.mock {
+            let ok = m
+                .borrow_mut()
+                .merge_component_json(uuid, comp_type, value);
+            if ok {
+                self.bump_component_cache_epoch();
+                self.mark_hierarchy_dirty();
+            }
+            return ok;
+        }
         let Ok(c_json) = CString::new(value.to_string()) else {
             return false;
         };
@@ -2545,6 +2733,13 @@ impl EngineBridge {
         action: &str,
         arg: &serde_json::Value,
     ) -> bool {
+        if let Some(m) = &self.mock {
+            m.borrow_mut()
+                .recorded_actions
+                .push((uuid, comp_type, action.to_string(), arg.clone()));
+            self.bump_component_cache_epoch();
+            return true;
+        }
         let Ok(c_act) = CString::new(action) else {
             return false;
         };
@@ -2557,6 +2752,19 @@ impl EngineBridge {
             self.bump_component_cache_epoch();
         }
         ok
+    }
+
+    /// Returns the list of discovered C# entity script class names.
+    pub fn script_class_list(&self) -> Vec<String> {
+        if let Some(m) = &self.mock {
+            return m.borrow().script_classes.clone();
+        }
+        if !self.initialized {
+            return Vec::new();
+        }
+        cstr_to_string(unsafe { Ignite_Script_GetClassListJson() })
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default()
     }
 
     // ======================================

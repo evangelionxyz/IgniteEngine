@@ -3707,6 +3707,11 @@ namespace ignite
     {
     }
 
+    template<>
+    IGN_API void Scene::OnComponentAdded<ArrowComponent>(Entity entity, ArrowComponent &comp)
+    {
+    }
+
     std::vector<UUID> Scene::MergeSubScene(const Ref<Scene> &subScene, UUID cellId)
     {
         std::vector<UUID> mounted;

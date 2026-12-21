@@ -164,8 +164,8 @@ pub fn render_modal(
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .with_animation(
             "modal-backdrop-enter",
-            crate::ui::surface_entrance_animation(),
-            |backdrop, progress| backdrop.opacity(progress),
+            crate::ui::motion::backdrop_fade_animation(),
+            |backdrop, progress| backdrop.opacity(progress.clamp(0.0, 1.0)),
         )
         .child(
             div()
@@ -185,8 +185,12 @@ pub fn render_modal(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .with_animation(
                     "modal-dialog-enter",
-                    crate::ui::surface_entrance_animation(),
-                    |dialog, progress| dialog.opacity(progress).top(px(8.0 * (1.0 - progress))),
+                    crate::ui::motion::popup_entrance_animation(),
+                    |dialog, progress| {
+                        dialog
+                            .opacity(progress.clamp(0.0, 1.0))
+                            .top(px(10.0 * (1.0 - progress)))
+                    },
                 )
                 .child(
                     div()

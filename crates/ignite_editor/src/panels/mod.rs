@@ -5,6 +5,7 @@ pub mod asset_importer;
 pub mod asset_registry;
 pub mod console;
 pub mod content_browser;
+pub mod export_panel;
 pub mod game_viewport;
 pub mod hierarchy;
 pub mod inspector;

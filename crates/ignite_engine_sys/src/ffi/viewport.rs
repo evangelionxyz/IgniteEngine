@@ -124,8 +124,11 @@ unsafe extern "C" {
     /// Sets whether the game viewport is active.
     pub fn Ignite_GameViewport_SetActive(active: bool);
 
-    /// Resizes the game viewport.
+    /// Resizes the game viewport (GPU textures + camera projection).
     pub fn Ignite_GameViewport_Resize(width: u32, height: u32);
+
+    /// Updates only the game viewport camera projection aspect ratio without reallocating GPU textures.
+    pub fn Ignite_GameViewport_ResizeCamera(width: u32, height: u32);
 
     /// Writes game viewport shared-surface metadata to `out_info`.
     /// `out_info` must point to writable `IgniteSharedSurfaceInfo` storage.

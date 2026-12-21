@@ -21,7 +21,7 @@ use crate::engine::{
 };
 use crate::panels::asset_editors::AssetEditorPanel;
 use crate::panels::inspector_components::{
-    ALL_INSPECTABLE_COMPONENTS, render_extended_component_body,
+    ALL_INSPECTABLE_COMPONENTS, TextInputMap, render_extended_component_body,
 };
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{
@@ -94,6 +94,7 @@ pub struct InspectorPanel {
     cached_ext_json: Rc<RefCell<HashMap<(u64, i32), Value>>>,
     cached_asset_meta: RefCell<Option<(PathBuf, String)>>,
     asset_details_path: Rc<RefCell<Option<PathBuf>>>,
+    text_inputs: TextInputMap,
 }
 
 impl InspectorPanel {
@@ -126,6 +127,7 @@ impl InspectorPanel {
             cached_ext_json: Rc::new(RefCell::new(HashMap::new())),
             cached_asset_meta: RefCell::new(None),
             asset_details_path: Rc::new(RefCell::new(None)),
+            text_inputs: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
@@ -195,6 +197,9 @@ impl InspectorPanel {
         }
         if let Some((_, num_ent)) = &*self.numeric_editor.borrow() {
             out.push(num_ent.read(cx).focus_handle.clone());
+        }
+        for (_, ent) in self.text_inputs.borrow().values() {
+            out.push(ent.read(cx).focus_handle.clone());
         }
         out
     }
@@ -1037,7 +1042,7 @@ impl InspectorPanel {
         uuid: u64,
         idx: usize,
         comp: &Value,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let comp_type = comp
@@ -1078,7 +1083,7 @@ impl InspectorPanel {
             div()
                 .flex()
                 .flex_col()
-                .child(self.render_component_body(uuid, comp_type, &component_state, cx))
+                .child(self.render_component_body(uuid, comp_type, &component_state, window, cx))
                 .into_any_element()
         };
 
@@ -1146,6 +1151,7 @@ impl InspectorPanel {
         uuid: u64,
         comp_type: &str,
         comp: &Value,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match comp_type {
@@ -2302,12 +2308,16 @@ impl InspectorPanel {
             }
             "Rigidbody" => {
                 let body_type = json_i32(comp, "bodyType", 0).clamp(0, 2);
+                let motion_quality = json_i32(comp, "motionQuality", 0).clamp(0, 1);
                 let mass = json_f32(comp, "mass", 1.0);
+                let grav_factor = json_f32(comp, "gravityFactor", 1.0);
                 let lin_d = json_f32(comp, "linearDamping", 0.05);
                 let ang_d = json_f32(comp, "angularDamping", 0.05);
                 let fric = json_f32(comp, "friction", 0.5);
                 let rest = json_f32(comp, "restitution", 0.0);
                 let grav = json_bool(comp, "useGravity", true);
+                let is_sensor = json_bool(comp, "isSensor", false);
+                let allow_sleep = json_bool(comp, "allowSleeping", true);
                 let eng = self.engine.clone();
                 div()
                     .flex()
@@ -2328,6 +2338,24 @@ impl InspectorPanel {
                             }
                         },
                     ))
+                    .child(self.dropdown_row(
+                        uuid,
+                        "Motion Quality",
+                        "rb_mq",
+                        &["Discrete", "LinearCast"],
+                        motion_quality as usize,
+                        {
+                            let eng = eng.clone();
+                            move |idx, _cx| {
+                                patch_component(
+                                    &eng,
+                                    uuid,
+                                    17,
+                                    serde_json::json!({ "motionQuality": idx as i32 }),
+                                );
+                            }
+                        },
+                    ))
                     .child(self.float_row(uuid, "Mass", "rb_m", mass, 0.1, cx, {
                         let eng = eng.clone();
                         move |v| {
@@ -2343,6 +2371,25 @@ impl InspectorPanel {
                             );
                         }
                     }))
+                    .child(self.float_row(
+                        uuid,
+                        "Gravity Factor",
+                        "rb_gf",
+                        grav_factor,
+                        0.05,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                patch_component(
+                                    &eng,
+                                    uuid,
+                                    17,
+                                    serde_json::json!({ "gravityFactor": v }),
+                                );
+                            }
+                        },
+                    ))
                     .child(self.float_row(uuid, "Friction", "rb_f", fric, 0.02, cx, {
                         let eng = eng.clone();
                         move |v| {
@@ -2380,6 +2427,23 @@ impl InspectorPanel {
                         move |b| {
                             eng.borrow()
                                 .set_rigidbody(uuid, body_type, mass, lin_d, ang_d, fric, rest, b);
+                        }
+                    }))
+                    .child(self.bool_row("Is Sensor", "rb_sen", is_sensor, {
+                        let eng = eng.clone();
+                        move |b| {
+                            patch_component(&eng, uuid, 17, serde_json::json!({ "isSensor": b }));
+                        }
+                    }))
+                    .child(self.bool_row("Allow Sleeping", "rb_slp", allow_sleep, {
+                        let eng = eng.clone();
+                        move |b| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                17,
+                                serde_json::json!({ "allowSleeping": b }),
+                            );
                         }
                     }))
                     .into_any_element()
@@ -2725,8 +2789,21 @@ impl InspectorPanel {
                 let pan = json_f32(comp, "pan", 0.0);
                 let play_on_start = json_bool(comp, "playOnStart", false);
                 let loop_audio = json_bool(comp, "loop", false);
+                let spatial = json_bool(comp, "spatial", false);
+                let min_dist = json_f32(comp, "minDistance", 1.0);
+                let max_dist = json_f32(comp, "maxDistance", 50.0);
+                let rolloff = json_i32(comp, "rolloffMode", 0).clamp(0, 3) as usize;
+                let mixer_bus = comp
+                    .get("mixerBus")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("SFX")
+                    .to_string();
+                let occlusion = json_bool(comp, "enableOcclusion", false);
+                let occ_str = json_f32(comp, "occlusionStrength", 0.65);
+                let occ_smooth = json_f32(comp, "occlusionSmoothSpeed", 8.0);
                 let eng = self.engine.clone();
                 let eng_h = self.engine.clone();
+                let eng_bus = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
@@ -2790,6 +2867,98 @@ impl InspectorPanel {
                                 pan,
                                 play_on_start,
                                 b,
+                            );
+                        }
+                    }))
+                    .child(crate::panels::inspector_components::text_row(
+                        &self.text_inputs,
+                        format!("{uuid}-au-bus"),
+                        "Mixer Bus",
+                        &mixer_bus,
+                        "SFX",
+                        window,
+                        cx,
+                        move |next, cx| {
+                            patch_component(&eng_bus, uuid, 23, serde_json::json!({ "mixerBus": next }));
+                            notify_editor_views(EditorViewKind::Inspector, cx);
+                        },
+                    ))
+                    .child(self.bool_row("Spatial (3D)", "au_sp", spatial, {
+                        let eng = eng.clone();
+                        move |b| {
+                            patch_component(&eng, uuid, 23, serde_json::json!({ "spatial": b }));
+                        }
+                    }))
+                    .child(self.dropdown_row(
+                        uuid,
+                        "Rolloff Mode",
+                        "au_rm",
+                        &["Inverse", "Linear", "LinearSq", "InvTaper"],
+                        rolloff,
+                        {
+                            let eng = eng.clone();
+                            move |idx, _cx| {
+                                patch_component(
+                                    &eng,
+                                    uuid,
+                                    23,
+                                    serde_json::json!({ "rolloffMode": idx as i32 }),
+                                );
+                            }
+                        },
+                    ))
+                    .child(self.float_row(uuid, "Min Distance", "au_mind", min_dist, 0.2, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                23,
+                                serde_json::json!({ "minDistance": v.max(0.01) }),
+                            );
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Max Distance", "au_maxd", max_dist, 1.0, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                23,
+                                serde_json::json!({ "maxDistance": v.max(min_dist) }),
+                            );
+                        }
+                    }))
+                    .child(self.bool_row("Occlusion", "au_occ", occlusion, {
+                        let eng = eng.clone();
+                        move |b| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                23,
+                                serde_json::json!({ "enableOcclusion": b }),
+                            );
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Occ Strength", "au_occs", occ_str, 0.05, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                23,
+                                serde_json::json!({ "occlusionStrength": v.clamp(0.0, 1.0) }),
+                            );
+                        }
+                    }))
+                    .child(self.float_row(uuid, "Occ Smooth", "au_occsm", occ_smooth, 0.5, cx, {
+                        let eng = eng.clone();
+                        move |v| {
+                            patch_component(
+                                &eng,
+                                uuid,
+                                23,
+                                serde_json::json!({ "occlusionSmoothSpeed": v.max(0.0) }),
                             );
                         }
                     }))
@@ -3342,51 +3511,18 @@ impl InspectorPanel {
                     .children(sections)
                     .into_any_element()
             }
-            "LuaScript" => {
-                let script_h = comp
-                    .get("scriptHandle")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                let eng_s = self.engine.clone();
-                let mut rows = vec![crate::ui::asset_slot::ui_asset_slot(
-                    format!("{uuid}-lua-scr"),
-                    "Lua Script",
-                    script_h,
-                    &["LuaScript"],
-                    true,
-                    &self.engine,
-                    &self.overlay,
-                    move |h, _| {
-                        eng_s.borrow().component_set_json(
-                            uuid,
-                            36,
-                            &serde_json::json!({ "scriptHandle": h }),
-                        );
-                    },
-                )];
-                if let Some(fields) = comp.get("fields").and_then(|f| f.as_object()) {
-                    for (k, v) in fields {
-                        let val_str = v
-                            .get("value")
-                            .map(|val| val.to_string())
-                            .unwrap_or_else(|| "null".to_string());
-                        rows.push(kv_row(k.clone(), val_str));
-                    }
-                }
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(rows)
-                    .into_any_element()
-            }
             _ => {
+                let hierarchy = self.hierarchy_cache.borrow();
                 if let Some(ext) = render_extended_component_body(
                     &self.engine,
                     &self.overlay,
                     &self.cached_ext_json,
+                    &self.text_inputs,
+                    &hierarchy,
                     uuid,
                     comp_type,
+                    window,
+                    cx,
                 ) {
                     return ext;
                 }
@@ -3909,6 +4045,7 @@ fn component_icon_and_accent(comp_type: &str) -> (Icon, u32) {
         "DirectionalLight" | "PointLight" | "SpotLight" | "PointLight2D" | "IrradianceVolume"
         | "ReflectionProbe" => (Icon::Sun, STATUS_WARNING),
         "StaticMesh" | "Decal" => (Icon::Box, ACCENT_STATIC_MESH),
+        "Arrow" => (Icon::Navigation, ACCENT_CAMERA),
         "SkeletalMesh" => (Icon::Box, ACCENT_SKELETAL_MESH),
         "Sprite2D" | "Circle2D" | "Animator2D" => (Icon::Image, ACCENT_MATERIAL),
         "Rigidbody"

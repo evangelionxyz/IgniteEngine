@@ -245,11 +245,11 @@ pub fn render_anchored_popover_frame(
         })
         .with_animation(
             "anchored-popover-enter",
-            crate::ui::surface_entrance_animation(),
+            crate::ui::motion::popup_entrance_animation(),
             move |popover, progress| {
                 popover
-                    .opacity(progress)
-                    .top(origin.y + px(6.0 * (1.0 - progress)))
+                    .opacity(progress.clamp(0.0, 1.0))
+                    .top(origin.y + px(8.0 * (1.0 - progress)))
             },
         )
         .child(content)

@@ -2,9 +2,13 @@
 
 //! Dock tree model and operations for arranging panels and tab groups.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ui::icons::Icon;
+use crate::ui::sidebar_dock::{SidebarDockConfig, SidebarEdge, SidebarEdgeState};
+use crate::ui::stage::{EditorStage, StageRailSide};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// Stable identifier for a built-in or asset-specific editor panel.
@@ -19,6 +23,7 @@ pub enum PanelId {
     Network,
     AssetRegistry,
     AnimTimeline,
+    Export,
     AssetEditor(u64),
 }
 
@@ -38,6 +43,7 @@ impl PanelId {
             PanelId::Network => "Network".to_string(),
             PanelId::AssetRegistry => "Asset Registry".to_string(),
             PanelId::AnimTimeline => "Animation Timeline".to_string(),
+            PanelId::Export => "Game Export".to_string(),
             PanelId::AssetEditor(h) => format!("Asset {h:x}"),
         }
     }
@@ -55,6 +61,7 @@ impl PanelId {
             PanelId::Network => Icon::Radio,
             PanelId::AssetRegistry => Icon::Package,
             PanelId::AnimTimeline => Icon::Film,
+            PanelId::Export => Icon::Package,
             PanelId::AssetEditor(_) => Icon::SquarePen,
         }
     }
@@ -88,10 +95,12 @@ pub enum DockDropZone {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// Destination group or root edge for a dock-and-drop operation.
+/// Destination group, root edge, or sidebar edge for a dock-and-drop operation.
 pub enum DockDropTarget {
     Group(u64, DockDropZone),
     Root(DockDropZone),
+    /// Dock into one of the Left, Right, or Bottom collapsible sidebars.
+    Sidebar(SidebarEdge),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,14 +134,17 @@ pub enum DockNode {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-/// Named dock tree representing one editor workspace.
+/// Named dock tree and sidebar configuration representing one editor workspace/stage.
 pub struct WorkspaceLayout {
     pub name: String,
     pub root: DockNode,
+    #[serde(default)]
+    pub sidebars: SidebarDockConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-/// Persistable editor window geometry and collection of named workspaces.
+#[serde(default)]
+/// Persistable editor window geometry, stage rail settings, and workspace layouts.
 pub struct EditorLayoutConfig {
     pub version: u32,
     pub window_x: Option<f32>,
@@ -141,135 +153,311 @@ pub struct EditorLayoutConfig {
     pub window_height: f32,
     pub maximized: bool,
     pub active_workspace: usize,
+    pub active_stage: EditorStage,
+    pub stage_rail_side: StageRailSide,
     pub workspaces: Vec<WorkspaceLayout>,
+    pub stage_layouts: HashMap<EditorStage, WorkspaceLayout>,
 }
 
 impl Default for EditorLayoutConfig {
     fn default() -> Self {
+        let mut stage_layouts = HashMap::new();
+        for stage in EditorStage::ALL {
+            stage_layouts.insert(stage, WorkspaceLayout::for_stage(stage));
+        }
         Self {
-            version: 1,
+            version: 2,
             window_x: None,
             window_y: None,
             window_width: 1600.0,
             window_height: 960.0,
             maximized: true,
             active_workspace: 0,
-            workspaces: vec![WorkspaceLayout::default_workspace("Workspace 1")],
+            active_stage: EditorStage::Editing,
+            stage_rail_side: StageRailSide::Left,
+            workspaces: vec![WorkspaceLayout::for_stage(EditorStage::Editing)],
+            stage_layouts,
         }
     }
 }
 
 impl WorkspaceLayout {
-    /// Creates the standard layout with hierarchy, viewport, Inspector, and browser panels.
+    /// Creates the standard layout with Viewport centered and Hierarchy/Inspector/Assets in sidebars.
     pub fn default_workspace(name: impl Into<String>) -> Self {
-        Self {
+        let mut ws = Self {
             name: name.into(),
-            root: DockNode::Split {
-                axis: SplitAxis::Horizontal,
-                children: vec![
-                    DockChild {
-                        weight: 0.18,
-                        node: DockNode::Tabs {
-                            id: 1,
-                            tabs: vec![PanelId::Hierarchy],
-                            active: 0,
-                        },
-                    },
-                    DockChild {
-                        weight: 0.58,
-                        node: DockNode::Split {
-                            axis: SplitAxis::Vertical,
-                            children: vec![
-                                DockChild {
-                                    weight: 0.72,
-                                    node: DockNode::Tabs {
-                                        id: 2,
-                                        tabs: vec![PanelId::Viewport],
-                                        active: 0,
-                                    },
-                                },
-                                DockChild {
-                                    weight: 0.28,
-                                    node: DockNode::Tabs {
-                                        id: 3,
-                                        tabs: vec![PanelId::ContentBrowser(0), PanelId::Console],
-                                        active: 0,
-                                    },
-                                },
-                            ],
-                        },
-                    },
-                    DockChild {
-                        weight: 0.24,
-                        node: DockNode::Tabs {
-                            id: 4,
-                            tabs: vec![PanelId::Inspector(0)],
-                            active: 0,
-                        },
-                    },
-                ],
+            root: DockNode::Tabs {
+                id: 1,
+                tabs: vec![PanelId::Viewport],
+                active: 0,
             },
-        }
+            sidebars: SidebarDockConfig::default(),
+        };
+        ws.ensure_unique_group_ids();
+        ws
+    }
+
+    /// Creates a Blender-style preset workspace tuned for `stage`.
+    pub fn for_stage(stage: EditorStage) -> Self {
+        let (center_panel, left, right, bottom) = match stage {
+            EditorStage::Editing => (
+                PanelId::Viewport,
+                vec![PanelId::Hierarchy],
+                vec![PanelId::Inspector(0)],
+                vec![PanelId::ContentBrowser(0), PanelId::Console],
+            ),
+            EditorStage::Material => (
+                PanelId::Viewport,
+                vec![PanelId::Hierarchy],
+                vec![PanelId::Inspector(0)],
+                vec![PanelId::ContentBrowser(0), PanelId::Console],
+            ),
+            EditorStage::Vfx => (
+                PanelId::Viewport,
+                vec![PanelId::Hierarchy],
+                vec![PanelId::Inspector(0)],
+                vec![PanelId::ContentBrowser(0), PanelId::Console],
+            ),
+            EditorStage::Scripting => (
+                PanelId::Viewport,
+                vec![PanelId::Hierarchy],
+                vec![PanelId::Inspector(0)],
+                vec![PanelId::Console, PanelId::ContentBrowser(0)],
+            ),
+            EditorStage::Animation => (
+                PanelId::Viewport,
+                vec![PanelId::Hierarchy],
+                vec![PanelId::Inspector(0)],
+                vec![
+                    PanelId::AnimTimeline,
+                    PanelId::ContentBrowser(0),
+                    PanelId::Console,
+                ],
+            ),
+            EditorStage::Compositing => (
+                PanelId::Viewport,
+                vec![PanelId::Hierarchy],
+                vec![PanelId::SceneRenderer, PanelId::Inspector(0)],
+                vec![PanelId::Console, PanelId::ContentBrowser(0)],
+            ),
+            EditorStage::Export => (
+                PanelId::Export,
+                vec![PanelId::AssetRegistry],
+                vec![PanelId::Inspector(0)],
+                vec![PanelId::Console, PanelId::ContentBrowser(0)],
+            ),
+        };
+        let mut ws = Self {
+            name: stage.label().to_string(),
+            root: DockNode::Tabs {
+                id: 1,
+                tabs: vec![center_panel],
+                active: 0,
+            },
+            sidebars: SidebarDockConfig {
+                left: SidebarEdgeState::new(left, SidebarEdge::Left.default_size()),
+                right: SidebarEdgeState::new(right, SidebarEdge::Right.default_size()),
+                bottom: SidebarEdgeState::new(bottom, SidebarEdge::Bottom.default_size()),
+            },
+        };
+        ws.ensure_unique_group_ids();
+        ws
     }
 
     /// Creates a layout that gives the scene viewport more space.
     pub fn wide_viewport_workspace(name: impl Into<String>) -> Self {
-        Self {
+        let mut right = SidebarEdgeState::new(
+            vec![PanelId::Inspector(0), PanelId::Hierarchy],
+            SidebarEdge::Right.default_size(),
+        );
+        right.collapsed = true;
+        let mut bottom = SidebarEdgeState::new(
+            vec![PanelId::ContentBrowser(0), PanelId::Console],
+            SidebarEdge::Bottom.default_size(),
+        );
+        bottom.collapsed = true;
+        let mut ws = Self {
             name: name.into(),
-            root: DockNode::Split {
-                axis: SplitAxis::Horizontal,
-                children: vec![
-                    DockChild {
-                        weight: 0.76,
-                        node: DockNode::Split {
-                            axis: SplitAxis::Vertical,
-                            children: vec![
-                                DockChild {
-                                    weight: 0.78,
-                                    node: DockNode::Tabs {
-                                        id: 10,
-                                        tabs: vec![PanelId::Viewport],
-                                        active: 0,
-                                    },
-                                },
-                                DockChild {
-                                    weight: 0.22,
-                                    node: DockNode::Tabs {
-                                        id: 11,
-                                        tabs: vec![PanelId::ContentBrowser(0), PanelId::Console],
-                                        active: 0,
-                                    },
-                                },
-                            ],
-                        },
-                    },
-                    DockChild {
-                        weight: 0.24,
-                        node: DockNode::Split {
-                            axis: SplitAxis::Vertical,
-                            children: vec![
-                                DockChild {
-                                    weight: 0.42,
-                                    node: DockNode::Tabs {
-                                        id: 12,
-                                        tabs: vec![PanelId::Hierarchy],
-                                        active: 0,
-                                    },
-                                },
-                                DockChild {
-                                    weight: 0.58,
-                                    node: DockNode::Tabs {
-                                        id: 13,
-                                        tabs: vec![PanelId::Inspector(0)],
-                                        active: 0,
-                                    },
-                                },
-                            ],
-                        },
-                    },
-                ],
+            root: DockNode::Tabs {
+                id: 10,
+                tabs: vec![PanelId::Viewport],
+                active: 0,
             },
+            sidebars: SidebarDockConfig {
+                left: SidebarEdgeState::new(Vec::new(), SidebarEdge::Left.default_size()),
+                right,
+                bottom,
+            },
+        };
+        ws.ensure_unique_group_ids();
+        ws
+    }
+
+    /// Returns the largest tab-group ID across the center dock and all three sidebars.
+    pub fn max_group_id(&self) -> u64 {
+        let mut max_id = self.root.max_group_id();
+        for st in [&self.sidebars.left, &self.sidebars.right, &self.sidebars.bottom] {
+            if let Some(dock) = &st.dock {
+                max_id = max_id.max(dock.max_group_id());
+            }
         }
+        max_id
+    }
+
+    /// Ensures every sidebar has a dock tree and all group IDs are globally unique.
+    pub fn ensure_unique_group_ids(&mut self) {
+        self.sidebars.ensure_docks();
+        let mut seen = std::collections::HashSet::new();
+        let mut next_id = self.max_group_id().saturating_add(1).max(1);
+        self.root.reassign_group_ids(&mut seen, &mut next_id);
+        for st in [
+            &mut self.sidebars.left,
+            &mut self.sidebars.right,
+            &mut self.sidebars.bottom,
+        ] {
+            if let Some(dock) = &mut st.dock {
+                dock.reassign_group_ids(&mut seen, &mut next_id);
+            }
+            st.sync_from_dock();
+        }
+    }
+
+    /// Strips ephemeral panels from the center dock and all sidebars before persistence.
+    pub fn strip_ephemeral(&mut self) {
+        self.root.strip_ephemeral();
+        self.sidebars.left.strip_ephemeral();
+        self.sidebars.right.strip_ephemeral();
+        self.sidebars.bottom.strip_ephemeral();
+    }
+
+    /// Moves `panel` into any tab group (in Center OR any Sidebar) with optional split zone.
+    pub fn move_panel_to_group(
+        &mut self,
+        panel: PanelId,
+        target_group_id: u64,
+        zone: DockDropZone,
+    ) -> bool {
+        self.ensure_unique_group_ids();
+        let mut next_id = self.max_group_id();
+
+        if self.root.has_group_id(target_group_id) {
+            if self.sidebars.contains_panel(panel) {
+                if self
+                    .root
+                    .insert_into_group(panel, target_group_id, zone, &mut next_id)
+                {
+                    self.sidebars.remove_panel(panel);
+                    self.root.prune();
+                    self.ensure_unique_group_ids();
+                    return true;
+                }
+                return false;
+            }
+            let ok = self
+                .root
+                .move_panel_to(panel, target_group_id, zone, &mut next_id);
+            if ok {
+                self.ensure_unique_group_ids();
+            }
+            return ok;
+        }
+
+        let Some(target_edge) = self.sidebars.edge_of_group(target_group_id) else {
+            return false;
+        };
+        if self.root.contains_panel(panel) && self.root.panel_count() <= 1 {
+            return false;
+        }
+        let src_edge = self.sidebars.edge_of_panel(panel);
+        if src_edge == Some(target_edge) {
+            let ok = self
+                .sidebars
+                .edge_mut(target_edge)
+                .dock_node_mut()
+                .is_some_and(|d| d.move_panel_to(panel, target_group_id, zone, &mut next_id));
+            if ok {
+                self.sidebars.edge_mut(target_edge).sync_from_dock();
+                self.ensure_unique_group_ids();
+            }
+            return ok;
+        }
+
+        let inserted = self
+            .sidebars
+            .edge_mut(target_edge)
+            .dock_node_mut()
+            .is_some_and(|d| d.insert_into_group(panel, target_group_id, zone, &mut next_id));
+        if inserted {
+            if let Some(se) = src_edge {
+                self.sidebars.edge_mut(se).remove_panel(panel);
+            } else {
+                self.root.remove_panel(panel);
+                self.root.prune();
+            }
+            self.sidebars.edge_mut(target_edge).sync_from_dock();
+            self.ensure_unique_group_ids();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Moves `panel` from any center group or sidebar into `target_edge`'s sidebar.
+    pub fn move_panel_to_sidebar(&mut self, panel: PanelId, target_edge: SidebarEdge) -> bool {
+        if self.root.contains_panel(panel) && self.root.panel_count() <= 1 {
+            return false;
+        }
+        if self.sidebars.edge(target_edge).contains_panel(panel) {
+            self.sidebars.edge_mut(target_edge).activate_panel(panel);
+            self.ensure_unique_group_ids();
+            return true;
+        }
+        self.root.remove_panel(panel);
+        self.sidebars.remove_panel(panel);
+        let dest = self.sidebars.edge_mut(target_edge);
+        if dest.panels.is_empty() {
+            dest.pinned = true;
+            dest.collapsed = false;
+            dest.flyout_open = false;
+        }
+        dest.activate_panel(panel);
+        self.ensure_unique_group_ids();
+        true
+    }
+
+    /// Moves `panel` (from either a sidebar or another center group) into a center tab group.
+    pub fn move_panel_to_center_group(
+        &mut self,
+        panel: PanelId,
+        target_group_id: u64,
+        zone: DockDropZone,
+        _next_group_id: &mut u64,
+    ) -> bool {
+        self.move_panel_to_group(panel, target_group_id, zone)
+    }
+
+    /// Moves `panel` (from either a sidebar or the center dock) onto a root center edge.
+    pub fn move_panel_to_center_root(
+        &mut self,
+        panel: PanelId,
+        zone: DockDropZone,
+        next_group_id: &mut u64,
+    ) -> bool {
+        let ok = if self.sidebars.contains_panel(panel) {
+            if self.root.dock_at_root(panel, zone, next_group_id) {
+                self.sidebars.remove_panel(panel);
+                self.root.prune();
+                true
+            } else {
+                false
+            }
+        } else {
+            self.root.dock_at_root(panel, zone, next_group_id)
+        };
+        if ok {
+            self.ensure_unique_group_ids();
+        }
+        ok
     }
 }
 
@@ -328,34 +516,60 @@ impl DockNode {
         }
     }
 
-    /// Reassigns duplicate tab-group identifiers so each group is uniquely addressable.
-    pub fn ensure_unique_group_ids(&mut self) {
-        fn reassign(
-            node: &mut DockNode,
-            seen: &mut std::collections::HashSet<u64>,
-            next_id: &mut u64,
-        ) {
-            match node {
-                DockNode::Tabs { id, .. } => {
-                    if *id == 0 || !seen.insert(*id) {
-                        while seen.contains(next_id) || *next_id == 0 {
-                            *next_id += 1;
-                        }
-                        *id = *next_id;
-                        seen.insert(*id);
-                        *next_id += 1;
-                    }
+    /// Reports whether this dock tree contains a leaf tab group with `target_id`.
+    pub fn has_group_id(&self, target_id: u64) -> bool {
+        match self {
+            DockNode::Tabs { id, .. } => *id == target_id,
+            DockNode::Split { children, .. } => children.iter().any(|c| c.node.has_group_id(target_id)),
+        }
+    }
+
+    /// Appends the currently active panel from each leaf tab group.
+    pub fn collect_active_panels(&self, out: &mut Vec<PanelId>) {
+        match self {
+            DockNode::Tabs { tabs, active, .. } => {
+                if let Some(p) = tabs.get((*active).min(tabs.len().saturating_sub(1))) {
+                    out.push(*p);
                 }
-                DockNode::Split { children, .. } => {
-                    for ch in children {
-                        reassign(&mut ch.node, seen, next_id);
-                    }
+            }
+            DockNode::Split { children, .. } => {
+                for ch in children {
+                    ch.node.collect_active_panels(out);
                 }
             }
         }
+    }
+
+    /// Reassigns duplicate or zero tab-group IDs using a caller-supplied uniqueness set.
+    pub fn reassign_group_ids(
+        &mut self,
+        seen: &mut std::collections::HashSet<u64>,
+        next_id: &mut u64,
+    ) {
+        match self {
+            DockNode::Tabs { id, .. } => {
+                if *id == 0 || !seen.insert(*id) {
+                    while seen.contains(next_id) || *next_id == 0 {
+                        *next_id += 1;
+                    }
+                    *id = *next_id;
+                    seen.insert(*id);
+                    *next_id += 1;
+                }
+            }
+            DockNode::Split { children, .. } => {
+                for ch in children {
+                    ch.node.reassign_group_ids(seen, next_id);
+                }
+            }
+        }
+    }
+
+    /// Reassigns duplicate tab-group identifiers so each group is uniquely addressable.
+    pub fn ensure_unique_group_ids(&mut self) {
         let mut seen = std::collections::HashSet::new();
         let mut next_id = self.max_group_id().saturating_add(1).max(1);
-        reassign(self, &mut seen, &mut next_id);
+        self.reassign_group_ids(&mut seen, &mut next_id);
     }
 
     /// Selects the group containing `panel` and makes that panel its active tab.
@@ -896,9 +1110,61 @@ impl DockNode {
 mod tests {
     use super::*;
 
+    fn multi_panel_fixture() -> WorkspaceLayout {
+        WorkspaceLayout {
+            name: "MultiPanel".to_string(),
+            root: DockNode::Split {
+                axis: SplitAxis::Horizontal,
+                children: vec![
+                    DockChild {
+                        weight: 0.2,
+                        node: DockNode::Tabs {
+                            id: 1,
+                            tabs: vec![PanelId::Hierarchy],
+                            active: 0,
+                        },
+                    },
+                    DockChild {
+                        weight: 0.55,
+                        node: DockNode::Split {
+                            axis: SplitAxis::Vertical,
+                            children: vec![
+                                DockChild {
+                                    weight: 0.7,
+                                    node: DockNode::Tabs {
+                                        id: 2,
+                                        tabs: vec![PanelId::Viewport],
+                                        active: 0,
+                                    },
+                                },
+                                DockChild {
+                                    weight: 0.3,
+                                    node: DockNode::Tabs {
+                                        id: 3,
+                                        tabs: vec![PanelId::ContentBrowser(0), PanelId::Console],
+                                        active: 0,
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                    DockChild {
+                        weight: 0.25,
+                        node: DockNode::Tabs {
+                            id: 4,
+                            tabs: vec![PanelId::Inspector(0)],
+                            active: 0,
+                        },
+                    },
+                ],
+            },
+            sidebars: SidebarDockConfig::default(),
+        }
+    }
+
     #[test]
     fn dock_move_split_and_prune_roundtrip() {
-        let mut ws = WorkspaceLayout::default_workspace("Workspace 1");
+        let mut ws = multi_panel_fixture();
         let mut next_id = ws.root.max_group_id();
         assert!(ws.root.contains_panel(PanelId::Console));
         assert!(ws.root.contains_panel(PanelId::Hierarchy));
@@ -926,7 +1192,7 @@ mod tests {
 
     #[test]
     fn dock_invalid_target_preserves_panel_and_dedupes_ids() {
-        let mut ws = WorkspaceLayout::default_workspace("Main");
+        let mut ws = multi_panel_fixture();
         let mut next_id = ws.root.max_group_id() + 1;
         assert!(
             !ws.root
@@ -964,7 +1230,7 @@ mod tests {
 
     #[test]
     fn dock_root_edge_and_origin_restore_work() {
-        let mut ws = WorkspaceLayout::default_workspace("Main");
+        let mut ws = multi_panel_fixture();
         let origin = ws.root.capture_dock_origin(PanelId::Hierarchy).unwrap();
         assert!(ws.root.remove_panel(PanelId::Hierarchy));
         assert!(!ws.root.contains_panel(PanelId::Hierarchy));
@@ -987,5 +1253,131 @@ mod tests {
             }
             _ => panic!("expected root split"),
         }
+    }
+
+    #[test]
+    fn cross_sidebar_and_center_dock_moves_work() {
+        let mut ws = WorkspaceLayout::default_workspace("DockTest");
+
+        // Refuses to move the sole center panel (Viewport) into a sidebar.
+        assert!(!ws.move_panel_to_sidebar(PanelId::Viewport, SidebarEdge::Left));
+        assert!(ws.root.contains_panel(PanelId::Viewport));
+
+        // Move Inspector from Right to Left sidebar.
+        assert!(ws.move_panel_to_sidebar(PanelId::Inspector(0), SidebarEdge::Left));
+        assert!(ws.sidebars.left.contains_panel(PanelId::Inspector(0)));
+        assert!(!ws.sidebars.right.contains_panel(PanelId::Inspector(0)));
+        assert_eq!(ws.sidebars.left.active_panel(), Some(PanelId::Inspector(0)));
+
+        // Move Inspector from Left to Bottom sidebar alongside ContentBrowser/Console.
+        assert!(ws.move_panel_to_sidebar(PanelId::Inspector(0), SidebarEdge::Bottom));
+        assert!(ws.sidebars.bottom.contains_panel(PanelId::Inspector(0)));
+        assert!(!ws.sidebars.left.contains_panel(PanelId::Inspector(0)));
+
+        // Move Inspector from Bottom sidebar into empty Right sidebar -> auto-pins & opens.
+        ws.sidebars.right.pinned = false;
+        ws.sidebars.right.collapsed = true;
+        assert!(ws.move_panel_to_sidebar(PanelId::Inspector(0), SidebarEdge::Right));
+        assert!(ws.sidebars.right.pinned);
+        assert!(!ws.sidebars.right.collapsed);
+        assert!(ws.sidebars.right.is_pinned_visible());
+
+        // Move Inspector from Right sidebar to center root Right split.
+        let mut next_id = ws.root.max_group_id() + 1;
+        assert!(ws.move_panel_to_center_root(PanelId::Inspector(0), DockDropZone::Right, &mut next_id));
+        assert!(!ws.sidebars.right.contains_panel(PanelId::Inspector(0)));
+        assert!(ws.root.contains_panel(PanelId::Inspector(0)));
+
+        // Move Hierarchy from Left sidebar into the center Viewport group.
+        let vp_gid = ws.root.group_id_for_panel(PanelId::Viewport).unwrap();
+        assert!(ws.move_panel_to_center_group(
+            PanelId::Hierarchy,
+            vp_gid,
+            DockDropZone::Center,
+            &mut next_id
+        ));
+        assert!(!ws.sidebars.left.contains_panel(PanelId::Hierarchy));
+        assert!(ws.root.contains_panel(PanelId::Hierarchy));
+    }
+
+    #[test]
+    fn sidebar_dock_splits_and_legacy_migration_work() {
+        let mut ws = WorkspaceLayout::default_workspace("SplitSidebars");
+        let hierarchy_gid = ws
+            .sidebars
+            .left
+            .dock_node()
+            .unwrap()
+            .group_id_for_panel(PanelId::Hierarchy)
+            .unwrap();
+
+        // Dock Inspector BELOW Hierarchy in the Left sidebar.
+        assert!(ws.move_panel_to_group(
+            PanelId::Inspector(0),
+            hierarchy_gid,
+            DockDropZone::Bottom
+        ));
+        assert!(ws.sidebars.right.panels.is_empty());
+        assert!(ws.sidebars.left.is_split());
+        match ws.sidebars.left.dock_node().unwrap() {
+            DockNode::Split { axis, children } => {
+                assert_eq!(*axis, SplitAxis::Vertical);
+                assert!(children[0].node.contains_panel(PanelId::Hierarchy));
+                assert!(children[1].node.contains_panel(PanelId::Inspector(0)));
+            }
+            _ => panic!("expected vertical split in left sidebar"),
+        }
+        let left_active = ws.sidebars.left.active_visible_panels();
+        assert!(left_active.contains(&PanelId::Hierarchy));
+        assert!(left_active.contains(&PanelId::Inspector(0)));
+
+        // Adjust splitter inside the Left sidebar.
+        ws.sidebars.left.adjust_split(&[], 0, 0.1);
+
+        // Dock Console to the RIGHT of Content Browser inside the Bottom sidebar.
+        let cb_gid = ws
+            .sidebars
+            .bottom
+            .dock_node()
+            .unwrap()
+            .group_id_for_panel(PanelId::ContentBrowser(0))
+            .unwrap();
+        assert!(ws.move_panel_to_group(PanelId::Console, cb_gid, DockDropZone::Right));
+        assert!(ws.sidebars.bottom.is_split());
+        match ws.sidebars.bottom.dock_node().unwrap() {
+            DockNode::Split { axis, children } => {
+                assert_eq!(*axis, SplitAxis::Horizontal);
+                assert!(children[0].node.contains_panel(PanelId::ContentBrowser(0)));
+                assert!(children[1].node.contains_panel(PanelId::Console));
+            }
+            _ => panic!("expected horizontal split in bottom sidebar"),
+        }
+        let bottom_active = ws.sidebars.bottom.active_visible_panels();
+        assert!(bottom_active.contains(&PanelId::ContentBrowser(0)));
+        assert!(bottom_active.contains(&PanelId::Console));
+
+        // JSON roundtrip preserves splits (transient `animate_transition` is #[serde(skip)]).
+        let json = serde_json::to_string(&ws).unwrap();
+        let mut decoded: WorkspaceLayout = serde_json::from_str(&json).unwrap();
+        decoded.ensure_unique_group_ids();
+        let mut expected = ws.clone();
+        expected.sidebars.left.animate_transition = false;
+        expected.sidebars.right.animate_transition = false;
+        expected.sidebars.bottom.animate_transition = false;
+        assert_eq!(expected, decoded);
+
+        // Dragging Inspector back to Center collapses Left split to a single Tabs leaf.
+        let vp_gid = ws.root.group_id_for_panel(PanelId::Viewport).unwrap();
+        assert!(ws.move_panel_to_group(PanelId::Inspector(0), vp_gid, DockDropZone::Right));
+        assert!(!ws.sidebars.left.is_split());
+        assert!(ws.root.contains_panel(PanelId::Inspector(0)));
+
+        // Legacy flat `panels`-only JSON migrates cleanly into `dock`.
+        let legacy_json = r#"{"panels":["Hierarchy","Console"],"active":1,"pinned":true,"collapsed":false,"size_px":260.0}"#;
+        let mut legacy: SidebarEdgeState = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy.dock.is_none());
+        legacy.ensure_dock(42);
+        assert!(legacy.dock.is_some());
+        assert_eq!(legacy.active_panel(), Some(PanelId::Console));
     }
 }

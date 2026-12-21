@@ -270,6 +270,8 @@ namespace ignite
         : Layer("EditorHostLayer")
         , m_Width(width)
         , m_Height(height)
+        , m_CameraWidth(std::max(1u, width))
+        , m_CameraHeight(std::max(1u, height))
         , m_EditorCamera("Embedded Viewport Camera")
     {
         m_EditorCamera.SetTarget(glm::vec3(0.0f));
@@ -279,7 +281,7 @@ namespace ignite
         m_EditorCamera.farPlane = 1000.0f;
         m_EditorCamera.UpdateSphericalPosition();
         m_EditorCamera.UpdateView();
-        m_EditorCamera.UpdateProjection(width, height);
+        m_EditorCamera.UpdateProjection(m_CameraWidth, m_CameraHeight);
         // Fly is the default navigation mode; hold Alt + drag to orbit the selection.
         m_EditorCamera.SetNavigationMode(EditorCamera::NavigationMode::Fly);
         m_Gizmo.SetOperation(GizmoOperation::NONE);
@@ -342,14 +344,28 @@ namespace ignite
     {
         const uint32_t clampedW = std::max(1u, width);
         const uint32_t clampedH = std::max(1u, height);
+        m_CameraWidth = clampedW;
+        m_CameraHeight = clampedH;
+        m_EditorCamera.UpdateProjection(m_CameraWidth, m_CameraHeight);
         if (m_Width == clampedW && m_Height == clampedH)
             return;
 
         m_Width = clampedW;
         m_Height = clampedH;
-        m_EditorCamera.UpdateProjection(m_Width, m_Height);
         m_ResizePending = true;
         m_ResizeStableFrames = 0;
+    }
+
+    void EditorHostLayer::ResizeCamera(uint32_t width, uint32_t height)
+    {
+        const uint32_t clampedW = std::max(1u, width);
+        const uint32_t clampedH = std::max(1u, height);
+        if (m_CameraWidth == clampedW && m_CameraHeight == clampedH)
+            return;
+
+        m_CameraWidth = clampedW;
+        m_CameraHeight = clampedH;
+        m_EditorCamera.UpdateProjection(m_CameraWidth, m_CameraHeight);
     }
 
     void EditorHostLayer::SetGameViewportActive(bool active)
@@ -371,7 +387,21 @@ namespace ignite
         // Clamped
         m_GameWidth = std::max(32u, width);
         m_GameHeight = std::max(32u, height);
-        m_EditorPlayCamera.UpdateProjection(m_GameWidth, m_GameHeight);
+        m_GameCameraWidth = m_GameWidth;
+        m_GameCameraHeight = m_GameHeight;
+        m_EditorPlayCamera.UpdateProjection(m_GameCameraWidth, m_GameCameraHeight);
+    }
+
+    void EditorHostLayer::ResizeGameViewportCamera(uint32_t width, uint32_t height)
+    {
+        const uint32_t clampedW = std::max(32u, width);
+        const uint32_t clampedH = std::max(32u, height);
+        if (m_GameCameraWidth == clampedW && m_GameCameraHeight == clampedH)
+            return;
+
+        m_GameCameraWidth = clampedW;
+        m_GameCameraHeight = clampedH;
+        m_EditorPlayCamera.UpdateProjection(m_GameCameraWidth, m_GameCameraHeight);
     }
 
     void EditorHostLayer::OnUpdate(float deltaTime)
@@ -551,17 +581,14 @@ namespace ignite
         const float currentRenderScale = glm::clamp(m_SceneRenderer->sceneRenderSettings.renderScale, 0.25f, 1.0f);
         const bool needsInitialRT = (m_LastAppliedRTWidth == 0 || m_LastAppliedRTHeight == 0 || !m_SceneRenderer->GetRenderTarget(cameraToUse));
         const bool sizeChanged = (m_LastAppliedRTWidth != m_Width || m_LastAppliedRTHeight != m_Height || m_LastAppliedRenderScale != currentRenderScale);
-        if (needsInitialRT || (sizeChanged && (m_LastAppliedRenderScale != currentRenderScale || !m_ResizePending || ++m_ResizeStableFrames >= 6)))
+        // NativeEmbeddedApp::ResizeEmbedded resizes Application's shared backbuffer synchronously,
+        // so resize SceneRenderer's framebuffer on the exact same frame to avoid black-bar mismatches.
+        if (needsInitialRT || sizeChanged || m_ResizePending)
         {
             m_SceneRenderer->ResizeFramebuffer(cameraToUse, m_Width, m_Height);
             m_LastAppliedRTWidth = m_Width;
             m_LastAppliedRTHeight = m_Height;
             m_LastAppliedRenderScale = currentRenderScale;
-            m_ResizePending = false;
-            m_ResizeStableFrames = 0;
-        }
-        else if (!sizeChanged)
-        {
             m_ResizePending = false;
             m_ResizeStableFrames = 0;
         }
@@ -635,7 +662,7 @@ namespace ignite
                             m_EditorPlayCamera.orthoSize = cc.camera.orthoSize;
                             m_EditorPlayCamera.position = cc.camera.position;
                             m_EditorPlayCamera.SetView(cc.camera.GetView());
-                            m_EditorPlayCamera.UpdateProjection(m_GameWidth, m_GameHeight);
+                            m_EditorPlayCamera.UpdateProjection(m_GameCameraWidth, m_GameCameraHeight);
 
                             if (m_LastAppliedGameRTWidth != m_GameWidth || m_LastAppliedGameRTHeight != m_GameHeight || !m_SceneRenderer->GetRenderTarget(&m_EditorPlayCamera))
                             {
@@ -2300,7 +2327,7 @@ namespace ignite
     {
         m_EditorCamera.SetNavigationMode(static_cast<EditorCamera::NavigationMode>(mode));
         m_EditorCamera.UpdateView();
-        m_EditorCamera.UpdateProjection(m_Width, m_Height);
+        m_EditorCamera.UpdateProjection(m_CameraWidth, m_CameraHeight);
     }
 
     int EditorHostLayer::GetNavigationMode() const
@@ -2452,7 +2479,7 @@ namespace ignite
     {
         m_EditorCamera.SetViewPreset(static_cast<EditorCamera::EditorViewPreset>(preset));
         m_EditorCamera.UpdateView();
-        m_EditorCamera.UpdateProjection(m_Width, m_Height);
+        m_EditorCamera.UpdateProjection(m_CameraWidth, m_CameraHeight);
     }
 
     std::string EditorHostLayer::GetCameraSettingsJson() const
@@ -2522,7 +2549,7 @@ namespace ignite
         if (std::isfinite(settings->orthoSize)) m_EditorCamera.orthoSize = glm::max(settings->orthoSize, 0.01f);
         if (std::isfinite(settings->panSnapValue)) m_EditorCamera.SetPanSnapValue(glm::max(settings->panSnapValue, 0.0f));
         m_EditorCamera.UpdateView();
-        m_EditorCamera.UpdateProjection(m_Width, m_Height);
+        m_EditorCamera.UpdateProjection(m_CameraWidth, m_CameraHeight);
         return true;
     }
 
@@ -2530,7 +2557,7 @@ namespace ignite
     {
         m_EditorCamera.ResetControlSettings();
         m_EditorCamera.UpdateView();
-        m_EditorCamera.UpdateProjection(m_Width, m_Height);
+        m_EditorCamera.UpdateProjection(m_CameraWidth, m_CameraHeight);
         return true;
     }
 
@@ -2545,7 +2572,7 @@ namespace ignite
             {
                 m_EditorCamera.ResetControlSettings();
                 m_EditorCamera.UpdateView();
-                m_EditorCamera.UpdateProjection(m_Width, m_Height);
+                m_EditorCamera.UpdateProjection(m_CameraWidth, m_CameraHeight);
                 return true;
             }
             if (j.contains("navigationMode"))
@@ -2580,7 +2607,7 @@ namespace ignite
                 m_EditorCamera.SetPanSnapValue(glm::max(j["panSnapValue"].get<float>(), 0.0f));
 
             m_EditorCamera.UpdateView();
-            m_EditorCamera.UpdateProjection(m_Width, m_Height);
+            m_EditorCamera.UpdateProjection(m_CameraWidth, m_CameraHeight);
             return true;
         }
         catch (...)

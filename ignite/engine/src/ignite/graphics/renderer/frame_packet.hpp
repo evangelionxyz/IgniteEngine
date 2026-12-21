@@ -6,6 +6,7 @@
 
 #include "ignite/core/base.hpp"
 #include "ignite/graphics/gpu_data.hpp"
+#include "ignite/graphics/renderer/decal_system.hpp"
 #include "ignite/math/aabb.hpp"
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
@@ -130,6 +131,9 @@ namespace ignite
 
         std::vector<TerrainPacketItem> terrains;
 
+        // Visible decals sorted by priority for deferred/forward decal rendering
+        std::vector<Decal_GPUData> decals;
+
         // Reusable visibility scratch buffer (avoids per-pass heap allocations)
         std::vector<uint8_t> visibilityScratch;
 
@@ -144,6 +148,7 @@ namespace ignite
             skeletalMeshes.clear();
             skeletalMeshAABBs.clear();
             terrains.clear();
+            decals.clear();
             visibilityScratch.clear();
             stats = {};
         }

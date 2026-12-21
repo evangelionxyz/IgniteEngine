@@ -36,6 +36,7 @@ namespace ignite
         // ID, // do not copy ID component
         TransformComponent, 
         RenderingComponent, 
+        ArrowComponent,
         CameraComponent, 
         Sprite2DComponent,
         Circle2DComponent,

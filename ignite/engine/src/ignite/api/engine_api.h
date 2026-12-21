@@ -38,6 +38,7 @@ IGN_API void Ignite_SetHostOwnsMessageLoop(bool hostOwns);
 IGN_API bool Ignite_Init(const IgniteAppConfig *config);
 IGN_API void Ignite_Tick(float deltaTime);
 IGN_API void Ignite_Resize(uint32_t width, uint32_t height);
+IGN_API void Ignite_ResizeCamera(uint32_t width, uint32_t height);
 IGN_API void Ignite_Shutdown();
 IGN_API void *Ignite_GetNativeWindow();
 IGN_API void *Ignite_GetSharedTextureHandle();
@@ -421,6 +422,7 @@ IGN_API bool        Ignite_GameViewport_GetUsePrimaryCamera();
 IGN_API const char *Ignite_GameViewport_GetPrimaryCameraInfoJson();
 IGN_API void        Ignite_GameViewport_SetActive(bool active);
 IGN_API void        Ignite_GameViewport_Resize(uint32_t width, uint32_t height);
+IGN_API void        Ignite_GameViewport_ResizeCamera(uint32_t width, uint32_t height);
 IGN_API bool        Ignite_GameViewport_GetSharedSurfaceInfo(IgniteSharedSurfaceInfo *outInfo);
 
 // ======================================
@@ -482,6 +484,8 @@ IGN_API bool        Ignite_Entity_HasComponent(uint64_t uuid, int componentType)
 IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType);
 IGN_API bool        Ignite_Component_SetJson(uint64_t uuid, int componentType, const char *json);
 IGN_API bool        Ignite_Component_Action(uint64_t uuid, int componentType, const char *action, const char *argJson);
+/// Returns the list of discovered C# entity script class names as a JSON string array.
+IGN_API const char *Ignite_Script_GetClassListJson();
 
 // ======================================
 // M8/M9 Hosted Asset Editors API

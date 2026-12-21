@@ -356,10 +356,13 @@ namespace ignite
             if (entityNode["Camera"])
             {
                 JsonNode cNode = entityNode["Camera"];
-                int proj = cNode["Projection"] ? cNode["Projection"].as<int>(1) : 1;
+                int proj = cNode["ProjectionType"] ? cNode["ProjectionType"].as<int>(1)
+                    : (cNode["Projection"] ? cNode["Projection"].as<int>(1) : 1);
                 float fov = cNode["Fov"] ? cNode["Fov"].as<float>(60.0f) : 60.0f;
-                float nearP = cNode["Near"] ? cNode["Near"].as<float>(0.1f) : 0.1f;
-                float farP = cNode["Far"] ? cNode["Far"].as<float>(1000.0f) : 1000.0f;
+                float nearP = cNode["NearClip"] ? cNode["NearClip"].as<float>(0.1f)
+                    : (cNode["Near"] ? cNode["Near"].as<float>(0.1f) : 0.1f);
+                float farP = cNode["FarClip"] ? cNode["FarClip"].as<float>(1000.0f)
+                    : (cNode["Far"] ? cNode["Far"].as<float>(1000.0f) : 1000.0f);
                 float orthoSize = cNode["OrthoSize"] ? cNode["OrthoSize"].as<float>(10.0f) : 10.0f;
 
                 json c;
@@ -1052,6 +1055,223 @@ namespace ignite
                 c["maxSlopeAngle"] = comp.maxSlopeAngle;
                 c["mass"] = comp.mass;
                 c["friction"] = comp.friction;
+                entry.components.push_back(c);
+            }
+
+            // Rendering
+            if (entity.HasComponent<RenderingComponent>())
+            {
+                const auto &comp = entity.GetComponent<RenderingComponent>();
+                json c;
+                c["type"] = "Rendering";
+                c["displayName"] = "Rendering";
+                c["visible"] = comp.visible;
+                c["mobility"] = static_cast<int>(comp.mobility);
+                entry.components.push_back(c);
+            }
+
+            // Arrow
+            if (entity.HasComponent<ArrowComponent>())
+            {
+                const auto &comp = entity.GetComponent<ArrowComponent>();
+                json c;
+                c["type"] = "Arrow";
+                c["displayName"] = "Arrow";
+                c["color"] = { comp.color.r, comp.color.g, comp.color.b, comp.color.a };
+                c["length"] = comp.length;
+                c["headSize"] = comp.headSize;
+                c["editorOnly"] = comp.editorOnly;
+                entry.components.push_back(c);
+            }
+
+            // Widget
+            if (entity.HasComponent<WidgetComponent>())
+            {
+                const auto &comp = entity.GetComponent<WidgetComponent>();
+                json c;
+                c["type"] = "Widget";
+                c["displayName"] = "Widget UI";
+                c["widgetHandle"] = static_cast<uint64_t>(comp.widgetHandle);
+                entry.components.push_back(c);
+            }
+
+            // Animator2D
+            if (entity.HasComponent<Animator2DComponent>())
+            {
+                const auto &comp = entity.GetComponent<Animator2DComponent>();
+                json c;
+                c["type"] = "Animator2D";
+                c["displayName"] = "Animator 2D";
+                c["controllerHandle"] = static_cast<uint64_t>(comp.controllerHandle);
+                c["currentState"] = comp.currentStateName;
+                entry.components.push_back(c);
+            }
+
+            // IrradianceVolume
+            if (entity.HasComponent<IrradianceVolumeComponent>())
+            {
+                const auto &comp = entity.GetComponent<IrradianceVolumeComponent>();
+                json c;
+                c["type"] = "IrradianceVolume";
+                c["displayName"] = "Irradiance Volume";
+                c["intensity"] = comp.intensity;
+                c["dynamicRelight"] = comp.dynamicRelight;
+                entry.components.push_back(c);
+            }
+
+            // ReflectionProbe
+            if (entity.HasComponent<ReflectionProbeComponent>())
+            {
+                const auto &comp = entity.GetComponent<ReflectionProbeComponent>();
+                json c;
+                c["type"] = "ReflectionProbe";
+                c["displayName"] = "Reflection Probe";
+                c["resolution"] = comp.resolution;
+                c["intensity"] = comp.intensity;
+                entry.components.push_back(c);
+            }
+
+            // Terrain
+            if (entity.HasComponent<TerrainComponent>())
+            {
+                const auto &comp = entity.GetComponent<TerrainComponent>();
+                json c;
+                c["type"] = "Terrain";
+                c["displayName"] = "Terrain";
+                c["worldSize"] = comp.worldSize;
+                c["maxHeight"] = comp.maxHeight;
+                entry.components.push_back(c);
+            }
+
+            // HeightFieldCollider
+            if (entity.HasComponent<HeightFieldColliderComponent>())
+            {
+                const auto &comp = entity.GetComponent<HeightFieldColliderComponent>();
+                json c;
+                c["type"] = "HeightFieldCollider";
+                c["displayName"] = "HeightField Collider";
+                c["sampleCount"] = comp.sampleCount;
+                entry.components.push_back(c);
+            }
+
+            // Prefab
+            if (entity.HasComponent<PrefabComponent>())
+            {
+                const auto &comp = entity.GetComponent<PrefabComponent>();
+                json c;
+                c["type"] = "Prefab";
+                c["displayName"] = "Prefab";
+                c["prefabHandle"] = static_cast<uint64_t>(comp.prefabHandle);
+                c["isRoot"] = comp.isRoot;
+                entry.components.push_back(c);
+            }
+
+            // ParticleSystem
+            if (entity.HasComponent<ParticleSystemComponent>())
+            {
+                const auto &comp = entity.GetComponent<ParticleSystemComponent>();
+                json c;
+                c["type"] = "ParticleSystem";
+                c["displayName"] = "Particle System";
+                c["isPlaying"] = comp.isPlaying;
+                c["maxParticles"] = comp.settings.maxParticles;
+                entry.components.push_back(c);
+            }
+
+            // NetworkIdentity
+            if (entity.HasComponent<NetworkIdentityComponent>())
+            {
+                const auto &comp = entity.GetComponent<NetworkIdentityComponent>();
+                json c;
+                c["type"] = "NetworkIdentity";
+                c["displayName"] = "Network Identity";
+                c["netId"] = comp.netId;
+                c["replicate"] = comp.replicate;
+                entry.components.push_back(c);
+            }
+
+            // AudioListener
+            if (entity.HasComponent<AudioListenerComponent>())
+            {
+                const auto &comp = entity.GetComponent<AudioListenerComponent>();
+                json c;
+                c["type"] = "AudioListener";
+                c["displayName"] = "Audio Listener";
+                c["enabled"] = comp.enabled;
+                c["primary"] = comp.primary;
+                entry.components.push_back(c);
+            }
+
+            // Vehicle
+            if (entity.HasComponent<VehicleComponent>())
+            {
+                const auto &comp = entity.GetComponent<VehicleComponent>();
+                json c;
+                c["type"] = "Vehicle";
+                c["displayName"] = "Vehicle";
+                c["enabled"] = comp.enabled;
+                c["wheelCount"] = comp.desc.wheels.size();
+                entry.components.push_back(c);
+            }
+
+            // Ragdoll
+            if (entity.HasComponent<RagdollComponent>())
+            {
+                const auto &comp = entity.GetComponent<RagdollComponent>();
+                json c;
+                c["type"] = "Ragdoll";
+                c["displayName"] = "Ragdoll";
+                c["active"] = comp.active;
+                c["boneCount"] = comp.boneConfigs.size();
+                entry.components.push_back(c);
+            }
+
+            // NavMesh
+            if (entity.HasComponent<NavMeshComponent>())
+            {
+                const auto &comp = entity.GetComponent<NavMeshComponent>();
+                json c;
+                c["type"] = "NavMesh";
+                c["displayName"] = "NavMesh";
+                c["isBuilt"] = comp.navMesh && comp.navMesh->IsBuilt();
+                c["nodeCount"] = comp.navMesh ? comp.navMesh->GetNodeCount() : 0;
+                entry.components.push_back(c);
+            }
+
+            // NavAgent
+            if (entity.HasComponent<NavAgentComponent>())
+            {
+                const auto &comp = entity.GetComponent<NavAgentComponent>();
+                json c;
+                c["type"] = "NavAgent";
+                c["displayName"] = "NavAgent";
+                c["radius"] = comp.radius;
+                c["maxSpeed"] = comp.maxSpeed;
+                entry.components.push_back(c);
+            }
+
+            // BehaviorTree
+            if (entity.HasComponent<BehaviorTreeComponent>())
+            {
+                const auto &comp = entity.GetComponent<BehaviorTreeComponent>();
+                json c;
+                c["type"] = "BehaviorTree";
+                c["displayName"] = "Behavior Tree";
+                c["enabled"] = comp.enabled;
+                c["treeName"] = comp.treeName;
+                entry.components.push_back(c);
+            }
+
+            // Decal
+            if (entity.HasComponent<DecalComponent>())
+            {
+                const auto &comp = entity.GetComponent<DecalComponent>();
+                json c;
+                c["type"] = "Decal";
+                c["displayName"] = "Decal";
+                c["visible"] = comp.visible;
+                c["opacity"] = comp.opacity;
+                c["sortPriority"] = comp.sortPriority;
                 entry.components.push_back(c);
             }
 

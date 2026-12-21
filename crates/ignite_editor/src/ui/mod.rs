@@ -9,20 +9,22 @@ pub mod dock;
 pub mod drag_number;
 pub mod icons;
 pub mod modal;
+pub mod motion;
 pub mod numeric_input;
 pub mod overlay;
 pub mod panel_layout;
 pub mod popover;
 pub mod property_row;
 pub mod scrollbar;
+pub mod sidebar_dock;
+pub mod stage;
 pub mod text_input;
 pub mod theme;
 pub mod tooltip;
 pub mod tree_view;
 
 pub(crate) fn surface_entrance_animation() -> gpui::Animation {
-    gpui::Animation::new(std::time::Duration::from_millis(160))
-        .with_easing(|progress| 1.0 - (1.0 - progress).powi(3))
+    motion::popup_entrance_animation()
 }
 
 /// Converts an RGBA8 pixel buffer into a GPUI `RenderImage` (which expects BGRA8).

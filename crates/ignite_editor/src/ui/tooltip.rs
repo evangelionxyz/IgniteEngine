@@ -216,10 +216,10 @@ pub fn render_active_tooltip(viewport: Size<Pixels>, _cx: &App) -> Option<AnyEle
             .text_color(c(TEXT))
             .with_animation(
                 "tooltip-enter",
-                crate::ui::surface_entrance_animation(),
+                crate::ui::motion::popup_entrance_animation(),
                 move |tooltip, progress| {
                     tooltip
-                        .opacity(progress)
+                        .opacity(progress.clamp(0.0, 1.0))
                         .top(origin.y + px(4.0 * (1.0 - progress)))
                 },
             )

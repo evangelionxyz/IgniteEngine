@@ -70,7 +70,6 @@ namespace ignite
         { "Text", CompType_Text },
         { "SkeletalMesh", CompType_SkeletalMesh },
         { "StaticMesh", CompType_StaticMesh },
-        { "StaticMesh", CompType_StaticMesh },
         { "Rigid Body", CompType_Rigidbody },
         { "Box Collider", CompType_BoxCollider },
         { "Widget", CompType_Widget },
@@ -103,7 +102,7 @@ namespace ignite
         { "Decal", CompType_Decal },
     };
 
-    enum EntityType : uint8_t
+    enum EntityType : uint16_t
     {
         EntityType_Node = BIT(0),
         EntityType_Camera = BIT(1),
@@ -111,32 +110,33 @@ namespace ignite
         EntityType_Prefab = BIT(3),
         EntityType_Joint = BIT(4),
         EntityType_Audio = BIT(5),
-        EntityType_WorldEnvironment = BIT(5),
         EntityType_Invalid = BIT(6),
-        EntityType_Folder = BIT(7)
+        EntityType_Folder = BIT(7),
+        EntityType_WorldEnvironment = BIT(8)
     };
 
     // --- 1.  Tiny helpers so the enum behaves like a bit-mask ------------------
     constexpr EntityType operator|(EntityType a, EntityType b)
     {
-        return static_cast<EntityType>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
+        return static_cast<EntityType>(static_cast<uint16_t>(a) | static_cast<uint16_t>(b));
     }
 
     constexpr EntityType operator&(EntityType a, EntityType b)
     {
-        return static_cast<EntityType>(static_cast<uint8_t>(a) & static_cast<uint8_t>(b));
+        return static_cast<EntityType>(static_cast<uint16_t>(a) & static_cast<uint16_t>(b));
     }
 
     // --- 2.  Lookup table: bit value  -> literal string ------------------------
-    static constexpr std::array<std::pair<EntityType, const char *>, 8> kEntityNames{ {
-        {EntityType_Node  , "Node"},
-        {EntityType_Camera, "Camera"},
-        {EntityType_Mesh  , "Mesh"},
-        {EntityType_Prefab, "Prefab"},
-        {EntityType_Joint , "Joint"},
-        {EntityType_Audio , "Audio"},
-        {EntityType_Invalid,"Invalid"},
-        {EntityType_Folder, "Folder"}
+    static constexpr std::array<std::pair<EntityType, const char *>, 9> kEntityNames{ {
+        {EntityType_Node            , "Node"},
+        {EntityType_Camera          , "Camera"},
+        {EntityType_Mesh            , "Mesh"},
+        {EntityType_Prefab          , "Prefab"},
+        {EntityType_Joint           , "Joint"},
+        {EntityType_Audio           , "Audio"},
+        {EntityType_Invalid         , "Invalid"},
+        {EntityType_Folder          , "Folder"},
+        {EntityType_WorldEnvironment, "WorldEnvironment"}
     } };
 
     // --- 3.  Convert an OR-combination of flags to a pipe-separated string ------
@@ -170,6 +170,7 @@ namespace ignite
             {"Prefab", EntityType_Prefab},
             {"Joint", EntityType_Joint},
             {"Audio", EntityType_Audio},
+            {"WorldEnvironment", EntityType_WorldEnvironment},
             {"Invalid", EntityType_Invalid},
             {"Folder", EntityType_Folder}
         };
@@ -217,6 +218,10 @@ namespace ignite
             case CompType_Text: return "CompType_Text";
             case CompType_Script: return "CompType_Script";
             case CompType_LuaScript: return "CompType_LuaScript";
+            case CompType_WorldEnvironment: return "CompType_WorldEnvironment";
+            case CompType_Animator2D: return "CompType_Animator2D";
+            case CompType_HeightFieldCollider: return "CompType_HeightFieldCollider";
+            case CompType_NetworkIdentity: return "CompType_NetworkIdentity";
             case CompType_ID: return "CompType_ID";
             case CompType_Transform: return "CompType_Transform";
             case CompType_Widget: return "CompType_Widget";
@@ -300,7 +305,10 @@ namespace ignite
     class ArrowComponent : public IComponent
     {
     public:
-        AssetHandle placeHolder = AssetHandle(0);
+        glm::vec4 color = { 1.0f, 0.35f, 0.15f, 1.0f };
+        float length = 1.5f;
+        float headSize = 0.25f;
+        bool editorOnly = true;
 
         ArrowComponent() = default;
         COMPONENT_CLASS_TYPE(CompType_Arrow)

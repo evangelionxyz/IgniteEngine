@@ -64,6 +64,7 @@ namespace ignite
         void OnAttach() override;
         void OnDetach() override;
         void Resize(uint32_t width, uint32_t height);
+        void ResizeCamera(uint32_t width, uint32_t height);
         void OnUpdate(float deltaTime) override;
         void OnRender(RenderTarget *mainFramebuffer) override;
         void OnGuiRender() override;
@@ -168,6 +169,7 @@ namespace ignite
         bool GetUseGameCamera() const { return m_UseGameCamera; }
         void SetGameViewportActive(bool active);
         void ResizeGameViewport(uint32_t width, uint32_t height);
+        void ResizeGameViewportCamera(uint32_t width, uint32_t height);
         uint32_t GetGameViewportWidth() const { return m_GameWidth; }
         uint32_t GetGameViewportHeight() const { return m_GameHeight; }
 
@@ -250,10 +252,14 @@ namespace ignite
         bool m_GameViewportActive = false;
         uint32_t m_GameWidth = 640;
         uint32_t m_GameHeight = 360;
+        uint32_t m_GameCameraWidth = 640;
+        uint32_t m_GameCameraHeight = 360;
         uint32_t m_LastAppliedGameRTWidth = 0;
         uint32_t m_LastAppliedGameRTHeight = 0;
         uint32_t m_Width = 1280;
         uint32_t m_Height = 720;
+        uint32_t m_CameraWidth = 1280;
+        uint32_t m_CameraHeight = 720;
         uint32_t m_LastAppliedRTWidth = 0;
         uint32_t m_LastAppliedRTHeight = 0;
         float m_LastAppliedRenderScale = -1.0f;

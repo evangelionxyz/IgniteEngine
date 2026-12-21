@@ -14,8 +14,11 @@ unsafe extern "C" {
     /// Advances one engine frame by the supplied delta time.
     pub fn Ignite_Tick(delta_time: f32);
 
-    /// Resizes the embedded engine viewport.
+    /// Resizes the embedded engine viewport (GPU textures + camera projection).
     pub fn Ignite_Resize(width: u32, height: u32);
+
+    /// Updates only the editor camera projection aspect ratio without reallocating GPU textures.
+    pub fn Ignite_ResizeCamera(width: u32, height: u32);
 
     /// Destroys the embedded engine instance.
     pub fn Ignite_Shutdown();

@@ -560,8 +560,10 @@ namespace ignite
                     }
                 }
             }
+            const bool hasArrowsOrDecals = drawDebug
+                && (!registry->view<ArrowComponent>().empty() || !registry->view<DecalComponent>().empty());
             if ((drawDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider
-                || sceneRenderSettings.showGIProbes || HasSelectedGIEntity())) || wantsEntityNames || hasQueuedDebug || hasNavDebug)
+                || sceneRenderSettings.showGIProbes || HasSelectedGIEntity())) || wantsEntityNames || hasQueuedDebug || hasNavDebug || hasArrowsOrDecals)
             {
                 plan.requiresDebugOverlay = true;
             }
@@ -2209,6 +2211,7 @@ namespace ignite
         m_CSMCascadeInitialized.fill(false);
         m_FramePacket.Clear();
         m_FramePacket.Reserve();
+        m_FramePacket.decals = DecalSystem::GatherDecals(m_Scene.get(), AssetManager::GetInstance());
 
         // 1. Preallocate and upload Skeletal Meshes (including bone data)
         auto skeletalMeshView = m_Scene->registry->view<TransformComponent, RenderingComponent, SkeletalMeshComponent>();

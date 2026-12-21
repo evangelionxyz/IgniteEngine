@@ -16,6 +16,7 @@ namespace ignite
     public:
         explicit NativeEmbeddedApp(const ApplicationCreateInfo &createInfo);
         void ResizeEmbedded(uint32_t width, uint32_t height);
+        void ResizeCamera(uint32_t width, uint32_t height);
         void SetCameraNavigationMode(int mode);
         int GetCameraNavigationMode() const;
 

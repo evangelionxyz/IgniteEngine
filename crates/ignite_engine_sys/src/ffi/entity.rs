@@ -291,4 +291,8 @@ unsafe extern "C" {
         action: *const c_char,
         arg_json: *const c_char,
     ) -> bool;
+
+    /// Returns discovered C# entity script class names as a JSON string array.
+    /// The returned string is borrowed engine-owned storage; copy it promptly.
+    pub fn Ignite_Script_GetClassListJson() -> *const c_char;
 }

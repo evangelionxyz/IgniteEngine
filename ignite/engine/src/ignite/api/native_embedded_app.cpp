@@ -23,6 +23,14 @@ namespace ignite
         }
     }
 
+    void NativeEmbeddedApp::ResizeCamera(uint32_t width, uint32_t height)
+    {
+        if (m_EditorHostLayer)
+        {
+            m_EditorHostLayer->ResizeCamera(width, height);
+        }
+    }
+
     void NativeEmbeddedApp::SetCameraNavigationMode(int mode)
     {
         if (m_EditorHostLayer)

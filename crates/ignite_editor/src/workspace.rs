@@ -28,6 +28,7 @@ use crate::panels::asset_importer::{AssetImporterState, render_asset_importer_mo
 use crate::panels::asset_registry::AssetRegistryPanel;
 use crate::panels::console::ConsolePanel;
 use crate::panels::content_browser::ContentBrowserPanel;
+use crate::panels::export_panel::ExportPanel;
 use crate::panels::game_viewport::GameViewportPanel;
 use crate::panels::hierarchy::HierarchyPanel;
 use crate::panels::inspector::{InspectorPanel, InspectorTarget};
@@ -56,6 +57,11 @@ use crate::ui::overlay::{
     register_editor_view, unregister_editor_view,
 };
 use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
+use crate::ui::sidebar_dock::{
+    SidebarCallbacks, SidebarEdge, render_empty_sidebar_drop_zone, render_pinned_sidebar,
+    render_sidebar_flyout, render_sidebar_strip,
+};
+use crate::ui::stage::{EditorStage, StageRailSide, render_stage_rail};
 use crate::ui::theme::{
     BACKDROP_DIM, BG, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, DROP_HIGHLIGHT,
     DROP_LINE, FONT_UI, HEADER_BG, PANEL_BG, POPOVER_BG, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT,
@@ -162,8 +168,26 @@ impl Render for AnimTimelinePanel {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum DockTreeOwner {
+    Center,
+    Sidebar(SidebarEdge),
+}
+
+impl DockTreeOwner {
+    fn seed(self) -> usize {
+        match self {
+            DockTreeOwner::Center => 0,
+            DockTreeOwner::Sidebar(SidebarEdge::Left) => 1,
+            DockTreeOwner::Sidebar(SidebarEdge::Right) => 2,
+            DockTreeOwner::Sidebar(SidebarEdge::Bottom) => 3,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ActiveSplitterDrag {
+    owner: DockTreeOwner,
     path: Vec<usize>,
     splitter_idx: usize,
     axis: SplitAxis,
@@ -197,6 +221,7 @@ pub struct EditorWorkspace {
     console_panel: Entity<ConsolePanel>,
     status_bar_panel: Entity<StatusBarPanel>,
     anim_timeline_panel: Entity<AnimTimelinePanel>,
+    export_panel: Entity<ExportPanel>,
     project_settings_state: Rc<RefCell<ProjectSettingsState>>,
     asset_importer_state: Rc<RefCell<AssetImporterState>>,
     inspectors: HashMap<u8, Entity<InspectorPanel>>,
@@ -216,6 +241,7 @@ pub struct EditorWorkspace {
     last_play_sync: Instant,
     last_stats_poll: Instant,
     last_thumb_poll: Instant,
+    last_anim_timeline_poll: Instant,
     next_frame_scheduled: bool,
     cached_prefab_isolation: (bool, String),
     last_toolbar_state: (i32, i32, bool, bool, bool),
@@ -225,13 +251,16 @@ pub struct EditorWorkspace {
     layout: EditorLayoutConfig,
     menu_trigger_bounds: MenuTriggerBounds,
     active_top_menu: Rc<RefCell<Option<TopMenu>>>,
-    split_bounds: Rc<RefCell<HashMap<Vec<usize>, Bounds<Pixels>>>>,
+    split_bounds: Rc<RefCell<HashMap<(DockTreeOwner, Vec<usize>), Bounds<Pixels>>>>,
     group_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+    sidebar_bounds: Rc<RefCell<HashMap<SidebarEdge, Bounds<Pixels>>>>,
     dock_root_bounds: Rc<RefCell<Bounds<Pixels>>>,
     active_splitter_drag: Option<ActiveSplitterDrag>,
+    active_sidebar_resize: Option<(SidebarEdge, f32)>,
     active_tab_drag: Option<ActiveTabDrag>,
     floating_windows: HashMap<PanelId, WindowHandle<FloatingPanelWindow>>,
     last_dock_origins: HashMap<PanelId, DockOrigin>,
+    last_sidebar_origins: HashMap<PanelId, SidebarEdge>,
     pending_redock: Rc<RefCell<Vec<PanelId>>>,
     pending_float_closed: Rc<RefCell<Vec<PanelId>>>,
     closing: bool,
@@ -374,6 +403,7 @@ impl EditorWorkspace {
             cx.new(|_| StatusBarPanel::new(engine.clone(), inspector_target.clone(), entity_count));
         let anim_timeline_panel =
             cx.new(|_| AnimTimelinePanel::new(engine.clone(), asset_editors.clone()));
+        let export_panel = cx.new(|_| ExportPanel::new(engine.clone()));
         let cb_count = content_browsers
             .get(&0)
             .map(|cb| cb.read(cx).entry_count())
@@ -428,6 +458,7 @@ impl EditorWorkspace {
             console_panel,
             status_bar_panel,
             anim_timeline_panel,
+            export_panel,
             project_settings_state,
             asset_importer_state,
             inspectors,
@@ -447,6 +478,7 @@ impl EditorWorkspace {
             last_play_sync: now,
             last_stats_poll: now,
             last_thumb_poll: now,
+            last_anim_timeline_poll: now,
             next_frame_scheduled: false,
             cached_prefab_isolation,
             last_toolbar_state,
@@ -458,11 +490,14 @@ impl EditorWorkspace {
             active_top_menu: Rc::new(RefCell::new(None)),
             split_bounds: Rc::new(RefCell::new(HashMap::new())),
             group_bounds: Rc::new(RefCell::new(HashMap::new())),
+            sidebar_bounds: Rc::new(RefCell::new(HashMap::new())),
             dock_root_bounds: Rc::new(RefCell::new(Bounds::default())),
             active_splitter_drag: None,
+            active_sidebar_resize: None,
             active_tab_drag: None,
             floating_windows: HashMap::new(),
             last_dock_origins: HashMap::new(),
+            last_sidebar_origins: HashMap::new(),
             pending_redock: Rc::new(RefCell::new(Vec::new())),
             pending_float_closed: Rc::new(RefCell::new(Vec::new())),
             closing: false,
@@ -471,18 +506,49 @@ impl EditorWorkspace {
     }
 
     fn sanitize_layout(layout: &mut EditorLayoutConfig) {
+        if layout.version < 2 {
+            // Migrate legacy v1 layouts (which embedded Hierarchy/Inspector/CB/Console in root)
+            // to the v2 multi-stage + sidebar shell cleanly.
+            *layout = EditorLayoutConfig::default();
+            return;
+        }
         if layout.workspaces.is_empty() {
             layout
                 .workspaces
-                .push(WorkspaceLayout::default_workspace("Workspace 1"));
+                .push(WorkspaceLayout::for_stage(layout.active_stage));
         }
         if layout.active_workspace >= layout.workspaces.len() {
             layout.active_workspace = layout.workspaces.len() - 1;
         }
         for ws in &mut layout.workspaces {
             ws.root.prune();
-            ws.root.ensure_unique_group_ids();
+            ws.ensure_unique_group_ids();
         }
+        for ws in layout.stage_layouts.values_mut() {
+            ws.root.prune();
+            ws.ensure_unique_group_ids();
+        }
+    }
+
+    /// Switches to a Blender-style editor stage, preserving the outgoing stage's layout.
+    pub fn switch_stage(&mut self, stage: EditorStage, cx: &mut Context<Self>) {
+        if self.layout.active_stage == stage {
+            return;
+        }
+        let prev_stage = self.layout.active_stage;
+        let mut outgoing = self.active_workspace().clone();
+        outgoing.sidebars.close_all_flyouts();
+        self.layout.stage_layouts.insert(prev_stage, outgoing);
+
+        let next_ws = self
+            .layout
+            .stage_layouts
+            .get(&stage)
+            .cloned()
+            .unwrap_or_else(|| WorkspaceLayout::for_stage(stage));
+        *self.active_workspace_mut() = next_ws;
+        self.layout.active_stage = stage;
+        cx.notify();
     }
 
     fn active_workspace(&self) -> &WorkspaceLayout {
@@ -560,7 +626,9 @@ impl EditorWorkspace {
 
     fn current_windows_state(&self) -> EditorWindowsState {
         let mut open = Vec::new();
-        self.active_workspace().root.collect_panels(&mut open);
+        let ws = self.active_workspace();
+        ws.root.collect_panels(&mut open);
+        ws.sidebars.collect_panels(&mut open);
         EditorWindowsState {
             console: open.contains(&PanelId::Console),
             network: open.contains(&PanelId::Network),
@@ -613,6 +681,12 @@ impl EditorWorkspace {
             log::warn!("Failed to open asset editor for handle {handle}");
             return;
         }
+        // Route asset double-clicks into their dedicated Blender-style stage.
+        if let Some((_, ref typ)) = asset_info {
+            if let Some(target_stage) = EditorStage::stage_for_asset_type(typ) {
+                self.switch_stage(target_stage, cx);
+            }
+        }
         if !self.asset_editors.borrow().contains_key(&handle) {
             let eng = self.engine.clone();
             let ov = self.overlay.clone();
@@ -637,28 +711,12 @@ impl EditorWorkspace {
                 tl.set_target_handle(Some(handle));
                 cx.notify();
             });
-            let has_tl = self
-                .active_workspace()
-                .root
-                .contains_panel(PanelId::AnimTimeline)
-                || self.floating_windows.contains_key(&PanelId::AnimTimeline);
-            if !has_tl {
-                let ws = self.active_workspace_mut();
-                let mut next_gid = ws.root.max_group_id() + 1;
-                if let Some(vp_gid) = ws.root.group_id_for_panel(PanelId::Viewport) {
-                    ws.root.insert_into_group(
-                        PanelId::AnimTimeline,
-                        vp_gid,
-                        DockDropZone::Bottom,
-                        &mut next_gid,
-                    );
-                } else {
-                    ws.root.dock_at_root(
-                        PanelId::AnimTimeline,
-                        DockDropZone::Bottom,
-                        &mut next_gid,
-                    );
-                }
+            // Dock Animation Timeline in the bottom sidebar alongside Content Browser & Console.
+            if !self.floating_windows.contains_key(&PanelId::AnimTimeline) {
+                self.active_workspace_mut()
+                    .sidebars
+                    .bottom
+                    .activate_panel(PanelId::AnimTimeline);
             }
         }
         cx.notify();
@@ -667,7 +725,9 @@ impl EditorWorkspace {
     /// Returns the visible Inspector panel identifier, if one is docked.
     pub(crate) fn inspector_panel_id(&self) -> Option<PanelId> {
         let mut panels = Vec::new();
-        self.active_workspace().root.collect_panels(&mut panels);
+        let ws = self.active_workspace();
+        ws.root.collect_panels(&mut panels);
+        ws.sidebars.collect_panels(&mut panels);
         panels
             .into_iter()
             .find(|p| matches!(p, PanelId::Inspector(_)))
@@ -716,9 +776,14 @@ impl EditorWorkspace {
             return;
         }
 
-        if let Some(origin) = self.active_workspace().root.capture_dock_origin(panel) {
+        if let Some(edge) = self.active_workspace().sidebars.edge_of_panel(panel) {
+            self.last_sidebar_origins.insert(panel, edge);
+            self.last_dock_origins.remove(&panel);
+        } else if let Some(origin) = self.active_workspace().root.capture_dock_origin(panel) {
             self.last_dock_origins.insert(panel, origin);
+            self.last_sidebar_origins.remove(&panel);
         }
+        self.active_workspace_mut().sidebars.remove_panel(panel);
         self.active_workspace_mut().root.remove_panel(panel);
         self.active_workspace_mut().root.prune();
 
@@ -887,17 +952,22 @@ impl EditorWorkspace {
         let had_redock = !redock_list.is_empty();
         for panel in redock_list {
             self.floating_windows.remove(&panel);
+            let sidebar_origin = self.last_sidebar_origins.remove(&panel);
             let origin_opt = self.last_dock_origins.remove(&panel);
             let ws = self.active_workspace_mut();
-            if !ws.root.contains_panel(panel) {
-                if let Some(origin) = origin_opt {
-                    let mut next_gid = ws.root.max_group_id() + 1;
-                    ws.root.restore_dock_origin(panel, &origin, &mut next_gid);
-                } else {
-                    ws.root.add_panel_fallback(panel);
+            if let Some(edge) = sidebar_origin {
+                ws.move_panel_to_sidebar(panel, edge);
+            } else {
+                if !ws.root.contains_panel(panel) {
+                    if let Some(origin) = origin_opt {
+                        let mut next_gid = ws.root.max_group_id() + 1;
+                        ws.root.restore_dock_origin(panel, &origin, &mut next_gid);
+                    } else {
+                        ws.root.add_panel_fallback(panel);
+                    }
                 }
+                ws.root.focus_panel(panel);
             }
-            ws.root.focus_panel(panel);
         }
         let closed_floats: Vec<PanelId> =
             self.pending_float_closed.borrow_mut().drain(..).collect();
@@ -910,10 +980,17 @@ impl EditorWorkspace {
             }
         }
 
-        let is_dragging_splitter = self.active_splitter_drag.is_some();
+        let is_actively_resizing = self.active_splitter_drag.is_some()
+            || self.active_sidebar_resize.is_some()
+            || gpui_platform::is_window_resizing();
+        // Path 1: Camera perspective updates live on every frame while resizing.
+        if let Some((cw, ch)) = self.viewport_panel.update(cx, |vp, _| vp.take_camera_resize()) {
+            self.engine.borrow_mut().resize_camera(cw, ch);
+        }
+        // Path 2: GPU texture reallocation waits for mouse-up / settle.
         if let Some((rw, rh)) = self
             .viewport_panel
-            .update(cx, |vp, _| vp.take_ready_resize(now, is_dragging_splitter))
+            .update(cx, |vp, _| vp.take_texture_resize(now, is_actively_resizing))
         {
             self.engine.borrow_mut().resize(rw, rh);
         }
@@ -925,9 +1002,15 @@ impl EditorWorkspace {
             || self.floating_windows.contains_key(&PanelId::GameViewport);
         self.engine.borrow().game_viewport_set_active(game_vp_open);
         if game_vp_open {
+            if let Some((gcw, gch)) = self
+                .game_viewport_panel
+                .update(cx, |gv, _| gv.take_camera_resize())
+            {
+                self.engine.borrow().game_viewport_resize_camera(gcw, gch);
+            }
             if let Some((gw, gh)) = self
                 .game_viewport_panel
-                .update(cx, |gv, _| gv.take_ready_resize(now, is_dragging_splitter))
+                .update(cx, |gv, _| gv.take_texture_resize(now, is_actively_resizing))
             {
                 self.engine.borrow().game_viewport_resize(gw, gh);
             }
@@ -969,13 +1052,18 @@ impl EditorWorkspace {
             let abs_opt = self.engine.borrow().project_asset_abs_path(reveal_handle);
             if let Some(abs_path) = abs_opt {
                 if !self
-                    .active_workspace_mut()
+                    .active_workspace()
                     .root
-                    .focus_panel(PanelId::ContentBrowser(0))
+                    .contains_panel(PanelId::ContentBrowser(0))
                 {
                     self.active_workspace_mut()
+                        .sidebars
+                        .bottom
+                        .activate_panel(PanelId::ContentBrowser(0));
+                } else {
+                    self.active_workspace_mut()
                         .root
-                        .add_panel_fallback(PanelId::ContentBrowser(0));
+                        .focus_panel(PanelId::ContentBrowser(0));
                 }
                 let cb = self.ensure_content_browser(0, cx);
                 cb.update(cx, |panel, cx| panel.reveal_asset_path(abs_path, cx));
@@ -989,27 +1077,12 @@ impl EditorWorkspace {
                 let _ = win_handle.update(cx, |_, win, _| {
                     win.activate_window();
                 });
-            } else if !self
-                .active_workspace_mut()
-                .root
-                .focus_panel(PanelId::AnimTimeline)
-            {
-                let ws = self.active_workspace_mut();
-                let mut next_gid = ws.root.max_group_id() + 1;
-                if let Some(vp_gid) = ws.root.group_id_for_panel(PanelId::Viewport) {
-                    ws.root.insert_into_group(
-                        PanelId::AnimTimeline,
-                        vp_gid,
-                        DockDropZone::Bottom,
-                        &mut next_gid,
-                    );
-                } else {
-                    ws.root.dock_at_root(
-                        PanelId::AnimTimeline,
-                        DockDropZone::Bottom,
-                        &mut next_gid,
-                    );
-                }
+            } else {
+                // Always open Animation Timeline in the bottom dock alongside Content Browser & Console.
+                self.active_workspace_mut()
+                    .sidebars
+                    .bottom
+                    .activate_panel(PanelId::AnimTimeline);
             }
             had_timeline = true;
         }
@@ -1156,10 +1229,16 @@ impl EditorWorkspace {
         }
         let tl_open = self
             .active_workspace()
-            .root
-            .contains_panel(PanelId::AnimTimeline)
+            .sidebars
+            .is_panel_visible(PanelId::AnimTimeline)
+            || self
+                .active_workspace()
+                .root
+                .contains_panel(PanelId::AnimTimeline)
             || self.floating_windows.contains_key(&PanelId::AnimTimeline);
-        if tl_open && !ae_list.is_empty() && stats_poll_due {
+        let tl_poll_due = now.duration_since(self.last_anim_timeline_poll) >= Duration::from_millis(33);
+        if tl_open && !ae_list.is_empty() && tl_poll_due {
+            self.last_anim_timeline_poll = now;
             self.anim_timeline_panel.update(cx, |_, cx| cx.notify());
         }
 
@@ -1199,7 +1278,8 @@ impl EditorWorkspace {
                         || (stats_poll_due && self.scene_renderer_panel.read(cx).is_stats_tab())
                 }
                 PanelId::Network => stats_poll_due,
-                PanelId::AnimTimeline => !ae_list.is_empty() && stats_poll_due,
+                PanelId::AnimTimeline => !ae_list.is_empty() && tl_poll_due,
+                PanelId::Export => project_changed,
                 PanelId::AssetEditor(_) => true,
                 PanelId::ContentBrowser(_) => project_changed,
             };
@@ -1427,51 +1507,29 @@ impl EditorWorkspace {
                 self.engine.borrow().set_vsync(next);
                 gpui_platform::set_vsync_enabled(next);
             }
-            MenuCommand::ToggleHierarchy => self.toggle_panel(PanelId::Hierarchy),
-            MenuCommand::ToggleInspector => self.toggle_panel(PanelId::Inspector(0)),
+            MenuCommand::ToggleHierarchy => {
+                self.active_workspace_mut().sidebars.left.toggle_collapse();
+            }
+            MenuCommand::ToggleInspector => {
+                self.active_workspace_mut().sidebars.right.toggle_collapse();
+            }
             MenuCommand::ToggleBottom => {
-                if self
-                    .active_workspace()
-                    .root
-                    .contains_panel(PanelId::ContentBrowser(0))
-                {
-                    self.active_workspace_mut()
-                        .root
-                        .remove_panel(PanelId::ContentBrowser(0));
-                    self.active_workspace_mut()
-                        .root
-                        .remove_panel(PanelId::Console);
-                    self.active_workspace_mut().root.prune();
-                } else {
-                    self.active_workspace_mut()
-                        .root
-                        .add_panel_fallback(PanelId::ContentBrowser(0));
-                    self.active_workspace_mut()
-                        .root
-                        .add_panel_fallback(PanelId::Console);
-                }
+                self.active_workspace_mut()
+                    .sidebars
+                    .bottom
+                    .toggle_collapse();
             }
             MenuCommand::ShowContentBrowser => {
-                if !self
-                    .active_workspace_mut()
-                    .root
-                    .focus_panel(PanelId::ContentBrowser(0))
-                {
-                    self.active_workspace_mut()
-                        .root
-                        .add_panel_fallback(PanelId::ContentBrowser(0));
-                }
+                self.active_workspace_mut()
+                    .sidebars
+                    .bottom
+                    .activate_panel(PanelId::ContentBrowser(0));
             }
             MenuCommand::ShowConsole => {
-                if !self
-                    .active_workspace_mut()
-                    .root
-                    .focus_panel(PanelId::Console)
-                {
-                    self.active_workspace_mut()
-                        .root
-                        .add_panel_fallback(PanelId::Console);
-                }
+                self.active_workspace_mut()
+                    .sidebars
+                    .bottom
+                    .activate_panel(PanelId::Console);
             }
             MenuCommand::TogglePanel(panel) => self.toggle_panel(panel),
             MenuCommand::AddInspector => {
@@ -1501,8 +1559,8 @@ impl EditorWorkspace {
                 self.active_workspace_mut().root.add_panel_fallback(panel);
             }
             MenuCommand::ResetLayout => {
-                let name = self.active_workspace().name.clone();
-                *self.active_workspace_mut() = WorkspaceLayout::default_workspace(name);
+                let stage = self.layout.active_stage;
+                *self.active_workspace_mut() = WorkspaceLayout::for_stage(stage);
             }
             MenuCommand::WideViewportPreset => {
                 let name = self.active_workspace().name.clone();
@@ -1641,6 +1699,58 @@ impl EditorWorkspace {
         if self.floating_windows.contains_key(&panel) {
             return;
         }
+        // Respect the panel's current sidebar edge if the user moved it.
+        if let Some(edge) = self.active_workspace().sidebars.edge_of_panel(panel) {
+            let st = self.active_workspace_mut().sidebars.edge_mut(edge);
+            if st.active_panel() == Some(panel) {
+                st.toggle_collapse();
+            } else {
+                st.activate_panel(panel);
+            }
+            return;
+        }
+        if matches!(
+            panel,
+            PanelId::Hierarchy | PanelId::AssetRegistry
+        ) {
+            if self.active_workspace().sidebars.left.active_panel() == Some(panel) {
+                self.active_workspace_mut().sidebars.left.toggle_collapse();
+            } else {
+                self.active_workspace_mut()
+                    .sidebars
+                    .left
+                    .activate_panel(panel);
+            }
+            return;
+        }
+        if matches!(panel, PanelId::Inspector(_) | PanelId::SceneRenderer | PanelId::Network) {
+            if self.active_workspace().sidebars.right.active_panel() == Some(panel) {
+                self.active_workspace_mut().sidebars.right.toggle_collapse();
+            } else {
+                self.active_workspace_mut()
+                    .sidebars
+                    .right
+                    .activate_panel(panel);
+            }
+            return;
+        }
+        if matches!(
+            panel,
+            PanelId::ContentBrowser(_) | PanelId::Console | PanelId::AnimTimeline
+        ) {
+            if self.active_workspace().sidebars.bottom.active_panel() == Some(panel) {
+                self.active_workspace_mut()
+                    .sidebars
+                    .bottom
+                    .toggle_collapse();
+            } else {
+                self.active_workspace_mut()
+                    .sidebars
+                    .bottom
+                    .activate_panel(panel);
+            }
+            return;
+        }
         if self.active_workspace().root.contains_panel(panel) {
             self.active_workspace_mut().root.remove_panel(panel);
             self.active_workspace_mut().root.prune();
@@ -1679,6 +1789,10 @@ impl EditorWorkspace {
                 cx.notify();
                 return;
             }
+            if self.active_workspace_mut().sidebars.close_all_flyouts() {
+                cx.notify();
+                return;
+            }
             if !self.is_text_input_focused(window, cx) {
                 self.engine.borrow_mut().set_gizmo_operation(-1);
                 cx.notify();
@@ -1687,6 +1801,26 @@ impl EditorWorkspace {
         }
 
         if self.is_modal_active() {
+            return;
+        }
+
+        // VSCode / Visual Studio sidebar collapse shortcuts.
+        if mods.control && mods.alt && key == "b" {
+            self.active_workspace_mut().sidebars.right.toggle_collapse();
+            cx.notify();
+            return;
+        }
+        if mods.control && !mods.alt && key == "b" {
+            self.active_workspace_mut().sidebars.left.toggle_collapse();
+            cx.notify();
+            return;
+        }
+        if mods.control && !mods.alt && key == "j" {
+            self.active_workspace_mut()
+                .sidebars
+                .bottom
+                .toggle_collapse();
+            cx.notify();
             return;
         }
 
@@ -1889,6 +2023,7 @@ impl EditorWorkspace {
             PanelId::GameViewport => cached_full_view(&self.game_viewport_panel),
             PanelId::Network => cached_full_view(&self.network_panel),
             PanelId::AssetRegistry => cached_full_view(&self.asset_registry_panel),
+            PanelId::Export => cached_full_view(&self.export_panel),
             PanelId::AnimTimeline => {
                 if let Some(h) = self.active_asset_editor_handle().filter(|h| {
                     self.asset_editors.borrow().contains_key(h) && self.is_timeline_asset_type(*h)
@@ -1918,10 +2053,15 @@ impl EditorWorkspace {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_dock_node(
         &mut self,
+        owner: DockTreeOwner,
         node: &DockNode,
         path: Vec<usize>,
+        is_top_right: bool,
+        sidebar_pinned: bool,
+        sb_callbacks: Option<&SidebarCallbacks>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1931,6 +2071,7 @@ impl EditorWorkspace {
                 let total_weight: f32 = children.iter().map(|c| c.weight.max(0.05)).sum();
                 let split_map = self.split_bounds.clone();
                 let path_bounds = path.clone();
+                let owner_seed = owner.seed();
 
                 let mut container = div()
                     .relative()
@@ -1943,13 +2084,16 @@ impl EditorWorkspace {
                         canvas(
                             |_, _, _| {},
                             move |bounds, _, _, _| {
-                                split_map.borrow_mut().insert(path_bounds.clone(), bounds);
+                                split_map
+                                    .borrow_mut()
+                                    .insert((owner, path_bounds.clone()), bounds);
                             },
                         )
                         .absolute()
                         .inset_0(),
                     );
 
+                let child_count = children.len();
                 for (i, ch) in children.iter().enumerate() {
                     if i > 0 {
                         let s_idx = i - 1;
@@ -1957,7 +2101,7 @@ impl EditorWorkspace {
                         let s_bounds_map = self.split_bounds.clone();
                         let axis_val = *axis;
                         let splitter = div()
-                            .id(("dock-split", path.len() * 100 + i))
+                            .id(("dock-split", owner_seed * 10_000 + path.len() * 100 + i))
                             .when(is_h, |d| d.w(px(4.0)).h_full().cursor_ew_resize())
                             .when(!is_h, |d| d.h(px(4.0)).w_full().cursor_ns_resize())
                             .rounded(px(2.0))
@@ -1969,7 +2113,7 @@ impl EditorWorkspace {
                                     cx.stop_propagation();
                                     let b = s_bounds_map
                                         .borrow()
-                                        .get(&s_path)
+                                        .get(&(owner, s_path.clone()))
                                         .copied()
                                         .unwrap_or_default();
                                     let extent = if is_h {
@@ -1983,14 +2127,17 @@ impl EditorWorkspace {
                                         f32::from(ev.position.y)
                                     };
                                     this.active_splitter_drag = Some(ActiveSplitterDrag {
+                                        owner,
                                         path: s_path.clone(),
                                         splitter_idx: s_idx,
                                         axis: axis_val,
                                         last_pos: start,
                                         container_extent: extent,
                                     });
-                                    this.viewport_panel
-                                        .update(cx, |vp, _| vp.is_dragging_splitter = true);
+                                    if owner == DockTreeOwner::Center {
+                                        this.viewport_panel
+                                            .update(cx, |vp, _| vp.is_dragging_splitter = true);
+                                    }
                                     cx.notify();
                                 }),
                             );
@@ -1999,7 +2146,22 @@ impl EditorWorkspace {
 
                     let mut child_path = path.clone();
                     child_path.push(i);
-                    let child_el = self.render_dock_node(&ch.node, child_path, window, cx);
+                    let child_is_top_right = is_top_right
+                        && if is_h {
+                            i + 1 == child_count
+                        } else {
+                            i == 0
+                        };
+                    let child_el = self.render_dock_node(
+                        owner,
+                        &ch.node,
+                        child_path,
+                        child_is_top_right,
+                        sidebar_pinned,
+                        sb_callbacks,
+                        window,
+                        cx,
+                    );
                     let frac = (ch.weight.max(0.05) / total_weight).clamp(0.05, 0.95);
 
                     let slot = div()
@@ -2022,12 +2184,22 @@ impl EditorWorkspace {
                 let group_id = *id;
                 let active_idx = (*active).min(tabs.len().saturating_sub(1));
                 let active_panel = tabs.get(active_idx).copied();
-                let show_header = tabs.len() > 1
+                let is_sidebar = matches!(owner, DockTreeOwner::Sidebar(_));
+                let sidebar_edge = match owner {
+                    DockTreeOwner::Sidebar(e) => Some(e),
+                    DockTreeOwner::Center => None,
+                };
+                let show_header = is_sidebar
+                    || tabs.len() > 1
                     || active_panel.is_some_and(|p| p != PanelId::Viewport && p.can_close())
                     || self.active_tab_drag.as_ref().is_some_and(|d| d.dragging);
                 let total_panel_count = self.active_workspace().root.panel_count();
+                let allow_float_btn = is_sidebar || total_panel_count > 1;
                 let ws_float_ctx = cx.entity().clone();
                 let ov_tab_ctx = self.overlay.clone();
+                let sb_ctx_menu = sb_callbacks.and_then(|c| c.on_tab_context_menu.clone());
+                let sb_pin_cb = sb_callbacks.map(|c| c.on_toggle_pin.clone());
+                let sb_col_cb = sb_callbacks.map(|c| c.on_toggle_collapse.clone());
 
                 let body = active_panel
                     .map(|p| self.render_panel_content(p, window, cx))
@@ -2049,10 +2221,12 @@ impl EditorWorkspace {
                 div()
                     .relative()
                     .size_full()
-                    .rounded(px(RADIUS_MD))
+                    .when(!is_sidebar, |d| {
+                        d.rounded(px(RADIUS_MD))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                    })
                     .bg(c(PANEL_BG))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -2082,6 +2256,7 @@ impl EditorWorkspace {
                                     let panel = *panel;
                                     let is_act = t_idx == active_idx;
                                     let can_close = panel.can_close();
+                                    let sb_ctx_tab = sb_ctx_menu.clone();
 
                                     div()
                                         .id(("dock-tab", (group_id as usize) * 1024 + t_idx))
@@ -2112,9 +2287,19 @@ impl EditorWorkspace {
                                             MouseButton::Left,
                                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                                 cx.stop_propagation();
-                                                this.active_workspace_mut()
-                                                    .root
-                                                    .set_active_tab(group_id, t_idx);
+                                                match owner {
+                                                    DockTreeOwner::Center => {
+                                                        this.active_workspace_mut()
+                                                            .root
+                                                            .set_active_tab(group_id, t_idx);
+                                                    }
+                                                    DockTreeOwner::Sidebar(edge) => {
+                                                        this.active_workspace_mut()
+                                                            .sidebars
+                                                            .edge_mut(edge)
+                                                            .set_active_tab(group_id, t_idx);
+                                                    }
+                                                }
                                                 if let PanelId::AssetEditor(h) = panel {
                                                     *this.inspector_target.borrow_mut() =
                                                         InspectorTarget::AssetEditor(h);
@@ -2134,12 +2319,49 @@ impl EditorWorkspace {
                                                 let ws_f = ws_float_ctx.clone();
                                                 let ov_f = ov_tab_ctx.clone();
                                                 let allow_float = total_panel_count > 1;
-                                                move |ev: &MouseDownEvent, _, cx| {
+                                                move |ev: &MouseDownEvent, win, cx| {
                                                     cx.stop_propagation();
+                                                    if let (Some(edge), Some(cb)) =
+                                                        (sidebar_edge, sb_ctx_tab.as_ref())
+                                                    {
+                                                        cb(panel, edge, ev.position, win, cx);
+                                                        return;
+                                                    }
                                                     let right_pos = ev.position;
                                                     let ws_f2 = ws_f.clone();
                                                     let ws_c2 = ws_f.clone();
                                                     let mut items = Vec::new();
+                                                    if allow_float {
+                                                        let ws_l = ws_f.clone();
+                                                        let ws_r = ws_f.clone();
+                                                        let ws_b = ws_f.clone();
+                                                        items.push(
+                                                            MenuItem::submenu(
+                                                                "Move to Sidebar",
+                                                                vec![
+                                                                    MenuItem::action("Left Sidebar", move |_, cx| {
+                                                                        ws_l.update(cx, |this, cx| {
+                                                                            this.active_workspace_mut().move_panel_to_sidebar(panel, SidebarEdge::Left);
+                                                                            cx.notify();
+                                                                        });
+                                                                    }),
+                                                                    MenuItem::action("Right Sidebar", move |_, cx| {
+                                                                        ws_r.update(cx, |this, cx| {
+                                                                            this.active_workspace_mut().move_panel_to_sidebar(panel, SidebarEdge::Right);
+                                                                            cx.notify();
+                                                                        });
+                                                                    }),
+                                                                    MenuItem::action("Bottom Sidebar", move |_, cx| {
+                                                                        ws_b.update(cx, |this, cx| {
+                                                                            this.active_workspace_mut().move_panel_to_sidebar(panel, SidebarEdge::Bottom);
+                                                                            cx.notify();
+                                                                        });
+                                                                    }),
+                                                                ],
+                                                            )
+                                                            .with_icon(Icon::PanelLeft, None),
+                                                        );
+                                                    }
                                                     items.push(
                                                         MenuItem::action("Float Window", move |win, cx| {
                                                             ws_f2.update(cx, |this, cx| {
@@ -2201,7 +2423,7 @@ impl EditorWorkspace {
                                             }
                                             _ => panel.title(),
                                         })
-                                        .when(can_close, |tab_d| {
+                                        .when(can_close && !is_sidebar, |tab_d| {
                                             tab_d.child(
                                                 div()
                                                     .id((
@@ -2251,13 +2473,16 @@ impl EditorWorkspace {
                                             )
                                         })
                                 }))
-                                .when_some(
-                                    active_panel.filter(|_| total_panel_count > 1),
-                                    |hdr, ap| {
-                                        hdr.child(
-                                            div()
-                                                .ml_auto()
-                                                .child(
+                                .child(
+                                    div()
+                                        .ml_auto()
+                                        .flex()
+                                        .items_center()
+                                        .gap_0p5()
+                                        .when_some(
+                                            active_panel.filter(|_| allow_float_btn),
+                                            |row, ap| {
+                                                row.child(
                                                     icon_button(
                                                         ("dock-float", group_id as usize),
                                                         Icon::ExternalLink,
@@ -2274,10 +2499,69 @@ impl EditorWorkspace {
                                                             );
                                                         },
                                                     ))
-                                                    .with_tooltip("dock-float-tip", "Pop Out Active Tab as Floating Window"),
-                                                ),
+                                                    .with_tooltip(
+                                                        format!("dock-float-tip-{group_id}"),
+                                                        "Pop Out Active Tab as Floating Window",
+                                                    ),
+                                                )
+                                            },
                                         )
-                                    },
+                                        .when_some(
+                                            sidebar_edge.filter(|_| is_top_right).zip(sb_pin_cb),
+                                            |row, (edge, on_pin)| {
+                                                row.child(
+                                                    icon_button(
+                                                        ("sb-hdr-pin", group_id as usize),
+                                                        if sidebar_pinned {
+                                                            Icon::Pin
+                                                        } else {
+                                                            Icon::PinOff
+                                                        },
+                                                        !sidebar_pinned,
+                                                        18.0,
+                                                    )
+                                                    .on_click(move |_, win, cx| {
+                                                        on_pin(edge, win, cx);
+                                                    })
+                                                    .with_tooltip(
+                                                        format!("sb-hdr-pin-tip-{group_id}"),
+                                                        if sidebar_pinned {
+                                                            "Unpin Sidebar (Auto-Hide Flyout)"
+                                                        } else {
+                                                            "Pin Sidebar Open"
+                                                        },
+                                                    ),
+                                                )
+                                            },
+                                        )
+                                        .when_some(
+                                            sidebar_edge.filter(|_| is_top_right).zip(sb_col_cb),
+                                            |row, (edge, on_col)| {
+                                                row.child(
+                                                    icon_button(
+                                                        ("sb-hdr-col", group_id as usize),
+                                                        match edge {
+                                                            SidebarEdge::Left => Icon::ChevronLeft,
+                                                            SidebarEdge::Right => {
+                                                                Icon::ChevronRight
+                                                            }
+                                                            SidebarEdge::Bottom => {
+                                                                Icon::ChevronDown
+                                                            }
+                                                        },
+                                                        false,
+                                                        18.0,
+                                                    )
+                                                    .on_click(move |_, win, cx| {
+                                                        on_col(edge, win, cx);
+                                                    })
+                                                    .with_tooltip(
+                                                        format!("sb-hdr-col-tip-{group_id}"),
+                                                        "Collapse Sidebar",
+                                                    ),
+                                                )
+                                            },
+                                        ),
                                 ),
                         )
                     })
@@ -2307,21 +2591,26 @@ impl Render for EditorWorkspace {
         self.modal_blocking.set(self.is_modal_active());
 
         let mut open_panels = Vec::new();
-        self.active_workspace()
-            .root
-            .collect_panels(&mut open_panels);
+        {
+            let ws = self.active_workspace();
+            ws.root.collect_panels(&mut open_panels);
+            ws.sidebars.collect_panels(&mut open_panels);
+        }
         for fp in self.floating_windows.keys().copied() {
             if !open_panels.contains(&fp) {
                 open_panels.push(fp);
             }
         }
         let mut live_group_ids = Vec::new();
-        self.active_workspace()
-            .root
-            .collect_group_ids(&mut live_group_ids);
+        {
+            let ws = self.active_workspace();
+            ws.root.collect_group_ids(&mut live_group_ids);
+            ws.sidebars.collect_group_ids(&mut live_group_ids);
+        }
         self.group_bounds
             .borrow_mut()
             .retain(|gid, _| live_group_ids.contains(gid));
+        self.sidebar_bounds.borrow_mut().clear();
 
         let menu_info = {
             let eng = self.engine.borrow();
@@ -2359,7 +2648,16 @@ impl Render for EditorWorkspace {
             cx,
         );
         let root_node = self.active_workspace().root.clone();
-        let dock_el = self.render_dock_node(&root_node, Vec::new(), window, cx);
+        let dock_el = self.render_dock_node(
+            DockTreeOwner::Center,
+            &root_node,
+            Vec::new(),
+            false,
+            true,
+            None,
+            window,
+            cx,
+        );
         let status_bar_el = cached_status_bar_view(&self.status_bar_panel);
         self.has_floating_windows
             .set(!self.floating_windows.is_empty());
@@ -2552,7 +2850,31 @@ impl Render for EditorWorkspace {
                     insp.update(cx, |ip, cx| ip.handle_root_mouse_move(ev, cx));
                 }
 
-                // 2. Drive active dock splitter drag
+                // 2. Drive active sidebar splitter resize
+                if let Some((edge, last_pos)) = this.active_sidebar_resize.as_mut() {
+                    let cur = if *edge == SidebarEdge::Bottom {
+                        f32::from(ev.position.y)
+                    } else {
+                        f32::from(ev.position.x)
+                    };
+                    let raw_delta = cur - *last_pos;
+                    *last_pos = cur;
+                    let signed_delta = match *edge {
+                        SidebarEdge::Left => raw_delta,
+                        SidebarEdge::Right => -raw_delta,
+                        SidebarEdge::Bottom => -raw_delta,
+                    };
+                    if signed_delta.abs() > 0.25 {
+                        let e = *edge;
+                        this.active_workspace_mut()
+                            .sidebars
+                            .edge_mut(e)
+                            .resize_by(e, signed_delta);
+                        cx.notify();
+                    }
+                }
+
+                // 3. Drive active dock splitter drag
                 if let Some(drag) = this.active_splitter_drag.as_mut() {
                     let cur = if drag.axis == SplitAxis::Horizontal {
                         f32::from(ev.position.x)
@@ -2563,11 +2885,22 @@ impl Render for EditorWorkspace {
                     drag.last_pos = cur;
                     let delta_w = delta_px / drag.container_extent;
                     if delta_w.abs() > 0.0005 {
+                        let owner = drag.owner;
                         let path = drag.path.clone();
                         let s_idx = drag.splitter_idx;
-                        this.active_workspace_mut()
-                            .root
-                            .adjust_split(&path, s_idx, delta_w);
+                        match owner {
+                            DockTreeOwner::Center => {
+                                this.active_workspace_mut()
+                                    .root
+                                    .adjust_split(&path, s_idx, delta_w);
+                            }
+                            DockTreeOwner::Sidebar(edge) => {
+                                this.active_workspace_mut()
+                                    .sidebars
+                                    .edge_mut(edge)
+                                    .adjust_split(&path, s_idx, delta_w);
+                            }
+                        }
                         cx.notify();
                     }
                 }
@@ -2582,6 +2915,7 @@ impl Render for EditorWorkspace {
                     if tdrag.dragging {
                         let hover = find_dock_hover(
                             &this.dock_root_bounds.borrow(),
+                            &this.sidebar_bounds.borrow(),
                             &this.group_bounds.borrow(),
                             ev.position,
                         );
@@ -2630,6 +2964,11 @@ impl Render for EditorWorkspace {
                         });
                     }
 
+                    if this.active_sidebar_resize.take().is_some() {
+                        this.viewport_panel
+                            .update(cx, |vp, _| vp.is_dragging_splitter = false);
+                        cx.notify();
+                    }
                     if this.active_splitter_drag.take().is_some() {
                         this.viewport_panel
                             .update(cx, |vp, _| vp.is_dragging_splitter = false);
@@ -2641,22 +2980,28 @@ impl Render for EditorWorkspace {
                         notify_overlay_views(cx);
                         if tdrag.dragging {
                             match tdrag.hover_target {
+                                Some(DockDropTarget::Sidebar(edge)) => {
+                                    let panel = tdrag.panel;
+                                    this.active_workspace_mut()
+                                        .move_panel_to_sidebar(panel, edge);
+                                }
                                 Some(DockDropTarget::Group(target_gid, zone)) => {
                                     let panel = tdrag.panel;
-                                    let ws = this.active_workspace_mut();
-                                    let mut next_gid = ws.root.max_group_id() + 1;
-                                    ws.root
-                                        .move_panel_to(panel, target_gid, zone, &mut next_gid);
-                                    ws.root.prune();
+                                    this.active_workspace_mut()
+                                        .move_panel_to_group(panel, target_gid, zone);
                                 }
                                 Some(DockDropTarget::Root(zone)) => {
                                     let panel = tdrag.panel;
                                     let ws = this.active_workspace_mut();
                                     let mut next_gid = ws.root.max_group_id() + 1;
-                                    ws.root.dock_at_root(panel, zone, &mut next_gid);
-                                    ws.root.prune();
+                                    ws.move_panel_to_center_root(panel, zone, &mut next_gid);
                                 }
-                                None if this.active_workspace().root.panel_count() > 1 => {
+                                None if this.active_workspace().root.panel_count() > 1
+                                    || this
+                                        .active_workspace()
+                                        .sidebars
+                                        .contains_panel(tdrag.panel) =>
+                                {
                                     this.float_panel(tdrag.panel, None, window, cx);
                                 }
                                 _ => {}
@@ -2677,23 +3022,460 @@ impl Render for EditorWorkspace {
                         _ => None,
                     });
                 let rb = self.dock_root_bounds.clone();
-                div()
+
+                let sidebars = self.active_workspace().sidebars.clone();
+                let active_stage = self.layout.active_stage;
+                let rail_side = self.layout.stage_rail_side;
+                let is_dragging_tab = self.active_tab_drag.as_ref().is_some_and(|d| d.dragging);
+                let hovered_sidebar_drop = self
+                    .active_tab_drag
+                    .as_ref()
+                    .filter(|d| d.dragging)
+                    .and_then(|d| match d.hover_target {
+                        Some(DockDropTarget::Sidebar(e)) => Some(e),
+                        _ => None,
+                    });
+                let resizing_edge = self.active_sidebar_resize.map(|(e, _)| e);
+
+                let ws_w1 = cx.entity().downgrade();
+                let ws_w2 = cx.entity().downgrade();
+                let ws_w3 = cx.entity().downgrade();
+                let ws_w4 = cx.entity().downgrade();
+                let ws_w5 = cx.entity().downgrade();
+                let ws_w6 = cx.entity().downgrade();
+                let ws_w7 = cx.entity().downgrade();
+                let ws_w8 = cx.entity().downgrade();
+                let ov_sb_ctx = self.overlay.clone();
+                let sb_callbacks = SidebarCallbacks {
+                    on_click_strip_tab: Rc::new(move |edge, idx, _, cx| {
+                        let _ = ws_w1.update(cx, |this, cx| {
+                            this.active_workspace_mut()
+                                .sidebars
+                                .edge_mut(edge)
+                                .click_strip_tab(idx);
+                            cx.notify();
+                        });
+                    }),
+                    on_toggle_pin: Rc::new(move |edge, _, cx| {
+                        let _ = ws_w2.update(cx, |this, cx| {
+                            this.active_workspace_mut()
+                                .sidebars
+                                .edge_mut(edge)
+                                .toggle_pin();
+                            cx.notify();
+                        });
+                    }),
+                    on_toggle_collapse: Rc::new(move |edge, _, cx| {
+                        let _ = ws_w3.update(cx, |this, cx| {
+                            this.active_workspace_mut()
+                                .sidebars
+                                .edge_mut(edge)
+                                .toggle_collapse();
+                            cx.notify();
+                        });
+                    }),
+                    on_close_flyout: Rc::new(move |_, cx| {
+                        let _ = ws_w4.update(cx, |this, cx| {
+                            this.active_workspace_mut().sidebars.close_all_flyouts();
+                            cx.notify();
+                        });
+                    }),
+                    on_start_resize: Rc::new(move |edge, start_pos, _, cx| {
+                        let _ = ws_w5.update(cx, |this, cx| {
+                            this.active_sidebar_resize = Some((edge, start_pos));
+                            this.viewport_panel
+                                .update(cx, |vp, _| vp.is_dragging_splitter = true);
+                        });
+                    }),
+                    on_float_panel: Some(Rc::new(move |panel, win, cx| {
+                        let _ = ws_w6.update(cx, |this, cx| {
+                            this.float_panel(panel, None, win, cx);
+                        });
+                    })),
+                    on_start_drag_panel: Some(Rc::new(move |panel, start_pos, _, cx| {
+                        let _ = ws_w7.update(cx, |this, _| {
+                            this.active_tab_drag = Some(ActiveTabDrag {
+                                panel,
+                                start_pos,
+                                dragging: false,
+                                hover_target: None,
+                            });
+                        });
+                    })),
+                    on_tab_context_menu: Some(Rc::new(move |panel, edge, pos, _, cx| {
+                        let w_l = ws_w8.clone();
+                        let w_r = ws_w8.clone();
+                        let w_b = ws_w8.clone();
+                        let w_f = ws_w8.clone();
+                        let w_c = ws_w8.clone();
+                        let mut items = vec![
+                            MenuItem::action("Move to Left Sidebar", move |_, cx| {
+                                let _ = w_l.update(cx, |this, cx| {
+                                    this.active_workspace_mut()
+                                        .move_panel_to_sidebar(panel, SidebarEdge::Left);
+                                    cx.notify();
+                                });
+                            })
+                            .enabled(edge != SidebarEdge::Left),
+                            MenuItem::action("Move to Right Sidebar", move |_, cx| {
+                                let _ = w_r.update(cx, |this, cx| {
+                                    this.active_workspace_mut()
+                                        .move_panel_to_sidebar(panel, SidebarEdge::Right);
+                                    cx.notify();
+                                });
+                            })
+                            .enabled(edge != SidebarEdge::Right),
+                            MenuItem::action("Move to Bottom Sidebar", move |_, cx| {
+                                let _ = w_b.update(cx, |this, cx| {
+                                    this.active_workspace_mut()
+                                        .move_panel_to_sidebar(panel, SidebarEdge::Bottom);
+                                    cx.notify();
+                                });
+                            })
+                            .enabled(edge != SidebarEdge::Bottom),
+                            MenuItem::Separator,
+                            MenuItem::action("Float Window", move |win, cx| {
+                                let _ = w_f.update(cx, |this, cx| {
+                                    this.float_panel(panel, Some(pos), win, cx);
+                                });
+                            })
+                            .with_icon(Icon::ExternalLink, None),
+                        ];
+                        if panel.can_close() {
+                            items.push(
+                                MenuItem::action("Close Panel", move |_, cx| {
+                                    let _ = w_c.update(cx, |this, cx| {
+                                        this.active_workspace_mut().sidebars.remove_panel(panel);
+                                        cx.notify();
+                                    });
+                                })
+                                .with_icon(Icon::X, None),
+                            );
+                        }
+                        ov_sb_ctx.borrow_mut().open_context_menu(pos, items);
+                        notify_overlay_views(cx);
+                    })),
+                };
+
+                let ws_stage = cx.entity().downgrade();
+                let ws_flip = cx.entity().downgrade();
+                let stage_rail_el = render_stage_rail(
+                    active_stage,
+                    rail_side,
+                    move |stage, _, cx| {
+                        let _ = ws_stage.update(cx, |this, cx| {
+                            this.switch_stage(stage, cx);
+                        });
+                    },
+                    move |_, cx| {
+                        let _ = ws_flip.update(cx, |this, cx| {
+                            this.layout.stage_rail_side = this.layout.stage_rail_side.toggled();
+                            cx.notify();
+                        });
+                    },
+                );
+
+                let left_body = sidebars
+                    .left
+                    .dock_node()
+                    .cloned()
+                    .map(|dn| {
+                        self.render_dock_node(
+                            DockTreeOwner::Sidebar(SidebarEdge::Left),
+                            &dn,
+                            Vec::new(),
+                            true,
+                            sidebars.left.pinned,
+                            Some(&sb_callbacks),
+                            window,
+                            cx,
+                        )
+                    })
+                    .unwrap_or_else(|| div().into_any_element());
+                let right_body = sidebars
+                    .right
+                    .dock_node()
+                    .cloned()
+                    .map(|dn| {
+                        self.render_dock_node(
+                            DockTreeOwner::Sidebar(SidebarEdge::Right),
+                            &dn,
+                            Vec::new(),
+                            true,
+                            sidebars.right.pinned,
+                            Some(&sb_callbacks),
+                            window,
+                            cx,
+                        )
+                    })
+                    .unwrap_or_else(|| div().into_any_element());
+                let bottom_body = sidebars
+                    .bottom
+                    .dock_node()
+                    .cloned()
+                    .map(|dn| {
+                        self.render_dock_node(
+                            DockTreeOwner::Sidebar(SidebarEdge::Bottom),
+                            &dn,
+                            Vec::new(),
+                            true,
+                            sidebars.bottom.pinned,
+                            Some(&sb_callbacks),
+                            window,
+                            cx,
+                        )
+                    })
+                    .unwrap_or_else(|| div().into_any_element());
+
+                let flyout_el = sidebars.active_flyout_edge().and_then(|edge| {
+                    let st = sidebars.edge(edge);
+                    let dn = st.dock_node()?.clone();
+                    let body = self.render_dock_node(
+                        DockTreeOwner::Sidebar(edge),
+                        &dn,
+                        Vec::new(),
+                        true,
+                        st.pinned,
+                        Some(&sb_callbacks),
+                        window,
+                        cx,
+                    );
+                    Some(render_sidebar_flyout(edge, st, body, &sb_callbacks))
+                });
+
+                let sb_bounds_l = self.sidebar_bounds.clone();
+                let sb_bounds_r = self.sidebar_bounds.clone();
+                let sb_bounds_b = self.sidebar_bounds.clone();
+                let bottom_hovered = hovered_sidebar_drop == Some(SidebarEdge::Bottom);
+                let left_hovered = hovered_sidebar_drop == Some(SidebarEdge::Left);
+                let right_hovered = hovered_sidebar_drop == Some(SidebarEdge::Right);
+
+                let center_area = div()
                     .relative()
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
-                    .p_1()
+                    .flex()
+                    .flex_col()
                     .child(
-                        canvas(
-                            |_, _, _| {},
-                            move |bounds, _, _, _| {
-                                *rb.borrow_mut() = bounds;
-                            },
-                        )
-                        .absolute()
-                        .inset_0(),
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .p_1()
+                            .child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, _, _, _| {
+                                        *rb.borrow_mut() = bounds;
+                                    },
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .child(dock_el)
+                            .when_some(root_drop_preview, |d, preview| d.child(preview)),
                     )
-                    .child(dock_el)
-                    .when_some(root_drop_preview, |d, preview| d.child(preview))
+                    .when(!sidebars.bottom.panels.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    canvas(
+                                        |_, _, _| {},
+                                        move |bounds, _, _, _| {
+                                            sb_bounds_b
+                                                .borrow_mut()
+                                                .insert(SidebarEdge::Bottom, bounds);
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .child(render_pinned_sidebar(
+                                    SidebarEdge::Bottom,
+                                    &sidebars.bottom,
+                                    bottom_body,
+                                    resizing_edge == Some(SidebarEdge::Bottom),
+                                    bottom_hovered,
+                                    &sb_callbacks,
+                                ))
+                                .child(render_sidebar_strip(
+                                    SidebarEdge::Bottom,
+                                    &sidebars.bottom,
+                                    bottom_hovered,
+                                    &sb_callbacks,
+                                )),
+                        )
+                    })
+                    .when(sidebars.bottom.panels.is_empty() && is_dragging_tab, |col| {
+                        let sb_b_empty = self.sidebar_bounds.clone();
+                        col.child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .flex_shrink_0()
+                                .child(
+                                    canvas(
+                                        |_, _, _| {},
+                                        move |bounds, _, _, _| {
+                                            sb_b_empty
+                                                .borrow_mut()
+                                                .insert(SidebarEdge::Bottom, bounds);
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .child(render_empty_sidebar_drop_zone(
+                                    SidebarEdge::Bottom,
+                                    bottom_hovered,
+                                )),
+                        )
+                    })
+                    .when_some(flyout_el, |col, fl| col.child(fl));
+
+                let mut stage_rail_opt = Some(stage_rail_el);
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .when(rail_side == StageRailSide::Left, |row| {
+                        row.when_some(stage_rail_opt.take(), |r, el| r.child(el))
+                    })
+                    .when(!sidebars.left.panels.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .relative()
+                                .h_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_row()
+                                .child(
+                                    canvas(
+                                        |_, _, _| {},
+                                        move |bounds, _, _, _| {
+                                            sb_bounds_l
+                                                .borrow_mut()
+                                                .insert(SidebarEdge::Left, bounds);
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .child(render_sidebar_strip(
+                                    SidebarEdge::Left,
+                                    &sidebars.left,
+                                    left_hovered,
+                                    &sb_callbacks,
+                                ))
+                                .child(render_pinned_sidebar(
+                                    SidebarEdge::Left,
+                                    &sidebars.left,
+                                    left_body,
+                                    resizing_edge == Some(SidebarEdge::Left),
+                                    left_hovered,
+                                    &sb_callbacks,
+                                )),
+                        )
+                    })
+                    .when(sidebars.left.panels.is_empty() && is_dragging_tab, |row| {
+                        let sb_l_empty = self.sidebar_bounds.clone();
+                        row.child(
+                            div()
+                                .relative()
+                                .h_full()
+                                .flex_shrink_0()
+                                .child(
+                                    canvas(
+                                        |_, _, _| {},
+                                        move |bounds, _, _, _| {
+                                            sb_l_empty
+                                                .borrow_mut()
+                                                .insert(SidebarEdge::Left, bounds);
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .child(render_empty_sidebar_drop_zone(
+                                    SidebarEdge::Left,
+                                    left_hovered,
+                                )),
+                        )
+                    })
+                    .child(center_area)
+                    .when(!sidebars.right.panels.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .relative()
+                                .h_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_row()
+                                .child(
+                                    canvas(
+                                        |_, _, _| {},
+                                        move |bounds, _, _, _| {
+                                            sb_bounds_r
+                                                .borrow_mut()
+                                                .insert(SidebarEdge::Right, bounds);
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .child(render_pinned_sidebar(
+                                    SidebarEdge::Right,
+                                    &sidebars.right,
+                                    right_body,
+                                    resizing_edge == Some(SidebarEdge::Right),
+                                    right_hovered,
+                                    &sb_callbacks,
+                                ))
+                                .child(render_sidebar_strip(
+                                    SidebarEdge::Right,
+                                    &sidebars.right,
+                                    right_hovered,
+                                    &sb_callbacks,
+                                )),
+                        )
+                    })
+                    .when(sidebars.right.panels.is_empty() && is_dragging_tab, |row| {
+                        let sb_r_empty = self.sidebar_bounds.clone();
+                        row.child(
+                            div()
+                                .relative()
+                                .h_full()
+                                .flex_shrink_0()
+                                .child(
+                                    canvas(
+                                        |_, _, _| {},
+                                        move |bounds, _, _, _| {
+                                            sb_r_empty
+                                                .borrow_mut()
+                                                .insert(SidebarEdge::Right, bounds);
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .child(render_empty_sidebar_drop_zone(
+                                    SidebarEdge::Right,
+                                    right_hovered,
+                                )),
+                        )
+                    })
+                    .when(rail_side == StageRailSide::Right, |row| {
+                        row.when_some(stage_rail_opt.take(), |r, el| r.child(el))
+                    })
             })
             .child(status_bar_el)
             .when_some(project_settings_el, |this, el| this.child(el))
@@ -2711,6 +3493,7 @@ impl Drop for EditorWorkspace {
 
 fn find_dock_hover(
     root_bounds: &Bounds<Pixels>,
+    sidebar_bounds: &HashMap<SidebarEdge, Bounds<Pixels>>,
     groups: &HashMap<u64, Bounds<Pixels>>,
     pos: Point<Pixels>,
 ) -> Option<DockDropTarget> {
@@ -2719,7 +3502,7 @@ fn find_dock_hover(
         let rh = f32::from(root_bounds.size.height).max(1.0);
         let lx = f32::from(pos.x - root_bounds.origin.x);
         let ly = f32::from(pos.y - root_bounds.origin.y);
-        let edge = 24.0_f32;
+        let edge = 20.0_f32;
         if lx <= edge {
             return Some(DockDropTarget::Root(DockDropZone::Left));
         }
@@ -2734,25 +3517,44 @@ fn find_dock_hover(
         }
     }
 
+    // Closest-edge hit-testing across BOTH center groups and expanded sidebar panes
+    // so dragging Inspector below Hierarchy or Console right of Content Browser splits accurately.
     for (&gid, bounds) in groups {
         if bounds.contains(&pos) {
             let w = f32::from(bounds.size.width).max(1.0);
             let h = f32::from(bounds.size.height).max(1.0);
-            let nx = f32::from(pos.x - bounds.origin.x) / w;
-            let ny = f32::from(pos.y - bounds.origin.y) / h;
+            let nx = (f32::from(pos.x - bounds.origin.x) / w).clamp(0.0, 1.0);
+            let ny = (f32::from(pos.y - bounds.origin.y) / h).clamp(0.0, 1.0);
 
-            let zone = if nx < 0.22 {
-                DockDropZone::Left
-            } else if nx > 0.78 {
-                DockDropZone::Right
-            } else if ny < 0.22 {
-                DockDropZone::Top
-            } else if ny > 0.78 {
-                DockDropZone::Bottom
+            let d_left = nx;
+            let d_right = 1.0 - nx;
+            let d_top = ny;
+            let d_bottom = 1.0 - ny;
+            let min_d = d_left.min(d_right).min(d_top).min(d_bottom);
+
+            let zone = if min_d <= 0.26 {
+                if min_d == d_left {
+                    DockDropZone::Left
+                } else if min_d == d_right {
+                    DockDropZone::Right
+                } else if min_d == d_top {
+                    DockDropZone::Top
+                } else {
+                    DockDropZone::Bottom
+                }
             } else {
                 DockDropZone::Center
             };
             return Some(DockDropTarget::Group(gid, zone));
+        }
+    }
+
+    // Fallback: collapsed sidebar strips and empty-edge drop zones.
+    for edge in [SidebarEdge::Left, SidebarEdge::Right, SidebarEdge::Bottom] {
+        if let Some(bounds) = sidebar_bounds.get(&edge) {
+            if bounds.contains(&pos) {
+                return Some(DockDropTarget::Sidebar(edge));
+            }
         }
     }
     None

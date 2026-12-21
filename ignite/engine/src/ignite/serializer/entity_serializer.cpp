@@ -327,6 +327,20 @@ namespace ignite
                 sr.EndMap();
             }
 
+            // Arrow Component
+            if (entity.HasComponent<ArrowComponent>())
+            {
+                const auto &comp = entity.GetComponent<ArrowComponent>();
+                sr.BeginMap("Arrow");
+                {
+                    sr.AddKeyValue("Color", comp.color);
+                    sr.AddKeyValue("Length", comp.length);
+                    sr.AddKeyValue("HeadSize", comp.headSize);
+                    sr.AddKeyValue("EditorOnly", comp.editorOnly);
+                }
+                sr.EndMap();
+            }
+
             // Directional Light
             if (entity.HasComponent<DirectionalLightComponent>())
             {
@@ -417,6 +431,9 @@ namespace ignite
                     sr.AddKeyValue("EdgeFade", comp.edgeFade);
                     sr.AddKeyValue("Intensity", comp.intensity);
                     sr.AddKeyValue("Priority", comp.priority);
+                    sr.AddKeyValue("DynamicRelight", comp.dynamicRelight);
+                    sr.AddKeyValue("RelightProbesPerFrame", comp.relightProbesPerFrame);
+                    sr.AddKeyValue("RelightHysteresis", comp.relightHysteresis);
                     sr.AddKeyValue("BakedAsset", static_cast<uint64_t>(comp.bakedAsset));
                     sr.AddKeyValue("BakedAssetPath", comp.bakedAssetPath);
                     sr.AddKeyValue("BakeHash", comp.bakeHash);
@@ -530,6 +547,8 @@ namespace ignite
                             sr.AddKeyValue("Lift", pp.colorGrading.lift);
                             sr.AddKeyValue("GammaColor", pp.colorGrading.gammaColor);
                             sr.AddKeyValue("Gain", pp.colorGrading.gain);
+                            sr.AddKeyValue("LUTTextureHandle", pp.colorGrading.lutTextureHandle);
+                            sr.AddKeyValue("LUTIntensity", pp.colorGrading.lutIntensity);
                         }
                         sr.EndMap();
 
@@ -889,6 +908,7 @@ namespace ignite
                 const auto &comp = entity.GetComponent<PlaneColliderComponent>();
                 sr.BeginMap("PlaneCollider");
                 {
+                    sr.AddKeyValue("Center", comp.center);
                     sr.AddKeyValue("Scale", comp.scale);
                 }
                 sr.EndMap();
@@ -968,6 +988,11 @@ namespace ignite
                     sr.AddKeyValue("Spatial", comp.spatial);
                     sr.AddKeyValue("MinDistance", comp.minDistance);
                     sr.AddKeyValue("MaxDistance", comp.maxDistance);
+                    sr.AddKeyValue("RolloffMode", static_cast<int>(comp.rolloffMode));
+                    sr.AddKeyValue("MixerBus", comp.mixerBus);
+                    sr.AddKeyValue("EnableOcclusion", comp.enableOcclusion);
+                    sr.AddKeyValue("OcclusionStrength", comp.occlusionStrength);
+                    sr.AddKeyValue("OcclusionSmoothSpeed", comp.occlusionSmoothSpeed);
 
                     sr.BeginSequence("DSPs");
                     for (const auto &dsp : comp.dsps)
@@ -1307,6 +1332,90 @@ namespace ignite
                     sr.AddKeyValue("TotalMass", comp.totalMass);
                     sr.AddKeyValue("BlendWeight", comp.blendWeight);
                     sr.AddKeyValue("PhysicsLayer", comp.physicsLayer);
+                    if (!comp.boneConfigs.empty())
+                    {
+                        sr.BeginSequence("BoneConfigs");
+                        for (const auto &bc : comp.boneConfigs)
+                        {
+                            sr.BeginMap();
+                            sr.AddKeyValue("JointIndex", bc.jointIndex);
+                            sr.AddKeyValue("JointName", bc.jointName);
+                            sr.AddKeyValue("HalfExtents", bc.halfExtents);
+                            sr.AddKeyValue("ColliderOffset", bc.colliderOffset);
+                            sr.AddKeyValue("UseCapsule", bc.useCapsule);
+                            sr.AddKeyValue("CapsuleRadius", bc.capsuleRadius);
+                            sr.AddKeyValue("CapsuleHalfHeight", bc.capsuleHalfHeight);
+                            sr.AddKeyValue("Mass", bc.mass);
+                            sr.AddKeyValue("SwingConeDeg", bc.swingConeDeg);
+                            sr.AddKeyValue("TwistMinDeg", bc.twistMinDeg);
+                            sr.AddKeyValue("TwistMaxDeg", bc.twistMaxDeg);
+                            sr.AddKeyValue("JointFriction", bc.jointFriction);
+                            sr.EndMap();
+                        }
+                        sr.EndSequence();
+                    }
+                }
+                sr.EndMap();
+            }
+
+            // Decal Component
+            if (entity.HasComponent<DecalComponent>())
+            {
+                const auto &comp = entity.GetComponent<DecalComponent>();
+                sr.BeginMap("Decal");
+                {
+                    sr.AddKeyValue("AlbedoTexture", static_cast<uint64_t>(comp.albedoTexture));
+                    sr.AddKeyValue("NormalTexture", static_cast<uint64_t>(comp.normalTexture));
+                    sr.AddKeyValue("RoughnessTexture", static_cast<uint64_t>(comp.roughnessTexture));
+                    sr.AddKeyValue("Tint", comp.tint);
+                    sr.AddKeyValue("BoxExtents", comp.boxExtents);
+                    sr.AddKeyValue("Opacity", comp.opacity);
+                    sr.AddKeyValue("RoughnessOverride", comp.roughnessOverride);
+                    sr.AddKeyValue("MetallicOverride", comp.metallicOverride);
+                    sr.AddKeyValue("AngleFadeThreshold", comp.angleFadeThreshold);
+                    sr.AddKeyValue("SortPriority", comp.sortPriority);
+                    sr.AddKeyValue("Visible", comp.visible);
+                }
+                sr.EndMap();
+            }
+
+            // Vehicle Component
+            if (entity.HasComponent<VehicleComponent>())
+            {
+                const auto &comp = entity.GetComponent<VehicleComponent>();
+                const auto &d = comp.desc;
+                sr.BeginMap("Vehicle");
+                {
+                    sr.AddKeyValue("Enabled", comp.enabled);
+                    sr.AddKeyValue("Up", d.up);
+                    sr.AddKeyValue("Forward", d.forward);
+                    sr.AddKeyValue("MaxPitchRollAngle", d.maxPitchRollAngle);
+                    sr.AddKeyValue("MaxEngineTorque", d.maxEngineTorque);
+                    sr.AddKeyValue("MinRPM", d.minRPM);
+                    sr.AddKeyValue("MaxRPM", d.maxRPM);
+                    sr.AddKeyValue("DifferentialRatio", d.differentialRatio);
+                    sr.BeginSequence("Wheels");
+                    for (const auto &w : d.wheels)
+                    {
+                        sr.BeginMap();
+                        sr.AddKeyValue("AttachmentPoint", w.attachmentPoint);
+                        sr.AddKeyValue("SuspensionDirection", w.suspensionDirection);
+                        sr.AddKeyValue("SteeringAxis", w.steeringAxis);
+                        sr.AddKeyValue("WheelUp", w.wheelUp);
+                        sr.AddKeyValue("WheelForward", w.wheelForward);
+                        sr.AddKeyValue("SuspensionMinLength", w.suspensionMinLength);
+                        sr.AddKeyValue("SuspensionMaxLength", w.suspensionMaxLength);
+                        sr.AddKeyValue("SuspensionFrequency", w.suspensionFrequency);
+                        sr.AddKeyValue("SuspensionDamping", w.suspensionDamping);
+                        sr.AddKeyValue("Radius", w.radius);
+                        sr.AddKeyValue("Width", w.width);
+                        sr.AddKeyValue("MaxSteerAngle", w.maxSteerAngle);
+                        sr.AddKeyValue("MaxBrakeTorque", w.maxBrakeTorque);
+                        sr.AddKeyValue("MaxHandBrakeTorque", w.maxHandBrakeTorque);
+                        sr.AddKeyValue("Driven", w.driven);
+                        sr.EndMap();
+                    }
+                    sr.EndSequence();
                 }
                 sr.EndMap();
             }
@@ -1347,6 +1456,16 @@ namespace ignite
             if (auto n = node["ReceiveShadow"]) comp.receiveShadow = n.as<bool>();
             if (auto n = node["ContributeGI"]) comp.contributeGI = n.as<bool>();
             if (auto n = node["ReceiveGI"]) comp.receiveGI = n.as<bool>();
+        }
+
+        // Arrow component
+        if (JsonNode node = entityNode["Arrow"])
+        {
+            auto &comp = desEntity.AddComponent<ArrowComponent>();
+            if (auto n = node["Color"]) comp.color = n.as<glm::vec4>();
+            if (auto n = node["Length"]) comp.length = n.as<float>();
+            if (auto n = node["HeadSize"]) comp.headSize = n.as<float>();
+            if (auto n = node["EditorOnly"]) comp.editorOnly = n.as<bool>();
         }
 
         // Camera component
@@ -1430,6 +1549,8 @@ namespace ignite
                     if (auto n = cgNode["Lift"]) pp.colorGrading.lift = n.as<glm::vec3>();
                     if (auto n = cgNode["GammaColor"]) pp.colorGrading.gammaColor = n.as<glm::vec3>();
                     if (auto n = cgNode["Gain"]) pp.colorGrading.gain = n.as<glm::vec3>();
+                    if (auto n = cgNode["LUTTextureHandle"]) pp.colorGrading.lutTextureHandle = n.as<uint64_t>();
+                    if (auto n = cgNode["LUTIntensity"]) pp.colorGrading.lutIntensity = n.as<float>();
                 }
 
                 if (JsonNode aeNode = ppNode["AutoExposure"])
@@ -1520,6 +1641,9 @@ namespace ignite
             if (auto n = node["EdgeFade"]) comp.edgeFade = n.as<float>();
             if (auto n = node["Intensity"]) comp.intensity = n.as<float>();
             if (auto n = node["Priority"]) comp.priority = n.as<int>();
+            if (auto n = node["DynamicRelight"]) comp.dynamicRelight = n.as<bool>();
+            if (auto n = node["RelightProbesPerFrame"]) comp.relightProbesPerFrame = n.as<uint32_t>();
+            if (auto n = node["RelightHysteresis"]) comp.relightHysteresis = n.as<float>();
             if (auto n = node["BakedAsset"]) comp.bakedAsset = AssetHandle(n.as<uint64_t>());
             if (auto n = node["BakedAssetPath"]) comp.bakedAssetPath = n.as<std::string>();
             if (auto n = node["BakeHash"]) comp.bakeHash = n.as<uint64_t>();
@@ -1849,6 +1973,7 @@ namespace ignite
         if (JsonNode node = entityNode["PlaneCollider"])
         {
             auto &comp = desEntity.AddComponent<PlaneColliderComponent>();
+            if (auto n = node["Center"]) comp.center = n.as<glm::vec3>();
             if (auto n = node["Scale"]) comp.scale = n.as<glm::vec3>();
         }
 
@@ -1917,6 +2042,11 @@ namespace ignite
             if (auto n = node["Spatial"]) comp.spatial = n.as<bool>();
             if (auto n = node["MinDistance"]) comp.minDistance = n.as<float>();
             if (auto n = node["MaxDistance"]) comp.maxDistance = n.as<float>();
+            if (auto n = node["RolloffMode"]) comp.rolloffMode = static_cast<AudioSourceComponent::AudioRolloffMode>(std::clamp(n.as<int>(), 0, 3));
+            if (auto n = node["MixerBus"]) comp.mixerBus = n.as<std::string>();
+            if (auto n = node["EnableOcclusion"]) comp.enableOcclusion = n.as<bool>();
+            if (auto n = node["OcclusionStrength"]) comp.occlusionStrength = n.as<float>();
+            if (auto n = node["OcclusionSmoothSpeed"]) comp.occlusionSmoothSpeed = n.as<float>();
 
             if (JsonNode dspsNode = node["DSPs"])
             {
@@ -2211,6 +2341,83 @@ namespace ignite
             if (auto n = node["TotalMass"]) comp.totalMass = n.as<float>();
             if (auto n = node["BlendWeight"]) comp.blendWeight = n.as<float>();
             if (auto n = node["PhysicsLayer"]) comp.physicsLayer = n.as<uint32_t>();
+            if (JsonNode bonesNode = node["BoneConfigs"])
+            {
+                comp.boneConfigs.clear();
+                for (JsonNode bNode : bonesNode)
+                {
+                    RagdollBoneConfig bc;
+                    if (auto n = bNode["JointIndex"]) bc.jointIndex = n.as<int32_t>();
+                    if (auto n = bNode["JointName"]) bc.jointName = n.as<std::string>();
+                    if (auto n = bNode["HalfExtents"]) bc.halfExtents = n.as<glm::vec3>();
+                    if (auto n = bNode["ColliderOffset"]) bc.colliderOffset = n.as<glm::vec3>();
+                    if (auto n = bNode["UseCapsule"]) bc.useCapsule = n.as<bool>();
+                    if (auto n = bNode["CapsuleRadius"]) bc.capsuleRadius = n.as<float>();
+                    if (auto n = bNode["CapsuleHalfHeight"]) bc.capsuleHalfHeight = n.as<float>();
+                    if (auto n = bNode["Mass"]) bc.mass = n.as<float>();
+                    if (auto n = bNode["SwingConeDeg"]) bc.swingConeDeg = n.as<float>();
+                    if (auto n = bNode["TwistMinDeg"]) bc.twistMinDeg = n.as<float>();
+                    if (auto n = bNode["TwistMaxDeg"]) bc.twistMaxDeg = n.as<float>();
+                    if (auto n = bNode["JointFriction"]) bc.jointFriction = n.as<float>();
+                    comp.boneConfigs.push_back(std::move(bc));
+                }
+            }
+        }
+
+        // Decal Component
+        if (JsonNode node = entityNode["Decal"])
+        {
+            auto &comp = desEntity.AddComponent<DecalComponent>();
+            if (auto n = node["AlbedoTexture"]) comp.albedoTexture = AssetHandle(n.as<uint64_t>());
+            if (auto n = node["NormalTexture"]) comp.normalTexture = AssetHandle(n.as<uint64_t>());
+            if (auto n = node["RoughnessTexture"]) comp.roughnessTexture = AssetHandle(n.as<uint64_t>());
+            if (auto n = node["Tint"]) comp.tint = n.as<glm::vec4>();
+            if (auto n = node["BoxExtents"]) comp.boxExtents = n.as<glm::vec3>();
+            if (auto n = node["Opacity"]) comp.opacity = n.as<float>();
+            if (auto n = node["RoughnessOverride"]) comp.roughnessOverride = n.as<float>();
+            if (auto n = node["MetallicOverride"]) comp.metallicOverride = n.as<float>();
+            if (auto n = node["AngleFadeThreshold"]) comp.angleFadeThreshold = n.as<float>();
+            if (auto n = node["SortPriority"]) comp.sortPriority = n.as<int32_t>();
+            if (auto n = node["Visible"]) comp.visible = n.as<bool>();
+        }
+
+        // Vehicle Component
+        if (JsonNode node = entityNode["Vehicle"])
+        {
+            auto &comp = desEntity.AddComponent<VehicleComponent>();
+            if (auto n = node["Enabled"]) comp.enabled = n.as<bool>();
+            auto &d = comp.desc;
+            if (auto n = node["Up"]) d.up = n.as<glm::vec3>();
+            if (auto n = node["Forward"]) d.forward = n.as<glm::vec3>();
+            if (auto n = node["MaxPitchRollAngle"]) d.maxPitchRollAngle = n.as<float>();
+            if (auto n = node["MaxEngineTorque"]) d.maxEngineTorque = n.as<float>();
+            if (auto n = node["MinRPM"]) d.minRPM = n.as<float>();
+            if (auto n = node["MaxRPM"]) d.maxRPM = n.as<float>();
+            if (auto n = node["DifferentialRatio"]) d.differentialRatio = n.as<float>();
+            if (JsonNode wheelsNode = node["Wheels"])
+            {
+                d.wheels.clear();
+                for (JsonNode wNode : wheelsNode)
+                {
+                    physics::WheelDesc w;
+                    if (auto n = wNode["AttachmentPoint"]) w.attachmentPoint = n.as<glm::vec3>();
+                    if (auto n = wNode["SuspensionDirection"]) w.suspensionDirection = n.as<glm::vec3>();
+                    if (auto n = wNode["SteeringAxis"]) w.steeringAxis = n.as<glm::vec3>();
+                    if (auto n = wNode["WheelUp"]) w.wheelUp = n.as<glm::vec3>();
+                    if (auto n = wNode["WheelForward"]) w.wheelForward = n.as<glm::vec3>();
+                    if (auto n = wNode["SuspensionMinLength"]) w.suspensionMinLength = n.as<float>();
+                    if (auto n = wNode["SuspensionMaxLength"]) w.suspensionMaxLength = n.as<float>();
+                    if (auto n = wNode["SuspensionFrequency"]) w.suspensionFrequency = n.as<float>();
+                    if (auto n = wNode["SuspensionDamping"]) w.suspensionDamping = n.as<float>();
+                    if (auto n = wNode["Radius"]) w.radius = n.as<float>();
+                    if (auto n = wNode["Width"]) w.width = n.as<float>();
+                    if (auto n = wNode["MaxSteerAngle"]) w.maxSteerAngle = n.as<float>();
+                    if (auto n = wNode["MaxBrakeTorque"]) w.maxBrakeTorque = n.as<float>();
+                    if (auto n = wNode["MaxHandBrakeTorque"]) w.maxHandBrakeTorque = n.as<float>();
+                    if (auto n = wNode["Driven"]) w.driven = n.as<bool>();
+                    d.wheels.push_back(w);
+                }
+            }
         }
 
         return desEntity;

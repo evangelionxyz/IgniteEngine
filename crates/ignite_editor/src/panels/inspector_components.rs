@@ -6,10 +6,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, ElementId, ParentElement, Styled, div, prelude::*, px};
+use gpui::{AnyElement, App, ElementId, Entity, ParentElement, Styled, Window, div, prelude::*, px};
 use serde_json::Value;
 
-use crate::engine::{EngineBridge, comp_type_from_str};
+use crate::engine::{EngineBridge, HierarchyNodeJson, comp_type_from_str};
 use crate::ui::controls::{
     ButtonSize, ButtonVariant, color_swatch, segmented_pill, ui_badge, ui_button, ui_switch,
 };
@@ -18,10 +18,14 @@ use crate::ui::numeric_input::render_axis_tag;
 use crate::ui::overlay::{
     EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
 };
+use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
-    AXIS_X, AXIS_Y, AXIS_Z, BTN_BG, BTN_HOVER, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, TEXT,
-    TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
+    AXIS_W, AXIS_X, AXIS_Y, AXIS_Z, BORDER, BTN_BG, BTN_HOVER, RADIUS_SM, STATUS_INFO,
+    STATUS_SUCCESS, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
+
+/// Shared map of persistent inline `TextInput` entities keyed by field ID.
+pub type TextInputMap = Rc<RefCell<HashMap<String, (String, Entity<TextInput>)>>>;
 
 /// Component type identifiers and labels supported by the Inspector.
 pub const ALL_INSPECTABLE_COMPONENTS: &[(&str, &str, i32)] = &[
@@ -73,12 +77,17 @@ pub const ALL_INSPECTABLE_COMPONENTS: &[(&str, &str, i32)] = &[
 
 /// Renders the extended component-specific fields for a scene entity.
 // Builds the property fields for additional engine component types.
+#[allow(clippy::too_many_arguments)]
 pub fn render_extended_component_body(
     engine: &Rc<RefCell<EngineBridge>>,
     overlay: &Rc<RefCell<OverlayState>>,
     ext_cache: &Rc<RefCell<HashMap<(u64, i32), Value>>>,
+    text_inputs: &TextInputMap,
+    hierarchy: &[HierarchyNodeJson],
     uuid: u64,
     comp_type: &str,
+    window: &Window,
+    cx: &mut App,
 ) -> Option<AnyElement> {
     let cid = comp_type_from_str(comp_type)?;
     let j = {
@@ -263,27 +272,15 @@ pub fn render_extended_component_body(
                 .child(sw("receiveGI", "Receive GI"))
                 .into_any_element()
         }
-        "Arrow" => {
-            let h = j.get("placeHolder").and_then(|v| v.as_u64()).unwrap_or(0);
-            let eng = engine.clone();
-            crate::ui::asset_slot::ui_asset_slot(
-                format!("{uuid}-arrow-ph"),
-                "Placeholder",
-                h,
-                &[],
-                true,
-                engine,
-                overlay,
-                move |new_h, cx| {
-                    eng.borrow().component_set_json(
-                        uuid,
-                        cid,
-                        &serde_json::json!({ "placeHolder": new_h }),
-                    );
-                    notify_editor_views(EditorViewKind::Inspector, cx);
-                },
-            )
-        }
+        "Arrow" => div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(col("color", "Arrow Color"))
+            .child(flt("length", "Length", 0.1, 0.05, 1000.0))
+            .child(flt("headSize", "Head Size", 0.05, 0.01, 100.0))
+            .child(sw("editorOnly", "Editor Only"))
+            .into_any_element(),
         "Widget" => {
             let h = j.get("widgetHandle").and_then(|v| v.as_u64()).unwrap_or(0);
             let eng = engine.clone();
@@ -307,11 +304,29 @@ pub fn render_extended_component_body(
         }
         "Text" => {
             let font_h = j.get("fontHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let text_val = j
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let sf_txt = set_field.clone();
             let eng = engine.clone();
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
+                .child(text_row(
+                    text_inputs,
+                    format!("{uuid}-{cid}-text"),
+                    "Text",
+                    &text_val,
+                    "Enter text...",
+                    window,
+                    cx,
+                    move |next, cx| {
+                        sf_txt(serde_json::json!({ "text": next }), cx);
+                    },
+                ))
                 .child(crate::ui::asset_slot::ui_asset_slot(
                     format!("{uuid}-txt-font"),
                     "Font",
@@ -583,6 +598,7 @@ pub fn render_extended_component_body(
                 ))
                 .child(flt("metallicOverride", "Metallic Override", 0.1, -1.0, 1.0))
                 .child(flt("angleFadeThreshold", "Angle Fade", 0.05, 0.0, 1.0))
+                .child(int_r("sortPriority", "Sort Priority", 1, -100, 100))
                 .into_any_element()
         }
         "Animator2D" => {
@@ -659,76 +675,365 @@ pub fn render_extended_component_body(
             .into_any_element(),
         "PhysicsJoint" => {
             let jt = j.get("type").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
-            let eng = engine.clone();
+            let connected = j
+                .get("connectedEntity")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let sf_ent = set_field.clone();
+            let joint_labels = [
+                "Fixed",
+                "Distance",
+                "Point",
+                "Hinge",
+                "Slider",
+                "Cone",
+                "SwingTwist",
+                "SixDOF",
+            ];
+            let joint_idx = jt.min(joint_labels.len() - 1);
+            let eng_prev = engine.clone();
+            let eng_next = engine.clone();
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
                 .child(sw("enabled", "Enabled"))
-                .child(info_kv(
-                    "Connected UUID",
-                    format!(
-                        "{}",
-                        j.get("connectedEntity")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0)
-                    ),
-                ))
-                .child(enum_row(
-                    format!("{uuid}-jtype"),
-                    "Type",
-                    &["Fixed", "Dist", "Pt", "Hinge", "Slide"],
-                    jt.min(4),
-                    move |idx, cx| {
-                        eng.borrow().component_set_json(
-                            uuid,
-                            cid,
-                            &serde_json::json!({ "type": idx }),
-                        );
-                        notify_editor_views(EditorViewKind::Inspector, cx);
+                .child(entity_picker_row(
+                    format!("{uuid}-joint-ent"),
+                    "Connected",
+                    connected,
+                    Some(uuid),
+                    hierarchy,
+                    move |next_id, cx| {
+                        sf_ent(serde_json::json!({ "connectedEntity": next_id }), cx);
                     },
                 ))
+                .child(
+                    div()
+                        .h(px(22.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .text_size(font_xs())
+                        .child(div().text_color(c(TEXT_MUTED)).child("Type"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(small_btn(format!("{uuid}-jt-prev"), "<", move |cx| {
+                                    let next = (joint_idx + joint_labels.len() - 1)
+                                        % joint_labels.len();
+                                    eng_prev.borrow().component_set_json(
+                                        uuid,
+                                        cid,
+                                        &serde_json::json!({ "type": next }),
+                                    );
+                                    notify_editor_views(EditorViewKind::Inspector, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .min_w(px(68.0))
+                                        .text_center()
+                                        .text_color(c(TEXT))
+                                        .child(joint_labels[joint_idx]),
+                                )
+                                .child(small_btn(format!("{uuid}-jt-next"), ">", move |cx| {
+                                    let next = (joint_idx + 1) % joint_labels.len();
+                                    eng_next.borrow().component_set_json(
+                                        uuid,
+                                        cid,
+                                        &serde_json::json!({ "type": next }),
+                                    );
+                                    notify_editor_views(EditorViewKind::Inspector, cx);
+                                })),
+                        ),
+                )
                 .child(sw("autoConfigureConnected", "Auto-Configure Anchor"))
                 .child(v3("localAnchorA", "Anchor A", 0.1))
+                .child(v3("localAnchorB", "Anchor B", 0.1))
                 .child(flt("breakForce", "Break Force", 50.0, 0.0, 100000.0))
+                .child(flt("breakTorque", "Break Torque", 50.0, 0.0, 100000.0))
                 .child(sw("enableLimits", "Enable Limits"))
                 .child(flt("limitsMin", "Limits Min", 5.0, -180.0, 180.0))
                 .child(flt("limitsMax", "Limits Max", 5.0, -180.0, 180.0))
                 .child(sw("enableSpring", "Enable Spring"))
                 .child(flt("springFrequency", "Spring Freq", 0.5, 0.1, 30.0))
+                .child(flt("springDamping", "Spring Damping", 0.05, 0.0, 10.0))
                 .into_any_element()
         }
-        "Vehicle" => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(sw("enabled", "Vehicle Enabled"))
-            .child(info_kv(
-                "Telemetry",
-                format!(
-                    "{:.1} km/h | {:.0} RPM | Gear {}",
-                    j.get("speedKmh").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                    j.get("rpm").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                    j.get("gear").and_then(|v| v.as_i64()).unwrap_or(0),
-                ),
-            ))
-            .into_any_element(),
-        "Ragdoll" => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(sw("active", "Ragdoll Active"))
-            .child(flt("totalMass", "Total Mass", 5.0, 1.0, 500.0))
-            .child(flt("blendWeight", "Blend Weight", 0.1, 0.0, 1.0))
-            .child(int_r("physicsLayer", "Physics Layer", 1, 0, 31))
-            .child(info_kv(
-                "Configured Bones",
-                format!(
-                    "{}",
-                    j.get("boneCount").and_then(|v| v.as_u64()).unwrap_or(0)
-                ),
-            ))
-            .into_any_element(),
+        "Vehicle" => {
+            let wheels: Vec<Value> = j
+                .get("wheels")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(sw("enabled", "Vehicle Enabled"))
+                .child(info_kv(
+                    "Telemetry",
+                    format!(
+                        "{:.1} km/h | {:.0} RPM | Gear {}",
+                        j.get("speedKmh").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                        j.get("rpm").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                        j.get("gear").and_then(|v| v.as_i64()).unwrap_or(0),
+                    ),
+                ))
+                .child(flt("maxEngineTorque", "Max Torque", 25.0, 0.0, 5000.0))
+                .child(flt("minRPM", "Min RPM", 100.0, 100.0, 5000.0))
+                .child(flt("maxRPM", "Max RPM", 250.0, 500.0, 20000.0))
+                .child(flt("differentialRatio", "Diff Ratio", 0.1, 0.5, 10.0))
+                .child(flt("maxPitchRollAngle", "Max Tilt (deg)", 2.0, 5.0, 89.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(act_btn(
+                            "veh-add-w",
+                            "+ Wheel",
+                            "add_wheel",
+                            Icon::Plus,
+                        ))
+                        .child(act_btn(
+                            "veh-rm-w",
+                            "- Wheel",
+                            "remove_wheel",
+                            Icon::Minus,
+                        ))
+                        .child(act_btn(
+                            "veh-rst-w",
+                            "Reset 4W",
+                            "reset_default_wheels",
+                            Icon::RefreshCw,
+                        )),
+                );
+            for (wi, w) in wheels.iter().enumerate() {
+                let w_radius = w.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.35) as f32;
+                let w_steer = w
+                    .get("maxSteerAngle")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+                let w_susp = w
+                    .get("suspensionMaxLength")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.55) as f32;
+                let w_driven = w.get("driven").and_then(|v| v.as_bool()).unwrap_or(true);
+                let wheels_r = wheels.clone();
+                let wheels_s = wheels.clone();
+                let wheels_l = wheels.clone();
+                let wheels_d = wheels.clone();
+                let sf_r = set_field.clone();
+                let sf_s = set_field.clone();
+                let sf_l = set_field.clone();
+                let sf_d = set_field.clone();
+                body = body.child(
+                    div()
+                        .p_1p5()
+                        .rounded(px(RADIUS_SM))
+                        .bg(c(SURFACE))
+                        .border_1()
+                        .border_color(c(BORDER))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(format!("Wheel {wi}")),
+                        )
+                        .child(step_f32_row(
+                            format!("{uuid}-wh-{wi}-rad"),
+                            "Radius",
+                            w_radius,
+                            0.02,
+                            0.05,
+                            3.0,
+                            move |next, cx| {
+                                let mut arr = wheels_r.clone();
+                                if let Some(obj) = arr.get_mut(wi).and_then(|v| v.as_object_mut()) {
+                                    obj.insert("radius".to_string(), serde_json::json!(next));
+                                }
+                                sf_r(serde_json::json!({ "wheels": arr }), cx);
+                            },
+                        ))
+                        .child(step_f32_row(
+                            format!("{uuid}-wh-{wi}-steer"),
+                            "Max Steer",
+                            w_steer,
+                            1.0,
+                            0.0,
+                            75.0,
+                            move |next, cx| {
+                                let mut arr = wheels_s.clone();
+                                if let Some(obj) = arr.get_mut(wi).and_then(|v| v.as_object_mut()) {
+                                    obj.insert(
+                                        "maxSteerAngle".to_string(),
+                                        serde_json::json!(next),
+                                    );
+                                }
+                                sf_s(serde_json::json!({ "wheels": arr }), cx);
+                            },
+                        ))
+                        .child(step_f32_row(
+                            format!("{uuid}-wh-{wi}-susp"),
+                            "Susp Max",
+                            w_susp,
+                            0.05,
+                            0.05,
+                            3.0,
+                            move |next, cx| {
+                                let mut arr = wheels_l.clone();
+                                if let Some(obj) = arr.get_mut(wi).and_then(|v| v.as_object_mut()) {
+                                    obj.insert(
+                                        "suspensionMaxLength".to_string(),
+                                        serde_json::json!(next),
+                                    );
+                                }
+                                sf_l(serde_json::json!({ "wheels": arr }), cx);
+                            },
+                        ))
+                        .child(bool_row(
+                            format!("{uuid}-wh-{wi}-drv"),
+                            "Driven",
+                            w_driven,
+                            move |next, cx| {
+                                let mut arr = wheels_d.clone();
+                                if let Some(obj) = arr.get_mut(wi).and_then(|v| v.as_object_mut()) {
+                                    obj.insert("driven".to_string(), serde_json::json!(next));
+                                }
+                                sf_d(serde_json::json!({ "wheels": arr }), cx);
+                            },
+                        )),
+                );
+            }
+            body.into_any_element()
+        }
+        "Ragdoll" => {
+            let bones: Vec<Value> = j
+                .get("boneConfigs")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(sw("active", "Ragdoll Active"))
+                .child(flt("totalMass", "Total Mass", 5.0, 1.0, 500.0))
+                .child(flt("blendWeight", "Blend Weight", 0.1, 0.0, 1.0))
+                .child(int_r("physicsLayer", "Physics Layer", 1, 0, 31))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(act_btn(
+                            "rag-auto",
+                            "Auto-Generate Bones",
+                            "auto_generate_bones",
+                            Icon::Sparkles,
+                        ))
+                        .child(act_btn(
+                            "rag-clr",
+                            "Clear",
+                            "clear_bones",
+                            Icon::Trash2,
+                        )),
+                )
+                .child(info_kv(
+                    "Configured Bones",
+                    format!("{}", bones.len()),
+                ));
+            for (bi, b) in bones.iter().enumerate() {
+                let jname = b
+                    .get("jointName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Bone")
+                    .to_string();
+                let use_cap = b.get("useCapsule").and_then(|v| v.as_bool()).unwrap_or(false);
+                let b_mass = b.get("mass").and_then(|v| v.as_f64()).unwrap_or(5.0) as f32;
+                let b_swing = b
+                    .get("swingConeDeg")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(45.0) as f32;
+                let bones_c = bones.clone();
+                let bones_m = bones.clone();
+                let bones_s = bones.clone();
+                let sf_c = set_field.clone();
+                let sf_m = set_field.clone();
+                let sf_s = set_field.clone();
+                body = body.child(
+                    div()
+                        .p_1p5()
+                        .rounded(px(RADIUS_SM))
+                        .bg(c(SURFACE))
+                        .border_1()
+                        .border_color(c(BORDER))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_SECONDARY))
+                                .truncate()
+                                .child(jname),
+                        )
+                        .child(bool_row(
+                            format!("{uuid}-rag-{bi}-cap"),
+                            "Use Capsule",
+                            use_cap,
+                            move |next, cx| {
+                                let mut arr = bones_c.clone();
+                                if let Some(obj) = arr.get_mut(bi).and_then(|v| v.as_object_mut()) {
+                                    obj.insert("useCapsule".to_string(), serde_json::json!(next));
+                                }
+                                sf_c(serde_json::json!({ "boneConfigs": arr }), cx);
+                            },
+                        ))
+                        .child(step_f32_row(
+                            format!("{uuid}-rag-{bi}-mass"),
+                            "Mass",
+                            b_mass,
+                            0.5,
+                            0.1,
+                            200.0,
+                            move |next, cx| {
+                                let mut arr = bones_m.clone();
+                                if let Some(obj) = arr.get_mut(bi).and_then(|v| v.as_object_mut()) {
+                                    obj.insert("mass".to_string(), serde_json::json!(next));
+                                }
+                                sf_m(serde_json::json!({ "boneConfigs": arr }), cx);
+                            },
+                        ))
+                        .child(step_f32_row(
+                            format!("{uuid}-rag-{bi}-swing"),
+                            "Swing Cone",
+                            b_swing,
+                            5.0,
+                            0.0,
+                            180.0,
+                            move |next, cx| {
+                                let mut arr = bones_s.clone();
+                                if let Some(obj) = arr.get_mut(bi).and_then(|v| v.as_object_mut()) {
+                                    obj.insert(
+                                        "swingConeDeg".to_string(),
+                                        serde_json::json!(next),
+                                    );
+                                }
+                                sf_s(serde_json::json!({ "boneConfigs": arr }), cx);
+                            },
+                        )),
+                );
+            }
+            body.into_any_element()
+        }
         "AudioListener" => div()
             .flex()
             .flex_col()
@@ -739,22 +1044,97 @@ pub fn render_extended_component_body(
             .child(flt("distanceFactor", "Distance Factor", 0.1, 0.01, 10.0))
             .child(flt("rolloffScale", "Rolloff Scale", 0.1, 0.0, 5.0))
             .into_any_element(),
-        "Script" => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(info_kv(
+        "Script" => {
+            let cur_cls = j
+                .get("className")
+                .and_then(|v| v.as_str())
+                .unwrap_or("EMPTY")
+                .to_string();
+            let class_list = engine.borrow().script_class_list();
+            let sf_cls = set_field.clone();
+            let sf_cls_cycle = set_field.clone();
+            let mut body = div().flex().flex_col().gap_1().child(text_row(
+                text_inputs,
+                format!("{uuid}-{cid}-className"),
                 "C# Class",
-                j.get("className")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("EMPTY")
-                    .to_string(),
-            ))
-            .into_any_element(),
+                &cur_cls,
+                "Namespace.ClassName",
+                window,
+                cx,
+                move |next, cx| {
+                    sf_cls(serde_json::json!({ "className": next }), cx);
+                },
+            ));
+            if !class_list.is_empty() {
+                let cls_idx = class_list
+                    .iter()
+                    .position(|n| n == &cur_cls)
+                    .unwrap_or(0);
+                let cl_next = class_list.clone();
+                body = body.child(
+                    div()
+                        .h(px(20.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(font_xs())
+                        .child(
+                            div()
+                                .text_color(c(TEXT_MUTED))
+                                .child(format!("Classes ({})", class_list.len())),
+                        )
+                        .child(small_btn(format!("{uuid}-cs-next"), ">", move |cx| {
+                            let next_name = &cl_next[(cls_idx + 1) % cl_next.len()];
+                            sf_cls_cycle(serde_json::json!({ "className": next_name }), cx);
+                        })),
+                );
+            }
+            let defs = j
+                .get("fieldDefs")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let vals = j
+                .get("fields")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            if !defs.is_empty() || !vals.is_empty() {
+                body = body.child(render_script_fields(
+                    engine,
+                    overlay,
+                    text_inputs,
+                    hierarchy,
+                    uuid,
+                    cid,
+                    &defs,
+                    &vals,
+                    set_field.clone(),
+                    window,
+                    cx,
+                ));
+            }
+            body.into_any_element()
+        }
         "LuaScript" => {
             let scr_h = j.get("scriptHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let scr_path = j
+                .get("scriptPath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let eng = engine.clone();
-            div()
+            let defs = j
+                .get("fieldDefs")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let vals = j
+                .get("fields")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            let mut body = div()
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -774,8 +1154,26 @@ pub fn render_extended_component_body(
                         );
                         notify_editor_views(EditorViewKind::Inspector, cx);
                     },
-                ))
-                .into_any_element()
+                ));
+            if !scr_path.is_empty() {
+                body = body.child(info_kv("Path", scr_path));
+            }
+            if !defs.is_empty() || !vals.is_empty() {
+                body = body.child(render_script_fields(
+                    engine,
+                    overlay,
+                    text_inputs,
+                    hierarchy,
+                    uuid,
+                    cid,
+                    &defs,
+                    &vals,
+                    set_field.clone(),
+                    window,
+                    cx,
+                ));
+            }
+            body.into_any_element()
         }
         "Terrain" => {
             let hmap_h = j
@@ -986,14 +1384,29 @@ pub fn render_extended_component_body(
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(ui_badge(
-                    if built {
-                        format!("Built ({nodes} nodes)")
-                    } else {
-                        "Unbuilt".to_string()
-                    },
-                    Some(if built { STATUS_SUCCESS } else { STATUS_INFO }),
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(ui_badge(
+                            if built {
+                                format!("Built ({nodes} nodes)")
+                            } else {
+                                "Unbuilt".to_string()
+                            },
+                            Some(if built { STATUS_SUCCESS } else { STATUS_INFO }),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(act_btn("nm-bake", "Bake", "bake", Icon::Sparkles))
+                                .child(act_btn("nm-clear", "Clear", "clear", Icon::Trash2)),
+                        ),
+                )
                 .child(sw("drawDebug", "Draw Debug Grid"))
                 .child(sw("autoBakeOnStart", "Auto-Bake on Start"))
                 .child(flt("cellSize", "Cell Size", 0.1, 0.1, 5.0))
@@ -1001,6 +1414,8 @@ pub fn render_extended_component_body(
                 .child(flt("agentHeight", "Agent Height", 0.25, 0.5, 10.0))
                 .child(flt("maxSlopeDegrees", "Max Slope (deg)", 5.0, 5.0, 85.0))
                 .child(flt("maxStepHeight", "Max Step Height", 0.1, 0.05, 5.0))
+                .child(v3("boundsMin", "Bounds Min", 1.0))
+                .child(v3("boundsMax", "Bounds Max", 1.0))
                 .into_any_element()
         }
         "NavAgent" => div()
@@ -1017,20 +1432,75 @@ pub fn render_extended_component_body(
             .child(sw("useRootMotion", "Use Root Motion"))
             .child(sw("drawDebug", "Draw Path"))
             .into_any_element(),
-        "BehaviorTree" => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(sw("enabled", "Enabled"))
-            .child(info_kv(
-                "Tree Name",
-                j.get("treeName")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("DefaultAI")
-                    .to_string(),
-            ))
-            .child(flt("tickInterval", "Tick Interval", 0.05, 0.0, 10.0))
-            .into_any_element(),
+        "BehaviorTree" => {
+            let tree_name = j
+                .get("treeName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("DefaultAI")
+                .to_string();
+            let sf_tn = set_field.clone();
+            let sf_p1 = set_field.clone();
+            let sf_p2 = set_field.clone();
+            let sf_p3 = set_field.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(sw("enabled", "Enabled"))
+                .child(text_row(
+                    text_inputs,
+                    format!("{uuid}-{cid}-treeName"),
+                    "Tree Name",
+                    &tree_name,
+                    "DefaultAI",
+                    window,
+                    cx,
+                    move |next, cx| {
+                        sf_tn(serde_json::json!({ "treeName": next }), cx);
+                    },
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            segmented_pill(
+                                ElementId::Name(format!("{uuid}-bt-def").into()),
+                                "Default",
+                                None,
+                                tree_name == "DefaultAI",
+                            )
+                            .on_click(move |_, _, cx| {
+                                sf_p1(serde_json::json!({ "treeName": "DefaultAI" }), cx);
+                            }),
+                        )
+                        .child(
+                            segmented_pill(
+                                ElementId::Name(format!("{uuid}-bt-patrol").into()),
+                                "Patrol",
+                                None,
+                                tree_name == "PatrolAI",
+                            )
+                            .on_click(move |_, _, cx| {
+                                sf_p2(serde_json::json!({ "treeName": "PatrolAI" }), cx);
+                            }),
+                        )
+                        .child(
+                            segmented_pill(
+                                ElementId::Name(format!("{uuid}-bt-chase").into()),
+                                "Chase",
+                                None,
+                                tree_name == "ChaseAI",
+                            )
+                            .on_click(move |_, _, cx| {
+                                sf_p3(serde_json::json!({ "treeName": "ChaseAI" }), cx);
+                            }),
+                        ),
+                )
+                .child(flt("tickInterval", "Tick Interval", 0.05, 0.0, 10.0))
+                .into_any_element()
+        }
         _ => return None,
     };
 
@@ -1267,4 +1737,652 @@ fn extract_vec4(v: &Value, key: &str, default: [f32; 4]) -> [f32; 4] {
             .and_then(|x| x.as_f64())
             .unwrap_or(default[3] as f64) as f32,
     ]
+}
+
+fn flatten_entities(nodes: &[HierarchyNodeJson], exclude: Option<u64>, out: &mut Vec<(u64, String)>) {
+    for n in nodes {
+        if n.raw_id != 0 && Some(n.raw_id) != exclude {
+            out.push((n.raw_id, n.name.clone()));
+        }
+        flatten_entities(&n.children, exclude, out);
+    }
+}
+
+/// Reusable text property row backed by a persistent `TextInput` entity map.
+#[allow(clippy::too_many_arguments)]
+pub fn text_row(
+    text_inputs: &TextInputMap,
+    key: String,
+    label: impl Into<String>,
+    current: &str,
+    placeholder: &str,
+    window: &Window,
+    cx: &mut App,
+    on_commit: impl Fn(String, &mut App) + Clone + 'static,
+) -> AnyElement {
+    let input_ent = {
+        let mut map = text_inputs.borrow_mut();
+        if let Some((prev, ent)) = map.get_mut(&key) {
+            if prev != current && !ent.read(cx).focus_handle.is_focused(window) {
+                ent.update(cx, |ti, _| ti.set_value(current.to_string()));
+                *prev = current.to_string();
+            }
+            ent.clone()
+        } else {
+            let init = current.to_string();
+            let ph = placeholder.to_string();
+            let cb = on_commit.clone();
+            let ent = cx.new(|cx| {
+                TextInput::new(ph, cx)
+                    .with_value(init)
+                    .with_compact(true)
+                    .on_submit(move |val, _, cx| {
+                        cb(val.to_string(), cx);
+                    })
+            });
+            map.insert(key, (current.to_string(), ent.clone()));
+            ent
+        }
+    };
+    crate::ui::property_row::compact_property_row(label, input_ent)
+}
+
+fn entity_picker_row(
+    id: String,
+    label: impl Into<String>,
+    selected_uuid: u64,
+    exclude_uuid: Option<u64>,
+    hierarchy: &[HierarchyNodeJson],
+    on_pick: impl Fn(u64, &mut App) + Clone + 'static,
+) -> AnyElement {
+    let label_str = label.into();
+    let mut choices = vec![(0u64, "None".to_string())];
+    flatten_entities(hierarchy, exclude_uuid, &mut choices);
+    let cur_idx = choices
+        .iter()
+        .position(|(u, _)| *u == selected_uuid)
+        .unwrap_or(0);
+    let cur_label = choices[cur_idx].1.clone();
+    let choices_prev = choices.clone();
+    let choices_next = choices;
+    let on_prev = on_pick.clone();
+    let on_next = on_pick;
+    div()
+        .h(px(22.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .text_size(font_xs())
+        .child(div().text_color(c(TEXT_MUTED)).child(label_str))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(small_btn(format!("{id}-prev"), "<", move |cx| {
+                    let next = (cur_idx + choices_prev.len() - 1) % choices_prev.len();
+                    on_prev(choices_prev[next].0, cx);
+                }))
+                .child(
+                    div()
+                        .max_w(px(110.0))
+                        .truncate()
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(cur_label),
+                )
+                .child(small_btn(format!("{id}-next"), ">", move |cx| {
+                    let next = (cur_idx + 1) % choices_next.len();
+                    on_next(choices_next[next].0, cx);
+                })),
+        )
+        .into_any_element()
+}
+
+fn vec2_row(
+    id: String,
+    label: impl Into<String>,
+    val: [f32; 2],
+    step: f32,
+    on_change: impl Fn([f32; 2], &mut App) + Clone + 'static,
+) -> AnyElement {
+    let axes = [("X", AXIS_X), ("Y", AXIS_Y)];
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .w(px(62.0))
+                .flex_shrink_0()
+                .text_size(font_xs())
+                .text_color(c(TEXT_MUTED))
+                .truncate()
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(axes.iter().enumerate().map(|(axis, &(lbl, color))| {
+                    let cb = on_change.clone();
+                    let cb_rst = on_change.clone();
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .child(render_axis_tag(lbl, color, move |_, cx| {
+                            let mut out = val;
+                            out[axis] = 0.0;
+                            cb_rst(out, cx);
+                        }))
+                        .child(crate::ui::drag_number::ui_drag_number(
+                            format!("{id}-{axis}"),
+                            val[axis],
+                            step,
+                            -1_000_000.0,
+                            1_000_000.0,
+                            "",
+                            None,
+                            false,
+                            move |next, cx| {
+                                let mut out = val;
+                                out[axis] = next;
+                                cb(out, cx);
+                            },
+                        ))
+                })),
+        )
+        .into_any_element()
+}
+
+fn vec4_row(
+    id: String,
+    label: impl Into<String>,
+    val: [f32; 4],
+    step: f32,
+    on_change: impl Fn([f32; 4], &mut App) + Clone + 'static,
+) -> AnyElement {
+    let axes = [("X", AXIS_X), ("Y", AXIS_Y), ("Z", AXIS_Z), ("W", AXIS_W)];
+    div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(
+            div()
+                .text_size(font_xs())
+                .text_color(c(TEXT_MUTED))
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(axes.iter().enumerate().map(|(axis, &(lbl, color))| {
+                    let cb = on_change.clone();
+                    let cb_rst = on_change.clone();
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .child(render_axis_tag(lbl, color, move |_, cx| {
+                            let mut out = val;
+                            out[axis] = 0.0;
+                            cb_rst(out, cx);
+                        }))
+                        .child(crate::ui::drag_number::ui_drag_number(
+                            format!("{id}-{axis}"),
+                            val[axis],
+                            step,
+                            -1_000_000.0,
+                            1_000_000.0,
+                            "",
+                            None,
+                            false,
+                            move |next, cx| {
+                                let mut out = val;
+                                out[axis] = next;
+                                cb(out, cx);
+                            },
+                        ))
+                })),
+        )
+        .into_any_element()
+}
+
+/// Reusable typed field renderer shared by C# `ScriptComponent` and `LuaScriptComponent`.
+///
+/// Consumes `fieldDefs` metadata and the current `fields` JSON map, emitting an
+/// appropriate control per field type (`Bool`, `Int`, `Float`, `String`, `Vector2/3/4`,
+/// `Color`, `Enum`, `Asset`, `Entity`) and patching only the mutated field key.
+#[allow(clippy::too_many_arguments)]
+pub fn render_script_fields(
+    engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<OverlayState>>,
+    text_inputs: &TextInputMap,
+    hierarchy: &[HierarchyNodeJson],
+    uuid: u64,
+    cid: i32,
+    field_defs: &[Value],
+    field_values: &serde_json::Map<String, Value>,
+    set_component: impl Fn(Value, &mut App) + Clone + 'static,
+    window: &Window,
+    cx: &mut App,
+) -> AnyElement {
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut items: Vec<(String, Value)> = Vec::new();
+
+    if !field_defs.is_empty() {
+        for d in field_defs {
+            if let Some(name) = d.get("name").and_then(|v| v.as_str()) {
+                items.push((name.to_string(), d.clone()));
+            }
+        }
+    } else {
+        for (name, val) in field_values {
+            let inferred = if val.is_boolean() {
+                "Bool"
+            } else if val.is_i64() || val.is_u64() {
+                "Int"
+            } else if val.is_f64() {
+                "Float"
+            } else if val.is_string() {
+                "String"
+            } else if let Some(arr) = val.as_array() {
+                match arr.len() {
+                    2 => "Vector2",
+                    3 => "Vector3",
+                    4 => "Vector4",
+                    _ => "String",
+                }
+            } else {
+                "String"
+            };
+            items.push((
+                name.clone(),
+                serde_json::json!({ "name": name, "type": inferred }),
+            ));
+        }
+    }
+
+    for (name, def) in items {
+        let ftype = def.get("type").and_then(|v| v.as_str()).unwrap_or("String");
+        let cur = field_values
+            .get(&name)
+            .or_else(|| def.get("defaultValue"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let speed = def.get("speed").and_then(|v| v.as_f64()).unwrap_or(0.05) as f32;
+        let has_min = def.get("hasMin").and_then(|v| v.as_bool()).unwrap_or(false);
+        let has_max = def.get("hasMax").and_then(|v| v.as_bool()).unwrap_or(false);
+        let min_v = if has_min {
+            def.get("minValue")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(-1_000_000.0) as f32
+        } else {
+            -1_000_000.0
+        };
+        let max_v = if has_max {
+            def.get("maxValue")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1_000_000.0) as f32
+        } else {
+            1_000_000.0
+        };
+        let ui_type = def
+            .get("uiType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Default");
+        let field_id = format!("{uuid}-{cid}-sf-{name}");
+        let name_cb = name.clone();
+        let sc = set_component.clone();
+        let emit_field = move |val: Value, cx: &mut App| {
+            let mut obj = serde_json::Map::new();
+            obj.insert(name_cb.clone(), val);
+            sc(serde_json::json!({ "fields": Value::Object(obj) }), cx);
+        };
+        let label_static: String = if ui_type == "Slider" && has_min && has_max {
+            format!("{name} [{min_v:.0}..{max_v:.0}]")
+        } else {
+            name.clone()
+        };
+
+        let row = match ftype {
+            "Bool" => {
+                let b = cur.as_bool().unwrap_or(false);
+                div()
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_SECONDARY))
+                    .child(label_static)
+                    .child(ui_switch(ElementId::Name(field_id.into()), b, move |_, cx| {
+                        emit_field(Value::Bool(!b), cx);
+                    }))
+                    .into_any_element()
+            }
+            "Int" | "Byte" | "SByte" | "Short" | "UShort" | "UInt" | "Long" | "ULong" => {
+                let v = cur.as_i64().unwrap_or(0);
+                let mn = min_v.max(i32::MIN as f32) as i64;
+                let mx = max_v.min(i32::MAX as f32) as i64;
+                crate::ui::property_row::compact_property_row(
+                    label_static,
+                    crate::ui::drag_number::ui_drag_number(
+                        field_id,
+                        v as f32,
+                        1.0,
+                        mn as f32,
+                        mx as f32,
+                        "",
+                        Some(92.0),
+                        true,
+                        move |next, cx| {
+                            emit_field(serde_json::json!(next.round() as i64), cx);
+                        },
+                    ),
+                )
+            }
+            "Float" | "Double" => {
+                let v = cur.as_f64().unwrap_or(0.0) as f32;
+                crate::ui::property_row::compact_property_row(
+                    label_static,
+                    crate::ui::drag_number::ui_drag_number(
+                        field_id,
+                        v,
+                        speed.max(0.001),
+                        min_v,
+                        max_v,
+                        "",
+                        Some(92.0),
+                        false,
+                        move |next, cx| {
+                            emit_field(serde_json::json!(next), cx);
+                        },
+                    ),
+                )
+            }
+            "String" => {
+                let s = cur.as_str().unwrap_or("").to_string();
+                text_row(
+                    text_inputs,
+                    field_id,
+                    label_static,
+                    &s,
+                    "Text...",
+                    window,
+                    cx,
+                    move |next, cx| {
+                        emit_field(Value::String(next), cx);
+                    },
+                )
+            }
+            "Vector2" => {
+                let arr = cur.as_array();
+                let v = [
+                    arr.and_then(|a| a.first()).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                    arr.and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                ];
+                vec2_row(field_id, label_static, v, speed.max(0.01), move |next, cx| {
+                    emit_field(serde_json::json!(next), cx);
+                })
+            }
+            "Vector3" => {
+                let arr = cur.as_array();
+                let v = [
+                    arr.and_then(|a| a.first()).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                    arr.and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                    arr.and_then(|a| a.get(2)).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                ];
+                let axes = [("X", AXIS_X), ("Y", AXIS_Y), ("Z", AXIS_Z)];
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(62.0))
+                            .flex_shrink_0()
+                            .text_size(font_xs())
+                            .text_color(c(TEXT_MUTED))
+                            .truncate()
+                            .child(label_static),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .children(axes.iter().enumerate().map(|(axis, &(lbl, color))| {
+                                let ef = emit_field.clone();
+                                let ef_rst = emit_field.clone();
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child(render_axis_tag(lbl, color, move |_, cx| {
+                                        let mut out = v;
+                                        out[axis] = 0.0;
+                                        ef_rst(serde_json::json!(out), cx);
+                                    }))
+                                    .child(crate::ui::drag_number::ui_drag_number(
+                                        format!("{field_id}-{axis}"),
+                                        v[axis],
+                                        speed.max(0.01),
+                                        -1_000_000.0,
+                                        1_000_000.0,
+                                        "",
+                                        None,
+                                        false,
+                                        move |next, cx| {
+                                            let mut out = v;
+                                            out[axis] = next;
+                                            ef(serde_json::json!(out), cx);
+                                        },
+                                    ))
+                            })),
+                    )
+                    .into_any_element()
+            }
+            "Vector4" => {
+                let arr = cur.as_array();
+                let v = [
+                    arr.and_then(|a| a.first()).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                    arr.and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                    arr.and_then(|a| a.get(2)).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                    arr.and_then(|a| a.get(3)).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+                ];
+                vec4_row(field_id, label_static, v, speed.max(0.01), move |next, cx| {
+                    emit_field(serde_json::json!(next), cx);
+                })
+            }
+            "Color" => {
+                let arr = cur.as_array();
+                let rgba = [
+                    arr.and_then(|a| a.first()).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+                    arr.and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+                    arr.and_then(|a| a.get(2)).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+                    arr.and_then(|a| a.get(3)).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+                ];
+                let ov = overlay.clone();
+                div()
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(font_xs())
+                    .child(div().text_color(c(TEXT_MUTED)).child(label_static))
+                    .child(color_swatch(
+                        ElementId::Name(field_id.into()),
+                        rgba,
+                        move |pos, _, cx| {
+                            let ef = emit_field.clone();
+                            ov.borrow_mut().open_color_picker(
+                                pos,
+                                rgba,
+                                true,
+                                Rc::new(move |next_rgba, cx| {
+                                    ef(serde_json::json!(next_rgba), cx);
+                                }),
+                                cx,
+                            );
+                            notify_overlay_views(cx);
+                        },
+                    ))
+                    .into_any_element()
+            }
+            "Enum" => {
+                let enum_names: Vec<String> = def
+                    .get("enumNames")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let active_idx = if let Some(s) = cur.as_str() {
+                    enum_names.iter().position(|n| n == s).unwrap_or(0)
+                } else {
+                    cur.as_i64().unwrap_or(0).max(0) as usize
+                };
+                if enum_names.is_empty() {
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child(format!("{label_static}: {cur}"))
+                        .into_any_element()
+                } else {
+                    let cur_lbl = enum_names
+                        .get(active_idx)
+                        .cloned()
+                        .unwrap_or_else(|| enum_names[0].clone());
+                    let en_next = enum_names.clone();
+                    let is_str = cur.is_string();
+                    div()
+                        .h(px(22.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .text_size(font_xs())
+                        .child(div().text_color(c(TEXT_MUTED)).child(label_static))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .truncate()
+                                        .child(cur_lbl),
+                                )
+                                .child(small_btn(format!("{field_id}-nx"), ">", move |cx| {
+                                    let ni = (active_idx + 1) % en_next.len();
+                                    let val = if is_str {
+                                        Value::String(en_next[ni].clone())
+                                    } else {
+                                        serde_json::json!(ni as i64)
+                                    };
+                                    emit_field(val, cx);
+                                })),
+                        )
+                        .into_any_element()
+                }
+            }
+            "Asset" => {
+                let h = cur.as_u64().unwrap_or(0);
+                let filter_str = def
+                    .get("assetTypeFilter")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let allowed: &'static [&'static str] = match filter_str.trim() {
+                    "Texture" => &["Texture"],
+                    "Material" => &["Material", "Material2D"],
+                    "StaticMesh" | "Mesh" => &["StaticMesh", "Mesh", "Model"],
+                    "SkeletalMesh" => &["SkeletalMesh", "Model"],
+                    "Prefab" => &["Prefab"],
+                    "Scene" => &["Scene"],
+                    "Audio" | "SoundCue" => &["Audio", "SoundCue"],
+                    "LuaScript" => &["LuaScript"],
+                    "Font" => &["Font"],
+                    "Widget" => &["Widget"],
+                    "Terrain" => &["Terrain"],
+                    _ => &[],
+                };
+                crate::ui::asset_slot::ui_asset_slot(
+                    field_id,
+                    label_static,
+                    h,
+                    allowed,
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        emit_field(serde_json::json!(new_h), cx);
+                    },
+                )
+            }
+            "Entity" => {
+                let eid = cur.as_u64().unwrap_or(0);
+                entity_picker_row(
+                    field_id,
+                    label_static,
+                    eid,
+                    None,
+                    hierarchy,
+                    move |next_id, cx| {
+                        emit_field(serde_json::json!(next_id), cx);
+                    },
+                )
+            }
+            _ => div()
+                .h(px(20.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .child(div().text_color(c(TEXT_MUTED)).child(label_static))
+                .child(
+                    div()
+                        .text_color(c(TEXT_SECONDARY))
+                        .truncate()
+                        .child(cur.to_string()),
+                )
+                .into_any_element(),
+        };
+        rows.push(row);
+    }
+
+    div()
+        .pt_1()
+        .border_t_1()
+        .border_color(c(BORDER))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_size(font_xs())
+                .text_color(c(TEXT_MUTED))
+                .child("Script Fields"),
+        )
+        .children(rows)
+        .into_any_element()
 }

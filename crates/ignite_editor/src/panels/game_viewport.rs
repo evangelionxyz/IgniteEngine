@@ -2,13 +2,13 @@
 
 //! Runtime game-view panel backed by the engine's primary camera surface.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, Styled, Window, WindowsSharedSurface, div,
-    prelude::*, px, surface,
+    AnyElement, Context, IntoElement, ObjectFit, ParentElement, Styled, Window,
+    WindowsSharedSurface, div, prelude::*, px, surface,
 };
 
 use crate::engine::EngineBridge;
@@ -77,8 +77,12 @@ pub struct GameViewportPanel {
     trigger_bounds: TriggerBoundsMap,
     pub aspect: AspectPreset,
     pub last_size: Rc<RefCell<(f32, f32)>>,
-    pending_resize: Rc<RefCell<Option<((u32, u32), Instant)>>>,
+    pending_camera_resize: Rc<RefCell<Option<(u32, u32)>>>,
+    applied_camera_size: Rc<Cell<(u32, u32)>>,
+    pending_texture_resize: Rc<RefCell<Option<((u32, u32), Instant)>>>,
     applied_size: Rc<RefCell<(u32, u32)>>,
+    last_surface_size: Rc<Cell<(u32, u32)>>,
+    was_resizing: Cell<bool>,
     shared_surface: Option<WindowsSharedSurface>,
 }
 
@@ -91,8 +95,12 @@ impl GameViewportPanel {
             trigger_bounds: new_trigger_bounds_map(),
             aspect: AspectPreset::Free,
             last_size: Rc::new(RefCell::new((640.0, 360.0))),
-            pending_resize: Rc::new(RefCell::new(None)),
+            pending_camera_resize: Rc::new(RefCell::new(None)),
+            applied_camera_size: Rc::new(Cell::new((0, 0))),
+            pending_texture_resize: Rc::new(RefCell::new(None)),
             applied_size: Rc::new(RefCell::new((0, 0))),
+            last_surface_size: Rc::new(Cell::new((0, 0))),
+            was_resizing: Cell::new(false),
             shared_surface: None,
         }
     }
@@ -107,25 +115,35 @@ impl GameViewportPanel {
         self.overlay = overlay;
     }
 
-    /// Returns a debounced resize request once its delay has elapsed.
-    pub fn take_ready_resize(
+    /// Returns a live camera-projection resize immediately (even while dragging).
+    pub fn take_camera_resize(&self) -> Option<(u32, u32)> {
+        let target = self.pending_camera_resize.borrow_mut().take()?;
+        if target != self.applied_camera_size.get() {
+            self.applied_camera_size.set(target);
+            return Some(target);
+        }
+        None
+    }
+
+    /// Defers GPU texture reallocation until mouse-up (or brief settle for non-drag discrete resizes).
+    pub fn take_texture_resize(
         &self,
         now: Instant,
-        is_dragging_splitter: bool,
+        is_actively_resizing: bool,
     ) -> Option<(u32, u32)> {
-        if is_dragging_splitter {
+        let prev = self.was_resizing.replace(is_actively_resizing);
+        if is_actively_resizing {
             return None;
         }
-        let pending = *self.pending_resize.borrow();
-        if let Some((target_size, at)) = pending {
-            if now.duration_since(at) >= Duration::from_millis(90) {
-                *self.pending_resize.borrow_mut() = None;
-                let cur = *self.applied_size.borrow();
-                if target_size != cur {
-                    *self.applied_size.borrow_mut() = target_size;
-                    return Some(target_size);
-                }
-            }
+        let pending = *self.pending_texture_resize.borrow();
+        let (target_size, changed_at) = pending?;
+        if !prev && now.duration_since(changed_at) < Duration::from_millis(32) {
+            return None;
+        }
+        *self.pending_texture_resize.borrow_mut() = None;
+        if target_size != self.last_surface_size.get() {
+            *self.applied_size.borrow_mut() = target_size;
+            return Some(target_size);
         }
         None
     }
@@ -161,7 +179,9 @@ impl GameViewportPanel {
         };
 
         let last_size_ref = self.last_size.clone();
-        let pending_resize = self.pending_resize.clone();
+        let pending_camera_resize = self.pending_camera_resize.clone();
+        let applied_camera_size = self.applied_camera_size.clone();
+        let pending_texture_resize = self.pending_texture_resize.clone();
         let applied_size = self.applied_size.clone();
         let scale_factor = window.scale_factor();
 
@@ -178,6 +198,11 @@ impl GameViewportPanel {
                 }
             }
         };
+
+        let surf_w_h = shared_surface
+            .map(|s| (s.width.max(1), s.height.max(1)))
+            .unwrap_or((0, 0));
+        self.last_surface_size.set(surf_w_h);
 
         let surf_el: AnyElement = if !has_cam {
             div()
@@ -201,13 +226,16 @@ impl GameViewportPanel {
                 .into_any_element()
         } else if let Some(shared) = shared_surface {
             if self.aspect == AspectPreset::Free {
-                surface(shared).size_full().into_any_element()
+                surface(shared)
+                    .object_fit(ObjectFit::Fill)
+                    .size_full()
+                    .into_any_element()
             } else {
                 div()
                     .w(px(target_w))
                     .h(px(target_h))
                     .overflow_hidden()
-                    .child(surface(shared).size_full())
+                    .child(surface(shared).object_fit(ObjectFit::Fill).size_full())
                     .into_any_element()
             }
         } else {
@@ -365,8 +393,11 @@ impl GameViewportPanel {
                                 let phys_w = (tw * scale_factor).round().max(32.0) as u32;
                                 let phys_h = (th * scale_factor).round().max(32.0) as u32;
                                 let target = (phys_w, phys_h);
-                                if target != *applied_size.borrow() {
-                                    let mut pending = pending_resize.borrow_mut();
+                                if target != applied_camera_size.get() {
+                                    *pending_camera_resize.borrow_mut() = Some(target);
+                                }
+                                if target != surf_w_h {
+                                    let mut pending = pending_texture_resize.borrow_mut();
                                     let needs_update = pending
                                         .as_ref()
                                         .map(|(sz, _)| *sz != target)
@@ -374,6 +405,9 @@ impl GameViewportPanel {
                                     if needs_update {
                                         *pending = Some((target, Instant::now()));
                                     }
+                                } else {
+                                    *pending_texture_resize.borrow_mut() = None;
+                                    *applied_size.borrow_mut() = target;
                                 }
                             },
                         )

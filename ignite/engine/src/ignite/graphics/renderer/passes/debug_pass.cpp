@@ -209,7 +209,10 @@ namespace ignite
             }
         }
 
-        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug)
+        const bool hasArrowsOrDecals = m_FramePacket.drawDebug
+            && (!m_Scene->registry->view<ArrowComponent>().empty() || !m_Scene->registry->view<DecalComponent>().empty());
+
+        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug || hasArrowsOrDecals)
         {
             m_DebugRenderer2D->Begin(cmd);
         }
@@ -881,7 +884,61 @@ namespace ignite
             }
         }
 
-        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug)
+        if (hasArrowsOrDecals)
+        {
+            const bool isPlaying = m_Scene->IsPlaying();
+            for (entt::entity e : m_Scene->registry->view<TransformComponent, ArrowComponent>())
+            {
+                if (const auto *rc = m_Scene->registry->try_get<RenderingComponent>(e); rc && !rc->visible)
+                    continue;
+                const auto &[tr, arrow] = m_Scene->registry->get<TransformComponent, ArrowComponent>(e);
+                if (arrow.editorOnly && isPlaying)
+                    continue;
+
+                const glm::vec3 start = tr.world.translation;
+                const glm::vec3 forward = glm::normalize(tr.world.rotation * glm::vec3(0.0f, 0.0f, 1.0f));
+                const float len = std::max(0.05f, arrow.length);
+                const float head = std::clamp(arrow.headSize, 0.01f, len * 0.9f);
+                const glm::vec3 end = start + forward * len;
+                const glm::vec3 upRef = (std::abs(forward.y) > 0.95f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+                const glm::vec3 right = glm::normalize(glm::cross(forward, upRef));
+                const glm::vec3 up = glm::normalize(glm::cross(right, forward));
+                const glm::vec3 base = end - forward * head;
+                const float wing = head * 0.5f;
+
+                m_DebugRenderer2D->DrawLine(start, end, arrow.color);
+                m_DebugRenderer2D->DrawLine(end, base + right * wing, arrow.color);
+                m_DebugRenderer2D->DrawLine(end, base - right * wing, arrow.color);
+                m_DebugRenderer2D->DrawLine(end, base + up * wing, arrow.color);
+                m_DebugRenderer2D->DrawLine(end, base - up * wing, arrow.color);
+            }
+
+            for (entt::entity e : m_Scene->registry->view<TransformComponent, DecalComponent>())
+            {
+                if (const auto *rc = m_Scene->registry->try_get<RenderingComponent>(e); rc && !rc->visible)
+                    continue;
+                const auto &[tr, decal] = m_Scene->registry->get<TransformComponent, DecalComponent>(e);
+                if (!decal.visible)
+                    continue;
+
+                const glm::vec3 safeExtents = glm::max(glm::abs(decal.boxExtents), glm::vec3(0.01f));
+                const glm::mat4 decalBox = tr.world.GetMatrix() * glm::scale(glm::mat4(1.0f), safeExtents);
+                const glm::vec4 decalColor = glm::vec4(0.25f, 0.85f, 1.0f, 0.9f) * glm::vec4(glm::vec3(decal.tint), 1.0f);
+                m_DebugRenderer2D->DrawBox(decalBox, decalColor);
+
+                // Projection direction arrow along local -Y so artists can orient the decal box.
+                const glm::vec3 center = tr.world.translation;
+                const glm::vec3 projDir = glm::normalize(tr.world.rotation * glm::vec3(0.0f, -1.0f, 0.0f));
+                const float projLen = std::max(0.25f, safeExtents.y * 0.5f);
+                const glm::vec3 tip = center + projDir * projLen;
+                const glm::vec3 side = glm::normalize(tr.world.rotation * glm::vec3(1.0f, 0.0f, 0.0f)) * (projLen * 0.2f);
+                m_DebugRenderer2D->DrawLine(center, tip, decalColor);
+                m_DebugRenderer2D->DrawLine(tip, tip - projDir * (projLen * 0.25f) + side, decalColor);
+                m_DebugRenderer2D->DrawLine(tip, tip - projDir * (projLen * 0.25f) - side, decalColor);
+            }
+        }
+
+        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug || hasArrowsOrDecals)
         {
             m_DebugRenderer2D->Flush(framebuffer, frameContext->cameraBuffer, true);
             m_DebugRenderer2D->End();

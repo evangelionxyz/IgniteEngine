@@ -583,10 +583,10 @@ fn render_menu_level(
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .with_animation(
             ("context-menu-enter", depth),
-            crate::ui::surface_entrance_animation(),
+            crate::ui::motion::popup_entrance_animation(),
             move |menu, progress| {
-                menu.opacity(progress)
-                    .top(origin.y + px(6.0 * (1.0 - progress)))
+                menu.opacity(progress.clamp(0.0, 1.0))
+                    .top(origin.y + px(8.0 * (1.0 - progress)))
             },
         )
         .into_any_element();

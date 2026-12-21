@@ -105,7 +105,10 @@ pub fn save_editor_layout(project_dir: Option<&str>, config: &EditorLayoutConfig
 
     let mut sanitized = config.clone();
     for ws in &mut sanitized.workspaces {
-        ws.root.strip_ephemeral();
+        ws.strip_ephemeral();
+    }
+    for ws in sanitized.stage_layouts.values_mut() {
+        ws.strip_ephemeral();
     }
 
     match serde_json::to_string_pretty(&sanitized) {
