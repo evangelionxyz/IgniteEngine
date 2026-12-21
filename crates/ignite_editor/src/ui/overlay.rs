@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, Context, Entity, EntityId, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Render, Size, Styled, Window, div, prelude::*, px,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, Size, Styled, Window, div, prelude::*,
+    px,
 };
 
 use crate::ui::color_picker::ColorPickerPopover;
@@ -391,6 +392,9 @@ pub fn render_overlay_layer(
     // Color picker popover
     if let (Some(picker), Some(anchor)) = (&state.color_picker, state.color_picker_anchor) {
         let ov_close = overlay.clone();
+        let picker_move = picker.clone();
+        let picker_up = picker.clone();
+        let picker_up_card = picker.clone();
         children.push(
             div()
                 .id("overlay-picker-backdrop")
@@ -400,6 +404,21 @@ pub fn render_overlay_layer(
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     ov_close.borrow_mut().close_color_picker();
                     notify_overlay_views(cx);
+                })
+                .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                    picker_move.update(cx, |p, cx| {
+                        if !p.is_dragging() {
+                            return;
+                        }
+                        if ev.pressed_button != Some(MouseButton::Left) {
+                            p.end_drag();
+                            return;
+                        }
+                        p.drag_to(ev.position, cx);
+                    });
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    picker_up.update(cx, |p, _| p.end_drag());
                 })
                 .into_any_element(),
         );
@@ -416,6 +435,9 @@ pub fn render_overlay_layer(
                 .left(px(px_x))
                 .top(px(px_y))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    picker_up_card.update(cx, |p, _| p.end_drag());
+                })
                 .with_animation(
                     "color-picker-enter",
                     crate::ui::surface_entrance_animation(),

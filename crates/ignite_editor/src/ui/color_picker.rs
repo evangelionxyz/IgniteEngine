@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Styled, Window, canvas, div, hsla, prelude::*, px,
+    MouseUpEvent, ParentElement, Pixels, Point, Styled, Window, canvas, checkerboard, div, hsla,
+    linear_color_stop, linear_gradient, prelude::*, px,
 };
 
 use crate::ui::theme::{
@@ -67,9 +68,30 @@ impl ColorPickerPopover {
         [r, g, b, self.alpha]
     }
 
+    /// Reports whether the user is actively dragging one of the picker controls.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
+    /// Continues an active drag from an outer backdrop mouse-move event.
+    pub fn drag_to(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(target) = self.dragging {
+            self.update_from_point(target, pos, cx);
+        }
+    }
+
+    /// Ends any active drag (called on mouse-up inside or outside the popover).
+    pub fn end_drag(&mut self) {
+        self.dragging = None;
+    }
+
     fn emit(&self, cx: &mut Context<Self>) {
         (self.on_change)(self.rgba(), cx);
         cx.notify();
+        // `overlay.rs` embeds `render_popover` directly inside `OverlayLayerView`
+        // rather than as a child entity view, so we must notify the overlay layer
+        // explicitly or the knobs/gradients stay visually frozen while dragging.
+        crate::ui::overlay::notify_overlay_views(cx);
     }
 
     fn update_from_point(
@@ -139,10 +161,10 @@ impl ColorPickerPopover {
         .absolute()
         .size_full();
 
-        let sv_knob_x = (self.sat * 212.0 - 5.0).clamp(-4.0, 206.0);
-        let sv_knob_y = ((1.0 - self.val) * 130.0 - 5.0).clamp(-4.0, 124.0);
-        let hue_knob_x = ((self.hue / 360.0) * 212.0 - 4.0).clamp(0.0, 204.0);
-        let alpha_knob_x = (self.alpha * 212.0 - 4.0).clamp(0.0, 204.0);
+        let sv_knob_x = (self.sat * 212.0 - 6.0).clamp(0.0, 200.0);
+        let sv_knob_y = ((1.0 - self.val) * 130.0 - 6.0).clamp(0.0, 118.0);
+        let hue_knob_x = ((self.hue / 360.0) * 212.0 - 5.0).clamp(0.0, 202.0);
+        let alpha_knob_x = (self.alpha * 212.0 - 5.0).clamp(0.0, 202.0);
 
         let swatches: [u32; 8] = [
             0xffffff, 0xa1a1aa, 0xef4444, 0xf97316, 0xf59e0b, 0x22c55e, 0x38bdf8, 0xc084fc,
@@ -162,8 +184,14 @@ impl ColorPickerPopover {
             .gap_2p5()
             .font_family(FONT_UI)
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if let Some(t) = this.dragging {
-                    this.update_from_point(t, ev.position, cx);
+                if this.dragging.is_some() {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.dragging = None;
+                        return;
+                    }
+                    if let Some(t) = this.dragging {
+                        this.update_from_point(t, ev.position, cx);
+                    }
                 }
             }))
             .on_mouse_up(
@@ -172,7 +200,7 @@ impl ColorPickerPopover {
                     this.dragging = None;
                 }),
             )
-            // Saturation/Value square (simulated via stepped horizontal/vertical strips + overlay)
+            // Saturation/Value square using smooth GPU linear gradients
             .child(
                 div()
                     .id("cp-sv-square")
@@ -194,43 +222,36 @@ impl ColorPickerPopover {
                         }),
                     )
                     .child(sv_tracker)
-                    // White-to-transparent horizontal gradient approximation
+                    // Smooth horizontal white -> transparent gradient
                     .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .flex_row()
-                            .children((0..24).map(|i| {
-                                let t = 1.0 - (i as f32 / 23.0);
-                                div().flex_1().h_full().bg(hsla(0.0, 0.0, 1.0, t * t))
-                            })),
+                        div().absolute().inset_0().bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(hsla(0.0, 0.0, 1.0, 1.0), 0.0),
+                            linear_color_stop(hsla(0.0, 0.0, 1.0, 0.0), 1.0),
+                        )),
                     )
-                    // Transparent-to-black vertical gradient approximation
+                    // Smooth vertical transparent -> black gradient
                     .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .flex_col()
-                            .children((0..20).map(|i| {
-                                let t = i as f32 / 19.0;
-                                div().w_full().flex_1().bg(hsla(0.0, 0.0, 0.0, t))
-                            })),
+                        div().absolute().inset_0().bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(hsla(0.0, 0.0, 0.0, 0.0), 0.0),
+                            linear_color_stop(hsla(0.0, 0.0, 0.0, 1.0), 1.0),
+                        )),
                     )
                     .child(
                         div()
                             .absolute()
                             .left(px(sv_knob_x))
                             .top(px(sv_knob_y))
-                            .w(px(10.0))
-                            .h(px(10.0))
+                            .w(px(12.0))
+                            .h(px(12.0))
                             .rounded(px(RADIUS_FULL))
                             .border_2()
-                            .border_color(c(TEXT)),
+                            .border_color(c(TEXT))
+                            .bg(gpui::rgba(current_rgba_u32 | 0xff)),
                     ),
             )
-            // Hue bar
+            // Hue bar (6 seamless 60-degree linear-gradient spans)
             .child(
                 div()
                     .id("cp-hue-bar")
@@ -253,25 +274,32 @@ impl ColorPickerPopover {
                         }),
                     )
                     .child(hue_tracker)
-                    .children((0..36).map(|i| {
-                        let hue = i as f32 / 36.0;
-                        div().flex_1().h_full().bg(hsla(hue, 1.0, 0.5, 1.0))
+                    .children((0..6).map(|i| {
+                        let h0 = i as f32 / 6.0;
+                        let h1 = (i + 1) as f32 / 6.0;
+                        div().flex_1().h_full().bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(hsla(h0, 1.0, 0.5, 1.0), 0.0),
+                            linear_color_stop(hsla(h1, 1.0, 0.5, 1.0), 1.0),
+                        ))
                     }))
                     .child(
                         div()
                             .absolute()
                             .left(px(hue_knob_x))
                             .top(px(1.0))
-                            .w(px(8.0))
-                            .h(px(8.0))
+                            .w(px(10.0))
+                            .h(px(10.0))
                             .rounded(px(RADIUS_FULL))
                             .bg(c(TEXT))
                             .border_1()
                             .border_color(c(HEADER_BG)),
                     ),
             )
-            // Alpha bar
+            // Alpha bar (smooth transparent -> solid color over checkerboard)
             .when(self.with_alpha, |d| {
+                let rgb_zero = ((r8 as u32) << 24) | ((g8 as u32) << 16) | ((b8 as u32) << 8);
+                let rgb_full = rgb_zero | 0xff;
                 d.child(
                     div()
                         .id("cp-alpha-bar")
@@ -284,8 +312,6 @@ impl ColorPickerPopover {
                         .border_1()
                         .border_color(c(BORDER))
                         .cursor_pointer()
-                        .flex()
-                        .flex_row()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
@@ -295,21 +321,24 @@ impl ColorPickerPopover {
                             }),
                         )
                         .child(alpha_tracker)
-                        .children((0..24).map(|i| {
-                            let alpha = i as f32 / 23.0;
-                            let rgb_a = ((r8 as u32) << 24)
-                                | ((g8 as u32) << 16)
-                                | ((b8 as u32) << 8)
-                                | ((alpha * 255.0) as u32);
-                            div().flex_1().h_full().bg(gpui::rgba(rgb_a))
-                        }))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(checkerboard(hsla(0.0, 0.0, 0.28, 1.0), 4.0)),
+                        )
+                        .child(div().absolute().inset_0().bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(gpui::rgba(rgb_zero), 0.0),
+                            linear_color_stop(gpui::rgba(rgb_full), 1.0),
+                        )))
                         .child(
                             div()
                                 .absolute()
                                 .left(px(alpha_knob_x))
                                 .top(px(1.0))
-                                .w(px(8.0))
-                                .h(px(8.0))
+                                .w(px(10.0))
+                                .h(px(10.0))
                                 .rounded(px(RADIUS_FULL))
                                 .bg(c(TEXT))
                                 .border_1()
