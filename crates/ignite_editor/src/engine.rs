@@ -1236,6 +1236,7 @@ impl EngineBridge {
         output.retain(|id| *id != 0);
         if !output.is_empty() {
             self.select_entities(&output);
+            self.mark_hierarchy_dirty();
         }
         output
     }
@@ -1880,7 +1881,15 @@ impl EngineBridge {
 
     /// Returns all selected entity UUIDs in stable selection order.
     pub fn selected_entities(&self) -> Vec<u64> {
-        self.selection.selected().to_vec()
+        let selected = self.selection.selected();
+        if !selected.is_empty() {
+            return selected.to_vec();
+        }
+        // Fall back to the primary viewport-selected entity when batch selection is empty.
+        self.selected_entity
+            .into_iter()
+            .filter(|&id| id != 0)
+            .collect()
     }
 
     /// Replaces the scene selection with the supplied entity UUIDs.
@@ -3273,5 +3282,20 @@ mod tests {
             cache.handle_by_norm_paths("missing/file.png", None, None),
             None
         );
+    }
+
+    #[test]
+    fn selected_entities_falls_back_to_primary_entity() {
+        let mut engine = EngineBridge::new_mock(MockEngineState::default());
+        engine.selection.clear();
+        engine.selected_entity = Some(42);
+        assert_eq!(engine.selected_entities(), vec![42]);
+
+        engine.selected_entity = Some(0);
+        assert!(engine.selected_entities().is_empty());
+
+        engine.selection.replace([10, 20]);
+        engine.selected_entity = Some(42);
+        assert_eq!(engine.selected_entities(), vec![10, 20]);
     }
 }

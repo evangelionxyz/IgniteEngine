@@ -55,7 +55,7 @@ use crate::ui::drag_number::{
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::{
     DragGhostState, EditorViewKind, OverlayLayerView, OverlayState, notify_overlay_views,
-    register_editor_view, unregister_editor_view,
+    notify_scene_views, register_editor_view, unregister_editor_view,
 };
 use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
 use crate::ui::sidebar_dock::{
@@ -1772,21 +1772,31 @@ impl EditorWorkspace {
                 *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
             }
             MenuCommand::Duplicate => {
-                let selected = self.engine.borrow().selected_entities();
-                if let Some(new_id) = self
+                let mut selected = self.engine.borrow().selected_entities();
+                if selected.is_empty() {
+                    if let InspectorTarget::Entity(id) = *self.inspector_target.borrow() {
+                        if id != 0 {
+                            selected.push(id);
+                        }
+                    }
+                }
+                // Drop the RefMut guard before borrowing `self.engine` to refresh the hierarchy.
+                let new_id = self
                     .engine
                     .borrow_mut()
                     .duplicate_entities(&selected)
                     .last()
-                    .copied()
-                {
+                    .copied();
+                if let Some(new_id) = new_id {
                     *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
                     *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
+                    notify_scene_views(cx);
                 }
             }
             MenuCommand::DeleteSelected => {
                 let selected = self.engine.borrow().selected_entities();
-                if self.engine.borrow_mut().delete_entities(&selected) {
+                let deleted = self.engine.borrow_mut().delete_entities(&selected);
+                if deleted {
                     *self.inspector_target.borrow_mut() = InspectorTarget::None;
                     *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
                 }
@@ -2152,17 +2162,27 @@ impl EditorWorkspace {
             cx.notify();
             return;
         }
-        if mods.control && key == "d" && !self.is_text_input_focused(window, cx) {
-            let selected = self.engine.borrow().selected_entities();
-            if let Some(new_id) = self
+        if mods.control && key.eq_ignore_ascii_case("d") && !self.is_text_input_focused(window, cx) {
+            let mut selected = self.engine.borrow().selected_entities();
+            if selected.is_empty() {
+                if let InspectorTarget::Entity(id) = *self.inspector_target.borrow() {
+                    if id != 0 {
+                        selected.push(id);
+                    }
+                }
+            }
+            // Drop the RefMut guard before calling `self.engine.borrow().scene_hierarchy()`.
+            // In Rust 2021, temporaries inside an `if let` scrutinee live for the whole block.
+            let new_id = self
                 .engine
                 .borrow_mut()
                 .duplicate_entities(&selected)
                 .last()
-                .copied()
-            {
+                .copied();
+            if let Some(new_id) = new_id {
                 *self.inspector_target.borrow_mut() = InspectorTarget::Entity(new_id);
                 *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
+                notify_scene_views(cx);
                 cx.notify();
             }
             return;

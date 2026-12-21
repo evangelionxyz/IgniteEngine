@@ -481,12 +481,12 @@ impl HierarchyPanel {
                     list.push(MenuItem::Separator);
                     list.push(
                         MenuItem::action("Duplicate", move |_, cx| {
-                            if let Some(id) = e_dup
+                            let new_id = e_dup
                                 .borrow_mut()
                                 .duplicate_entities(&duplicate_ids)
                                 .last()
-                                .copied()
-                            {
+                                .copied();
+                            if let Some(id) = new_id {
                                 *t_dup.borrow_mut() = InspectorTarget::Entity(id);
                             }
                             notify_scene_views(cx);
@@ -593,21 +593,24 @@ impl HierarchyPanel {
             .bg(c(PANEL_BG))
             .font_family(FONT_UI)
             .on_key_down(move |ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.modifiers.control && ev.keystroke.key == "d" {
+                if ev.keystroke.modifiers.control && ev.keystroke.key.eq_ignore_ascii_case("d") {
                     let selected = st_key.borrow().selected.clone();
-                    let ids: Vec<u64> = order_key
+                    let mut ids: Vec<u64> = order_key
                         .iter()
                         .copied()
                         .filter(|id| selected.contains(id))
                         .collect();
+                    if ids.is_empty() {
+                        ids = eng_dup_key.borrow().selected_entities();
+                    }
                     if !ids.is_empty() {
                         cx.stop_propagation();
-                        if let Some(id) = eng_dup_key
+                        let new_id = eng_dup_key
                             .borrow_mut()
                             .duplicate_entities(&ids)
                             .last()
-                            .copied()
-                        {
+                            .copied();
+                        if let Some(id) = new_id {
                             *tgt_dup_key.borrow_mut() = InspectorTarget::Entity(id);
                         }
                         notify_scene_views(cx);

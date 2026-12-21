@@ -244,6 +244,8 @@ pub fn render_texture_editor(
     let addr_w = json_i64(data, "addressW", 2);
 
     if part == AssetEditorPart::Canvas {
+        let eng_re = engine.clone();
+        let reimp_cb = on_reimport.clone();
         return div()
             .size_full()
             .bg(c(BG))
@@ -344,8 +346,6 @@ pub fn render_texture_editor(
             .into_any_element();
     }
 
-    let eng_re = engine.clone();
-    let reimp_cb = on_reimport;
     let wrap_opts: &[(&str, i64)] = &[("Repeat", 0), ("Mirror", 1), ("Clamp", 2), ("Border", 3)];
 
     scroll_area(
