@@ -17,7 +17,10 @@ use crate::ui::modal::{ModalState, render_modal};
 use crate::ui::popover::{
     AnchoredPopoverState, PopoverPlacement, compute_popover_origin, render_anchored_popover_frame,
 };
-use crate::ui::theme::{ACCENT_CAMERA, POPOVER_BG, RADIUS_MD, TEXT, c, font_xs, shadow_popover};
+use crate::ui::theme::{
+    ACCENT_CAMERA, BORDER, POPOVER_BG, RADIUS_MD, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
+    TEXT_SECONDARY, c, font_xs, shadow_popover,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Category used to notify the GPUI views that depend on shared editor state.
@@ -173,6 +176,16 @@ pub struct DragGhostState {
     pub asset_path: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+/// Non-blocking bottom-right notification shown while opening a project or loading assets.
+pub struct LoadingNotificationState {
+    pub title: String,
+    pub detail: String,
+    /// `Some(0.0..=1.0)` for determinate progress, or `None` for an indeterminate bar.
+    pub progress: Option<f32>,
+    pub count_label: Option<String>,
+}
+
 #[derive(Default)]
 /// Shared state for transient menus, popovers, modals, and drag feedback.
 ///
@@ -185,6 +198,7 @@ pub struct OverlayState {
     pub color_picker: Option<Entity<ColorPickerPopover>>,
     pub color_picker_anchor: Option<Point<Pixels>>,
     pub drag_ghost: Option<DragGhostState>,
+    pub loading_notification: Option<LoadingNotificationState>,
     pub pending_reveal_asset: Option<u64>,
     pub pending_open_timeline: bool,
     pub revision: u64,
@@ -339,6 +353,7 @@ pub fn render_overlay_layer(
     let has_modal = state.modal.is_some();
     let has_picker = state.color_picker.is_some();
     let has_ghost = state.drag_ghost.is_some();
+    let has_loading = state.loading_notification.is_some();
     let has_tooltip = !has_menu
         && !has_popover
         && !has_modal
@@ -346,7 +361,14 @@ pub fn render_overlay_layer(
         && !has_ghost
         && crate::ui::tooltip::has_active_tooltip();
 
-    if !has_menu && !has_popover && !has_modal && !has_picker && !has_ghost && !has_tooltip {
+    if !has_menu
+        && !has_popover
+        && !has_modal
+        && !has_picker
+        && !has_ghost
+        && !has_loading
+        && !has_tooltip
+    {
         return None;
     }
 
@@ -515,6 +537,97 @@ pub fn render_overlay_layer(
                 .text_color(c(TEXT))
                 .child(lucide_icon(ghost.icon, 12.0, ACCENT_CAMERA))
                 .child(label)
+                .into_any_element(),
+        );
+    }
+
+    // Non-blocking bottom-right loading notification (projects & async assets)
+    if let Some(loading) = &state.loading_notification {
+        let bar_w = 256.0_f32;
+        let fill_w = match loading.progress {
+            Some(p) => (p.clamp(0.0, 1.0) * bar_w).max(8.0),
+            None => bar_w * 0.42,
+        };
+        let bar_color = if loading.progress.is_some() {
+            STATUS_WARNING
+        } else {
+            ACCENT_CAMERA
+        };
+        let mut header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .min_w_0()
+                    .child(lucide_icon(Icon::RefreshCw, 12.0, bar_color))
+                    .child(
+                        div()
+                            .text_size(font_xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT))
+                            .truncate()
+                            .child(loading.title.clone()),
+                    ),
+            );
+        if let Some(count) = &loading.count_label {
+            header = header.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child(count.clone()),
+            );
+        }
+        let card = div()
+            .w(px(280.0))
+            .p_2p5()
+            .rounded(px(RADIUS_MD))
+            .bg(c(POPOVER_BG))
+            .border_1()
+            .border_color(c(BORDER))
+            .shadow(shadow_popover())
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(header)
+            .child(
+                div()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_SECONDARY))
+                    .truncate()
+                    .child(loading.detail.clone()),
+            )
+            .child(
+                div()
+                    .w(px(bar_w))
+                    .h(px(4.0))
+                    .rounded(px(2.0))
+                    .bg(c(SURFACE))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px(fill_w))
+                            .rounded(px(2.0))
+                            .bg(c(bar_color)),
+                    ),
+            )
+            .with_animation(
+                "loading-toast-in",
+                gpui::Animation::new(std::time::Duration::from_millis(160)),
+                |el, delta| el.opacity(delta.clamp(0.0, 1.0)).mt(px((1.0 - delta) * 6.0)),
+            );
+        children.push(
+            div()
+                .absolute()
+                .bottom(px(32.0))
+                .right(px(14.0))
+                .child(card)
                 .into_any_element(),
         );
     }

@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px,
 };
 
-use crate::engine::{EngineBridge, fixed_c_buf_to_string};
+use crate::engine::EngineBridge;
 use crate::panels::inspector::InspectorTarget;
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
@@ -255,25 +255,12 @@ fn render_status_bar_from_snapshot(
     unsaved_ctx: Option<(&Rc<RefCell<OverlayState>>, &TriggerBoundsMap, &[UnsavedItem])>,
     entity_count: usize,
     gi: &IgniteGIStatus,
-    eng_status: &IgniteEngineStatus,
+    _eng_status: &IgniteEngineStatus,
     fps: f32,
     vsync: bool,
     _window: &mut Window,
     _cx: &mut App,
 ) -> AnyElement {
-    let raw_status = fixed_c_buf_to_string(&eng_status.status);
-    let status_text = if raw_status.is_empty() {
-        "Ready".to_string()
-    } else {
-        raw_status
-    };
-    let is_loading = eng_status.isLoading != 0;
-    let worker_busy = eng_status.workerBusy != 0;
-    let load_progress = eng_status.progress;
-    let load_completed = eng_status.completed as u64;
-    let load_total = eng_status.total as u64;
-    let show_load_bar = is_loading || worker_busy || load_total > 0;
-
     let is_baking = gi.isBaking != 0;
     let has_vol = gi.hasVolume != 0;
     let out_of_date = gi.outOfDate != 0;
@@ -355,75 +342,12 @@ fn render_status_bar_from_snapshot(
                     Icon::FolderPlus,
                 )),
         )
-        // Center: Engine status / Asset load progress + GI status / progress
+        // Center: GI status / progress (loading progress now lives in bottom-right notification)
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .when(show_load_bar, |this| {
-                    let frac = if is_loading && load_total > 0 {
-                        load_progress.clamp(0.0, 1.0)
-                    } else if worker_busy {
-                        0.45
-                    } else {
-                        1.0
-                    };
-                    let lbl = if is_loading && load_total > 0 {
-                        format!("{status_text} ({load_completed}/{load_total})")
-                    } else {
-                        status_text.clone()
-                    };
-                    this.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .w(px(108.0))
-                                    .h(px(8.0))
-                                    .rounded(px(4.0))
-                                    .bg(c(SURFACE))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(px((frac * 108.0).max(8.0)))
-                                            .rounded(px(4.0))
-                                            .bg(c(STATUS_WARNING)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(font_xs())
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .max_w(px(220.0))
-                                    .truncate()
-                                    .child(lbl),
-                            ),
-                    )
-                })
-                .when(!show_load_bar, |this| {
-                    this.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT_MUTED))
-                            .child(
-                                div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded(px(3.0))
-                                    .bg(c(STATUS_SUCCESS)),
-                            )
-                            .child(status_text.clone()),
-                    )
-                })
                 .when(is_baking, |this| {
                     this.child(
                         div()

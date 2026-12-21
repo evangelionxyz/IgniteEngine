@@ -16,7 +16,7 @@ use gpui::{
 
 use crate::engine::{
     ADDABLE_COMPONENTS, EngineBridge, HierarchyNodeJson, SceneState, count_entities_in_tree,
-    get_or_init_engine,
+    fixed_c_buf_to_string, get_or_init_engine,
 };
 use crate::floating_window::FloatingPanelWindow;
 use crate::layout_persistence::{
@@ -54,8 +54,9 @@ use crate::ui::drag_number::{
 };
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::{
-    DragGhostState, EditorViewKind, OverlayLayerView, OverlayState, notify_asset_drag_targets,
-    notify_overlay_views, notify_scene_views, register_editor_view, unregister_editor_view,
+    DragGhostState, EditorViewKind, LoadingNotificationState, OverlayLayerView, OverlayState,
+    notify_asset_drag_targets, notify_overlay_views, notify_scene_views, register_editor_view,
+    unregister_editor_view,
 };
 use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
 use crate::ui::sidebar_dock::{
@@ -230,6 +231,7 @@ pub struct EditorWorkspace {
     content_browsers: HashMap<u8, Entity<ContentBrowserPanel>>,
     asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
     pending_close_asset: Option<u64>,
+    pending_project_open: Option<(String, String)>,
     shared_surface: Option<WindowsSharedSurface>,
     game_shared_surface: Option<WindowsSharedSurface>,
     modal_blocking: Rc<Cell<bool>>,
@@ -546,6 +548,8 @@ impl EditorWorkspace {
             for fh in floats {
                 let _ = fh.update(cx, |_, fw, _| fw.remove_window());
             }
+            // Post WM_QUIT explicitly so GPUI's Windows GetMessageW loop exits cleanly.
+            cx.quit();
             true
         });
 
@@ -576,6 +580,7 @@ impl EditorWorkspace {
             content_browsers,
             asset_editors,
             pending_close_asset: None,
+            pending_project_open: None,
             shared_surface: None,
             game_shared_surface: None,
             modal_blocking,
@@ -1060,6 +1065,11 @@ impl EditorWorkspace {
             notify_overlay_views(cx);
         }
 
+        // Execute deferred project open AFTER the bottom-right loading card has painted a frame.
+        if let Some((path_str, _name)) = self.pending_project_open.take() {
+            self.perform_open_project(&path_str, window, cx);
+        }
+
         // Reconcile floating window dock-backs / closures
         let redock_list: Vec<PanelId> = self.pending_redock.borrow_mut().drain(..).collect();
         let had_redock = !redock_list.is_empty();
@@ -1263,6 +1273,51 @@ impl EditorWorkspace {
             asset_count_changed = count_changed;
             self.last_engine_busy = eng_status.isLoading != 0 || eng_status.workerBusy != 0;
             self.last_gi_baking = gi_status.isBaking != 0;
+            // Sync bottom-right loading notification with async engine/asset loader state.
+            if self.pending_project_open.is_none() {
+                let next_loading = if eng_status.isLoading != 0 || eng_status.workerBusy != 0 {
+                    let raw = fixed_c_buf_to_string(&eng_status.status);
+                    let detail = if raw.is_empty() {
+                        "Working...".to_string()
+                    } else {
+                        raw
+                    };
+                    let total = eng_status.total as u64;
+                    let completed = eng_status.completed as u64;
+                    Some(LoadingNotificationState {
+                        title: if eng_status.isLoading != 0 {
+                            "Loading Assets".to_string()
+                        } else {
+                            "Processing".to_string()
+                        },
+                        detail,
+                        progress: if eng_status.isLoading != 0 && total > 0 {
+                            Some(eng_status.progress.clamp(0.0, 1.0))
+                        } else {
+                            None
+                        },
+                        count_label: if eng_status.isLoading != 0 && total > 0 {
+                            Some(format!("{completed}/{total}"))
+                        } else {
+                            None
+                        },
+                    })
+                } else {
+                    None
+                };
+                let changed = {
+                    let mut ov = self.overlay.borrow_mut();
+                    if ov.loading_notification != next_loading {
+                        ov.loading_notification = next_loading;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    notify_overlay_views(cx);
+                }
+            }
             let entity_count = count_entities_in_tree(&self.hierarchy_cache.borrow());
             self.status_bar_panel.update(cx, |sb, cx| {
                 sb.sync_snapshot(entity_count, fps, vsync, eng_status, Some(gi_status), cx);
@@ -1531,7 +1586,7 @@ impl EditorWorkspace {
         cx.notify();
     }
 
-    fn open_project_now(&mut self, path_str: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_project_now(&mut self, path_str: &str, _window: &mut Window, cx: &mut Context<Self>) {
         if !PathBuf::from(path_str)
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("ixproj"))
@@ -1539,9 +1594,27 @@ impl EditorWorkspace {
             log::warn!("Refused invalid project file extension: {path_str}");
             return;
         }
+        let display_name = PathBuf::from(path_str)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Project".to_string());
+        self.overlay.borrow_mut().loading_notification = Some(LoadingNotificationState {
+            title: format!("Opening {display_name}..."),
+            detail: "Loading project, scene & assets".to_string(),
+            progress: None,
+            count_label: None,
+        });
+        notify_overlay_views(cx);
+        self.pending_project_open = Some((path_str.to_string(), display_name));
+        cx.notify();
+    }
+
+    fn perform_open_project(&mut self, path_str: &str, window: &mut Window, cx: &mut Context<Self>) {
         let ok = self.engine.borrow_mut().project_open(path_str);
         log::info!("Open project '{}' -> {}", path_str, ok);
         if !ok {
+            self.overlay.borrow_mut().loading_notification = None;
+            notify_overlay_views(cx);
             return;
         }
         *self.inspector_target.borrow_mut() = InspectorTarget::None;
@@ -1558,6 +1631,12 @@ impl EditorWorkspace {
             self.project_hub_panel.update(cx, |ph, cx| {
                 ph.record_recent_project(&name, path_str, cx);
             });
+        }
+        // Clear immediately if no async loading is active; otherwise poll_engine keeps it updated.
+        let eng_status = self.engine.borrow().engine_status();
+        if eng_status.isLoading == 0 && eng_status.workerBusy == 0 {
+            self.overlay.borrow_mut().loading_notification = None;
+            notify_overlay_views(cx);
         }
         cx.notify();
     }
