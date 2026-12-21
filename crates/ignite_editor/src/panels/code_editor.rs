@@ -11,9 +11,9 @@ use std::rc::Rc;
 
 use gpui::{
     App, ClipboardItem, Context, ElementId, Entity, FocusHandle, Font, FontFeatures, FontStyle,
-    FontWeight, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollStrategy,
-    Styled, StyledText, TextRun, UniformListScrollHandle, Window, canvas, div, prelude::*, px,
-    uniform_list,
+    FontWeight, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollDelta,
+    ScrollEvent, ScrollStrategy, Styled, StyledText, TextRun, UniformListScrollHandle, Window,
+    canvas, div, prelude::*, px, uniform_list,
 };
 
 use crate::engine::EngineBridge;
@@ -37,8 +37,10 @@ use crate::ui::unsaved_assets::{UnsavedItem, UnsavedKind};
 const LINE_H: f32 = 18.0;
 const GUTTER_W: f32 = 46.0;
 const CODE_PAD_LEFT: f32 = 10.0;
+const CODE_PAD_RIGHT: f32 = 36.0;
 const TAB_SIZE: usize = 4;
 const PAGE_LINES: isize = 20;
+const HSCROLL_H: f32 = 10.0;
 
 /// Multi-tab code editor for `.cs` and `.lua` files inside `{project_directory}/Scripts`.
 pub struct CodeEditorPanel {
@@ -48,17 +50,25 @@ pub struct CodeEditorPanel {
     scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
     find_open: bool,
+    find_replace_open: bool,
+    goto_open: bool,
     find_input: Option<Entity<TextInput>>,
+    replace_input: Option<Entity<TextInput>>,
+    goto_input: Option<Entity<TextInput>>,
     pub auto_build_csharp: bool,
     pub show_whitespace: bool,
     pub is_building_csharp: bool,
     last_build_revision: u64,
     pub last_build_status: Option<(bool, String)>,
     code_area_origin_x: Rc<Cell<f32>>,
+    viewport_code_w: Rc<Cell<f32>>,
+    scroll_x: f32,
+    is_hscroll_dragging: bool,
+    hscroll_drag_start_x: f32,
+    hscroll_drag_start_scroll: f32,
     measured_char_w: f32,
     char_w_measured: bool,
     is_mouse_selecting: bool,
-    on_split_viewport: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 impl CodeEditorPanel {
@@ -71,29 +81,38 @@ impl CodeEditorPanel {
             scroll_handle: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             find_open: false,
+            find_replace_open: false,
+            goto_open: false,
             find_input: None,
+            replace_input: None,
+            goto_input: None,
             auto_build_csharp: false,
             show_whitespace: true,
             is_building_csharp: false,
             last_build_revision: 0,
             last_build_status: None,
             code_area_origin_x: Rc::new(Cell::new(0.0)),
+            viewport_code_w: Rc::new(Cell::new(600.0)),
+            scroll_x: 0.0,
+            is_hscroll_dragging: false,
+            hscroll_drag_start_x: 0.0,
+            hscroll_drag_start_scroll: 0.0,
             measured_char_w: 6.6,
             char_w_measured: false,
             is_mouse_selecting: false,
-            on_split_viewport: None,
         }
-    }
-
-    /// Installs the callback invoked when clicking "Split w/ Viewport".
-    pub fn set_on_split_viewport(&mut self, cb: Rc<dyn Fn(&mut Window, &mut App)>) {
-        self.on_split_viewport = Some(cb);
     }
 
     /// Returns focus handles so `EditorWorkspace` suppresses viewport shortcuts while typing.
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         let mut handles = vec![self.focus_handle.clone()];
         if let Some(inp) = &self.find_input {
+            handles.push(inp.read(cx).focus_handle.clone());
+        }
+        if let Some(inp) = &self.replace_input {
+            handles.push(inp.read(cx).focus_handle.clone());
+        }
+        if let Some(inp) = &self.goto_input {
             handles.push(inp.read(cx).focus_handle.clone());
         }
         handles
@@ -290,6 +309,7 @@ impl CodeEditorPanel {
             return ent.clone();
         }
         let owner = cx.entity().downgrade();
+        let owner_submit = cx.entity().downgrade();
         let ent = cx.new(|cx| {
             TextInput::new("Find in file...", cx)
                 .with_leading_icon(Icon::Search)
@@ -303,9 +323,153 @@ impl CodeEditorPanel {
                         cx.notify();
                     });
                 })
+                .on_submit(move |_, _, cx| {
+                    let _ = owner_submit.update(cx, |this, cx| {
+                        if let Some(doc) = this.tabs.get_mut(this.active_tab) {
+                            if let Some(line) = doc.jump_to_match(false) {
+                                this.scroll_handle
+                                    .scroll_to_item(line, ScrollStrategy::Center);
+                                this.ensure_cursor_horizontal_visible();
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
         });
         self.find_input = Some(ent.clone());
         ent
+    }
+
+    fn ensure_replace_input(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
+        if let Some(ent) = &self.replace_input {
+            return ent.clone();
+        }
+        let owner_submit = cx.entity().downgrade();
+        let ent = cx.new(|cx| {
+            TextInput::new("Replace with...", cx)
+                .with_clearable(true)
+                .with_compact(true)
+                .on_submit(move |val, _, cx| {
+                    let rep = val.to_string();
+                    let _ = owner_submit.update(cx, |this, cx| {
+                        if let Some(doc) = this.tabs.get_mut(this.active_tab) {
+                            if let Some(line) = doc.replace_current_match(&rep) {
+                                this.scroll_handle
+                                    .scroll_to_item(line, ScrollStrategy::Center);
+                                this.ensure_cursor_horizontal_visible();
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+        });
+        self.replace_input = Some(ent.clone());
+        ent
+    }
+
+    fn ensure_goto_input(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
+        if let Some(ent) = &self.goto_input {
+            return ent.clone();
+        }
+        let owner_submit = cx.entity().downgrade();
+        let ent = cx.new(|cx| {
+            TextInput::new("Line number...", cx)
+                .with_compact(true)
+                .on_submit(move |val, window, cx| {
+                    if let Ok(line_num) = val.trim().parse::<usize>() {
+                        let _ = owner_submit.update(cx, |this, cx| {
+                            if let Some(doc) = this.tabs.get_mut(this.active_tab) {
+                                let line_idx = doc.goto_line(line_num);
+                                this.scroll_handle
+                                    .scroll_to_item(line_idx, ScrollStrategy::Center);
+                                this.ensure_cursor_horizontal_visible();
+                            }
+                            this.goto_open = false;
+                            window.focus(&this.focus_handle, cx);
+                            cx.notify();
+                        });
+                    }
+                })
+        });
+        self.goto_input = Some(ent.clone());
+        ent
+    }
+
+    /// Computes horizontal content width in pixels from the widest line in the active tab.
+    fn active_content_width(&self) -> f32 {
+        let Some(doc) = self.tabs.get(self.active_tab) else {
+            return 0.0;
+        };
+        let max_vis = doc.max_visual_line_width(TAB_SIZE);
+        CODE_PAD_LEFT + max_vis as f32 * self.measured_char_w + CODE_PAD_RIGHT
+    }
+
+    /// Clamps `scroll_x` to `[0, max(0, content_w - viewport_w)]`.
+    fn clamp_scroll_x(&mut self, content_w: f32) {
+        let view_w = self.viewport_code_w.get().max(1.0);
+        let max_scroll = (content_w - view_w).max(0.0);
+        self.scroll_x = self.scroll_x.clamp(0.0, max_scroll);
+    }
+
+    /// Adjusts `scroll_x` so the active cursor column remains comfortably inside the viewport.
+    fn ensure_cursor_horizontal_visible(&mut self) {
+        let Some(doc) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let (line, col) = doc.cursor_line_col();
+        let vis_col = doc.line_visual_col(line, col, TAB_SIZE);
+        let char_w = self.measured_char_w;
+        let caret_x = CODE_PAD_LEFT + vis_col as f32 * char_w;
+        let view_w = self.viewport_code_w.get().max(1.0);
+        let margin = (char_w * 4.0).min(view_w * 0.25);
+
+        if caret_x < self.scroll_x + CODE_PAD_LEFT {
+            self.scroll_x = (caret_x - margin).max(0.0);
+        } else if caret_x + margin > self.scroll_x + view_w {
+            self.scroll_x = (caret_x + margin - view_w).max(0.0);
+        }
+        let content_w = self.active_content_width();
+        self.clamp_scroll_x(content_w);
+    }
+
+    /// Scrolls both vertically (`uniform_list`) and horizontally to keep the cursor in view.
+    fn ensure_cursor_visible(&mut self, strategy: ScrollStrategy) {
+        if let Some(doc) = self.tabs.get(self.active_tab) {
+            let line = doc.cursor_line_col().0;
+            self.scroll_handle.scroll_to_item(line, strategy);
+        }
+        self.ensure_cursor_horizontal_visible();
+    }
+
+    fn open_find_bar(&mut self, with_replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_open = false;
+        self.find_open = true;
+        if with_replace {
+            self.find_replace_open = true;
+        }
+        let selected = self
+            .tabs
+            .get(self.active_tab)
+            .map(|d| d.selected_text())
+            .unwrap_or_default();
+        let inp = self.ensure_find_input(cx);
+        if !selected.is_empty() && !selected.contains('\n') {
+            inp.update(cx, |ti, cx| {
+                ti.set_value(selected.clone());
+                cx.notify();
+            });
+            if let Some(doc) = self.tabs.get_mut(self.active_tab) {
+                doc.update_find(selected);
+            }
+        }
+        let focus_target = if with_replace && !inp.read(cx).value.is_empty() {
+            let rep = self.ensure_replace_input(cx);
+            rep.read(cx).focus_handle.clone()
+        } else {
+            inp.read(cx).focus_handle.clone()
+        };
+        window.focus(&focus_target, cx);
+        cx.notify();
     }
 
     fn ensure_char_width_measured(&mut self, window: &Window) {
@@ -342,18 +506,49 @@ impl CodeEditorPanel {
         let key = ev.keystroke.key.as_str();
         let mods = &ev.keystroke.modifiers;
 
-        if key == "escape" && self.find_open {
-            self.find_open = false;
-            window.focus(&self.focus_handle, cx);
-            cx.stop_propagation();
-            cx.notify();
-            return;
+        if key == "escape" {
+            if self.goto_open {
+                self.goto_open = false;
+                window.focus(&self.focus_handle, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if self.find_open {
+                self.find_open = false;
+                self.find_replace_open = false;
+                window.focus(&self.focus_handle, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if let Some(doc) = self.tabs.get_mut(self.active_tab) {
+                if !doc.extra_ranges.is_empty() {
+                    doc.clear_extra_selections();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+            }
         }
-        if key == "enter" && self.find_open {
+        if key == "enter" && self.find_open && !self.goto_open && !mods.control {
             if let Some(doc) = self.tabs.get_mut(self.active_tab) {
                 if let Some(line) = doc.jump_to_match(mods.shift) {
                     self.scroll_handle
                         .scroll_to_item(line, ScrollStrategy::Center);
+                    self.ensure_cursor_horizontal_visible();
+                }
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if key.eq_ignore_ascii_case("f3") {
+            if let Some(doc) = self.tabs.get_mut(self.active_tab) {
+                if let Some(line) = doc.jump_to_match(mods.shift) {
+                    self.scroll_handle
+                        .scroll_to_item(line, ScrollStrategy::Center);
+                    self.ensure_cursor_horizontal_visible();
                 }
             }
             cx.stop_propagation();
@@ -367,12 +562,31 @@ impl CodeEditorPanel {
         }
         if mods.control && key.eq_ignore_ascii_case("f") {
             cx.stop_propagation();
-            self.find_open = !self.find_open;
-            if self.find_open {
-                let inp = self.ensure_find_input(cx);
-                let fh = inp.read(cx).focus_handle.clone();
-                window.focus(&fh, cx);
-            }
+            self.open_find_bar(false, window, cx);
+            return;
+        }
+        if mods.control && key.eq_ignore_ascii_case("h") {
+            cx.stop_propagation();
+            self.open_find_bar(true, window, cx);
+            return;
+        }
+        if mods.control && key.eq_ignore_ascii_case("g") {
+            cx.stop_propagation();
+            self.find_open = false;
+            self.find_replace_open = false;
+            self.goto_open = true;
+            let inp = self.ensure_goto_input(cx);
+            let cur_line_1 = self
+                .tabs
+                .get(self.active_tab)
+                .map(|d| (d.cursor_line_col().0 + 1).to_string())
+                .unwrap_or_default();
+            inp.update(cx, |ti, cx| {
+                ti.set_value(cur_line_1);
+                cx.notify();
+            });
+            let fh = inp.read(cx).focus_handle.clone();
+            window.focus(&fh, cx);
             cx.notify();
             return;
         }
@@ -383,15 +597,19 @@ impl CodeEditorPanel {
 
         let mut scroll_to_cursor = false;
 
-        // Alt+Up / Alt+Down move lines; Alt+Shift+Down duplicates lines.
+        // Alt+Up / Alt+Down move lines; Alt+Shift+Up/Down duplicate lines above/below (VSCode).
         if mods.alt && !mods.control {
             match key {
-                "up" => {
-                    doc.move_lines_vertical(-1);
+                "up" if mods.shift => {
+                    doc.duplicate_lines_vertical(true);
                     scroll_to_cursor = true;
                 }
                 "down" if mods.shift => {
-                    doc.duplicate_line();
+                    doc.duplicate_lines_vertical(false);
+                    scroll_to_cursor = true;
+                }
+                "up" => {
+                    doc.move_lines_vertical(-1);
                     scroll_to_cursor = true;
                 }
                 "down" => {
@@ -401,9 +619,7 @@ impl CodeEditorPanel {
                 _ => return,
             }
             if scroll_to_cursor {
-                let line = doc.cursor_line_col().0;
-                self.scroll_handle
-                    .scroll_to_item(line, ScrollStrategy::Nearest);
+                self.ensure_cursor_visible(ScrollStrategy::Nearest);
             }
             cx.stop_propagation();
             cx.notify();
@@ -432,6 +648,7 @@ impl CodeEditorPanel {
                         cx.write_to_clipboard(ClipboardItem::new_string(sel));
                         doc.delete_selection();
                     }
+                    self.ensure_cursor_visible(ScrollStrategy::Nearest);
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -442,27 +659,39 @@ impl CodeEditorPanel {
                             doc.insert_str(&text);
                         }
                     }
-                    let line = doc.cursor_line_col().0;
-                    self.scroll_handle
-                        .scroll_to_item(line, ScrollStrategy::Nearest);
+                    self.ensure_cursor_visible(ScrollStrategy::Nearest);
                     cx.stop_propagation();
                     cx.notify();
                     return;
                 }
                 "z" if mods.shift => {
                     doc.redo();
+                    self.ensure_cursor_visible(ScrollStrategy::Nearest);
                     cx.stop_propagation();
                     cx.notify();
                     return;
                 }
                 "z" => {
                     doc.undo();
+                    self.ensure_cursor_visible(ScrollStrategy::Nearest);
                     cx.stop_propagation();
                     cx.notify();
                     return;
                 }
                 "y" => {
                     doc.redo();
+                    self.ensure_cursor_visible(ScrollStrategy::Nearest);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                // VSCode Ctrl+D: select word / next matching occurrence.
+                "d" if !mods.shift => {
+                    if let Some(line) = doc.select_next_occurrence() {
+                        self.scroll_handle
+                            .scroll_to_item(line, ScrollStrategy::Nearest);
+                        self.ensure_cursor_horizontal_visible();
+                    }
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -471,12 +700,43 @@ impl CodeEditorPanel {
                     doc.duplicate_line();
                     scroll_to_cursor = true;
                 }
+                // VSCode Ctrl+Shift+L: select all occurrences of current word/selection.
+                "l" if mods.shift => {
+                    doc.select_all_occurrences();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 "k" if mods.shift => {
                     doc.delete_lines();
                     scroll_to_cursor = true;
                 }
+                "enter" if mods.shift => {
+                    doc.insert_line_above();
+                    scroll_to_cursor = true;
+                }
+                "enter" => {
+                    doc.insert_line_below();
+                    scroll_to_cursor = true;
+                }
                 "/" => {
                     doc.toggle_line_comment();
+                }
+                "]" => {
+                    doc.indent_selection_or_tab(false);
+                }
+                "[" => {
+                    doc.indent_selection_or_tab(true);
+                }
+                "\\" if mods.shift => {
+                    if let Some(line) = doc.jump_to_matching_bracket() {
+                        self.scroll_handle
+                            .scroll_to_item(line, ScrollStrategy::Center);
+                        self.ensure_cursor_horizontal_visible();
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
                 }
                 "left" => {
                     doc.move_word_left(mods.shift);
@@ -505,9 +765,7 @@ impl CodeEditorPanel {
                 _ => return,
             }
             if scroll_to_cursor {
-                let line = doc.cursor_line_col().0;
-                self.scroll_handle
-                    .scroll_to_item(line, ScrollStrategy::Nearest);
+                self.ensure_cursor_visible(ScrollStrategy::Nearest);
             }
             cx.stop_propagation();
             cx.notify();
@@ -523,10 +781,26 @@ impl CodeEditorPanel {
                 doc.backspace();
                 scroll_to_cursor = true;
             }
-            "delete" => doc.delete_forward(),
-            "tab" => doc.indent_selection_or_tab(mods.shift),
-            "left" => doc.move_horizontal(-1, mods.shift),
-            "right" => doc.move_horizontal(1, mods.shift),
+            "delete" if mods.shift => {
+                doc.delete_lines();
+                scroll_to_cursor = true;
+            }
+            "delete" => {
+                doc.delete_forward();
+                scroll_to_cursor = true;
+            }
+            "tab" => {
+                doc.indent_selection_or_tab(mods.shift);
+                scroll_to_cursor = true;
+            }
+            "left" => {
+                doc.move_horizontal(-1, mods.shift);
+                scroll_to_cursor = true;
+            }
+            "right" => {
+                doc.move_horizontal(1, mods.shift);
+                scroll_to_cursor = true;
+            }
             "up" => {
                 doc.move_vertical(-1, mods.shift);
                 scroll_to_cursor = true;
@@ -543,8 +817,14 @@ impl CodeEditorPanel {
                 doc.move_page(PAGE_LINES, mods.shift);
                 scroll_to_cursor = true;
             }
-            "home" => doc.move_home(mods.shift),
-            "end" => doc.move_end(mods.shift),
+            "home" => {
+                doc.move_home(mods.shift);
+                scroll_to_cursor = true;
+            }
+            "end" => {
+                doc.move_end(mods.shift);
+                scroll_to_cursor = true;
+            }
             _ => {
                 if let Some(ch) = ev.keystroke.key_char.as_deref() {
                     if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
@@ -563,9 +843,7 @@ impl CodeEditorPanel {
         }
 
         if scroll_to_cursor {
-            let line = doc.cursor_line_col().0;
-            self.scroll_handle
-                .scroll_to_item(line, ScrollStrategy::Nearest);
+            self.ensure_cursor_visible(ScrollStrategy::Nearest);
         }
         cx.stop_propagation();
         cx.notify();
@@ -664,7 +942,7 @@ impl Render for CodeEditorPanel {
                     div()
                         .text_size(font_xs())
                         .text_color(c(TEXT_MUTED))
-                        .child("Double-click a .cs or .lua file in Scripts/ to edit side-by-side with the viewport."),
+                        .child("Double-click a .cs or .lua file in Scripts/ to edit it here."),
                 )
                 .when(has_slnx, |d| {
                     d.child(
@@ -691,15 +969,22 @@ impl Render for CodeEditorPanel {
             dirty,
             find_count,
             active_match,
-            sel_range,
+            find_case_sensitive,
+            find_whole_word,
+            all_sels,
+            all_carets,
             sel_len,
+            cursor_count,
             bracket_pair,
             find_matches,
+            max_vis_cols,
         ) = {
             let doc = &self.tabs[active_idx];
             let (cl, cc) = doc.cursor_line_col();
-            let sr = doc.selection_range();
-            let sl = sr.map_or(0, |(s, e)| e.saturating_sub(s));
+            let all_s = doc.all_selection_ranges();
+            let all_c = doc.all_cursor_positions();
+            let cc_total = all_c.len();
+            let sl = doc.total_selected_chars();
             (
                 doc.language,
                 doc.line_count(),
@@ -708,16 +993,26 @@ impl Render for CodeEditorPanel {
                 doc.dirty,
                 doc.find_matches.len(),
                 doc.active_match,
-                sr,
+                doc.find_case_sensitive,
+                doc.find_whole_word,
+                Rc::new(all_s),
+                Rc::new(all_c),
                 sl,
+                cc_total,
                 doc.cursor_bracket_pair(),
                 Rc::new(doc.find_matches.clone()),
+                doc.max_visual_line_width(TAB_SIZE),
             )
         };
 
+        let content_w = CODE_PAD_LEFT + max_vis_cols as f32 * char_w + CODE_PAD_RIGHT;
+        self.clamp_scroll_x(content_w);
+        let scroll_x = self.scroll_x;
+        let view_w = self.viewport_code_w.get().max(1.0);
+        let max_scroll_x = (content_w - view_w).max(0.0);
+
         let eng_vs = self.engine.clone();
         let vs_file_line = self.active_file_and_line();
-        let split_cb = self.on_split_viewport.clone();
         let show_ws = self.show_whitespace;
         let is_building = self.is_building_csharp;
 
@@ -805,41 +1100,27 @@ impl Render for CodeEditorPanel {
                 );
         }
 
-        toolbar_right = toolbar_right
-            .child(
-                ui_button(
-                    "ce-open-vs",
-                    "Visual Studio",
-                    ButtonVariant::Secondary,
-                    ButtonSize::Xs,
-                    Some(Icon::ExternalLink),
-                )
-                .on_click(move |_, _, _| {
-                    if let Some((path, line)) = &vs_file_line {
-                        let p = path.to_string_lossy();
-                        eng_vs.borrow().script_open_in_visual_studio(Some(&p), *line);
-                    } else {
-                        eng_vs.borrow().script_open_in_visual_studio(None, 0);
-                    }
-                })
-                .with_tooltip(
-                    "ce-open-vs-tip",
-                    "Open .slnx in Visual Studio at current cursor line",
-                ),
+        toolbar_right = toolbar_right.child(
+            ui_button(
+                "ce-open-vs",
+                "Visual Studio",
+                ButtonVariant::Secondary,
+                ButtonSize::Xs,
+                Some(Icon::ExternalLink),
             )
-            .when_some(split_cb, |d, cb| {
-                d.child(
-                    ui_button(
-                        "ce-split-vp",
-                        "Split Viewport",
-                        ButtonVariant::Ghost,
-                        ButtonSize::Xs,
-                        Some(Icon::Box),
-                    )
-                    .on_click(move |_, win, cx| cb(win, cx))
-                    .with_tooltip("ce-split-vp-tip", "Dock side-by-side with 3D Viewport"),
-                )
-            });
+            .on_click(move |_, _, _| {
+                if let Some((path, line)) = &vs_file_line {
+                    let p = path.to_string_lossy();
+                    eng_vs.borrow().script_open_in_visual_studio(Some(&p), *line);
+                } else {
+                    eng_vs.borrow().script_open_in_visual_studio(None, 0);
+                }
+            })
+            .with_tooltip(
+                "ce-open-vs-tip",
+                "Open .slnx in Visual Studio at current cursor line",
+            ),
+        );
 
         let toolbar = div()
             .h(px(30.0))
@@ -898,9 +1179,212 @@ impl Render for CodeEditorPanel {
                 )
         });
 
-        // Optional inline Find bar (Ctrl+F)
+        // Optional inline Find & Replace bar (Ctrl+F / Ctrl+H)
         let find_bar = if self.find_open {
             let find_ent = self.ensure_find_input(cx);
+            let show_replace = self.find_replace_open;
+            let replace_row = if show_replace {
+                let rep_ent = self.ensure_replace_input(cx);
+                let rep_ent_one = rep_ent.clone();
+                let rep_ent_all = rep_ent.clone();
+                Some(
+                    div()
+                        .h(px(28.0))
+                        .px_2()
+                        .bg(c(SURFACE))
+                        .border_b_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(div().w(px(220.0)).child(rep_ent))
+                        .child(
+                            ui_button(
+                                "ce-rep-one",
+                                "Replace",
+                                ButtonVariant::Secondary,
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let rep = rep_ent_one.read(cx).value.clone();
+                                if let Some(doc) = this.tabs.get_mut(this.active_tab) {
+                                    if let Some(line) = doc.replace_current_match(&rep) {
+                                        this.scroll_handle
+                                            .scroll_to_item(line, ScrollStrategy::Center);
+                                        this.ensure_cursor_horizontal_visible();
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            ui_button(
+                                "ce-rep-all",
+                                "All",
+                                ButtonVariant::Ghost,
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let rep = rep_ent_all.read(cx).value.clone();
+                                if let Some(doc) = this.tabs.get_mut(this.active_tab) {
+                                    doc.replace_all_matches(&rep);
+                                }
+                                cx.notify();
+                            })),
+                        ),
+                )
+            } else {
+                None
+            };
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(30.0))
+                            .px_2()
+                            .bg(c(SURFACE))
+                            .border_b_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(div().w(px(220.0)).child(find_ent))
+                            .child(
+                                ui_button(
+                                    "ce-find-case",
+                                    "Aa",
+                                    if find_case_sensitive {
+                                        ButtonVariant::Secondary
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    },
+                                    ButtonSize::Xs,
+                                    None,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(doc) = this.tabs.get_mut(this.active_tab) {
+                                        doc.toggle_find_case_sensitive();
+                                    }
+                                    cx.notify();
+                                }))
+                                .with_tooltip("ce-find-case-tip", "Match Case"),
+                            )
+                            .child(
+                                ui_button(
+                                    "ce-find-word",
+                                    "ab",
+                                    if find_whole_word {
+                                        ButtonVariant::Secondary
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    },
+                                    ButtonSize::Xs,
+                                    None,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(doc) = this.tabs.get_mut(this.active_tab) {
+                                        doc.toggle_find_whole_word();
+                                    }
+                                    cx.notify();
+                                }))
+                                .with_tooltip("ce-find-word-tip", "Match Whole Word"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_MUTED))
+                                    .px_1()
+                                    .child(if find_count == 0 {
+                                        "0 matches".to_string()
+                                    } else {
+                                        format!("{}/{}", active_match + 1, find_count)
+                                    }),
+                            )
+                            .child(
+                                ui_button(
+                                    "ce-find-prev",
+                                    "Prev",
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Xs,
+                                    None,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(doc) = this.tabs.get_mut(this.active_tab) {
+                                        if let Some(line) = doc.jump_to_match(true) {
+                                            this.scroll_handle
+                                                .scroll_to_item(line, ScrollStrategy::Center);
+                                            this.ensure_cursor_horizontal_visible();
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                                .with_tooltip("ce-find-prev-tip", "Previous Match (Shift+F3)"),
+                            )
+                            .child(
+                                ui_button(
+                                    "ce-find-next",
+                                    "Next",
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Xs,
+                                    None,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(doc) = this.tabs.get_mut(this.active_tab) {
+                                        if let Some(line) = doc.jump_to_match(false) {
+                                            this.scroll_handle
+                                                .scroll_to_item(line, ScrollStrategy::Center);
+                                            this.ensure_cursor_horizontal_visible();
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                                .with_tooltip("ce-find-next-tip", "Next Match (F3)"),
+                            )
+                            .child(
+                                ui_button(
+                                    "ce-toggle-rep",
+                                    if show_replace { "Hide Rep" } else { "Replace" },
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Xs,
+                                    None,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.find_replace_open = !this.find_replace_open;
+                                    cx.notify();
+                                }))
+                                .with_tooltip("ce-rep-tip", "Toggle Replace (Ctrl+H)"),
+                            )
+                            .child(
+                                div()
+                                    .id("ce-find-close")
+                                    .ml_auto()
+                                    .p_1()
+                                    .cursor_pointer()
+                                    .rounded(px(2.0))
+                                    .hover(|s| s.bg(c(BTN_HOVER)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.find_open = false;
+                                        this.find_replace_open = false;
+                                        window.focus(&this.focus_handle, cx);
+                                        cx.notify();
+                                    }))
+                                    .child(lucide_icon(Icon::X, 11.0, TEXT_MUTED)),
+                            ),
+                    )
+                    .when_some(replace_row, |d, r| d.child(r)),
+            )
+        } else {
+            None
+        };
+
+        // Optional Go to Line bar (Ctrl+G)
+        let goto_bar = if self.goto_open {
+            let goto_ent = self.ensure_goto_input(cx);
+            let goto_ent_btn = goto_ent.clone();
             Some(
                 div()
                     .h(px(30.0))
@@ -911,40 +1395,42 @@ impl Render for CodeEditorPanel {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(220.0)).child(find_ent))
                     .child(
                         div()
                             .text_size(font_xs())
-                            .text_color(c(TEXT_MUTED))
-                            .child(if find_count == 0 {
-                                "0 matches".to_string()
-                            } else {
-                                format!("{}/{}", active_match + 1, find_count)
-                            }),
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(format!("Go to line (1-{line_count}):")),
                     )
+                    .child(div().w(px(120.0)).child(goto_ent))
                     .child(
-                        ui_button("ce-find-prev", "Prev", ButtonVariant::Ghost, ButtonSize::Xs, None)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(doc) = this.tabs.get_mut(this.active_tab) {
-                                    if let Some(line) = doc.jump_to_match(true) {
+                        ui_button("ce-goto-go", "Go", ButtonVariant::Secondary, ButtonSize::Xs, None)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let raw = goto_ent_btn.read(cx).value.clone();
+                                if let Ok(line_num) = raw.trim().parse::<usize>() {
+                                    if let Some(doc) = this.tabs.get_mut(this.active_tab) {
+                                        let line_idx = doc.goto_line(line_num);
                                         this.scroll_handle
-                                            .scroll_to_item(line, ScrollStrategy::Center);
+                                            .scroll_to_item(line_idx, ScrollStrategy::Center);
+                                        this.ensure_cursor_horizontal_visible();
                                     }
+                                    this.goto_open = false;
+                                    window.focus(&this.focus_handle, cx);
+                                    cx.notify();
                                 }
-                                cx.notify();
                             })),
                     )
                     .child(
-                        ui_button("ce-find-next", "Next", ButtonVariant::Ghost, ButtonSize::Xs, None)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(doc) = this.tabs.get_mut(this.active_tab) {
-                                    if let Some(line) = doc.jump_to_match(false) {
-                                        this.scroll_handle
-                                            .scroll_to_item(line, ScrollStrategy::Center);
-                                    }
-                                }
+                        div()
+                            .id("ce-goto-close")
+                            .ml_auto()
+                            .p_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.goto_open = false;
+                                window.focus(&this.focus_handle, cx);
                                 cx.notify();
-                            })),
+                            }))
+                            .child(lucide_icon(Icon::X, 11.0, TEXT_MUTED)),
                     ),
             )
         } else {
@@ -969,6 +1455,78 @@ impl Render for CodeEditorPanel {
         let ws_click = cx.entity().downgrade();
         let origin_x_track = self.code_area_origin_x.clone();
         let origin_x_read = self.code_area_origin_x.clone();
+        let view_w_track = self.viewport_code_w.clone();
+
+        // Interactive bottom horizontal scrollbar (shown when widest line exceeds viewport).
+        let h_scrollbar = if max_scroll_x > 1.0 {
+            let track_w = (view_w - 4.0).max(20.0);
+            let thumb_w = ((view_w / content_w) * track_w).clamp(28.0, track_w);
+            let travel = (track_w - thumb_w).max(0.0);
+            let thumb_left = if max_scroll_x > 0.0 {
+                (scroll_x / max_scroll_x) * travel
+            } else {
+                0.0
+            };
+            let ox_hs = origin_x_read.clone();
+            Some(
+                div()
+                    .id("code-ed-hsb")
+                    .absolute()
+                    .left(px(GUTTER_W))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .h(px(HSCROLL_H))
+                    .bg(c_alpha(HEADER_BG, 0xdd))
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        let local_x = f32::from(ev.position.x) - ox_hs.get() - GUTTER_W;
+                        if local_x >= thumb_left && local_x <= thumb_left + thumb_w {
+                            this.is_hscroll_dragging = true;
+                            this.hscroll_drag_start_x = f32::from(ev.position.x);
+                            this.hscroll_drag_start_scroll = this.scroll_x;
+                        } else if travel > 0.0 {
+                            let target_frac = ((local_x - thumb_w * 0.5) / travel).clamp(0.0, 1.0);
+                            this.scroll_x = target_frac * max_scroll_x;
+                            this.is_hscroll_dragging = true;
+                            this.hscroll_drag_start_x = f32::from(ev.position.x);
+                            this.hscroll_drag_start_scroll = this.scroll_x;
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }))
+                    .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                        if !this.is_hscroll_dragging || ev.pressed_button != Some(MouseButton::Left) {
+                            if this.is_hscroll_dragging {
+                                this.is_hscroll_dragging = false;
+                            }
+                            return;
+                        }
+                        if travel > 0.0 {
+                            let dx = f32::from(ev.position.x) - this.hscroll_drag_start_x;
+                            let next = this.hscroll_drag_start_scroll + (dx / travel) * max_scroll_x;
+                            this.scroll_x = next.clamp(0.0, max_scroll_x);
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
+                        this.is_hscroll_dragging = false;
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(2.0 + thumb_left))
+                            .top(px(2.0))
+                            .w(px(thumb_w))
+                            .h(px(HSCROLL_H - 4.0))
+                            .rounded(px(3.0))
+                            .bg(c_alpha(TEXT_MUTED, 0x88))
+                            .hover(|s| s.bg(c_alpha(TEXT, 0xaa))),
+                    ),
+            )
+        } else {
+            None
+        };
 
         let code_area = div()
             .relative()
@@ -976,14 +1534,34 @@ impl Render for CodeEditorPanel {
             .min_h_0()
             .w_full()
             .bg(c(BG))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let (dx_raw, dy_raw) = match ev.delta {
+                    ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+                    ScrollDelta::Lines(l) => (l.x * char_w * 4.0, l.y * char_w * 4.0),
+                };
+                let horiz = if ev.modifiers.shift && dx_raw.abs() < 0.01 {
+                    -dy_raw
+                } else {
+                    -dx_raw
+                };
+                if horiz.abs() > 0.01 {
+                    let cw = this.active_content_width();
+                    this.scroll_x += horiz;
+                    this.clamp_scroll_x(cw);
+                    cx.notify();
+                }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
                 this.is_mouse_selecting = false;
+                this.is_hscroll_dragging = false;
             }))
             .child(
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, _, _| {
                         origin_x_track.set(f32::from(bounds.origin.x));
+                        let w = (f32::from(bounds.size.width) - GUTTER_W).max(40.0);
+                        view_w_track.set(w);
                     },
                 )
                 .absolute()
@@ -1010,23 +1588,23 @@ impl Render for CodeEditorPanel {
                             let c2v = Rc::new(disp.char_to_visual_col);
                             let v2c = Rc::new(disp.visual_to_char_col);
 
-                            // Selection span projected onto this line's visual columns.
-                            let sel_box = sel_range.and_then(|(s, e)| {
+                            // All active selection spans (primary + Ctrl+D multi-selections).
+                            let mut sel_boxes = Vec::new();
+                            for &(s, e) in all_sels.iter() {
                                 if e <= line_start_char || s > line_end_char {
-                                    return None;
+                                    continue;
                                 }
                                 let ls = s.saturating_sub(line_start_char).min(line_char_len);
                                 let le = e.saturating_sub(line_start_char).min(line_char_len);
                                 let vs = c2v.get(ls).copied().unwrap_or(ls);
                                 let mut ve = c2v.get(le).copied().unwrap_or(le);
-                                // Show narrow highlight past EOL for multi-line selections.
-                                if e > line_end_char && ve == vs {
-                                    ve += 1;
-                                } else if e > line_end_char {
+                                if e > line_end_char {
                                     ve += 1;
                                 }
-                                (ve > vs).then_some((vs, ve))
-                            });
+                                if ve > vs {
+                                    sel_boxes.push((vs, ve));
+                                }
+                            }
 
                             // Find match spans on this line.
                             let mut line_find_boxes = Vec::new();
@@ -1077,23 +1655,124 @@ impl Render for CodeEditorPanel {
                             let v2c_down = v2c.clone();
                             let v2c_move = v2c;
 
-                            let mut code_cell = div()
+                            // Inner horizontally-scrolled content strip (clips under the fixed gutter).
+                            let mut code_inner = div()
                                 .relative()
-                                .flex_1()
                                 .h_full()
+                                .ml(px(-scroll_x))
                                 .pl(px(CODE_PAD_LEFT))
                                 .flex()
                                 .items_center()
                                 .font_family(FONT_MONO)
                                 .text_size(font_xs())
                                 .text_color(c(TEXT_SECONDARY))
-                                .whitespace_nowrap()
+                                .whitespace_nowrap();
+
+                            // Selection backgrounds
+                            for (vs, ve) in sel_boxes {
+                                code_inner = code_inner.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(CODE_PAD_LEFT + vs as f32 * char_w))
+                                        .top(px(0.0))
+                                        .w(px(((ve - vs) as f32 * char_w).max(4.0)))
+                                        .h(px(LINE_H))
+                                        .bg(c_alpha(CODE_SELECTION, 0x66)),
+                                );
+                            }
+
+                            // Find match backgrounds
+                            for (vs, ve, is_cur) in line_find_boxes {
+                                code_inner = code_inner.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(CODE_PAD_LEFT + vs as f32 * char_w))
+                                        .top(px(1.0))
+                                        .w(px((ve - vs) as f32 * char_w))
+                                        .h(px(LINE_H - 2.0))
+                                        .rounded(px(2.0))
+                                        .bg(c_alpha(
+                                            SYNTAX_NUMBER,
+                                            if is_cur { 0x66 } else { 0x2c },
+                                        )),
+                                );
+                            }
+
+                            // Matching bracket highlight boxes
+                            for bv in line_bracket_cols {
+                                code_inner = code_inner.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(CODE_PAD_LEFT + bv as f32 * char_w))
+                                        .top(px(1.0))
+                                        .w(px(char_w.max(6.0)))
+                                        .h(px(LINE_H - 2.0))
+                                        .rounded(px(2.0))
+                                        .bg(c_alpha(ACCENT_CAMERA, 0x26))
+                                        .border_1()
+                                        .border_color(c_alpha(ACCENT_CAMERA, 0x80)),
+                                );
+                            }
+
+                            // Vertical indent guides
+                            for gv in indent_guide_cols {
+                                code_inner = code_inner.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(CODE_PAD_LEFT + gv as f32 * char_w))
+                                        .top(px(0.0))
+                                        .w(px(1.0))
+                                        .h(px(LINE_H))
+                                        .bg(c(CODE_INDENT_GUIDE)),
+                                );
+                            }
+
+                            code_inner = code_inner.child(styled);
+
+                            // Render a caret for every active cursor (primary + secondary collapsed or selected).
+                            let mut caret_cols: Vec<usize> = Vec::new();
+                            for &pos in all_carets.iter() {
+                                if pos >= line_start_char && pos <= line_end_char {
+                                    let lc = pos - line_start_char;
+                                    let cv = c2v.get(lc).copied().unwrap_or(lc);
+                                    if !caret_cols.contains(&cv) {
+                                        caret_cols.push(cv);
+                                    }
+                                }
+                            }
+                            if is_active_line {
+                                let pcv = c2v.get(cur_col).copied().unwrap_or(cur_col);
+                                if !caret_cols.contains(&pcv) {
+                                    caret_cols.push(pcv);
+                                }
+                            }
+                            for caret_vis in caret_cols {
+                                code_inner = code_inner.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(CODE_PAD_LEFT + caret_vis as f32 * char_w))
+                                        .top(px(2.0))
+                                        .w(px(1.5))
+                                        .h(px(LINE_H - 4.0))
+                                        .bg(c(ACCENT_CAMERA)),
+                                );
+                            }
+
+                            let code_cell = div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
                                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                                     window.focus(&fc, cx);
                                     let rel_x = (f32::from(ev.position.x)
                                         - ox_down.get()
                                         - GUTTER_W
-                                        - CODE_PAD_LEFT)
+                                        - CODE_PAD_LEFT
+                                        + scroll_x)
                                         .max(0.0);
                                     let vis_col = (rel_x / char_w).round() as usize;
                                     let max_vis = v2c_down.len().saturating_sub(1);
@@ -1125,7 +1804,8 @@ impl Render for CodeEditorPanel {
                                     let rel_x = (f32::from(ev.position.x)
                                         - ox_move.get()
                                         - GUTTER_W
-                                        - CODE_PAD_LEFT)
+                                        - CODE_PAD_LEFT
+                                        + scroll_x)
                                         .max(0.0);
                                     let vis_col = (rel_x / char_w).round() as usize;
                                     let max_vis = v2c_move.len().saturating_sub(1);
@@ -1137,83 +1817,11 @@ impl Render for CodeEditorPanel {
                                         if let Some(doc) = this.tabs.get_mut(this.active_tab) {
                                             doc.set_cursor_line_col(line_idx, char_col, true);
                                         }
+                                        this.ensure_cursor_horizontal_visible();
                                         cx.notify();
                                     });
-                                });
-
-                            // Selection background
-                            if let Some((vs, ve)) = sel_box {
-                                code_cell = code_cell.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(CODE_PAD_LEFT + vs as f32 * char_w))
-                                        .top(px(0.0))
-                                        .w(px(((ve - vs) as f32 * char_w).max(4.0)))
-                                        .h(px(LINE_H))
-                                        .bg(c_alpha(CODE_SELECTION, 0x66)),
-                                );
-                            }
-
-                            // Find match backgrounds
-                            for (vs, ve, is_cur) in line_find_boxes {
-                                code_cell = code_cell.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(CODE_PAD_LEFT + vs as f32 * char_w))
-                                        .top(px(1.0))
-                                        .w(px((ve - vs) as f32 * char_w))
-                                        .h(px(LINE_H - 2.0))
-                                        .rounded(px(2.0))
-                                        .bg(c_alpha(
-                                            SYNTAX_NUMBER,
-                                            if is_cur { 0x66 } else { 0x2c },
-                                        )),
-                                );
-                            }
-
-                            // Matching bracket highlight boxes
-                            for bv in line_bracket_cols {
-                                code_cell = code_cell.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(CODE_PAD_LEFT + bv as f32 * char_w))
-                                        .top(px(1.0))
-                                        .w(px(char_w.max(6.0)))
-                                        .h(px(LINE_H - 2.0))
-                                        .rounded(px(2.0))
-                                        .bg(c_alpha(ACCENT_CAMERA, 0x26))
-                                        .border_1()
-                                        .border_color(c_alpha(ACCENT_CAMERA, 0x80)),
-                                );
-                            }
-
-                            // Vertical indent guides
-                            for gv in indent_guide_cols {
-                                code_cell = code_cell.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(CODE_PAD_LEFT + gv as f32 * char_w))
-                                        .top(px(0.0))
-                                        .w(px(1.0))
-                                        .h(px(LINE_H))
-                                        .bg(c(CODE_INDENT_GUIDE)),
-                                );
-                            }
-
-                            code_cell = code_cell.child(styled);
-
-                            if is_active_line {
-                                let caret_vis = c2v.get(cur_col).copied().unwrap_or(cur_col);
-                                code_cell = code_cell.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(CODE_PAD_LEFT + caret_vis as f32 * char_w))
-                                        .top(px(2.0))
-                                        .w(px(1.5))
-                                        .h(px(LINE_H - 4.0))
-                                        .bg(c(ACCENT_CAMERA)),
-                                );
-                            }
+                                })
+                                .child(code_inner);
 
                             div()
                                 .id(ElementId::Name(format!("code-ln-{line_idx}").into()))
@@ -1267,7 +1875,8 @@ impl Render for CodeEditorPanel {
             )
             .when_some(uniform_list_scrollbar("code-ed-sb", &self.scroll_handle), |d, sb| {
                 d.child(sb)
-            });
+            })
+            .when_some(h_scrollbar, |d, hsb| d.child(hsb));
 
         // Compact bottom status footer
         let footer = div()
@@ -1287,11 +1896,17 @@ impl Render for CodeEditorPanel {
                     .items_center()
                     .gap_3()
                     .child(format!("Ln {}, Col {}", cur_line + 1, cur_col + 1))
-                    .when(sel_len > 0, |d| {
+                    .when(cursor_count > 1 || sel_len > 0, |d| {
                         d.child(
                             div()
                                 .text_color(c(TEXT_SECONDARY))
-                                .child(format!("({sel_len} selected)")),
+                                .child(if cursor_count > 1 && sel_len > 0 {
+                                    format!("({cursor_count} cursors, {sel_len} chars)")
+                                } else if cursor_count > 1 {
+                                    format!("({cursor_count} cursors)")
+                                } else {
+                                    format!("({sel_len} selected)")
+                                }),
                         )
                     }),
             )
@@ -1330,6 +1945,7 @@ impl Render for CodeEditorPanel {
             .child(toolbar)
             .when_some(build_banner, |d, b| d.child(b))
             .when_some(find_bar, |d, f| d.child(f))
+            .when_some(goto_bar, |d, g| d.child(g))
             .child(code_area)
             .child(footer)
             .into_any_element()

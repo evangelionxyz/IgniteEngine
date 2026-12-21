@@ -98,11 +98,16 @@ pub struct CodeDocument {
     rope: Rope,
     pub cursor: usize,
     pub anchor: Option<usize>,
+    /// Additional selection ranges accumulated via `Ctrl+D` / `Ctrl+Shift+L`.
+    /// Primary selection remains `(anchor, cursor)`.
+    pub extra_ranges: Vec<(usize, usize)>,
     desired_col: Option<usize>,
     pub dirty: bool,
     undo_stack: Vec<EditSnapshot>,
     redo_stack: Vec<EditSnapshot>,
     pub find_query: String,
+    pub find_case_sensitive: bool,
+    pub find_whole_word: bool,
     pub find_matches: Vec<(usize, usize)>,
     pub active_match: usize,
 }
@@ -124,11 +129,14 @@ impl CodeDocument {
             rope: Rope::from_str(text),
             cursor: 0,
             anchor: None,
+            extra_ranges: Vec::new(),
             desired_col: None,
             dirty: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             find_query: String::new(),
+            find_case_sensitive: false,
+            find_whole_word: false,
             find_matches: Vec::new(),
             active_match: 0,
         }
@@ -150,6 +158,7 @@ impl CodeDocument {
         self.rope = Rope::from_str(&raw.replace("\r\n", "\n"));
         self.cursor = self.cursor.min(self.rope.len_chars());
         self.anchor = None;
+        self.extra_ranges.clear();
         self.desired_col = None;
         self.dirty = false;
         self.undo_stack.clear();
@@ -213,6 +222,46 @@ impl CodeDocument {
         (line, pos.saturating_sub(line_start))
     }
 
+    /// Returns the visual monospace column for `(line_idx, char_col)` expanding tabs.
+    pub fn line_visual_col(&self, line_idx: usize, char_col: usize, tab_size: usize) -> usize {
+        let tab_w = tab_size.max(1);
+        let line = self.line_str(line_idx);
+        let mut vis = 0usize;
+        for ch in line.chars().take(char_col) {
+            if ch == '\t' {
+                vis += tab_w - (vis % tab_w);
+            } else {
+                vis += 1;
+            }
+        }
+        vis
+    }
+
+    /// Computes the maximum visual column width across all lines in the document.
+    pub fn max_visual_line_width(&self, tab_size: usize) -> usize {
+        let tab_w = tab_size.max(1);
+        let mut max_w = 0usize;
+        let count = self.rope.len_lines();
+        for i in 0..count {
+            let line = self.rope.line(i);
+            let mut vis = 0usize;
+            for ch in line.chars() {
+                if ch == '\n' || ch == '\r' {
+                    break;
+                }
+                if ch == '\t' {
+                    vis += tab_w - (vis % tab_w);
+                } else {
+                    vis += 1;
+                }
+            }
+            if vis > max_w {
+                max_w = vis;
+            }
+        }
+        max_w
+    }
+
     /// Places the cursor at `(line_idx, col)` clamped to valid document bounds.
     pub fn set_cursor_line_col(&mut self, line_idx: usize, col: usize, extend_selection: bool) {
         let line = line_idx.min(self.line_count().saturating_sub(1));
@@ -220,6 +269,7 @@ impl CodeDocument {
         let line_len = line_end.saturating_sub(line_start);
         let next = line_start + col.min(line_len);
         self.desired_col = None;
+        self.extra_ranges.clear();
         self.move_cursor_to(next, extend_selection);
     }
 
@@ -233,6 +283,104 @@ impl CodeDocument {
             self.anchor = None;
         }
         self.cursor = clamped;
+    }
+
+    /// Clears secondary multi-selection ranges while keeping the primary cursor/selection.
+    pub fn clear_extra_selections(&mut self) {
+        self.extra_ranges.clear();
+    }
+
+    /// Returns all active non-empty selection ranges (primary + secondary) sorted by start offset.
+    pub fn all_selection_ranges(&self) -> Vec<(usize, usize)> {
+        let mut out: Vec<(usize, usize)> = self
+            .extra_ranges
+            .iter()
+            .copied()
+            .filter(|&(s, e)| e > s)
+            .collect();
+        if let Some(p) = self.selection_range() {
+            out.push(p);
+        }
+        out.sort_unstable_by_key(|&(s, e)| (s, e));
+        out.dedup();
+        out
+    }
+
+    /// Returns all active caret positions (primary + every secondary cursor/selection end).
+    pub fn all_cursor_positions(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self.extra_ranges.iter().map(|&(_, e)| e).collect();
+        out.push(self.cursor);
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Returns true if any active cursor (primary or secondary) has a non-empty selection.
+    pub fn has_any_selection(&self) -> bool {
+        self.selection_range().is_some() || self.extra_ranges.iter().any(|&(s, e)| e > s)
+    }
+
+    /// Number of active cursors (primary + secondary).
+    pub fn cursor_count(&self) -> usize {
+        self.all_cursor_positions().len()
+    }
+
+    /// Number of selected occurrences (1 when only primary selection exists).
+    pub fn occurrence_count(&self) -> usize {
+        self.all_selection_ranges().len()
+    }
+
+    /// Applies a transformed list of `(is_primary, start, end)` cursors back to `self`,
+    /// deduplicating colliding cursors.
+    fn apply_multi_cursors(&mut self, mut items: Vec<(bool, usize, usize)>) {
+        let max_len = self.rope.len_chars();
+        for item in &mut items {
+            item.1 = item.1.min(max_len);
+            item.2 = item.2.min(max_len);
+        }
+        let primary = items
+            .iter()
+            .find(|i| i.0)
+            .copied()
+            .unwrap_or((true, self.cursor.min(max_len), self.cursor.min(max_len)));
+        let (ps, pe) = (primary.1.min(primary.2), primary.1.max(primary.2));
+        if ps == pe {
+            self.anchor = None;
+            self.cursor = pe;
+        } else {
+            self.anchor = Some(primary.1);
+            self.cursor = primary.2;
+        }
+        let mut extras: Vec<(usize, usize)> = items
+            .into_iter()
+            .filter(|i| !i.0)
+            .map(|(_, a, b)| (a.min(b), a.max(b)))
+            .collect();
+        extras.sort_unstable();
+        extras.dedup();
+        extras.retain(|&(s, e)| !(s == ps && e == pe));
+        self.extra_ranges = extras;
+    }
+
+    fn collect_multi_cursors(&self) -> Vec<(bool, usize, usize)> {
+        let mut items = Vec::with_capacity(self.extra_ranges.len() + 1);
+        let (pa, pc) = match self.anchor {
+            Some(a) if a != self.cursor => (a, self.cursor),
+            _ => (self.cursor, self.cursor),
+        };
+        items.push((true, pa, pc));
+        for &(s, e) in &self.extra_ranges {
+            items.push((false, s, e));
+        }
+        items
+    }
+
+    /// Total number of characters across all active selection ranges.
+    pub fn total_selected_chars(&self) -> usize {
+        self.all_selection_ranges()
+            .into_iter()
+            .map(|(s, e)| e.saturating_sub(s))
+            .sum()
     }
 
     pub fn selection_range(&self) -> Option<(usize, usize)> {
@@ -253,6 +401,7 @@ impl CodeDocument {
     }
 
     pub fn select_all(&mut self) {
+        self.extra_ranges.clear();
         self.anchor = Some(0);
         self.cursor = self.rope.len_chars();
         self.desired_col = None;
@@ -260,6 +409,7 @@ impl CodeDocument {
 
     /// Selects the word (identifier or punctuation run) around `(line_idx, col)`.
     pub fn select_word_at(&mut self, line_idx: usize, col: usize) {
+        self.extra_ranges.clear();
         let line = line_idx.min(self.line_count().saturating_sub(1));
         let (line_start, line_end) = self.line_char_range(line);
         let line_len = line_end.saturating_sub(line_start);
@@ -283,8 +433,93 @@ impl CodeDocument {
         self.desired_col = None;
     }
 
+    /// VSCode `Ctrl+D`: if nothing is selected, selects the word under the cursor.
+    /// Otherwise finds the next occurrence of the selected text (wrapping around)
+    /// and adds it to the active multi-selection set. Returns the line to scroll to.
+    pub fn select_next_occurrence(&mut self) -> Option<usize> {
+        let Some((cur_s, cur_e)) = self.selection_range() else {
+            let (line, col) = self.cursor_line_col();
+            let line_text = self.line_str(line);
+            let line_len = line_text.chars().count();
+            if line_len == 0 {
+                return None;
+            }
+            // Prefer the character at `col`, or `col - 1` if sitting at the end of a word.
+            let probe = if col < line_len
+                && classify_word_char(line_text.chars().nth(col).unwrap()) == WordClass::Ident
+            {
+                col
+            } else if col > 0 {
+                col - 1
+            } else {
+                0
+            };
+            self.select_word_at(line, probe);
+            return Some(self.cursor_line_col().0);
+        };
+
+        let needle = self.rope.slice(cur_s..cur_e).to_string();
+        if needle.is_empty() {
+            return None;
+        }
+        let matches = find_all_occurrences(&self.rope.to_string(), &needle, true, false);
+        if matches.len() <= 1 {
+            return Some(self.rope.char_to_line(cur_s));
+        }
+
+        let mut selected = self.extra_ranges.clone();
+        selected.push((cur_s, cur_e));
+
+        // Search forward from `cur_e`, then wrap around from 0.
+        let next_match = matches
+            .iter()
+            .copied()
+            .find(|&(ms, me)| ms >= cur_e && !selected.contains(&(ms, me)))
+            .or_else(|| {
+                matches
+                    .iter()
+                    .copied()
+                    .find(|&(ms, me)| !selected.contains(&(ms, me)))
+            });
+
+        if let Some((ns, ne)) = next_match {
+            if !self.extra_ranges.contains(&(cur_s, cur_e)) {
+                self.extra_ranges.push((cur_s, cur_e));
+            }
+            self.anchor = Some(ns);
+            self.cursor = ne;
+            self.desired_col = None;
+            return Some(self.rope.char_to_line(ns));
+        }
+        None
+    }
+
+    /// VSCode `Ctrl+Shift+L`: selects all occurrences of the current selection (or word at cursor).
+    pub fn select_all_occurrences(&mut self) -> usize {
+        if self.selection_range().is_none() {
+            let (line, col) = self.cursor_line_col();
+            self.select_word_at(line, col);
+        }
+        let Some((cur_s, cur_e)) = self.selection_range() else {
+            return 0;
+        };
+        let needle = self.rope.slice(cur_s..cur_e).to_string();
+        if needle.is_empty() {
+            return 0;
+        }
+        let matches = find_all_occurrences(&self.rope.to_string(), &needle, true, false);
+        self.extra_ranges.clear();
+        for (ms, me) in &matches {
+            if (*ms, *me) != (cur_s, cur_e) {
+                self.extra_ranges.push((*ms, *me));
+            }
+        }
+        matches.len()
+    }
+
     /// Selects the entire line `line_idx` (including its trailing newline if present).
     pub fn select_line(&mut self, line_idx: usize, extend: bool) {
+        self.extra_ranges.clear();
         let line = line_idx.min(self.line_count().saturating_sub(1));
         let line_start = self.rope.line_to_char(line);
         let line_end_with_nl = (line_start + self.rope.line(line).len_chars()).min(self.rope.len_chars());
@@ -372,20 +607,71 @@ impl CodeDocument {
     }
 
     pub fn move_word_left(&mut self, extend: bool) {
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            for item in &mut items {
+                let next = self.prev_word_boundary(item.2);
+                if extend {
+                    item.2 = next;
+                } else {
+                    item.1 = next;
+                    item.2 = next;
+                }
+            }
+            self.desired_col = None;
+            self.apply_multi_cursors(items);
+            return;
+        }
         let next = self.prev_word_boundary(self.cursor);
         self.desired_col = None;
         self.move_cursor_to(next, extend);
     }
 
     pub fn move_word_right(&mut self, extend: bool) {
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            for item in &mut items {
+                let next = self.next_word_boundary(item.2);
+                if extend {
+                    item.2 = next;
+                } else {
+                    item.1 = next;
+                    item.2 = next;
+                }
+            }
+            self.desired_col = None;
+            self.apply_multi_cursors(items);
+            return;
+        }
         let next = self.next_word_boundary(self.cursor);
         self.desired_col = None;
         self.move_cursor_to(next, extend);
     }
 
     pub fn delete_word_backward(&mut self) {
-        if self.selection_range().is_some() {
+        if self.has_any_selection() {
             let _ = self.delete_selection();
+            return;
+        }
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            items.sort_unstable_by_key(|i| i.2);
+            self.push_undo();
+            let mut delta: isize = 0;
+            for item in &mut items {
+                let cur = (item.2 as isize + delta).max(0) as usize;
+                let start = self.prev_word_boundary(cur);
+                if cur > start {
+                    self.rope.remove(start..cur);
+                    delta -= (cur - start) as isize;
+                }
+                item.1 = start;
+                item.2 = start;
+            }
+            self.apply_multi_cursors(items);
+            self.desired_col = None;
+            self.dirty = true;
+            self.recompute_find_matches();
             return;
         }
         if self.cursor == 0 {
@@ -405,8 +691,29 @@ impl CodeDocument {
     }
 
     pub fn delete_word_forward(&mut self) {
-        if self.selection_range().is_some() {
+        if self.has_any_selection() {
             let _ = self.delete_selection();
+            return;
+        }
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            items.sort_unstable_by_key(|i| i.2);
+            self.push_undo();
+            let mut delta: isize = 0;
+            for item in &mut items {
+                let cur = (item.2 as isize + delta).max(0) as usize;
+                let end = self.next_word_boundary(cur);
+                if end > cur {
+                    self.rope.remove(cur..end);
+                    delta -= (end - cur) as isize;
+                }
+                item.1 = cur;
+                item.2 = cur;
+            }
+            self.apply_multi_cursors(items);
+            self.desired_col = None;
+            self.dirty = true;
+            self.recompute_find_matches();
             return;
         }
         if self.cursor >= self.rope.len_chars() {
@@ -448,11 +755,30 @@ impl CodeDocument {
     }
 
     pub fn delete_selection(&mut self) -> bool {
-        if self.selection_range().is_none() {
+        if !self.has_any_selection() {
             return false;
         }
         self.push_undo();
-        self.remove_selection_inner();
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            items.sort_unstable_by_key(|i| (i.1.min(i.2), i.1.max(i.2)));
+            let mut delta: isize = 0;
+            for item in &mut items {
+                let s = (item.1.min(item.2) as isize + delta).max(0) as usize;
+                let e = (item.1.max(item.2) as isize + delta).max(0) as usize;
+                let s = s.min(self.rope.len_chars());
+                let e = e.min(self.rope.len_chars());
+                if e > s {
+                    self.rope.remove(s..e);
+                    delta -= (e - s) as isize;
+                }
+                item.1 = s;
+                item.2 = s;
+            }
+            self.apply_multi_cursors(items);
+        } else {
+            self.remove_selection_inner();
+        }
         self.desired_col = None;
         self.dirty = true;
         self.recompute_find_matches();
@@ -464,11 +790,33 @@ impl CodeDocument {
             return;
         }
         let norm = text.replace("\r\n", "\n");
+        let norm_chars = norm.chars().count();
         self.push_undo();
-        self.remove_selection_inner();
-        let insert_at = self.cursor.min(self.rope.len_chars());
-        self.rope.insert(insert_at, &norm);
-        self.cursor = insert_at + norm.chars().count();
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            items.sort_unstable_by_key(|i| (i.1.min(i.2), i.1.max(i.2)));
+            let mut delta: isize = 0;
+            for item in &mut items {
+                let rs = (item.1.min(item.2) as isize + delta).max(0) as usize;
+                let re = (item.1.max(item.2) as isize + delta).max(0) as usize;
+                let rs = rs.min(self.rope.len_chars());
+                let re = re.min(self.rope.len_chars());
+                if re > rs {
+                    self.rope.remove(rs..re);
+                }
+                self.rope.insert(rs, &norm);
+                let next_pos = rs + norm_chars;
+                item.1 = next_pos;
+                item.2 = next_pos;
+                delta += norm_chars as isize - (re as isize - rs as isize);
+            }
+            self.apply_multi_cursors(items);
+        } else {
+            self.remove_selection_inner();
+            let insert_at = self.cursor.min(self.rope.len_chars());
+            self.rope.insert(insert_at, &norm);
+            self.cursor = insert_at + norm_chars;
+        }
         self.desired_col = None;
         self.dirty = true;
         self.recompute_find_matches();
@@ -477,7 +825,7 @@ impl CodeDocument {
     /// Inserts a typed character with IDE auto-close brackets/quotes, selection wrapping,
     /// and closing-delimiter skip-over.
     pub fn insert_char_smart(&mut self, text: &str) {
-        if text.chars().count() != 1 {
+        if !self.extra_ranges.is_empty() || text.chars().count() != 1 {
             self.insert_str(text);
             return;
         }
@@ -574,8 +922,31 @@ impl CodeDocument {
     }
 
     pub fn backspace(&mut self) {
-        if self.selection_range().is_some() {
+        if self.has_any_selection() {
             let _ = self.delete_selection();
+            return;
+        }
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            items.sort_unstable_by_key(|i| i.2);
+            self.push_undo();
+            let mut delta: isize = 0;
+            for item in &mut items {
+                let cur = (item.2 as isize + delta).max(0) as usize;
+                if cur > 0 {
+                    self.rope.remove((cur - 1)..cur);
+                    delta -= 1;
+                    item.1 = cur - 1;
+                    item.2 = cur - 1;
+                } else {
+                    item.1 = 0;
+                    item.2 = 0;
+                }
+            }
+            self.apply_multi_cursors(items);
+            self.desired_col = None;
+            self.dirty = true;
+            self.recompute_find_matches();
             return;
         }
         if self.cursor == 0 {
@@ -603,8 +974,28 @@ impl CodeDocument {
     }
 
     pub fn delete_forward(&mut self) {
-        if self.selection_range().is_some() {
+        if self.has_any_selection() {
             let _ = self.delete_selection();
+            return;
+        }
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            items.sort_unstable_by_key(|i| i.2);
+            self.push_undo();
+            let mut delta: isize = 0;
+            for item in &mut items {
+                let cur = (item.2 as isize + delta).max(0) as usize;
+                if cur < self.rope.len_chars() {
+                    self.rope.remove(cur..(cur + 1));
+                    delta -= 1;
+                }
+                item.1 = cur;
+                item.2 = cur;
+            }
+            self.apply_multi_cursors(items);
+            self.desired_col = None;
+            self.dirty = true;
+            self.recompute_find_matches();
             return;
         }
         if self.cursor >= self.rope.len_chars() {
@@ -755,22 +1146,69 @@ impl CodeDocument {
         self.recompute_find_matches();
     }
 
-    /// Duplicates the current line or selected line block immediately below.
-    pub fn duplicate_line(&mut self) {
+    /// Duplicates the current line or selected line block above (`up = true`,
+    /// `Alt+Shift+Up`) or below (`up = false`, `Alt+Shift+Down`) like VSCode.
+    pub fn duplicate_lines_vertical(&mut self, up: bool) {
         let (start_line, end_line) = self.selected_line_span();
         let block: String = (start_line..=end_line)
             .map(|i| self.line_str(i))
             .collect::<Vec<_>>()
             .join("\n");
-        let (_, end_pos) = self.line_char_range(end_line);
-        let insert = format!("\n{block}");
+        self.push_undo();
+        if up {
+            let start_pos = self.rope.line_to_char(start_line);
+            let insert = format!("{block}\n");
+            self.rope.insert(start_pos, &insert);
+            // Keep cursor/selection on the upper duplicate (VSCode behavior).
+        } else {
+            let (_, end_pos) = self.line_char_range(end_line);
+            let insert = format!("\n{block}");
+            self.rope.insert(end_pos, &insert);
+            let added = insert.chars().count();
+            self.cursor += added;
+            if let Some(a) = self.anchor.as_mut() {
+                *a += added;
+            }
+        }
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    /// Duplicates the current line or selected line block immediately below.
+    pub fn duplicate_line(&mut self) {
+        self.duplicate_lines_vertical(false);
+    }
+
+    /// VSCode `Ctrl+Enter`: inserts a blank indented line below the current line.
+    pub fn insert_line_below(&mut self) {
+        let cur_line = self.cursor_line_col().0;
+        let text = self.line_str(cur_line);
+        let indent: String = text.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let (_, end_pos) = self.line_char_range(cur_line);
+        let insert = format!("\n{indent}");
         self.push_undo();
         self.rope.insert(end_pos, &insert);
-        let added = insert.chars().count();
-        self.cursor += added;
-        if let Some(a) = self.anchor.as_mut() {
-            *a += added;
-        }
+        self.anchor = None;
+        self.extra_ranges.clear();
+        self.cursor = end_pos + insert.chars().count();
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    /// VSCode `Ctrl+Shift+Enter`: inserts a blank indented line above the current line.
+    pub fn insert_line_above(&mut self) {
+        let cur_line = self.cursor_line_col().0;
+        let text = self.line_str(cur_line);
+        let indent: String = text.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let start_pos = self.rope.line_to_char(cur_line);
+        let insert = format!("{indent}\n");
+        self.push_undo();
+        self.rope.insert(start_pos, &insert);
+        self.anchor = None;
+        self.extra_ranges.clear();
+        self.cursor = start_pos + indent.chars().count();
         self.desired_col = None;
         self.dirty = true;
         self.recompute_find_matches();
@@ -781,26 +1219,30 @@ impl CodeDocument {
         let (start_line, end_line) = self.selected_line_span();
         let count = self.line_count();
         self.push_undo();
-        let rm_start = if start_line == 0 {
-            0
+        let (rm_start, rm_end) = if end_line + 1 < count {
+            // Middle or first line(s): remove the line content plus its own trailing newline,
+            // preserving the previous line's newline so adjacent lines never merge.
+            let s = self.rope.line_to_char(start_line);
+            let e = (self.rope.line_to_char(end_line) + self.rope.line(end_line).len_chars())
+                .min(self.rope.len_chars());
+            (s, e)
+        } else if start_line > 0 {
+            // Last line(s): remove the preceding newline through EOF.
+            let s = self.line_char_range(start_line - 1).1;
+            let e = self.rope.len_chars();
+            (s, e)
         } else {
-            self.line_char_range(start_line - 1).1
+            (0, self.rope.len_chars())
         };
-        let mut rm_end = self.rope.line_to_char(end_line) + self.rope.line(end_line).len_chars();
-        if start_line > 0 && end_line + 1 >= count {
-            rm_end = self.rope.len_chars();
-        }
-        let rm_end = rm_end.min(self.rope.len_chars());
         if rm_end > rm_start {
             self.rope.remove(rm_start..rm_end);
         }
         self.anchor = None;
-        self.cursor = if start_line == 0 {
-            0
-        } else {
-            self.rope.line_to_char(start_line.min(self.line_count().saturating_sub(1)))
-        }
-        .min(self.rope.len_chars());
+        self.extra_ranges.clear();
+        self.cursor = self
+            .rope
+            .line_to_char(start_line.min(self.line_count().saturating_sub(1)))
+            .min(self.rope.len_chars());
         self.desired_col = None;
         self.dirty = true;
         self.recompute_find_matches();
@@ -853,6 +1295,36 @@ impl CodeDocument {
     }
 
     pub fn move_horizontal(&mut self, delta: isize, extend: bool) {
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            let max_len = self.rope.len_chars();
+            for item in &mut items {
+                if !extend && item.1 != item.2 {
+                    let pos = if delta < 0 {
+                        item.1.min(item.2)
+                    } else {
+                        item.1.max(item.2)
+                    };
+                    item.1 = pos;
+                    item.2 = pos;
+                } else {
+                    let next = if delta < 0 {
+                        item.2.saturating_sub(delta.unsigned_abs())
+                    } else {
+                        item.2.saturating_add(delta as usize).min(max_len)
+                    };
+                    if extend {
+                        item.2 = next;
+                    } else {
+                        item.1 = next;
+                        item.2 = next;
+                    }
+                }
+            }
+            self.desired_col = None;
+            self.apply_multi_cursors(items);
+            return;
+        }
         // When collapsing a selection with Left/Right (without Shift), jump to the
         // selection start/end like standard editors.
         if !extend {
@@ -873,6 +1345,31 @@ impl CodeDocument {
     }
 
     pub fn move_vertical(&mut self, delta: isize, extend: bool) {
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            let max_line = self.line_count().saturating_sub(1);
+            for item in &mut items {
+                let pos = item.2.min(self.rope.len_chars());
+                let line = self.rope.char_to_line(pos);
+                let col = pos.saturating_sub(self.rope.line_to_char(line));
+                let target_line = if delta < 0 {
+                    line.saturating_sub(delta.unsigned_abs())
+                } else {
+                    (line + delta as usize).min(max_line)
+                };
+                let (ls, le) = self.line_char_range(target_line);
+                let next = ls + col.min(le.saturating_sub(ls));
+                if extend {
+                    item.2 = next;
+                } else {
+                    item.1 = next;
+                    item.2 = next;
+                }
+            }
+            self.desired_col = None;
+            self.apply_multi_cursors(items);
+            return;
+        }
         let (line, col) = self.cursor_line_col();
         let target_col = self.desired_col.unwrap_or(col);
         let target_line = if delta < 0 {
@@ -892,6 +1389,32 @@ impl CodeDocument {
 
     /// Smart Home: toggles between first non-whitespace char on the line and column 0.
     pub fn move_home(&mut self, extend: bool) {
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            for item in &mut items {
+                let pos = item.2.min(self.rope.len_chars());
+                let line = self.rope.char_to_line(pos);
+                let ls = self.rope.line_to_char(line);
+                let col = pos.saturating_sub(ls);
+                let text = self.line_str(line);
+                let first_non_ws = text.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+                let target_col = if col == first_non_ws || first_non_ws == 0 {
+                    0
+                } else {
+                    first_non_ws
+                };
+                let next = ls + target_col;
+                if extend {
+                    item.2 = next;
+                } else {
+                    item.1 = next;
+                    item.2 = next;
+                }
+            }
+            self.desired_col = None;
+            self.apply_multi_cursors(items);
+            return;
+        }
         let (line, col) = self.cursor_line_col();
         let text = self.line_str(line);
         let first_non_ws = text.chars().take_while(|c| *c == ' ' || *c == '\t').count();
@@ -904,6 +1427,23 @@ impl CodeDocument {
     }
 
     pub fn move_end(&mut self, extend: bool) {
+        if !self.extra_ranges.is_empty() {
+            let mut items = self.collect_multi_cursors();
+            for item in &mut items {
+                let pos = item.2.min(self.rope.len_chars());
+                let line = self.rope.char_to_line(pos);
+                let (_, le) = self.line_char_range(line);
+                if extend {
+                    item.2 = le;
+                } else {
+                    item.1 = le;
+                    item.2 = le;
+                }
+            }
+            self.desired_col = None;
+            self.apply_multi_cursors(items);
+            return;
+        }
         let line = self.cursor_line_col().0;
         let len = self.line_str(line).chars().count();
         self.set_cursor_line_col(line, len, extend);
@@ -931,6 +1471,7 @@ impl CodeDocument {
         self.rope = prev.text;
         self.cursor = prev.cursor.min(self.rope.len_chars());
         self.anchor = prev.anchor.map(|a| a.min(self.rope.len_chars()));
+        self.extra_ranges.clear();
         self.desired_col = None;
         self.dirty = true;
         self.recompute_find_matches();
@@ -949,16 +1490,27 @@ impl CodeDocument {
         self.rope = next.text;
         self.cursor = next.cursor.min(self.rope.len_chars());
         self.anchor = next.anchor.map(|a| a.min(self.rope.len_chars()));
+        self.extra_ranges.clear();
         self.desired_col = None;
         self.dirty = true;
         self.recompute_find_matches();
         true
     }
 
-    /// Updates find query and caches all case-insensitive match `(start_char, end_char)` spans.
+    /// Updates find query and caches all matching `(start_char, end_char)` spans.
     pub fn update_find(&mut self, query: String) {
         self.find_query = query;
         self.active_match = 0;
+        self.recompute_find_matches();
+    }
+
+    pub fn toggle_find_case_sensitive(&mut self) {
+        self.find_case_sensitive = !self.find_case_sensitive;
+        self.recompute_find_matches();
+    }
+
+    pub fn toggle_find_whole_word(&mut self) {
+        self.find_whole_word = !self.find_whole_word;
         self.recompute_find_matches();
     }
 
@@ -967,22 +1519,81 @@ impl CodeDocument {
         if self.find_query.is_empty() {
             return;
         }
-        let haystack = self.rope.to_string().to_ascii_lowercase();
-        let needle = self.find_query.to_ascii_lowercase();
-        let needle_chars = needle.chars().count();
-        let mut search_from = 0usize;
-        while let Some(rel) = haystack[search_from..].find(&needle) {
-            let byte_pos = search_from + rel;
-            let char_start = haystack[..byte_pos].chars().count();
-            self.find_matches
-                .push((char_start, char_start + needle_chars));
-            search_from = byte_pos + needle.len().max(1);
-        }
+        self.find_matches = find_all_occurrences(
+            &self.rope.to_string(),
+            &self.find_query,
+            self.find_case_sensitive,
+            self.find_whole_word,
+        );
         if !self.find_matches.is_empty() {
             self.active_match %= self.find_matches.len();
         } else {
             self.active_match = 0;
         }
+    }
+
+    /// Replaces the currently active find match with `replacement` and jumps to the next match.
+    pub fn replace_current_match(&mut self, replacement: &str) -> Option<usize> {
+        if self.find_matches.is_empty() {
+            return None;
+        }
+        let idx = self.active_match.min(self.find_matches.len() - 1);
+        let (ms, me) = self.find_matches[idx];
+        self.push_undo();
+        self.rope.remove(ms..me);
+        self.rope.insert(ms, replacement);
+        let rep_len = replacement.chars().count();
+        self.cursor = ms + rep_len;
+        self.anchor = None;
+        self.extra_ranges.clear();
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+        if self.find_matches.is_empty() {
+            return Some(self.rope.char_to_line(self.cursor.min(self.rope.len_chars())));
+        }
+        self.active_match = idx % self.find_matches.len();
+        let (ns, ne) = self.find_matches[self.active_match];
+        self.anchor = Some(ns);
+        self.cursor = ne;
+        Some(self.rope.char_to_line(ns))
+    }
+
+    /// Replaces every find match with `replacement` in a single undo step.
+    pub fn replace_all_matches(&mut self, replacement: &str) -> usize {
+        if self.find_matches.is_empty() {
+            return 0;
+        }
+        let count = self.find_matches.len();
+        let matches = self.find_matches.clone();
+        self.push_undo();
+        for (ms, me) in matches.into_iter().rev() {
+            self.rope.remove(ms..me);
+            self.rope.insert(ms, replacement);
+        }
+        self.cursor = self.cursor.min(self.rope.len_chars());
+        self.anchor = None;
+        self.extra_ranges.clear();
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+        count
+    }
+
+    /// Jumps to a 1-based line number (VSCode `Ctrl+G`) and returns the 0-based line index.
+    pub fn goto_line(&mut self, line_1_based: usize) -> usize {
+        let target = line_1_based.saturating_sub(1).min(self.line_count().saturating_sub(1));
+        self.set_cursor_line_col(target, 0, false);
+        target
+    }
+
+    /// Jumps cursor to the matching bracket (`Ctrl+Shift+\`) and returns its line index.
+    pub fn jump_to_matching_bracket(&mut self) -> Option<usize> {
+        let (_, m) = self.cursor_bracket_pair()?;
+        self.extra_ranges.clear();
+        self.move_cursor_to(m, false);
+        self.desired_col = None;
+        Some(self.rope.char_to_line(m))
     }
 
     pub fn jump_to_match(&mut self, previous: bool) -> Option<usize> {
@@ -1053,6 +1664,59 @@ impl CodeDocument {
 
 fn is_bracket(ch: char) -> bool {
     matches!(ch, '{' | '}' | '(' | ')' | '[' | ']')
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// Finds all `(start_char, end_char)` occurrences of `query` in `source` respecting
+/// case sensitivity and whole-word boundaries.
+fn find_all_occurrences(
+    source: &str,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Vec<(usize, usize)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let haystack = if case_sensitive {
+        source.to_string()
+    } else {
+        source.to_ascii_lowercase()
+    };
+    let needle = if case_sensitive {
+        query.to_string()
+    } else {
+        query.to_ascii_lowercase()
+    };
+    let needle_chars = needle.chars().count();
+    let src_chars: Vec<char> = if whole_word {
+        source.chars().collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut out = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(rel) = haystack[search_from..].find(&needle) {
+        let byte_pos = search_from + rel;
+        let char_start = haystack[..byte_pos].chars().count();
+        let char_end = char_start + needle_chars;
+        let word_ok = if whole_word {
+            let left_ok = char_start == 0 || !is_word_char(src_chars[char_start - 1]);
+            let right_ok = char_end >= src_chars.len() || !is_word_char(src_chars[char_end]);
+            left_ok && right_ok
+        } else {
+            true
+        };
+        if word_ok {
+            out.push((char_start, char_end));
+        }
+        search_from = byte_pos + needle.len().max(1);
+    }
+    out
 }
 
 fn style_color(hex: u32) -> HighlightStyle {
@@ -1730,6 +2394,96 @@ mod tests {
             assert!(disp.text.is_char_boundary(r.end));
             prev_end = r.end;
         }
+    }
+
+    #[test]
+    fn code_document_vscode_duplicate_occurrences_replace_and_goto() {
+        // Alt+Shift+Up / Alt+Shift+Down duplicate lines above/below.
+        let mut doc = CodeDocument::from_text(PathBuf::from("Dup.cs"), "int a = 1;\nint b = 2;");
+        doc.set_cursor_line_col(1, 4, false);
+        doc.duplicate_lines_vertical(true);
+        assert_eq!(doc.line_count(), 3);
+        assert_eq!(doc.line_str(1), "int b = 2;");
+        assert_eq!(doc.line_str(2), "int b = 2;");
+        assert_eq!(doc.cursor_line_col().0, 1);
+
+        doc.duplicate_lines_vertical(false);
+        assert_eq!(doc.line_count(), 4);
+        assert_eq!(doc.cursor_line_col().0, 2);
+
+        // Ctrl+D selects word then next occurrence and edits all simultaneously across multiple keystrokes.
+        let mut occ = CodeDocument::from_text(
+            PathBuf::from("Occ.cs"),
+            "var foo = 1;\nvar bar = foo + foo;",
+        );
+        occ.set_cursor_line_col(0, 5, false); // inside "foo"
+        assert!(occ.select_next_occurrence().is_some());
+        assert_eq!(occ.selected_text(), "foo");
+        assert_eq!(occ.occurrence_count(), 1);
+        assert!(occ.select_next_occurrence().is_some());
+        assert_eq!(occ.occurrence_count(), 2);
+        assert_eq!(occ.cursor_count(), 2);
+        occ.insert_char_smart("b");
+        occ.insert_char_smart("a");
+        occ.insert_char_smart("x");
+        occ.backspace();
+        occ.insert_char_smart("z");
+        assert_eq!(occ.cursor_count(), 2);
+        assert_eq!(occ.text(), "var baz = 1;\nvar bar = baz + foo;");
+
+        // Arrow navigation keeps all cursors moving together.
+        occ.move_horizontal(-1, false);
+        occ.delete_forward();
+        occ.insert_char_smart("r");
+        assert_eq!(occ.text(), "var bar = 1;\nvar bar = bar + foo;");
+        assert_eq!(occ.cursor_count(), 2);
+
+        // Ctrl+Shift+L selects all occurrences.
+        let mut all = CodeDocument::from_text(PathBuf::from("All.lua"), "x = x + x");
+        all.set_cursor_line_col(0, 0, false);
+        assert_eq!(all.select_all_occurrences(), 3);
+        assert_eq!(all.occurrence_count(), 3);
+        assert_eq!(all.cursor_count(), 3);
+
+        // Whole-word & case-sensitive find + replace.
+        let mut rep = CodeDocument::from_text(
+            PathBuf::from("Rep.cs"),
+            "int speed = 1; int Speed = 2; int maxSpeed = 3;",
+        );
+        rep.find_case_sensitive = true;
+        rep.find_whole_word = true;
+        rep.update_find("speed".to_string());
+        assert_eq!(rep.find_matches.len(), 1);
+        assert_eq!(rep.replace_all_matches("vel"), 1);
+        assert_eq!(rep.text(), "int vel = 1; int Speed = 2; int maxSpeed = 3;");
+
+        // Go to line + line_above/below + max_visual_line_width.
+        let mut nav = CodeDocument::from_text(PathBuf::from("Nav.cs"), "a\n\tbc\n    def");
+        assert_eq!(nav.goto_line(2), 1);
+        assert_eq!(nav.line_visual_col(1, 2, 4), 5);
+        assert_eq!(nav.max_visual_line_width(4), 7);
+        nav.insert_line_above();
+        assert_eq!(nav.line_count(), 4);
+        nav.insert_line_below();
+        assert_eq!(nav.line_count(), 5);
+
+        // delete_lines (Shift+Delete / Ctrl+Shift+K) removes middle line without merging neighbors.
+        let mut del = CodeDocument::from_text(
+            PathBuf::from("Del.lua"),
+            "    time = time + delta_time\n\n    transform.rotation = {}",
+        );
+        del.set_cursor_line_col(1, 0, false);
+        del.delete_lines();
+        assert_eq!(
+            del.text(),
+            "    time = time + delta_time\n    transform.rotation = {}"
+        );
+        assert_eq!(del.cursor_line_col(), (1, 0));
+
+        // Deleting last line removes its preceding newline cleanly.
+        del.set_cursor_line_col(1, 0, false);
+        del.delete_lines();
+        assert_eq!(del.text(), "    time = time + delta_time");
     }
 
     #[test]

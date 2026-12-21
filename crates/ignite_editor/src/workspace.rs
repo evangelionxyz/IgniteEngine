@@ -470,24 +470,8 @@ impl EditorWorkspace {
             );
             ph
         });
-        let ws_weak_ce_split = cx.entity().downgrade();
         let eng_ce = engine.clone();
-        let code_editor_panel = cx.new(|cx| {
-            let mut ce = CodeEditorPanel::new(eng_ce, cx);
-            ce.set_on_split_viewport(Rc::new(move |_, cx| {
-                let _ = ws_weak_ce_split.update(cx, |this, cx| {
-                    let mut next_gid = this.active_workspace().max_group_id() + 1;
-                    this.active_workspace_mut().root.open_side_by_side_with(
-                        PanelId::Viewport,
-                        PanelId::CodeEditor,
-                        &mut next_gid,
-                    );
-                    this.active_workspace_mut().ensure_unique_group_ids();
-                    cx.notify();
-                });
-            }));
-            ce
-        });
+        let code_editor_panel = cx.new(|cx| CodeEditorPanel::new(eng_ce, cx));
         {
             let ce_save_ref = code_editor_panel.downgrade();
             let ce_disc_ref = code_editor_panel.downgrade();
@@ -981,9 +965,10 @@ impl EditorWorkspace {
         self.active_workspace_mut().root.prune();
 
         let (default_w, default_h) = match panel {
-            PanelId::AssetEditor(_) | PanelId::GameViewport | PanelId::Viewport => {
-                (1080.0_f32, 700.0_f32)
-            }
+            PanelId::AssetEditor(_)
+            | PanelId::CodeEditor
+            | PanelId::GameViewport
+            | PanelId::Viewport => (1080.0_f32, 700.0_f32),
             PanelId::ContentBrowser(_) | PanelId::Console => (760.0_f32, 460.0_f32),
             _ => (420.0_f32, 680.0_f32),
         };
@@ -1060,18 +1045,38 @@ impl EditorWorkspace {
         cx.notify();
     }
 
-    /// Opens a `.cs` or `.lua` script file inside `CodeEditorPanel` side-by-side with `Viewport`.
+    /// Opens a `.cs` or `.lua` script file inside the single `CodeEditorPanel`
+    /// instance, focusing whichever location currently hosts it (floating window,
+    /// sidebar dock, or main dock group) instead of spawning a duplicate tab.
     pub fn open_script_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.code_editor_panel.update(cx, |ce, cx| {
             ce.open_file(path, cx);
         });
-        let mut next_gid = self.active_workspace().max_group_id() + 1;
-        self.active_workspace_mut().root.open_side_by_side_with(
-            PanelId::Viewport,
-            PanelId::CodeEditor,
-            &mut next_gid,
-        );
-        self.active_workspace_mut().ensure_unique_group_ids();
+        if let Some(existing) = self.floating_windows.get(&PanelId::CodeEditor).copied() {
+            let _ = existing.update(cx, |_, win, _| win.activate_window());
+            cx.notify();
+            return;
+        }
+        if let Some(edge) = self
+            .active_workspace()
+            .sidebars
+            .edge_of_panel(PanelId::CodeEditor)
+        {
+            // Ensure no stale duplicate remains in the center dock group.
+            if self.active_workspace().root.contains_panel(PanelId::CodeEditor) {
+                self.active_workspace_mut().root.remove_panel(PanelId::CodeEditor);
+                self.active_workspace_mut().root.prune();
+            }
+            self.active_workspace_mut()
+                .sidebars
+                .edge_mut(edge)
+                .activate_panel(PanelId::CodeEditor);
+            cx.notify();
+            return;
+        }
+        self.active_workspace_mut()
+            .root
+            .open_tab_with(PanelId::Viewport, PanelId::CodeEditor);
         cx.notify();
     }
 
