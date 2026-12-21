@@ -267,6 +267,8 @@ namespace ignite
     class IGN_API RmlUiFileInterface final : public Rml::FileInterface
     {
     public:
+        ~RmlUiFileInterface() override;
+
         Rml::FileHandle Open(const Rml::String &path) override;
         void Close(Rml::FileHandle file) override;
         size_t Read(void *buffer, size_t size, Rml::FileHandle file) override;

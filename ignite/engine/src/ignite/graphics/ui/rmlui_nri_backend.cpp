@@ -7,6 +7,7 @@
 #include "ignite/core/application.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/log.hpp"
+#include "ignite/core/logger.hpp"
 #include "ignite/graphics/bindless_system.hpp"
 #include "ignite/graphics/binding_set.hpp"
 #include "ignite/graphics/buffers/index_buffer.hpp"
@@ -340,6 +341,9 @@ namespace ignite
 
     RmlUiRenderInterface::~RmlUiRenderInterface()
     {
+        if (Rml::GetRenderInterface() == this)
+            Rml::SetRenderInterface(nullptr);
+
         DestroyUniformBuffer();
         m_LayerPool.clear();
         m_SavedLayerRTs.clear();
@@ -1800,7 +1804,11 @@ namespace ignite
         RefreshWindowHandle();
     }
 
-    RmlUiSystemInterface::~RmlUiSystemInterface() = default;
+    RmlUiSystemInterface::~RmlUiSystemInterface()
+    {
+        if (Rml::GetSystemInterface() == this)
+            Rml::SetSystemInterface(nullptr);
+    }
 
     void RmlUiSystemInterface::RefreshWindowHandle()
     {
@@ -1869,6 +1877,10 @@ namespace ignite
 
     bool RmlUiSystemInterface::LogMessage(Rml::Log::Type type, const Rml::String &message)
     {
+        // Guard against RmlUi logging during late shutdown after Logger::Shutdown().
+        if (!Logger::GetLogger())
+            return true;
+
         switch (type)
         {
         case Rml::Log::LT_ERROR:
@@ -1892,6 +1904,12 @@ namespace ignite
     // -------------------------------------------------------------------------
     // RmlUiFileInterface
     // -------------------------------------------------------------------------
+    RmlUiFileInterface::~RmlUiFileInterface()
+    {
+        if (Rml::GetFileInterface() == this)
+            Rml::SetFileInterface(nullptr);
+    }
+
     std::filesystem::path RmlUiFileInterface::ResolvePath(const std::string &path)
     {
         if (path.empty())

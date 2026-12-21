@@ -34,6 +34,7 @@ namespace ignite
 
         // RmlUi lifecycle & access
         static bool IsRmlInitialized();
+        static bool HasActiveSystemInterface();
         static RmlUiRenderInterface *GetRenderInterface();
         static std::recursive_mutex &GetRmlMutex();
         static void RegisterPrimaryContext(Rml::Context *context);

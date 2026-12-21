@@ -197,3 +197,23 @@ TEST_F(WidgetSystemTest, RmlUi_RenderInterfaceFiltersAndShaders)
     EXPECT_NE(creationHandle, 0u);
     ri.ReleaseShader(creationHandle);
 }
+
+TEST(RmlUiBackend, GameUISystemShutdownClearsSystemInterface)
+{
+    GameUISystem ui;
+    if (!GameUISystem::IsRmlInitialized())
+    {
+        ui.Init();
+    }
+    ASSERT_TRUE(GameUISystem::IsRmlInitialized());
+    EXPECT_TRUE(GameUISystem::HasActiveSystemInterface());
+
+    ui.Shutdown();
+    EXPECT_FALSE(GameUISystem::IsRmlInitialized());
+    EXPECT_FALSE(GameUISystem::HasActiveSystemInterface());
+
+    // Restore RmlUi so later tests in the same process run cleanly.
+    ui.Init();
+    EXPECT_TRUE(GameUISystem::IsRmlInitialized());
+    EXPECT_TRUE(GameUISystem::HasActiveSystemInterface());
+}

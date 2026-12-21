@@ -61,6 +61,18 @@ namespace ignite
         std::filesystem::path watchedProjectDir;
         std::vector<FileWatchToken> fileWatchTokens;
         std::unordered_set<std::string> watchedFileKeys;
+
+        // Ensure RmlUi never retains dangling pointers into this struct even during
+        // abnormal or static destruction order teardown.
+        ~GameUISystemData()
+        {
+            if (renderInterface && Rml::GetRenderInterface() == renderInterface.get())
+                Rml::SetRenderInterface(nullptr);
+            if (systemInterface && Rml::GetSystemInterface() == systemInterface.get())
+                Rml::SetSystemInterface(nullptr);
+            if (fileInterface && Rml::GetFileInterface() == fileInterface.get())
+                Rml::SetFileInterface(nullptr);
+        }
     };
 
     GameUISystemData s_GameUIData;
@@ -158,6 +170,9 @@ namespace ignite
         if (!Rml::Initialise())
         {
             LOG_ERROR("[GameUISystem] Failed to initialize RmlUi");
+            Rml::SetRenderInterface(nullptr);
+            Rml::SetSystemInterface(nullptr);
+            Rml::SetFileInterface(nullptr);
             s_GameUIData.renderInterface.reset();
             s_GameUIData.systemInterface.reset();
             s_GameUIData.fileInterface.reset();
@@ -204,6 +219,12 @@ namespace ignite
             }
 
             RmlUiRenderInterface::ClearCache();
+            if (Rml::GetRenderInterface() == s_GameUIData.renderInterface.get())
+                Rml::SetRenderInterface(nullptr);
+            if (Rml::GetSystemInterface() == s_GameUIData.systemInterface.get())
+                Rml::SetSystemInterface(nullptr);
+            if (Rml::GetFileInterface() == s_GameUIData.fileInterface.get())
+                Rml::SetFileInterface(nullptr);
             s_GameUIData.renderInterface.reset();
             s_GameUIData.systemInterface.reset();
             s_GameUIData.fileInterface.reset();
@@ -294,6 +315,11 @@ namespace ignite
     bool GameUISystem::IsRmlInitialized()
     {
         return s_GameUIData.rmlInitialized;
+    }
+
+    bool GameUISystem::HasActiveSystemInterface()
+    {
+        return Rml::GetSystemInterface() != nullptr;
     }
 
     RmlUiRenderInterface *GameUISystem::GetRenderInterface()
