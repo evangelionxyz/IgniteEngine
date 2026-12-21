@@ -76,6 +76,15 @@ pub fn notify_overlay_views(cx: &mut App) {
     notify_editor_views(EditorViewKind::Overlay, cx);
 }
 
+/// Notifies overlay, Inspector, AssetEditor, and detached window views when an asset drag
+/// begins or ends so compatible `ui_asset_slot` drop targets highlight/unhighlight immediately.
+pub fn notify_asset_drag_targets(cx: &mut App) {
+    notify_editor_views(EditorViewKind::Overlay, cx);
+    notify_editor_views(EditorViewKind::Inspector, cx);
+    notify_editor_views(EditorViewKind::AssetEditor, cx);
+    notify_editor_views(EditorViewKind::FloatingWindow, cx);
+}
+
 /// Notifies hierarchy, Inspector, and detached panel views of selection changes.
 pub fn notify_selection_views(cx: &mut App) {
     notify_editor_views(EditorViewKind::Hierarchy, cx);

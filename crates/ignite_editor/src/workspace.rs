@@ -54,8 +54,8 @@ use crate::ui::drag_number::{
 };
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::{
-    DragGhostState, EditorViewKind, OverlayLayerView, OverlayState, notify_overlay_views,
-    notify_scene_views, register_editor_view, unregister_editor_view,
+    DragGhostState, EditorViewKind, OverlayLayerView, OverlayState, notify_asset_drag_targets,
+    notify_overlay_views, notify_scene_views, register_editor_view, unregister_editor_view,
 };
 use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
 use crate::ui::sidebar_dock::{
@@ -3257,7 +3257,7 @@ impl Render for EditorWorkspace {
                 cx.listener(|this, _, window, cx| {
                     let _ = handle_global_numeric_mouse_up(window, cx);
                     let _ = handle_global_scrollbar_mouse_up(cx);
-                    {
+                    let cleared_asset_drag = {
                         let mut ov = this.overlay.borrow_mut();
                         if ov
                             .drag_ghost
@@ -3265,7 +3265,13 @@ impl Render for EditorWorkspace {
                             .is_some_and(|g| g.asset_path.is_some())
                         {
                             ov.drag_ghost = None;
+                            true
+                        } else {
+                            false
                         }
+                    };
+                    if cleared_asset_drag {
+                        notify_asset_drag_targets(cx);
                     }
                     let insp_list: Vec<_> = this.inspectors.values().cloned().collect();
                     for insp in insp_list {

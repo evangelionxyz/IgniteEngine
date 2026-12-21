@@ -787,6 +787,7 @@ impl ViewportPanel {
                             .and_then(|g| g.asset_path.clone());
                         if let Some(asset_path) = asset_path_opt {
                             this.overlay.borrow_mut().drag_ghost = None;
+                            crate::ui::overlay::notify_asset_drag_targets(cx);
                             cx.stop_propagation();
                             let kind_opt = {
                                 let eng = this.engine.borrow();

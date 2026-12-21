@@ -26,8 +26,8 @@ use crate::ui::controls::{ButtonSize, ButtonVariant, icon_button, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::modal::ModalState;
 use crate::ui::overlay::{
-    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
-    register_editor_view, unregister_editor_view,
+    EditorViewKind, OverlayState, notify_asset_drag_targets, notify_editor_views,
+    notify_overlay_views, notify_scene_views, register_editor_view, unregister_editor_view,
 };
 use crate::ui::panel_layout::panel_header;
 
@@ -1445,7 +1445,7 @@ impl ContentBrowserPanel {
                                             asset_path,
                                         },
                                     );
-                                    notify_overlay_views(cx);
+                                    notify_asset_drag_targets(cx);
                                 }
                             }
                         } else {
@@ -1510,7 +1510,7 @@ impl ContentBrowserPanel {
                                     );
                                 }
                                 this.overlay.borrow_mut().drag_ghost = None;
-                                notify_overlay_views(cx);
+                                notify_asset_drag_targets(cx);
                             }
                             this.tree_resizing = false;
                             this.pending_drag_tile = None;

@@ -244,7 +244,7 @@ pub fn ui_asset_slot(
                 ov_drop.borrow_mut().drag_ghost = None;
                 cx.stop_propagation();
                 (assign_drop)(new_h, cx);
-                notify_overlay_views(cx);
+                crate::ui::overlay::notify_asset_drag_targets(cx);
                 notify_scene_views(cx);
             }
         })
