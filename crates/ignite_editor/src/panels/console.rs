@@ -51,6 +51,8 @@ pub struct ConsolePanel {
     v_scroll_handle: UniformListScrollHandle,
     h_scroll_handle: ScrollHandle,
     wrap_scroll_handle: ScrollHandle,
+    last_row_count: usize,
+    last_logs_revision: u64,
 }
 
 impl ConsolePanel {
@@ -74,6 +76,8 @@ impl ConsolePanel {
             v_scroll_handle: UniformListScrollHandle::new(),
             h_scroll_handle: ScrollHandle::new(),
             wrap_scroll_handle: ScrollHandle::new(),
+            last_row_count: 0,
+            last_logs_revision: 0,
         }
     }
 
@@ -133,12 +137,13 @@ impl ConsolePanel {
         let search_ent = self.ensure_search(cx);
         let search_query = self.search_query.clone();
 
-        let (filtered, count_trace, count_info, count_warn, count_error): (
+        let (filtered, count_trace, count_info, count_warn, count_error, logs_rev): (
             Vec<(LogEntry, usize)>,
             usize,
             usize,
             usize,
             usize,
+            u64,
         ) = {
             let eng = self.engine.borrow();
             let mut count_trace = 0usize;
@@ -181,11 +186,32 @@ impl ConsolePanel {
                     out.push((entry.clone(), 1));
                 }
             }
-            (out, count_trace, count_info, count_warn, count_error)
+            (
+                out,
+                count_trace,
+                count_info,
+                count_warn,
+                count_error,
+                eng.logs_revision,
+            )
         };
 
         let rows_rc = Rc::new(filtered);
         let row_count = rows_rc.len();
+        if self.auto_scroll
+            && row_count > 0
+            && (row_count != self.last_row_count || logs_rev != self.last_logs_revision)
+        {
+            if self.text_wrap {
+                let max_y = self.wrap_scroll_handle.max_offset().y;
+                self.wrap_scroll_handle.set_offset(gpui::point(px(0.0), -max_y));
+            } else {
+                self.v_scroll_handle
+                    .scroll_to_item(row_count - 1, gpui::ScrollStrategy::Bottom);
+            }
+        }
+        self.last_row_count = row_count;
+        self.last_logs_revision = logs_rev;
         let max_msg_chars = rows_rc
             .iter()
             .map(|(e, _)| e.message.chars().filter(|&ch| ch != '\r').count())
@@ -273,9 +299,12 @@ impl ConsolePanel {
                     .with_tooltip("con-collapse", "Collapse Duplicate Log Messages"),
             )
             .child(
-                icon_button("con-autoscroll", Icon::ArrowUp, self.auto_scroll, 22.0)
+                icon_button("con-autoscroll", Icon::ChevronDown, self.auto_scroll, 22.0)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.auto_scroll = !this.auto_scroll;
+                        if this.auto_scroll {
+                            this.last_row_count = 0;
+                        }
                         cx.notify();
                     }))
                     .with_tooltip("con-autoscroll", "Keep Latest Logs Pinned"),
