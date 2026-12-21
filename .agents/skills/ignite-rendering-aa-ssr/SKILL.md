@@ -75,5 +75,5 @@ Every one of the bugs below has previously caused TAA to look like an oil painti
 
 1. **Clear Stale SPIR-V Cache Before Testing Shader Edits**:
    Compiled SPIR-V lives in `resources/shaders/bin/*.spirv` (not `resources/shaders/`). After syncing HLSL to `bin/Release/resources/shaders/` and `bin/Debug/resources/shaders/`, delete the modified `.spirv` files in `bin/<Config>/resources/shaders/bin/` so they recompile.
-2. **Visual Verification**: Capture `NONE`, `FXAA`, `TAA (0.05)`, and `TAA (0.10)` screenshots on `D:\Dev\IgniteProject\Hello\Hello.ixproj` with SSR enabled and inspect them side-by-side.
+2. **Visual Verification**: Capture `NONE`, `FXAA`, `TAA (0.05)`, and `TAA (0.10)` screenshots on `D:\Dev\IgniteProjects\Hello\Hello.ixproj` with SSR enabled and inspect them side-by-side.
 3. **Debug Vulkan Sync Validation**: Run `Ignite.Editor.exe` (`Debug`) with `$env:IGNITE_VK_SYNC_VALIDATION = "1"` across both FXAA+SSR and TAA+SSR and verify **0** `SYNC-HAZARD` / `Validation Error` / `VUID-` messages.

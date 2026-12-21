@@ -5,8 +5,10 @@ description: Author Ignite scenes, Lua 5.4 gameplay scripts with serialized insp
 
 # Ignite Game Authoring, Lua Scripting & Packaging
 
-## 1. Lua 5.4 Gameplay API
-Scripts attached via `LuaScriptComponent` return a module table with lifecycle callbacks:
+## 1. Lua 5.4 & C# Gameplay Scripting (`{project_directory}/Scripts`)
+All `.cs` and `.lua` scripts live under `{project_directory}/Scripts/` (serialized as `ScriptsPath` in `.ixproj`, enforced by `Ignite_Asset_Create`, and editable side-by-side with the viewport in `CodeEditorPanel` or in Visual Studio via `{project}.slnx`). C# classes marked with `[SerializeField]` or `public` fields and Lua decorated fields are exposed with default values in both the Script Asset Inspector and the entity's Script/LuaScript component (never show raw source code in the Inspector).
+
+Lua scripts attached via `LuaScriptComponent` return a module table with lifecycle callbacks:
 - `script.on_create(entity)` — called once on scene start or runtime script spawn
 - `script.on_update(entity, dt)` — called every frame
 - `script.on_fixed_update(entity, fixedDt)` — called at deterministic 60 Hz (`1.0 / 60.0`)

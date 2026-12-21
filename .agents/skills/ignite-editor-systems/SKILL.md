@@ -57,6 +57,15 @@ Use this skill when modifying asset import naming, FileWatcher hot-reload, GPU t
 - **Gizmo First-Click Guard**: Clicking an entity in the viewport while a gizmo operation is active sets `m_Data.blockGizmoUntilMouseRelease = true` until mouse release so the initial selection click never accidentally translates/rotates/scales the entity.
 
 ## 6. Rust GPUI Editor, Flat FFI Structs & Input Pipeline
+- **Reusable UI Modules (`crates/ignite_editor/src/ui/`)**:
+  - `motion.rs`: snappy entrance/exit-only springs (`SPRING_SNAPPY`, `SPRING_PANEL`, `SPRING_POPUP`).
+  - `sidebar_dock.rs` & `dock.rs`: Left/Right/Bottom VSCode/VS pin-unpin flyout sidebars, recursive split docking with globally unique `group_id`s, cross-sidebar drag-and-drop, and `DockNode::open_side_by_side_with`.
+  - `stage.rs`: 7 Blender-style stages (`Editing`, `Material`, `Vfx`, `Scripting`, `Animation`, `Compositing`, `Export`) with Left/Right toggleable rail.
+  - `thumbnail_cache.rs` & `asset_slot.rs`: shared GPU `AssetThumbnailCache` (8/frame budget), dashed drag-over highlight **only** on compatible asset drags (notified immediately via `overlay::notify_asset_drag_targets`), and click-to-open quick asset picker.
+  - `unsaved_assets.rs` & `modal.rs`: unified dirty tracking (C++ assets/scene/project + `CodeEditorPanel` tabs) surfaced via Status Bar popover and 3-action confirmation modals.
+  - `code_view.rs` & `panels/code_editor.rs`: `ropey::Rope`-backed C# (primary focus) & Lua 5.4 Code Editor rendered natively with GPUI `TextSystem`/`StyledText`, docked side-by-side with `Viewport` on `.cs`/`.lua` double-click, with `Build C#`, `Open in Visual Studio (.slnx)`, and Lua hot-reload. **Never show raw source code in the Inspector** — display only exposed serialized fields with default values.
+  - **Content Browser & Scripts Rule**: Rooted at `{project_directory}` (showing `Assets/` and `Scripts/`). All `.cs`/`.lua` creations are enforced inside `{project_directory}/Scripts` (serialized as `ScriptsPath` in `.ixproj`).
+  - **Native Extension Filters & Loading Toast**: Vendored GPUI exposes `FileDialogFilter` and `PathPromptOptions::{filters, starting_directory}` wired to Windows COM `IFileDialog`. Project opening and async asset loading display a bottom-right `LoadingNotificationState` card in `overlay.rs`.
 - **Flat `#[repr(C)]` FFI over Hot-Path JSON** (`ignite/engine/src/ignite/api/engine_api.h`, `crates/ignite_engine_sys/src/types.rs`, `crates/ignite_editor/src/engine.rs`):
   - Never serialize/parse JSON on per-frame, 250ms status, camera popover, or renderer stats paths. Use flat ABI-checked structs with matching C++ `static_assert(sizeof(...))` and Rust `size_of` unit tests: `IgniteCameraSettings` (64 B), `IgniteRenderSettings` (132 B), `IgniteRenderStats` (1232 B) + `IgniteGpuPassTiming` (72 B), `IgniteEngineStatus` (148 B), `IgniteGIStatus` (20 B), and `IgnitePrefabIsolation` (132 B).
   - Keep `AssetType` ABI parity between `ignite/core/src/ignite/asset/asset_types.hpp` (C++ & C enums, `kAssetTypeNames`) and `crates/ignite_core/src/asset/asset_types.rs` (including `CSharpScript` = `.cs`).

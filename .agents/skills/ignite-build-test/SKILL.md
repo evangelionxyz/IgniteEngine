@@ -60,11 +60,13 @@ Filter specific suites during iteration:
 ```
 
 ## 6. Testing Rust GPUI Editor & FFI (`crates/`)
-Build and test `ignite_engine_sys` (ABI layout checks) and `ignite_editor`:
+Prepend `D:\Dev\IgniteEngine\bin\Debug` to `$env:PATH` so `Ignite.Engine.dll` resolves during `cargo test`, then build/test `ignite_engine_sys` (ABI layout checks) and `ignite_editor` (unit + headless `#[gpui::test]` suites):
 ```powershell
+$env:PATH = "D:\Dev\IgniteEngine\bin\Debug;$env:PATH"
+cargo build --manifest-path D:\Dev\IgniteEngine\crates\Cargo.toml -p ignite_editor
 cargo test --manifest-path D:\Dev\IgniteEngine\crates\Cargo.toml -p ignite_engine_sys -p ignite_editor
 ```
-*(Note: running bare `cargo test` only runs `ignite_core`, the workspace default-member; always pass `-p ignite_engine_sys -p ignite_editor` when changing FFI or GPUI editor code.)*
+*(Note: running bare `cargo test` only runs `ignite_core`, which has a pre-existing missing-scene failure; always pass `-p ignite_engine_sys -p ignite_editor` when changing FFI or GPUI editor code.)*
 
 ### Test Authoring Hygiene
 - Qualify `ignite::UUID` explicitly in tests that pull in Windows SDK headers (`vfs.hpp` -> `<Windows.h>`/`<rpc.h>` defines global `::UUID`), preventing `error C2872: 'UUID': ambiguous symbol`.
