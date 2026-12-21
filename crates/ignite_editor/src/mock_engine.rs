@@ -18,6 +18,9 @@ pub struct MockEngineState {
     pub project_name: Option<String>,
     pub project_dir: Option<String>,
     pub project_asset_dir: Option<String>,
+    pub project_scripts_dir: Option<String>,
+    pub project_solution_path: Option<String>,
+    pub exposed_script_fields: HashMap<String, Value>,
     pub hierarchy: Vec<HierarchyNodeJson>,
     pub components: HashMap<(u64, i32), Value>,
     pub script_classes: Vec<String>,
@@ -27,6 +30,16 @@ pub struct MockEngineState {
     pub scene_revision: u64,
     pub logs: Vec<LogEntry>,
     pub last_error: String,
+    pub script_build_state: i32,
+    pub script_build_revision: u64,
+    pub script_build_summary: String,
+    pub script_build_log: String,
+    pub project_op_state: i32,
+    pub project_op_kind: i32,
+    pub project_op_revision: u64,
+    pub project_op_path: String,
+    pub project_op_status: String,
+    pub project_op_error: String,
 }
 
 impl MockEngineState {
@@ -34,11 +47,16 @@ impl MockEngineState {
     pub fn with_project(name: impl Into<String>, dir: impl Into<String>) -> Self {
         let dir_str = dir.into();
         let asset_dir = format!("{dir_str}/Assets");
+        let scripts_dir = format!("{dir_str}/Scripts");
+        let name_str = name.into();
+        let slnx_path = format!("{dir_str}/{name_str}.slnx");
         Self {
             project_open: true,
-            project_name: Some(name.into()),
+            project_name: Some(name_str),
             project_dir: Some(dir_str),
             project_asset_dir: Some(asset_dir),
+            project_scripts_dir: Some(scripts_dir),
+            project_solution_path: Some(slnx_path),
             scene_revision: 1,
             ..Default::default()
         }

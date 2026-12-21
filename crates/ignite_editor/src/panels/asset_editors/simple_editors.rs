@@ -826,13 +826,15 @@ fn open_with_default_app(path: &str) {
     }
 }
 
-/// Renders a read-only monospaced script preview for C# (`.cs`) and Lua (`.lua`) assets.
-/// Provides quick actions to launch the file or `.slnx` solution externally until the
-/// dedicated interactive Code Editor lands in M6.
+/// Renders a script asset preview/inspector for C# (`.cs`) and Lua (`.lua`) assets.
+///
+/// In `AssetEditorPart::Inspector`, NEVER renders raw source code — only metadata and
+/// exposed serialized fields with their default values.
 pub fn render_script_asset_editor(
     handle: u64,
     data: &Value,
     asset_type: &str,
+    part: AssetEditorPart,
     scroll_handle: &ScrollHandle,
 ) -> AnyElement {
     let is_csharp = asset_type == "CSharpScript";
@@ -843,11 +845,145 @@ pub fn render_script_asset_editor(
         ACCENT_SCRIPT_LUA
     };
 
-    let source = json_str(data, "source", "");
     let rel_path = json_str(data, "filepath", "");
     let abs_path = json_str(data, "absolutePath", &rel_path);
     let solution_path = json_str(data, "solutionPath", "");
+    let class_name = json_str(data, "className", "");
     let line_count = json_u64(data, "lineCount", 0);
+
+    // Inspector mode: metadata + exposed serialized fields ONLY (no source code).
+    if part == AssetEditorPart::Inspector {
+        let exposed = data
+            .get("exposedFields")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let open_file_path = abs_path.clone();
+        let open_slnx_path = solution_path.clone();
+
+        let mut meta = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(ae_kv_row("Language", lang_label))
+            .child(ae_kv_row("Lines", format!("{line_count}")));
+        if !class_name.is_empty() {
+            meta = meta.child(ae_kv_row("Class", class_name));
+        }
+        if !rel_path.is_empty() {
+            meta = meta.child(ae_kv_row("Path", rel_path));
+        }
+
+        let fields_body: AnyElement = if exposed.is_empty() {
+            div()
+                .text_size(font_xs())
+                .text_color(c(TEXT_MUTED))
+                .child(if is_csharp {
+                    "No exposed fields found. Mark fields with [SerializeField] or public and rebuild C#."
+                } else {
+                    "No exposed fields declared. Add decorated fields to the Lua script table."
+                })
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(exposed.iter().map(|f| {
+                    let fname = json_str(f, "name", "field");
+                    let ftype = json_str(f, "type", "Any");
+                    let def_val = f
+                        .get("defaultValue")
+                        .map(format_script_default_value)
+                        .unwrap_or_else(|| "—".to_string());
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(RADIUS_MD))
+                        .bg(c(SURFACE))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(font_xs())
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .truncate()
+                                        .child(fname),
+                                )
+                                .child(ui_badge(ftype, Some(lang_accent))),
+                        )
+                        .child(
+                            div()
+                                .text_size(font_xs())
+                                .font_family(FONT_MONO)
+                                .text_color(c(TEXT_MUTED))
+                                .child(def_val),
+                        )
+                }))
+                .into_any_element()
+        };
+
+        let mut actions = div().flex().items_center().gap_1p5().child(
+            ui_button(
+                gpui::ElementId::Name(format!("script-insp-open-{handle}").into()),
+                "Open File",
+                ButtonVariant::Secondary,
+                ButtonSize::Xs,
+                Some(Icon::ExternalLink),
+            )
+            .on_click(move |_, _, _| open_with_default_app(&open_file_path)),
+        );
+        if is_csharp && !solution_path.is_empty() {
+            actions = actions.child(
+                ui_button(
+                    gpui::ElementId::Name(format!("script-insp-slnx-{handle}").into()),
+                    "Open .slnx",
+                    ButtonVariant::Primary,
+                    ButtonSize::Xs,
+                    Some(Icon::Code),
+                )
+                .on_click(move |_, _, _| open_with_default_app(&open_slnx_path)),
+            );
+        }
+
+        return scroll_area(
+            gpui::ElementId::Name(format!("script-insp-scroll-{handle}").into()),
+            scroll_handle,
+            AxisMode::Vertical,
+            div()
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(ae_card(
+                    "script-insp-meta",
+                    "Script Asset",
+                    Icon::Code,
+                    lang_accent,
+                    meta.into_any_element(),
+                ))
+                .child(ae_card(
+                    "script-insp-fields",
+                    "Exposed Serialized Fields",
+                    Icon::SlidersHorizontal,
+                    lang_accent,
+                    fields_body,
+                ))
+                .child(actions),
+        );
+    }
+
+    let source = json_str(data, "source", "");
 
     let lines: Vec<String> = if source.is_empty() {
         Vec::new()
@@ -982,4 +1118,18 @@ pub fn render_script_asset_editor(
             code_body,
         )))
         .into_any_element()
+}
+
+fn format_script_default_value(v: &Value) -> String {
+    match v {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => format!("\"{s}\""),
+        Value::Array(arr) => {
+            let parts: Vec<String> = arr.iter().map(format_script_default_value).collect();
+            format!("({})", parts.join(", "))
+        }
+        other => other.to_string(),
+    }
 }

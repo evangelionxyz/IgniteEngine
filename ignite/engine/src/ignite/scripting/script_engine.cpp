@@ -8,6 +8,7 @@
 #include "script_host.hpp"
 #include "ignite/scene/component.hpp"
 #include "ignite/asset/asset_manager.hpp"
+#include "ignite/asset/asset_worker.hpp"
 #include "ignite/project/project.hpp"
 #include "ignite/core/application.hpp"
 #include "ignite/core/string_utils.hpp"
@@ -120,6 +121,7 @@ namespace ignite
 
         std::recursive_mutex loadMutex;
         std::thread::id mainThreadId = std::this_thread::get_id();
+        std::atomic<bool> buildInFlight{ false };
     };
 
     static ScriptEngineData *scriptEngineData = nullptr;
@@ -896,9 +898,25 @@ namespace ignite
         // Build path (when DLL does not exist, dependencies updated, or scripts modified):
         subscribeBuildSignal();
 
-        // Run an incremental build (--no-restore when assets exist) and load App Assembly if successful.
-        LOG_DEBUG("Building Visual Studio Solution (incremental)...");
-        scriptEngineData->project->BuildSolution(false);
+        // Dispatch incremental C# build onto AssetWorker so project open never blocks the UI thread.
+        // SuccessResultSignal is marshaled back to the main thread by subscribeBuildSignal().
+        (void)waitForBuild;
+        if (!scriptEngineData->buildInFlight.exchange(true))
+        {
+            Ref<Project> buildProject = Project::GetActive();
+            LOG_DEBUG("Scheduling asynchronous Visual Studio Solution build (incremental)...");
+            AssetWorker::SubmitJob("Building C# Solution...", [buildProject]()
+            {
+                if (buildProject)
+                {
+                    buildProject->BuildSolution(false);
+                }
+                if (scriptEngineData)
+                {
+                    scriptEngineData->buildInFlight.store(false);
+                }
+            });
+        }
         return FileStatus::Pending;
 #endif
     }

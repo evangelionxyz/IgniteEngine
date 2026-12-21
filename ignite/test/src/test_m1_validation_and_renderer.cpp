@@ -8,6 +8,7 @@
 #include "ignite/asset/asset_importer.hpp"
 #include "ignite/scripting/csharp_script.hpp"
 #include "ignite/graphics/gi/gi_baker.hpp"
+#include "ignite/api/engine_api.h"
 #include "ignite/graphics/renderer/iscene_renderer.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_manager.hpp"
@@ -224,5 +225,75 @@ namespace
 
         EXPECT_NE(hashA, 0u);
         EXPECT_EQ(hashA, hashB);
+    }
+
+    TEST(PathValidatorAndExtensionTests, ScriptExposedFieldsParsesLuaDecorators)
+    {
+        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "ignite_m6_lua_fields";
+        std::error_code ec;
+        std::filesystem::remove_all(tempDir, ec);
+        std::filesystem::create_directories(tempDir, ec);
+
+        const std::filesystem::path scriptPath = tempDir / "Mover.lua";
+        {
+            std::ofstream out(scriptPath, std::ios::binary | std::ios::trunc);
+            ASSERT_TRUE(out.is_open());
+            out << "local script = {}\n"
+                << "script.speed = Ignite.SerializeField(7.5):min(0.0):max(20.0)\n"
+                << "return script\n";
+        }
+
+        const char *jsonStr = Ignite_Script_GetExposedFieldsJson(scriptPath.string().c_str());
+        ASSERT_NE(jsonStr, nullptr);
+        const std::string payload(jsonStr);
+        EXPECT_NE(payload.find("\"language\":\"Lua\""), std::string::npos);
+        EXPECT_NE(payload.find("\"name\":\"speed\""), std::string::npos);
+        EXPECT_NE(payload.find("7.5"), std::string::npos);
+
+        std::filesystem::remove_all(tempDir, ec);
+    }
+
+    TEST(PathValidatorAndExtensionTests, ProjectSerializeRejectsNonIxprojPath)
+    {
+        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "ignite_proj_ext_guard";
+        std::error_code ec;
+        std::filesystem::remove_all(tempDir, ec);
+        std::filesystem::create_directories(tempDir, ec);
+
+        const std::filesystem::path csprojPath = tempDir / "GuardTest.csproj";
+        const std::string sentinel = "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>";
+        {
+            std::ofstream out(csprojPath, std::ios::binary | std::ios::trunc);
+            ASSERT_TRUE(out.is_open());
+            out << sentinel;
+        }
+
+        ignite::ProjectInfo info;
+        info.name = "GuardTest";
+        info.rootDirectory = tempDir;
+        info.filepath = tempDir / "GuardTest.ixproj";
+        info.assetDirectory = "Assets";
+        info.scriptsDirectory = "Scripts";
+        info.assetRegistryFilepath = "AssetRegistry.ixreg";
+
+        Ref<ignite::Project> proj = ignite::Project::Create(info);
+        ASSERT_NE(proj, nullptr);
+
+        // Write sentinel after Project::Create (which generates the initial .slnx/.csproj).
+        {
+            std::ofstream out(csprojPath, std::ios::binary | std::ios::trunc);
+            ASSERT_TRUE(out.is_open());
+            out << sentinel;
+        }
+
+        EXPECT_FALSE(proj->Serialize(csprojPath));
+
+        std::ifstream in(csprojPath, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        EXPECT_EQ(content, sentinel);
+
+        proj.reset();
+        ignite::Project::CloseActive();
+        std::filesystem::remove_all(tempDir, ec);
     }
 }

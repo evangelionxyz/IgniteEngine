@@ -1,0 +1,1758 @@
+//! Reusable `ropey`-backed code document model and incremental syntax highlighters
+//! for GPUI's native `TextSystem` / `StyledText`.
+//!
+//! Used by `CodeEditorPanel` for editing C# (`.cs`, primary focus) and Lua 5.4 (`.lua`)
+//! scripts side-by-side with the 3D viewport.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use gpui::HighlightStyle;
+use ropey::Rope;
+
+use crate::ui::theme::{
+    ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, CODE_WHITESPACE, SYNTAX_ATTRIBUTE, SYNTAX_COMMENT,
+    SYNTAX_DIRECTIVE, SYNTAX_KEYWORD, SYNTAX_NUMBER, SYNTAX_STRING, SYNTAX_TYPE, TEXT_MUTED, c,
+};
+
+/// Language selected for syntax highlighting, tooling badges, and save hooks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeLanguage {
+    CSharp,
+    Lua,
+    PlainText,
+}
+
+impl CodeLanguage {
+    /// Detects language from file extension.
+    pub fn from_path(path: &Path) -> Self {
+        match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("cs") => Self::CSharp,
+            Some("lua") => Self::Lua,
+            _ => Self::PlainText,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CSharp => "C#",
+            Self::Lua => "Lua 5.4",
+            Self::PlainText => "Text",
+        }
+    }
+
+    pub fn accent(self) -> u32 {
+        match self {
+            Self::CSharp => ACCENT_SCRIPT_CS,
+            Self::Lua => ACCENT_SCRIPT_LUA,
+            Self::PlainText => TEXT_MUTED,
+        }
+    }
+
+    /// Single-line comment prefix for `Ctrl+/`.
+    pub fn line_comment_prefix(self) -> Option<&'static str> {
+        match self {
+            Self::CSharp => Some("//"),
+            Self::Lua => Some("--"),
+            Self::PlainText => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WordClass {
+    Whitespace,
+    Ident,
+    Punct,
+}
+
+fn classify_word_char(ch: char) -> WordClass {
+    if ch.is_whitespace() {
+        WordClass::Whitespace
+    } else if ch.is_alphanumeric() || ch == '_' {
+        WordClass::Ident
+    } else {
+        WordClass::Punct
+    }
+}
+
+#[derive(Clone)]
+struct EditSnapshot {
+    text: Rope,
+    cursor: usize,
+    anchor: Option<usize>,
+}
+
+const MAX_UNDO_STEPS: usize = 200;
+
+/// In-memory code buffer backed by `ropey::Rope` with undo/redo, selection,
+/// word navigation, smart editing, and find state.
+pub struct CodeDocument {
+    pub file_path: PathBuf,
+    pub language: CodeLanguage,
+    rope: Rope,
+    pub cursor: usize,
+    pub anchor: Option<usize>,
+    desired_col: Option<usize>,
+    pub dirty: bool,
+    undo_stack: Vec<EditSnapshot>,
+    redo_stack: Vec<EditSnapshot>,
+    pub find_query: String,
+    pub find_matches: Vec<(usize, usize)>,
+    pub active_match: usize,
+}
+
+impl CodeDocument {
+    /// Loads a code document from disk.
+    pub fn from_file(path: PathBuf) -> std::io::Result<Self> {
+        let raw = std::fs::read_to_string(&path)?;
+        let normalized = raw.replace("\r\n", "\n");
+        Ok(Self::from_text(path, &normalized))
+    }
+
+    /// Creates a document from in-memory text (also used in headless tests).
+    pub fn from_text(file_path: PathBuf, text: &str) -> Self {
+        let language = CodeLanguage::from_path(&file_path);
+        Self {
+            file_path,
+            language,
+            rope: Rope::from_str(text),
+            cursor: 0,
+            anchor: None,
+            desired_col: None,
+            dirty: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            find_query: String::new(),
+            find_matches: Vec::new(),
+            active_match: 0,
+        }
+    }
+
+    /// Writes the rope contents back to `self.file_path` and clears `dirty`.
+    pub fn save(&mut self) -> std::io::Result<()> {
+        if let Some(parent) = self.file_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&self.file_path, self.rope.to_string())?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Reloads the file from disk, clearing undo history and dirty state.
+    pub fn reload_from_disk(&mut self) -> std::io::Result<()> {
+        let raw = std::fs::read_to_string(&self.file_path)?;
+        self.rope = Rope::from_str(&raw.replace("\r\n", "\n"));
+        self.cursor = self.cursor.min(self.rope.len_chars());
+        self.anchor = None;
+        self.desired_col = None;
+        self.dirty = false;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.recompute_find_matches();
+        Ok(())
+    }
+
+    pub fn display_name(&self) -> String {
+        self.file_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.file_path.to_string_lossy().into_owned())
+    }
+
+    pub fn len_chars(&self) -> usize {
+        self.rope.len_chars()
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.rope.len_lines().max(1)
+    }
+
+    /// Returns `(start_char_idx, end_char_idx_excluding_newline)` for `line_idx`.
+    pub fn line_char_range(&self, line_idx: usize) -> (usize, usize) {
+        if line_idx >= self.rope.len_lines() {
+            let end = self.rope.len_chars();
+            return (end, end);
+        }
+        let start = self.rope.line_to_char(line_idx);
+        let raw_len = self.rope.line(line_idx).len_chars();
+        let line = self.rope.line(line_idx);
+        let mut trim = 0usize;
+        if raw_len > 0 && line.char(raw_len - 1) == '\n' {
+            trim += 1;
+        }
+        if raw_len > trim && line.char(raw_len - trim - 1) == '\r' {
+            trim += 1;
+        }
+        (start, start + raw_len.saturating_sub(trim))
+    }
+
+    /// Returns line text without trailing `\n` or `\r`.
+    pub fn line_str(&self, line_idx: usize) -> String {
+        if line_idx >= self.rope.len_lines() {
+            return String::new();
+        }
+        let s = self.rope.line(line_idx).to_string();
+        s.trim_end_matches(&['\r', '\n'][..]).to_string()
+    }
+
+    pub fn text(&self) -> String {
+        self.rope.to_string()
+    }
+
+    /// Returns `(line_idx, char_col)` (0-based) for `self.cursor`.
+    pub fn cursor_line_col(&self) -> (usize, usize) {
+        let pos = self.cursor.min(self.rope.len_chars());
+        let line = self.rope.char_to_line(pos);
+        let line_start = self.rope.line_to_char(line);
+        (line, pos.saturating_sub(line_start))
+    }
+
+    /// Places the cursor at `(line_idx, col)` clamped to valid document bounds.
+    pub fn set_cursor_line_col(&mut self, line_idx: usize, col: usize, extend_selection: bool) {
+        let line = line_idx.min(self.line_count().saturating_sub(1));
+        let (line_start, line_end) = self.line_char_range(line);
+        let line_len = line_end.saturating_sub(line_start);
+        let next = line_start + col.min(line_len);
+        self.desired_col = None;
+        self.move_cursor_to(next, extend_selection);
+    }
+
+    fn move_cursor_to(&mut self, next: usize, extend_selection: bool) {
+        let clamped = next.min(self.rope.len_chars());
+        if extend_selection {
+            if self.anchor.is_none() {
+                self.anchor = Some(self.cursor);
+            }
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = clamped;
+    }
+
+    pub fn selection_range(&self) -> Option<(usize, usize)> {
+        let a = self.anchor?;
+        if a == self.cursor {
+            None
+        } else {
+            Some((a.min(self.cursor), a.max(self.cursor)))
+        }
+    }
+
+    pub fn selected_text(&self) -> String {
+        if let Some((start, end)) = self.selection_range() {
+            self.rope.slice(start..end).to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.anchor = Some(0);
+        self.cursor = self.rope.len_chars();
+        self.desired_col = None;
+    }
+
+    /// Selects the word (identifier or punctuation run) around `(line_idx, col)`.
+    pub fn select_word_at(&mut self, line_idx: usize, col: usize) {
+        let line = line_idx.min(self.line_count().saturating_sub(1));
+        let (line_start, line_end) = self.line_char_range(line);
+        let line_len = line_end.saturating_sub(line_start);
+        if line_len == 0 {
+            self.anchor = None;
+            self.cursor = line_start;
+            return;
+        }
+        let idx = col.min(line_len.saturating_sub(1));
+        let cls = classify_word_char(self.rope.char(line_start + idx));
+        let mut s = idx;
+        while s > 0 && classify_word_char(self.rope.char(line_start + s - 1)) == cls {
+            s -= 1;
+        }
+        let mut e = idx + 1;
+        while e < line_len && classify_word_char(self.rope.char(line_start + e)) == cls {
+            e += 1;
+        }
+        self.anchor = Some(line_start + s);
+        self.cursor = line_start + e;
+        self.desired_col = None;
+    }
+
+    /// Selects the entire line `line_idx` (including its trailing newline if present).
+    pub fn select_line(&mut self, line_idx: usize, extend: bool) {
+        let line = line_idx.min(self.line_count().saturating_sub(1));
+        let line_start = self.rope.line_to_char(line);
+        let line_end_with_nl = (line_start + self.rope.line(line).len_chars()).min(self.rope.len_chars());
+        if extend {
+            if self.anchor.is_none() {
+                let cur_line = self.cursor_line_col().0;
+                self.anchor = Some(self.rope.line_to_char(cur_line));
+            }
+            self.cursor = line_end_with_nl;
+        } else {
+            self.anchor = Some(line_start);
+            self.cursor = line_end_with_nl;
+        }
+        self.desired_col = None;
+    }
+
+    /// Computes the previous word boundary strictly before `pos` (VS Code / Zed semantics).
+    pub fn prev_word_boundary(&self, pos: usize) -> usize {
+        let mut i = pos.min(self.rope.len_chars());
+        if i == 0 {
+            return 0;
+        }
+        // Step back over a newline cleanly first.
+        if self.rope.char(i - 1) == '\n' {
+            i -= 1;
+            if i > 0 && self.rope.char(i - 1) == '\r' {
+                i -= 1;
+            }
+            return i;
+        }
+        // Skip horizontal whitespace.
+        while i > 0 {
+            let ch = self.rope.char(i - 1);
+            if ch == '\n' || !ch.is_whitespace() {
+                break;
+            }
+            i -= 1;
+        }
+        if i == 0 || self.rope.char(i - 1) == '\n' {
+            return i;
+        }
+        // Skip contiguous run of the same class (Ident or Punct).
+        let cls = classify_word_char(self.rope.char(i - 1));
+        while i > 0 {
+            let ch = self.rope.char(i - 1);
+            if ch == '\n' || classify_word_char(ch) != cls {
+                break;
+            }
+            i -= 1;
+        }
+        i
+    }
+
+    /// Computes the next word boundary strictly after `pos` (VS Code / Zed semantics).
+    pub fn next_word_boundary(&self, pos: usize) -> usize {
+        let len = self.rope.len_chars();
+        let mut i = pos.min(len);
+        if i >= len {
+            return len;
+        }
+        // Step over newline cleanly first.
+        if self.rope.char(i) == '\n' {
+            return i + 1;
+        }
+        let first_cls = classify_word_char(self.rope.char(i));
+        if first_cls != WordClass::Whitespace {
+            // Advance across the current word/punctuation run.
+            while i < len {
+                let ch = self.rope.char(i);
+                if ch == '\n' || classify_word_char(ch) != first_cls {
+                    break;
+                }
+                i += 1;
+            }
+        }
+        // Consume any trailing horizontal whitespace up to the start of the next word.
+        while i < len {
+            let ch = self.rope.char(i);
+            if ch == '\n' || !ch.is_whitespace() {
+                break;
+            }
+            i += 1;
+        }
+        i
+    }
+
+    pub fn move_word_left(&mut self, extend: bool) {
+        let next = self.prev_word_boundary(self.cursor);
+        self.desired_col = None;
+        self.move_cursor_to(next, extend);
+    }
+
+    pub fn move_word_right(&mut self, extend: bool) {
+        let next = self.next_word_boundary(self.cursor);
+        self.desired_col = None;
+        self.move_cursor_to(next, extend);
+    }
+
+    pub fn delete_word_backward(&mut self) {
+        if self.selection_range().is_some() {
+            let _ = self.delete_selection();
+            return;
+        }
+        if self.cursor == 0 {
+            return;
+        }
+        let start = self.prev_word_boundary(self.cursor);
+        if start == self.cursor {
+            return;
+        }
+        self.push_undo();
+        self.rope.remove(start..self.cursor);
+        self.cursor = start;
+        self.anchor = None;
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    pub fn delete_word_forward(&mut self) {
+        if self.selection_range().is_some() {
+            let _ = self.delete_selection();
+            return;
+        }
+        if self.cursor >= self.rope.len_chars() {
+            return;
+        }
+        let end = self.next_word_boundary(self.cursor);
+        if end == self.cursor {
+            return;
+        }
+        self.push_undo();
+        self.rope.remove(self.cursor..end);
+        self.anchor = None;
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    fn push_undo(&mut self) {
+        if self.undo_stack.len() >= MAX_UNDO_STEPS {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(EditSnapshot {
+            text: self.rope.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+        });
+        self.redo_stack.clear();
+    }
+
+    fn remove_selection_inner(&mut self) -> bool {
+        if let Some((start, end)) = self.selection_range() {
+            self.rope.remove(start..end);
+            self.cursor = start;
+            self.anchor = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn delete_selection(&mut self) -> bool {
+        if self.selection_range().is_none() {
+            return false;
+        }
+        self.push_undo();
+        self.remove_selection_inner();
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+        true
+    }
+
+    pub fn insert_str(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let norm = text.replace("\r\n", "\n");
+        self.push_undo();
+        self.remove_selection_inner();
+        let insert_at = self.cursor.min(self.rope.len_chars());
+        self.rope.insert(insert_at, &norm);
+        self.cursor = insert_at + norm.chars().count();
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    /// Inserts a typed character with IDE auto-close brackets/quotes, selection wrapping,
+    /// and closing-delimiter skip-over.
+    pub fn insert_char_smart(&mut self, text: &str) {
+        if text.chars().count() != 1 {
+            self.insert_str(text);
+            return;
+        }
+        let ch = text.chars().next().unwrap();
+        let closing = match ch {
+            '(' => Some(')'),
+            '{' => Some('}'),
+            '[' => Some(']'),
+            '"' => Some('"'),
+            '\'' => Some('\''),
+            _ => None,
+        };
+
+        // Skip over an existing closing delimiter when typing it right before it.
+        if matches!(ch, ')' | '}' | ']' | '"' | '\'') && self.selection_range().is_none() {
+            if self.cursor < self.rope.len_chars() && self.rope.char(self.cursor) == ch {
+                self.cursor += 1;
+                self.desired_col = None;
+                return;
+            }
+        }
+
+        if let Some(close_ch) = closing {
+            if let Some((start, end)) = self.selection_range() {
+                self.push_undo();
+                let selected = self.rope.slice(start..end).to_string();
+                let wrapped = format!("{ch}{selected}{close_ch}");
+                self.rope.remove(start..end);
+                self.rope.insert(start, &wrapped);
+                self.anchor = Some(start + 1);
+                self.cursor = start + 1 + selected.chars().count();
+                self.desired_col = None;
+                self.dirty = true;
+                self.recompute_find_matches();
+                return;
+            }
+            let next_allows_pair = if self.cursor >= self.rope.len_chars() {
+                true
+            } else {
+                let next = self.rope.char(self.cursor);
+                next.is_whitespace() || matches!(next, ')' | '}' | ']' | ',' | ';' | ':')
+            };
+            if next_allows_pair {
+                self.push_undo();
+                let pair = format!("{ch}{close_ch}");
+                self.rope.insert(self.cursor, &pair);
+                self.cursor += 1;
+                self.desired_col = None;
+                self.dirty = true;
+                self.recompute_find_matches();
+                return;
+            }
+        }
+
+        self.insert_str(text);
+    }
+
+    /// Inserts a newline while preserving the current line's leading whitespace
+    /// (plus one extra 4-space indent after `{` in C# or block openers in Lua).
+    pub fn insert_newline_auto_indent(&mut self) {
+        self.push_undo();
+        self.remove_selection_inner();
+        let (line_idx, col) = self.cursor_line_col();
+        let line = self.line_str(line_idx);
+        let mut indent: String = line
+            .chars()
+            .take_while(|ch| *ch == ' ' || *ch == '\t')
+            .collect();
+        let before: String = line.chars().take(col).collect();
+        let after: String = line.chars().skip(col).collect();
+        let trimmed = before.trim_end();
+        let open_block = (self.language == CodeLanguage::CSharp && trimmed.ends_with('{'))
+            || (self.language == CodeLanguage::Lua
+                && (trimmed.ends_with("then")
+                    || trimmed.ends_with("do")
+                    || trimmed.ends_with("else")
+                    || trimmed.ends_with("function()")));
+        let insert_at = self.cursor.min(self.rope.len_chars());
+        if open_block && after.trim_start().starts_with('}') {
+            let inner = format!("\n{indent}    \n{indent}");
+            self.rope.insert(insert_at, &inner);
+            self.cursor = insert_at + 1 + indent.chars().count() + 4;
+        } else {
+            if open_block {
+                indent.push_str("    ");
+            }
+            let insert = format!("\n{indent}");
+            self.rope.insert(insert_at, &insert);
+            self.cursor = insert_at + insert.chars().count();
+        }
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    pub fn backspace(&mut self) {
+        if self.selection_range().is_some() {
+            let _ = self.delete_selection();
+            return;
+        }
+        if self.cursor == 0 {
+            return;
+        }
+        // Delete both halves of an empty auto-closed pair `()`, `{}`, `[]`, `""`, `''`.
+        let prev = self.rope.char(self.cursor - 1);
+        let remove_pair = self.cursor < self.rope.len_chars()
+            && matches!(
+                (prev, self.rope.char(self.cursor)),
+                ('(', ')') | ('{', '}') | ('[', ']') | ('"', '"') | ('\'', '\'')
+            );
+        self.push_undo();
+        let remove_start = self.cursor - 1;
+        let remove_end = if remove_pair {
+            self.cursor + 1
+        } else {
+            self.cursor
+        };
+        self.rope.remove(remove_start..remove_end);
+        self.cursor = remove_start;
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    pub fn delete_forward(&mut self) {
+        if self.selection_range().is_some() {
+            let _ = self.delete_selection();
+            return;
+        }
+        if self.cursor >= self.rope.len_chars() {
+            return;
+        }
+        self.push_undo();
+        self.rope.remove(self.cursor..(self.cursor + 1));
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    fn selected_line_span(&self) -> (usize, usize) {
+        if let Some((s, e)) = self.selection_range() {
+            let l0 = self.rope.char_to_line(s);
+            let mut l1 = self.rope.char_to_line(e);
+            if e > s && self.rope.line_to_char(l1) == e {
+                l1 = l1.saturating_sub(1);
+            }
+            (l0, l1)
+        } else {
+            let l = self.cursor_line_col().0;
+            (l, l)
+        }
+    }
+
+    /// Toggles line comments (`// ` in C#, `-- ` in Lua) across the active/selected lines.
+    pub fn toggle_line_comment(&mut self) {
+        let Some(prefix) = self.language.line_comment_prefix() else {
+            return;
+        };
+        let (start_line, end_line) = self.selected_line_span();
+        let mut all_commented = true;
+        let mut any_non_empty = false;
+        for line_idx in start_line..=end_line {
+            let text = self.line_str(line_idx);
+            let trimmed = text.trim_start();
+            if !trimmed.is_empty() {
+                any_non_empty = true;
+                if !trimmed.starts_with(prefix) {
+                    all_commented = false;
+                    break;
+                }
+            }
+        }
+        if !any_non_empty {
+            return;
+        }
+        let prefix_with_space = format!("{prefix} ");
+        self.push_undo();
+        for line_idx in (start_line..=end_line).rev() {
+            let line_start = self.rope.line_to_char(line_idx);
+            let text = self.line_str(line_idx);
+            let indent_chars = text.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+            let rest: String = text.chars().skip(indent_chars).collect();
+            if rest.is_empty() {
+                continue;
+            }
+            let edit_pos = line_start + indent_chars;
+            if all_commented {
+                let remove_n = if rest.starts_with(&prefix_with_space) {
+                    prefix_with_space.chars().count()
+                } else if rest.starts_with(prefix) {
+                    prefix.chars().count()
+                } else {
+                    0
+                };
+                if remove_n > 0 {
+                    self.rope.remove(edit_pos..(edit_pos + remove_n));
+                    if self.cursor > edit_pos {
+                        self.cursor = self.cursor.saturating_sub(remove_n);
+                    }
+                    if let Some(a) = self.anchor.as_mut() {
+                        if *a > edit_pos {
+                            *a = a.saturating_sub(remove_n);
+                        }
+                    }
+                }
+            } else {
+                let insert_n = prefix_with_space.chars().count();
+                self.rope.insert(edit_pos, &prefix_with_space);
+                if self.cursor >= edit_pos {
+                    self.cursor += insert_n;
+                }
+                if let Some(a) = self.anchor.as_mut() {
+                    if *a >= edit_pos {
+                        *a += insert_n;
+                    }
+                }
+            }
+        }
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    /// Moves the active line or selected line range up (`delta < 0`) or down (`delta > 0`).
+    pub fn move_lines_vertical(&mut self, delta: isize) {
+        let (start_line, end_line) = self.selected_line_span();
+        let count = self.line_count();
+        if (delta < 0 && start_line == 0) || (delta > 0 && end_line + 1 >= count) {
+            return;
+        }
+        let mut lines: Vec<String> = (0..count).map(|i| self.line_str(i)).collect();
+        let had_trailing_nl = self.rope.len_chars() > 0
+            && self.rope.char(self.rope.len_chars() - 1) == '\n';
+        let (_, cur_col) = self.cursor_line_col();
+        let cur_line = self.cursor_line_col().0;
+
+        let new_line_idx = if delta < 0 {
+            let prev = lines.remove(start_line - 1);
+            lines.insert(end_line, prev);
+            cur_line - 1
+        } else {
+            let next = lines.remove(end_line + 1);
+            lines.insert(start_line, next);
+            cur_line + 1
+        };
+
+        self.push_undo();
+        let mut joined = lines.join("\n");
+        if had_trailing_nl && !joined.ends_with('\n') {
+            joined.push('\n');
+        }
+        self.rope = Rope::from_str(&joined);
+        let new_line_start = self.rope.line_to_char(new_line_idx);
+        let new_line_len = self.line_str(new_line_idx).chars().count();
+        if self.selection_range().is_some() {
+            let new_start = if delta < 0 {
+                start_line - 1
+            } else {
+                start_line + 1
+            };
+            let new_end = if delta < 0 {
+                end_line - 1
+            } else {
+                end_line + 1
+            };
+            self.anchor = Some(self.rope.line_to_char(new_start));
+            let (_, e) = self.line_char_range(new_end);
+            self.cursor = e;
+        } else {
+            self.anchor = None;
+            self.cursor = new_line_start + cur_col.min(new_line_len);
+        }
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    /// Duplicates the current line or selected line block immediately below.
+    pub fn duplicate_line(&mut self) {
+        let (start_line, end_line) = self.selected_line_span();
+        let block: String = (start_line..=end_line)
+            .map(|i| self.line_str(i))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (_, end_pos) = self.line_char_range(end_line);
+        let insert = format!("\n{block}");
+        self.push_undo();
+        self.rope.insert(end_pos, &insert);
+        let added = insert.chars().count();
+        self.cursor += added;
+        if let Some(a) = self.anchor.as_mut() {
+            *a += added;
+        }
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    /// Deletes the current line or selected line block.
+    pub fn delete_lines(&mut self) {
+        let (start_line, end_line) = self.selected_line_span();
+        let count = self.line_count();
+        self.push_undo();
+        let rm_start = if start_line == 0 {
+            0
+        } else {
+            self.line_char_range(start_line - 1).1
+        };
+        let mut rm_end = self.rope.line_to_char(end_line) + self.rope.line(end_line).len_chars();
+        if start_line > 0 && end_line + 1 >= count {
+            rm_end = self.rope.len_chars();
+        }
+        let rm_end = rm_end.min(self.rope.len_chars());
+        if rm_end > rm_start {
+            self.rope.remove(rm_start..rm_end);
+        }
+        self.anchor = None;
+        self.cursor = if start_line == 0 {
+            0
+        } else {
+            self.rope.line_to_char(start_line.min(self.line_count().saturating_sub(1)))
+        }
+        .min(self.rope.len_chars());
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    pub fn indent_selection_or_tab(&mut self, dedent: bool) {
+        if !dedent && self.selection_range().is_none() {
+            self.insert_str("    ");
+            return;
+        }
+        let (start_line, end_line) = self.selected_line_span();
+        self.push_undo();
+        for line_idx in (start_line..=end_line).rev() {
+            let line_start = self.rope.line_to_char(line_idx);
+            if dedent {
+                let text = self.line_str(line_idx);
+                let remove_n = if text.starts_with("    ") {
+                    4
+                } else if text.starts_with('\t') {
+                    1
+                } else {
+                    text.chars().take_while(|c| *c == ' ').take(4).count()
+                };
+                if remove_n > 0 {
+                    self.rope.remove(line_start..(line_start + remove_n));
+                    if self.cursor > line_start {
+                        self.cursor = self.cursor.saturating_sub(remove_n);
+                    }
+                    if let Some(a) = self.anchor.as_mut() {
+                        if *a > line_start {
+                            *a = a.saturating_sub(remove_n);
+                        }
+                    }
+                }
+            } else {
+                self.rope.insert(line_start, "    ");
+                if self.cursor >= line_start {
+                    self.cursor += 4;
+                }
+                if let Some(a) = self.anchor.as_mut() {
+                    if *a >= line_start {
+                        *a += 4;
+                    }
+                }
+            }
+        }
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+    }
+
+    pub fn move_horizontal(&mut self, delta: isize, extend: bool) {
+        // When collapsing a selection with Left/Right (without Shift), jump to the
+        // selection start/end like standard editors.
+        if !extend {
+            if let Some((s, e)) = self.selection_range() {
+                self.anchor = None;
+                self.cursor = if delta < 0 { s } else { e };
+                self.desired_col = None;
+                return;
+            }
+        }
+        let next = if delta < 0 {
+            self.cursor.saturating_sub(delta.unsigned_abs())
+        } else {
+            self.cursor.saturating_add(delta as usize)
+        };
+        self.desired_col = None;
+        self.move_cursor_to(next, extend);
+    }
+
+    pub fn move_vertical(&mut self, delta: isize, extend: bool) {
+        let (line, col) = self.cursor_line_col();
+        let target_col = self.desired_col.unwrap_or(col);
+        let target_line = if delta < 0 {
+            line.saturating_sub(delta.unsigned_abs())
+        } else {
+            (line + delta as usize).min(self.line_count().saturating_sub(1))
+        };
+        let (line_start, line_end) = self.line_char_range(target_line);
+        let next = line_start + target_col.min(line_end.saturating_sub(line_start));
+        self.move_cursor_to(next, extend);
+        self.desired_col = Some(target_col);
+    }
+
+    pub fn move_page(&mut self, delta_lines: isize, extend: bool) {
+        self.move_vertical(delta_lines, extend);
+    }
+
+    /// Smart Home: toggles between first non-whitespace char on the line and column 0.
+    pub fn move_home(&mut self, extend: bool) {
+        let (line, col) = self.cursor_line_col();
+        let text = self.line_str(line);
+        let first_non_ws = text.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        let target_col = if col == first_non_ws || first_non_ws == 0 {
+            0
+        } else {
+            first_non_ws
+        };
+        self.set_cursor_line_col(line, target_col, extend);
+    }
+
+    pub fn move_end(&mut self, extend: bool) {
+        let line = self.cursor_line_col().0;
+        let len = self.line_str(line).chars().count();
+        self.set_cursor_line_col(line, len, extend);
+    }
+
+    pub fn move_doc_start(&mut self, extend: bool) {
+        self.desired_col = None;
+        self.move_cursor_to(0, extend);
+    }
+
+    pub fn move_doc_end(&mut self, extend: bool) {
+        self.desired_col = None;
+        self.move_cursor_to(self.rope.len_chars(), extend);
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.redo_stack.push(EditSnapshot {
+            text: self.rope.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+        });
+        self.rope = prev.text;
+        self.cursor = prev.cursor.min(self.rope.len_chars());
+        self.anchor = prev.anchor.map(|a| a.min(self.rope.len_chars()));
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        self.undo_stack.push(EditSnapshot {
+            text: self.rope.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+        });
+        self.rope = next.text;
+        self.cursor = next.cursor.min(self.rope.len_chars());
+        self.anchor = next.anchor.map(|a| a.min(self.rope.len_chars()));
+        self.desired_col = None;
+        self.dirty = true;
+        self.recompute_find_matches();
+        true
+    }
+
+    /// Updates find query and caches all case-insensitive match `(start_char, end_char)` spans.
+    pub fn update_find(&mut self, query: String) {
+        self.find_query = query;
+        self.active_match = 0;
+        self.recompute_find_matches();
+    }
+
+    pub fn recompute_find_matches(&mut self) {
+        self.find_matches.clear();
+        if self.find_query.is_empty() {
+            return;
+        }
+        let haystack = self.rope.to_string().to_ascii_lowercase();
+        let needle = self.find_query.to_ascii_lowercase();
+        let needle_chars = needle.chars().count();
+        let mut search_from = 0usize;
+        while let Some(rel) = haystack[search_from..].find(&needle) {
+            let byte_pos = search_from + rel;
+            let char_start = haystack[..byte_pos].chars().count();
+            self.find_matches
+                .push((char_start, char_start + needle_chars));
+            search_from = byte_pos + needle.len().max(1);
+        }
+        if !self.find_matches.is_empty() {
+            self.active_match %= self.find_matches.len();
+        } else {
+            self.active_match = 0;
+        }
+    }
+
+    pub fn jump_to_match(&mut self, previous: bool) -> Option<usize> {
+        if self.find_matches.is_empty() {
+            return None;
+        }
+        if previous {
+            self.active_match = if self.active_match == 0 {
+                self.find_matches.len() - 1
+            } else {
+                self.active_match - 1
+            };
+        } else {
+            self.active_match = (self.active_match + 1) % self.find_matches.len();
+        }
+        let (s, e) = self.find_matches[self.active_match];
+        self.anchor = Some(s);
+        self.cursor = e;
+        self.desired_col = None;
+        Some(self.rope.char_to_line(s))
+    }
+
+    /// Returns `(probe_bracket_idx, matching_bracket_idx)` for the bracket adjacent to `self.cursor`.
+    pub fn cursor_bracket_pair(&self) -> Option<(usize, usize)> {
+        let len = self.rope.len_chars();
+        if len == 0 {
+            return None;
+        }
+        let probe = if self.cursor < len && is_bracket(self.rope.char(self.cursor)) {
+            self.cursor
+        } else if self.cursor > 0 && is_bracket(self.rope.char(self.cursor - 1)) {
+            self.cursor - 1
+        } else {
+            return None;
+        };
+        let ch = self.rope.char(probe);
+        let (target, dir): (char, isize) = match ch {
+            '{' => ('}', 1),
+            '(' => (')', 1),
+            '[' => (']', 1),
+            '}' => ('{', -1),
+            ')' => ('(', -1),
+            ']' => ('[', -1),
+            _ => return None,
+        };
+        let mut depth = 0i32;
+        let mut i = probe as isize;
+        while i >= 0 && (i as usize) < len {
+            let cur = self.rope.char(i as usize);
+            if cur == ch {
+                depth += 1;
+            } else if cur == target {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((probe, i as usize));
+                }
+            }
+            i += dir;
+        }
+        None
+    }
+
+    /// Finds the matching delimiter character index adjacent to `self.cursor`, if any.
+    pub fn matching_bracket_char_idx(&self) -> Option<usize> {
+        self.cursor_bracket_pair().map(|(_, m)| m)
+    }
+}
+
+fn is_bracket(ch: char) -> bool {
+    matches!(ch, '{' | '}' | '(' | ')' | '[' | ']')
+}
+
+fn style_color(hex: u32) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(c(hex).into()),
+        ..Default::default()
+    }
+}
+
+/// Output of projecting a raw source line into display text + UTF-8-safe highlight
+/// ranges + bidirectional char-to-visual column tables (handles whitespace dots & tabs).
+pub struct DisplayCodeLine {
+    pub text: String,
+    pub highlights: Vec<(Range<usize>, HighlightStyle)>,
+    /// Length = `raw_char_count + 1`; maps raw char column -> visual monospace column.
+    pub char_to_visual_col: Vec<usize>,
+    /// Length = `visual_col_count + 1`; maps visual monospace column -> raw char column.
+    pub visual_to_char_col: Vec<usize>,
+}
+
+/// Computes whether each line starts inside a multi-line block comment (`/* ... */` or `--[[ ... ]]`).
+pub fn compute_block_comment_states(language: CodeLanguage, lines: &[String]) -> Vec<bool> {
+    let mut states = Vec::with_capacity(lines.len());
+    let mut in_comment = false;
+    for line in lines {
+        states.push(in_comment);
+        match language {
+            CodeLanguage::CSharp => {
+                let bytes = line.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if in_comment {
+                        if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                            in_comment = false;
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                    } else {
+                        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                            break;
+                        }
+                        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                            in_comment = true;
+                            i += 2;
+                            continue;
+                        }
+                        if bytes[i] == b'"' || bytes[i] == b'\'' {
+                            let q = bytes[i];
+                            i += 1;
+                            while i < bytes.len() {
+                                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                                    i += 2;
+                                    continue;
+                                }
+                                if bytes[i] == q {
+                                    i += 1;
+                                    break;
+                                }
+                                i += 1;
+                            }
+                            continue;
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            CodeLanguage::Lua => {
+                let bytes = line.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if in_comment {
+                        if bytes[i] == b']' && i + 1 < bytes.len() && bytes[i + 1] == b']' {
+                            in_comment = false;
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                    } else {
+                        if i + 3 < bytes.len()
+                            && &bytes[i..i + 4] == b"--[["
+                        {
+                            in_comment = true;
+                            i += 4;
+                            continue;
+                        }
+                        if bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+                            break;
+                        }
+                        if bytes[i] == b'"' || bytes[i] == b'\'' {
+                            let q = bytes[i];
+                            i += 1;
+                            while i < bytes.len() {
+                                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                                    i += 2;
+                                    continue;
+                                }
+                                if bytes[i] == q {
+                                    i += 1;
+                                    break;
+                                }
+                                i += 1;
+                            }
+                            continue;
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            CodeLanguage::PlainText => {}
+        }
+    }
+    states
+}
+
+/// Computes syntax highlight byte ranges for one line (single-line convenience wrapper).
+pub fn highlight_line(language: CodeLanguage, line: &str) -> Vec<(Range<usize>, HighlightStyle)> {
+    highlight_line_with_state(language, line, false)
+}
+
+/// Computes syntax highlight byte ranges respecting multi-line block comment entry state.
+pub fn highlight_line_with_state(
+    language: CodeLanguage,
+    line: &str,
+    starts_in_block_comment: bool,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    match language {
+        CodeLanguage::CSharp => highlight_csharp_line_state(line, starts_in_block_comment),
+        CodeLanguage::Lua => highlight_lua_line_state(line, starts_in_block_comment),
+        CodeLanguage::PlainText => Vec::new(),
+    }
+}
+
+/// Transforms a raw line into a display string (with optional `·` space dots and `→` tab arrows)
+/// and remaps syntax + whitespace highlight ranges onto valid sorted non-overlapping UTF-8 spans.
+pub fn build_display_line(
+    language: CodeLanguage,
+    raw_line: &str,
+    starts_in_block_comment: bool,
+    show_whitespace: bool,
+    tab_size: usize,
+) -> DisplayCodeLine {
+    let tab_w = tab_size.max(1);
+    if raw_line.is_empty() {
+        return DisplayCodeLine {
+            text: " ".to_string(),
+            highlights: Vec::new(),
+            char_to_visual_col: vec![0],
+            visual_to_char_col: vec![0],
+        };
+    }
+
+    let raw_highlights = highlight_line_with_state(language, raw_line, starts_in_block_comment);
+    let mut text = String::with_capacity(raw_line.len() + 16);
+    let mut orig_byte_to_disp = vec![0usize; raw_line.len() + 1];
+    let mut ws_ranges: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    let mut char_to_visual_col = Vec::with_capacity(raw_line.chars().count() + 1);
+    let mut visual_to_char_col = Vec::with_capacity(raw_line.len() + 1);
+    let mut vis_col = 0usize;
+
+    let ws_style = style_color(CODE_WHITESPACE);
+    for (char_idx, (orig_byte, ch)) in raw_line.char_indices().enumerate() {
+        let disp_start = text.len();
+        orig_byte_to_disp[orig_byte] = disp_start;
+        char_to_visual_col.push(vis_col);
+        match ch {
+            ' ' => {
+                if show_whitespace {
+                    text.push('·');
+                    ws_ranges.push((disp_start..text.len(), ws_style));
+                } else {
+                    text.push(' ');
+                }
+                visual_to_char_col.push(char_idx);
+                vis_col += 1;
+            }
+            '\t' => {
+                let width = tab_w - (vis_col % tab_w);
+                if show_whitespace {
+                    text.push('→');
+                    ws_ranges.push((disp_start..text.len(), ws_style));
+                    for _ in 1..width {
+                        text.push(' ');
+                    }
+                } else {
+                    for _ in 0..width {
+                        text.push(' ');
+                    }
+                }
+                for _ in 0..width {
+                    visual_to_char_col.push(char_idx);
+                }
+                vis_col += width;
+            }
+            other => {
+                text.push(other);
+                let disp_end = text.len();
+                for b in 1..other.len_utf8() {
+                    orig_byte_to_disp[orig_byte + b] = disp_end;
+                }
+                visual_to_char_col.push(char_idx);
+                vis_col += 1;
+            }
+        }
+    }
+    orig_byte_to_disp[raw_line.len()] = text.len();
+    let total_chars = char_to_visual_col.len();
+    char_to_visual_col.push(vis_col);
+    visual_to_char_col.push(total_chars);
+
+    // Remap syntax ranges onto display byte offsets.
+    let mut mapped_syntax: Vec<(Range<usize>, HighlightStyle)> = raw_highlights
+        .into_iter()
+        .filter_map(|(r, st)| {
+            let s = orig_byte_to_disp[r.start.min(raw_line.len())];
+            let e = orig_byte_to_disp[r.end.min(raw_line.len())];
+            (s < e).then_some((s..e, st))
+        })
+        .collect();
+
+    // Merge syntax and whitespace dot ranges into strictly sorted non-overlapping spans.
+    // Whitespace dots take precedence so leading/inner spaces remain subtly tinted even inside comments/strings.
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> =
+        Vec::with_capacity(mapped_syntax.len() + ws_ranges.len());
+    mapped_syntax.sort_by_key(|(r, _)| (r.start, r.end));
+    let mut ws_idx = 0usize;
+    for (syn_r, syn_st) in mapped_syntax {
+        let mut cur = syn_r.start;
+        while ws_idx < ws_ranges.len() && ws_ranges[ws_idx].0.end <= cur {
+            highlights.push(ws_ranges[ws_idx].clone());
+            ws_idx += 1;
+        }
+        while ws_idx < ws_ranges.len() && ws_ranges[ws_idx].0.start < syn_r.end {
+            let (ws_r, ws_st) = &ws_ranges[ws_idx];
+            if ws_r.start > cur {
+                highlights.push((cur..ws_r.start, syn_st));
+            }
+            highlights.push((ws_r.clone(), *ws_st));
+            cur = ws_r.end;
+            ws_idx += 1;
+        }
+        if cur < syn_r.end {
+            highlights.push((cur..syn_r.end, syn_st));
+        }
+    }
+    while ws_idx < ws_ranges.len() {
+        highlights.push(ws_ranges[ws_idx].clone());
+        ws_idx += 1;
+    }
+
+    // Clamp & ensure monotonic non-overlapping invariant for GPUI StyledText.
+    let mut clean = Vec::with_capacity(highlights.len());
+    let mut last_end = 0usize;
+    for (r, st) in highlights {
+        let s = r.start.max(last_end);
+        let e = r.end.min(text.len());
+        if s < e && text.is_char_boundary(s) && text.is_char_boundary(e) {
+            clean.push((s..e, st));
+            last_end = e;
+        }
+    }
+
+    DisplayCodeLine {
+        text,
+        highlights: clean,
+        char_to_visual_col,
+        visual_to_char_col,
+    }
+}
+
+const CSHARP_KEYWORDS: &[&str] = &[
+    "abstract", "as", "async", "await", "base", "bool", "break", "byte", "case", "catch", "char",
+    "checked", "class", "const", "continue", "decimal", "default", "delegate", "do", "double",
+    "else", "enum", "event", "explicit", "extern", "false", "finally", "fixed", "float", "for",
+    "foreach", "get", "goto", "if", "implicit", "in", "int", "interface", "internal", "is", "lock",
+    "long", "namespace", "new", "null", "object", "operator", "out", "override", "params",
+    "partial", "private", "protected", "public", "readonly", "record", "ref", "return", "sbyte",
+    "sealed", "set", "short", "sizeof", "stackalloc", "static", "string", "struct", "switch",
+    "this", "throw", "true", "try", "typeof", "uint", "ulong", "unchecked", "unsafe", "ushort",
+    "using", "var", "virtual", "void", "volatile", "where", "while",
+];
+
+const CSHARP_TYPES: &[&str] = &[
+    "Entity",
+    "Transform",
+    "Vector2",
+    "Vector3",
+    "Vector4",
+    "Quaternion",
+    "Color",
+    "Rigidbody",
+    "Collider",
+    "Camera",
+    "AudioSource",
+    "Input",
+    "Time",
+    "Debug",
+    "Mathf",
+    "Scene",
+    "AssetHandle",
+    "SerializeField",
+    "UISlider",
+    "Header",
+    "Tooltip",
+    "Range",
+    "List",
+    "Dictionary",
+    "String",
+    "Action",
+    "Func",
+    "Task",
+];
+
+const LUA_KEYWORDS: &[&str] = &[
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
+    "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+];
+
+const LUA_BUILTINS: &[&str] = &[
+    "Ignite", "math", "string", "table", "pairs", "ipairs", "print", "tostring", "tonumber",
+    "type", "require", "assert", "error", "pcall", "xpcall", "setmetatable", "getmetatable",
+    "self", "script",
+];
+
+/// Fast single-line C# lexer returning GPUI `HighlightStyle` byte ranges.
+pub fn highlight_csharp_line(line: &str) -> Vec<(Range<usize>, HighlightStyle)> {
+    highlight_csharp_line_state(line, false)
+}
+
+fn highlight_csharp_line_state(
+    line: &str,
+    starts_in_block_comment: bool,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    if starts_in_block_comment {
+        if let Some(rel_end) = line.find("*/") {
+            let end = rel_end + 2;
+            out.push((0..end, style_color(SYNTAX_COMMENT)));
+            i = end;
+        } else {
+            out.push((0..len, style_color(SYNTAX_COMMENT)));
+            return out;
+        }
+    } else {
+        let trimmed_start = line.len() - line.trim_start().len();
+        if line[trimmed_start..].starts_with('#') {
+            out.push((trimmed_start..len, style_color(SYNTAX_DIRECTIVE)));
+            return out;
+        }
+    }
+
+    while i < len {
+        let b = bytes[i];
+        // Line comment (`//` or XML doc `///`)
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            out.push((i..len, style_color(SYNTAX_COMMENT)));
+            break;
+        }
+        // Block comment (`/* ... */`)
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            let start = i;
+            if let Some(rel_end) = line[i + 2..].find("*/") {
+                let end = i + 2 + rel_end + 2;
+                out.push((start..end, style_color(SYNTAX_COMMENT)));
+                i = end;
+                continue;
+            } else {
+                out.push((start..len, style_color(SYNTAX_COMMENT)));
+                break;
+            }
+        }
+        // Verbatim / interpolated / regular string literal
+        if b == b'"'
+            || (b == b'$' && i + 1 < len && bytes[i + 1] == b'"')
+            || (b == b'@' && i + 1 < len && bytes[i + 1] == b'"')
+        {
+            let start = i;
+            if b != b'"' {
+                i += 1;
+            }
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push((start..i, style_color(SYNTAX_STRING)));
+            continue;
+        }
+        // Char literal
+        if b == b'\'' {
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push((start..i, style_color(SYNTAX_STRING)));
+            continue;
+        }
+        // Attribute `[SerializeField]` / `[UISlider(...)]`
+        if b == b'[' {
+            let before = line[..i].trim();
+            if before.is_empty() || before.ends_with(']') {
+                if let Some(rel_end) = line[i..].find(']') {
+                    let end = i + rel_end + 1;
+                    out.push((i..end, style_color(SYNTAX_ATTRIBUTE)));
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        // Numbers
+        if b.is_ascii_digit() {
+            let start = i;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            out.push((start..i, style_color(SYNTAX_NUMBER)));
+            continue;
+        }
+        // Identifiers / keywords / types
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &line[start..i];
+            if CSHARP_KEYWORDS.contains(&word) {
+                out.push((start..i, style_color(SYNTAX_KEYWORD)));
+            } else if CSHARP_TYPES.contains(&word) {
+                out.push((start..i, style_color(SYNTAX_TYPE)));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Fast single-line Lua 5.4 lexer returning GPUI `HighlightStyle` byte ranges.
+pub fn highlight_lua_line(line: &str) -> Vec<(Range<usize>, HighlightStyle)> {
+    highlight_lua_line_state(line, false)
+}
+
+fn highlight_lua_line_state(
+    line: &str,
+    starts_in_block_comment: bool,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    if starts_in_block_comment {
+        if let Some(rel_end) = line.find("]]") {
+            let end = rel_end + 2;
+            out.push((0..end, style_color(SYNTAX_COMMENT)));
+            i = end;
+        } else {
+            out.push((0..len, style_color(SYNTAX_COMMENT)));
+            return out;
+        }
+    }
+
+    while i < len {
+        let b = bytes[i];
+        // Block comment (`--[[ ... ]]`)
+        if i + 3 < len && &bytes[i..i + 4] == b"--[[" {
+            let start = i;
+            if let Some(rel_end) = line[i + 4..].find("]]") {
+                let end = i + 4 + rel_end + 2;
+                out.push((start..end, style_color(SYNTAX_COMMENT)));
+                i = end;
+                continue;
+            } else {
+                out.push((start..len, style_color(SYNTAX_COMMENT)));
+                break;
+            }
+        }
+        // Line comment (`--`)
+        if b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+            out.push((i..len, style_color(SYNTAX_COMMENT)));
+            break;
+        }
+        // Strings (`'...'`, `"..."`)
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push((start..i, style_color(SYNTAX_STRING)));
+            continue;
+        }
+        // Numbers
+        if b.is_ascii_digit() {
+            let start = i;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            out.push((start..i, style_color(SYNTAX_NUMBER)));
+            continue;
+        }
+        // Identifiers / keywords / builtins
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &line[start..i];
+            if LUA_KEYWORDS.contains(&word) {
+                out.push((start..i, style_color(SYNTAX_KEYWORD)));
+            } else if LUA_BUILTINS.contains(&word) {
+                out.push((start..i, style_color(SYNTAX_TYPE)));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_document_edit_undo_redo_and_auto_indent() {
+        let mut doc = CodeDocument::from_text(
+            PathBuf::from("Player.cs"),
+            "public class Player {\n}",
+        );
+        assert_eq!(doc.language, CodeLanguage::CSharp);
+        doc.set_cursor_line_col(0, 21, false);
+        doc.insert_newline_auto_indent();
+        assert_eq!(doc.line_str(1), "    ");
+        assert!(doc.dirty);
+
+        doc.insert_str("int hp = 100;");
+        assert!(doc.text().contains("    int hp = 100;"));
+        assert!(doc.undo());
+        assert!(!doc.text().contains("int hp"));
+        assert!(doc.redo());
+        assert!(doc.text().contains("int hp = 100;"));
+    }
+
+    #[test]
+    fn code_document_find_and_bracket_match() {
+        let mut doc = CodeDocument::from_text(
+            PathBuf::from("Test.lua"),
+            "local speed = 5\nlocal max_speed = speed * 2",
+        );
+        doc.update_find("speed".to_string());
+        assert_eq!(doc.find_matches.len(), 3);
+        let first_line = doc.jump_to_match(false);
+        assert!(first_line.is_some());
+
+        let cs = CodeDocument::from_text(PathBuf::from("A.cs"), "void Foo() { return; }");
+        assert_eq!(cs.matching_bracket_char_idx(), None);
+        let mut cs2 = cs;
+        cs2.cursor = 11; // '{'
+        assert_eq!(cs2.cursor_bracket_pair(), Some((11, 21)));
+    }
+
+    #[test]
+    fn code_document_word_navigation_selection_and_deletion() {
+        let mut doc = CodeDocument::from_text(
+            PathBuf::from("Move.cs"),
+            "public void Move(Vector3 dir)\n{\n    speed += 1;\n}",
+        );
+        doc.move_word_right(true);
+        assert_eq!(doc.selected_text(), "public ");
+        doc.move_word_right(true);
+        assert_eq!(doc.selected_text(), "public void ");
+        doc.move_word_left(true);
+        assert_eq!(doc.selected_text(), "public ");
+        doc.move_word_right(false);
+        assert_eq!(doc.selected_text(), "");
+        doc.delete_word_backward();
+        assert!(doc.text().starts_with("public Move"));
+        doc.delete_word_forward();
+        assert!(doc.text().starts_with("public ("));
+    }
+
+    #[test]
+    fn code_document_line_ops_comment_and_smart_pairs() {
+        let mut cs = CodeDocument::from_text(PathBuf::from("Ops.cs"), "    int a = 1;\n    int b = 2;");
+        cs.select_all();
+        cs.toggle_line_comment();
+        assert_eq!(cs.line_str(0), "    // int a = 1;");
+        assert_eq!(cs.line_str(1), "    // int b = 2;");
+        cs.toggle_line_comment();
+        assert_eq!(cs.line_str(0), "    int a = 1;");
+
+        let mut lua = CodeDocument::from_text(PathBuf::from("Ops.lua"), "local x = 1\nlocal y = 2");
+        lua.set_cursor_line_col(1, 0, false);
+        lua.move_lines_vertical(-1);
+        assert_eq!(lua.line_str(0), "local y = 2");
+        assert_eq!(lua.line_str(1), "local x = 1");
+
+        lua.set_cursor_line_col(0, 0, false);
+        lua.duplicate_line();
+        assert_eq!(lua.line_count(), 3);
+        assert_eq!(lua.line_str(1), "local y = 2");
+
+        lua.set_cursor_line_col(0, 6, false); // on 'y'
+        lua.select_word_at(0, 6);
+        assert_eq!(lua.selected_text(), "y");
+
+        // Smart home toggles between indent column and 0.
+        cs.set_cursor_line_col(0, 10, false);
+        cs.move_home(false);
+        assert_eq!(cs.cursor_line_col(), (0, 4));
+        cs.move_home(false);
+        assert_eq!(cs.cursor_line_col(), (0, 0));
+
+        // Smart bracket pair + backspace cleanup.
+        let mut p = CodeDocument::from_text(PathBuf::from("Pair.cs"), "");
+        p.insert_char_smart("(");
+        assert_eq!(p.text(), "()");
+        assert_eq!(p.cursor, 1);
+        p.backspace();
+        assert_eq!(p.text(), "");
+    }
+
+    #[test]
+    fn build_display_line_renders_whitespace_dots_and_valid_utf8_highlights() {
+        let disp = build_display_line(
+            CodeLanguage::CSharp,
+            "\tpublic int x = 1; // hi",
+            false,
+            true,
+            4,
+        );
+        assert!(disp.text.starts_with("→   public·int·x·=·1;·//·hi"));
+        assert_eq!(disp.char_to_visual_col[0], 0);
+        assert_eq!(disp.char_to_visual_col[1], 4);
+        assert_eq!(disp.visual_to_char_col[4], 1);
+        let mut prev_end = 0usize;
+        for (r, _) in &disp.highlights {
+            assert!(r.start >= prev_end);
+            assert!(r.start < r.end);
+            assert!(disp.text.is_char_boundary(r.start));
+            assert!(disp.text.is_char_boundary(r.end));
+            prev_end = r.end;
+        }
+    }
+
+    #[test]
+    fn syntax_highlighters_detect_csharp_and_lua_tokens() {
+        let cs_attr = highlight_csharp_line("[SerializeField]");
+        assert_eq!(cs_attr.len(), 1);
+        assert_eq!(cs_attr[0].1.color, Some(c(SYNTAX_ATTRIBUTE).into()));
+
+        let cs_line = highlight_csharp_line("public Vector3 speed = 1.5f; // move");
+        assert!(cs_line.iter().any(|(_, s)| s.color == Some(c(SYNTAX_KEYWORD).into())));
+        assert!(cs_line.iter().any(|(_, s)| s.color == Some(c(SYNTAX_TYPE).into())));
+        assert!(cs_line.iter().any(|(_, s)| s.color == Some(c(SYNTAX_NUMBER).into())));
+        assert!(cs_line.iter().any(|(_, s)| s.color == Some(c(SYNTAX_COMMENT).into())));
+
+        let lua_line = highlight_lua_line("local msg = \"hi\" -- comment");
+        assert!(lua_line.iter().any(|(_, s)| s.color == Some(c(SYNTAX_KEYWORD).into())));
+        assert!(lua_line.iter().any(|(_, s)| s.color == Some(c(SYNTAX_STRING).into())));
+        assert!(lua_line.iter().any(|(_, s)| s.color == Some(c(SYNTAX_COMMENT).into())));
+
+        let cs_block = compute_block_comment_states(
+            CodeLanguage::CSharp,
+            &["/* start".into(), "still comment".into(), "end */ int x;".into(), "int y;".into()],
+        );
+        assert_eq!(cs_block, vec![false, true, true, false]);
+    }
+}

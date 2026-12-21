@@ -499,7 +499,7 @@ pub fn render_asset_importer_modal(
                                             "generateLODs": o.generate_lods,
                                             "lodCount": o.lod_count,
                                         });
-                                        let ok = eng_imp.borrow().import_mesh_file(
+                                        let ok = eng_imp.borrow().import_mesh_file_async(
                                             &src_p.to_string_lossy(),
                                             &dst_str,
                                             &payload,

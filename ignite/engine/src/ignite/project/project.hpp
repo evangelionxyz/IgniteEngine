@@ -88,6 +88,7 @@ namespace ignite
         void SetActiveScene(const Ref<Scene> &scene);
         void SetDefaultScene(AssetHandle handle);
         bool BuildSolution(bool forceRebuild = false) const;
+        bool BuildSolutionWithLog(bool forceRebuild, std::string &outLog) const;
 
         void CreateCSharpScript(const std::filesystem::path &filepath);
         void CreateLuaScript(const std::filesystem::path &filepath);
@@ -148,6 +149,18 @@ namespace ignite
         static void SetActive(const Ref<Project> &project);
         static Ref<Project> New(const std::string &name, const std::filesystem::path &parentDirectory);
         static Ref<Project> Open(const std::filesystem::path &filepath);
+        static bool ParseProjectInfo(const std::filesystem::path &filepath, ProjectInfo &outInfo);
+        static Ref<Project> LoadProjectCoreOnWorker(
+            const ProjectInfo &info,
+            Ref<Scene> &outLoadedScene,
+            std::filesystem::path &outScenePath,
+            AssetHandle &outSceneHandle);
+        static Ref<Project> CreateProjectCoreOnWorker(
+            const std::string &name,
+            const std::filesystem::path &parentDirectory,
+            Ref<Scene> &outLoadedScene,
+            std::filesystem::path &outScenePath,
+            AssetHandle &outSceneHandle);
         static bool SaveActive();
         static void CloseActive();
 

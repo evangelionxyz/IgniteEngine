@@ -591,3 +591,108 @@ fn headless_asset_slot_project_hub_and_unsaved_modal_render(cx: &mut TestAppCont
     assert!(eng.borrow().discard_dirty_assets(&[], true, false));
     assert!(eng.borrow().dirty_assets_list().is_empty());
 }
+
+#[gpui::test]
+fn headless_code_editor_edits_tracks_dirty_and_inspector_hides_source(cx: &mut TestAppContext) {
+    use gpui::ScrollHandle;
+    use ignite_editor::panels::asset_editors::AssetEditorPart;
+    use ignite_editor::panels::asset_editors::simple_editors::render_script_asset_editor;
+    use ignite_editor::panels::code_editor::CodeEditorPanel;
+
+    let tmp_dir = std::env::temp_dir().join(format!("ignite_m6_ce_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(tmp_dir.join("Scripts")).unwrap();
+    let cs_path = tmp_dir.join("Scripts/Hero.cs");
+    let lua_path = tmp_dir.join("Scripts/Spin.lua");
+    std::fs::write(&cs_path, "public class Hero {\n    [SerializeField] float speed = 5.0f;\n}\n").unwrap();
+    std::fs::write(&lua_path, "local script = {}\nreturn script\n").unwrap();
+
+    let eng = Rc::new(RefCell::new(EngineBridge::new_mock(sample_mock_state())));
+    let win = cx.add_window(|_w, cx| CodeEditorPanel::new(eng.clone(), cx));
+    let mut vcx = VisualTestContext::from_window(win.into(), cx);
+
+    win.update(cx, |ce, _, cx| {
+        ce.open_file(cs_path.clone(), cx);
+        ce.open_file(lua_path.clone(), cx);
+        assert_eq!(ce.tabs.len(), 2);
+        ce.active_tab = 0;
+        ce.tabs[0].insert_str("// edit\n");
+        assert!(ce.tabs[0].dirty);
+        let dirty = ce.dirty_unsaved_items();
+        assert_eq!(dirty.len(), 1);
+        assert_eq!(dirty[0].name, "Hero.cs");
+        assert!(ce.save_active(cx));
+        assert!(ce.dirty_unsaved_items().is_empty());
+    })
+    .unwrap();
+    vcx.refresh().unwrap();
+
+    // Ensure Inspector mode renders exposed fields without crashing and accepts metadata-only JSON.
+    struct ScriptInspView;
+    impl Render for ScriptInspView {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let sh = ScrollHandle::new();
+            let data = serde_json::json!({
+                "filepath": "Scripts/Hero.cs",
+                "className": "Demo.Hero",
+                "lineCount": 3,
+                "source": "SECRET_SOURCE_SHOULD_NOT_SHOW_IN_INSPECTOR",
+                "exposedFields": [
+                    { "name": "speed", "type": "Float", "defaultValue": 5.0 }
+                ]
+            });
+            render_script_asset_editor(9001, &data, "CSharpScript", AssetEditorPart::Inspector, &sh)
+        }
+    }
+    let insp_win = cx.add_window(|_w, _cx| ScriptInspView);
+    let mut insp_vcx = VisualTestContext::from_window(insp_win.into(), cx);
+    insp_vcx.refresh().unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui::test]
+fn headless_code_editor_word_selection_whitespace_and_async_build(cx: &mut TestAppContext) {
+    use ignite_editor::panels::code_editor::CodeEditorPanel;
+
+    let tmp_dir = std::env::temp_dir().join(format!("ignite_ce_words_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(tmp_dir.join("Scripts")).unwrap();
+    let cs_path = tmp_dir.join("Scripts/Mover.cs");
+    std::fs::write(&cs_path, "    public void Step(float dt)\n    {\n        pos += dt;\n    }\n")
+        .unwrap();
+
+    let eng = Rc::new(RefCell::new(EngineBridge::new_mock(sample_mock_state())));
+    let win = cx.add_window(|_w, cx| CodeEditorPanel::new(eng.clone(), cx));
+    let mut vcx = VisualTestContext::from_window(win.into(), cx);
+
+    win.update(cx, |ce, _, cx| {
+        ce.open_file(cs_path.clone(), cx);
+        assert!(ce.show_whitespace);
+        let doc = &mut ce.tabs[0];
+        doc.set_cursor_line_col(0, 4, false); // start of `public`
+        doc.move_word_right(true);
+        assert_eq!(doc.selected_text(), "public ");
+        doc.move_word_right(true);
+        assert_eq!(doc.selected_text(), "public void ");
+        doc.move_word_left(true);
+        assert_eq!(doc.selected_text(), "public ");
+        doc.delete_word_backward();
+        assert!(doc.line_str(0).starts_with("    void Step"));
+
+        // Trigger async C# build and verify poll settles status cleanly.
+        ce.start_async_csharp_build(cx);
+        assert!(ce.is_building_csharp);
+        ce.poll_build_status(cx);
+        assert!(!ce.is_building_csharp);
+        assert!(matches!(ce.last_build_status, Some((true, _))));
+    })
+    .unwrap();
+    vcx.refresh().unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

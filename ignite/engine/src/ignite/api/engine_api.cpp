@@ -53,6 +53,10 @@
 
 #include "native_embedded_app.h"
 #include "editor_host_layer.h"
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 #include <glm/glm.hpp>
 #include <glm/gtx/quaternion.hpp>
@@ -79,6 +83,69 @@ static std::string s_RedoNameBuffer;
 static std::string s_JsonResultBuffer;
 static std::string s_PrefabPathBuffer;
 static thread_local std::string s_LastErrorBuffer;
+
+// Shared state for asynchronous C# builds and project open/create jobs.
+struct AsyncScriptBuildState
+{
+    std::mutex mutex;
+    int32_t state = 0; // 0=idle, 1=building, 2=succeeded, 3=failed
+    uint64_t revision = 0;
+    std::string summary;
+    std::string fullLog;
+};
+static AsyncScriptBuildState s_AsyncScriptBuild;
+
+struct AsyncProjectOpState
+{
+    std::mutex mutex;
+    int32_t state = 0;  // 0=idle, 1=running, 2=succeeded, 3=failed
+    int32_t opKind = 0; // 0=none, 1=open, 2=create
+    uint64_t revision = 0;
+    std::string projectPath;
+    std::string status;
+    std::string error;
+};
+static AsyncProjectOpState s_AsyncProjectOp;
+
+static void CopyFixedString(char *dst, size_t dstSize, std::string_view src)
+{
+    if (!dst || dstSize == 0)
+        return;
+    const size_t n = std::min(src.size(), dstSize - 1);
+    if (n > 0)
+        std::memcpy(dst, src.data(), n);
+    dst[n] = '\0';
+}
+
+static std::string SummarizeBuildLog(std::string_view log, bool ok)
+{
+    if (ok)
+        return "C# build succeeded";
+    size_t pos = 0;
+    std::string_view firstNonEmpty;
+    while (pos < log.size())
+    {
+        size_t end = log.find('\n', pos);
+        if (end == std::string_view::npos)
+            end = log.size();
+        std::string_view line = log.substr(pos, end - pos);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+            line.remove_suffix(1);
+        while (!line.empty() && line.front() == ' ')
+            line.remove_prefix(1);
+        if (!line.empty())
+        {
+            if (line.find("error ") != std::string_view::npos)
+                return std::string(line.substr(0, 120));
+            if (firstNonEmpty.empty())
+                firstNonEmpty = line;
+        }
+        pos = end + 1;
+    }
+    if (!firstNonEmpty.empty())
+        return std::string(firstNonEmpty.substr(0, 120));
+    return "C# build failed (see Console)";
+}
 
 static void SetLastError(std::string_view message)
 {
@@ -394,6 +461,214 @@ IGN_API bool Ignite_Project_Open(const char *filepath)
     {
         s_EmbeddedApp->GetEditorHostLayer()->OnOpenProject();
     }
+    return true;
+}
+
+IGN_API bool Ignite_Project_NewAsync(const char *name, const char *parentDirectory)
+{
+    ClearLastError();
+    if (!name || !*name || !parentDirectory || !*parentDirectory)
+    {
+        SetLastError("Project name and parent directory are required.");
+        return false;
+    }
+
+    std::string nameError;
+    if (!ignite::validation::ValidateProjectName(name, &nameError))
+    {
+        SetLastError(nameError);
+        return false;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path parentPath(parentDirectory);
+    if (!std::filesystem::exists(parentPath, ec) || !std::filesystem::is_directory(parentPath, ec))
+    {
+        SetLastError("Parent directory does not exist.");
+        return false;
+    }
+    const std::filesystem::path targetDir = parentPath / name;
+    if (std::filesystem::exists(targetDir, ec))
+    {
+        SetLastError("Project directory already exists.");
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(s_AsyncProjectOp.mutex);
+        if (s_AsyncProjectOp.state == 1)
+        {
+            SetLastError("Another project operation is already in progress.");
+            return false;
+        }
+        s_AsyncProjectOp.state = 1;
+        s_AsyncProjectOp.opKind = 2;
+        s_AsyncProjectOp.revision++;
+        s_AsyncProjectOp.projectPath = (targetDir / (std::string(name) + ".ixproj")).generic_string();
+        s_AsyncProjectOp.status = "Preparing project directory...";
+        s_AsyncProjectOp.error.clear();
+    }
+
+    // Tear down any active project on the main thread before worker creation begins.
+    if (s_EmbeddedApp)
+    {
+        s_EmbeddedApp->ProjectClose();
+    }
+    ignite::Project::CloseActive();
+
+    const std::string nameStr(name);
+    const std::string parentStr(parentDirectory);
+    ignite::AssetWorker::SubmitJob("Creating project...", [nameStr, parentStr]()
+    {
+        Ref<ignite::Scene> preloadedScene;
+        std::filesystem::path scenePath;
+        ignite::AssetHandle sceneHandle(0);
+        Ref<ignite::Project> project = ignite::Project::CreateProjectCoreOnWorker(
+            nameStr, parentStr, preloadedScene, scenePath, sceneHandle);
+        if (!project)
+        {
+            std::lock_guard<std::mutex> lock(s_AsyncProjectOp.mutex);
+            s_AsyncProjectOp.state = 3;
+            s_AsyncProjectOp.revision++;
+            s_AsyncProjectOp.error = "Failed to create project. Check Console log for details.";
+            ignite::AssetWorker::ReportStatus("Ready", 1.0f);
+            return;
+        }
+
+        ignite::Application::SubmitToMainThread([project, preloadedScene, scenePath, sceneHandle]()
+        {
+            ignite::Project::SetActive(project);
+            project->InitScriptEngine();
+            if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+            {
+                s_EmbeddedApp->GetEditorHostLayer()->OnOpenProjectWithScene(
+                    project, preloadedScene, scenePath, sceneHandle);
+            }
+            {
+                std::lock_guard<std::mutex> lock(s_AsyncProjectOp.mutex);
+                s_AsyncProjectOp.state = 2;
+                s_AsyncProjectOp.revision++;
+                s_AsyncProjectOp.projectPath = project->GetFilepath().generic_string();
+                s_AsyncProjectOp.status = "Project created";
+                s_AsyncProjectOp.error.clear();
+            }
+            ignite::AssetWorker::ReportStatus("Ready", 1.0f);
+        });
+    });
+    return true;
+}
+
+IGN_API bool Ignite_Project_OpenAsync(const char *filepath)
+{
+    ClearLastError();
+    if (!filepath || !*filepath)
+    {
+        SetLastError("Project filepath is empty.");
+        return false;
+    }
+
+    const std::filesystem::path projectPath(filepath);
+    if (!ignite::validation::HasAllowedExtension(projectPath, { ".ixproj" }))
+    {
+        SetLastError("Invalid project file extension. Expected .ixproj.");
+        return false;
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::exists(projectPath, ec) || !std::filesystem::is_regular_file(projectPath, ec))
+    {
+        SetLastError("Project file does not exist.");
+        return false;
+    }
+
+    ignite::ProjectInfo info;
+    if (!ignite::Project::ParseProjectInfo(projectPath, info))
+    {
+        SetLastError("Invalid or incomplete .ixproj file.");
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(s_AsyncProjectOp.mutex);
+        if (s_AsyncProjectOp.state == 1)
+        {
+            SetLastError("Another project operation is already in progress.");
+            return false;
+        }
+        s_AsyncProjectOp.state = 1;
+        s_AsyncProjectOp.opKind = 1;
+        s_AsyncProjectOp.revision++;
+        s_AsyncProjectOp.projectPath = projectPath.generic_string();
+        s_AsyncProjectOp.status = "Closing previous project...";
+        s_AsyncProjectOp.error.clear();
+    }
+
+    // Close active GPU scene/project cleanly on the main thread before starting worker I/O.
+    if (s_EmbeddedApp)
+    {
+        s_EmbeddedApp->ProjectClose();
+    }
+    ignite::Project::CloseActive();
+
+    ignite::AssetWorker::SubmitJob("Opening project...", [info = std::move(info)]()
+    {
+        Ref<ignite::Scene> preloadedScene;
+        std::filesystem::path scenePath;
+        ignite::AssetHandle sceneHandle(0);
+        Ref<ignite::Project> project = ignite::Project::LoadProjectCoreOnWorker(
+            info, preloadedScene, scenePath, sceneHandle);
+        if (!project)
+        {
+            std::lock_guard<std::mutex> lock(s_AsyncProjectOp.mutex);
+            s_AsyncProjectOp.state = 3;
+            s_AsyncProjectOp.revision++;
+            s_AsyncProjectOp.error = "Failed to load project file.";
+            ignite::AssetWorker::ReportStatus("Ready", 1.0f);
+            return;
+        }
+
+        ignite::Application::SubmitToMainThread([project, preloadedScene, scenePath, sceneHandle]()
+        {
+            ignite::Project::SetActive(project);
+            project->InitScriptEngine();
+            if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+            {
+                s_EmbeddedApp->GetEditorHostLayer()->OnOpenProjectWithScene(
+                    project, preloadedScene, scenePath, sceneHandle);
+            }
+            {
+                std::lock_guard<std::mutex> lock(s_AsyncProjectOp.mutex);
+                s_AsyncProjectOp.state = 2;
+                s_AsyncProjectOp.revision++;
+                s_AsyncProjectOp.projectPath = project->GetFilepath().generic_string();
+                s_AsyncProjectOp.status = "Project opened";
+                s_AsyncProjectOp.error.clear();
+            }
+            ignite::AssetWorker::ReportStatus("Ready", 1.0f);
+        });
+    });
+    return true;
+}
+
+IGN_API bool Ignite_Project_GetAsyncOpStatus(IgniteAsyncProjectOpStatus *outStatus)
+{
+    if (!outStatus)
+        return false;
+    *outStatus = {};
+    std::lock_guard<std::mutex> lock(s_AsyncProjectOp.mutex);
+    outStatus->state = s_AsyncProjectOp.state;
+    outStatus->opKind = s_AsyncProjectOp.opKind;
+    outStatus->revision = s_AsyncProjectOp.revision;
+    CopyFixedString(outStatus->projectPath, sizeof(outStatus->projectPath), s_AsyncProjectOp.projectPath);
+    std::string liveStatus = s_AsyncProjectOp.status;
+    if (s_AsyncProjectOp.state == 1)
+    {
+        const std::string workerStatus = ignite::AssetWorker::GetLastStatus();
+        if (!workerStatus.empty() && workerStatus != "Ready")
+            liveStatus = workerStatus;
+    }
+    CopyFixedString(outStatus->status, sizeof(outStatus->status), liveStatus);
+    CopyFixedString(outStatus->error, sizeof(outStatus->error), s_AsyncProjectOp.error);
     return true;
 }
 
@@ -3717,15 +3992,25 @@ IGN_API uint64_t Ignite_Asset_Create(const char *assetType, const char *destDir,
     }
     if (kind == "LuaScript")
     {
+        const std::filesystem::path scriptsDir = project->GetScriptsDirectory();
+        const std::filesystem::path scriptTarget = ignite::validation::IsPathContainedIn(targetDir, scriptsDir)
+            ? targetDir : scriptsDir;
+        std::error_code ec;
+        std::filesystem::create_directories(scriptTarget, ec);
         const std::filesystem::path fullPath = ignite::AssetImporter::BuildUniqueAssetPath(
-            targetDir, fallbackStem, ignite::GetAssetExtensionFromType(ignite::AssetType::LuaScript), am);
+            scriptTarget, fallbackStem, ignite::GetAssetExtensionFromType(ignite::AssetType::LuaScript), am);
         project->CreateLuaScript(fullPath);
         return static_cast<uint64_t>(am->ImportAssetImmedate(fullPath));
     }
     if (kind == "CSharpScript")
     {
+        const std::filesystem::path scriptsDir = project->GetScriptsDirectory();
+        const std::filesystem::path scriptTarget = ignite::validation::IsPathContainedIn(targetDir, scriptsDir)
+            ? targetDir : scriptsDir;
+        std::error_code ec;
+        std::filesystem::create_directories(scriptTarget, ec);
         const std::filesystem::path fullPath = ignite::AssetImporter::BuildUniqueAssetPath(
-            targetDir, fallbackStem, ignite::GetAssetExtensionFromType(ignite::AssetType::CSharpScript), am);
+            scriptTarget, fallbackStem, ignite::GetAssetExtensionFromType(ignite::AssetType::CSharpScript), am);
         project->CreateCSharpScript(fullPath);
         return static_cast<uint64_t>(am->ImportAssetImmedate(fullPath));
     }
@@ -3845,7 +4130,10 @@ IGN_API bool Ignite_Asset_Move(uint64_t handle, const char *destDir)
 IGN_API bool Ignite_Asset_Reimport(uint64_t handle)
 {
     auto *am = ignite::AssetManager::GetInstance();
-    return (am && handle != 0) ? am->ReloadAssetImmediate(ignite::AssetHandle(handle)) : false;
+    if (!am || handle == 0)
+        return false;
+    am->ReloadAssetAsync(ignite::AssetHandle(handle));
+    return true;
 }
 
 IGN_API bool Ignite_Asset_CreateFolder(const char *parentDir, const char *name)
@@ -4002,6 +4290,98 @@ IGN_API bool Ignite_Importer_ImportMesh(const char *sourcePath, const char *dest
         payload.overwriteExisting = false;
         return ignite::AssetImporter::ImportStaticMesh(ignite::AssetHandle(), sourceMeta, am, payload) != nullptr;
     }
+}
+
+IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char *destDir, const char *optionsJson)
+{
+    ClearLastError();
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || !sourcePath || !*sourcePath)
+    {
+        SetLastError("No active project or empty source mesh path.");
+        return false;
+    }
+
+    const std::filesystem::path src(sourcePath);
+    std::error_code ec;
+    if (!std::filesystem::exists(src, ec) || !std::filesystem::is_regular_file(src, ec))
+    {
+        SetLastError("Source mesh file does not exist.");
+        return false;
+    }
+
+    const std::filesystem::path dstDir = (destDir && *destDir) ? std::filesystem::path(destDir) : project->GetAssetDirectory();
+    if (!ignite::validation::IsPathContainedIn(dstDir, project->GetDirectory()))
+    {
+        SetLastError("Mesh import destination must be inside the active project directory.");
+        return false;
+    }
+    std::filesystem::create_directories(dstDir, ec);
+
+    ignite::MeshImportOptions opts{};
+    bool asSkeletal = false;
+    if (optionsJson && *optionsJson)
+    {
+        try
+        {
+            auto j = Json::parse(optionsJson);
+            if (j.contains("asSkeletal")) asSkeletal = j["asSkeletal"].get<bool>();
+            if (j.contains("importScale")) opts.importScale = j["importScale"].get<float>();
+            if (j.contains("convertSceneUnits")) opts.convertSceneUnits = j["convertSceneUnits"].get<bool>();
+            if (j.contains("flipUVs")) opts.flipUVs = j["flipUVs"].get<bool>();
+            if (j.contains("computeNormalsIfMissing")) opts.computeNormalsIfMissing = j["computeNormalsIfMissing"].get<bool>();
+            if (j.contains("computeTangents")) opts.computeTangents = j["computeTangents"].get<bool>();
+            if (j.contains("combineMeshes")) opts.combineMeshes = j["combineMeshes"].get<bool>();
+            if (j.contains("generatePrefab")) opts.generatePrefab = j["generatePrefab"].get<bool>();
+            if (j.contains("importMaterials")) opts.importMaterials = j["importMaterials"].get<bool>();
+            if (j.contains("importTextures")) opts.importTextures = j["importTextures"].get<bool>();
+            if (j.contains("bakeNodeTransforms")) opts.bakeNodeTransforms = j["bakeNodeTransforms"].get<bool>();
+            if (j.contains("optimizeMesh")) opts.optimizeMesh = j["optimizeMesh"].get<bool>();
+            if (j.contains("generateLODs")) opts.generateLODs = j["generateLODs"].get<bool>();
+            if (j.contains("lodCount")) opts.lodCount = std::clamp(j["lodCount"].get<uint32_t>(), 1u, 8u);
+        }
+        catch (...) {}
+    }
+
+    const std::string jobLabel = std::string("Importing ") + src.filename().string() + "...";
+    ignite::AssetWorker::SubmitJob(jobLabel, [project, src, dstDir, opts, asSkeletal, jobLabel]()
+    {
+        auto *workerAm = ignite::AssetManager::GetInstance();
+        if (!workerAm || ignite::Project::GetActive() != project)
+            return;
+
+        ignite::AssetWorker::ReportStatus(jobLabel, 0.35f);
+        ignite::AssetMetaData sourceMeta;
+        sourceMeta.filepath = src;
+        bool ok = false;
+        if (asSkeletal)
+        {
+            sourceMeta.type = ignite::AssetType::SkeletalMesh;
+            ignite::SkeletalMeshImportPayload payload;
+            payload.targetDirectory = dstDir;
+            payload.meshOptions = opts;
+            payload.overwriteExisting = false;
+            ok = ignite::AssetImporter::ImportSkeletalMesh(ignite::AssetHandle(), sourceMeta, workerAm, payload) != nullptr;
+        }
+        else
+        {
+            sourceMeta.type = ignite::AssetType::StaticMesh;
+            ignite::StaticMeshImportPayload payload;
+            payload.targetDirectory = dstDir;
+            payload.meshOptions = opts;
+            payload.overwriteExisting = false;
+            ok = ignite::AssetImporter::ImportStaticMesh(ignite::AssetHandle(), sourceMeta, workerAm, payload) != nullptr;
+        }
+
+        ignite::Application::SubmitToMainThread([ok]()
+        {
+            if (ok)
+                ignite::EditorHostLayer::BumpSceneRevision();
+            ignite::AssetWorker::ReportStatus("Ready", 1.0f);
+        });
+    });
+    return true;
 }
 
 // ======================================
@@ -4598,6 +4978,8 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
                             { "enumNames", fd.EnumNames },
                             { "enumValues", fd.EnumValues }
                         };
+                        if (defaultsMap.contains(fn))
+                            d["defaultValue"] = serializeInstanceFieldValue(fd, defaultsMap.at(fn));
                         fieldDefs.push_back(d);
 
                         if (instMap && instMap->contains(fn))
@@ -5731,9 +6113,104 @@ IGN_API bool Ignite_Component_Action(uint64_t uuid, int componentType, const cha
         auto &nm = e.GetComponent<ignite::NavMeshComponent>();
         if (act == "bake")
         {
-            const bool ok = scene->BakeNavMesh(e);
-            if (ok) { scene->SetDirtyFlag(true); ignite::EditorHostLayer::BumpSceneRevision(); }
-            return ok;
+            // Collect scene geometry on the main thread, then run Recast voxelization on AssetWorker.
+            std::vector<glm::vec3> worldVerts;
+            std::vector<uint32_t> worldIndices;
+            const auto settings = nm.settings;
+
+            auto terrainView = scene->registry->view<ignite::TransformComponent, ignite::TerrainComponent>();
+            for (entt::entity te : terrainView)
+            {
+                if (const auto *rc = scene->registry->try_get<ignite::RenderingComponent>(te); rc && !rc->visible)
+                    continue;
+                const auto &ttr = terrainView.get<ignite::TransformComponent>(te);
+                const auto &tc = terrainView.get<ignite::TerrainComponent>(te);
+                if (tc.data && !tc.data->heightmap.empty())
+                {
+                    const uint32_t res = tc.data->resolution;
+                    const glm::mat4 worldMat = ttr.world.GetMatrix();
+                    const uint32_t base = static_cast<uint32_t>(worldVerts.size());
+                    const uint32_t step = std::max(1u, res / 128u);
+                    const uint32_t gw = (res - 1u) / step + 1u;
+                    const float halfSize = tc.data->worldSize * 0.5f;
+                    for (uint32_t z = 0; z < gw; ++z)
+                    {
+                        const uint32_t sz = std::min(z * step, res - 1u);
+                        const float lz = -halfSize + (static_cast<float>(sz) / static_cast<float>(res - 1u)) * tc.data->worldSize;
+                        for (uint32_t x = 0; x < gw; ++x)
+                        {
+                            const uint32_t sx = std::min(x * step, res - 1u);
+                            const float lx = -halfSize + (static_cast<float>(sx) / static_cast<float>(res - 1u)) * tc.data->worldSize;
+                            const float ly = tc.data->heightmap[static_cast<size_t>(sz) * res + sx] * tc.data->maxHeight;
+                            worldVerts.push_back(glm::vec3(worldMat * glm::vec4(lx, ly, lz, 1.0f)));
+                        }
+                    }
+                    for (uint32_t z = 0; z + 1 < gw; ++z)
+                    {
+                        for (uint32_t x = 0; x + 1 < gw; ++x)
+                        {
+                            const uint32_t i0 = base + z * gw + x;
+                            const uint32_t i1 = i0 + 1;
+                            const uint32_t i2 = i0 + gw;
+                            const uint32_t i3 = i2 + 1;
+                            worldIndices.push_back(i0); worldIndices.push_back(i2); worldIndices.push_back(i1);
+                            worldIndices.push_back(i1); worldIndices.push_back(i2); worldIndices.push_back(i3);
+                        }
+                    }
+                }
+            }
+
+            if (auto *am = ignite::AssetManager::GetInstance())
+            {
+                auto meshView = scene->registry->view<ignite::TransformComponent, ignite::StaticMeshComponent>();
+                for (entt::entity me : meshView)
+                {
+                    if (const auto *rc = scene->registry->try_get<ignite::RenderingComponent>(me); rc && !rc->visible)
+                        continue;
+                    const auto &mtr = meshView.get<ignite::TransformComponent>(me);
+                    const auto &smc = meshView.get<ignite::StaticMeshComponent>(me);
+                    if (smc.handle == ignite::AssetHandle(0))
+                        continue;
+                    Ref<ignite::StaticMesh> sm = am->GetAsset<ignite::StaticMesh>(smc.handle);
+                    if (!sm)
+                        continue;
+                    std::vector<glm::vec3> localV;
+                    std::vector<uint32_t> localI;
+                    sm->ExtractMeshData(localV, localI);
+                    const uint32_t base = static_cast<uint32_t>(worldVerts.size());
+                    const glm::mat4 worldMat = mtr.world.GetMatrix();
+                    worldVerts.reserve(worldVerts.size() + localV.size());
+                    for (const glm::vec3 &v : localV)
+                        worldVerts.push_back(glm::vec3(worldMat * glm::vec4(v, 1.0f)));
+                    worldIndices.reserve(worldIndices.size() + localI.size());
+                    for (uint32_t idx : localI)
+                        worldIndices.push_back(base + idx);
+                }
+            }
+
+            const ignite::UUID targetUuid(uuid);
+            ignite::AssetWorker::SubmitJob("Baking NavMesh...", [scene, targetUuid, settings,
+                worldVerts = std::move(worldVerts), worldIndices = std::move(worldIndices)]()
+            {
+                ignite::AssetWorker::ReportStatus("Baking NavMesh...", 0.5f);
+                Ref<ignite::NavMesh> built = CreateRef<ignite::NavMesh>();
+                const bool ok = built->BuildFromGeometry(worldVerts, worldIndices, settings);
+                ignite::Application::SubmitToMainThread([scene, targetUuid, built, ok]()
+                {
+                    if (ok && scene)
+                    {
+                        ignite::Entity target = ignite::SceneManager::GetEntity(scene.get(), targetUuid);
+                        if (target.IsValid() && target.HasComponent<ignite::NavMeshComponent>())
+                        {
+                            target.GetComponent<ignite::NavMeshComponent>().navMesh = built;
+                            scene->SetDirtyFlag(true);
+                            ignite::EditorHostLayer::BumpSceneRevision();
+                        }
+                    }
+                    ignite::AssetWorker::ReportStatus("Ready", 1.0f);
+                });
+            });
+            return true;
         }
         if (act == "clear")
         {
@@ -6056,6 +6533,389 @@ IGN_API bool Ignite_Prefab_GetIsolation(IgnitePrefabIsolation *outInfo)
 {
     return (outInfo && s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
         ? s_EmbeddedApp->GetEditorHostLayer()->GetPrefabIsolation(outInfo) : false;
+}
+
+IGN_API const char *Ignite_Project_GetScriptsDirectory()
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    if (!project)
+        return "";
+    s_JsonResultBuffer = project->GetScriptsDirectory().generic_string();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API const char *Ignite_Project_GetSolutionPath()
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    if (!project)
+        return "";
+    s_JsonResultBuffer = project->GetSolutionFilepath().generic_string();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Script_BuildSolution(bool forceRebuild, char *outLogBuf, uint32_t outLogBufSize)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    if (!project)
+    {
+        if (outLogBuf && outLogBufSize > 0)
+            std::strncpy(outLogBuf, "No active project.", outLogBufSize - 1);
+        return false;
+    }
+
+    std::string log;
+    const bool ok = project->BuildSolutionWithLog(forceRebuild, log);
+    if (outLogBuf && outLogBufSize > 0)
+    {
+        const size_t n = std::min<size_t>(log.size(), static_cast<size_t>(outLogBufSize) - 1);
+        if (n > 0)
+            std::memcpy(outLogBuf, log.data(), n);
+        outLogBuf[n] = '\0';
+    }
+    if (ok)
+    {
+        ignite::ScriptEngine::ReloadAssembly();
+        ignite::EditorHostLayer::BumpSceneRevision();
+    }
+    return ok;
+}
+
+IGN_API bool Ignite_Script_BuildSolutionAsync(bool forceRebuild)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    if (!project)
+    {
+        std::lock_guard<std::mutex> lock(s_AsyncScriptBuild.mutex);
+        s_AsyncScriptBuild.state = 3;
+        s_AsyncScriptBuild.revision++;
+        s_AsyncScriptBuild.summary = "No active project.";
+        s_AsyncScriptBuild.fullLog = "No active project.";
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(s_AsyncScriptBuild.mutex);
+        if (s_AsyncScriptBuild.state == 1)
+            return false; // Already building
+        s_AsyncScriptBuild.state = 1;
+        s_AsyncScriptBuild.revision++;
+        s_AsyncScriptBuild.summary = "Building C# solution...";
+        s_AsyncScriptBuild.fullLog.clear();
+    }
+
+    ignite::AssetWorker::SubmitJob("Building C# Solution...", [project, forceRebuild]()
+    {
+        std::string log;
+        const bool ok = project->BuildSolutionWithLog(forceRebuild, log);
+        const std::string summary = SummarizeBuildLog(log, ok);
+        {
+            std::lock_guard<std::mutex> lock(s_AsyncScriptBuild.mutex);
+            s_AsyncScriptBuild.fullLog = log;
+            s_AsyncScriptBuild.summary = summary;
+            s_AsyncScriptBuild.state = ok ? 2 : 3;
+            s_AsyncScriptBuild.revision++;
+        }
+        if (ok)
+        {
+            ignite::Application::SubmitToMainThread([project]()
+            {
+                if (ignite::Project::GetActive() == project)
+                {
+                    ignite::ScriptEngine::ReloadAssembly();
+                    ignite::EditorHostLayer::BumpSceneRevision();
+                }
+            });
+        }
+    });
+    return true;
+}
+
+IGN_API bool Ignite_Script_GetBuildStatus(IgniteScriptBuildStatus *outStatus)
+{
+    if (!outStatus)
+        return false;
+    *outStatus = {};
+    std::lock_guard<std::mutex> lock(s_AsyncScriptBuild.mutex);
+    outStatus->state = s_AsyncScriptBuild.state;
+    outStatus->revision = s_AsyncScriptBuild.revision;
+    CopyFixedString(outStatus->summary, sizeof(outStatus->summary), s_AsyncScriptBuild.summary);
+    return true;
+}
+
+IGN_API const char *Ignite_Script_GetLastBuildLog()
+{
+    std::lock_guard<std::mutex> lock(s_AsyncScriptBuild.mutex);
+    s_JsonResultBuffer = s_AsyncScriptBuild.fullLog;
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Script_OpenInVisualStudio(const char *filePath, int line)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    const std::filesystem::path slnxPath = project ? project->GetSolutionFilepath() : std::filesystem::path{};
+    const std::filesystem::path targetFile = (filePath && *filePath) ? std::filesystem::path(filePath) : std::filesystem::path{};
+
+    if (slnxPath.empty() && targetFile.empty())
+        return false;
+
+#ifdef _WIN32
+    // Offload vswhere.exe (_popen) + Visual Studio launch to a background worker so the UI never stalls.
+    ignite::AssetWorker::SubmitBackgroundJob([slnxPath, targetFile, line]()
+    {
+        std::string devenvPath;
+        const std::string vswhere = "\"C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe\" -latest -products * -property productPath";
+        if (FILE *pipe = _popen(vswhere.c_str(), "r"))
+        {
+            char lineBuf[1024];
+            if (fgets(lineBuf, sizeof(lineBuf), pipe) != nullptr)
+            {
+                devenvPath = lineBuf;
+                while (!devenvPath.empty() && (devenvPath.back() == '\r' || devenvPath.back() == '\n' || devenvPath.back() == ' '))
+                    devenvPath.pop_back();
+            }
+            _pclose(pipe);
+        }
+
+        std::error_code ec;
+        if (!devenvPath.empty() && std::filesystem::exists(devenvPath, ec))
+        {
+            std::string cmd = "\"" + devenvPath + "\"";
+            if (!slnxPath.empty() && std::filesystem::exists(slnxPath, ec))
+            {
+                cmd += " \"" + slnxPath.string() + "\"";
+            }
+            if (!targetFile.empty() && std::filesystem::exists(targetFile, ec))
+            {
+                cmd += " /Edit \"" + targetFile.string() + "\"";
+                if (line > 0)
+                {
+                    cmd += " /Command \"Edit.GoTo " + std::to_string(line) + "\"";
+                }
+            }
+            STARTUPINFOA si{};
+            si.cb = sizeof(si);
+            PROCESS_INFORMATION pi{};
+            std::vector<char> mutableCmd(cmd.begin(), cmd.end());
+            mutableCmd.push_back('\0');
+            if (CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi))
+            {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                return;
+            }
+        }
+
+        const std::filesystem::path fallback = (!slnxPath.empty() && std::filesystem::exists(slnxPath, ec)) ? slnxPath : targetFile;
+        if (!fallback.empty())
+        {
+            const std::wstring wpath = fallback.wstring();
+            ShellExecuteW(nullptr, L"open", wpath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    });
+    return true;
+#else
+    (void)line;
+    (void)slnxPath;
+    (void)targetFile;
+    return false;
+#endif
+}
+
+IGN_API const char *Ignite_Script_GetExposedFieldsJson(const char *filePath)
+{
+    if (!filePath || !*filePath)
+    {
+        s_JsonResultBuffer = "{\"language\":\"Unknown\",\"className\":\"\",\"filepath\":\"\",\"fields\":[]}";
+        return s_JsonResultBuffer.c_str();
+    }
+
+    std::filesystem::path absPath(filePath);
+    if (absPath.is_relative())
+    {
+        if (Ref<ignite::Project> proj = ignite::Project::GetActive())
+            absPath = proj->GetProjectFilepath(absPath);
+    }
+
+    std::string ext = absPath.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+
+    nlohmann::json out = {
+        { "language", ext == ".cs" ? "CSharp" : (ext == ".lua" ? "Lua" : "Unknown") },
+        { "className", "" },
+        { "filepath", absPath.generic_string() },
+        { "fields", nlohmann::json::array() }
+    };
+
+    if (ext == ".lua")
+    {
+        auto luaValueToJson = [](const ignite::LuaFieldValue &val) -> nlohmann::json
+        {
+            return std::visit([](const auto &v) -> nlohmann::json
+            {
+                using T = std::decay_t<decltype(v)>;
+                if constexpr (std::is_same_v<T, std::monostate>) return nullptr;
+                else if constexpr (std::is_same_v<T, glm::vec2>) return nlohmann::json::array({ v.x, v.y });
+                else if constexpr (std::is_same_v<T, glm::vec3>) return nlohmann::json::array({ v.x, v.y, v.z });
+                else if constexpr (std::is_same_v<T, glm::vec4>) return nlohmann::json::array({ v.x, v.y, v.z, v.w });
+                else return v;
+            }, val);
+        };
+
+        std::error_code ec;
+        if (std::filesystem::exists(absPath, ec))
+        {
+            const auto defs = ignite::lua::Script::GetOrInspectFields(absPath);
+            for (const auto &fd : defs)
+            {
+                out["fields"].push_back({
+                    { "name", fd.name },
+                    { "type", ignite::ScriptFieldTypeToString(fd.type) },
+                    { "defaultValue", luaValueToJson(fd.defaultValue) },
+                    { "uiType", fd.uiType == ignite::FieldUIType::Slider ? "Slider" : "Default" },
+                    { "minValue", fd.minValue },
+                    { "maxValue", fd.maxValue },
+                    { "hasMin", fd.hasMin },
+                    { "hasMax", fd.hasMax },
+                    { "speed", fd.speed },
+                    { "tooltip", fd.tooltip }
+                });
+            }
+        }
+    }
+    else if (ext == ".cs")
+    {
+        const std::string stem = absPath.stem().string();
+        if (ignite::ScriptEngine *se = ignite::ScriptEngine::GetInstance())
+        {
+            Ref<ignite::ScriptClass> matched;
+            std::string matchedName;
+            const auto &classes = se->GetEntityClasses();
+            if (auto proj = ignite::Project::GetActive())
+            {
+                const std::string qual = proj->GetInfo().name + "." + stem;
+                if (auto it = classes.find(qual); it != classes.end())
+                {
+                    matched = it->second;
+                    matchedName = it->first;
+                }
+            }
+            if (!matched)
+            {
+                if (auto it = classes.find(stem); it != classes.end())
+                {
+                    matched = it->second;
+                    matchedName = it->first;
+                }
+            }
+            if (!matched)
+            {
+                const std::string suffix = "." + stem;
+                for (const auto &[fullName, sc] : classes)
+                {
+                    if (fullName == stem || (fullName.size() >= suffix.size() && fullName.compare(fullName.size() - suffix.size(), suffix.size(), suffix) == 0))
+                    {
+                        matched = sc;
+                        matchedName = fullName;
+                        break;
+                    }
+                }
+            }
+
+            if (matched)
+            {
+                out["className"] = matchedName;
+                const auto &defsMap = matched->GetFields();
+                const auto &defaultsMap = matched->GetDefaultFields();
+                std::vector<std::string> names = matched->GetOrderedFieldNames();
+                if (names.empty())
+                {
+                    for (const auto &[fn, _] : defsMap)
+                        names.push_back(fn);
+                }
+
+                auto serVal = [](const ignite::ScriptField &def, const ignite::ScriptInstanceField &inst) -> nlohmann::json
+                {
+                    switch (def.Type)
+                    {
+                    case ignite::ScriptFieldType::Bool:    return inst.GetValue<bool>();
+                    case ignite::ScriptFieldType::Byte:    return static_cast<int>(inst.GetValue<uint8_t>());
+                    case ignite::ScriptFieldType::SByte:   return static_cast<int>(inst.GetValue<int8_t>());
+                    case ignite::ScriptFieldType::Short:   return static_cast<int>(inst.GetValue<int16_t>());
+                    case ignite::ScriptFieldType::UShort:  return static_cast<int>(inst.GetValue<uint16_t>());
+                    case ignite::ScriptFieldType::Int:
+                    case ignite::ScriptFieldType::Enum:    return inst.GetValue<int32_t>();
+                    case ignite::ScriptFieldType::UInt:    return inst.GetValue<uint32_t>();
+                    case ignite::ScriptFieldType::Long:    return inst.GetValue<int64_t>();
+                    case ignite::ScriptFieldType::ULong:
+                    case ignite::ScriptFieldType::Entity:
+                    case ignite::ScriptFieldType::Asset:   return inst.GetValue<uint64_t>();
+                    case ignite::ScriptFieldType::Float:   return inst.GetValue<float>();
+                    case ignite::ScriptFieldType::Double:  return inst.GetValue<double>();
+                    case ignite::ScriptFieldType::String:  return inst.GetValue<std::string>();
+                    case ignite::ScriptFieldType::Vector2: { auto v = inst.GetValue<glm::vec2>(); return nlohmann::json::array({ v.x, v.y }); }
+                    case ignite::ScriptFieldType::Vector3: { auto v = inst.GetValue<glm::vec3>(); return nlohmann::json::array({ v.x, v.y, v.z }); }
+                    case ignite::ScriptFieldType::Vector4:
+                    case ignite::ScriptFieldType::Color:   { auto v = inst.GetValue<glm::vec4>(); return nlohmann::json::array({ v.x, v.y, v.z, v.w }); }
+                    default: return nullptr;
+                    }
+                };
+
+                for (const std::string &fn : names)
+                {
+                    auto it = defsMap.find(fn);
+                    if (it == defsMap.end())
+                        continue;
+                    const auto &fd = it->second;
+                    if (!fd.IsPublic && !fd.HasSerializeFieldAttribute)
+                        continue;
+                    nlohmann::json item = {
+                        { "name", fn },
+                        { "type", ignite::ScriptFieldTypeToString(fd.Type) },
+                        { "uiType", fd.uiType == ignite::FieldUIType::Slider ? "Slider" : "Default" },
+                        { "minValue", fd.minValue },
+                        { "maxValue", fd.maxValue },
+                        { "hasMin", fd.minValue > -FLT_MAX * 0.5f },
+                        { "hasMax", fd.maxValue < FLT_MAX * 0.5f },
+                        { "speed", fd.speed },
+                        { "tooltip", "" },
+                        { "defaultValue", defaultsMap.contains(fn) ? serVal(fd, defaultsMap.at(fn)) : nlohmann::json(nullptr) }
+                    };
+                    out["fields"].push_back(std::move(item));
+                }
+            }
+        }
+    }
+
+    s_JsonResultBuffer = out.dump();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Script_ReloadLuaFile(const char *filePath)
+{
+    if (!filePath || !*filePath)
+        return false;
+
+    std::filesystem::path absPath(filePath);
+    if (absPath.is_relative())
+    {
+        if (Ref<ignite::Project> proj = ignite::Project::GetActive())
+            absPath = proj->GetProjectFilepath(absPath);
+    }
+
+    ignite::lua::Script::InvalidateFieldCache(absPath);
+    if (auto *am = ignite::AssetManager::GetInstance())
+    {
+        const ignite::AssetHandle h = am->GetAssetHandle(absPath);
+        if (h != ignite::AssetHandle(0))
+        {
+            if (auto asset = am->GetAsset<ignite::lua::Script>(h))
+            {
+                asset->Reload();
+            }
+        }
+    }
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return true;
 }
 
 }

@@ -3,6 +3,7 @@
 pub mod asset_editors;
 pub mod asset_importer;
 pub mod asset_registry;
+pub mod code_editor;
 pub mod console;
 pub mod content_browser;
 pub mod export_panel;

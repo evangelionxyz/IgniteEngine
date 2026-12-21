@@ -50,11 +50,32 @@ IGN_API void Ignite_SetLogCallback(IgniteLogCallback callback);
 /// Returns the most recent thread-local validation or backend error message.
 IGN_API const char *Ignite_GetLastError();
 
+struct IgniteScriptBuildStatus
+{
+    int32_t state;      // 0 = idle, 1 = building, 2 = succeeded, 3 = failed
+    uint32_t _pad;
+    uint64_t revision;
+    char summary[256];
+};
+
+struct IgniteAsyncProjectOpStatus
+{
+    int32_t state;      // 0 = idle, 1 = running, 2 = succeeded, 3 = failed
+    int32_t opKind;     // 0 = none, 1 = open, 2 = create
+    uint64_t revision;
+    char projectPath[512];
+    char status[256];
+    char error[256];
+};
+
 // ======================================
 // Project API
 // ======================================
 IGN_API bool Ignite_Project_New(const char *name, const char *parentDirectory);
+IGN_API bool Ignite_Project_NewAsync(const char *name, const char *parentDirectory);
 IGN_API bool Ignite_Project_Open(const char *filepath);
+IGN_API bool Ignite_Project_OpenAsync(const char *filepath);
+IGN_API bool Ignite_Project_GetAsyncOpStatus(IgniteAsyncProjectOpStatus *outStatus);
 IGN_API bool Ignite_Project_Save();
 IGN_API void Ignite_Project_Close();
 IGN_API bool Ignite_Project_IsOpen();
@@ -476,6 +497,7 @@ IGN_API bool        Ignite_Asset_CreateFolder(const char *parentDir, const char 
 IGN_API bool        Ignite_Asset_DeleteFolder(const char *folderPath);
 IGN_API const char *Ignite_Importer_InspectFile(const char *filepath);
 IGN_API bool        Ignite_Importer_ImportMesh(const char *sourcePath, const char *destDir, const char *optionsJson);
+IGN_API bool        Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char *destDir, const char *optionsJson);
 
 // ======================================
 // M7 Generic Component JSON Inspector Extensions
@@ -486,6 +508,15 @@ IGN_API bool        Ignite_Component_SetJson(uint64_t uuid, int componentType, c
 IGN_API bool        Ignite_Component_Action(uint64_t uuid, int componentType, const char *action, const char *argJson);
 /// Returns the list of discovered C# entity script class names as a JSON string array.
 IGN_API const char *Ignite_Script_GetClassListJson();
+IGN_API const char *Ignite_Project_GetScriptsDirectory();
+IGN_API const char *Ignite_Project_GetSolutionPath();
+IGN_API bool        Ignite_Script_BuildSolution(bool forceRebuild, char *outLogBuf, uint32_t outLogBufSize);
+IGN_API bool        Ignite_Script_BuildSolutionAsync(bool forceRebuild);
+IGN_API bool        Ignite_Script_GetBuildStatus(IgniteScriptBuildStatus *outStatus);
+IGN_API const char *Ignite_Script_GetLastBuildLog();
+IGN_API bool        Ignite_Script_OpenInVisualStudio(const char *filePath, int line);
+IGN_API const char *Ignite_Script_GetExposedFieldsJson(const char *filePath);
+IGN_API bool        Ignite_Script_ReloadLuaFile(const char *filePath);
 
 // ======================================
 // M8/M9 Hosted Asset Editors API

@@ -25,6 +25,7 @@ pub enum PanelId {
     AnimTimeline,
     Export,
     ProjectHub,
+    CodeEditor,
     AssetEditor(u64),
 }
 
@@ -46,6 +47,7 @@ impl PanelId {
             PanelId::AnimTimeline => "Animation Timeline".to_string(),
             PanelId::Export => "Game Export".to_string(),
             PanelId::ProjectHub => "Projects".to_string(),
+            PanelId::CodeEditor => "Code Editor".to_string(),
             PanelId::AssetEditor(h) => format!("Asset {h:x}"),
         }
     }
@@ -65,6 +67,7 @@ impl PanelId {
             PanelId::AnimTimeline => Icon::Film,
             PanelId::Export => Icon::Package,
             PanelId::ProjectHub => Icon::FolderPlus,
+            PanelId::CodeEditor => Icon::Code,
             PanelId::AssetEditor(_) => Icon::SquarePen,
         }
     }
@@ -1059,6 +1062,31 @@ impl DockNode {
                 .iter_mut()
                 .any(|c| c.node.insert_into_anchor_group(anchor, new_tab)),
         }
+    }
+
+    fn find_group_id_for_panel(&self, panel: PanelId) -> Option<u64> {
+        match self {
+            DockNode::Tabs { id, tabs, .. } => tabs.contains(&panel).then_some(*id),
+            DockNode::Split { children, .. } => children
+                .iter()
+                .find_map(|c| c.node.find_group_id_for_panel(panel)),
+        }
+    }
+
+    /// Opens `new_panel` in a horizontal split side-by-side with `anchor` if not already docked.
+    pub fn open_side_by_side_with(
+        &mut self,
+        anchor: PanelId,
+        new_panel: PanelId,
+        next_gid: &mut u64,
+    ) -> bool {
+        if self.focus_panel(new_panel) {
+            return true;
+        }
+        if let Some(gid) = self.find_group_id_for_panel(anchor) {
+            return self.insert_into_group(new_panel, gid, DockDropZone::Right, next_gid);
+        }
+        self.dock_at_root(new_panel, DockDropZone::Right, next_gid)
     }
 
     /// Removes ephemeral panels (like AssetEditor tabs) before saving `EditorLayout.ign`.

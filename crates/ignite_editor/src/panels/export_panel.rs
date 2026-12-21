@@ -36,6 +36,7 @@ pub struct ExportPanel {
     pub pack_assets: bool,
     pub include_debug_symbols: bool,
     pub copy_runtime_dlls: bool,
+    pub is_exporting: bool,
     output_dir_input: Option<Entity<TextInput>>,
     pub export_log: Vec<String>,
 }
@@ -49,6 +50,7 @@ impl ExportPanel {
             pack_assets: true,
             include_debug_symbols: false,
             copy_runtime_dlls: true,
+            is_exporting: false,
             output_dir_input: None,
             export_log: vec!["Ready to export standalone Windows x64 build.".to_string()],
         }
@@ -73,12 +75,25 @@ impl ExportPanel {
         ent
     }
 
-    /// Validates export readiness and appends a packaging summary entry.
-    pub fn run_export(&mut self, cx: &mut App) {
-        let eng = self.engine.borrow();
-        if !eng.project_is_open() {
-            self.export_log
-                .push("[Error] Cannot export: no project is currently open.".to_string());
+    /// Validates export readiness and runs export verification asynchronously.
+    pub fn run_export(&mut self, cx: &mut Context<Self>) {
+        if self.is_exporting {
+            return;
+        }
+        let (proj_open, name, asset_count, saved) = {
+            let eng = self.engine.borrow();
+            if !eng.project_is_open() {
+                self.export_log
+                    .push("[Error] Cannot export: no project is currently open.".to_string());
+                cx.notify();
+                return;
+            }
+            let name = eng.project_name().unwrap_or_else(|| "Game".to_string());
+            let asset_count = eng.asset_registry_entries().len();
+            let saved = eng.project_save();
+            (true, name, asset_count, saved)
+        };
+        if !proj_open {
             return;
         }
         let out_dir = self
@@ -86,26 +101,48 @@ impl ExportPanel {
             .as_ref()
             .map(|e| e.read(cx).value.clone())
             .unwrap_or_else(|| "./Build/Windows".to_string());
-        let name = eng.project_name().unwrap_or_else(|| "Game".to_string());
-        let asset_count = eng.asset_registry_entries().len();
         let profile_lbl = match self.profile {
             ExportBuildProfile::Debug => "Debug",
             ExportBuildProfile::Release => "Release",
         };
-        let saved = eng.project_save();
+        let pack_assets = self.pack_assets;
+        let include_debug_symbols = self.include_debug_symbols;
+        let copy_runtime_dlls = self.copy_runtime_dlls;
+        self.is_exporting = true;
         self.export_log.push(format!(
             "[Info] Preparing '{name}' ({profile_lbl}, Windows x64) -> {out_dir}"
         ));
-        self.export_log.push(format!(
-            "[Info] Save project: {} | Assets indexed: {} | Pack: {} | Symbols: {} | Runtime DLLs: {}",
-            if saved { "ok" } else { "skipped (no native save)" },
-            asset_count,
-            self.pack_assets,
-            self.include_debug_symbols,
-            self.copy_runtime_dlls
-        ));
-        self.export_log
-            .push("[Info] Export configuration verified.".to_string());
+        cx.notify();
+
+        let out_dir_bg = out_dir.clone();
+        let bg_task = cx.background_executor().spawn(async move {
+            let dir_ok = std::fs::create_dir_all(&out_dir_bg).is_ok();
+            dir_ok
+        });
+        cx.spawn(async move |this, cx| {
+            let dir_ok = bg_task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_exporting = false;
+                this.export_log.push(format!(
+                    "[Info] Save project: {} | Output dir: {} | Assets indexed: {} | Pack: {} | Symbols: {} | Runtime DLLs: {}",
+                    if saved { "ok" } else { "skipped (no native save)" },
+                    if dir_ok { "ready" } else { "create failed" },
+                    asset_count,
+                    pack_assets,
+                    include_debug_symbols,
+                    copy_runtime_dlls
+                ));
+                if dir_ok {
+                    this.export_log
+                        .push("[Info] Export configuration verified.".to_string());
+                } else {
+                    this.export_log
+                        .push("[Error] Could not create output directory.".to_string());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -314,14 +351,17 @@ impl Render for ExportPanel {
                                 div().pt_1().flex().justify_end().child(
                                     ui_button(
                                         "exp-run-btn",
-                                        "Export Game",
+                                        if self.is_exporting {
+                                            "Exporting..."
+                                        } else {
+                                            "Export Game"
+                                        },
                                         ButtonVariant::Primary,
                                         ButtonSize::Sm,
                                         Some(Icon::Package),
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.run_export(cx);
-                                        cx.notify();
                                     })),
                                 ),
                             ),

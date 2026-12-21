@@ -43,8 +43,9 @@ use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_MATERIAL, ACCENT_PHYSICS,
-    ACCENT_PREFAB, ACCENT_SCRIPT_LUA, ACCENT_SKELETAL_MESH, ACCENT_STATIC_MESH, AXIS_W, AXIS_X,
-    AXIS_Y, AXIS_Z, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG,
+    ACCENT_PREFAB, ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, ACCENT_SKELETAL_MESH, ACCENT_STATIC_MESH,
+    AXIS_W, AXIS_X, AXIS_Y, AXIS_Z, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER,
+    FONT_MONO, FONT_UI, HEADER_BG,
     PANEL_BG, POPOVER_BG, RADIUS_MD, RADIUS_SM, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
     TEXT_SECONDARY, c, font_md, font_sm, font_xs,
 };
@@ -679,9 +680,104 @@ impl InspectorPanel {
                         div()
                             .id("insp-asset-path")
                             .child(kv_row("Path", path_str.clone()))
-                            .with_tooltip("insp-asset-path-tip", path_str),
+                            .with_tooltip("insp-asset-path-tip", path_str.clone()),
                     ),
             )
+            .when(ext == "cs" || ext == "lua", |this| {
+                let info = self.engine.borrow().script_exposed_fields_json(&path_str);
+                let fields = info
+                    .get("fields")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let cls = info
+                    .get("className")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let accent = if ext == "cs" {
+                    ACCENT_SCRIPT_CS
+                } else {
+                    ACCENT_SCRIPT_LUA
+                };
+                let mut card = div()
+                    .p_2p5()
+                    .rounded(px(RADIUS_MD))
+                    .bg(c(SURFACE))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT))
+                                    .child("Exposed Fields"),
+                            )
+                            .child(ui_badge(format!("{}", fields.len()), Some(accent))),
+                    );
+                if !cls.is_empty() {
+                    card = card.child(kv_row("Class", cls));
+                }
+                if fields.is_empty() {
+                    card = card.child(
+                        div()
+                            .text_size(font_xs())
+                            .text_color(c(TEXT_MUTED))
+                            .child(if ext == "cs" {
+                                "No exposed fields. Use [SerializeField] or public fields and rebuild C#."
+                            } else {
+                                "No exposed fields declared in this Lua script."
+                            }),
+                    );
+                } else {
+                    for f in &fields {
+                        let fname = f.get("name").and_then(|v| v.as_str()).unwrap_or("field");
+                        let ftype = f.get("type").and_then(|v| v.as_str()).unwrap_or("Any");
+                        let def_str = match f.get("defaultValue") {
+                            Some(serde_json::Value::Null) | None => "—".to_string(),
+                            Some(serde_json::Value::String(s)) => format!("\"{s}\""),
+                            Some(other) => other.to_string(),
+                        };
+                        card = card.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .text_size(font_xs())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_color(c(TEXT_SECONDARY))
+                                                .truncate()
+                                                .child(fname.to_string()),
+                                        )
+                                        .child(ui_badge(ftype.to_string(), Some(accent))),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(def_str),
+                                ),
+                        );
+                    }
+                }
+                this.child(card)
+            })
             .when(ext == "ixscene", |this| {
                 this.child(
                     ui_button(

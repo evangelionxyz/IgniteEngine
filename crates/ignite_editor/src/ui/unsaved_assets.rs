@@ -20,6 +20,7 @@ pub enum UnsavedKind {
     Project,
     Asset,
     HostedEditor,
+    CodeEditor,
 }
 
 impl UnsavedKind {
@@ -29,6 +30,7 @@ impl UnsavedKind {
             "scene" => UnsavedKind::Scene,
             "project" => UnsavedKind::Project,
             "editor" => UnsavedKind::HostedEditor,
+            "code" => UnsavedKind::CodeEditor,
             _ => UnsavedKind::Asset,
         }
     }
@@ -40,6 +42,7 @@ impl UnsavedKind {
             UnsavedKind::Project => "Project",
             UnsavedKind::Asset => "Asset",
             UnsavedKind::HostedEditor => "Editor",
+            UnsavedKind::CodeEditor => "Script",
         }
     }
 }

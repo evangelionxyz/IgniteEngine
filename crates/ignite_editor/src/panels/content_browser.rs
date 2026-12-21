@@ -207,6 +207,7 @@ pub struct ContentBrowserPanel {
     search_generation: Rc<Cell<u64>>,
     needs_rescan: Rc<RefCell<bool>>,
     on_open_asset: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
+    on_open_script: Option<Rc<dyn Fn(PathBuf, &mut Window, &mut App)>>,
     last_scene_rev: u64,
     scene_thumb_wait: u8,
     pending_thumb_poll: bool,
@@ -258,6 +259,7 @@ impl ContentBrowserPanel {
             search_generation: Rc::new(Cell::new(0)),
             needs_rescan: Rc::new(RefCell::new(false)),
             on_open_asset: None,
+            on_open_script: None,
             last_scene_rev: 0,
             scene_thumb_wait: 0,
             pending_thumb_poll: false,
@@ -286,6 +288,10 @@ impl ContentBrowserPanel {
     /// Sets the callback used to open a selected asset.
     pub fn set_on_open_asset(&mut self, cb: Rc<dyn Fn(u64, &mut Window, &mut App)>) {
         self.on_open_asset = Some(cb);
+    }
+
+    pub fn set_on_open_script(&mut self, cb: Rc<dyn Fn(PathBuf, &mut Window, &mut App)>) {
+        self.on_open_script = Some(cb);
     }
 
     /// Connects the shared asset importer state to this browser.
@@ -1741,6 +1747,14 @@ impl ContentBrowserPanel {
                                                                                                 *this.inspector_target.borrow_mut() =
                                                                                                     InspectorTarget::None;
                                                                                                 notify_scene_views(cx);
+                                                                                            } else if crate::panels::code_editor::is_script_path(&path) {
+                                                                                                if let Some(cb) = &this.on_open_script {
+                                                                                                    cb(path.clone(), window, cx);
+                                                                                                } else if asset_handle != 0 {
+                                                                                                    if let Some(cb) = &this.on_open_asset {
+                                                                                                        cb(asset_handle, window, cx);
+                                                                                                    }
+                                                                                                }
                                                                                             } else if asset_handle != 0 {
                                                                                                 if let Some(cb) = &this.on_open_asset {
                                                                                                     cb(asset_handle, window, cx);

@@ -76,6 +76,20 @@ pub const AXIS_Y: u32 = 0x22c55e;
 pub const AXIS_Z: u32 = 0x3b82f6;
 pub const AXIS_W: u32 = 0xa855f7;
 
+// Code Editor Syntax Highlighting Palette (C# & Lua)
+pub const SYNTAX_KEYWORD: u32 = 0xc084fc;
+pub const SYNTAX_TYPE: u32 = 0x38bdf8;
+pub const SYNTAX_STRING: u32 = 0x86efac;
+pub const SYNTAX_NUMBER: u32 = 0xfbbf24;
+pub const SYNTAX_COMMENT: u32 = 0x6b7280;
+pub const SYNTAX_ATTRIBUTE: u32 = 0xf472b6;
+pub const SYNTAX_DIRECTIVE: u32 = 0xfb923c;
+pub const CODE_LINE_ACTIVE: u32 = 0x1e293b;
+pub const CODE_GUTTER_BG: u32 = 0x0b0b0e;
+pub const CODE_SELECTION: u32 = 0x1d4ed8;
+pub const CODE_WHITESPACE: u32 = 0x454550;
+pub const CODE_INDENT_GUIDE: u32 = 0x27272e;
+
 // Softened Rounded-Corner Scale
 pub const RADIUS_XS: f32 = 3.0;
 pub const RADIUS_SM: f32 = 4.0;

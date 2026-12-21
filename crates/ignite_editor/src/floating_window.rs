@@ -319,6 +319,7 @@ fn panel_dom_seed(panel: PanelId) -> usize {
         PanelId::AnimTimeline => 8,
         PanelId::Export => 9,
         PanelId::ProjectHub => 10,
+        PanelId::CodeEditor => 11,
         PanelId::AssetEditor(h) => 10_000 + (h as usize & 0xFFFFF),
     }
 }

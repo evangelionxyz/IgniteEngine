@@ -34,6 +34,8 @@
 #include "ignite/graphics/shader.hpp"
 #include "ignite/terrain/terrain.hpp"
 #include "ignite/scripting/scriptable_object.hpp"
+#include "ignite/scripting/script_engine.hpp"
+#include "ignite/scripting/script_class.hpp"
 #include "ignite/scripting/csharp_script.hpp"
 #include "ignite/scripting/lua/lua_script.hpp"
 #include "ignite/scene/sprite_sheet.hpp"
@@ -1961,6 +1963,42 @@ namespace ignite
         }
 
         LoadGameSettings();
+    }
+
+    void EditorHostLayer::OnOpenProjectWithScene(
+        const Ref<Project> &project,
+        const Ref<Scene> &preloadedScene,
+        const std::filesystem::path &scenePath,
+        AssetHandle sceneHandle)
+    {
+        m_ActiveProject = project ? project : Project::GetActive();
+        if (!m_ActiveProject)
+            return;
+
+        if (preloadedScene)
+        {
+            Ref<Scene> srcScene = preloadedScene;
+            m_EditorScene = SceneManager::Copy(srcScene);
+            m_EditorScene->handle = sceneHandle;
+            m_EditorScene->SetDirtyFlag(false);
+            SetActiveScene(m_EditorScene);
+            m_CurrentSceneFilepath = scenePath;
+            m_CurrentSceneHandle = sceneHandle;
+            if (AssetManager *am = AssetManager::GetInstance())
+            {
+                if (sceneHandle != AssetHandle(0))
+                {
+                    am->AssignAsset(sceneHandle, preloadedScene);
+                }
+            }
+        }
+        else
+        {
+            SceneNew();
+        }
+
+        LoadGameSettings();
+        BumpSceneRevision();
     }
 
     bool EditorHostLayer::LoadGameSettings()
@@ -3959,10 +3997,80 @@ namespace ignite
             {
                 slnxPath = m_ActiveProject->GetSolutionFilepath().generic_string();
             }
+            json exposedFields = json::array();
+            std::string matchedClass;
+            if (ScriptEngine *se = ScriptEngine::GetInstance())
+            {
+                const std::string stem = ed.metadata.filepath.stem().string();
+                const auto &classes = se->GetEntityClasses();
+                Ref<ScriptClass> matched;
+                if (m_ActiveProject)
+                {
+                    const std::string qual = m_ActiveProject->GetInfo().name + "." + stem;
+                    if (auto it = classes.find(qual); it != classes.end())
+                    {
+                        matched = it->second;
+                        matchedClass = it->first;
+                    }
+                }
+                if (!matched)
+                {
+                    const std::string suffix = "." + stem;
+                    for (const auto &[fn, sc] : classes)
+                    {
+                        if (fn == stem || (fn.size() >= suffix.size() && fn.compare(fn.size() - suffix.size(), suffix.size(), suffix) == 0))
+                        {
+                            matched = sc;
+                            matchedClass = fn;
+                            break;
+                        }
+                    }
+                }
+                if (matched)
+                {
+                    const auto &defsMap = matched->GetFields();
+                    const auto &defaultsMap = matched->GetDefaultFields();
+                    for (const std::string &name : matched->GetOrderedFieldNames())
+                    {
+                        auto dit = defsMap.find(name);
+                        if (dit == defsMap.end())
+                            continue;
+                        const auto &fd = dit->second;
+                        if (!fd.IsPublic && !fd.HasSerializeFieldAttribute)
+                            continue;
+                        json defVal = nullptr;
+                        if (defaultsMap.contains(name))
+                        {
+                            const auto &inst = defaultsMap.at(name);
+                            switch (fd.Type)
+                            {
+                            case ScriptFieldType::Bool: defVal = inst.GetValue<bool>(); break;
+                            case ScriptFieldType::Int:
+                            case ScriptFieldType::Enum: defVal = inst.GetValue<int32_t>(); break;
+                            case ScriptFieldType::Float: defVal = inst.GetValue<float>(); break;
+                            case ScriptFieldType::Double: defVal = inst.GetValue<double>(); break;
+                            case ScriptFieldType::String: defVal = inst.GetValue<std::string>(); break;
+                            case ScriptFieldType::Vector2: { auto v = inst.GetValue<glm::vec2>(); defVal = { v.x, v.y }; break; }
+                            case ScriptFieldType::Vector3: { auto v = inst.GetValue<glm::vec3>(); defVal = { v.x, v.y, v.z }; break; }
+                            case ScriptFieldType::Vector4:
+                            case ScriptFieldType::Color: { auto v = inst.GetValue<glm::vec4>(); defVal = { v.x, v.y, v.z, v.w }; break; }
+                            default: break;
+                            }
+                        }
+                        exposedFields.push_back({
+                            { "name", name },
+                            { "type", ScriptFieldTypeToString(fd.Type) },
+                            { "defaultValue", defVal }
+                        });
+                    }
+                }
+            }
             out["source"] = source;
             out["lineCount"] = lineCount;
             out["absolutePath"] = absPath;
             out["solutionPath"] = slnxPath;
+            out["className"] = matchedClass;
+            out["exposedFields"] = exposedFields;
             break;
         }
         case AssetType::LuaScript:
@@ -3975,10 +4083,37 @@ namespace ignite
             const std::string absPath = m_ActiveProject
                 ? m_ActiveProject->GetProjectFilepath(ed.metadata.filepath).generic_string()
                 : ed.metadata.filepath.generic_string();
+            json exposedFields = json::array();
+            if (script)
+            {
+                auto luaValToJson = [](const LuaFieldValue &val) -> json
+                {
+                    return std::visit([](const auto &v) -> json
+                    {
+                        using T = std::decay_t<decltype(v)>;
+                        if constexpr (std::is_same_v<T, std::monostate>) return nullptr;
+                        else if constexpr (std::is_same_v<T, glm::vec2>) return json::array({ v.x, v.y });
+                        else if constexpr (std::is_same_v<T, glm::vec3>) return json::array({ v.x, v.y, v.z });
+                        else if constexpr (std::is_same_v<T, glm::vec4>) return json::array({ v.x, v.y, v.z, v.w });
+                        else return v;
+                    }, val);
+                };
+                for (const auto &fd : lua::Script::GetOrInspectFields(absPath))
+                {
+                    exposedFields.push_back({
+                        { "name", fd.name },
+                        { "type", ScriptFieldTypeToString(fd.type) },
+                        { "defaultValue", luaValToJson(fd.defaultValue) },
+                        { "tooltip", fd.tooltip }
+                    });
+                }
+            }
             out["source"] = source;
             out["lineCount"] = lineCount;
             out["absolutePath"] = absPath;
             out["solutionPath"] = "";
+            out["className"] = "";
+            out["exposedFields"] = exposedFields;
             break;
         }
         case AssetType::SpriteSheet:

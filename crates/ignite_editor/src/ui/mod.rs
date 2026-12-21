@@ -2,6 +2,7 @@
 
 pub mod asset_slot;
 pub mod canvases;
+pub mod code_view;
 pub mod color_picker;
 pub mod context_menu;
 pub mod controls;

@@ -1099,6 +1099,28 @@ pub fn render_extended_component_body(
                 .and_then(|v| v.as_object())
                 .cloned()
                 .unwrap_or_default();
+            let field_count = if !defs.is_empty() {
+                defs.len()
+            } else {
+                vals.len()
+            };
+            body = body.child(
+                div()
+                    .mt_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(font_xs())
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(format!("Exposed Fields ({field_count})")),
+                    )
+                    .child(small_btn(format!("{uuid}-cs-refresh"), "Reload", |cx| {
+                        notify_editor_views(EditorViewKind::Inspector, cx);
+                    })),
+            );
             if !defs.is_empty() || !vals.is_empty() {
                 body = body.child(render_script_fields(
                     engine,
@@ -1113,6 +1135,13 @@ pub fn render_extended_component_body(
                     window,
                     cx,
                 ));
+            } else if cur_cls != "EMPTY" && !cur_cls.is_empty() {
+                body = body.child(
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child("No serialized fields. Mark fields [SerializeField] or public and Build C#."),
+                );
             }
             body.into_any_element()
         }
@@ -1156,8 +1185,35 @@ pub fn render_extended_component_body(
                     },
                 ));
             if !scr_path.is_empty() {
-                body = body.child(info_kv("Path", scr_path));
+                body = body.child(info_kv("Path", scr_path.clone()));
             }
+            let lua_field_count = if !defs.is_empty() {
+                defs.len()
+            } else {
+                vals.len()
+            };
+            let eng_reload = engine.clone();
+            let reload_path = scr_path.clone();
+            body = body.child(
+                div()
+                    .mt_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(font_xs())
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(format!("Exposed Fields ({lua_field_count})")),
+                    )
+                    .when(!scr_path.is_empty(), |d| {
+                        d.child(small_btn(format!("{uuid}-lua-reload"), "Reload", move |cx| {
+                            eng_reload.borrow().script_reload_lua_file(&reload_path);
+                            notify_editor_views(EditorViewKind::Inspector, cx);
+                        }))
+                    }),
+            );
             if !defs.is_empty() || !vals.is_empty() {
                 body = body.child(render_script_fields(
                     engine,
@@ -1172,6 +1228,13 @@ pub fn render_extended_component_body(
                     window,
                     cx,
                 ));
+            } else if !scr_path.is_empty() {
+                body = body.child(
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child("No exposed fields declared in this Lua script."),
+                );
             }
             body.into_any_element()
         }

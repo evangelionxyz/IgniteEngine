@@ -87,4 +87,11 @@ unsafe extern "C" {
         dest_dir: *const c_char,
         options_json: *const c_char,
     ) -> bool;
+
+    /// Asynchronously imports a mesh on `AssetWorker`.
+    pub fn Ignite_Importer_ImportMeshAsync(
+        source_path: *const c_char,
+        dest_dir: *const c_char,
+        options_json: *const c_char,
+    ) -> bool;
 }

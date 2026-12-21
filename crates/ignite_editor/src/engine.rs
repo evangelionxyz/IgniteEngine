@@ -874,6 +874,162 @@ impl EngineBridge {
         cstr_to_string(unsafe { Ignite_Project_GetAssetDirectory() })
     }
 
+    /// Returns the active project's scripts directory (`{project_dir}/Scripts`).
+    pub fn project_scripts_directory(&self) -> Option<String> {
+        if let Some(m) = &self.mock {
+            let st = m.borrow();
+            return if st.project_open {
+                st.project_scripts_dir.clone()
+            } else {
+                None
+            };
+        }
+        if !self.project_is_open() {
+            return None;
+        }
+        let s = cstr_to_string(unsafe { Ignite_Project_GetScriptsDirectory() });
+        s.filter(|p| !p.is_empty())
+    }
+
+    /// Returns the active project's `.slnx` solution path.
+    pub fn project_solution_path(&self) -> Option<String> {
+        if let Some(m) = &self.mock {
+            let st = m.borrow();
+            return if st.project_open {
+                st.project_solution_path.clone()
+            } else {
+                None
+            };
+        }
+        if !self.project_is_open() {
+            return None;
+        }
+        let s = cstr_to_string(unsafe { Ignite_Project_GetSolutionPath() });
+        s.filter(|p| !p.is_empty())
+    }
+
+    /// Builds the active project's C# solution and returns `(success, compiler_log)`.
+    pub fn script_build_solution(&self, force_rebuild: bool) -> (bool, String) {
+        if self.mock.is_some() {
+            return (true, "Mock C# build succeeded.".to_string());
+        }
+        if !self.initialized {
+            return (false, "Engine not initialized.".to_string());
+        }
+        let mut buf = vec![0u8; 64 * 1024];
+        let ok = unsafe {
+            Ignite_Script_BuildSolution(
+                force_rebuild,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len() as u32,
+            )
+        };
+        let log = unsafe { CStr::from_ptr(buf.as_ptr() as *const c_char) }
+            .to_string_lossy()
+            .into_owned();
+        (ok, log)
+    }
+
+    /// Starts an asynchronous C# solution build on `AssetWorker`.
+    pub fn script_build_solution_async(&self, force_rebuild: bool) -> bool {
+        if let Some(m) = &self.mock {
+            let mut st = m.borrow_mut();
+            st.script_build_state = 2;
+            st.script_build_revision = st.script_build_revision.wrapping_add(1);
+            st.script_build_summary = "Mock C# build succeeded.".to_string();
+            st.script_build_log = "Mock C# build succeeded.".to_string();
+            return true;
+        }
+        self.initialized && unsafe { Ignite_Script_BuildSolutionAsync(force_rebuild) }
+    }
+
+    /// Polls `(state, revision, summary)` for the active/last async C# build.
+    /// `state`: 0=idle, 1=building, 2=succeeded, 3=failed.
+    pub fn script_build_status(&self) -> (i32, u64, String) {
+        if let Some(m) = &self.mock {
+            let st = m.borrow();
+            return (
+                st.script_build_state,
+                st.script_build_revision,
+                st.script_build_summary.clone(),
+            );
+        }
+        if !self.initialized {
+            return (0, 0, String::new());
+        }
+        let mut out = IgniteScriptBuildStatus::default();
+        if unsafe { Ignite_Script_GetBuildStatus(&mut out) } {
+            (out.state, out.revision, fixed_c_buf_to_string(&out.summary))
+        } else {
+            (0, 0, String::new())
+        }
+    }
+
+    /// Returns the full compiler output from the most recent async C# build.
+    pub fn script_last_build_log(&self) -> String {
+        if let Some(m) = &self.mock {
+            return m.borrow().script_build_log.clone();
+        }
+        if !self.initialized {
+            return String::new();
+        }
+        cstr_to_string(unsafe { Ignite_Script_GetLastBuildLog() }).unwrap_or_default()
+    }
+
+    /// Opens the project `.slnx` solution in Visual Studio, optionally jumping to `file_path:line`.
+    pub fn script_open_in_visual_studio(&self, file_path: Option<&str>, line: i32) -> bool {
+        if self.mock.is_some() {
+            return true;
+        }
+        if !self.initialized {
+            return false;
+        }
+        let c_file = file_path.and_then(|p| CString::new(p).ok());
+        let ptr = c_file.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        unsafe { Ignite_Script_OpenInVisualStudio(ptr, line) }
+    }
+
+    /// Queries exposed serialized fields and default values for a `.cs` or `.lua` script.
+    pub fn script_exposed_fields_json(&self, file_path: &str) -> serde_json::Value {
+        if let Some(m) = &self.mock {
+            let st = m.borrow();
+            if let Some(v) = st.exposed_script_fields.get(file_path) {
+                return v.clone();
+            }
+            return serde_json::json!({
+                "language": if file_path.to_ascii_lowercase().ends_with(".cs") { "CSharp" } else { "Lua" },
+                "className": "",
+                "filepath": file_path,
+                "fields": []
+            });
+        }
+        if !self.initialized {
+            return serde_json::json!({ "language": "Unknown", "className": "", "filepath": file_path, "fields": [] });
+        }
+        let Ok(c_path) = CString::new(file_path) else {
+            return serde_json::json!({ "language": "Unknown", "className": "", "filepath": file_path, "fields": [] });
+        };
+        let raw = cstr_to_string(unsafe { Ignite_Script_GetExposedFieldsJson(c_path.as_ptr()) })
+            .unwrap_or_default();
+        serde_json::from_str(&raw).unwrap_or_else(|_| {
+            serde_json::json!({ "language": "Unknown", "className": "", "filepath": file_path, "fields": [] })
+        })
+    }
+
+    /// Invalidates the Lua field cache and reloads the matching script asset.
+    pub fn script_reload_lua_file(&self, file_path: &str) -> bool {
+        if self.mock.is_some() {
+            return true;
+        }
+        if !self.initialized {
+            return false;
+        }
+        let Ok(c_path) = CString::new(file_path) else {
+            return false;
+        };
+        unsafe { Ignite_Script_ReloadLuaFile(c_path.as_ptr()) }
+    }
+
     /// Creates a project with the given name under `parent_dir`.
     pub fn project_new(&mut self, name: &str, parent_dir: &str) -> bool {
         let Ok(c_name) = CString::new(name) else {
@@ -897,6 +1053,91 @@ impl EngineBridge {
         self.invalidate_asset_registry_cache();
         self.clear_thumbnails();
         self.initialized && unsafe { Ignite_Project_Open(c_path.as_ptr()) }
+    }
+
+    /// Starts asynchronous project creation on `AssetWorker`.
+    pub fn project_new_async(&mut self, name: &str, parent_dir: &str) -> bool {
+        if let Some(m) = &self.mock {
+            let mut st = m.borrow_mut();
+            let dir = format!("{parent_dir}/{name}");
+            let proj_path = format!("{dir}/{name}.ixproj");
+            st.project_open = true;
+            st.project_name = Some(name.to_string());
+            st.project_dir = Some(dir.clone());
+            st.project_asset_dir = Some(format!("{dir}/Assets"));
+            st.project_scripts_dir = Some(format!("{dir}/Scripts"));
+            st.project_solution_path = Some(format!("{dir}/{name}.slnx"));
+            st.project_op_state = 2;
+            st.project_op_kind = 2;
+            st.project_op_revision = st.project_op_revision.wrapping_add(1);
+            st.project_op_path = proj_path;
+            st.project_op_status = "Project created".to_string();
+            st.project_op_error.clear();
+            return true;
+        }
+        let Ok(c_name) = CString::new(name) else {
+            return false;
+        };
+        let Ok(c_dir) = CString::new(parent_dir) else {
+            return false;
+        };
+        self.clear_selection_state();
+        self.invalidate_asset_registry_cache();
+        self.clear_thumbnails();
+        self.initialized && unsafe { Ignite_Project_NewAsync(c_name.as_ptr(), c_dir.as_ptr()) }
+    }
+
+    /// Starts asynchronous project opening on `AssetWorker`.
+    pub fn project_open_async(&mut self, filepath: &str) -> bool {
+        if let Some(m) = &self.mock {
+            let mut st = m.borrow_mut();
+            st.project_open = true;
+            st.project_op_state = 2;
+            st.project_op_kind = 1;
+            st.project_op_revision = st.project_op_revision.wrapping_add(1);
+            st.project_op_path = filepath.to_string();
+            st.project_op_status = "Project opened".to_string();
+            st.project_op_error.clear();
+            return true;
+        }
+        let Ok(c_path) = CString::new(filepath) else {
+            return false;
+        };
+        self.clear_selection_state();
+        self.invalidate_asset_registry_cache();
+        self.clear_thumbnails();
+        self.initialized && unsafe { Ignite_Project_OpenAsync(c_path.as_ptr()) }
+    }
+
+    /// Polls `(state, op_kind, revision, project_path, status, error)` for async project open/create.
+    pub fn project_async_op_status(&self) -> (i32, i32, u64, String, String, String) {
+        if let Some(m) = &self.mock {
+            let st = m.borrow();
+            return (
+                st.project_op_state,
+                st.project_op_kind,
+                st.project_op_revision,
+                st.project_op_path.clone(),
+                st.project_op_status.clone(),
+                st.project_op_error.clone(),
+            );
+        }
+        if !self.initialized {
+            return (0, 0, 0, String::new(), String::new(), String::new());
+        }
+        let mut out = IgniteAsyncProjectOpStatus::default();
+        if unsafe { Ignite_Project_GetAsyncOpStatus(&mut out) } {
+            (
+                out.state,
+                out.op_kind,
+                out.revision,
+                fixed_c_buf_to_string(&out.project_path),
+                fixed_c_buf_to_string(&out.status),
+                fixed_c_buf_to_string(&out.error),
+            )
+        } else {
+            (0, 0, 0, String::new(), String::new(), String::new())
+        }
     }
 
     /// Saves the current project.
@@ -2820,6 +3061,35 @@ impl EngineBridge {
         let ok = self.initialized
             && unsafe {
                 Ignite_Importer_ImportMesh(c_src.as_ptr(), c_dst.as_ptr(), c_opts.as_ptr())
+            };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
+    }
+
+    /// Asynchronously imports an external mesh file on `AssetWorker`.
+    pub fn import_mesh_file_async(
+        &self,
+        source_path: &str,
+        dest_dir: &str,
+        options: &serde_json::Value,
+    ) -> bool {
+        if self.mock.is_some() {
+            return true;
+        }
+        let Ok(c_src) = CString::new(source_path) else {
+            return false;
+        };
+        let Ok(c_dst) = CString::new(dest_dir) else {
+            return false;
+        };
+        let Ok(c_opts) = CString::new(options.to_string()) else {
+            return false;
+        };
+        let ok = self.initialized
+            && unsafe {
+                Ignite_Importer_ImportMeshAsync(c_src.as_ptr(), c_dst.as_ptr(), c_opts.as_ptr())
             };
         if ok {
             self.invalidate_asset_registry_cache();

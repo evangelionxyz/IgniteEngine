@@ -525,6 +525,12 @@ R"(<Project>
 
     bool Project::Serialize(const std::filesystem::path &filepath)
     {
+        if (!validation::HasAllowedExtension(filepath, { ".ixproj" }))
+        {
+            LOG_ERROR("[Project] Refusing to serialize project metadata to non-.ixproj file: {}", filepath.generic_string());
+            return false;
+        }
+
         Serializer projectSr(filepath);
 
         projectSr.BeginMap(); // START
@@ -535,6 +541,7 @@ R"(<Project>
             projectSr.AddKeyValue("Version", Application::GetVersion());
             projectSr.AddKeyValue("Name", m_Info.name);
             projectSr.AddKeyValue("AssetPath", m_Info.assetDirectory.generic_string());
+            projectSr.AddKeyValue("ScriptsPath", m_Info.scriptsDirectory.generic_string());
             projectSr.AddKeyValue("AssetRegistry", m_Info.assetRegistryFilepath.generic_string());
             projectSr.AddKeyValue("DefaultSceneHandle", m_Info.defaultSceneHandle);
 
@@ -609,30 +616,28 @@ R"(<Project>
         return true;
     }
 
-    Ref<Project> Project::Deserialize(const std::filesystem::path &filepath)
+    bool Project::ParseProjectInfo(const std::filesystem::path &filepath, ProjectInfo &outInfo)
     {
         if (!std::filesystem::exists(filepath))
         {
             LOG_ERROR("[Project Serializer] File does not exists {}", filepath.string());
-            return nullptr;
+            return false;
         }
 
         // Check extension (case-insensitive)
         if (!validation::HasAllowedExtension(filepath, { ".ixproj" }))
         {
             LOG_ERROR("[Project Serializer] Invalid project file: {}", filepath.generic_string());
-            return nullptr;
+            return false;
         }
 
-        // Parse and validate schema BEFORE tearing down the currently active project
-        // so malformed .ixproj files never destroy an open session.
         JsonNode projectFileNode = Serializer::Deserialize(filepath);
         JsonNode projectNode = projectFileNode["Project"];
         if (!projectNode || !projectNode["Name"] || !projectNode["AssetPath"] ||
             !projectNode["AssetRegistry"] || !projectNode["DefaultSceneHandle"])
         {
             LOG_ERROR("[Project Serializer] Invalid or incomplete project schema: {}", filepath.generic_string());
-            return nullptr;
+            return false;
         }
 
         ProjectInfo info;
@@ -640,11 +645,11 @@ R"(<Project>
         info.filepath = filepath;
         info.rootDirectory = filepath.parent_path();
         info.assetDirectory = projectNode["AssetPath"].as<std::string>();
+        info.scriptsDirectory = projectNode["ScriptsPath"]
+            ? projectNode["ScriptsPath"].as<std::string>()
+            : "Scripts";
         info.assetRegistryFilepath = projectNode["AssetRegistry"].as<std::string>();
         info.defaultSceneHandle = AssetHandle(projectNode["DefaultSceneHandle"].as<uint64_t>());
-
-        // Now safe to unload previous project
-        CloseActive();
 
         if (projectNode["Configuration"])
         {
@@ -706,14 +711,19 @@ R"(<Project>
                 info.editorSettings.recordSelectionUndo = n.as<bool>(true);
         }
 
+        outInfo = std::move(info);
+        return true;
+    }
+
+    static Ref<Project> LoadRegistryIntoProject(const ProjectInfo &info)
+    {
         Ref<Project> project = Project::Create(info);
+        if (!project)
+            return nullptr;
 
         auto assetManager = AssetManager::GetInstance();
-
-        // import registry
-        if (!info.assetRegistryFilepath.empty())
+        if (assetManager && !info.assetRegistryFilepath.empty())
         {
-            // project filepath / asset filename (.ixreg)
             std::filesystem::path assetRegFilepath = info.rootDirectory / info.assetRegistryFilepath;
             JsonNode assetRegFileNode = Serializer::Deserialize(assetRegFilepath);
             JsonNode assetRegNode = assetRegFileNode["AssetRegistry"];
@@ -739,8 +749,155 @@ R"(<Project>
             LOG_WARN("[Project] Deserializing Asset Registries took {}s", timer.Elapsed());
             timer.Reset();
         }
-
         return project;
+    }
+
+    Ref<Project> Project::LoadProjectCoreOnWorker(
+        const ProjectInfo &info,
+        Ref<Scene> &outLoadedScene,
+        std::filesystem::path &outScenePath,
+        AssetHandle &outSceneHandle)
+    {
+        outLoadedScene.reset();
+        outScenePath.clear();
+        outSceneHandle = AssetHandle(0);
+
+        AssetWorker::ReportStatus("Preparing project files...", 0.15f);
+        Ref<Project> project = LoadRegistryIntoProject(info);
+        if (!project)
+            return nullptr;
+
+        AssetWorker::ReportStatus("Validating asset registry...", 0.40f);
+        project->ValidateAssetRegistry();
+
+        AssetHandle defSceneHandle = project->GetInfo().defaultSceneHandle;
+        if (AssetManager *am = AssetManager::GetInstance())
+        {
+            if (defSceneHandle != AssetHandle(0))
+            {
+                const AssetMetaData meta = am->GetMetaData(defSceneHandle);
+                if (!meta.filepath.empty())
+                {
+                    const std::filesystem::path scenePath = project->GetProjectFilepath(meta.filepath);
+                    std::error_code ec;
+                    if (std::filesystem::exists(scenePath, ec) && std::filesystem::is_regular_file(scenePath, ec))
+                    {
+                        AssetWorker::ReportStatus("Loading default scene...", 0.70f);
+                        Ref<Scene> loaded = SceneSerializer::Deserialize(scenePath, project.get());
+                        if (loaded)
+                        {
+                            loaded->handle = defSceneHandle;
+                            loaded->SetDirtyFlag(false);
+                            outLoadedScene = loaded;
+                            outScenePath = scenePath;
+                            outSceneHandle = defSceneHandle;
+                        }
+                    }
+                }
+            }
+        }
+
+        AssetWorker::ReportStatus("Finalizing project...", 0.90f);
+        return project;
+    }
+
+    Ref<Project> Project::CreateProjectCoreOnWorker(
+        const std::string &name,
+        const std::filesystem::path &parentDirectory,
+        Ref<Scene> &outLoadedScene,
+        std::filesystem::path &outScenePath,
+        AssetHandle &outSceneHandle)
+    {
+        outLoadedScene.reset();
+        outScenePath.clear();
+        outSceneHandle = AssetHandle(0);
+
+        const std::string cleanName = name;
+        std::error_code ec;
+        std::filesystem::path projectRoot = parentDirectory / cleanName;
+        if (!std::filesystem::create_directories(projectRoot, ec) || ec)
+        {
+            LOG_ERROR("[Project] Could not create project directory '{}': {}", projectRoot.generic_string(), ec.message());
+            return nullptr;
+        }
+
+        AssetWorker::ReportStatus("Generating project structure...", 0.25f);
+        std::filesystem::path projectFile = projectRoot / (cleanName + ".ixproj");
+
+        ProjectInfo info;
+        info.name = cleanName;
+        info.filepath = projectFile;
+        info.rootDirectory = projectRoot;
+        info.assetDirectory = "Assets";
+        info.scriptsDirectory = "Scripts";
+        info.assetRegistryFilepath = "AssetRegistry.ixreg";
+        info.configuration = ProjectConfiguration::Debug;
+
+        Ref<Project> project = Project::Create(info);
+        if (!project)
+        {
+            LOG_ERROR("[Project] Failed to create project '{}'", cleanName);
+            return nullptr;
+        }
+
+        AssetWorker::ReportStatus("Creating default scene...", 0.60f);
+        Ref<Scene> defaultScene = Scene::Create(project.get());
+        if (defaultScene)
+        {
+            Entity camEntity = SceneManager::CreateCamera(defaultScene.get(), "Main Camera");
+            auto &cam = camEntity.GetComponent<CameraComponent>();
+            cam.primary = true;
+            cam.camera.projectionType = ProjectionType::Orthographic;
+            cam.camera.orthoSize = 10.0f;
+            cam.camera.nearPlane = 0.1f;
+            cam.camera.farPlane = 500.0f;
+            camEntity.GetComponent<TransformComponent>().local.translation = glm::vec3(0.0f, 0.0f, 5.0f);
+
+            Entity quadEntity = SceneManager::CreateSprite(defaultScene.get(), "Quad 2D");
+            auto &sc = quadEntity.GetComponent<Sprite2DComponent>();
+            sc.color = glm::vec4(0.2f, 0.6f, 1.0f, 1.0f);
+            auto &tc = quadEntity.GetComponent<TransformComponent>();
+            tc.local.scale = glm::vec3(2.0f, 2.0f, 1.0f);
+
+            defaultScene->OnUpdateEdit(0.0f);
+
+            std::filesystem::path scenesDir = project->GetAssetDirectory() / "Scenes";
+            std::filesystem::create_directories(scenesDir);
+            std::filesystem::path scenePath = scenesDir / "Default.ixscene";
+
+            SceneSerializer serializer(defaultScene, project.get());
+            serializer.Serialize(scenePath);
+
+            if (AssetManager *am = AssetManager::GetInstance())
+            {
+                am->SetActiveProject(project);
+                AssetHandle sceneHandle = am->ImportAsset(scenePath);
+                project->SetDefaultScene(sceneHandle);
+                defaultScene->handle = sceneHandle;
+                outSceneHandle = sceneHandle;
+            }
+            defaultScene->SetDirtyFlag(false);
+            outLoadedScene = defaultScene;
+            outScenePath = scenePath;
+            project->SetActiveScene(defaultScene);
+        }
+
+        AssetWorker::ReportStatus("Saving project file...", 0.85f);
+        project->Serialize(projectFile);
+        LOG_INFO("[Project] Created project '{}' at '{}'", cleanName, projectFile.generic_string());
+        return project;
+    }
+
+    Ref<Project> Project::Deserialize(const std::filesystem::path &filepath)
+    {
+        ProjectInfo info;
+        if (!ParseProjectInfo(filepath, info))
+            return nullptr;
+
+        // Now safe to unload previous project
+        CloseActive();
+
+        return LoadRegistryIntoProject(info);
     }
 
     Ref<Project> Project::Create(const ProjectInfo &info)
@@ -821,8 +978,8 @@ R"(<Project>
             return nullptr;
         }
 
-        project->InitScriptEngine();
         SetActive(project);
+        project->InitScriptEngine();
 
         // Create default scene with camera and 2D quad
         Ref<Scene> defaultScene = Scene::Create(project.get());
@@ -878,8 +1035,8 @@ R"(<Project>
             return nullptr;
         }
 
-        project->InitScriptEngine();
         SetActive(project);
+        project->InitScriptEngine();
         project->ValidateAssetRegistry();
 
         AssetHandle defSceneHandle = project->GetInfo().defaultSceneHandle;
@@ -1039,17 +1196,49 @@ R"(<Project>
 
     bool Project::BuildSolution(bool forceRebuild) const
     {
+        std::string unusedLog;
+        return BuildSolutionWithLog(forceRebuild, unusedLog);
+    }
+
+    bool Project::BuildSolutionWithLog(bool forceRebuild, std::string &outLog) const
+    {
+        outLog.clear();
 #ifdef IGN_PLATFORM_ANDROID
         (void)forceRebuild;
         return std::filesystem::exists(GetScriptModulePath());
 #else
         const std::filesystem::path modulePath = GetScriptModulePath();
         const std::filesystem::path solutionPath = GetSolutionFilepath();
-        bool buildSuccess = std::filesystem::exists(modulePath);
+        bool buildSuccess = !std::filesystem::exists(solutionPath) && std::filesystem::exists(modulePath);
 
         const char *configStr = ConfigurationToString(m_Info.configuration);
 
-        if ((!buildSuccess || forceRebuild) && std::filesystem::exists(solutionPath))
+        auto runBuildCapture = [&outLog](const std::string &cmd) -> int
+        {
+            const std::string fullCmd = cmd + " 2>&1";
+#if defined(_WIN32)
+            FILE *pipe = _popen(fullCmd.c_str(), "r");
+#else
+            FILE *pipe = popen(fullCmd.c_str(), "r");
+#endif
+            if (!pipe)
+            {
+                outLog += "Failed to launch build command: " + cmd + "\n";
+                return -1;
+            }
+            char buf[512];
+            while (fgets(buf, sizeof(buf), pipe) != nullptr)
+            {
+                outLog += buf;
+            }
+#if defined(_WIN32)
+            return _pclose(pipe);
+#else
+            return pclose(pipe);
+#endif
+        };
+
+        if (std::filesystem::exists(solutionPath))
         {
             std::error_code ec;
             const std::filesystem::path objAssets = GetDirectory() / "obj" / "project.assets.json";
@@ -1061,28 +1250,29 @@ R"(<Project>
             int rc = -1;
             if (!forceRebuild && hasRestoredAssets)
             {
-                const std::string fastCmd = std::format("dotnet build \"{}\" -c \"{}\" --no-restore --nologo -v:q",
+                const std::string fastCmd = std::format("dotnet build \"{}\" -c \"{}\" --no-restore --nologo",
                     solutionPath.generic_string(), configStr);
-                rc = std::system(fastCmd.c_str());
+                rc = runBuildCapture(fastCmd);
             }
 
             if (rc != 0)
             {
-                const std::string restoreBuildCmd = std::format("dotnet build \"{}\" -c \"{}\" {} --nologo -v:q",
+                outLog.clear();
+                const std::string restoreBuildCmd = std::format("dotnet build \"{}\" -c \"{}\" {} --nologo",
                     solutionPath.generic_string(), configStr, forceRebuild ? "--no-incremental" : "");
-                rc = std::system(restoreBuildCmd.c_str());
+                rc = runBuildCapture(restoreBuildCmd);
             }
 
             if (rc != 0)
             {
-                // Fallback to standalone msbuild if dotnet build failed
-                const std::string fallbackCmd = std::format("msbuild \"{}\" /t:Build /p:Configuration=\"{}\" /p:Platform=\"x64\" /v:q /nologo",
+                const std::string fallbackCmd = std::format("msbuild \"{}\" /t:Build /p:Configuration=\"{}\" /p:Platform=\"x64\" /v:minimal /nologo",
                     solutionPath.generic_string(), configStr);
-                std::system(fallbackCmd.c_str());
+                outLog += "\n--- msbuild fallback ---\n";
+                rc = runBuildCapture(fallbackCmd);
             }
-        }
 
-        buildSuccess = std::filesystem::exists(modulePath);
+            buildSuccess = (rc == 0) && std::filesystem::exists(modulePath);
+        }
 
         // Notify script engine that the build finished; the script engine will
         // load the assembly and then emit SignalType::Project for the editor layer.
@@ -1091,7 +1281,12 @@ R"(<Project>
 
         if (!buildSuccess)
         {
-            LOG_ERROR("[Project] Failed to build Solution '{}' for configuration '{}'", solutionPath.generic_string(), configStr);
+            LOG_ERROR("[Project] Failed to build Solution '{}' for configuration '{}'\n{}",
+                solutionPath.generic_string(), configStr, outLog);
+        }
+        else if (!outLog.empty())
+        {
+            LOG_INFO("[Project] Build succeeded for '{}'\n{}", solutionPath.filename().generic_string(), outLog);
         }
         return buildSuccess;
 #endif
@@ -1102,10 +1297,14 @@ R"(<Project>
         if (std::filesystem::exists(filepath))
             return;
 
-        std::string scriptTemplate = s_CSSharpScriptTemplate;
-        stringutils::ReplaceWith(scriptTemplate, "{PROJECT_NAME}", m_Info.name);
+        std::error_code ec;
+        if (filepath.has_parent_path())
+            std::filesystem::create_directories(filepath.parent_path(), ec);
 
-        std::string className = filepath.stem().string();
+        std::string scriptTemplate = s_CSSharpScriptTemplate;
+        stringutils::ReplaceWith(scriptTemplate, "{PROJECT_NAME}", SanitizeCSharpIdentifier(m_Info.name));
+
+        std::string className = SanitizeCSharpIdentifier(filepath.stem().string());
         stringutils::ReplaceWith(scriptTemplate, "{CLASS_NAME}", className);
 
         std::ofstream out(filepath, std::ios::out);
@@ -1113,12 +1312,21 @@ R"(<Project>
         out.close();
 
         RegenerateCSharpProject();
+
+        if (auto *assetManager = AssetManager::GetInstance())
+        {
+            assetManager->ImportAsset(filepath);
+        }
     }
 
     void Project::CreateLuaScript(const std::filesystem::path &filepath)
     {
         if (std::filesystem::exists(filepath))
             return;
+
+        std::error_code ec;
+        if (filepath.has_parent_path())
+            std::filesystem::create_directories(filepath.parent_path(), ec);
 
         std::string scriptTemplate = s_LuaScriptTemplate;
         std::string scriptName = filepath.stem().string();
@@ -1675,12 +1883,41 @@ R"(<Project>
 
         SyncLuaTooling();
 
-        // Check core dependencies; only build here when script module is missing or a dependency actually changed.
-        // ScriptEngine::EnsureAppAssembly will still perform an incremental --no-restore build if any .cs file changed.
-        const bool depsUpToDate = IsCoreDependenciesUpToDate();
-        if (!std::filesystem::exists(GetScriptModulePath()) || !depsUpToDate)
+        // Auto-heal missing or corrupted .csproj files (e.g., accidentally overwritten with JSON).
+        const std::filesystem::path csprojPath = GetDirectory() / (m_Info.name + ".csproj");
+        bool csprojValid = false;
+        if (std::filesystem::exists(csprojPath))
         {
-            BuildSolution(false);
+            std::ifstream in(csprojPath, std::ios::binary);
+            if (in.is_open())
+            {
+                std::string head(256, '\0');
+                in.read(head.data(), static_cast<std::streamsize>(head.size()));
+                head.resize(static_cast<size_t>(in.gcount()));
+                size_t idx = 0;
+                // Skip optional UTF-8 BOM
+                if (head.size() >= 3 &&
+                    static_cast<unsigned char>(head[0]) == 0xEF &&
+                    static_cast<unsigned char>(head[1]) == 0xBB &&
+                    static_cast<unsigned char>(head[2]) == 0xBF)
+                {
+                    idx = 3;
+                }
+                while (idx < head.size() && std::isspace(static_cast<unsigned char>(head[idx])))
+                {
+                    ++idx;
+                }
+                csprojValid = (idx < head.size() && head[idx] == '<');
+            }
         }
+        if (!csprojValid)
+        {
+            LOG_WARN("[Project] '{}' is missing or corrupted; regenerating C# project file.", csprojPath.generic_string());
+            RegenerateCSharpProject();
+        }
+
+        // Check core dependencies; C# solution compilation is dispatched asynchronously
+        // on AssetWorker by ScriptEngine::EnsureAppAssembly so project open never freezes the UI.
+        IsCoreDependenciesUpToDate();
     }
 }

@@ -160,6 +160,11 @@ namespace ignite
         Ref<SceneRenderer> GetSceneRenderer() const { return m_SceneRenderer; }
 
         void OnOpenProject();
+        void OnOpenProjectWithScene(
+            const Ref<Project> &project,
+            const Ref<Scene> &preloadedScene,
+            const std::filesystem::path &scenePath,
+            AssetHandle sceneHandle);
 
         // M3 Camera / Game Viewport Extensions
         bool FocusSelectedEntity();

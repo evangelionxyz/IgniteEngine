@@ -508,7 +508,7 @@ impl AssetEditorPanel {
                 render_scriptable_object_editor(handle, data, &self.engine, &self.overlay, scroll)
             }
             "CSharpScript" | "LuaScript" => {
-                render_script_asset_editor(handle, data, asset_type, scroll)
+                render_script_asset_editor(handle, data, asset_type, part, scroll)
             }
             "SpriteSheet" => render_sprite_sheet_editor(
                 handle,
