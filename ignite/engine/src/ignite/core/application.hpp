@@ -52,7 +52,7 @@ namespace ignite
         std::string iconPath = " ";
         std::string workingDirectory;
 
-        uint32_t version = 0;
+        uint32_t version = IGN_ENGINE_VERSION;
         uint32_t width = 1280;
         uint32_t height = 640;
 		bool borderless = false;
@@ -102,7 +102,12 @@ namespace ignite
         static Subsystem *AddSubsystem(Subsystem* subsystem);
         static Ref<vfs::NativeFileSystem> GetNativeFileSystem();
         static Ref<vfs::RelativeFileSystem> GeRelativeFileSystem();
-        static inline uint32_t GetVersion() { return GetInstance()->m_CreateInfo.version; }
+        static inline uint32_t GetVersion()
+        {
+            return (GetInstance() && GetInstance()->m_CreateInfo.version != 0)
+                ? GetInstance()->m_CreateInfo.version
+                : IGN_ENGINE_VERSION;
+        }
         
         static inline std::string GetVersionString()
         {

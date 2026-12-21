@@ -124,9 +124,11 @@
      (((uint32_t)(minor)) << 12U) | \
       ((uint32_t)(patch)))
 
+#define IGN_ENGINE_VERSION IGN_MAKE_VERSION(0, 1, 0)
+
 #define IGN_VERSION_MAJOR(v) (((uint32_t)(v) >> 22U) & 0x3FFU)
 #define IGN_VERSION_MINOR(v) (((uint32_t)(v) >> 12U) & 0x3FFU)
-#define IGN_VERSION_PATCH(v) ((uint32_t)(v) >> & 0xFFFU)
+#define IGN_VERSION_PATCH(v) ((uint32_t)(v) & 0xFFFU)
 
 namespace ignite::version
 {
@@ -147,7 +149,7 @@ namespace ignite::version
 
 	constexpr uint32_t GetPatch(uint32_t ver)
 	{
-		return ver & 0x3FFU;
+		return ver & 0xFFFU;
 	}
 }
 

@@ -54,6 +54,57 @@ namespace ignite
             AppendBytes(out, tag);
         }
 
+        // Quantize floating-point values to 1e-3 so YAML text roundtrips and -0.0f
+        // never trigger spurious GI out-of-date invalidations after reopening a project.
+        void AppendQuantizedFloat(std::vector<uint8_t> &out, float v)
+        {
+            const int64_t q = std::isfinite(v) ? static_cast<int64_t>(std::llround(static_cast<double>(v) * 1000.0)) : 0;
+            AppendBytes(out, q);
+        }
+
+        void AppendQuantizedVec3(std::vector<uint8_t> &out, const glm::vec3 &v)
+        {
+            AppendQuantizedFloat(out, v.x);
+            AppendQuantizedFloat(out, v.y);
+            AppendQuantizedFloat(out, v.z);
+        }
+
+        void AppendQuantizedVec4(std::vector<uint8_t> &out, const glm::vec4 &v)
+        {
+            AppendQuantizedFloat(out, v.x);
+            AppendQuantizedFloat(out, v.y);
+            AppendQuantizedFloat(out, v.z);
+            AppendQuantizedFloat(out, v.w);
+        }
+
+        // Canonicalize quaternion sign (q and -q denote the same rotation) before quantizing.
+        void AppendQuantizedQuat(std::vector<uint8_t> &out, glm::quat q)
+        {
+            const float len = glm::length(q);
+            if (len > 1e-6f)
+            {
+                q /= len;
+            }
+            else
+            {
+                q = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+            }
+            const float comps[4] = { q.w, q.x, q.y, q.z };
+            for (float c : comps)
+            {
+                if (std::abs(c) > 1e-5f)
+                {
+                    if (c < 0.0f)
+                        q = -q;
+                    break;
+                }
+            }
+            AppendQuantizedFloat(out, q.x);
+            AppendQuantizedFloat(out, q.y);
+            AppendQuantizedFloat(out, q.z);
+            AppendQuantizedFloat(out, q.w);
+        }
+
         template<typename T>
         void AppendComponent(std::vector<uint8_t> &out, uint32_t tag, const T &component)
         {
@@ -81,9 +132,9 @@ namespace ignite
             if (transform)
             {
                 AppendTag(record.bytes, 1u);
-                AppendBytes(record.bytes, transform->world.translation);
-                AppendBytes(record.bytes, transform->world.rotation);
-                AppendBytes(record.bytes, transform->world.scale);
+                AppendQuantizedVec3(record.bytes, transform->world.translation);
+                AppendQuantizedQuat(record.bytes, transform->world.rotation);
+                AppendQuantizedVec3(record.bytes, transform->world.scale);
             }
 
             if (rendering)
@@ -100,25 +151,15 @@ namespace ignite
             if (const auto *mesh = scene->registry->try_get<StaticMeshComponent>(e);
                 mesh && (!rendering || rendering->IsStaticForGI()))
             {
+                // Hash only serialized component data (never call AssetManager::GetAsset here,
+                // because meshes may still be loading asynchronously when reopening a project).
                 AppendTag(record.bytes, 3u);
                 AppendBytes(record.bytes, static_cast<uint64_t>(mesh->handle));
-                if (mesh->handle != AssetHandle(0))
+                const uint32_t overrideCount = static_cast<uint32_t>(mesh->materialOverrides.size());
+                AppendBytes(record.bytes, overrideCount);
+                for (const AssetHandle matHandle : mesh->materialOverrides)
                 {
-                    if (auto *am = AssetManager::GetInstance())
-                    {
-                        if (auto staticMesh = am->GetAsset<StaticMesh>(mesh->handle))
-                        {
-                            const auto &instances = staticMesh->GetMeshInstances();
-                            for (size_t i = 0; i < instances.size(); ++i)
-                            {
-                                if (instances[i])
-                                {
-                                    AppendBytes(record.bytes, static_cast<int>(i));
-                                    AppendBytes(record.bytes, static_cast<uint64_t>(mesh->ResolveMaterialHandle(i, instances[i]->GetMaterialAssetHandle())));
-                                }
-                            }
-                        }
-                    }
+                    AppendBytes(record.bytes, static_cast<uint64_t>(matHandle));
                 }
             }
 
@@ -127,9 +168,9 @@ namespace ignite
                 if (const auto *light = scene->registry->try_get<DirectionalLightComponent>(e); light && light->bakeIndirect)
                 {
                     AppendTag(record.bytes, 10u);
-                    AppendBytes(record.bytes, light->color);
-                    AppendBytes(record.bytes, light->intensity);
-                    AppendBytes(record.bytes, light->angularRadius);
+                    AppendQuantizedVec4(record.bytes, light->color);
+                    AppendQuantizedFloat(record.bytes, light->intensity);
+                    AppendQuantizedFloat(record.bytes, light->angularRadius);
                     AppendBytes(record.bytes, light->cascadeShadow);
                     AppendBytes(record.bytes, light->bakeIndirect);
                 }
@@ -137,14 +178,14 @@ namespace ignite
                     light && (light->bakeIndirect || (light->castShadow && light->bakeStaticShadow)))
                 {
                     AppendTag(record.bytes, 11u);
-                    AppendBytes(record.bytes, light->color);
-                    AppendBytes(record.bytes, light->intensity);
-                    AppendBytes(record.bytes, light->range);
+                    AppendQuantizedVec4(record.bytes, light->color);
+                    AppendQuantizedFloat(record.bytes, light->intensity);
+                    AppendQuantizedFloat(record.bytes, light->range);
                     AppendBytes(record.bytes, light->enabled);
                     AppendBytes(record.bytes, light->bakeIndirect);
-                    AppendBytes(record.bytes, light->constantAttenuation);
-                    AppendBytes(record.bytes, light->linearAttenuation);
-                    AppendBytes(record.bytes, light->quadraticAttenuation);
+                    AppendQuantizedFloat(record.bytes, light->constantAttenuation);
+                    AppendQuantizedFloat(record.bytes, light->linearAttenuation);
+                    AppendQuantizedFloat(record.bytes, light->quadraticAttenuation);
                     AppendBytes(record.bytes, light->castShadow);
                     AppendBytes(record.bytes, light->bakeStaticShadow);
                 }
@@ -152,16 +193,16 @@ namespace ignite
                     light && (light->bakeIndirect || (light->castShadow && light->bakeStaticShadow)))
                 {
                     AppendTag(record.bytes, 12u);
-                    AppendBytes(record.bytes, light->color);
-                    AppendBytes(record.bytes, light->intensity);
-                    AppendBytes(record.bytes, light->range);
+                    AppendQuantizedVec4(record.bytes, light->color);
+                    AppendQuantizedFloat(record.bytes, light->intensity);
+                    AppendQuantizedFloat(record.bytes, light->range);
                     AppendBytes(record.bytes, light->enabled);
                     AppendBytes(record.bytes, light->bakeIndirect);
-                    AppendBytes(record.bytes, light->constantAttenuation);
-                    AppendBytes(record.bytes, light->linearAttenuation);
-                    AppendBytes(record.bytes, light->quadraticAttenuation);
-                    AppendBytes(record.bytes, light->innerConeAngle);
-                    AppendBytes(record.bytes, light->outerConeAngle);
+                    AppendQuantizedFloat(record.bytes, light->constantAttenuation);
+                    AppendQuantizedFloat(record.bytes, light->linearAttenuation);
+                    AppendQuantizedFloat(record.bytes, light->quadraticAttenuation);
+                    AppendQuantizedFloat(record.bytes, light->innerConeAngle);
+                    AppendQuantizedFloat(record.bytes, light->outerConeAngle);
                     AppendBytes(record.bytes, light->castShadow);
                     AppendBytes(record.bytes, light->bakeStaticShadow);
                 }
@@ -172,21 +213,21 @@ namespace ignite
                 AppendTag(record.bytes, 20u);
                 AppendBytes(record.bytes, static_cast<uint32_t>(environment->skyType));
                 AppendBytes(record.bytes, static_cast<uint64_t>(environment->hdrHandle));
-                AppendBytes(record.bytes, environment->exposure);
-                AppendBytes(record.bytes, environment->gamma);
-                AppendBytes(record.bytes, environment->ambient);
+                AppendQuantizedFloat(record.bytes, environment->exposure);
+                AppendQuantizedFloat(record.bytes, environment->gamma);
+                AppendQuantizedFloat(record.bytes, environment->ambient);
                 AppendBytes(record.bytes, environment->enableIBL);
                 const AtmosphereParams &atmo = environment->atmosphereParams;
-                AppendBytes(record.bytes, atmo.rayleighScattering);
-                AppendBytes(record.bytes, atmo.rayleighDensityH);
-                AppendBytes(record.bytes, atmo.mieScattering);
-                AppendBytes(record.bytes, atmo.mieDensityH);
-                AppendBytes(record.bytes, atmo.mieExtinction);
-                AppendBytes(record.bytes, atmo.mieG);
-                AppendBytes(record.bytes, atmo.ozoneAbsorption);
-                AppendBytes(record.bytes, atmo.planetRadius);
-                AppendBytes(record.bytes, atmo.atmosphereRadius);
-                AppendBytes(record.bytes, atmo.groundAlbedo);
+                AppendQuantizedVec3(record.bytes, atmo.rayleighScattering);
+                AppendQuantizedFloat(record.bytes, atmo.rayleighDensityH);
+                AppendQuantizedVec3(record.bytes, atmo.mieScattering);
+                AppendQuantizedFloat(record.bytes, atmo.mieDensityH);
+                AppendQuantizedVec3(record.bytes, atmo.mieExtinction);
+                AppendQuantizedFloat(record.bytes, atmo.mieG);
+                AppendQuantizedVec3(record.bytes, atmo.ozoneAbsorption);
+                AppendQuantizedFloat(record.bytes, atmo.planetRadius);
+                AppendQuantizedFloat(record.bytes, atmo.atmosphereRadius);
+                AppendQuantizedVec3(record.bytes, atmo.groundAlbedo);
             }
 
             if (record.bytes.size() > sizeof(entityID))
@@ -214,6 +255,19 @@ namespace ignite
             hasVolume = true;
             const auto &vol = view.get<IrradianceVolumeComponent>(e);
             if (vol.bakeHash == 0 || vol.bakedAssetPath.empty())
+            {
+                return true;
+            }
+            std::filesystem::path resolved(vol.bakedAssetPath);
+            if (resolved.is_relative())
+            {
+                if (Project *project = const_cast<Scene *>(scene)->GetProject())
+                {
+                    resolved = project->GetProjectFilepath(resolved);
+                }
+            }
+            std::error_code ec;
+            if (!std::filesystem::exists(resolved, ec))
             {
                 return true;
             }

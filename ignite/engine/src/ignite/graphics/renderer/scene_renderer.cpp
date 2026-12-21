@@ -2110,7 +2110,7 @@ namespace ignite
                     std::filesystem::path resolvedPath(activeVolComp->bakedAssetPath);
                     if (resolvedPath.is_relative() && m_Scene->GetProject())
                     {
-                        resolvedPath = m_Scene->GetProject()->GetDirectory() / resolvedPath;
+                        resolvedPath = m_Scene->GetProject()->GetProjectFilepath(resolvedPath);
                     }
 
                     const std::string resolvedStr = resolvedPath.lexically_normal().string();

@@ -7,6 +7,7 @@
 #include "ignite/asset/asset_types.hpp"
 #include "ignite/asset/asset_importer.hpp"
 #include "ignite/scripting/csharp_script.hpp"
+#include "ignite/graphics/gi/gi_baker.hpp"
 #include "ignite/graphics/renderer/iscene_renderer.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_manager.hpp"
@@ -190,5 +191,38 @@ namespace
         EXPECT_NE(script->GetSource().find("public class Game"), std::string::npos);
 
         std::filesystem::remove_all(tempDir, ec);
+    }
+
+    TEST(PathValidatorAndExtensionTests, EngineVersionMacrosAndDefaultValue)
+    {
+        EXPECT_EQ(IGN_ENGINE_VERSION, 4096u);
+        EXPECT_EQ(ignite::version::GetMajor(IGN_ENGINE_VERSION), 0u);
+        EXPECT_EQ(ignite::version::GetMinor(IGN_ENGINE_VERSION), 1u);
+        EXPECT_EQ(ignite::version::GetPatch(IGN_ENGINE_VERSION), 0u);
+        const uint32_t ver = IGN_MAKE_VERSION(1, 2, 345);
+        EXPECT_EQ(IGN_VERSION_MAJOR(ver), 1u);
+        EXPECT_EQ(IGN_VERSION_MINOR(ver), 2u);
+        EXPECT_EQ(IGN_VERSION_PATCH(ver), 345u);
+        EXPECT_EQ(ignite::version::GetPatch(ver), 345u);
+    }
+
+    TEST(PathValidatorAndExtensionTests, GIBakeHashIsStableAcrossQuatSignAndFloatJitter)
+    {
+        ignite::Scene sceneA(nullptr);
+        ignite::Entity entA = ignite::SceneManager::CreateEmptyEntity(&sceneA, "StaticCube");
+        auto &tcA = entA.GetComponent<ignite::TransformComponent>();
+        tcA.world.translation = glm::vec3(1.0f, 2.0f, 3.0f);
+        tcA.world.rotation = glm::normalize(glm::quat(0.7071068f, 0.0f, 0.7071068f, 0.0f));
+        tcA.world.scale = glm::vec3(1.0f);
+
+        const uint64_t hashA = ignite::ComputeSceneBakeHash(&sceneA);
+
+        // Negate quaternion (identical rotation) and inject tiny YAML text roundtrip jitter.
+        tcA.world.translation = glm::vec3(1.000001f, 1.999999f, 3.0000004f);
+        tcA.world.rotation = -tcA.world.rotation;
+        const uint64_t hashB = ignite::ComputeSceneBakeHash(&sceneA);
+
+        EXPECT_NE(hashA, 0u);
+        EXPECT_EQ(hashA, hashB);
     }
 }

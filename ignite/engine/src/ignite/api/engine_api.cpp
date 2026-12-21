@@ -199,6 +199,7 @@ IGN_API bool Ignite_Init(const IgniteAppConfig *config)
 
     ignite::ApplicationCreateInfo createInfo{};
     createInfo.name = "Ignite Viewport";
+    createInfo.version = IGN_ENGINE_VERSION;
     createInfo.width = config ? config->width : 1280;
     createInfo.height = config ? config->height : 720;
     createInfo.offscreen = config ? config->offscreen : false;
