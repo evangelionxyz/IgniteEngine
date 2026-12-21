@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use crate::engine::{AssetRegistryEntry, HierarchyNodeJson, LogEntry};
+use crate::ui::unsaved_assets::UnsavedItem;
 
 /// Scriptable snapshot of project, scene, asset, and component state.
 #[derive(Clone, Debug, Default)]
@@ -21,6 +22,7 @@ pub struct MockEngineState {
     pub components: HashMap<(u64, i32), Value>,
     pub script_classes: Vec<String>,
     pub assets: Vec<AssetRegistryEntry>,
+    pub dirty_items: Vec<UnsavedItem>,
     pub recorded_actions: Vec<(u64, i32, String, Value)>,
     pub scene_revision: u64,
     pub logs: Vec<LogEntry>,

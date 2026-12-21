@@ -24,6 +24,7 @@ pub enum PanelId {
     AssetRegistry,
     AnimTimeline,
     Export,
+    ProjectHub,
     AssetEditor(u64),
 }
 
@@ -44,6 +45,7 @@ impl PanelId {
             PanelId::AssetRegistry => "Asset Registry".to_string(),
             PanelId::AnimTimeline => "Animation Timeline".to_string(),
             PanelId::Export => "Game Export".to_string(),
+            PanelId::ProjectHub => "Projects".to_string(),
             PanelId::AssetEditor(h) => format!("Asset {h:x}"),
         }
     }
@@ -62,6 +64,7 @@ impl PanelId {
             PanelId::AssetRegistry => Icon::Package,
             PanelId::AnimTimeline => Icon::Film,
             PanelId::Export => Icon::Package,
+            PanelId::ProjectHub => Icon::FolderPlus,
             PanelId::AssetEditor(_) => Icon::SquarePen,
         }
     }
@@ -202,7 +205,7 @@ impl WorkspaceLayout {
         let (center_panel, left, right, bottom) = match stage {
             EditorStage::Editing => (
                 PanelId::Viewport,
-                vec![PanelId::Hierarchy],
+                vec![PanelId::Hierarchy, PanelId::ProjectHub],
                 vec![PanelId::Inspector(0)],
                 vec![PanelId::ContentBrowser(0), PanelId::Console],
             ),

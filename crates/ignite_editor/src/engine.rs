@@ -437,6 +437,7 @@ pub struct EngineBridge {
     fps_accum: f32,
     asset_registry_cache: RefCell<AssetRegistryCache>,
     thumb_scratch: RefCell<Vec<u8>>,
+    pub thumbnails: RefCell<crate::ui::thumbnail_cache::AssetThumbnailCache>,
     component_cache_epoch: Cell<u64>,
     hierarchy_dirty: Cell<bool>,
     mock: Option<RefCell<MockEngineState>>,
@@ -516,6 +517,7 @@ impl EngineBridge {
             fps_accum: 0.0,
             asset_registry_cache: RefCell::new(AssetRegistryCache::default()),
             thumb_scratch: RefCell::new(Vec::new()),
+            thumbnails: RefCell::new(crate::ui::thumbnail_cache::AssetThumbnailCache::new()),
             component_cache_epoch: Cell::new(0),
             hierarchy_dirty: Cell::new(false),
             mock: None,
@@ -550,6 +552,7 @@ impl EngineBridge {
             fps_accum: 0.0,
             asset_registry_cache: RefCell::new(cache),
             thumb_scratch: RefCell::new(Vec::new()),
+            thumbnails: RefCell::new(crate::ui::thumbnail_cache::AssetThumbnailCache::new()),
             component_cache_epoch: Cell::new(0),
             hierarchy_dirty: Cell::new(false),
             mock: Some(RefCell::new(state)),
@@ -881,6 +884,7 @@ impl EngineBridge {
         };
         self.clear_selection_state();
         self.invalidate_asset_registry_cache();
+        self.clear_thumbnails();
         self.initialized && unsafe { Ignite_Project_New(c_name.as_ptr(), c_dir.as_ptr()) }
     }
 
@@ -891,6 +895,7 @@ impl EngineBridge {
         };
         self.clear_selection_state();
         self.invalidate_asset_registry_cache();
+        self.clear_thumbnails();
         self.initialized && unsafe { Ignite_Project_Open(c_path.as_ptr()) }
     }
 
@@ -904,6 +909,7 @@ impl EngineBridge {
         if self.initialized {
             self.clear_selection_state();
             self.invalidate_asset_registry_cache();
+            self.clear_thumbnails();
             unsafe { Ignite_Project_Close() };
         }
     }
@@ -2582,11 +2588,168 @@ impl EngineBridge {
         ok
     }
 
+    /// Resets the shared thumbnail cache frame budget (called once per thumbnail poll tick).
+    pub fn begin_thumbnail_frame(&self, budget: usize) {
+        self.thumbnails.borrow_mut().begin_frame(budget);
+    }
+
+    /// Returns a cached GPU thumbnail or polls the native engine within the shared frame budget.
+    pub fn get_or_poll_thumbnail(
+        &self,
+        handle: u64,
+    ) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        if handle == 0 {
+            return None;
+        }
+        if self.mock.is_some() {
+            return self.thumbnails.borrow().get_cached(handle);
+        }
+        self.thumbnails
+            .borrow_mut()
+            .poll_with(handle, |h| self.get_thumbnail_rgba(h))
+    }
+
+    /// Reports whether the shared thumbnail cache still has pending entries.
+    pub fn has_pending_thumbnails(&self) -> bool {
+        self.thumbnails.borrow().has_pending()
+    }
+
+    /// Invalidates a cached thumbnail so it refreshes on the next poll.
+    pub fn invalidate_thumbnail(&self, handle: u64) {
+        self.thumbnails.borrow_mut().invalidate(handle);
+    }
+
+    /// Clears all cached thumbnails (e.g., on project close or switch).
+    pub fn clear_thumbnails(&self) {
+        self.thumbnails.borrow_mut().clear();
+    }
+
+    /// Reports whether the active scene has unsaved modifications.
+    pub fn scene_is_dirty(&self) -> bool {
+        if let Some(m) = &self.mock {
+            return m
+                .borrow()
+                .dirty_items
+                .iter()
+                .any(|d| d.kind == crate::ui::unsaved_assets::UnsavedKind::Scene);
+        }
+        self.initialized && unsafe { Ignite_Scene_IsDirty() }
+    }
+
+    /// Returns all currently unsaved scenes, projects, assets, and hosted editors.
+    pub fn dirty_assets_list(&self) -> Vec<crate::ui::unsaved_assets::UnsavedItem> {
+        if let Some(m) = &self.mock {
+            return m.borrow().dirty_items.clone();
+        }
+        if !self.initialized {
+            return Vec::new();
+        }
+        let Some(json_str) = cstr_to_string(unsafe { Ignite_Assets_GetDirtyListJson() }) else {
+            return Vec::new();
+        };
+        let Ok(serde_json::Value::Array(arr)) = serde_json::from_str(&json_str) else {
+            return Vec::new();
+        };
+        arr.into_iter()
+            .filter_map(|v| {
+                let obj = v.as_object()?;
+                Some(crate::ui::unsaved_assets::UnsavedItem {
+                    handle: obj.get("handle").and_then(|x| x.as_u64()).unwrap_or(0),
+                    name: obj
+                        .get("name")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("Untitled")
+                        .to_string(),
+                    asset_type: obj
+                        .get("type")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("Asset")
+                        .to_string(),
+                    path: obj
+                        .get("path")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    kind: crate::ui::unsaved_assets::UnsavedKind::from_json(
+                        obj.get("kind").and_then(|x| x.as_str()).unwrap_or("asset"),
+                    ),
+                })
+            })
+            .collect()
+    }
+
+    /// Saves the specified dirty handles (and optionally active scene/project).
+    pub fn save_dirty_assets(
+        &self,
+        handles: &[u64],
+        save_scene: bool,
+        save_project: bool,
+    ) -> bool {
+        if let Some(m) = &self.mock {
+            let mut st = m.borrow_mut();
+            st.dirty_items.retain(|d| match d.kind {
+                crate::ui::unsaved_assets::UnsavedKind::Scene => !save_scene,
+                crate::ui::unsaved_assets::UnsavedKind::Project => !save_project,
+                _ => !handles.contains(&d.handle),
+            });
+            return true;
+        }
+        if !self.initialized {
+            return false;
+        }
+        unsafe {
+            Ignite_Assets_SaveHandles(
+                if handles.is_empty() {
+                    std::ptr::null()
+                } else {
+                    handles.as_ptr()
+                },
+                handles.len() as u32,
+                save_scene,
+                save_project,
+            )
+        }
+    }
+
+    /// Clears dirty flags for the specified handles (and optionally active scene/project).
+    pub fn discard_dirty_assets(
+        &self,
+        handles: &[u64],
+        discard_scene: bool,
+        discard_project: bool,
+    ) -> bool {
+        if let Some(m) = &self.mock {
+            let mut st = m.borrow_mut();
+            st.dirty_items.retain(|d| match d.kind {
+                crate::ui::unsaved_assets::UnsavedKind::Scene => !discard_scene,
+                crate::ui::unsaved_assets::UnsavedKind::Project => !discard_project,
+                _ => !handles.contains(&d.handle),
+            });
+            return true;
+        }
+        if !self.initialized {
+            return false;
+        }
+        unsafe {
+            Ignite_Assets_DiscardHandles(
+                if handles.is_empty() {
+                    std::ptr::null()
+                } else {
+                    handles.as_ptr()
+                },
+                handles.len() as u32,
+                discard_scene,
+                discard_project,
+            )
+        }
+    }
+
     /// Reimports an asset from its original source.
     pub fn reimport_asset(&self, handle: u64) -> bool {
         let ok = self.initialized && unsafe { Ignite_Asset_Reimport(handle) };
         if ok {
             self.invalidate_asset_registry_cache();
+            self.invalidate_thumbnail(handle);
         }
         ok
     }

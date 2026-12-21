@@ -17,15 +17,19 @@ use crate::ui::theme::{
     TEXT_MUTED, TEXT_SECONDARY, c, ca, font_md, font_sm, shadow_modal,
 };
 
-/// Content and callbacks for a confirmation or text-prompt modal.
+/// Content and callbacks for a confirmation, text-prompt, or 3-button unsaved-changes modal.
 pub struct ModalState {
     pub title: String,
     pub message: String,
     pub confirm_label: String,
     pub cancel_label: String,
+    pub secondary_label: Option<String>,
+    pub secondary_destructive: bool,
     pub destructive: bool,
     pub input: Option<Entity<TextInput>>,
+    pub custom_body: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
     pub on_confirm: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>,
+    pub on_secondary: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 impl ModalState {
@@ -42,9 +46,38 @@ impl ModalState {
             message: message.into(),
             confirm_label: confirm_label.into(),
             cancel_label: "Cancel".to_string(),
+            secondary_label: None,
+            secondary_destructive: false,
             destructive,
             input: None,
+            custom_body: None,
             on_confirm: Rc::new(move |_, window, cx| on_confirm(window, cx)),
+            on_secondary: None,
+        }
+    }
+
+    /// Builds a 3-button unsaved-changes confirmation modal (`Cancel`, `Don't Save`, `Save All`).
+    pub fn unsaved_changes(
+        title: impl Into<String>,
+        message: impl Into<String>,
+        items: Vec<crate::ui::unsaved_assets::UnsavedItem>,
+        on_save_all: impl Fn(&mut Window, &mut App) + 'static,
+        on_discard_all: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            message: message.into(),
+            confirm_label: "Save All & Continue".to_string(),
+            cancel_label: "Cancel".to_string(),
+            secondary_label: Some("Don't Save".to_string()),
+            secondary_destructive: true,
+            destructive: false,
+            input: None,
+            custom_body: Some(Rc::new(move |_, _| {
+                crate::ui::unsaved_assets::render_unsaved_modal_list(&items)
+            })),
+            on_confirm: Rc::new(move |_, window, cx| on_save_all(window, cx)),
+            on_secondary: Some(Rc::new(move |window, cx| on_discard_all(window, cx))),
         }
     }
 
@@ -70,11 +103,15 @@ impl ModalState {
             message: message.into(),
             confirm_label: confirm_label.into(),
             cancel_label: "Cancel".to_string(),
+            secondary_label: None,
+            secondary_destructive: false,
             destructive: false,
             input: Some(input),
+            custom_body: None,
             on_confirm: Rc::new(move |val, window, cx| {
                 on_confirm(val.unwrap_or_default(), window, cx);
             }),
+            on_secondary: None,
         }
     }
 }
@@ -116,6 +153,10 @@ pub fn render_modal(
     }
 
     let input_el = modal.input.clone();
+    let custom_body_el = modal.custom_body.as_ref().map(|f| f(window, cx));
+    let secondary_btn = modal.secondary_label.clone().zip(modal.on_secondary.clone());
+    let secondary_destructive = modal.secondary_destructive;
+    let close_sec = on_close.clone();
 
     let confirm_bg = if modal.destructive {
         DANGER_BG
@@ -238,6 +279,7 @@ pub fn render_modal(
                                     .child(modal.message.clone()),
                             )
                         })
+                        .when_some(custom_body_el, |d, el| d.child(el))
                         .when_some(input_el, |d, el| d.child(el)),
                 )
                 .child(
@@ -269,6 +311,30 @@ pub fn render_modal(
                                 .on_click(move |_, window, cx| close_cancel(window, cx))
                                 .child(modal.cancel_label.clone()),
                         )
+                        .when_some(secondary_btn, |row, (sec_label, on_sec)| {
+                            let sec_bg = if secondary_destructive { DANGER_BG } else { BTN_BG };
+                            let sec_hover = if secondary_destructive { DANGER_HOVER } else { BTN_HOVER };
+                            let sec_fg = if secondary_destructive { DANGER_TEXT } else { TEXT_SECONDARY };
+                            row.child(
+                                div()
+                                    .id("modal-secondary-btn")
+                                    .h(px(26.0))
+                                    .px_3()
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(c(sec_bg))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(font_sm())
+                                    .text_color(c(sec_fg))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(c(sec_hover)))
+                                    .on_click(move |_, window, cx| {
+                                        close_sec(window, cx);
+                                        on_sec(window, cx);
+                                    })
+                                    .child(sec_label),
+                            )
+                        })
                         .child(
                             div()
                                 .id("modal-confirm-btn")

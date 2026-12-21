@@ -80,6 +80,10 @@ namespace ignite
         AssetHandle GetActiveSceneHandle() const;
         const std::filesystem::path &GetCurrentSceneFilePath() const { return m_CurrentSceneFilepath; }
         bool IsCurrentSceneSaved() const;
+        bool IsSceneDirty() const;
+        std::string GetDirtyAssetsJson() const;
+        bool SaveDirtyAssets(const uint64_t *handles, uint32_t count, bool saveScene, bool saveProject);
+        bool DiscardDirtyAssets(const uint64_t *handles, uint32_t count, bool discardScene, bool discardProject);
 
         void ScenePlay();
         void SceneSimulate();

@@ -385,7 +385,10 @@ pub struct SidebarDockConfig {
 impl Default for SidebarDockConfig {
     fn default() -> Self {
         Self {
-            left: SidebarEdgeState::new(vec![PanelId::Hierarchy], SidebarEdge::Left.default_size()),
+            left: SidebarEdgeState::new(
+                vec![PanelId::Hierarchy, PanelId::ProjectHub],
+                SidebarEdge::Left.default_size(),
+            ),
             right: SidebarEdgeState::new(
                 vec![PanelId::Inspector(0)],
                 SidebarEdge::Right.default_size(),

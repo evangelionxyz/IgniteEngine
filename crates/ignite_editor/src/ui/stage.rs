@@ -115,6 +115,7 @@ impl EditorStage {
         match asset_type {
             "Material" | "Material2D" => Some(EditorStage::Material),
             "ParticleSystem" => Some(EditorStage::Vfx),
+            "CSharpScript" | "LuaScript" => Some(EditorStage::Scripting),
             "SkeletalAnimation"
             | "AnimationMontage"
             | "AnimatorController"

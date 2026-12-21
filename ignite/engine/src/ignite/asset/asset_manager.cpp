@@ -20,6 +20,7 @@
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/sprite_sheet.hpp"
 #include "ignite/scripting/lua/lua_script.hpp"
+#include "ignite/scripting/csharp_script.hpp"
 #include "ignite/terrain/terrain.hpp"
 #include "ignite/asset/asset_worker.hpp"
 
@@ -954,7 +955,7 @@ namespace ignite
 
             for (const auto &[handle, asset] : m_LoadedAssets)
             {
-                if (asset && asset.use_count() == 1)
+                if (asset && asset.use_count() == 1 && !asset->IsDirty())
                 {
                     assetsToUnload.push_back(handle);
                     assetsToDestroy.push_back(asset);
@@ -1134,13 +1135,17 @@ namespace ignite
         case AssetType::Material2D:
         case AssetType::BlendSpace:
         case AssetType::Widget:
+        case AssetType::RmlDocument:
         case AssetType::Animation2D:
         case AssetType::SpriteSheet:
         case AssetType::SkeletalAnimation:
+        case AssetType::AnimationMontage:
+        case AssetType::LocomotionController:
         case AssetType::AnimatorController:
         case AssetType::AnimatorController2D:
         case AssetType::ScriptableObject:
         case AssetType::LuaScript:
+        case AssetType::CSharpScript:
         case AssetType::Prefab:
         case AssetType::Terrain:
         {
@@ -1996,6 +2001,22 @@ namespace ignite
                     if (dst)
                     {
                         lua::Script::InvalidateFieldCache(dst->GetFilepath());
+                        dst->Reload();
+                    }
+                }
+                else
+                {
+                    AssignAsset(handle, reloadedAsset);
+                }
+                break;
+            }
+            case AssetType::CSharpScript:
+            {
+                if (existingAsset)
+                {
+                    Ref<CSharpScript> dst = existingAsset->As<CSharpScript>();
+                    if (dst)
+                    {
                         dst->Reload();
                     }
                 }

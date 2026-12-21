@@ -289,14 +289,37 @@ pub fn render_asset_importer_modal(
                                                         directories: false,
                                                         multiple: false,
                                                         prompt: Some("Select Mesh File (.fbx, .gltf, .glb, .obj)".into()),
+                                                        filters: vec![gpui::FileDialogFilter {
+                                                            name: "3D Mesh Files".into(),
+                                                            extensions: vec![
+                                                                "fbx".into(),
+                                                                "gltf".into(),
+                                                                "glb".into(),
+                                                                "obj".into(),
+                                                            ],
+                                                        }],
+                                                        ..Default::default()
                                                     });
                                                     let st_async = st_pick.clone();
                                                     let eng_async = eng_pick.clone();
                                                     cx.spawn(async move |cx| {
                                                         if let Ok(Ok(Some(paths))) = rx.await {
                                                             if let Some(p) = paths.into_iter().next() {
-                                                                st_async.borrow_mut().set_source(p, &eng_async.borrow());
-                                                                let _ = cx.refresh();
+                                                                let ok_ext = p
+                                                                    .extension()
+                                                                    .and_then(|e| e.to_str())
+                                                                    .is_some_and(|e| {
+                                                                        matches!(
+                                                                            e.to_ascii_lowercase().as_str(),
+                                                                            "fbx" | "gltf" | "glb" | "obj"
+                                                                        )
+                                                                    });
+                                                                if ok_ext {
+                                                                    st_async.borrow_mut().set_source(p, &eng_async.borrow());
+                                                                    let _ = cx.refresh();
+                                                                } else {
+                                                                    log::warn!("Refused unsupported mesh import extension: {}", p.display());
+                                                                }
                                                             }
                                                         }
                                                     })

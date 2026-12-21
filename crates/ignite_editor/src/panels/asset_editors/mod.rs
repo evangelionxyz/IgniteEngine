@@ -45,8 +45,8 @@ use crate::panels::asset_editors::material_editor::render_material_editor;
 use crate::panels::asset_editors::mesh_editors::render_static_mesh_editor;
 use crate::panels::asset_editors::preview_3d::AssetPreviewState;
 use crate::panels::asset_editors::simple_editors::{
-    render_material_2d_editor, render_scriptable_object_editor, render_terrain_data_editor,
-    render_texture_editor,
+    render_material_2d_editor, render_script_asset_editor, render_scriptable_object_editor,
+    render_terrain_data_editor, render_texture_editor,
 };
 use crate::panels::asset_editors::skeletal_editors::{
     SkeletalUiState, render_animation_montage_editor, render_skeletal_animation_editor,
@@ -506,6 +506,9 @@ impl AssetEditorPanel {
             }
             "ScriptableObject" => {
                 render_scriptable_object_editor(handle, data, &self.engine, &self.overlay, scroll)
+            }
+            "CSharpScript" | "LuaScript" => {
+                render_script_asset_editor(handle, data, asset_type, scroll)
             }
             "SpriteSheet" => render_sprite_sheet_editor(
                 handle,

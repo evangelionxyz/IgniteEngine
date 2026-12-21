@@ -20,8 +20,10 @@ pub mod sidebar_dock;
 pub mod stage;
 pub mod text_input;
 pub mod theme;
+pub mod thumbnail_cache;
 pub mod tooltip;
 pub mod tree_view;
+pub mod unsaved_assets;
 
 pub(crate) fn surface_entrance_animation() -> gpui::Animation {
     motion::popup_entrance_animation()

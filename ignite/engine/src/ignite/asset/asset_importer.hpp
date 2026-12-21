@@ -34,6 +34,7 @@ namespace ignite
     class Font;
     class WidgetCanvas;
     class ScriptableObject;
+    class CSharpScript;
 
     namespace lua
     {
@@ -118,6 +119,7 @@ namespace ignite
 
         static Ref<ScriptableObject> ImportScriptableObject(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<lua::Script> ImportLuaScript(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
+        static Ref<CSharpScript> ImportCSharpScript(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<Prefab> ImportPrefab(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<Scene> ImportScene(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<WorldAsset> ImportWorld(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);

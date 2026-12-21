@@ -596,8 +596,12 @@ R"(<Project>
             {
                 if (it->second && it->second->IsDirty())
                 {
-                    it->second->Serialize(metadata.filepath);
-                    it->second->SetDirtyFlag(false);
+                    const std::filesystem::path absPath = GetProjectFilepath(metadata.filepath);
+                    if (!absPath.empty())
+                    {
+                        it->second->Serialize(absPath);
+                        it->second->SetDirtyFlag(false);
+                    }
                 }
             }
         }

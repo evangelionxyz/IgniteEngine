@@ -390,8 +390,204 @@ fn headless_viewport_splits_camera_and_texture_resize(cx: &mut TestAppContext) {
         assert_eq!(vp.take_texture_resize(now, true), None);
         // Mouse up! Texture reallocation MUST fire immediately!
         assert_eq!(vp.take_texture_resize(now, false), Some((1000, 600)));
-        // Once consumed, nothing more pending.
+            // Once consumed, nothing more pending.
         assert_eq!(vp.take_texture_resize(now, false), None);
     })
     .unwrap();
+}
+
+#[gpui::test]
+fn headless_content_browser_roots_at_project_dir_and_filters_asset_types(cx: &mut TestAppContext) {
+    use ignite_editor::panels::content_browser::{AssetFilterCategory, ContentBrowserPanel};
+
+    let tmp_root = std::env::temp_dir().join(format!(
+        "ignite_m4_cb_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    std::fs::create_dir_all(tmp_root.join("Assets")).unwrap();
+    std::fs::create_dir_all(tmp_root.join("Scripts")).unwrap();
+    std::fs::create_dir_all(tmp_root.join("bin")).unwrap();
+    std::fs::write(tmp_root.join("Assets/TestMat.ixmat"), "").unwrap();
+    std::fs::write(tmp_root.join("Scripts/Player.cs"), "").unwrap();
+    std::fs::write(tmp_root.join("Scripts/Enemy.lua"), "").unwrap();
+    std::fs::write(tmp_root.join("Demo.ixproj"), "").unwrap();
+
+    let mut state = MockEngineState::with_project("Demo", tmp_root.to_string_lossy());
+    state.assets = vec![
+        AssetRegistryEntry {
+            handle: 2001,
+            path: "Assets/TestMat.ixmat".to_string(),
+            norm_path: "assets/testmat.ixmat".to_string(),
+            asset_type: "Material".to_string(),
+            loaded: true,
+        },
+        AssetRegistryEntry {
+            handle: 2002,
+            path: "Scripts/Player.cs".to_string(),
+            norm_path: "scripts/player.cs".to_string(),
+            asset_type: "CSharpScript".to_string(),
+            loaded: true,
+        },
+    ];
+    let eng = Rc::new(RefCell::new(EngineBridge::new_mock(state)));
+    let target = Rc::new(RefCell::new(InspectorTarget::None));
+    let win = cx.add_window(|_window, _cx| ContentBrowserPanel::new(eng.clone(), target.clone()));
+    let mut vcx = VisualTestContext::from_window(win.into(), cx);
+    vcx.refresh().unwrap();
+
+    win.update(cx, |cb, _, _| {
+        // Root must be `{project_directory}`, NOT `{project_directory}/Assets`.
+        assert_eq!(cb.root_dir(), Some(tmp_root.as_path()));
+        // Hidden build folder `bin` and root `Demo.ixproj` are excluded by default.
+        assert_eq!(cb.entry_count(), 2); // Assets & Scripts folders
+        cb.toggle_filter(AssetFilterCategory::Folders);
+        assert_eq!(cb.filtered_entries_count(), 2);
+        cb.reset_filters();
+        cb.set_show_hidden_folders(true);
+        assert!(cb.entry_count() >= 4);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[gpui::test]
+fn headless_asset_slot_project_hub_and_unsaved_modal_render(cx: &mut TestAppContext) {
+    use ignite_editor::panels::project_hub::ProjectHubPanel;
+    use ignite_editor::panels::status_bar::StatusBarPanel;
+    use ignite_editor::ui::asset_slot::{drag_matches_types, ui_asset_slot};
+    use ignite_editor::ui::modal::{ModalState, render_modal};
+    use ignite_editor::ui::overlay::{DragGhostState, OverlayState};
+    use ignite_editor::ui::unsaved_assets::{UnsavedItem, UnsavedKind};
+
+    let mut state = sample_mock_state();
+    state.dirty_items = vec![
+        UnsavedItem {
+            handle: 1002,
+            name: "Metal.ixmat".to_string(),
+            asset_type: "Material".to_string(),
+            path: "Assets/Materials/Metal.ixmat".to_string(),
+            kind: UnsavedKind::Asset,
+        },
+        UnsavedItem {
+            handle: 0,
+            name: "MainScene.ixscene".to_string(),
+            asset_type: "Scene".to_string(),
+            path: "Assets/Scenes/MainScene.ixscene".to_string(),
+            kind: UnsavedKind::Scene,
+        },
+    ];
+    let eng = Rc::new(RefCell::new(EngineBridge::new_mock(state)));
+    let ov = Rc::new(RefCell::new(OverlayState::default()));
+    ov.borrow_mut().drag_ghost = Some(DragGhostState {
+        position: gpui::point(gpui::px(0.0), gpui::px(0.0)),
+        icon: ignite_editor::ui::icons::Icon::Palette,
+        label: "Metal.ixmat".to_string(),
+        count: 1,
+        asset_paths: Vec::new(),
+        asset_path: Some("Assets/Materials/Metal.ixmat".to_string()),
+    });
+
+    // Compatible drag matches Material, rejects Texture.
+    assert_eq!(
+        drag_matches_types("Assets/Materials/Metal.ixmat", &["Material"], &eng),
+        Some(1002)
+    );
+    assert_eq!(
+        drag_matches_types("Assets/Materials/Metal.ixmat", &["Texture"], &eng),
+        None
+    );
+
+    // Mount ProjectHub and verify live validation.
+    let ph_win = cx.add_window(|_w, _cx| ProjectHubPanel::new());
+    let mut ph_vcx = VisualTestContext::from_window(ph_win.into(), cx);
+    ph_vcx.refresh().unwrap();
+    ph_win
+        .update(cx, |ph, _, cx| {
+            ph.set_project_name("Bad Name!", cx);
+            assert!(ph.validation_state().is_err());
+            ph.set_project_name("CleanGame_01", cx);
+            assert!(ph.validation_state().is_ok());
+        })
+        .unwrap();
+
+    // Render upgraded asset slot + status bar unsaved pill + 3-button modal cleanly.
+    struct M4M5View {
+        eng: Rc<RefCell<EngineBridge>>,
+        ov: Rc<RefCell<OverlayState>>,
+        sb: gpui::Entity<StatusBarPanel>,
+        modal: ModalState,
+    }
+    impl Render for M4M5View {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let slot_ok = ui_asset_slot(
+                "test-mat-slot",
+                "Material",
+                1002,
+                &["Material"],
+                true,
+                &self.eng,
+                &self.ov,
+                |_, _| {},
+            );
+            let slot_no = ui_asset_slot(
+                "test-tex-slot",
+                "Texture",
+                0,
+                &["Texture"],
+                true,
+                &self.eng,
+                &self.ov,
+                |_, _| {},
+            );
+            let sb_el = self.sb.clone();
+            let modal_el = render_modal(&self.modal, Rc::new(|_, _| {}), window, cx);
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(slot_ok)
+                .child(slot_no)
+                .child(sb_el)
+                .child(modal_el)
+        }
+    }
+
+    let tgt = Rc::new(RefCell::new(InspectorTarget::None));
+    let dirty_snapshot = eng.borrow().dirty_assets_list();
+    assert_eq!(dirty_snapshot.len(), 2);
+
+    let m_win = cx.add_window(|_w, cx| {
+        let sb = cx.new(|_| {
+            let mut s = StatusBarPanel::new(eng.clone(), tgt.clone(), 1);
+            s.set_overlay(ov.clone());
+            s
+        });
+        M4M5View {
+            eng: eng.clone(),
+            ov: ov.clone(),
+            sb,
+            modal: ModalState::unsaved_changes(
+                "Unsaved Changes",
+                "Save before closing?",
+                dirty_snapshot.clone(),
+                |_, _| {},
+                |_, _| {},
+            ),
+        }
+    });
+    let mut m_vcx = VisualTestContext::from_window(m_win.into(), cx);
+    m_vcx.refresh().unwrap();
+
+    // Save dirty asset via mock engine and verify list shrinks.
+    assert!(eng.borrow().save_dirty_assets(&[1002], false, false));
+    assert_eq!(eng.borrow().dirty_assets_list().len(), 1);
+    assert!(eng.borrow().discard_dirty_assets(&[], true, false));
+    assert!(eng.borrow().dirty_assets_list().is_empty());
 }

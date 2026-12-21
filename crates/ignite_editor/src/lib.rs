@@ -8,6 +8,7 @@ pub mod floating_window;
 pub mod layout_persistence;
 pub mod mock_engine;
 pub mod panels;
+pub mod recent_projects;
 pub mod selection;
 pub mod theme;
 pub mod ui;

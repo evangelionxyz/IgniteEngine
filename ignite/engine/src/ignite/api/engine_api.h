@@ -505,10 +505,14 @@ IGN_API void        Ignite_AssetEditor_PreviewInput(uint64_t handle, int eventTy
 IGN_API int         Ignite_AssetEditor_GetTextureRGBA(uint64_t handle, uint8_t *outPixels, int maxBytes, int *outWidth, int *outHeight);
 
 // ======================================
-// Engine Status & Prefab Isolation API
+// Engine Status, Dirty Assets & Prefab Isolation API
 // ======================================
 IGN_API const char *Ignite_Editor_GetEngineStatusJson();
 IGN_API bool        Ignite_Editor_GetEngineStatus(IgniteEngineStatus *outStatus);
+IGN_API bool        Ignite_Scene_IsDirty();
+IGN_API const char *Ignite_Assets_GetDirtyListJson();
+IGN_API bool        Ignite_Assets_SaveHandles(const uint64_t *handles, uint32_t count, bool saveScene, bool saveProject);
+IGN_API bool        Ignite_Assets_DiscardHandles(const uint64_t *handles, uint32_t count, bool discardScene, bool discardProject);
 IGN_API bool        Ignite_Prefab_EnterIsolation(uint64_t prefabHandle);
 IGN_API bool        Ignite_Prefab_ExitIsolation(bool save);
 IGN_API const char *Ignite_Prefab_GetIsolationJson();

@@ -42,6 +42,9 @@ unsafe extern "C" {
     /// Reports whether the current scene has been saved.
     pub fn Ignite_Scene_IsSaved() -> bool;
 
+    /// Reports whether the active scene has unsaved modifications.
+    pub fn Ignite_Scene_IsDirty() -> bool;
+
     /// Starts scene playback.
     pub fn Ignite_Scene_Play();
 

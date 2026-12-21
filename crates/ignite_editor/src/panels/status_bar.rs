@@ -13,23 +13,33 @@ use crate::engine::{EngineBridge, fixed_c_buf_to_string};
 use crate::panels::inspector::InspectorTarget;
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
-use crate::ui::overlay::{EditorViewKind, notify_editor_views, notify_scene_views};
+use crate::ui::overlay::{
+    EditorViewKind, OverlayState, notify_editor_views, notify_overlay_views, notify_scene_views,
+};
+use crate::ui::popover::{
+    AnchoredPopoverState, PopoverPlacement, TriggerBoundsMap, get_trigger_bounds,
+    new_trigger_bounds_map, track_trigger_bounds,
+};
 use crate::ui::theme::{
     BORDER_SUBTLE, FONT_UI, HEADER_BG, PRIMARY_BG, RADIUS_SM, STATUS_SUCCESS, STATUS_WARNING,
     SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 use crate::ui::tooltip::TooltipExt;
+use crate::ui::unsaved_assets::{UnsavedItem, UnsavedKind, render_unsaved_popover_content};
 use ignite_engine_sys::{IgniteEngineStatus, IgniteGIStatus};
 
-/// Status bar state for project, scene, FPS, and bake information (flat C structs, zero JSON).
+/// Status bar state for project, scene, FPS, unsaved items, and bake information.
 pub struct StatusBarPanel {
     engine: Rc<RefCell<EngineBridge>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
+    overlay: Rc<RefCell<OverlayState>>,
+    trigger_bounds: TriggerBoundsMap,
     pub entity_count: usize,
     pub fps: f32,
     pub vsync: bool,
     pub eng_status: IgniteEngineStatus,
     pub gi_status: IgniteGIStatus,
+    pub unsaved_items: Vec<UnsavedItem>,
 }
 
 impl StatusBarPanel {
@@ -39,7 +49,7 @@ impl StatusBarPanel {
         inspector_target: Rc<RefCell<InspectorTarget>>,
         entity_count: usize,
     ) -> Self {
-        let (eng_status, gi_status, fps, vsync) = {
+        let (eng_status, gi_status, fps, vsync, unsaved_items) = {
             let eng = engine.borrow();
             let live_fps = eng.last_fps();
             (
@@ -47,17 +57,26 @@ impl StatusBarPanel {
                 eng.gi_status(),
                 if live_fps > 0.1 { live_fps } else { eng.fps },
                 eng.is_vsync(),
+                eng.dirty_assets_list(),
             )
         };
         Self {
             engine,
             inspector_target,
+            overlay: Rc::new(RefCell::new(OverlayState::default())),
+            trigger_bounds: new_trigger_bounds_map(),
             entity_count,
             fps,
             vsync,
             eng_status,
             gi_status,
+            unsaved_items,
         }
+    }
+
+    /// Connects the status bar to the workspace overlay for the Unsaved Assets popover.
+    pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
+        self.overlay = overlay;
     }
 
     /// Refreshes the displayed snapshot from current engine and project state.
@@ -70,14 +89,17 @@ impl StatusBarPanel {
         gi_status: Option<IgniteGIStatus>,
         cx: &mut Context<Self>,
     ) {
+        let unsaved = self.engine.borrow().dirty_assets_list();
         let mut changed = self.entity_count != entity_count
             || self.vsync != vsync
             || (self.fps - fps).abs() >= 0.4
-            || self.eng_status != eng_status;
+            || self.eng_status != eng_status
+            || self.unsaved_items != unsaved;
         self.entity_count = entity_count;
         self.fps = fps;
         self.vsync = vsync;
         self.eng_status = eng_status;
+        self.unsaved_items = unsaved;
         if let Some(gi) = gi_status {
             if self.gi_status != gi {
                 self.gi_status = gi;
@@ -88,6 +110,91 @@ impl StatusBarPanel {
             cx.notify();
         }
     }
+
+    /// Toggles the spring-animated Unsaved Assets popover above the status bar.
+    pub fn toggle_unsaved_popover(&self, fallback: gpui::Point<gpui::Pixels>, cx: &mut App) {
+        let already_open = self
+            .overlay
+            .borrow()
+            .anchored_popover
+            .as_ref()
+            .is_some_and(|p| p.tag == "sb-unsaved");
+        if already_open {
+            self.overlay.borrow_mut().close_anchored_popover();
+            notify_overlay_views(cx);
+            return;
+        }
+        let bounds = get_trigger_bounds(&self.trigger_bounds, "sb-unsaved-btn", fallback);
+        let items = self.unsaved_items.clone();
+        let eng = self.engine.clone();
+        let ov = self.overlay.clone();
+        self.overlay
+            .borrow_mut()
+            .open_anchored_popover(AnchoredPopoverState {
+                tag: "sb-unsaved".to_string(),
+                trigger: bounds,
+                placement: PopoverPlacement::TopEnd,
+                width: 310.0,
+                est_height: 280.0,
+                gap: 6.0,
+                renderer: Rc::new(move |_, _| {
+                    let e_s1 = eng.clone();
+                    let e_d1 = eng.clone();
+                    let e_sa = eng.clone();
+                    let e_da = eng.clone();
+                    let ov_sa = ov.clone();
+                    let ov_da = ov.clone();
+                    render_unsaved_popover_content(
+                        items.clone(),
+                        Rc::new(move |item, _, cx| {
+                            let (handles, s_scn, s_prj) = match item.kind {
+                                UnsavedKind::Scene => (vec![], true, false),
+                                UnsavedKind::Project => (vec![], false, true),
+                                _ => (vec![item.handle], false, false),
+                            };
+                            e_s1.borrow().save_dirty_assets(&handles, s_scn, s_prj);
+                            notify_scene_views(cx);
+                            notify_overlay_views(cx);
+                        }),
+                        Rc::new(move |item, _, cx| {
+                            let (handles, d_scn, d_prj) = match item.kind {
+                                UnsavedKind::Scene => (vec![], true, false),
+                                UnsavedKind::Project => (vec![], false, true),
+                                _ => (vec![item.handle], false, false),
+                            };
+                            e_d1.borrow().discard_dirty_assets(&handles, d_scn, d_prj);
+                            notify_scene_views(cx);
+                            notify_overlay_views(cx);
+                        }),
+                        Rc::new(move |_, cx| {
+                            let list = e_sa.borrow().dirty_assets_list();
+                            let handles: Vec<u64> = list
+                                .iter()
+                                .filter(|i| matches!(i.kind, UnsavedKind::Asset | UnsavedKind::HostedEditor))
+                                .map(|i| i.handle)
+                                .collect();
+                            e_sa.borrow().save_dirty_assets(&handles, true, true);
+                            ov_sa.borrow_mut().close_anchored_popover();
+                            notify_scene_views(cx);
+                            notify_overlay_views(cx);
+                        }),
+                        Rc::new(move |_, cx| {
+                            let list = e_da.borrow().dirty_assets_list();
+                            let handles: Vec<u64> = list
+                                .iter()
+                                .filter(|i| matches!(i.kind, UnsavedKind::Asset | UnsavedKind::HostedEditor))
+                                .map(|i| i.handle)
+                                .collect();
+                            e_da.borrow().discard_dirty_assets(&handles, true, true);
+                            ov_da.borrow_mut().close_anchored_popover();
+                            notify_scene_views(cx);
+                            notify_overlay_views(cx);
+                        }),
+                    )
+                }),
+            });
+        notify_overlay_views(cx);
+    }
 }
 
 impl gpui::Render for StatusBarPanel {
@@ -95,6 +202,7 @@ impl gpui::Render for StatusBarPanel {
         render_status_bar_from_snapshot(
             &self.engine,
             &self.inspector_target,
+            Some((&self.overlay, &self.trigger_bounds, &self.unsaved_items)),
             self.entity_count,
             &self.gi_status,
             &self.eng_status,
@@ -128,6 +236,7 @@ pub fn render_status_bar(
     render_status_bar_from_snapshot(
         engine,
         inspector_target,
+        None,
         entity_count,
         &gi,
         &eng_status,
@@ -139,9 +248,11 @@ pub fn render_status_bar(
 }
 
 // Quick spawn actions, engine progress and viewport statistics.
+#[allow(clippy::too_many_arguments)]
 fn render_status_bar_from_snapshot(
     engine: &Rc<RefCell<EngineBridge>>,
     inspector_target: &Rc<RefCell<InspectorTarget>>,
+    unsaved_ctx: Option<(&Rc<RefCell<OverlayState>>, &TriggerBoundsMap, &[UnsavedItem])>,
     entity_count: usize,
     gi: &IgniteGIStatus,
     eng_status: &IgniteEngineStatus,
@@ -369,7 +480,7 @@ fn render_status_bar_from_snapshot(
                     this.child(ui_badge("GI Up to Date", Some(STATUS_SUCCESS)))
                 }),
         )
-        // Right: Entity count, VSync & FPS
+        // Right: Unsaved Assets button, Entity count, VSync & FPS
         .child(
             div()
                 .flex()
@@ -377,6 +488,145 @@ fn render_status_bar_from_snapshot(
                 .gap_2()
                 .text_size(font_xs())
                 .text_color(c(TEXT_SECONDARY))
+                .when_some(unsaved_ctx, |row, (ov, tb, items)| {
+                    let count = items.len();
+                    let ov_click = ov.clone();
+                    let tb_click = tb.clone();
+                    let eng_click = engine.clone();
+                    let items_owned = items.to_vec();
+                    let label = if count == 0 {
+                        "All Saved".to_string()
+                    } else {
+                        format!("{count} Unsaved")
+                    };
+                    row.child(
+                        div()
+                            .id("sb-unsaved-btn")
+                            .relative()
+                            .h(px(18.0))
+                            .px_1p5()
+                            .rounded(px(RADIUS_SM))
+                            .bg(if count > 0 {
+                                crate::ui::theme::c_alpha(STATUS_WARNING, 0x26)
+                            } else {
+                                c(SURFACE)
+                            })
+                            .border_1()
+                            .border_color(if count > 0 {
+                                c(STATUS_WARNING)
+                            } else {
+                                c(BORDER_SUBTLE)
+                            })
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(track_trigger_bounds("sb-unsaved-btn", tb.clone()))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded(px(3.0))
+                                    .bg(c(if count > 0 { STATUS_WARNING } else { STATUS_SUCCESS })),
+                            )
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(if count > 0 {
+                                        crate::ui::theme::TEXT
+                                    } else {
+                                        TEXT_MUTED
+                                    }))
+                                    .child(label),
+                            )
+                            .on_click(move |ev, _, cx| {
+                                let already_open = ov_click
+                                    .borrow()
+                                    .anchored_popover
+                                    .as_ref()
+                                    .is_some_and(|p| p.tag == "sb-unsaved");
+                                if already_open {
+                                    ov_click.borrow_mut().close_anchored_popover();
+                                    notify_overlay_views(cx);
+                                    return;
+                                }
+                                let bounds = get_trigger_bounds(
+                                    &tb_click,
+                                    "sb-unsaved-btn",
+                                    ev.position(),
+                                );
+                                let list = items_owned.clone();
+                                let eng_pop = eng_click.clone();
+                                let ov_pop = ov_click.clone();
+                                ov_click.borrow_mut().open_anchored_popover(AnchoredPopoverState {
+                                    tag: "sb-unsaved".to_string(),
+                                    trigger: bounds,
+                                    placement: PopoverPlacement::TopEnd,
+                                    width: 310.0,
+                                    est_height: 280.0,
+                                    gap: 6.0,
+                                    renderer: Rc::new(move |_, _| {
+                                        let e_s1 = eng_pop.clone();
+                                        let e_d1 = eng_pop.clone();
+                                        let e_sa = eng_pop.clone();
+                                        let e_da = eng_pop.clone();
+                                        let ov_sa = ov_pop.clone();
+                                        let ov_da = ov_pop.clone();
+                                        render_unsaved_popover_content(
+                                            list.clone(),
+                                            Rc::new(move |item, _, cx| {
+                                                let (handles, s_scn, s_prj) = match item.kind {
+                                                    UnsavedKind::Scene => (vec![], true, false),
+                                                    UnsavedKind::Project => (vec![], false, true),
+                                                    _ => (vec![item.handle], false, false),
+                                                };
+                                                e_s1.borrow().save_dirty_assets(&handles, s_scn, s_prj);
+                                                notify_scene_views(cx);
+                                                notify_overlay_views(cx);
+                                            }),
+                                            Rc::new(move |item, _, cx| {
+                                                let (handles, d_scn, d_prj) = match item.kind {
+                                                    UnsavedKind::Scene => (vec![], true, false),
+                                                    UnsavedKind::Project => (vec![], false, true),
+                                                    _ => (vec![item.handle], false, false),
+                                                };
+                                                e_d1.borrow().discard_dirty_assets(&handles, d_scn, d_prj);
+                                                notify_scene_views(cx);
+                                                notify_overlay_views(cx);
+                                            }),
+                                            Rc::new(move |_, cx| {
+                                                let cur = e_sa.borrow().dirty_assets_list();
+                                                let handles: Vec<u64> = cur
+                                                    .iter()
+                                                    .filter(|i| matches!(i.kind, UnsavedKind::Asset | UnsavedKind::HostedEditor))
+                                                    .map(|i| i.handle)
+                                                    .collect();
+                                                e_sa.borrow().save_dirty_assets(&handles, true, true);
+                                                ov_sa.borrow_mut().close_anchored_popover();
+                                                notify_scene_views(cx);
+                                                notify_overlay_views(cx);
+                                            }),
+                                            Rc::new(move |_, cx| {
+                                                let cur = e_da.borrow().dirty_assets_list();
+                                                let handles: Vec<u64> = cur
+                                                    .iter()
+                                                    .filter(|i| matches!(i.kind, UnsavedKind::Asset | UnsavedKind::HostedEditor))
+                                                    .map(|i| i.handle)
+                                                    .collect();
+                                                e_da.borrow().discard_dirty_assets(&handles, true, true);
+                                                ov_da.borrow_mut().close_anchored_popover();
+                                                notify_scene_views(cx);
+                                                notify_overlay_views(cx);
+                                            }),
+                                        )
+                                    }),
+                                });
+                                notify_overlay_views(cx);
+                            })
+                            .with_tooltip("sb-unsaved-tip", "View and manage unsaved scenes & assets"),
+                    )
+                    .child(div().text_color(c(TEXT_MUTED)).child("•"))
+                })
                 .child(format!("{entity_count} entities"))
                 .child(div().text_color(c(TEXT_MUTED)).child("•"))
                 .child(if vsync { "VSync: ON" } else { "VSync: OFF" })

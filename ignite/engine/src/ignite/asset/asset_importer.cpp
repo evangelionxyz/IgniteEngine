@@ -39,6 +39,7 @@
 #include "ignite/graphics/font.hpp"
 #include "ignite/scripting/scriptable_object.hpp"
 #include "ignite/scripting/lua/lua_script.hpp"
+#include "ignite/scripting/csharp_script.hpp"
 
 namespace ignite
 {
@@ -458,6 +459,7 @@ namespace ignite
         { AssetType::AnimatorController2D, AssetImporter::ImportAnimatorController2D },
         { AssetType::ScriptableObject, AssetImporter::ImportScriptableObject },
         { AssetType::LuaScript, AssetImporter::ImportLuaScript },
+        { AssetType::CSharpScript, AssetImporter::ImportCSharpScript },
         { AssetType::Terrain, AssetImporter::ImportTerrain },
     };
 
@@ -1601,6 +1603,25 @@ namespace ignite
         }
 
         Ref<lua::Script> script = CreateRef<lua::Script>(metadata.filepath);
+        if (script)
+        {
+            script->handle = handle;
+            script->SetReadyFlag(true);
+            script->SetDirtyFlag(false);
+        }
+        return script;
+    }
+
+    Ref<CSharpScript> AssetImporter::ImportCSharpScript(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
+    {
+        (void)assetManager;
+        if (!std::filesystem::exists(metadata.filepath))
+        {
+            LOG_ERROR("[AssetImporter] CSharpScript file does not exist: {}", metadata.filepath.generic_string());
+            return nullptr;
+        }
+
+        Ref<CSharpScript> script = CreateRef<CSharpScript>(metadata.filepath);
         if (script)
         {
             script->handle = handle;

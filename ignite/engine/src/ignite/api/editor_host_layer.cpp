@@ -34,6 +34,8 @@
 #include "ignite/graphics/shader.hpp"
 #include "ignite/terrain/terrain.hpp"
 #include "ignite/scripting/scriptable_object.hpp"
+#include "ignite/scripting/csharp_script.hpp"
+#include "ignite/scripting/lua/lua_script.hpp"
 #include "ignite/scene/sprite_sheet.hpp"
 #include "ignite/animation/animation_2d.hpp"
 #include "ignite/animation/animator/animator_controller_2d.hpp"
@@ -1877,8 +1879,7 @@ namespace ignite
         if (m_ActiveScene)
             m_ActiveScene->OnStop();
 
-        // Save Project
-        ProjectSave();
+        // Do NOT force-save dirty assets here — the editor UI prompts the user explicitly.
 
         if (m_SceneRenderer)
             m_SceneRenderer->SetActiveScene(nullptr);
@@ -2206,6 +2207,8 @@ namespace ignite
                 if (!entries.empty())
                 {
                     CommandManager::AddCommand(CreateScope<ComponentPropertyBatchCommand<TransformComponent>>(m_ActiveScene.get(), std::move(entries)));
+                    if (m_ActiveScene)
+                        m_ActiveScene->SetDirtyFlag(true);
                     BumpSceneRevision();
                 }
             }
@@ -2311,6 +2314,8 @@ namespace ignite
                 if (auto it = initialTransforms.find(entity.GetUUID()); it != initialTransforms.end())
                 {
                     CommandManager::AddCommand(CreateScope<ComponentPropertyCommand<TransformComponent>>(m_ActiveScene.get(), entity.GetUUID(), it->second, entity.GetTransform()));
+                    if (m_ActiveScene)
+                        m_ActiveScene->SetDirtyFlag(true);
                     BumpSceneRevision();
                 }
             }
@@ -3470,8 +3475,11 @@ namespace ignite
             case AssetType::Animation2D: return "Animation2D";
             case AssetType::SpriteSheet: return "SpriteSheet";
             case AssetType::BlendSpace: return "BlendSpace";
+            case AssetType::LocomotionController: return "LocomotionController";
             case AssetType::Terrain: return "TerrainData";
             case AssetType::ScriptableObject: return "ScriptableObject";
+            case AssetType::LuaScript: return "LuaScript";
+            case AssetType::CSharpScript: return "CSharpScript";
             case AssetType::Widget: return "Widget";
             default: return "Unknown";
         }
@@ -3934,6 +3942,43 @@ namespace ignite
                 }
                 out["fields"] = fields;
             }
+            break;
+        }
+        case AssetType::CSharpScript:
+        {
+            auto script = ed.asset->As<CSharpScript>();
+            const std::string source = script ? script->GetSource() : std::string{};
+            const size_t lineCount = source.empty()
+                ? 0
+                : static_cast<size_t>(std::count(source.begin(), source.end(), '\n')) + 1;
+            const std::string absPath = m_ActiveProject
+                ? m_ActiveProject->GetProjectFilepath(ed.metadata.filepath).generic_string()
+                : ed.metadata.filepath.generic_string();
+            std::string slnxPath;
+            if (m_ActiveProject && std::filesystem::exists(m_ActiveProject->GetSolutionFilepath()))
+            {
+                slnxPath = m_ActiveProject->GetSolutionFilepath().generic_string();
+            }
+            out["source"] = source;
+            out["lineCount"] = lineCount;
+            out["absolutePath"] = absPath;
+            out["solutionPath"] = slnxPath;
+            break;
+        }
+        case AssetType::LuaScript:
+        {
+            auto script = ed.asset->As<lua::Script>();
+            const std::string source = script ? script->GetSource() : std::string{};
+            const size_t lineCount = source.empty()
+                ? 0
+                : static_cast<size_t>(std::count(source.begin(), source.end(), '\n')) + 1;
+            const std::string absPath = m_ActiveProject
+                ? m_ActiveProject->GetProjectFilepath(ed.metadata.filepath).generic_string()
+                : ed.metadata.filepath.generic_string();
+            out["source"] = source;
+            out["lineCount"] = lineCount;
+            out["absolutePath"] = absPath;
+            out["solutionPath"] = "";
             break;
         }
         case AssetType::SpriteSheet:
@@ -5247,5 +5292,193 @@ namespace ignite
             ed.previewCamera.UpdateSphericalPosition();
             ed.previewCamera.UpdateView();
         }
+    }
+
+    bool EditorHostLayer::IsSceneDirty() const
+    {
+        if (!m_ActiveProject || !m_ActiveScene)
+            return false;
+        return m_ActiveScene->IsDirty() || !IsCurrentSceneSaved();
+    }
+
+    std::string EditorHostLayer::GetDirtyAssetsJson() const
+    {
+        nlohmann::json arr = nlohmann::json::array();
+        if (!m_ActiveProject)
+            return arr.dump();
+
+        std::unordered_set<uint64_t> seenHandles;
+
+        if (IsSceneDirty())
+        {
+            const uint64_t sceneHandle = static_cast<uint64_t>(m_CurrentSceneHandle);
+            const std::string pathStr = m_CurrentSceneFilepath.empty()
+                ? std::string{}
+                : m_ActiveProject->GetProjectRelativeFilepath(m_CurrentSceneFilepath).generic_string();
+            const std::string name = m_CurrentSceneFilepath.empty()
+                ? std::string("Untitled Scene")
+                : m_CurrentSceneFilepath.filename().string();
+            arr.push_back({
+                { "handle", sceneHandle },
+                { "name", name },
+                { "type", "Scene" },
+                { "path", pathStr },
+                { "kind", "scene" }
+            });
+            if (sceneHandle != 0)
+                seenHandles.insert(sceneHandle);
+        }
+
+        if (m_ActiveProject->IsDirty())
+        {
+            const std::string projName = m_ActiveProject->GetInfo().name;
+            arr.push_back({
+                { "handle", 0 },
+                { "name", projName + ".ixproj" },
+                { "type", "Project" },
+                { "path", projName + ".ixproj" },
+                { "kind", "project" }
+            });
+        }
+
+        for (const auto &[h, ed] : m_HostedAssetEditors)
+        {
+            if (!ed.dirty || seenHandles.count(h))
+                continue;
+            const std::string pathStr = ed.metadata.filepath.generic_string();
+            const std::string name = ed.metadata.filepath.empty()
+                ? std::string("Asset")
+                : ed.metadata.filepath.filename().string();
+            arr.push_back({
+                { "handle", h },
+                { "name", name },
+                { "type", AssetTypeToString(ed.type) },
+                { "path", pathStr },
+                { "kind", "editor" }
+            });
+            seenHandles.insert(h);
+        }
+
+        if (AssetManager *am = AssetManager::GetInstance())
+        {
+            const auto &loaded = am->GetLoadedAssets();
+            const auto &registry = am->GetAssetAssetRegistry();
+            for (const auto &[handle, meta] : registry)
+            {
+                const uint64_t h = static_cast<uint64_t>(handle);
+                if (h == 0 || seenHandles.count(h))
+                    continue;
+                auto it = loaded.find(handle);
+                if (it == loaded.end() || !it->second || !it->second->IsDirty())
+                    continue;
+                const std::string pathStr = meta.filepath.generic_string();
+                const std::string name = meta.filepath.empty()
+                    ? std::string("Asset")
+                    : meta.filepath.filename().string();
+                arr.push_back({
+                    { "handle", h },
+                    { "name", name },
+                    { "type", AssetTypeToString(meta.type) },
+                    { "path", pathStr },
+                    { "kind", "asset" }
+                });
+                seenHandles.insert(h);
+            }
+        }
+
+        return arr.dump();
+    }
+
+    bool EditorHostLayer::SaveDirtyAssets(const uint64_t *handles, uint32_t count, bool saveScene, bool saveProject)
+    {
+        if (!m_ActiveProject)
+            return false;
+
+        bool ok = true;
+        if (saveScene && m_ActiveScene && IsSceneDirty())
+        {
+            if (!m_CurrentSceneFilepath.empty())
+            {
+                ok = SceneSave() && ok;
+            }
+        }
+        if (saveProject && m_ActiveProject->IsDirty())
+        {
+            ok = ProjectSave() && ok;
+        }
+
+        if (handles && count > 0)
+        {
+            AssetManager *am = AssetManager::GetInstance();
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const uint64_t h = handles[i];
+                if (h == 0)
+                    continue;
+                if (m_HostedAssetEditors.count(h))
+                {
+                    ok = SaveAssetEditor(h) && ok;
+                    continue;
+                }
+                if (am)
+                {
+                    const AssetHandle ah(h);
+                    const auto &registry = am->GetAssetAssetRegistry();
+                    const auto &loaded = am->GetLoadedAssets();
+                    auto regIt = registry.find(ah);
+                    auto loadIt = loaded.find(ah);
+                    if (regIt != registry.end() && loadIt != loaded.end() && loadIt->second)
+                    {
+                        const std::filesystem::path absPath = m_ActiveProject->GetProjectFilepath(regIt->second.filepath);
+                        if (!absPath.empty())
+                        {
+                            loadIt->second->Serialize(absPath);
+                            loadIt->second->SetDirtyFlag(false);
+                        }
+                    }
+                }
+            }
+        }
+        BumpSceneRevision();
+        return ok;
+    }
+
+    bool EditorHostLayer::DiscardDirtyAssets(const uint64_t *handles, uint32_t count, bool discardScene, bool discardProject)
+    {
+        if (!m_ActiveProject)
+            return false;
+
+        if (discardScene && m_ActiveScene)
+        {
+            m_ActiveScene->SetDirtyFlag(false);
+        }
+        if (discardProject)
+        {
+            m_ActiveProject->SetDirtyFlag(false);
+        }
+        if (handles && count > 0)
+        {
+            AssetManager *am = AssetManager::GetInstance();
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const uint64_t h = handles[i];
+                if (h == 0)
+                    continue;
+                if (auto edIt = m_HostedAssetEditors.find(h); edIt != m_HostedAssetEditors.end())
+                {
+                    edIt->second.dirty = false;
+                }
+                if (am)
+                {
+                    const auto &loaded = am->GetLoadedAssets();
+                    if (auto loadIt = loaded.find(AssetHandle(h)); loadIt != loaded.end() && loadIt->second)
+                    {
+                        loadIt->second->SetDirtyFlag(false);
+                    }
+                }
+            }
+        }
+        BumpSceneRevision();
+        return true;
     }
 }

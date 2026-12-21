@@ -24,8 +24,8 @@ use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::OverlayState;
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_ENVIRONMENT, ACCENT_MATERIAL, ACCENT_SCRIPT_CS, BG, BORDER_SUBTLE, PANEL_BG, RADIUS_MD,
-    SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
+    ACCENT_ENVIRONMENT, ACCENT_MATERIAL, ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, BG, BORDER_SUBTLE,
+    FONT_MONO, PANEL_BG, RADIUS_MD, SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
 /// Renders the editable properties of a 2D material asset.
@@ -244,8 +244,6 @@ pub fn render_texture_editor(
     let addr_w = json_i64(data, "addressW", 2);
 
     if part == AssetEditorPart::Canvas {
-        let eng_re = engine.clone();
-        let reimp_cb = on_reimport.clone();
         return div()
             .size_full()
             .bg(c(BG))
@@ -386,24 +384,6 @@ pub fn render_texture_editor(
                                         gpu_bytes as f64 / 1024.0
                                     ))),
                             ),
-                    )
-                    .child(
-                        ui_button(
-                            "tex-reimport",
-                            "ReImport",
-                            ButtonVariant::Primary,
-                            ButtonSize::Xs,
-                            Some(Icon::RefreshCw),
-                        )
-                        .on_click(move |_, _, cx| {
-                            eng_re.borrow().asset_editor_action(
-                                handle,
-                                "reimport_texture",
-                                &json!({}),
-                            );
-                            reimp_cb(cx);
-                            cx.refresh_windows();
-                        }),
                     ),
             )
             // Source dimensions and texture format information.
@@ -827,4 +807,179 @@ pub fn render_scriptable_object_editor(
                     .into_any_element(),
             )),
     )
+}
+
+/// Launches a file or solution with the OS default handler (non-blocking).
+fn open_with_default_app(path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", path])
+            .spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+/// Renders a read-only monospaced script preview for C# (`.cs`) and Lua (`.lua`) assets.
+/// Provides quick actions to launch the file or `.slnx` solution externally until the
+/// dedicated interactive Code Editor lands in M6.
+pub fn render_script_asset_editor(
+    handle: u64,
+    data: &Value,
+    asset_type: &str,
+    scroll_handle: &ScrollHandle,
+) -> AnyElement {
+    let is_csharp = asset_type == "CSharpScript";
+    let lang_label = if is_csharp { "C#" } else { "Lua 5.4" };
+    let lang_accent = if is_csharp {
+        ACCENT_SCRIPT_CS
+    } else {
+        ACCENT_SCRIPT_LUA
+    };
+
+    let source = json_str(data, "source", "");
+    let rel_path = json_str(data, "filepath", "");
+    let abs_path = json_str(data, "absolutePath", &rel_path);
+    let solution_path = json_str(data, "solutionPath", "");
+    let line_count = json_u64(data, "lineCount", 0);
+
+    let lines: Vec<String> = if source.is_empty() {
+        Vec::new()
+    } else {
+        source
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
+            .collect()
+    };
+    let display_lines = if line_count > 0 {
+        line_count as usize
+    } else {
+        lines.len()
+    };
+
+    let open_file_path = abs_path.clone();
+    let open_slnx_path = solution_path.clone();
+
+    let mut header_actions = div().flex().items_center().gap_1p5().child(
+        ui_button(
+            gpui::ElementId::Name(format!("script-open-file-{handle}").into()),
+            "Open File",
+            ButtonVariant::Secondary,
+            ButtonSize::Xs,
+            Some(Icon::ExternalLink),
+        )
+        .on_click(move |_, _, _| {
+            open_with_default_app(&open_file_path);
+        }),
+    );
+
+    if is_csharp && !solution_path.is_empty() {
+        header_actions = header_actions.child(
+            ui_button(
+                gpui::ElementId::Name(format!("script-open-slnx-{handle}").into()),
+                "Open Solution (.slnx)",
+                ButtonVariant::Primary,
+                ButtonSize::Xs,
+                Some(Icon::Code),
+            )
+            .on_click(move |_, _, _| {
+                open_with_default_app(&open_slnx_path);
+            }),
+        );
+    }
+
+    let code_body = if lines.is_empty() {
+        div()
+            .p_4()
+            .text_size(font_xs())
+            .font_family(FONT_MONO)
+            .text_color(c(TEXT_MUTED))
+            .child("(empty file)")
+            .into_any_element()
+    } else {
+        div()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .children(lines.into_iter().enumerate().map(|(idx, line)| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .px_1()
+                    .child(
+                        div()
+                            .w(px(40.0))
+                            .flex_shrink_0()
+                            .text_right()
+                            .text_size(font_xs())
+                            .font_family(FONT_MONO)
+                            .text_color(c(TEXT_MUTED))
+                            .child(format!("{}", idx + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .whitespace_nowrap()
+                            .text_size(font_xs())
+                            .font_family(FONT_MONO)
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(if line.is_empty() {
+                                " ".to_string()
+                            } else {
+                                line
+                            }),
+                    )
+            }))
+            .into_any_element()
+    };
+
+    div()
+        .size_full()
+        .bg(c(BG))
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .child(
+            div()
+                .px_3()
+                .py_1p5()
+                .bg(c(PANEL_BG))
+                .border_b_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(lucide_icon(Icon::Code, 13.0, lang_accent))
+                        .child(ui_badge(lang_label, Some(lang_accent)))
+                        .child(
+                            div()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_MUTED))
+                                .child(format!("{display_lines} lines")),
+                        ),
+                )
+                .child(header_actions),
+        )
+        .child(div().flex_1().min_h_0().child(scroll_area(
+            gpui::ElementId::Name(format!("script-view-scroll-{handle}").into()),
+            scroll_handle,
+            AxisMode::Both,
+            code_body,
+        )))
+        .into_any_element()
 }

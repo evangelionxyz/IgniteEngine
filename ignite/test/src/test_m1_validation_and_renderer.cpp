@@ -5,6 +5,8 @@
 #include "ignite/core/path_validator.hpp"
 #include "ignite/core/input/input_system.hpp"
 #include "ignite/asset/asset_types.hpp"
+#include "ignite/asset/asset_importer.hpp"
+#include "ignite/scripting/csharp_script.hpp"
 #include "ignite/graphics/renderer/iscene_renderer.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_manager.hpp"
@@ -158,5 +160,35 @@ namespace
 
         ignite::Project::CloseActive();
         std::filesystem::remove_all(tempParent, ec);
+    }
+
+    TEST(PathValidatorAndExtensionTests, CSharpScriptImportLoadsSourceAndType)
+    {
+        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "ignite_cs_import_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tempDir, ec);
+        std::filesystem::create_directories(tempDir, ec);
+
+        const std::filesystem::path scriptPath = tempDir / "Game.cs";
+        const std::string expectedSource = "namespace TestProj\n{\n    public class Game {}\n}\n";
+        {
+            std::ofstream out(scriptPath, std::ios::binary | std::ios::trunc);
+            ASSERT_TRUE(out.is_open());
+            out << expectedSource;
+        }
+
+        ignite::AssetMetaData meta;
+        meta.filepath = scriptPath;
+        meta.type = ignite::AssetType::CSharpScript;
+
+        Ref<ignite::CSharpScript> script =
+            ignite::AssetImporter::ImportCSharpScript(ignite::AssetHandle(42), meta, nullptr);
+        ASSERT_NE(script, nullptr);
+        EXPECT_EQ(script->GetAssetType(), ignite::AssetType::CSharpScript);
+        EXPECT_TRUE(script->IsReady());
+        EXPECT_FALSE(script->IsDirty());
+        EXPECT_NE(script->GetSource().find("public class Game"), std::string::npos);
+
+        std::filesystem::remove_all(tempDir, ec);
     }
 }

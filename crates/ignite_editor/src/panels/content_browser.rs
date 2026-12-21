@@ -47,6 +47,112 @@ use crate::ui::theme::{
 use crate::ui::tooltip::TooltipExt;
 use crate::ui::tree_view::{DropPosition, TreeCallbacks, TreeRow, TreeState, render_tree_view};
 
+/// Multi-select asset category filter shown in the Content Browser toolbar & chip bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AssetFilterCategory {
+    Scenes,
+    Materials,
+    Meshes,
+    Textures,
+    CSharpScripts,
+    LuaScripts,
+    Animations,
+    Prefabs,
+    Audio,
+    Widgets,
+    Terrain,
+    Folders,
+}
+
+impl AssetFilterCategory {
+    /// Ordered list of all filter categories.
+    pub const ALL: [AssetFilterCategory; 12] = [
+        AssetFilterCategory::Scenes,
+        AssetFilterCategory::Materials,
+        AssetFilterCategory::Meshes,
+        AssetFilterCategory::Textures,
+        AssetFilterCategory::CSharpScripts,
+        AssetFilterCategory::LuaScripts,
+        AssetFilterCategory::Animations,
+        AssetFilterCategory::Prefabs,
+        AssetFilterCategory::Audio,
+        AssetFilterCategory::Widgets,
+        AssetFilterCategory::Terrain,
+        AssetFilterCategory::Folders,
+    ];
+
+    /// Display label for menus and chips.
+    pub fn label(self) -> &'static str {
+        match self {
+            AssetFilterCategory::Scenes => "Scenes",
+            AssetFilterCategory::Materials => "Materials",
+            AssetFilterCategory::Meshes => "Meshes",
+            AssetFilterCategory::Textures => "Textures",
+            AssetFilterCategory::CSharpScripts => "C# Scripts",
+            AssetFilterCategory::LuaScripts => "Lua Scripts",
+            AssetFilterCategory::Animations => "Animations",
+            AssetFilterCategory::Prefabs => "Prefabs",
+            AssetFilterCategory::Audio => "Audio",
+            AssetFilterCategory::Widgets => "UI Widgets",
+            AssetFilterCategory::Terrain => "Terrain",
+            AssetFilterCategory::Folders => "Folders",
+        }
+    }
+
+    /// Semantic accent color for chip dot & borders.
+    pub fn accent(self) -> u32 {
+        match self {
+            AssetFilterCategory::Scenes => ACCENT_PREFAB,
+            AssetFilterCategory::Materials => ACCENT_MATERIAL,
+            AssetFilterCategory::Meshes => ACCENT_STATIC_MESH,
+            AssetFilterCategory::Textures => ACCENT_MATERIAL,
+            AssetFilterCategory::CSharpScripts => ACCENT_SCRIPT_CS,
+            AssetFilterCategory::LuaScripts => ACCENT_SCRIPT_LUA,
+            AssetFilterCategory::Animations => ACCENT_ANIMATION,
+            AssetFilterCategory::Prefabs => ACCENT_PREFAB,
+            AssetFilterCategory::Audio => ACCENT_AUDIO,
+            AssetFilterCategory::Widgets => ACCENT_WIDGET,
+            AssetFilterCategory::Terrain => crate::ui::theme::ACCENT_ENVIRONMENT,
+            AssetFilterCategory::Folders => ACCENT_FOLDER,
+        }
+    }
+
+    fn matches(self, entry: &AssetEntry) -> bool {
+        if self == AssetFilterCategory::Folders {
+            return entry.is_dir;
+        }
+        if entry.is_dir {
+            return false;
+        }
+        let ext = entry
+            .path
+            .extension()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        match self {
+            AssetFilterCategory::Scenes => ext == "ixscene",
+            AssetFilterCategory::Materials => matches!(ext.as_str(), "ixmat" | "ixmat2d"),
+            AssetFilterCategory::Meshes => {
+                matches!(ext.as_str(), "mesh" | "skmesh" | "fbx" | "gltf" | "glb" | "obj")
+            }
+            AssetFilterCategory::Textures => {
+                matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr")
+            }
+            AssetFilterCategory::CSharpScripts => ext == "cs",
+            AssetFilterCategory::LuaScripts => ext == "lua",
+            AssetFilterCategory::Animations => matches!(
+                ext.as_str(),
+                "ixanim" | "ixanimctrl" | "ixblend" | "ixmontage" | "ixskel" | "ixloco"
+            ),
+            AssetFilterCategory::Prefabs => ext == "ixprefab",
+            AssetFilterCategory::Audio => matches!(ext.as_str(), "wav" | "ogg" | "mp3"),
+            AssetFilterCategory::Widgets => ext == "ixwdgt",
+            AssetFilterCategory::Terrain => matches!(ext.as_str(), "ixterrain" | "terrain"),
+            AssetFilterCategory::Folders => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct AssetEntry {
     name: String,
@@ -78,9 +184,10 @@ pub struct ContentBrowserPanel {
     selection: SelectionState<PathBuf>,
     entries: Vec<AssetEntry>,
     path_to_handle: HashMap<String, u64>,
-    thumb_cache: HashMap<u64, Option<Arc<RenderImage>>>,
     recursive: bool,
     thumb_size: u8,
+    pub active_filters: HashSet<AssetFilterCategory>,
+    show_hidden_folders: bool,
     tree_state: Rc<RefCell<TreeState>>,
     folder_tree_rows: Vec<TreeRow>,
     folder_tree_map: HashMap<u64, PathBuf>,
@@ -128,9 +235,10 @@ impl ContentBrowserPanel {
             selection: SelectionState::default(),
             entries: Vec::new(),
             path_to_handle: HashMap::new(),
-            thumb_cache: HashMap::new(),
             recursive: false,
             thumb_size: 1,
+            active_filters: HashSet::new(),
+            show_hidden_folders: false,
             tree_state: Rc::new(RefCell::new(TreeState::default())),
             folder_tree_rows: Vec::new(),
             folder_tree_map: HashMap::new(),
@@ -320,12 +428,12 @@ impl ContentBrowserPanel {
         ent
     }
 
-    /// Reconciles the browser root with the currently open project.
+    /// Reconciles the browser root with `{project_directory}` so both `Assets/` and `Scripts/` are visible.
     pub fn sync_project_root(&mut self) {
         let next_root = {
             let eng = self.engine.borrow();
-            eng.project_asset_directory()
-                .or_else(|| eng.project_directory())
+            eng.project_directory()
+                .or_else(|| eng.project_asset_directory())
                 .map(PathBuf::from)
         };
         if next_root != self.root_dir {
@@ -336,6 +444,50 @@ impl ContentBrowserPanel {
             self.folder_tree_dirty = true;
             self.rescan();
         }
+    }
+
+    /// Returns the active root directory (`{project_directory}`).
+    pub fn root_dir(&self) -> Option<&Path> {
+        self.root_dir.as_deref()
+    }
+
+    /// Toggles an asset category filter chip on or off.
+    pub fn toggle_filter(&mut self, cat: AssetFilterCategory) {
+        if !self.active_filters.remove(&cat) {
+            self.active_filters.insert(cat);
+        }
+    }
+
+    /// Clears all active asset type filters.
+    pub fn reset_filters(&mut self) {
+        self.active_filters.clear();
+    }
+
+    /// Controls visibility of internal build/IDE clutter folders and root project metadata files.
+    pub fn set_show_hidden_folders(&mut self, show: bool) {
+        if self.show_hidden_folders != show {
+            self.show_hidden_folders = show;
+            self.folder_tree_dirty = true;
+            self.rescan();
+        }
+    }
+
+    /// Returns how many entries pass the current search query and asset type filters.
+    pub fn filtered_entries_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| self.matches_filters(e, &self.search_query))
+            .count()
+    }
+
+    fn matches_filters(&self, entry: &AssetEntry, query: &str) -> bool {
+        if !query.is_empty() && !entry.search_key.contains(query) {
+            return false;
+        }
+        if !self.active_filters.is_empty() {
+            return self.active_filters.iter().any(|f| f.matches(entry));
+        }
+        true
     }
 
     /// Returns the number of entries in the current directory listing.
@@ -360,8 +512,15 @@ impl ContentBrowserPanel {
         let Some(dir) = self.current_dir.clone() else {
             return;
         };
+        let is_project_root = self.root_dir.as_ref() == Some(&dir);
         let mut items: Vec<AssetEntry> = Vec::new();
-        collect_entries_in_dir(&dir, self.recursive, &mut items);
+        collect_entries_in_dir(
+            &dir,
+            self.recursive,
+            self.show_hidden_folders,
+            is_project_root,
+            &mut items,
+        );
         for item in &mut items {
             if item.is_dir {
                 item.handle = 0;
@@ -412,6 +571,15 @@ impl ContentBrowserPanel {
             .replace('\\', "/")
             .to_ascii_lowercase();
         if let Some(root) = &self.root_dir {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let rel_norm = rel
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                if let Some(&h) = self.path_to_handle.get(&rel_norm) {
+                    return h;
+                }
+            }
             if let Some(assets_parent) = root.parent() {
                 if let Ok(rel) = path.strip_prefix(assets_parent) {
                     let rel_norm = rel
@@ -437,41 +605,16 @@ impl ContentBrowserPanel {
         self.pending_thumb_poll
     }
 
-    fn get_or_poll_thumbnail(
-        &mut self,
-        handle: u64,
-        probes_left: &mut usize,
-    ) -> Option<Arc<RenderImage>> {
+    fn get_or_poll_thumbnail(&mut self, handle: u64) -> Option<Arc<RenderImage>> {
         if handle == 0 {
             return None;
         }
-        if let Some(cached) = self.thumb_cache.get(&handle) {
-            return cached.clone();
-        }
-        if !self.allow_thumb_poll || *probes_left == 0 {
+        let eng = self.engine.borrow();
+        let img = eng.get_or_poll_thumbnail(handle);
+        if img.is_none() && eng.has_pending_thumbnails() {
             self.pending_thumb_poll = true;
-            return None;
         }
-        *probes_left -= 1;
-        match self.engine.borrow().get_thumbnail_rgba(handle) {
-            Ok(Some((w, h, rgba))) => {
-                if let Some(ri) = crate::ui::rgba_to_gpui_render_image(w, h, rgba) {
-                    self.thumb_cache.insert(handle, Some(ri.clone()));
-                    Some(ri)
-                } else {
-                    self.thumb_cache.insert(handle, None);
-                    None
-                }
-            }
-            Ok(None) => {
-                self.pending_thumb_poll = true;
-                None // still pending in ThumbnailGenerator / AssetWorker
-            }
-            Err(()) => {
-                self.thumb_cache.insert(handle, None);
-                None
-            }
-        }
+        img
     }
 
     fn ensure_folder_tree_cache(&mut self) {
@@ -490,11 +633,17 @@ impl ContentBrowserPanel {
         let Some(root) = &self.root_dir else {
             return (rows, map);
         };
+        let root_label = self
+            .engine
+            .borrow()
+            .project_name()
+            .unwrap_or_else(|| "Project".to_string());
         let collapsed = &self.tree_state.borrow().collapsed;
         scan_dir_recursive(
             root,
-            "Assets".to_string(),
+            root_label,
             0,
+            self.show_hidden_folders,
             collapsed,
             &mut rows,
             &mut map,
@@ -651,7 +800,7 @@ impl ContentBrowserPanel {
         let visible_entries: Vec<AssetEntry> = self
             .entries
             .iter()
-            .filter(|e| search_query.is_empty() || e.search_key.contains(&search_query))
+            .filter(|e| self.matches_filters(e, &search_query))
             .cloned()
             .collect();
 
@@ -854,9 +1003,9 @@ impl ContentBrowserPanel {
         let can_back = !self.nav_back.is_empty();
         let can_fwd = !self.nav_forward.is_empty();
         let (tile_w, tile_h, thumb_side) = match self.thumb_size {
-            0 => (86.0_f32, 102.0_f32, 74.0_f32),
-            2 => (140.0_f32, 162.0_f32, 128.0_f32),
-            _ => (112.0_f32, 132.0_f32, 100.0_f32),
+            0 => (94.0_f32, 130.0_f32, 66.0_f32),
+            2 => (146.0_f32, 190.0_f32, 116.0_f32),
+            _ => (118.0_f32, 158.0_f32, 90.0_f32),
         };
 
         let scene_rev = self.engine.borrow().scene_revision();
@@ -873,21 +1022,24 @@ impl ContentBrowserPanel {
                     .filter(|(p, _)| p.to_ascii_lowercase().ends_with(".ixscene"))
                     .map(|(_, &h)| h)
                     .collect();
+                let eng = self.engine.borrow();
                 for h in scene_handles {
-                    self.thumb_cache.remove(&h);
+                    eng.invalidate_thumbnail(h);
                 }
             }
         }
 
         self.pending_thumb_poll = false;
-        let mut probes_left = 6usize;
+        if self.allow_thumb_poll {
+            self.engine.borrow().begin_thumbnail_frame(8);
+        }
         let tile_metas: Vec<(AssetEntry, Option<Arc<RenderImage>>)> = visible_entries
             .into_iter()
             .map(|e| {
                 let thumb = if e.is_dir {
                     None
                 } else {
-                    self.get_or_poll_thumbnail(e.handle, &mut probes_left)
+                    self.get_or_poll_thumbnail(e.handle)
                 };
                 (e, thumb)
             })
@@ -986,12 +1138,95 @@ impl ContentBrowserPanel {
                     .child(div().text_color(c(TEXT_MUTED)).child("/"))
             }));
 
+        let active_filter_count = self.active_filters.len();
+        let filters_snapshot = self.active_filters.clone();
+        let view_filter = cx.entity().clone();
         // RIGHT SIDE: Content Browser Settings & Options
         let cb_options = div()
             .flex()
             .items_center()
             .gap_1()
             .child(div().w(px(140.0)).child(search_ent))
+            .child(
+                ui_button(
+                    "cb-filter-btn",
+                    if active_filter_count > 0 {
+                        format!("Filter ({active_filter_count})")
+                    } else {
+                        "Filter".to_string()
+                    },
+                    if active_filter_count > 0 {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Ghost
+                    },
+                    ButtonSize::Xs,
+                    Some(Icon::Filter),
+                )
+                .relative()
+                .child(track_trigger_bounds(
+                    "cb-filter",
+                    self.trigger_bounds.clone(),
+                ))
+                .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                    let mut items: Vec<MenuItem> = AssetFilterCategory::ALL
+                        .iter()
+                        .map(|&cat| {
+                            let v = view_filter.clone();
+                            let active = filters_snapshot.contains(&cat);
+                            MenuItem::toggle(cat.label(), active, move |_, cx| {
+                                v.update(cx, |cb, cx| {
+                                    cb.toggle_filter(cat);
+                                    cx.notify();
+                                });
+                            })
+                        })
+                        .collect();
+                    if !filters_snapshot.is_empty() {
+                        let v_rst = view_filter.clone();
+                        items.push(MenuItem::Separator);
+                        items.push(
+                            MenuItem::action("Reset Filters", move |_, cx| {
+                                v_rst.update(cx, |cb, cx| {
+                                    cb.reset_filters();
+                                    cx.notify();
+                                });
+                            })
+                            .with_icon(Icon::X, None),
+                        );
+                    }
+                    let bounds =
+                        get_trigger_bounds(&this.trigger_bounds, "cb-filter", ev.position());
+                    this.overlay.borrow_mut().open_anchored_menu(
+                        bounds,
+                        PopoverPlacement::BottomEnd,
+                        items,
+                    );
+                    notify_overlay_views(cx);
+                    cx.notify();
+                }))
+                .with_tooltip("cb-filter-tip", "Filter Assets by Type"),
+            )
+            .child(
+                icon_button(
+                    "cb-hidden",
+                    if self.show_hidden_folders {
+                        Icon::Eye
+                    } else {
+                        Icon::EyeOff
+                    },
+                    self.show_hidden_folders,
+                    20.0,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_show_hidden_folders(!this.show_hidden_folders);
+                    cx.notify();
+                }))
+                .with_tooltip(
+                    "cb-hidden-tip",
+                    "Show / Hide Build & IDE Folders (bin, obj, .ignite, .ixproj)",
+                ),
+            )
             .child(
                 icon_button("cb-rec", Icon::Layers, self.recursive, 20.0)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1075,7 +1310,7 @@ impl ContentBrowserPanel {
             .child(
                 icon_button("cb-refresh", Icon::RefreshCw, false, 20.0)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.thumb_cache.clear();
+                        this.engine.borrow().clear_thumbnails();
                         this.engine.borrow().asset_manager_refresh();
                         this.rescan();
                         cx.notify();
@@ -1083,13 +1318,69 @@ impl ContentBrowserPanel {
                     .with_tooltip("cb-refresh", "Rescan Assets & Refresh Thumbnails"),
             );
 
+        let filter_chip_bar = (!self.active_filters.is_empty()).then(|| {
+            let mut active_list: Vec<AssetFilterCategory> =
+                self.active_filters.iter().copied().collect();
+            active_list.sort_by_key(|c| c.label());
+            div()
+                .w_full()
+                .px_2()
+                .py_1()
+                .bg(c_alpha(SURFACE, 0xCC))
+                .border_b_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .children(active_list.into_iter().map(|cat| {
+                    let accent = cat.accent();
+                    div()
+                        .id(gpui::ElementId::Name(
+                            format!("cb-chip-{}", cat.label()).into(),
+                        ))
+                        .h(px(18.0))
+                        .px_1p5()
+                        .rounded(px(RADIUS_SM))
+                        .bg(c_alpha(accent, 0x22))
+                        .border_1()
+                        .border_color(c(accent))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(10.0))
+                        .text_color(c(TEXT))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_filter(cat);
+                            cx.notify();
+                        }))
+                        .child(div().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(c(accent)))
+                        .child(cat.label())
+                        .child(lucide_icon(Icon::X, 9.0, TEXT_MUTED))
+                }))
+                .child(
+                    ui_button(
+                        "cb-chip-reset",
+                        "Reset Filters",
+                        ButtonVariant::Ghost,
+                        ButtonSize::Xs,
+                        None,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reset_filters();
+                        cx.notify();
+                    })),
+                )
+        });
+
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(c(PANEL_BG))
             .font_family(FONT_UI)
-            // TOOLBAR: Back/Forward/Up + breadcrumbs + search + size/recursive + Create + Import
+            // TOOLBAR: Back/Forward/Up + breadcrumbs + search + filter + size/recursive + Create + Import
             .child(
                 panel_header()
                     // TOOLBAR Horizontal Scroll Area
@@ -1107,6 +1398,7 @@ impl ContentBrowserPanel {
                             .child(cb_options),
                     )),
             )
+            .when_some(filter_chip_bar, |col, bar| col.child(bar))
 
             // Body: resizable folder tree + 1:1 asset grid
             .child(
@@ -1399,12 +1691,10 @@ impl ContentBrowserPanel {
                                                                         .relative()
                                                                         .w(px(tile_w))
                                                                         .h(px(tile_h))
-                                                                        .p_1p5()
                                                                         .rounded(px(RADIUS_MD))
                                                                         .overflow_hidden()
                                                                         .flex()
                                                                         .flex_col()
-                                                                        .justify_between()
                                                                         .cursor_pointer()
                                                                         .bg(c(if is_selected { PRIMARY_BG } else { SURFACE }))
                                                                         .border_1()
@@ -1659,13 +1949,14 @@ impl ContentBrowserPanel {
                                                                             },
                                                                         )
                                                                         .with_tooltip(format!("cb-tile-tip-{idx}"), tile_tooltip)
+                                                                        // Top: edge-to-edge UE5 thumbnail area
                                                                         .child(
                                                                             div()
                                                                                 .relative()
-                                                                                .w(px(thumb_side))
+                                                                                .w_full()
                                                                                 .h(px(thumb_side))
-                                                                                .rounded(px(RADIUS_SM))
-                                                                                .bg(c_alpha(PANEL_BG, 0x88))
+                                                                                .flex_shrink_0()
+                                                                                .bg(c_alpha(PANEL_BG, 0x99))
                                                                                 .flex()
                                                                                 .items_center()
                                                                                 .justify_center()
@@ -1676,36 +1967,68 @@ impl ContentBrowserPanel {
                                                                                 .when(!entry.is_dir && !has_thumb, |d| {
                                                                                     d.child(lucide_icon(
                                                                                         entry.icon,
-                                                                                        22.0,
+                                                                                        26.0,
                                                                                         if is_selected { PRIMARY_FG } else { entry.accent },
                                                                                     ))
                                                                                 })
                                                                                 .when(entry.is_dir, |d| {
                                                                                     d.child(lucide_icon(
                                                                                         entry.icon,
-                                                                                        22.0,
+                                                                                        30.0,
                                                                                         if is_selected { PRIMARY_FG } else { entry.accent },
                                                                                     ))
                                                                                 })
                                                                                 .child(
                                                                                     div()
                                                                                         .absolute()
-                                                                                        .top_0p5()
-                                                                                        .right_0p5()
+                                                                                        .top_1()
+                                                                                        .right_1()
                                                                                         .px_1()
                                                                                         .rounded(px(RADIUS_XS))
                                                                                         .bg(c_alpha(PANEL_BG, 0xCC))
-                                                                                        .text_size(font_xs())
+                                                                                        .text_size(px(9.0))
                                                                                         .text_color(c(TEXT))
                                                                                         .child(entry.tag),
                                                                                 ),
                                                                         )
+                                                                        // UE5 semantic color bar
                                                                         .child(
                                                                             div()
-                                                                                .text_size(font_xs())
-                                                                                .text_color(c(if is_selected { PRIMARY_FG } else { TEXT_SECONDARY }))
-                                                                                .truncate()
-                                                                                .child(entry.name.clone()),
+                                                                                .w_full()
+                                                                                .h(px(3.0))
+                                                                                .flex_shrink_0()
+                                                                                .bg(c(entry.accent)),
+                                                                        )
+                                                                        // Bottom: 2-line wrapped + truncated label + type subtitle
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_1()
+                                                                                .min_h_0()
+                                                                                .w_full()
+                                                                                .px_1p5()
+                                                                                .py_1()
+                                                                                .flex()
+                                                                                .flex_col()
+                                                                                .justify_between()
+                                                                                .overflow_hidden()
+                                                                                .child(
+                                                                                    div()
+                                                                                        .w_full()
+                                                                                        .text_size(font_xs())
+                                                                                        .line_height(px(13.5))
+                                                                                        .line_clamp(2)
+                                                                                        .text_ellipsis()
+                                                                                        .text_color(c(if is_selected { PRIMARY_FG } else { TEXT }))
+                                                                                        .child(entry.name.clone()),
+                                                                                )
+                                                                                .child(
+                                                                                    div()
+                                                                                        .w_full()
+                                                                                        .text_size(px(9.5))
+                                                                                        .text_color(c(if is_selected { PRIMARY_FG } else { TEXT_MUTED }))
+                                                                                        .truncate()
+                                                                                        .child(entry.type_label.clone()),
+                                                                                ),
                                                                         )
                                                                         .child(
                                                                             canvas(
@@ -1746,7 +2069,12 @@ impl ContentBrowserPanel {
         let Some(cur) = &self.current_dir else {
             return Vec::new();
         };
-        let mut out = vec![("Assets".to_string(), root.clone())];
+        let root_label = self
+            .engine
+            .borrow()
+            .project_name()
+            .unwrap_or_else(|| "Project".to_string());
+        let mut out = vec![(root_label, root.clone())];
         if let Ok(rel) = cur.strip_prefix(root) {
             let mut acc = root.clone();
             for comp in rel.components() {
@@ -1756,6 +2084,30 @@ impl ContentBrowserPanel {
         }
         out
     }
+}
+
+fn is_hidden_build_folder(name: &str) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "bin" | "obj" | "intermediate"
+    )
+}
+
+fn is_hidden_root_file(name: &str) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".ixproj")
+        || lower.ends_with(".slnx")
+        || lower.ends_with(".csproj")
+        || lower.ends_with(".ixreg")
+        || lower.ends_with(".ign")
+        || lower.ends_with(".user")
+        || lower.ends_with(".meta")
 }
 
 fn path_hash(p: &Path) -> u64 {
@@ -1771,6 +2123,7 @@ fn scan_dir_recursive(
     dir: &Path,
     label: String,
     depth: usize,
+    show_hidden: bool,
     collapsed: &HashSet<u64>,
     rows: &mut Vec<TreeRow>,
     map: &mut HashMap<u64, PathBuf>,
@@ -1784,7 +2137,7 @@ fn scan_dir_recursive(
             let p = ent.path();
             if p.is_dir() {
                 let name = ent.file_name().to_string_lossy().into_owned();
-                if !name.starts_with('.') {
+                if show_hidden || !is_hidden_build_folder(&name) {
                     subdirs.push((name, p));
                 }
             }
@@ -1794,16 +2147,23 @@ fn scan_dir_recursive(
 
     let has_children = !subdirs.is_empty();
     let is_collapsed = collapsed.contains(&uid);
+    let is_scripts_top = depth == 1 && label.eq_ignore_ascii_case("scripts");
 
     rows.push(TreeRow {
         id: uid,
         label,
-        icon: if is_collapsed || !has_children {
+        icon: if is_scripts_top {
+            Icon::Code
+        } else if is_collapsed || !has_children {
             Icon::Folder
         } else {
             Icon::FolderOpen
         },
-        icon_color: ACCENT_FOLDER,
+        icon_color: if is_scripts_top {
+            ACCENT_SCRIPT_CS
+        } else {
+            ACCENT_FOLDER
+        },
         badge: None,
         depth,
         has_children,
@@ -1815,13 +2175,28 @@ fn scan_dir_recursive(
 
     if has_children && !is_collapsed {
         for (sub_name, sub_path) in subdirs {
-            scan_dir_recursive(&sub_path, sub_name, depth + 1, collapsed, rows, map);
+            scan_dir_recursive(
+                &sub_path,
+                sub_name,
+                depth + 1,
+                show_hidden,
+                collapsed,
+                rows,
+                map,
+            );
         }
     }
 }
 
 fn asset_visuals(path: &Path, is_dir: bool) -> (&'static str, Icon, u32) {
     if is_dir {
+        let dir_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if dir_name.eq_ignore_ascii_case("scripts") {
+            return ("SCR", Icon::Code, ACCENT_SCRIPT_CS);
+        }
         return ("DIR", Icon::Folder, ACCENT_FOLDER);
     }
     let ext = path
@@ -1830,7 +2205,7 @@ fn asset_visuals(path: &Path, is_dir: bool) -> (&'static str, Icon, u32) {
         .unwrap_or_default();
     match ext.as_str() {
         "ixscene" => ("SCN", Icon::Globe, ACCENT_PREFAB),
-        "ixmat" => ("MAT", Icon::Sparkles, ACCENT_MATERIAL),
+        "ixmat" | "ixmat2d" => ("MAT", Icon::Sparkles, ACCENT_MATERIAL),
         "skmesh" => ("SK MSH", Icon::Box, ACCENT_SKELETAL_MESH),
         "mesh" => ("S MSH", Icon::Box, ACCENT_STATIC_MESH),
         "ixskel" => ("SKEL", Icon::LayoutGrid, ACCENT_SKELETON),
@@ -1851,7 +2226,13 @@ fn self_parent_dir(cur: &Option<PathBuf>) -> Option<PathBuf> {
         .and_then(|p| p.parent().map(|pp| pp.to_path_buf()))
 }
 
-fn collect_entries_in_dir(dir: &Path, recursive: bool, out: &mut Vec<AssetEntry>) {
+fn collect_entries_in_dir(
+    dir: &Path,
+    recursive: bool,
+    show_hidden: bool,
+    is_project_root: bool,
+    out: &mut Vec<AssetEntry>,
+) {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return;
     };
@@ -1862,8 +2243,14 @@ fn collect_entries_in_dir(dir: &Path, recursive: bool, out: &mut Vec<AssetEntry>
             continue;
         }
         let is_dir = path.is_dir();
+        if is_dir && !show_hidden && is_hidden_build_folder(&name) {
+            continue;
+        }
+        if !is_dir && is_project_root && !show_hidden && is_hidden_root_file(&name) {
+            continue;
+        }
         if is_dir && recursive {
-            collect_entries_in_dir(&path, true, out);
+            collect_entries_in_dir(&path, true, show_hidden, false, out);
             continue;
         }
         let (tag, icon, accent) = asset_visuals(&path, is_dir);

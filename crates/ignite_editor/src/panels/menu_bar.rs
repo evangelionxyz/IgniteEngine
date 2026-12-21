@@ -204,6 +204,8 @@ pub fn build_top_menu_items(
             MenuItem::action("Save Scene As...", cb(MenuCommand::SaveSceneAs))
                 .enabled(info.has_project),
             MenuItem::Separator,
+            MenuItem::action("Project Hub", cb(MenuCommand::TogglePanel(PanelId::ProjectHub)))
+                .with_icon(Icon::FolderPlus, None),
             MenuItem::action("New Project...", cb(MenuCommand::NewProject))
                 .with_icon(Icon::FolderPlus, None),
             MenuItem::action("Open Project...", cb(MenuCommand::OpenProject))

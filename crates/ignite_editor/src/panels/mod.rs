@@ -12,6 +12,7 @@ pub mod inspector;
 pub mod inspector_components;
 pub mod menu_bar;
 pub mod network_panel;
+pub mod project_hub;
 pub mod project_settings;
 pub mod scene_renderer;
 pub mod status_bar;

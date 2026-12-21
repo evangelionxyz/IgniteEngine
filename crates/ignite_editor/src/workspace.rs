@@ -37,6 +37,7 @@ use crate::panels::menu_bar::{
     render_menu_bar_overlay,
 };
 use crate::panels::network_panel::NetworkPanel;
+use crate::panels::project_hub::ProjectHubPanel;
 use crate::panels::project_settings::{ProjectSettingsState, render_project_settings_modal};
 use crate::panels::scene_renderer::SceneRendererPanel;
 use crate::panels::status_bar::StatusBarPanel;
@@ -222,6 +223,7 @@ pub struct EditorWorkspace {
     status_bar_panel: Entity<StatusBarPanel>,
     anim_timeline_panel: Entity<AnimTimelinePanel>,
     export_panel: Entity<ExportPanel>,
+    project_hub_panel: Entity<ProjectHubPanel>,
     project_settings_state: Rc<RefCell<ProjectSettingsState>>,
     asset_importer_state: Rc<RefCell<AssetImporterState>>,
     inspectors: HashMap<u8, Entity<InspectorPanel>>,
@@ -264,6 +266,7 @@ pub struct EditorWorkspace {
     pending_redock: Rc<RefCell<Vec<PanelId>>>,
     pending_float_closed: Rc<RefCell<Vec<PanelId>>>,
     closing: bool,
+    force_closing: bool,
     last_project_dir: Option<String>,
 }
 
@@ -399,11 +402,75 @@ impl EditorWorkspace {
                 ),
             )
         };
-        let status_bar_panel =
-            cx.new(|_| StatusBarPanel::new(engine.clone(), inspector_target.clone(), entity_count));
+        let status_bar_panel = cx.new(|_| {
+            let mut sb = StatusBarPanel::new(engine.clone(), inspector_target.clone(), entity_count);
+            sb.set_overlay(overlay.clone());
+            sb
+        });
         let anim_timeline_panel =
             cx.new(|_| AnimTimelinePanel::new(engine.clone(), asset_editors.clone()));
         let export_panel = cx.new(|_| ExportPanel::new(engine.clone()));
+        let ws_weak_ph_create = cx.entity().downgrade();
+        let ws_weak_ph_open = cx.entity().downgrade();
+        let ws_weak_ph_dlg = cx.entity().downgrade();
+        let project_hub_panel = cx.new(|_| {
+            let mut ph = ProjectHubPanel::new();
+            ph.set_callbacks(
+                Rc::new(move |name, parent, win, cx| {
+                    let _ = ws_weak_ph_create.update(cx, |this, cx| {
+                        this.guard_unsaved_changes(
+                            "Create New Project",
+                            "There are unsaved changes in the current project. Save before creating a new project?",
+                            {
+                                let n = name.clone();
+                                let p = parent.clone();
+                                move |this, win, cx| {
+                                    this.create_project_now(&n, &p, win, cx);
+                                }
+                            },
+                            win,
+                            cx,
+                        );
+                    });
+                }),
+                Rc::new(move |path, win, cx| {
+                    let _ = ws_weak_ph_open.update(cx, |this, cx| {
+                        this.guard_unsaved_changes(
+                            "Open Project",
+                            "There are unsaved changes in the current project. Save before switching projects?",
+                            {
+                                let p = path.clone();
+                                move |this, win, cx| {
+                                    this.open_project_now(&p, win, cx);
+                                }
+                            },
+                            win,
+                            cx,
+                        );
+                    });
+                }),
+                Rc::new(move |win, cx| {
+                    let _ = ws_weak_ph_dlg.update(cx, |this, cx| {
+                        this.execute_command(MenuCommand::OpenProject, win, cx);
+                    });
+                }),
+            );
+            ph
+        });
+        // Auto-open Project Hub when launched with no active project.
+        if !engine.borrow().project_is_open() {
+            if let Some(ws) = layout.workspaces.get_mut(layout.active_workspace) {
+                ws.sidebars.left.activate_panel(PanelId::ProjectHub);
+            }
+        } else if let (Some(name), Some(dir)) = (
+            engine.borrow().project_name(),
+            engine.borrow().project_directory(),
+        ) {
+            let ixproj = format!("{}/{name}.ixproj", dir.replace('\\', "/"));
+            project_hub_panel.update(cx, |ph, cx| {
+                ph.record_recent_project(&name, &ixproj, cx);
+            });
+        }
         let cb_count = content_browsers
             .get(&0)
             .map(|cb| cb.read(cx).entry_count())
@@ -425,13 +492,56 @@ impl EditorWorkspace {
 
         let ws_weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |win, cx| {
+            let mut allow_close = true;
             let mut floats = Vec::new();
             if let Some(ws) = ws_weak.upgrade() {
-                ws.update(cx, |this, _| {
+                ws.update(cx, |this, cx| {
+                    if !this.force_closing {
+                        let dirty = this.engine.borrow().dirty_assets_list();
+                        if !dirty.is_empty() {
+                            allow_close = false;
+                            let ws_save = cx.entity().downgrade();
+                            let ws_disc = cx.entity().downgrade();
+                            let modal = crate::ui::modal::ModalState::unsaved_changes(
+                                "Unsaved Changes",
+                                "Save your changes before exiting Ignite Editor?",
+                                dirty,
+                                move |win, cx| {
+                                    let _ = ws_save.update(cx, |this, cx| {
+                                        this.save_all_dirty();
+                                        this.persist_all_state(Some(win));
+                                        this.force_closing = true;
+                                        this.closing = true;
+                                        for (_, wh) in this.floating_windows.drain() {
+                                            let _ = wh.update(cx, |_, fw, _| fw.remove_window());
+                                        }
+                                        cx.quit();
+                                    });
+                                },
+                                move |win, cx| {
+                                    let _ = ws_disc.update(cx, |this, cx| {
+                                        this.persist_all_state(Some(win));
+                                        this.force_closing = true;
+                                        this.closing = true;
+                                        for (_, wh) in this.floating_windows.drain() {
+                                            let _ = wh.update(cx, |_, fw, _| fw.remove_window());
+                                        }
+                                        cx.quit();
+                                    });
+                                },
+                            );
+                            this.overlay.borrow_mut().open_modal(modal);
+                            notify_overlay_views(cx);
+                            return;
+                        }
+                    }
                     this.persist_all_state(Some(win));
                     this.closing = true;
                     floats.extend(this.floating_windows.drain().map(|(_, h)| h));
                 });
+            }
+            if !allow_close {
+                return false;
             }
             for fh in floats {
                 let _ = fh.update(cx, |_, fw, _| fw.remove_window());
@@ -459,6 +569,7 @@ impl EditorWorkspace {
             status_bar_panel,
             anim_timeline_panel,
             export_panel,
+            project_hub_panel,
             project_settings_state,
             asset_importer_state,
             inspectors,
@@ -501,6 +612,7 @@ impl EditorWorkspace {
             pending_redock: Rc::new(RefCell::new(Vec::new())),
             pending_float_closed: Rc::new(RefCell::new(Vec::new())),
             closing: false,
+            force_closing: false,
             last_project_dir: project_dir,
         }
     }
@@ -899,6 +1011,7 @@ impl EditorWorkspace {
         handles.extend(self.hierarchy_panel.read(cx).focus_handles(cx));
         handles.extend(self.console_panel.read(cx).focus_handles(cx));
         handles.extend(self.network_panel.read(cx).focus_handles(cx));
+        handles.extend(self.project_hub_panel.read(cx).focus_handles(cx));
         for cb in self.content_browsers.values() {
             handles.extend(cb.read(cx).focus_handles(cx));
         }
@@ -1245,6 +1358,7 @@ impl EditorWorkspace {
         let thumb_poll_due = now.duration_since(self.last_thumb_poll) >= Duration::from_millis(150);
         if thumb_poll_due {
             self.last_thumb_poll = now;
+            self.engine.borrow().begin_thumbnail_frame(8);
         }
         let cb_list: Vec<_> = self.content_browsers.values().cloned().collect();
         for cb in cb_list {
@@ -1279,7 +1393,7 @@ impl EditorWorkspace {
                 }
                 PanelId::Network => stats_poll_due,
                 PanelId::AnimTimeline => !ae_list.is_empty() && tl_poll_due,
-                PanelId::Export => project_changed,
+                PanelId::Export | PanelId::ProjectHub => project_changed,
                 PanelId::AssetEditor(_) => true,
                 PanelId::ContentBrowser(_) => project_changed,
             };
@@ -1316,6 +1430,138 @@ impl EditorWorkspace {
         *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
     }
 
+    fn save_all_dirty(&self) {
+        let dirty = self.engine.borrow().dirty_assets_list();
+        let handles: Vec<u64> = dirty
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.kind,
+                    crate::ui::unsaved_assets::UnsavedKind::Asset
+                        | crate::ui::unsaved_assets::UnsavedKind::HostedEditor
+                )
+            })
+            .map(|i| i.handle)
+            .collect();
+        self.engine.borrow().save_dirty_assets(&handles, true, true);
+    }
+
+    fn guard_unsaved_changes(
+        &mut self,
+        title: &'static str,
+        message: &'static str,
+        on_proceed: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = self.engine.borrow().dirty_assets_list();
+        if dirty.is_empty() {
+            on_proceed(self, window, cx);
+            return;
+        }
+        let action = Rc::new(on_proceed);
+        let ws_save = cx.entity().downgrade();
+        let ws_disc = cx.entity().downgrade();
+        let action_s = action.clone();
+        let action_d = action;
+        let modal = crate::ui::modal::ModalState::unsaved_changes(
+            title,
+            message,
+            dirty,
+            move |win, cx| {
+                let _ = ws_save.update(cx, |this, cx| {
+                    this.save_all_dirty();
+                    action_s(this, win, cx);
+                });
+            },
+            move |win, cx| {
+                let _ = ws_disc.update(cx, |this, cx| {
+                    action_d(this, win, cx);
+                });
+            },
+        );
+        self.overlay.borrow_mut().open_modal(modal);
+        notify_overlay_views(cx);
+        cx.notify();
+    }
+
+    fn create_project_now(
+        &mut self,
+        name: &str,
+        parent: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = crate::recent_projects::validate_project_name(name) {
+            self.project_hub_panel.update(cx, |ph, cx| {
+                ph.status_error = Some(err);
+                cx.notify();
+            });
+            return;
+        }
+        let ok = self.engine.borrow_mut().project_new(name, parent);
+        if !ok {
+            let raw_err = self.engine.borrow().last_error();
+            let err = if raw_err.is_empty() {
+                format!("Failed to create project '{name}'.")
+            } else {
+                raw_err
+            };
+            self.project_hub_panel.update(cx, |ph, cx| {
+                ph.status_error = Some(err);
+                cx.notify();
+            });
+            return;
+        }
+        *self.inspector_target.borrow_mut() = InspectorTarget::None;
+        self.sync_all_content_browsers(cx);
+        *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
+        window.set_window_title(&format!("Ignite Editor — {name}"));
+        let ixproj = format!(
+            "{}/{name}/{name}.ixproj",
+            parent.trim_end_matches(['/', '\\']).replace('\\', "/")
+        );
+        self.project_hub_panel.update(cx, |ph, cx| {
+            ph.record_recent_project(name, &ixproj, cx);
+        });
+        self.active_workspace_mut()
+            .sidebars
+            .left
+            .activate_panel(PanelId::Hierarchy);
+        cx.notify();
+    }
+
+    fn open_project_now(&mut self, path_str: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !PathBuf::from(path_str)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("ixproj"))
+        {
+            log::warn!("Refused invalid project file extension: {path_str}");
+            return;
+        }
+        let ok = self.engine.borrow_mut().project_open(path_str);
+        log::info!("Open project '{}' -> {}", path_str, ok);
+        if !ok {
+            return;
+        }
+        *self.inspector_target.borrow_mut() = InspectorTarget::None;
+        self.sync_all_content_browsers(cx);
+        *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
+        self.layout = load_editor_layout(self.engine.borrow().project_directory().as_deref());
+        Self::sanitize_layout(&mut self.layout);
+        if let Some(proj) = self.engine.borrow().project_directory() {
+            let _ = load_and_apply_editor_states(&proj, &self.engine.borrow());
+            let _ = self.engine.borrow().load_game_settings();
+        }
+        if let Some(name) = self.engine.borrow().project_name() {
+            window.set_window_title(&format!("Ignite Editor — {name}"));
+            self.project_hub_panel.update(cx, |ph, cx| {
+                ph.record_recent_project(&name, path_str, cx);
+            });
+        }
+        cx.notify();
+    }
+
     fn execute_command(&mut self, cmd: MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.borrow_mut().close_context_menu();
         *self.active_top_menu.borrow_mut() = None;
@@ -1323,9 +1569,18 @@ impl EditorWorkspace {
 
         match cmd {
             MenuCommand::NewScene => {
-                self.engine.borrow_mut().scene_new();
-                *self.inspector_target.borrow_mut() = InspectorTarget::None;
-                *self.hierarchy_cache.borrow_mut() = self.engine.borrow().scene_hierarchy();
+                self.guard_unsaved_changes(
+                    "Unsaved Changes",
+                    "Save your changes before creating a new scene?",
+                    |this, _, cx| {
+                        this.engine.borrow_mut().scene_new();
+                        *this.inspector_target.borrow_mut() = InspectorTarget::None;
+                        *this.hierarchy_cache.borrow_mut() = this.engine.borrow().scene_hierarchy();
+                        cx.notify();
+                    },
+                    window,
+                    cx,
+                );
             }
             MenuCommand::OpenScene => {
                 let initial_dir = self
@@ -1340,11 +1595,25 @@ impl EditorWorkspace {
                     directories: false,
                     multiple: false,
                     prompt: Some("Open Scene (.ixscene)".into()),
+                    filters: vec![gpui::FileDialogFilter {
+                        name: "Ignite Scene".into(),
+                        extensions: vec!["ixscene".into()],
+                    }],
+                    starting_directory: initial_dir.is_dir().then_some(initial_dir),
                 });
-                let _ = initial_dir;
                 cx.spawn(async move |this, cx| match rx.await {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
+                            if !path
+                                .extension()
+                                .is_some_and(|e| e.eq_ignore_ascii_case("ixscene"))
+                            {
+                                log::warn!(
+                                    "Refused non-.ixscene file in Open Scene: {}",
+                                    path.display()
+                                );
+                                return;
+                            }
                             let _ = this.update(cx, |ws, cx| {
                                 ws.engine.borrow_mut().scene_open(&path.to_string_lossy());
                                 *ws.inspector_target.borrow_mut() = InspectorTarget::None;
@@ -1372,7 +1641,20 @@ impl EditorWorkspace {
                     .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let rx = cx.prompt_for_new_path(&initial_dir, Some("Untitled.ixscene"));
                 cx.spawn(async move |this, cx| match rx.await {
-                    Ok(Ok(Some(path))) => {
+                    Ok(Ok(Some(mut path))) => {
+                        if path.extension().is_none() {
+                            path.set_extension("ixscene");
+                        }
+                        if !path
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("ixscene"))
+                        {
+                            log::warn!(
+                                "Refused invalid extension in Save Scene As: {}",
+                                path.display()
+                            );
+                            return;
+                        }
                         let _ = this.update(cx, |ws, cx| {
                             ws.engine.borrow().scene_save_as(&path.to_string_lossy());
                             cx.notify();
@@ -1384,38 +1666,10 @@ impl EditorWorkspace {
                 .detach();
             }
             MenuCommand::NewProject => {
-                let rx = cx.prompt_for_paths(PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: Some("Select New Project Folder".into()),
-                });
-                cx.spawn(async move |this, cx| match rx.await {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(dir) = paths.into_iter().next() {
-                            let name = dir
-                                .file_name()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| "NewProject".to_string());
-                            let parent = dir
-                                .parent()
-                                .map(|p| p.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| dir.to_string_lossy().into_owned());
-                            let _ = this.update(cx, |ws, cx| {
-                                let ok = ws.engine.borrow_mut().project_new(&name, &parent);
-                                log::info!("New project '{}' in '{}' -> {}", name, parent, ok);
-                                *ws.inspector_target.borrow_mut() = InspectorTarget::None;
-                                ws.sync_all_content_browsers(cx);
-                                *ws.hierarchy_cache.borrow_mut() =
-                                    ws.engine.borrow().scene_hierarchy();
-                                cx.notify();
-                            });
-                        }
-                    }
-                    Ok(Err(err)) => log::error!("New Project dialog failed: {err}"),
-                    _ => {}
-                })
-                .detach();
+                self.active_workspace_mut()
+                    .sidebars
+                    .left
+                    .activate_panel(PanelId::ProjectHub);
             }
             MenuCommand::OpenProject => {
                 let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -1423,29 +1677,42 @@ impl EditorWorkspace {
                     directories: false,
                     multiple: false,
                     prompt: Some("Open Ignite Project (.ixproj)".into()),
+                    filters: vec![gpui::FileDialogFilter {
+                        name: "Ignite Project".into(),
+                        extensions: vec!["ixproj".into()],
+                    }],
+                    ..Default::default()
                 });
                 let win_entity = cx.entity().clone();
                 cx.spawn(async move |_, cx| match rx.await {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
+                            let path_str = path.to_string_lossy().into_owned();
                             let _ = win_entity.update(cx, |ws, cx| {
-                                let path_str = path.to_string_lossy().into_owned();
                                 let ok = ws.engine.borrow_mut().project_open(&path_str);
-                                log::info!("Open project '{}' -> {}", path_str, ok);
-                                *ws.inspector_target.borrow_mut() = InspectorTarget::None;
-                                ws.sync_all_content_browsers(cx);
-                                *ws.hierarchy_cache.borrow_mut() =
-                                    ws.engine.borrow().scene_hierarchy();
-                                ws.layout = load_editor_layout(
-                                    ws.engine.borrow().project_directory().as_deref(),
-                                );
-                                Self::sanitize_layout(&mut ws.layout);
-                                if let Some(proj) = ws.engine.borrow().project_directory() {
-                                    let _ =
-                                        load_and_apply_editor_states(&proj, &ws.engine.borrow());
-                                    let _ = ws.engine.borrow().load_game_settings();
+                                if ok {
+                                    *ws.inspector_target.borrow_mut() = InspectorTarget::None;
+                                    ws.sync_all_content_browsers(cx);
+                                    *ws.hierarchy_cache.borrow_mut() =
+                                        ws.engine.borrow().scene_hierarchy();
+                                    ws.layout = load_editor_layout(
+                                        ws.engine.borrow().project_directory().as_deref(),
+                                    );
+                                    Self::sanitize_layout(&mut ws.layout);
+                                    if let Some(proj) = ws.engine.borrow().project_directory() {
+                                        let _ = load_and_apply_editor_states(
+                                            &proj,
+                                            &ws.engine.borrow(),
+                                        );
+                                        let _ = ws.engine.borrow().load_game_settings();
+                                    }
+                                    if let Some(name) = ws.engine.borrow().project_name() {
+                                        ws.project_hub_panel.update(cx, |ph, cx| {
+                                            ph.record_recent_project(&name, &path_str, cx);
+                                        });
+                                    }
+                                    cx.notify();
                                 }
-                                cx.notify();
                             });
                         }
                     }
@@ -1459,20 +1726,42 @@ impl EditorWorkspace {
                 self.engine.borrow().project_save();
             }
             MenuCommand::CloseProject => {
-                self.persist_all_state(Some(window));
-                self.engine.borrow_mut().project_close();
-                *self.inspector_target.borrow_mut() = InspectorTarget::None;
-                self.sync_all_content_browsers(cx);
-                self.hierarchy_cache.borrow_mut().clear();
-                window.set_window_title("Ignite Editor");
+                self.guard_unsaved_changes(
+                    "Close Project",
+                    "There are unsaved changes. Save before closing the project?",
+                    |this, win, cx| {
+                        this.persist_all_state(Some(win));
+                        this.engine.borrow_mut().project_close();
+                        *this.inspector_target.borrow_mut() = InspectorTarget::None;
+                        this.sync_all_content_browsers(cx);
+                        this.hierarchy_cache.borrow_mut().clear();
+                        win.set_window_title("Ignite Editor");
+                        this.active_workspace_mut()
+                            .sidebars
+                            .left
+                            .activate_panel(PanelId::ProjectHub);
+                        cx.notify();
+                    },
+                    window,
+                    cx,
+                );
             }
             MenuCommand::Exit => {
-                self.persist_all_state(Some(window));
-                self.closing = true;
-                for (_, wh) in self.floating_windows.drain() {
-                    let _ = wh.update(cx, |_, w, _| w.remove_window());
-                }
-                cx.quit();
+                self.guard_unsaved_changes(
+                    "Exit Ignite Editor",
+                    "Save your unsaved changes before exiting?",
+                    |this, win, cx| {
+                        this.persist_all_state(Some(win));
+                        this.force_closing = true;
+                        this.closing = true;
+                        for (_, wh) in this.floating_windows.drain() {
+                            let _ = wh.update(cx, |_, w, _| w.remove_window());
+                        }
+                        cx.quit();
+                    },
+                    window,
+                    cx,
+                );
             }
             MenuCommand::Undo => {
                 self.engine.borrow().undo();
@@ -1711,7 +2000,7 @@ impl EditorWorkspace {
         }
         if matches!(
             panel,
-            PanelId::Hierarchy | PanelId::AssetRegistry
+            PanelId::Hierarchy | PanelId::AssetRegistry | PanelId::ProjectHub
         ) {
             if self.active_workspace().sidebars.left.active_panel() == Some(panel) {
                 self.active_workspace_mut().sidebars.left.toggle_collapse();
@@ -2024,6 +2313,7 @@ impl EditorWorkspace {
             PanelId::Network => cached_full_view(&self.network_panel),
             PanelId::AssetRegistry => cached_full_view(&self.asset_registry_panel),
             PanelId::Export => cached_full_view(&self.export_panel),
+            PanelId::ProjectHub => cached_full_view(&self.project_hub_panel),
             PanelId::AnimTimeline => {
                 if let Some(h) = self.active_asset_editor_handle().filter(|h| {
                     self.asset_editors.borrow().contains_key(h) && self.is_timeline_asset_type(*h)
@@ -2245,7 +2535,7 @@ impl EditorWorkspace {
                             div()
                                 .h(px(26.0))
                                 .w_full()
-                                .px_1()
+                                .px_2()
                                 .bg(c(HEADER_BG))
                                 .border_b_1()
                                 .border_color(c(BORDER_SUBTLE))

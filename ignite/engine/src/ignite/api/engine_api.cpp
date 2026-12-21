@@ -6005,6 +6005,32 @@ IGN_API bool Ignite_Editor_GetEngineStatus(IgniteEngineStatus *outStatus)
         ? s_EmbeddedApp->GetEditorHostLayer()->GetEngineStatus(outStatus) : false;
 }
 
+IGN_API bool Ignite_Scene_IsDirty()
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->IsSceneDirty() : false;
+}
+
+IGN_API const char *Ignite_Assets_GetDirtyListJson()
+{
+    if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return "[]";
+    s_JsonResultBuffer = s_EmbeddedApp->GetEditorHostLayer()->GetDirtyAssetsJson();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API bool Ignite_Assets_SaveHandles(const uint64_t *handles, uint32_t count, bool saveScene, bool saveProject)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->SaveDirtyAssets(handles, count, saveScene, saveProject) : false;
+}
+
+IGN_API bool Ignite_Assets_DiscardHandles(const uint64_t *handles, uint32_t count, bool discardScene, bool discardProject)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->DiscardDirtyAssets(handles, count, discardScene, discardProject) : false;
+}
+
 IGN_API bool Ignite_Prefab_EnterIsolation(uint64_t prefabHandle)
 {
     return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())

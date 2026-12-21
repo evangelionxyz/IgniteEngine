@@ -31,6 +31,7 @@ pub fn metadata_row(label: impl Into<String>, value: impl Into<String>) -> AnyEl
     property_row_with_style(
         label,
         div()
+            .text_size(font_xs())
             .text_color(c(TEXT_SECONDARY))
             .truncate()
             .child(value.into()),
