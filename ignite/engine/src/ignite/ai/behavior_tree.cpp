@@ -14,23 +14,86 @@ namespace ignite
             if (c) c->Reset();
     }
 
+    void BTSelector::Reset()
+    {
+        m_LastRunningChild = std::numeric_limits<size_t>::max();
+        BTCompositeNode::Reset();
+    }
+
     BTStatus BTSelector::Tick(BTContext &ctx)
     {
-        for (size_t i = m_RunningIndex; i < m_Children.size(); ++i)
+        const size_t startIdx = m_Reactive ? 0 : m_RunningIndex;
+        for (size_t i = startIdx; i < m_Children.size(); ++i)
         {
             const BTStatus status = m_Children[i]->Tick(ctx);
             if (status == BTStatus::Running)
             {
+                if (m_Reactive && m_LastRunningChild != std::numeric_limits<size_t>::max() && m_LastRunningChild != i && m_LastRunningChild < m_Children.size())
+                {
+                    m_Children[m_LastRunningChild]->Reset();
+                }
                 m_RunningIndex = i;
+                m_LastRunningChild = i;
                 return BTStatus::Running;
             }
             if (status == BTStatus::Success)
             {
+                if (m_Reactive && m_LastRunningChild != std::numeric_limits<size_t>::max() && m_LastRunningChild != i && m_LastRunningChild < m_Children.size())
+                {
+                    m_Children[m_LastRunningChild]->Reset();
+                }
                 m_RunningIndex = 0;
+                m_LastRunningChild = std::numeric_limits<size_t>::max();
                 return BTStatus::Success;
             }
         }
+        if (m_Reactive && m_LastRunningChild != std::numeric_limits<size_t>::max() && m_LastRunningChild < m_Children.size())
+        {
+            m_Children[m_LastRunningChild]->Reset();
+        }
         m_RunningIndex = 0;
+        m_LastRunningChild = std::numeric_limits<size_t>::max();
+        return BTStatus::Failure;
+    }
+
+    void BTReactiveSelector::Reset()
+    {
+        m_LastRunningChild = std::numeric_limits<size_t>::max();
+        BTCompositeNode::Reset();
+    }
+
+    BTStatus BTReactiveSelector::Tick(BTContext &ctx)
+    {
+        for (size_t i = 0; i < m_Children.size(); ++i)
+        {
+            const BTStatus status = m_Children[i]->Tick(ctx);
+            if (status == BTStatus::Running)
+            {
+                if (m_LastRunningChild != std::numeric_limits<size_t>::max() && m_LastRunningChild != i && m_LastRunningChild < m_Children.size())
+                {
+                    m_Children[m_LastRunningChild]->Reset();
+                }
+                m_RunningIndex = i;
+                m_LastRunningChild = i;
+                return BTStatus::Running;
+            }
+            if (status == BTStatus::Success)
+            {
+                if (m_LastRunningChild != std::numeric_limits<size_t>::max() && m_LastRunningChild != i && m_LastRunningChild < m_Children.size())
+                {
+                    m_Children[m_LastRunningChild]->Reset();
+                }
+                m_RunningIndex = 0;
+                m_LastRunningChild = std::numeric_limits<size_t>::max();
+                return BTStatus::Success;
+            }
+        }
+        if (m_LastRunningChild != std::numeric_limits<size_t>::max() && m_LastRunningChild < m_Children.size())
+        {
+            m_Children[m_LastRunningChild]->Reset();
+        }
+        m_RunningIndex = 0;
+        m_LastRunningChild = std::numeric_limits<size_t>::max();
         return BTStatus::Failure;
     }
 
@@ -118,27 +181,38 @@ namespace ignite
 
     BTStatus BTWait::Tick(BTContext &ctx)
     {
+        if (ctx.lastLeafName) *ctx.lastLeafName = name;
         m_Elapsed += std::max(0.0f, ctx.deltaTime);
         if (m_Elapsed >= m_Duration)
         {
             m_Elapsed = 0.0f;
+            if (ctx.activeNodeName) *ctx.activeNodeName = name;
             return BTStatus::Success;
         }
+        if (ctx.activeNodeName) *ctx.activeNodeName = name;
         return BTStatus::Running;
     }
 
     BTStatus BTCondition::Tick(BTContext &ctx)
     {
+        if (ctx.lastLeafName) *ctx.lastLeafName = name;
         if (!m_Predicate)
             return BTStatus::Failure;
-        return m_Predicate(ctx) ? BTStatus::Success : BTStatus::Failure;
+        const BTStatus s = m_Predicate(ctx) ? BTStatus::Success : BTStatus::Failure;
+        if (s == BTStatus::Success && ctx.activeNodeName && ctx.activeNodeName->empty())
+            *ctx.activeNodeName = name;
+        return s;
     }
 
     BTStatus BTAction::Tick(BTContext &ctx)
     {
+        if (ctx.lastLeafName) *ctx.lastLeafName = name;
         if (!m_Action)
             return BTStatus::Failure;
-        return m_Action(ctx);
+        const BTStatus s = m_Action(ctx);
+        if (ctx.activeNodeName && (s == BTStatus::Running || s == BTStatus::Success))
+            *ctx.activeNodeName = name;
+        return s;
     }
 
     BTStatus BehaviorTreeRunner::Tick(float deltaTime, uint64_t entityUUID)
@@ -146,16 +220,24 @@ namespace ignite
         if (!m_Root)
             return BTStatus::Failure;
 
+        m_ActiveNodeName.clear();
         BTContext ctx;
         ctx.deltaTime = deltaTime;
         ctx.entityUUID = entityUUID;
         ctx.blackboard = &m_Blackboard;
+        ctx.activeNodeName = &m_ActiveNodeName;
+        ctx.lastLeafName = &m_LastLeafName;
         m_LastStatus = m_Root->Tick(ctx);
+        if (m_ActiveNodeName.empty())
+            m_ActiveNodeName = m_LastLeafName;
         return m_LastStatus;
     }
 
     void BehaviorTreeRunner::Reset()
     {
+        m_ActiveNodeName.clear();
+        m_LastLeafName.clear();
+        m_LastStatus = BTStatus::Failure;
         if (m_Root)
             m_Root->Reset();
     }

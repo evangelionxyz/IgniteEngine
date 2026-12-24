@@ -18,6 +18,8 @@
 
 #include <unordered_map>
 #include <unordered_set>
+#include <mutex>
+#include <queue>
 
 namespace ignite::physics
 {
@@ -191,6 +193,25 @@ namespace ignite
         float timeInSeconds = 0.0f;
         bool showDebugEntityNames = false;
 
+        void SetTimeScale(float scale) { m_TimeScale = std::clamp(scale, 0.05f, 4.0f); }
+        float GetTimeScale() const { return m_TimeScale; }
+
+        void PushGymAction(const std::string &action)
+        {
+            std::lock_guard<std::mutex> lock(m_GymActionMutex);
+            m_GymActions.push(action);
+        }
+
+        std::string PopGymAction()
+        {
+            std::lock_guard<std::mutex> lock(m_GymActionMutex);
+            if (m_GymActions.empty())
+                return {};
+            std::string act = std::move(m_GymActions.front());
+            m_GymActions.pop();
+            return act;
+        }
+
         void AddDebugTextWorld(const DebugTextWorldItem &item) { m_DebugWorldTexts.push_back(item); }
         void AddDebugTextScreen(const DebugTextScreenItem &item) { m_DebugScreenTexts.push_back(item); }
         void AddDebugLine(const DebugLineItem &item) { m_DebugLines.push_back(item); }
@@ -240,6 +261,9 @@ namespace ignite
 
         ScriptScheduler m_ScriptScheduler;
         NavCrowd m_NavCrowd;
+        float m_TimeScale = 1.0f;
+        std::mutex m_GymActionMutex;
+        std::queue<std::string> m_GymActions;
 
         friend class SceneManager;
     };

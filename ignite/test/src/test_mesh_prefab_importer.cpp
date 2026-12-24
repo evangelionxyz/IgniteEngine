@@ -537,3 +537,101 @@ TEST(MeshPrefabImporter, SelectionOutlineColorDefaultsAndSupportsPrefabCyan)
 
     renderer.reset();
 }
+
+TEST(MeshPrefabImporter, RawSourceModelsAreRejectedByRegistryAndNeverCopiedOnImport)
+{
+    Application::GetCommandManager()->ClearAll();
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempProject("NativeBinaryOnlyImport", projectDir);
+    ASSERT_NE(project, nullptr);
+
+    AssetManager *am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+
+    // 1. Raw source extensions must be rejected by AssetManager::ImportAsset
+    EXPECT_TRUE(IsRawMeshSourceExtension(".fbx"));
+    EXPECT_TRUE(IsRawMeshSourceExtension(".GLTF"));
+    EXPECT_TRUE(IsRawMeshSourceExtension(".glb"));
+    EXPECT_TRUE(IsRawMeshSourceExtension(".OBJ"));
+    EXPECT_FALSE(IsRawMeshSourceExtension(".mesh"));
+    EXPECT_FALSE(IsRawMeshSourceExtension(".skmesh"));
+
+    const std::filesystem::path fakeFbx = project->GetAssetDirectory() / "raw_model.fbx";
+    const std::filesystem::path fakeObj = project->GetAssetDirectory() / "raw_model.obj";
+    std::filesystem::create_directories(fakeFbx.parent_path());
+    {
+        std::ofstream(fakeFbx) << "not-a-real-fbx";
+        std::ofstream(fakeObj) << "v 0 0 0";
+    }
+
+    EXPECT_EQ(am->ImportAsset(fakeFbx), AssetHandle(0));
+    EXPECT_EQ(am->ImportAsset(fakeObj), AssetHandle(0));
+
+    // 2. ValidateAssetRegistry must skip and prune any raw source entries
+    const AssetHandle staleRawHandle = AssetHandle(ignite::UUID());
+    am->AssignMetaData(staleRawHandle, { project->GetProjectRelativeFilepath(fakeFbx), AssetType::Mesh });
+    ASSERT_TRUE(am->IsAssetHandleValid(staleRawHandle));
+    project->ValidateAssetRegistry();
+    EXPECT_FALSE(am->IsAssetHandleValid(staleRawHandle));
+    EXPECT_EQ(am->GetAssetHandle(fakeFbx), AssetHandle(0));
+    EXPECT_EQ(am->GetAssetHandle(fakeObj), AssetHandle(0));
+
+    std::error_code ec;
+    std::filesystem::remove(fakeFbx, ec);
+    std::filesystem::remove(fakeObj, ec);
+
+    // 3. Importing an external model with default trackSourceAsset = false emits self-contained binaries
+    //    and never copies the source model into destDir or watches it.
+    if (std::filesystem::exists(kMilkTruckGlb))
+    {
+        const std::filesystem::path externalDir = projectDir / "ExternalSource";
+        std::filesystem::create_directories(externalDir);
+        const std::filesystem::path externalCopy = externalDir / "TruckSrc.glb";
+        std::filesystem::copy_file(kMilkTruckGlb, externalCopy, std::filesystem::copy_options::overwrite_existing);
+
+        const std::filesystem::path destDir = project->GetAssetDirectory() / "ImportedTruck";
+        std::filesystem::create_directories(destDir);
+
+        StaticMeshImportPayload payload{};
+        payload.targetDirectory = destDir;
+        payload.importMaterials = true;
+        payload.importTextures = true;
+        payload.combineMeshes = true;
+        payload.generatePrefab = false;
+        EXPECT_FALSE(payload.trackSourceAsset);
+
+        AssetMetaData srcMeta{ externalCopy, AssetType::StaticMesh };
+        const AssetHandle meshHandle = AssetHandle(ignite::UUID());
+        Ref<StaticMesh> mesh = AssetImporter::ImportStaticMesh(meshHandle, srcMeta, am, payload);
+        PumpMainThreadAndTextures();
+        ASSERT_NE(mesh, nullptr);
+
+        EXPECT_TRUE(mesh->GetSourcePath().empty());
+        EXPECT_FALSE(am->IsMeshSourceWatched(meshHandle));
+
+        bool foundNativeMesh = false;
+        for (const auto &entry : std::filesystem::recursive_directory_iterator(destDir))
+        {
+            if (!entry.is_regular_file())
+                continue;
+            const std::string ext = entry.path().extension().string();
+            EXPECT_FALSE(IsRawMeshSourceExtension(ext)) << "Raw source file leaked into destDir: " << entry.path();
+            if (ext == ".mesh")
+                foundNativeMesh = true;
+        }
+        EXPECT_TRUE(foundNativeMesh);
+
+        // Delete the external source and verify the native .mesh deserializes self-contained
+        std::filesystem::remove(externalCopy, ec);
+        const std::filesystem::path nativeMeshPath = project->GetProjectFilepath(am->GetFilepath(meshHandle));
+        Ref<StaticMesh> reloaded = StaticMesh::Deserialize(nativeMeshPath);
+        ASSERT_NE(reloaded, nullptr);
+        EXPECT_FALSE(reloaded->GetMeshInstances().empty());
+        mesh.reset();
+        reloaded.reset();
+    }
+
+    Application::GetCommandManager()->ClearAll();
+    Project::CloseActive();
+    project.reset();
+}

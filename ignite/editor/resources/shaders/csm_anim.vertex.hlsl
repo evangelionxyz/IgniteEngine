@@ -46,27 +46,14 @@ float4 SkinPosition(VertexMeshAnim input, uint objectIndex)
     return skinned;
 }
 
-PixelVertexInput main(VertexMeshAnim input)
+float4 main(VertexMeshAnim input) : SV_Position
 {
-    PixelVertexInput pixelInput;
-
     // For skeletal meshes, baseInstanceOffset is used directly as the object index
     const uint objectIndex = g_Push.baseInstanceOffset;
 
     float4 localPosition = SkinPosition(input, objectIndex);
     float4 worldPosition = mul(g_ObjectBuffer[objectIndex].transformMatrix, localPosition);
 
-    pixelInput.normal = input.normal;
-    pixelInput.tangent = input.tangent;
-    pixelInput.bitangent = input.bitangent;
-    pixelInput.worldPos = worldPosition.xyz;
-    pixelInput.uv = input.uv;
-    pixelInput.color = input.color;
-    pixelInput.objectID = g_ObjectBuffer[objectIndex].objectID;
-    pixelInput.receiveShadow = g_ObjectBuffer[objectIndex].receiveShadow;
-
     const int cascadeIdx = clamp(csm.cascadeIndex, 0, 3);
-    pixelInput.position = mul(csm.lightViewProjection[cascadeIdx], worldPosition);
-
-    return pixelInput;
+    return mul(csm.lightViewProjection[cascadeIdx], worldPosition);
 }

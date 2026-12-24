@@ -36,6 +36,10 @@ namespace ignite
         nri::StencilDesc backFaceStencilDesc = {};
         nri::CompareOp depthFunc = nri::CompareOp::ALWAYS;
 
+        // If non-zero, overrides the stride of vertex stream 0 (reflection derives stride from the sum of
+        // attributes the shader declares, which is wrong when the shader reads only a subset of the buffer).
+        uint32_t vertexStrideOverride = 0;
+
         uint8_t stencilReadMask = 0xff;
         uint8_t stencilWriteMask = 0xff;
         uint8_t stencilRefValue = 0;

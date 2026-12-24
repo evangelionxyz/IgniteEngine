@@ -25,6 +25,10 @@ use crate::ui::theme::{
 /// Import options currently selected for an external mesh source.
 pub struct MeshImportOptionsState {
     pub as_skeletal: bool,
+    pub track_source_asset: bool,
+    pub import_mesh: bool,
+    pub import_skeleton: bool,
+    pub import_animations: bool,
     pub import_scale: f32,
     pub convert_scene_units: bool,
     pub flip_uvs: bool,
@@ -44,6 +48,10 @@ impl Default for MeshImportOptionsState {
     fn default() -> Self {
         Self {
             as_skeletal: false,
+            track_source_asset: false,
+            import_mesh: true,
+            import_skeleton: true,
+            import_animations: true,
             import_scale: 1.0,
             convert_scene_units: true,
             flip_uvs: false,
@@ -333,6 +341,12 @@ pub fn render_asset_importer_modal(
                                             .text_color(c(TEXT_MUTED))
                                             .truncate()
                                             .child(format!("Target Folder: {dst_label}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(font_xs())
+                                            .text_color(c(STATUS_INFO))
+                                            .child("Emits self-contained native assets (.mesh/.skmesh/.ixskel/.ixanim/.ixmat/.ixprefab). Source models are never copied into Assets/."),
                                     ),
                             )
                             // Inspection summary
@@ -385,6 +399,12 @@ pub fn render_asset_importer_modal(
                                     .flex_col()
                                     .gap_1()
                                     .child(make_opt_switch("imp-skel", "Import as Skeletal Mesh", opts.as_skeletal, |o, v| o.as_skeletal = v))
+                                    .when(opts.as_skeletal, |d| {
+                                        d.child(make_opt_switch("imp-skel-mesh", "Import Mesh", opts.import_mesh, |o, v| o.import_mesh = v))
+                                            .child(make_opt_switch("imp-skel-skel", "Import Skeleton", opts.import_skeleton, |o, v| o.import_skeleton = v))
+                                            .child(make_opt_switch("imp-skel-anim", "Import Animations", opts.import_animations, |o, v| o.import_animations = v))
+                                    })
+                                    .child(make_opt_switch("imp-track-src", "Track External Source (Hot-Reload)", opts.track_source_asset, |o, v| o.track_source_asset = v))
                                     .child(
                                         div()
                                             .h(px(22.0))
@@ -485,6 +505,10 @@ pub fn render_asset_importer_modal(
                                             .unwrap_or_default();
                                         let payload = serde_json::json!({
                                             "asSkeletal": o.as_skeletal,
+                                            "trackSourceAsset": o.track_source_asset,
+                                            "importMesh": o.import_mesh,
+                                            "importSkeleton": o.import_skeleton,
+                                            "importAnimations": o.import_animations,
                                             "importScale": o.import_scale,
                                             "convertSceneUnits": o.convert_scene_units,
                                             "flipUVs": o.flip_uvs,

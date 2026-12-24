@@ -106,6 +106,7 @@ namespace ignite
         pipelineDesc.pipelineLayout = m_PipelineLayout;
 
         nri::VertexInputDesc vertexInputDesc = {};
+        std::vector<nri::VertexStreamDesc> overriddenStreams;
         std::vector<nri::ShaderDesc> shaderDescs;
         shaderDescs.reserve(m_Shaders.size());
 
@@ -119,13 +120,22 @@ namespace ignite
             if (shader->GetType() == UMBRA_SHADER_TYPE_VERTEX)
             {
                 const auto &vertexAttributes = shader->GetVertexAttributes();
-                const auto &vertexStreams = shader->GetVertexStreams();
+                const auto &reflectedStreams = shader->GetVertexStreams();
                 if (!vertexAttributes.empty())
                 {
+                    overriddenStreams = reflectedStreams;
+                    if (params.vertexStrideOverride != 0)
+                    {
+                        for (auto &s : overriddenStreams)
+                        {
+                            if (s.bindingSlot == 0)
+                                s.stride = static_cast<uint16_t>(params.vertexStrideOverride);
+                        }
+                    }
                     vertexInputDesc.attributes = vertexAttributes.data();
                     vertexInputDesc.attributeNum = static_cast<uint8_t>(vertexAttributes.size());
-                    vertexInputDesc.streams = vertexStreams.data();
-                    vertexInputDesc.streamNum = static_cast<uint8_t>(vertexStreams.size());
+                    vertexInputDesc.streams = overriddenStreams.data();
+                    vertexInputDesc.streamNum = static_cast<uint8_t>(overriddenStreams.size());
                     pipelineDesc.vertexInput = &vertexInputDesc;
                 }
             }

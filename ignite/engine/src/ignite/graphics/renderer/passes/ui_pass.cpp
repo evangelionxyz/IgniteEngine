@@ -2,6 +2,7 @@
 
 #include "ignite_pch.hpp"
 #include "scene_renderer_internal.hpp"
+#include "ignite/graphics/ui/widget_canvas.hpp"
 
 namespace ignite
 {
@@ -16,9 +17,21 @@ namespace ignite
         const uint32_t width = std::max(1u, framebuffer->GetWidth());
         const uint32_t height = std::max(1u, framebuffer->GetHeight());
 
+        // Clear widgetRT inside the RenderGraph-tracked UIPass so barriers precede clear and composite.
+        framebuffer->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
+        framebuffer->SetClearDepthAttachment(1.0f, 0);
+        framebuffer->BeginRendering(cmd, true, framebuffer->HasDepthAttachment());
+        framebuffer->EndRendering(cmd);
+
         // Set root widget
         if (auto rootWidget = m_Scene->GetRootWidget())
         {
+            static bool s_LoggedFirstWidget = false;
+            if (!s_LoggedFirstWidget)
+            {
+                LOG_INFO("[UIPass] First rootWidget render: {} ({}x{})", rootWidget->GetRmlDocumentPath(), width, height);
+                s_LoggedFirstWidget = true;
+            }
             m_WidgetRenderer->SetActiveWidget(rootWidget);
 
             if (m_WidgetRenderer->GetWidth() != width || m_WidgetRenderer->GetHeight() != height)

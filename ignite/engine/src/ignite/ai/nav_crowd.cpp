@@ -24,6 +24,11 @@ namespace ignite
             existing->avoidanceWeight = agent.avoidanceWeight;
             existing->active = agent.active;
             existing->updatePosition = agent.updatePosition;
+            existing->facingMode = agent.facingMode;
+            existing->faceTargetPos = agent.faceTargetPos;
+            existing->angularSpeedDeg = agent.angularSpeedDeg;
+            existing->stuckCheckWindow = agent.stuckCheckWindow;
+            existing->stuckMinProgress = agent.stuckMinProgress;
             return existing;
         }
         m_Agents.push_back(agent);
@@ -54,6 +59,11 @@ namespace ignite
         agent->target = target;
         agent->pathCursor = 0;
         agent->path.clear();
+        agent->stuckTimer = 0.0f;
+        agent->stuckAnchorPos = agent->position;
+        agent->stuckInitialized = true;
+        agent->wasStuck = false;
+        agent->lastNavRevision = (navMesh && navMesh->IsBuilt()) ? navMesh->GetTopologyRevision() : 0;
 
         if (navMesh && navMesh->IsBuilt())
         {
@@ -92,15 +102,17 @@ namespace ignite
         agent->position = pos;
         if (navMesh && navMesh->IsBuilt())
         {
+            const float maxStep = navMesh->GetSettings().maxStepHeight + 0.15f;
             float walkableY = 0.0f;
-            if (navMesh->IsPointWalkable(agent->position, walkableY))
+            if (navMesh->IsPointWalkable(agent->position, walkableY) && std::abs(walkableY - agent->position.y) <= maxStep)
             {
                 agent->position.y = walkableY;
             }
             else
             {
                 glm::vec3 snapped;
-                if (navMesh->SampleNearestPoint(agent->position, snapped, std::max(1.5f, agent->radius * 3.0f)))
+                if (navMesh->SampleNearestPoint(agent->position, snapped, std::max(1.5f, agent->radius * 3.0f))
+                    && std::abs(snapped.y - agent->position.y) <= maxStep * 2.0f)
                 {
                     agent->position = snapped;
                 }
@@ -121,6 +133,20 @@ namespace ignite
         const float dt = std::clamp(deltaTime, 0.0f, 0.1f);
         if (dt <= 0.0f)
             return;
+
+        // Automatic repath when dynamic obstacles modify the NavMesh topology
+        if (navMesh && navMesh->IsBuilt())
+        {
+            const uint64_t navRev = navMesh->GetTopologyRevision();
+            for (auto &a : m_Agents)
+            {
+                if (a.active && a.hasTarget && a.lastNavRevision != navRev)
+                {
+                    ++a.repathCount;
+                    SetAgentTarget(a.id, a.target, navMesh);
+                }
+            }
+        }
 
         // Compute desired velocities toward current waypoint
         std::vector<glm::vec3> desiredVel(m_Agents.size(), glm::vec3(0.0f));
@@ -229,21 +255,32 @@ namespace ignite
                 const glm::vec3 candidatePos = a.position + a.velocity * dt;
                 if (navMesh && navMesh->IsBuilt())
                 {
+                    const float maxStep = navMesh->GetSettings().maxStepHeight + 0.15f;
                     float walkableY = 0.0f;
-                    if (navMesh->IsPointWalkable(candidatePos, walkableY))
+                    if (navMesh->IsPointWalkable(candidatePos, walkableY) && std::abs(walkableY - a.position.y) <= maxStep)
                     {
                         a.position = glm::vec3(candidatePos.x, walkableY, candidatePos.z);
                     }
                     else
                     {
-                        glm::vec3 snapped;
-                        if (navMesh->SampleNearestPoint(candidatePos, snapped, std::max(1.0f, a.radius * 3.0f)))
+                        const glm::vec3 slideX(candidatePos.x, a.position.y, a.position.z);
+                        const glm::vec3 slideZ(a.position.x, a.position.y, candidatePos.z);
+                        if (navMesh->IsPointWalkable(slideX, walkableY) && std::abs(walkableY - a.position.y) <= maxStep)
                         {
-                            a.position = snapped;
+                            a.position = glm::vec3(slideX.x, walkableY, slideX.z);
+                        }
+                        else if (navMesh->IsPointWalkable(slideZ, walkableY) && std::abs(walkableY - a.position.y) <= maxStep)
+                        {
+                            a.position = glm::vec3(slideZ.x, walkableY, slideZ.z);
                         }
                         else
                         {
-                            a.position = candidatePos;
+                            glm::vec3 snapped;
+                            if (navMesh->SampleNearestPoint(a.position, snapped, std::max(1.0f, a.radius * 3.0f))
+                                && std::abs(snapped.y - a.position.y) <= maxStep * 2.0f)
+                            {
+                                a.position = snapped;
+                            }
                         }
                     }
                 }
@@ -251,6 +288,84 @@ namespace ignite
                 {
                     a.position = candidatePos;
                 }
+            }
+
+            // Stuck detection & automatic repathing
+            if (a.hasTarget && !a.path.empty() && a.stuckCheckWindow > 0.05f)
+            {
+                if (!a.stuckInitialized)
+                {
+                    a.stuckAnchorPos = a.position;
+                    a.stuckInitialized = true;
+                    a.stuckTimer = 0.0f;
+                }
+
+                const float movedSq = (a.position.x - a.stuckAnchorPos.x) * (a.position.x - a.stuckAnchorPos.x)
+                    + (a.position.z - a.stuckAnchorPos.z) * (a.position.z - a.stuckAnchorPos.z);
+                if (movedSq >= a.stuckMinProgress * a.stuckMinProgress)
+                {
+                    a.stuckAnchorPos = a.position;
+                    a.stuckTimer = 0.0f;
+                    a.wasStuck = false;
+                }
+                else
+                {
+                    a.stuckTimer += dt;
+                    if (a.stuckTimer >= a.stuckCheckWindow)
+                    {
+                        a.wasStuck = true;
+                        ++a.repathCount;
+                        a.stuckTimer = 0.0f;
+                        a.stuckAnchorPos = a.position;
+                        const uint64_t agentId = a.id;
+                        const glm::vec3 savedTarget = a.target;
+                        if (navMesh && navMesh->IsBuilt())
+                        {
+                            a.path.clear();
+                            a.pathCursor = 0;
+                            a.lastNavRevision = navMesh->GetTopologyRevision();
+                            if (!navMesh->FindPath(a.position, savedTarget, a.path, true))
+                                a.hasTarget = false;
+                        }
+                        else
+                        {
+                            a.path = { savedTarget };
+                            a.pathCursor = 0;
+                        }
+                        (void)agentId;
+                    }
+                }
+            }
+            else
+            {
+                a.stuckTimer = 0.0f;
+                a.stuckInitialized = false;
+                a.wasStuck = false;
+            }
+
+            // Facing yaw update (FaceVelocity vs FaceTarget)
+            glm::vec3 faceDir(0.0f);
+            if (a.facingMode == NavFacingMode::FaceTarget)
+            {
+                faceDir = glm::vec3(a.faceTargetPos.x - a.position.x, 0.0f, a.faceTargetPos.z - a.position.z);
+            }
+            else
+            {
+                faceDir = glm::vec3(a.desiredVelocity.x, 0.0f, a.desiredVelocity.z);
+                if (glm::dot(faceDir, faceDir) < 1e-4f)
+                    faceDir = glm::vec3(a.velocity.x, 0.0f, a.velocity.z);
+            }
+
+            if (glm::dot(faceDir, faceDir) > 0.0025f)
+            {
+                constexpr float kPi = 3.14159265359f;
+                constexpr float kTwoPi = 6.28318530718f;
+                const float targetYaw = std::atan2(faceDir.x, faceDir.z);
+                float diff = targetYaw - a.currentYaw;
+                while (diff > kPi) diff -= kTwoPi;
+                while (diff < -kPi) diff += kTwoPi;
+                const float maxStep = glm::radians(std::max(10.0f, a.angularSpeedDeg)) * dt;
+                a.currentYaw += std::clamp(diff, -maxStep, maxStep);
             }
         }
     }

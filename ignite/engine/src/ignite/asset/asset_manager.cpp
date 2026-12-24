@@ -308,8 +308,16 @@ namespace ignite
 
     AssetHandle AssetManager::ImportAsset(const std::filesystem::path &filepath)
     {
+        const std::string ext = filepath.extension().generic_string();
+        const AssetType detectedType = GetAssetTypeFromExtension(ext);
+        if (IsRawMeshSourceExtension(ext) || IsRawMeshSourceType(detectedType))
+        {
+            LOG_ERROR("[Asset Manager] Raw 3D source model '{}' cannot be registered directly; import into native .mesh/.skmesh binaries via AssetImporter.", filepath.generic_string());
+            return AssetHandle(0);
+        }
+
         // Invalid
-        if (GetAssetTypeFromExtension(filepath.extension().generic_string()) == AssetType::Invalid)
+        if (detectedType == AssetType::Invalid)
         {
             LOG_ERROR("[Asset Manager] Invalid asset type '{}'", filepath.generic_string());
             return AssetHandle(0);
@@ -325,7 +333,7 @@ namespace ignite
             handle = AssetHandle();
             Ref<Project> activeProj = LockActiveProject();
             metadata.filepath = activeProj ? activeProj->GetProjectRelativeFilepath(filepath) : filepath;
-            metadata.type = GetAssetTypeFromExtension(filepath.extension().generic_string());
+            metadata.type = detectedType;
             AssignMetaData(handle, metadata);
             GetAsset(handle);
         }
@@ -347,8 +355,16 @@ namespace ignite
     {
         IGN_PROFILE_FUNCTION();
 
+        const std::string ext = filepath.extension().generic_string();
+        const AssetType detectedType = GetAssetTypeFromExtension(ext);
+        if (IsRawMeshSourceExtension(ext) || IsRawMeshSourceType(detectedType))
+        {
+            LOG_ERROR("[Asset Manager] Raw 3D source model '{}' cannot be registered directly; import into native .mesh/.skmesh binaries via AssetImporter.", filepath.generic_string());
+            return AssetHandle(0);
+        }
+
         // Invalid
-        if (GetAssetTypeFromExtension(filepath.extension().generic_string()) == AssetType::Invalid)
+        if (detectedType == AssetType::Invalid)
         {
             LOG_ERROR("[Asset Manager] Invalid asset type '{}'", filepath.generic_string());
             return AssetHandle(0);
@@ -364,7 +380,7 @@ namespace ignite
             handle = AssetHandle();
             Ref<Project> activeProj = LockActiveProject();
             metadata.filepath = activeProj ? activeProj->GetProjectRelativeFilepath(filepath) : filepath;
-            metadata.type = GetAssetTypeFromExtension(filepath.extension().generic_string());
+            metadata.type = detectedType;
             AssignMetaData(handle, metadata);
             GetAssetImmediate(handle);
         }
@@ -1525,6 +1541,10 @@ namespace ignite
 
         const std::string ext = ToLowerAscii(event.path.extension().string());
         const AssetType detectedType = GetAssetTypeFromExtension(ext);
+        // Never auto-register or trigger registry refresh for raw 3D source models (.fbx/.gltf/.glb/.obj).
+        if (IsRawMeshSourceExtension(ext) || IsRawMeshSourceType(detectedType))
+            return;
+
         if ((event.type == FileChangeType::Added || event.type == FileChangeType::Removed)
             && detectedType != AssetType::Invalid
             && detectedType != AssetType::Metadata

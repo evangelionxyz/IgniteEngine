@@ -1235,6 +1235,10 @@ namespace ignite
                 c["displayName"] = "NavMesh";
                 c["isBuilt"] = comp.navMesh && comp.navMesh->IsBuilt();
                 c["nodeCount"] = comp.navMesh ? comp.navMesh->GetNodeCount() : 0;
+                c["layerMask"] = comp.settings.layerMask;
+                c["staticOnly"] = comp.settings.staticOnly;
+                c["skipSensors"] = comp.settings.skipSensors;
+                c["includeWithoutRigidbody"] = comp.settings.includeWithoutRigidbody;
                 entry.components.push_back(c);
             }
 

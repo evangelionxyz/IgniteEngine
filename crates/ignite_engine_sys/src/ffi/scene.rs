@@ -63,6 +63,12 @@ unsafe extern "C" {
     /// Returns the state for the scene.
     pub fn Ignite_Scene_GetState() -> c_int;
 
+    /// Returns the active scene time scale.
+    pub fn Ignite_Scene_GetTimeScale() -> f32;
+
+    /// Sets the active scene time scale (clamped in engine to `[0.05, 4.0]`).
+    pub fn Ignite_Scene_SetTimeScale(scale: f32) -> bool;
+
     /// Creates a hierarchy folder under the specified parent and returns its UUID.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_Scene_CreateFolder(parent_uuid: u64, name: *const c_char) -> u64;

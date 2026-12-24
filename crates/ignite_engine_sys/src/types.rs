@@ -264,6 +264,19 @@ impl Default for IgnitePrefabIsolation {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Flat AI/Anim/Ragdoll debug overlay flags matching C++ `IgniteAIDebugFlags`.
+pub struct IgniteAIDebugFlags {
+    pub showNavMesh: u8,
+    pub showCrowdVelocities: u8,
+    pub showBTLabels: u8,
+    pub showPerceptionCones: u8,
+    pub showIKTargets: u8,
+    pub showRagdollColliders: u8,
+    pub _pad: [u8; 2],
+}
+
 /// Asset type values shared with the native engine's `ignite::AssetType` enum.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

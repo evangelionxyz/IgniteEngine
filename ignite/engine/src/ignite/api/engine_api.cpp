@@ -925,6 +925,111 @@ IGN_API bool Ignite_SceneRenderer_SetDebugFlags(bool showBoundingBox, bool showP
     return true;
 }
 
+IGN_API bool Ignite_AIDebug_GetFlags(IgniteAIDebugFlags *outFlags)
+{
+    if (!outFlags || !s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+    auto sr = s_EmbeddedApp->GetEditorHostLayer()->GetSceneRenderer();
+    if (!sr)
+        return false;
+    outFlags->showNavMesh = sr->sceneRenderSettings.showNavMesh ? 1 : 0;
+    outFlags->showCrowdVelocities = sr->sceneRenderSettings.showCrowdVelocities ? 1 : 0;
+    outFlags->showBTLabels = sr->sceneRenderSettings.showBTLabels ? 1 : 0;
+    outFlags->showPerceptionCones = sr->sceneRenderSettings.showPerceptionCones ? 1 : 0;
+    outFlags->showIKTargets = sr->sceneRenderSettings.showIKTargets ? 1 : 0;
+    outFlags->showRagdollColliders = sr->sceneRenderSettings.showRagdollColliders ? 1 : 0;
+    outFlags->_pad[0] = 0;
+    outFlags->_pad[1] = 0;
+    return true;
+}
+
+IGN_API bool Ignite_AIDebug_SetFlags(const IgniteAIDebugFlags *flags)
+{
+    if (!flags || !s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+    auto sr = s_EmbeddedApp->GetEditorHostLayer()->GetSceneRenderer();
+    if (!sr)
+        return false;
+    sr->sceneRenderSettings.showNavMesh = (flags->showNavMesh != 0);
+    sr->sceneRenderSettings.showCrowdVelocities = (flags->showCrowdVelocities != 0);
+    sr->sceneRenderSettings.showBTLabels = (flags->showBTLabels != 0);
+    sr->sceneRenderSettings.showPerceptionCones = (flags->showPerceptionCones != 0);
+    sr->sceneRenderSettings.showIKTargets = (flags->showIKTargets != 0);
+    sr->sceneRenderSettings.showRagdollColliders = (flags->showRagdollColliders != 0);
+    return true;
+}
+
+IGN_API float Ignite_Scene_GetTimeScale()
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    return scene ? scene->GetTimeScale() : 1.0f;
+}
+
+IGN_API bool Ignite_Scene_SetTimeScale(float scale)
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene)
+        return false;
+    scene->SetTimeScale(scale);
+    return true;
+}
+
+IGN_API bool Ignite_Gym_TriggerAction(const char *actionName)
+{
+    if (!actionName || !*actionName)
+        return false;
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    if (!scene)
+        return false;
+
+    const std::string action(actionName);
+    if (auto logger = ignite::Logger::GetLogger())
+        logger->info("[Gym] Triggered action '{}'", action);
+    if (action == "radial_impulse")
+    {
+        if (scene->registry)
+        {
+            const glm::vec3 epicenter(0.0f, 1.0f, 0.0f);
+            for (entt::entity e : scene->registry->view<ignite::RagdollComponent>())
+            {
+                auto &rc = scene->registry->get<ignite::RagdollComponent>(e);
+                if (rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive())
+                {
+                    const glm::vec3 hips = rc.runtimeRagdoll->GetHipsWorldPosition();
+                    glm::vec3 dir = hips - epicenter;
+                    if (glm::length(dir) < 0.1f)
+                        dir = glm::vec3(1.0f, 0.5f, 0.0f);
+                    dir = glm::normalize(dir);
+                    rc.runtimeRagdoll->AddImpulse(dir * 65.0f + glm::vec3(0.0f, 40.0f, 0.0f), -1);
+                }
+            }
+        }
+        scene->PushGymAction("radial_impulse");
+        return true;
+    }
+    if (action == "spawn_wave")
+    {
+        scene->PushGymAction("spawn_wave");
+        return true;
+    }
+    if (action == "reset_scene")
+    {
+        scene->SetTimeScale(1.0f);
+        if (s_EmbeddedApp && scene->IsRunning())
+        {
+            s_EmbeddedApp->SceneStop();
+            s_EmbeddedApp->ScenePlay();
+        }
+        else
+        {
+            scene->PushGymAction("reset_scene");
+        }
+        return true;
+    }
+    scene->PushGymAction(action);
+    return true;
+}
+
 IGN_API bool Ignite_GameSettings_Load()
 {
     if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
@@ -3536,6 +3641,7 @@ IGN_API const char *Ignite_Project_GetSettingsJson()
     const auto &phys = info.physicsSettings;
     const auto &srv = info.serverSettings;
     const auto &ed = info.editorSettings;
+    const auto &nav = info.navigationSettings;
 
     Json layerNames = Json::array();
     Json masks = Json::array();
@@ -3567,6 +3673,12 @@ IGN_API const char *Ignite_Project_GetSettingsJson()
         { "editor", {
             { "undoHistoryLimit", ed.undoHistoryLimit },
             { "recordSelectionUndo", ed.recordSelectionUndo }
+        }},
+        { "navigation", {
+            { "defaultLayerMask", nav.defaultLayerMask },
+            { "staticOnly", nav.staticOnly },
+            { "skipSensors", nav.skipSensors },
+            { "includeWithoutRigidbody", nav.includeWithoutRigidbody }
         }}
     }).dump();
     return s_JsonResultBuffer.c_str();
@@ -3628,6 +3740,19 @@ IGN_API bool Ignite_Project_SetSettingsJson(const char *json)
             }
             if (ej.contains("recordSelectionUndo"))
                 ed.recordSelectionUndo = ej["recordSelectionUndo"].get<bool>();
+        }
+        if (j.contains("navigation") && j["navigation"].is_object())
+        {
+            const auto &nj = j["navigation"];
+            auto &nav = info.navigationSettings;
+            if (nj.contains("defaultLayerMask"))
+                nav.defaultLayerMask = nj["defaultLayerMask"].get<uint32_t>();
+            if (nj.contains("staticOnly"))
+                nav.staticOnly = nj["staticOnly"].get<bool>();
+            if (nj.contains("skipSensors"))
+                nav.skipSensors = nj["skipSensors"].get<bool>();
+            if (nj.contains("includeWithoutRigidbody"))
+                nav.includeWithoutRigidbody = nj["includeWithoutRigidbody"].get<bool>();
         }
 
         project->SetDirtyFlag(true);
@@ -4237,6 +4362,20 @@ IGN_API bool Ignite_Importer_ImportMesh(const char *sourcePath, const char *dest
         return false;
 
     const std::filesystem::path src(sourcePath);
+    std::error_code srcEc;
+    if (!std::filesystem::exists(src, srcEc) || !std::filesystem::is_regular_file(src, srcEc))
+    {
+        SetLastError("Source mesh file does not exist.");
+        return false;
+    }
+    const std::string srcExt = src.extension().string();
+    const ignite::AssetType srcType = ignite::GetAssetTypeFromExtension(srcExt);
+    if (!ignite::IsRawMeshSourceExtension(srcExt) && srcType != ignite::AssetType::StaticMesh && srcType != ignite::AssetType::SkeletalMesh)
+    {
+        SetLastError("Unsupported mesh source file extension.");
+        return false;
+    }
+
     const std::filesystem::path dstDir = (destDir && *destDir) ? std::filesystem::path(destDir) : project->GetAssetDirectory();
     if (!ignite::validation::IsPathContainedIn(dstDir, project->GetDirectory()))
     {
@@ -4247,12 +4386,24 @@ IGN_API bool Ignite_Importer_ImportMesh(const char *sourcePath, const char *dest
 
     ignite::MeshImportOptions opts{};
     bool asSkeletal = false;
+    bool trackSourceAsset = false;
+    bool importMesh = true;
+    bool importSkeleton = true;
+    bool importAnimations = true;
+    bool useExistingSkeletonForAnimations = false;
+    uint64_t existingSkeletonHandle = 0;
     if (optionsJson && *optionsJson)
     {
         try
         {
             auto j = Json::parse(optionsJson);
             if (j.contains("asSkeletal")) asSkeletal = j["asSkeletal"].get<bool>();
+            if (j.contains("trackSourceAsset")) trackSourceAsset = j["trackSourceAsset"].get<bool>();
+            if (j.contains("importMesh")) importMesh = j["importMesh"].get<bool>();
+            if (j.contains("importSkeleton")) importSkeleton = j["importSkeleton"].get<bool>();
+            if (j.contains("importAnimations")) importAnimations = j["importAnimations"].get<bool>();
+            if (j.contains("useExistingSkeletonForAnimations")) useExistingSkeletonForAnimations = j["useExistingSkeletonForAnimations"].get<bool>();
+            if (j.contains("existingSkeletonHandle")) existingSkeletonHandle = j["existingSkeletonHandle"].get<uint64_t>();
             if (j.contains("importScale")) opts.importScale = j["importScale"].get<float>();
             if (j.contains("convertSceneUnits")) opts.convertSceneUnits = j["convertSceneUnits"].get<bool>();
             if (j.contains("flipUVs")) opts.flipUVs = j["flipUVs"].get<bool>();
@@ -4278,7 +4429,17 @@ IGN_API bool Ignite_Importer_ImportMesh(const char *sourcePath, const char *dest
         ignite::SkeletalMeshImportPayload payload;
         payload.targetDirectory = dstDir;
         payload.meshOptions = opts;
+        payload.importMaterials = opts.importMaterials;
+        payload.importTextures = opts.importTextures;
+        payload.combineMeshes = opts.combineMeshes;
+        payload.generatePrefab = opts.generatePrefab;
+        payload.importMesh = importMesh;
+        payload.importSkeleton = importSkeleton;
+        payload.importAnimations = importAnimations;
+        payload.useExistingSkeletonForAnimations = useExistingSkeletonForAnimations;
+        payload.existingSkeletonHandle = ignite::AssetHandle(existingSkeletonHandle);
         payload.overwriteExisting = false;
+        payload.trackSourceAsset = trackSourceAsset;
         return ignite::AssetImporter::ImportSkeletalMesh(ignite::AssetHandle(), sourceMeta, am, payload) != nullptr;
     }
     else
@@ -4287,7 +4448,12 @@ IGN_API bool Ignite_Importer_ImportMesh(const char *sourcePath, const char *dest
         ignite::StaticMeshImportPayload payload;
         payload.targetDirectory = dstDir;
         payload.meshOptions = opts;
+        payload.importMaterials = opts.importMaterials;
+        payload.importTextures = opts.importTextures;
+        payload.combineMeshes = opts.combineMeshes;
+        payload.generatePrefab = opts.generatePrefab;
         payload.overwriteExisting = false;
+        payload.trackSourceAsset = trackSourceAsset;
         return ignite::AssetImporter::ImportStaticMesh(ignite::AssetHandle(), sourceMeta, am, payload) != nullptr;
     }
 }
@@ -4310,6 +4476,13 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
         SetLastError("Source mesh file does not exist.");
         return false;
     }
+    const std::string srcExt = src.extension().string();
+    const ignite::AssetType srcType = ignite::GetAssetTypeFromExtension(srcExt);
+    if (!ignite::IsRawMeshSourceExtension(srcExt) && srcType != ignite::AssetType::StaticMesh && srcType != ignite::AssetType::SkeletalMesh)
+    {
+        SetLastError("Unsupported mesh source file extension.");
+        return false;
+    }
 
     const std::filesystem::path dstDir = (destDir && *destDir) ? std::filesystem::path(destDir) : project->GetAssetDirectory();
     if (!ignite::validation::IsPathContainedIn(dstDir, project->GetDirectory()))
@@ -4321,12 +4494,24 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
 
     ignite::MeshImportOptions opts{};
     bool asSkeletal = false;
+    bool trackSourceAsset = false;
+    bool importMesh = true;
+    bool importSkeleton = true;
+    bool importAnimations = true;
+    bool useExistingSkeletonForAnimations = false;
+    uint64_t existingSkeletonHandle = 0;
     if (optionsJson && *optionsJson)
     {
         try
         {
             auto j = Json::parse(optionsJson);
             if (j.contains("asSkeletal")) asSkeletal = j["asSkeletal"].get<bool>();
+            if (j.contains("trackSourceAsset")) trackSourceAsset = j["trackSourceAsset"].get<bool>();
+            if (j.contains("importMesh")) importMesh = j["importMesh"].get<bool>();
+            if (j.contains("importSkeleton")) importSkeleton = j["importSkeleton"].get<bool>();
+            if (j.contains("importAnimations")) importAnimations = j["importAnimations"].get<bool>();
+            if (j.contains("useExistingSkeletonForAnimations")) useExistingSkeletonForAnimations = j["useExistingSkeletonForAnimations"].get<bool>();
+            if (j.contains("existingSkeletonHandle")) existingSkeletonHandle = j["existingSkeletonHandle"].get<uint64_t>();
             if (j.contains("importScale")) opts.importScale = j["importScale"].get<float>();
             if (j.contains("convertSceneUnits")) opts.convertSceneUnits = j["convertSceneUnits"].get<bool>();
             if (j.contains("flipUVs")) opts.flipUVs = j["flipUVs"].get<bool>();
@@ -4345,7 +4530,7 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
     }
 
     const std::string jobLabel = std::string("Importing ") + src.filename().string() + "...";
-    ignite::AssetWorker::SubmitJob(jobLabel, [project, src, dstDir, opts, asSkeletal, jobLabel]()
+    ignite::AssetWorker::SubmitJob(jobLabel, [project, src, dstDir, opts, asSkeletal, trackSourceAsset, importMesh, importSkeleton, importAnimations, useExistingSkeletonForAnimations, existingSkeletonHandle, jobLabel]()
     {
         auto *workerAm = ignite::AssetManager::GetInstance();
         if (!workerAm || ignite::Project::GetActive() != project)
@@ -4361,7 +4546,17 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
             ignite::SkeletalMeshImportPayload payload;
             payload.targetDirectory = dstDir;
             payload.meshOptions = opts;
+            payload.importMaterials = opts.importMaterials;
+            payload.importTextures = opts.importTextures;
+            payload.combineMeshes = opts.combineMeshes;
+            payload.generatePrefab = opts.generatePrefab;
+            payload.importMesh = importMesh;
+            payload.importSkeleton = importSkeleton;
+            payload.importAnimations = importAnimations;
+            payload.useExistingSkeletonForAnimations = useExistingSkeletonForAnimations;
+            payload.existingSkeletonHandle = ignite::AssetHandle(existingSkeletonHandle);
             payload.overwriteExisting = false;
+            payload.trackSourceAsset = trackSourceAsset;
             ok = ignite::AssetImporter::ImportSkeletalMesh(ignite::AssetHandle(), sourceMeta, workerAm, payload) != nullptr;
         }
         else
@@ -4370,7 +4565,12 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
             ignite::StaticMeshImportPayload payload;
             payload.targetDirectory = dstDir;
             payload.meshOptions = opts;
+            payload.importMaterials = opts.importMaterials;
+            payload.importTextures = opts.importTextures;
+            payload.combineMeshes = opts.combineMeshes;
+            payload.generatePrefab = opts.generatePrefab;
             payload.overwriteExisting = false;
+            payload.trackSourceAsset = trackSourceAsset;
             ok = ignite::AssetImporter::ImportStaticMesh(ignite::AssetHandle(), sourceMeta, workerAm, payload) != nullptr;
         }
 
@@ -5112,7 +5312,7 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::NavMeshComponent>())
         {
             const auto &c = e.GetComponent<ignite::NavMeshComponent>();
-            j = { { "drawDebug", c.drawDebug }, { "autoBakeOnStart", c.autoBakeOnStart }, { "cellSize", c.settings.cellSize }, { "agentRadius", c.settings.agentRadius }, { "agentHeight", c.settings.agentHeight }, { "maxSlopeDegrees", c.settings.maxSlopeDegrees }, { "maxStepHeight", c.settings.maxStepHeight }, { "boundsMin", Vec3Json(c.settings.boundsMin) }, { "boundsMax", Vec3Json(c.settings.boundsMax) }, { "isBuilt", c.navMesh && c.navMesh->IsBuilt() }, { "nodeCount", c.navMesh ? c.navMesh->GetNodeCount() : 0 } };
+            j = { { "drawDebug", c.drawDebug }, { "autoBakeOnStart", c.autoBakeOnStart }, { "cellSize", c.settings.cellSize }, { "agentRadius", c.settings.agentRadius }, { "agentHeight", c.settings.agentHeight }, { "maxSlopeDegrees", c.settings.maxSlopeDegrees }, { "maxStepHeight", c.settings.maxStepHeight }, { "layerMask", c.settings.layerMask }, { "staticOnly", c.settings.staticOnly }, { "skipSensors", c.settings.skipSensors }, { "includeWithoutRigidbody", c.settings.includeWithoutRigidbody }, { "boundsMin", Vec3Json(c.settings.boundsMin) }, { "boundsMax", Vec3Json(c.settings.boundsMax) }, { "isBuilt", c.navMesh && c.navMesh->IsBuilt() }, { "nodeCount", c.navMesh ? c.navMesh->GetNodeCount() : 0 } };
         }
         break;
     case ignite::CompType_NavAgent:
@@ -6014,6 +6214,10 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("agentHeight")) c.settings.agentHeight = j["agentHeight"].get<float>();
                 if (j.contains("maxSlopeDegrees")) c.settings.maxSlopeDegrees = j["maxSlopeDegrees"].get<float>();
                 if (j.contains("maxStepHeight")) c.settings.maxStepHeight = j["maxStepHeight"].get<float>();
+                if (j.contains("layerMask")) c.settings.layerMask = j["layerMask"].get<uint32_t>();
+                if (j.contains("staticOnly")) c.settings.staticOnly = j["staticOnly"].get<bool>();
+                if (j.contains("skipSensors")) c.settings.skipSensors = j["skipSensors"].get<bool>();
+                if (j.contains("includeWithoutRigidbody")) c.settings.includeWithoutRigidbody = j["includeWithoutRigidbody"].get<bool>();
                 ReadVec3(j, "boundsMin", c.settings.boundsMin);
                 ReadVec3(j, "boundsMax", c.settings.boundsMax);
             }

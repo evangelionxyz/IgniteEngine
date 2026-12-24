@@ -260,6 +260,18 @@ struct IgnitePrefabIsolation
 };
 static_assert(sizeof(IgnitePrefabIsolation) == 132, "Unexpected IgnitePrefabIsolation ABI layout");
 
+struct IgniteAIDebugFlags
+{
+    uint8_t showNavMesh;
+    uint8_t showCrowdVelocities;
+    uint8_t showBTLabels;
+    uint8_t showPerceptionCones;
+    uint8_t showIKTargets;
+    uint8_t showRagdollColliders;
+    uint8_t _pad[2];
+};
+static_assert(sizeof(IgniteAIDebugFlags) == 8, "Unexpected IgniteAIDebugFlags ABI layout");
+
 // Push the editor camera matrices from C# into the native engine each tick.
 // The matrices are column-major float[16] (glm/HLSL convention).
 IGN_API void Ignite_Camera_SetNavigationMode(int mode); // 0 = Orbit, 1 = Fly, 2 = Mode2D
@@ -272,6 +284,11 @@ IGN_API bool Ignite_Camera_SetState(const IgniteCameraState *state);
 // ======================================
 IGN_API bool Ignite_SceneRenderer_GetDebugFlags(bool *showBoundingBox, bool *showPhysicsCollider, bool *showEntityNames);
 IGN_API bool Ignite_SceneRenderer_SetDebugFlags(bool showBoundingBox, bool showPhysicsCollider, bool showEntityNames);
+IGN_API bool Ignite_AIDebug_GetFlags(IgniteAIDebugFlags *outFlags);
+IGN_API bool Ignite_AIDebug_SetFlags(const IgniteAIDebugFlags *flags);
+IGN_API float Ignite_Scene_GetTimeScale();
+IGN_API bool Ignite_Scene_SetTimeScale(float scale);
+IGN_API bool Ignite_Gym_TriggerAction(const char *actionName);
 IGN_API bool Ignite_GameSettings_Load();
 IGN_API bool Ignite_GameSettings_Save();
 

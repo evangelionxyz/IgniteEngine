@@ -75,6 +75,7 @@ namespace ignite
 		bool generatePrefab = true;
 		bool forceRebuild = false;
         bool overwriteExisting = false;
+        bool trackSourceAsset = false;
         std::filesystem::path outputMeshPath;
         MeshImportOptions meshOptions;
         AssetHandle *outGeneratedPrefabHandle = nullptr;

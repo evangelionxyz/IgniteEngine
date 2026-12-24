@@ -4,7 +4,7 @@
 
 cbuffer CameraBuffer : register(b1, space0) { Camera camera; }
 
-float main(PixelVertexInput input) : SV_Target0
+float main(ShadowPixelInput input) : SV_Target0
 {
     // camera.position.xyz = light world position, camera.position.w = light range
     float dist = length(input.worldPos - camera.position.xyz);

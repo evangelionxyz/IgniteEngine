@@ -65,6 +65,18 @@ namespace ignite
         // Apply impulse to a ragdoll bone body (or root body if jointIndex < 0)
         void AddImpulse(const glm::vec3 &impulse, int32_t jointIndex = -1);
 
+        // Localized weapon-hit impulse helpers
+        int32_t FindNearestJointIndex(const glm::vec3 &worldPos) const;
+        bool AddImpulseAtPosition(const glm::vec3 &impulse, const glm::vec3 &worldPos);
+
+        // Recovery & settlement helpers
+        glm::mat4 GetHipsWorldTransform() const;
+        glm::vec3 GetHipsWorldPosition() const;
+        float GetAverageSpeed() const;
+        void UpdateSettlement(float deltaTime, float speedThreshold = 0.15f);
+        bool IsSettled(float speedThreshold = 0.15f, float settledTime = 0.5f) const;
+        bool IsFaceUp() const;
+
         AABB ComputeWorldAABB() const;
         void DrawDebug(DebugRenderer &dbg) const;
 
@@ -89,6 +101,9 @@ namespace ignite
         std::vector<Ref<physics::PhysicsJoint>> m_Joints;
         std::vector<glm::mat4> m_BindLocalTransforms;
         std::vector<int32_t> m_TopoOrder;
+        int32_t m_HipsBodyIndex = -1;
+        glm::vec3 m_HipsLocalForward = glm::vec3(0.0f, 0.0f, 1.0f);
+        float m_SettledTimer = 0.0f;
     };
 }
 

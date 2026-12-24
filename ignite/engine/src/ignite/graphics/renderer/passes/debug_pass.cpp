@@ -142,8 +142,19 @@ namespace ignite
         if (!framebuffer || !m_DebugRenderer2D || !m_Scene || !m_Scene->registry)
             return;
 
-        if (!m_FramePacket.drawDebug || m_Scene->IsPlaying())
+        const bool isPlaying = m_Scene->IsPlaying();
+        const bool hasAIDebug = sceneRenderSettings.showNavMesh
+            || sceneRenderSettings.showCrowdVelocities
+            || sceneRenderSettings.showBTLabels
+            || sceneRenderSettings.showPerceptionCones
+            || sceneRenderSettings.showIKTargets
+            || sceneRenderSettings.showRagdollColliders;
+        const bool hasPlayQueuedDebug = !m_Scene->GetDebugLines().empty() || !m_Scene->GetDebugWorldTexts().empty();
+
+        if (!hasAIDebug && !hasPlayQueuedDebug && (!m_FramePacket.drawDebug || isPlaying))
             return;
+
+        const bool allowEditorDebug = m_FramePacket.drawDebug && !isPlaying;
 
         const glm::vec4 kPhysicsDebugColor = glm::vec4(0.5f, 1.0f, 1.0f, 1.0f);
         constexpr int kCircleSegments = 24;
@@ -179,18 +190,18 @@ namespace ignite
         const glm::vec4 colliderColor(0.2f, 0.9f, 0.2f, 1.0f);
         const glm::vec4 boundsColor(0.7f, 0.2f, 0.8f, 1.0f);
 
-        const bool drawSelectedGI = m_FramePacket.drawDebug && HasSelectedGIEntity();
-        const bool drawWireDebug = m_FramePacket.drawDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider || sceneRenderSettings.showGIProbes || drawSelectedGI);
-        const bool drawEntityNames = (m_FramePacket.drawDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
+        const bool drawSelectedGI = allowEditorDebug && HasSelectedGIEntity();
+        const bool drawWireDebug = allowEditorDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider || sceneRenderSettings.showGIProbes || drawSelectedGI);
+        const bool drawEntityNames = (allowEditorDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
         const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty()
             || m_DebugRenderer.GetLineCount() > 0 || m_DebugRenderer.GetTextCount() > 0;
 
         bool drawNavDebug = false;
-        if (m_FramePacket.drawDebug && sceneRenderSettings.showNavMesh)
+        if (sceneRenderSettings.showNavMesh || sceneRenderSettings.showCrowdVelocities)
         {
             for (entt::entity e : m_Scene->registry->view<NavMeshComponent>())
             {
-                if (m_Scene->registry->get<NavMeshComponent>(e).drawDebug)
+                if (m_Scene->registry->get<NavMeshComponent>(e).drawDebug || sceneRenderSettings.showNavMesh)
                 {
                     drawNavDebug = true;
                     break;
@@ -200,7 +211,7 @@ namespace ignite
             {
                 for (entt::entity e : m_Scene->registry->view<NavAgentComponent>())
                 {
-                    if (m_Scene->registry->get<NavAgentComponent>(e).drawDebug)
+                    if (m_Scene->registry->get<NavAgentComponent>(e).drawDebug || sceneRenderSettings.showCrowdVelocities)
                     {
                         drawNavDebug = true;
                         break;
@@ -209,10 +220,10 @@ namespace ignite
             }
         }
 
-        const bool hasArrowsOrDecals = m_FramePacket.drawDebug
+        const bool hasArrowsOrDecals = allowEditorDebug
             && (!m_Scene->registry->view<ArrowComponent>().empty() || !m_Scene->registry->view<DecalComponent>().empty());
 
-        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug || hasArrowsOrDecals)
+        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug || hasArrowsOrDecals || hasAIDebug)
         {
             m_DebugRenderer2D->Begin(cmd);
         }
@@ -669,7 +680,8 @@ namespace ignite
             }
         }
 
-        if (m_FramePacket.drawDebug && sceneRenderSettings.showPhysicsCollider && m_Scene->IsRunning() && m_Scene->GetPhysics3D())
+        DebugRenderer passDebug;
+        if (allowEditorDebug && sceneRenderSettings.showPhysicsCollider && m_Scene->IsRunning() && m_Scene->GetPhysics3D())
         {
             physics::PhysicsDebugDrawSettings physDbg;
             physDbg.drawShapes = true;
@@ -677,7 +689,7 @@ namespace ignite
             physDbg.wireframe = true;
             m_Scene->GetPhysics3D()->DrawDebug([&](const glm::vec3 &a, const glm::vec3 &b, const glm::vec4 &c)
             {
-                m_DebugRenderer.DrawLine(a, b, c);
+                passDebug.DrawLine(a, b, c);
             }, physDbg);
         }
 
@@ -686,9 +698,61 @@ namespace ignite
             m_DebugRenderer2D->DrawLine(line.p0, line.p1, line.color);
         }
 
-        m_DebugRenderer.Flush(*m_DebugRenderer2D, Renderer::GetDefaultFont(), camera ? camera->position : glm::vec3(0.0f));
+        if (sceneRenderSettings.showPerceptionCones)
+        {
+            for (entt::entity e : m_Scene->registry->view<TransformComponent, BehaviorTreeComponent>())
+            {
+                const auto &[tr, btc] = m_Scene->registry->get<TransformComponent, BehaviorTreeComponent>(e);
+                const glm::vec3 fwd = tr.world.rotation * glm::vec3(0.0f, 0.0f, 1.0f);
+                btc.perception.DrawDebug(passDebug, tr.world.translation, fwd);
+            }
+        }
 
-        if (drawEntityNames || !m_Scene->GetDebugWorldTexts().empty())
+        if (sceneRenderSettings.showIKTargets)
+        {
+            const glm::vec4 leftColor(0.25f, 0.95f, 1.0f, 1.0f);
+            const glm::vec4 rightColor(0.35f, 1.0f, 0.35f, 1.0f);
+            const glm::vec4 lookColor(1.0f, 0.25f, 0.95f, 1.0f);
+            for (entt::entity e : m_Scene->registry->view<TransformComponent, SkeletalMeshComponent>())
+            {
+                const auto &smc = m_Scene->registry->get<SkeletalMeshComponent>(e);
+                const auto &ik = smc.runtimeIKState;
+                if (ik.leftFootHit)
+                {
+                    passDebug.DrawLine(ik.leftFootRayStartWorld, ik.leftFootTargetWorld, leftColor);
+                    passDebug.DrawWireSphere(ik.leftFootTargetWorld, 0.08f, leftColor, 10);
+                }
+                if (ik.rightFootHit)
+                {
+                    passDebug.DrawLine(ik.rightFootRayStartWorld, ik.rightFootTargetWorld, rightColor);
+                    passDebug.DrawWireSphere(ik.rightFootTargetWorld, 0.08f, rightColor, 10);
+                }
+                if (ik.lookAtActive)
+                {
+                    passDebug.DrawLine(ik.lookAtHeadWorld, ik.lookAtTargetWorld, lookColor);
+                    passDebug.DrawWireSphere(ik.lookAtTargetWorld, 0.12f, lookColor, 12);
+                }
+            }
+        }
+
+        if (sceneRenderSettings.showRagdollColliders)
+        {
+            for (entt::entity e : m_Scene->registry->view<RagdollComponent>())
+            {
+                const auto &rc = m_Scene->registry->get<RagdollComponent>(e);
+                if (rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive())
+                    rc.runtimeRagdoll->DrawDebug(passDebug);
+            }
+        }
+
+        const glm::vec3 camPosForFlush = camera ? camera->position : glm::vec3(0.0f);
+        passDebug.Flush(*m_DebugRenderer2D, Renderer::GetDefaultFont(), camPosForFlush);
+        if (m_FramePacket.drawDebug)
+        {
+            m_DebugRenderer.Flush(*m_DebugRenderer2D, Renderer::GetDefaultFont(), camPosForFlush);
+        }
+
+        if (drawEntityNames || sceneRenderSettings.showBTLabels || !m_Scene->GetDebugWorldTexts().empty())
         {
             Ref<Font> debugFont = Renderer::GetDefaultFont();
             if (debugFont && debugFont->IsReady() && debugFont->GetAtlasTexture() && debugFont->GetAtlasTexture()->IsReady())
@@ -753,6 +817,35 @@ namespace ignite
                     }
                 }
 
+                if (sceneRenderSettings.showBTLabels)
+                {
+                    for (entt::entity e : m_Scene->registry->view<TransformComponent, BehaviorTreeComponent>())
+                    {
+                        const auto &[tr, btc] = m_Scene->registry->get<TransformComponent, BehaviorTreeComponent>(e);
+                        std::string nodeLabel = (btc.runner && !btc.runner->GetActiveNodeName().empty())
+                            ? btc.runner->GetActiveNodeName()
+                            : btc.treeName;
+                        if (nodeLabel.empty())
+                            continue;
+                        const glm::vec3 labelPos = tr.world.translation + glm::vec3(0.0f, 2.25f, 0.0f);
+                        const float dist = glm::distance(camPos, labelPos);
+                        if (dist > 65.0f)
+                            continue;
+                        glm::vec4 btCol(0.35f, 1.0f, 0.45f, 1.0f);
+                        if (nodeLabel.find("Combat") != std::string::npos || nodeLabel.find("Shoot") != std::string::npos || nodeLabel.find("Cover") != std::string::npos)
+                            btCol = glm::vec4(1.0f, 0.32f, 0.25f, 1.0f);
+                        else if (nodeLabel.find("Investigate") != std::string::npos || nodeLabel.find("Search") != std::string::npos)
+                            btCol = glm::vec4(1.0f, 0.85f, 0.2f, 1.0f);
+                        else if (nodeLabel.find("Ragdoll") != std::string::npos || nodeLabel.find("Recover") != std::string::npos)
+                            btCol = glm::vec4(1.0f, 0.55f, 0.15f, 1.0f);
+                        const float textScale = glm::clamp(dist * 0.028f, 0.22f, 0.72f);
+                        const glm::mat4 mat = glm::translate(glm::mat4(1.0f), labelPos)
+                            * billboardRot
+                            * glm::scale(glm::mat4(1.0f), glm::vec3(textScale));
+                        m_DebugRenderer2D->DrawString("[" + nodeLabel + "]", debugFont, btCol, mat, 0.0f, 0.0f, 0xFFFFFFFFu, false, true);
+                    }
+                }
+
                 for (const auto &item : m_Scene->GetDebugWorldTexts())
                 {
                     if (item.text.empty())
@@ -794,6 +887,14 @@ namespace ignite
                     {
                         const NavNode &n = nodes[i];
                         const glm::vec3 c = n.center + lift;
+                        if (!n.walkable)
+                        {
+                            const glm::vec4 blockedColor(1.0f, 0.2f, 0.2f, 0.95f);
+                            const float bx = halfCell * 0.85f;
+                            m_DebugRenderer2D->DrawLine(c + glm::vec3(-bx, 0.02f, -bx), c + glm::vec3(bx, 0.02f, bx), blockedColor);
+                            m_DebugRenderer2D->DrawLine(c + glm::vec3(bx, 0.02f, -bx), c + glm::vec3(-bx, 0.02f, bx), blockedColor);
+                            continue;
+                        }
 
                         // Draw walkable cell boundary edges against obstacles / unwalkable void in orange,
                         // and internal cardinal connections in translucent cyan.
@@ -843,11 +944,11 @@ namespace ignite
             for (entt::entity e : m_Scene->registry->view<TransformComponent, NavAgentComponent>())
             {
                 const auto &[tr, ag] = m_Scene->registry->get<TransformComponent, NavAgentComponent>(e);
-                if (!ag.drawDebug)
+                if (!ag.drawDebug && !sceneRenderSettings.showCrowdVelocities)
                     continue;
 
                 const glm::vec3 basePos = tr.world.translation;
-                const glm::vec4 agentColor = ag.useRootMotion ? actualVelColor : desiredVelColor;
+                const glm::vec4 agentColor = ag.wasStuck ? glm::vec4(1.0f, 0.2f, 0.2f, 1.0f) : (ag.useRootMotion ? actualVelColor : desiredVelColor);
                 DrawCircleRing(basePos + glm::vec3(0.0f, 0.05f, 0.0f), glm::vec3(ag.radius, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, ag.radius), 20, agentColor);
                 DrawCircleRing(basePos + glm::vec3(0.0f, ag.height, 0.0f), glm::vec3(ag.radius, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, ag.radius), 20, agentColor);
                 for (int k = 0; k < 4; ++k)
@@ -938,7 +1039,7 @@ namespace ignite
             }
         }
 
-        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug || hasArrowsOrDecals)
+        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug || hasArrowsOrDecals || hasAIDebug)
         {
             m_DebugRenderer2D->Flush(framebuffer, frameContext->cameraBuffer, true);
             m_DebugRenderer2D->End();

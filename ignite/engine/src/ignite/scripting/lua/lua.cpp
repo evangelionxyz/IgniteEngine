@@ -16,6 +16,10 @@
 #include "ignite/physics/2d/physics_2d.hpp"
 #include "ignite/physics/2d/physics_2d_component.hpp"
 #include "ignite/physics/3d/physics_3d.hpp"
+#include "ignite/ai/nav_mesh.hpp"
+#include "ignite/ai/nav_crowd.hpp"
+#include "ignite/ai/behavior_tree.hpp"
+#include "ignite/ai/ai_perception.hpp"
 #include "ignite/scene/component.hpp"
 #include "ignite/scene/prefab.hpp"
 #include "ignite/scene/scene.hpp"
@@ -989,6 +993,642 @@ namespace ignite::lua
                 ag.hasTarget = false;
             }
             return 0;
+        }
+
+        // ---- SkeletalMesh Montage helpers ----
+        int SkeletalPlayMontage(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (!entity || !entity.HasComponent<SkeletalMeshComponent>() || !ref->scene)
+                return 0;
+
+            AssetHandle montageHandle(0);
+            if (lua_isinteger(state, 2))
+            {
+                montageHandle = AssetHandle(static_cast<uint64_t>(lua_tointeger(state, 2)));
+            }
+            else if (lua_isstring(state, 2))
+            {
+                const std::string path = lua_tostring(state, 2);
+                if (auto *am = ref->scene->GetAssetManager())
+                    montageHandle = am->GetAssetHandle(path);
+            }
+            const float blendIn = static_cast<float>(luaL_optnumber(state, 3, 0.1));
+            const float blendOut = static_cast<float>(luaL_optnumber(state, 4, 0.15));
+            const float weight = static_cast<float>(luaL_optnumber(state, 5, 1.0));
+            const bool loop = lua_gettop(state) >= 6 ? (lua_toboolean(state, 6) != 0) : false;
+
+            if (montageHandle != AssetHandle(0))
+            {
+                entity.GetComponent<SkeletalMeshComponent>().PlayMontage(montageHandle, blendIn, blendOut, weight, loop);
+            }
+            return 0;
+        }
+
+        int SkeletalStopMontage(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<SkeletalMeshComponent>())
+                entity.GetComponent<SkeletalMeshComponent>().StopMontage();
+            return 0;
+        }
+
+        // ---- Ragdoll methods ----
+        int RagdollAddImpulse(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (!entity || !entity.HasComponent<RagdollComponent>())
+                return 0;
+            const glm::vec3 impulse = ReadVector(state, 2);
+            const int32_t jointIdx = static_cast<int32_t>(luaL_optinteger(state, 3, -1));
+            auto &rc = entity.GetComponent<RagdollComponent>();
+            if (rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive())
+            {
+                rc.runtimeRagdoll->AddImpulse(impulse, jointIdx);
+            }
+            else
+            {
+                rc.hasPendingImpulse = true;
+                rc.pendingImpulseAtPosition = false;
+                rc.pendingImpulse = impulse;
+                rc.pendingImpulseJointIndex = jointIdx;
+            }
+            return 0;
+        }
+
+        int RagdollAddImpulseAtPosition(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (!entity || !entity.HasComponent<RagdollComponent>())
+            {
+                lua_pushboolean(state, false);
+                return 1;
+            }
+            const glm::vec3 impulse = ReadVector(state, 2);
+            const glm::vec3 worldPos = ReadVector(state, 3);
+            auto &rc = entity.GetComponent<RagdollComponent>();
+            if (rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive())
+            {
+                const bool ok = rc.runtimeRagdoll->AddImpulseAtPosition(impulse, worldPos);
+                lua_pushboolean(state, ok);
+            }
+            else
+            {
+                rc.hasPendingImpulse = true;
+                rc.pendingImpulseAtPosition = true;
+                rc.pendingImpulse = impulse;
+                rc.pendingImpulseWorldPos = worldPos;
+                lua_pushboolean(state, true);
+            }
+            return 1;
+        }
+
+        int RagdollFindNearestJoint(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (!entity || !entity.HasComponent<RagdollComponent>())
+            {
+                lua_pushinteger(state, -1);
+                return 1;
+            }
+            const glm::vec3 worldPos = ReadVector(state, 2);
+            auto &rc = entity.GetComponent<RagdollComponent>();
+            const int32_t j = (rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive())
+                ? rc.runtimeRagdoll->FindNearestJointIndex(worldPos)
+                : -1;
+            lua_pushinteger(state, j);
+            return 1;
+        }
+
+        int RagdollGetHipsPosition(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<RagdollComponent>())
+            {
+                auto &rc = entity.GetComponent<RagdollComponent>();
+                if (rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive())
+                {
+                    PushVector(state, rc.runtimeRagdoll->GetHipsWorldPosition());
+                    return 1;
+                }
+            }
+            if (entity && entity.HasComponent<TransformComponent>())
+                PushVector(state, entity.GetComponent<TransformComponent>().world.translation);
+            else
+                PushVector(state, glm::vec3(0.0f));
+            return 1;
+        }
+
+        int RagdollGetAverageSpeed(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            float spd = 0.0f;
+            if (entity && entity.HasComponent<RagdollComponent>())
+            {
+                auto &rc = entity.GetComponent<RagdollComponent>();
+                if (rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive())
+                    spd = rc.runtimeRagdoll->GetAverageSpeed();
+            }
+            lua_pushnumber(state, spd);
+            return 1;
+        }
+
+        int RagdollIsSettled(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            const float thresh = static_cast<float>(luaL_optnumber(state, 2, 0.2));
+            const float timeSec = static_cast<float>(luaL_optnumber(state, 3, 0.45));
+            bool settled = false;
+            if (entity && entity.HasComponent<RagdollComponent>())
+            {
+                auto &rc = entity.GetComponent<RagdollComponent>();
+                settled = rc.runtimeRagdoll && rc.runtimeRagdoll->IsSettled(thresh, timeSec);
+            }
+            lua_pushboolean(state, settled);
+            return 1;
+        }
+
+        int RagdollIsFaceUp(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            bool faceUp = true;
+            if (entity && entity.HasComponent<RagdollComponent>())
+            {
+                auto &rc = entity.GetComponent<RagdollComponent>();
+                if (rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive())
+                    faceUp = rc.runtimeRagdoll->IsFaceUp();
+            }
+            lua_pushboolean(state, faceUp);
+            return 1;
+        }
+
+        // ---- BehaviorTree userdata & methods ----
+        constexpr const char *kBTNodeMetatable = "Ignite.BTNode";
+        struct BTNodeUserdata
+        {
+            Ref<BTNode> node;
+        };
+
+        int BTNodeGC(lua_State *state)
+        {
+            auto *ud = static_cast<BTNodeUserdata *>(luaL_checkudata(state, 1, kBTNodeMetatable));
+            ud->~BTNodeUserdata();
+            return 0;
+        }
+
+        void PushBTNode(lua_State *state, Ref<BTNode> node)
+        {
+            void *mem = lua_newuserdatauv(state, sizeof(BTNodeUserdata), 0);
+            new (mem) BTNodeUserdata{ std::move(node) };
+            if (luaL_newmetatable(state, kBTNodeMetatable))
+            {
+                lua_pushcfunction(state, BTNodeGC);
+                lua_setfield(state, -2, "__gc");
+            }
+            lua_setmetatable(state, -2);
+        }
+
+        Ref<BTNode> ReadBTNode(lua_State *state, int index)
+        {
+            auto *ud = static_cast<BTNodeUserdata *>(luaL_checkudata(state, index, kBTNodeMetatable));
+            return ud ? ud->node : nullptr;
+        }
+
+        void AddBTChildrenFromTable(lua_State *state, int tableIdx, BTCompositeNode &comp)
+        {
+            if (!lua_istable(state, tableIdx))
+                return;
+            const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(state, tableIdx));
+            for (lua_Integer i = 1; i <= n; ++i)
+            {
+                lua_rawgeti(state, tableIdx, i);
+                if (auto *ud = static_cast<BTNodeUserdata *>(luaL_testudata(state, -1, kBTNodeMetatable)))
+                {
+                    if (ud->node) comp.AddChild(ud->node);
+                }
+                lua_pop(state, 1);
+            }
+        }
+
+        int LuaBTReactiveSelector(lua_State *state)
+        {
+            const std::string name = luaL_optstring(state, 1, "ReactiveSelector");
+            auto node = CreateRef<BTReactiveSelector>(name);
+            if (lua_gettop(state) >= 2)
+                AddBTChildrenFromTable(state, 2, *node);
+            PushBTNode(state, node);
+            return 1;
+        }
+
+        int LuaBTSelector(lua_State *state)
+        {
+            const std::string name = luaL_optstring(state, 1, "Selector");
+            auto node = CreateRef<BTSelector>(name, false);
+            if (lua_gettop(state) >= 2)
+                AddBTChildrenFromTable(state, 2, *node);
+            PushBTNode(state, node);
+            return 1;
+        }
+
+        int LuaBTSequence(lua_State *state)
+        {
+            const std::string name = luaL_optstring(state, 1, "Sequence");
+            auto node = CreateRef<BTSequence>(name);
+            if (lua_gettop(state) >= 2)
+                AddBTChildrenFromTable(state, 2, *node);
+            PushBTNode(state, node);
+            return 1;
+        }
+
+        int LuaBTWait(lua_State *state)
+        {
+            const std::string name = luaL_optstring(state, 1, "Wait");
+            const float dur = static_cast<float>(luaL_optnumber(state, 2, 1.0));
+            PushBTNode(state, CreateRef<BTWait>(dur, name));
+            return 1;
+        }
+
+        struct LuaCallbackRef
+        {
+            lua_State *L = nullptr;
+            int ref = LUA_NOREF;
+            ~LuaCallbackRef()
+            {
+                if (L && ref != LUA_NOREF)
+                    luaL_unref(L, LUA_REGISTRYINDEX, ref);
+            }
+        };
+
+        int LuaBTCondition(lua_State *state)
+        {
+            const std::string name = luaL_checkstring(state, 1);
+            luaL_checktype(state, 2, LUA_TFUNCTION);
+            lua_pushvalue(state, 2);
+            auto cb = std::make_shared<LuaCallbackRef>();
+            cb->L = state;
+            cb->ref = luaL_ref(state, LUA_REGISTRYINDEX);
+            PushBTNode(state, CreateRef<BTCondition>([cb](BTContext &ctx) -> bool
+            {
+                if (!cb->L || cb->ref == LUA_NOREF)
+                    return false;
+                lua_rawgeti(cb->L, LUA_REGISTRYINDEX, cb->ref);
+                lua_pushnumber(cb->L, ctx.deltaTime);
+                if (lua_pcall(cb->L, 1, 1, 0) != LUA_OK)
+                {
+                    LOG_ERROR("[Lua BT Condition] {}", lua_tostring(cb->L, -1));
+                    lua_pop(cb->L, 1);
+                    return false;
+                }
+                const bool res = lua_toboolean(cb->L, -1) != 0;
+                lua_pop(cb->L, 1);
+                return res;
+            }, name));
+            return 1;
+        }
+
+        int LuaBTAction(lua_State *state)
+        {
+            const std::string name = luaL_checkstring(state, 1);
+            luaL_checktype(state, 2, LUA_TFUNCTION);
+            lua_pushvalue(state, 2);
+            auto cb = std::make_shared<LuaCallbackRef>();
+            cb->L = state;
+            cb->ref = luaL_ref(state, LUA_REGISTRYINDEX);
+            PushBTNode(state, CreateRef<BTAction>([cb](BTContext &ctx) -> BTStatus
+            {
+                if (!cb->L || cb->ref == LUA_NOREF)
+                    return BTStatus::Failure;
+                lua_rawgeti(cb->L, LUA_REGISTRYINDEX, cb->ref);
+                lua_pushnumber(cb->L, ctx.deltaTime);
+                if (lua_pcall(cb->L, 1, 1, 0) != LUA_OK)
+                {
+                    LOG_ERROR("[Lua BT Action] {}", lua_tostring(cb->L, -1));
+                    lua_pop(cb->L, 1);
+                    return BTStatus::Failure;
+                }
+                BTStatus status = BTStatus::Success;
+                if (lua_isstring(cb->L, -1))
+                {
+                    const char *s = lua_tostring(cb->L, -1);
+                    if (strcmp(s, "running") == 0) status = BTStatus::Running;
+                    else if (strcmp(s, "failure") == 0) status = BTStatus::Failure;
+                }
+                else if (lua_isboolean(cb->L, -1))
+                {
+                    status = lua_toboolean(cb->L, -1) ? BTStatus::Success : BTStatus::Failure;
+                }
+                lua_pop(cb->L, 1);
+                return status;
+            }, name));
+            return 1;
+        }
+
+        int BTCompSetRoot(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (!entity || !entity.HasComponent<BehaviorTreeComponent>())
+                return 0;
+            auto &btc = entity.GetComponent<BehaviorTreeComponent>();
+            if (!btc.runner)
+                btc.runner = CreateRef<BehaviorTreeRunner>();
+            if (lua_isnil(state, 2))
+                btc.runner->SetRoot(nullptr);
+            else
+                btc.runner->SetRoot(ReadBTNode(state, 2));
+            return 0;
+        }
+
+        int BTCompReset(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<BehaviorTreeComponent>())
+            {
+                auto &btc = entity.GetComponent<BehaviorTreeComponent>();
+                if (btc.runner) btc.runner->Reset();
+                btc.perception.Reset();
+            }
+            return 0;
+        }
+
+        int BTCompUpdatePerception(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (!entity || !entity.HasComponent<BehaviorTreeComponent>() || !entity.HasComponent<TransformComponent>() || !ref->scene)
+                return 0;
+            auto &btc = entity.GetComponent<BehaviorTreeComponent>();
+            const auto &tr = entity.GetComponent<TransformComponent>();
+            const glm::vec3 targetPos = ReadVector(state, 2);
+            const uint64_t targetUuid = static_cast<uint64_t>(luaL_optinteger(state, 3, 0));
+            const float dt = static_cast<float>(luaL_optnumber(state, 4, 0.016));
+            const glm::vec3 fwd = tr.world.rotation * glm::vec3(0.0f, 0.0f, 1.0f);
+            Blackboard *bb = btc.runner ? &btc.runner->GetBlackboard() : nullptr;
+            btc.perception.UpdateSight(tr.world.translation, fwd, targetPos, targetUuid, dt, ref->scene->GetPhysics3D(), ref->id, bb);
+            return 0;
+        }
+
+        int BTCompNotifySound(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (!entity || !entity.HasComponent<BehaviorTreeComponent>() || !entity.HasComponent<TransformComponent>())
+                return 0;
+            auto &btc = entity.GetComponent<BehaviorTreeComponent>();
+            const auto &tr = entity.GetComponent<TransformComponent>();
+            const glm::vec3 soundPos = ReadVector(state, 2);
+            const float soundRadius = static_cast<float>(luaL_optnumber(state, 3, 18.0));
+            Blackboard *bb = btc.runner ? &btc.runner->GetBlackboard() : nullptr;
+            btc.perception.NotifySound(tr.world.translation, soundPos, soundRadius, bb);
+            return 0;
+        }
+
+        int BTCompSetBBBool(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<BehaviorTreeComponent>() && entity.GetComponent<BehaviorTreeComponent>().runner)
+                entity.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Set<bool>(luaL_checkstring(state, 2), lua_toboolean(state, 3) != 0);
+            return 0;
+        }
+
+        int BTCompGetBBBool(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            bool v = lua_gettop(state) >= 3 ? (lua_toboolean(state, 3) != 0) : false;
+            if (entity && entity.HasComponent<BehaviorTreeComponent>() && entity.GetComponent<BehaviorTreeComponent>().runner)
+                v = entity.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Get<bool>(luaL_checkstring(state, 2), v);
+            lua_pushboolean(state, v);
+            return 1;
+        }
+
+        int BTCompSetBBFloat(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<BehaviorTreeComponent>() && entity.GetComponent<BehaviorTreeComponent>().runner)
+                entity.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Set<float>(luaL_checkstring(state, 2), static_cast<float>(luaL_checknumber(state, 3)));
+            return 0;
+        }
+
+        int BTCompGetBBFloat(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            float v = static_cast<float>(luaL_optnumber(state, 3, 0.0));
+            if (entity && entity.HasComponent<BehaviorTreeComponent>() && entity.GetComponent<BehaviorTreeComponent>().runner)
+                v = entity.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Get<float>(luaL_checkstring(state, 2), v);
+            lua_pushnumber(state, v);
+            return 1;
+        }
+
+        int BTCompSetBBVec3(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<BehaviorTreeComponent>() && entity.GetComponent<BehaviorTreeComponent>().runner)
+                entity.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Set<glm::vec3>(luaL_checkstring(state, 2), ReadVector(state, 3));
+            return 0;
+        }
+
+        int BTCompGetBBVec3(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            glm::vec3 v(0.0f);
+            if (entity && entity.HasComponent<BehaviorTreeComponent>() && entity.GetComponent<BehaviorTreeComponent>().runner)
+                v = entity.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Get<glm::vec3>(luaL_checkstring(state, 2), v);
+            PushVector(state, v);
+            return 1;
+        }
+
+        // ---- Ignite.NavMesh helpers ----
+        NavMesh *FindActiveSceneNavMesh(Scene *scene, Entity *outEntity = nullptr)
+        {
+            if (!scene || !scene->registry)
+                return nullptr;
+            for (entt::entity e : scene->registry->view<NavMeshComponent>())
+            {
+                auto &nmc = scene->registry->get<NavMeshComponent>(e);
+                if (outEntity) *outEntity = Entity{ e, scene };
+                if (!nmc.navMesh) nmc.navMesh = CreateRef<NavMesh>();
+                return nmc.navMesh.get();
+            }
+            return nullptr;
+        }
+
+        int LuaNavMeshBake(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            Entity nmEnt;
+            if (FindActiveSceneNavMesh(scene, &nmEnt) && nmEnt.IsValid())
+                lua_pushboolean(state, scene->BakeNavMesh(nmEnt));
+            else
+                lua_pushboolean(state, false);
+            return 1;
+        }
+
+        int LuaNavMeshFindPath(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            NavMesh *nm = FindActiveSceneNavMesh(scene);
+            if (!nm || !nm->IsBuilt())
+            {
+                lua_pushnil(state);
+                return 1;
+            }
+            std::vector<glm::vec3> path;
+            if (!nm->FindPath(ReadVector(state, 1), ReadVector(state, 2), path, true))
+            {
+                lua_pushnil(state);
+                return 1;
+            }
+            lua_createtable(state, static_cast<int>(path.size()), 0);
+            for (size_t i = 0; i < path.size(); ++i)
+            {
+                PushVector(state, path[i]);
+                lua_rawseti(state, -2, static_cast<lua_Integer>(i + 1));
+            }
+            return 1;
+        }
+
+        int LuaNavMeshFindRandomPoint(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            NavMesh *nm = FindActiveSceneNavMesh(scene);
+            glm::vec3 pt(0.0f);
+            if (nm && nm->IsBuilt() && nm->FindRandomPointInRadius(ReadVector(state, 1), static_cast<float>(luaL_optnumber(state, 2, 8.0)), pt))
+                PushVector(state, pt);
+            else
+                lua_pushnil(state);
+            return 1;
+        }
+
+        int LuaNavMeshFindCoverPoint(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            NavMesh *nm = FindActiveSceneNavMesh(scene);
+            if (!nm || !nm->IsBuilt())
+            {
+                lua_pushnil(state);
+                return 1;
+            }
+            const glm::vec3 agentPos = ReadVector(state, 1);
+            const glm::vec3 threatPos = ReadVector(state, 2);
+            const float radius = static_cast<float>(luaL_optnumber(state, 3, 12.0));
+            glm::vec3 cover(0.0f);
+            physics::Physics3D *phys = scene->GetPhysics3D();
+            auto coverChecker = [phys](const glm::vec3 &cand, const glm::vec3 &threat) -> bool
+            {
+                if (!phys)
+                    return false;
+                const glm::vec3 from = cand + glm::vec3(0.0f, 1.0f, 0.0f);
+                const glm::vec3 to = threat + glm::vec3(0.0f, 1.2f, 0.0f);
+                const glm::vec3 d = to - from;
+                const float len = glm::length(d);
+                if (len < 1.0f)
+                    return false;
+                Ray ray(from, d / len);
+                RaycastHit hit;
+                return phys->Raycast(ray, hit, len - 0.6f);
+            };
+            std::function<bool(const glm::vec3 &, const glm::vec3 &)> checkerFn;
+            if (phys)
+                checkerFn = coverChecker;
+            if (nm->FindCoverPoint(agentPos, threatPos, radius, cover, checkerFn))
+                PushVector(state, cover);
+            else
+                lua_pushnil(state);
+            return 1;
+        }
+
+        int LuaNavMeshRaycast2D(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            NavMesh *nm = FindActiveSceneNavMesh(scene);
+            glm::vec3 hitPos(0.0f);
+            if (nm && nm->IsBuilt() && nm->Raycast2D(ReadVector(state, 1), ReadVector(state, 2), hitPos))
+                PushVector(state, hitPos);
+            else
+                lua_pushnil(state);
+            return 1;
+        }
+
+        int LuaNavMeshAddObstacleAABB(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            NavMesh *nm = FindActiveSceneNavMesh(scene);
+            const uint32_t id = (nm && nm->IsBuilt()) ? nm->AddDynamicObstacleAABB(ReadVector(state, 1), ReadVector(state, 2)) : 0u;
+            lua_pushinteger(state, static_cast<lua_Integer>(id));
+            return 1;
+        }
+
+        int LuaNavMeshUpdateObstacleAABB(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            NavMesh *nm = FindActiveSceneNavMesh(scene);
+            const bool ok = nm && nm->UpdateDynamicObstacleAABB(static_cast<uint32_t>(luaL_checkinteger(state, 1)), ReadVector(state, 2), ReadVector(state, 3));
+            lua_pushboolean(state, ok);
+            return 1;
+        }
+
+        int LuaNavMeshAddObstacleCircle(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            NavMesh *nm = FindActiveSceneNavMesh(scene);
+            const uint32_t id = (nm && nm->IsBuilt()) ? nm->AddDynamicObstacleCircle(ReadVector(state, 1), static_cast<float>(luaL_checknumber(state, 2))) : 0u;
+            lua_pushinteger(state, static_cast<lua_Integer>(id));
+            return 1;
+        }
+
+        int LuaNavMeshRemoveObstacle(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            NavMesh *nm = FindActiveSceneNavMesh(scene);
+            lua_pushboolean(state, nm && nm->RemoveDynamicObstacle(static_cast<uint32_t>(luaL_checkinteger(state, 1))));
+            return 1;
+        }
+
+        // ---- Ignite.Scene extensions ----
+        int LuaSceneSetTimeScale(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (scene) scene->SetTimeScale(static_cast<float>(luaL_checknumber(state, 1)));
+            return 0;
+        }
+
+        int LuaSceneGetTimeScale(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            lua_pushnumber(state, scene ? scene->GetTimeScale() : 1.0);
+            return 1;
+        }
+
+        int LuaScenePopGymAction(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene)
+            {
+                lua_pushnil(state);
+                return 1;
+            }
+            const std::string action = scene->PopGymAction();
+            if (action.empty())
+                lua_pushnil(state);
+            else
+                lua_pushstring(state, action.c_str());
+            return 1;
         }
 
         int ParticleSetPreset(lua_State *state)
@@ -2012,6 +2652,7 @@ namespace ignite::lua
         if (name == "ParticleSystem" || name == "Particle") { type = ComponentType::ParticleSystem; return true; }
         if (name == "NavAgent") { type = ComponentType::NavAgent; return true; }
         if (name == "Ragdoll") { type = ComponentType::Ragdoll; return true; }
+        if (name == "BehaviorTree") { type = ComponentType::BehaviorTree; return true; }
         return false;
     }
 
@@ -2049,6 +2690,7 @@ namespace ignite::lua
         case ComponentType::ParticleSystem:      return entity.HasComponent<ParticleSystemComponent>();
         case ComponentType::NavAgent:            return entity.HasComponent<NavAgentComponent>();
         case ComponentType::Ragdoll:             return entity.HasComponent<RagdollComponent>();
+        case ComponentType::BehaviorTree:        return entity.HasComponent<BehaviorTreeComponent>();
         }
         return false;
     }
@@ -2134,6 +2776,7 @@ namespace ignite::lua
         }
         case ComponentType::NavAgent:            PushNewComponentRef<NavAgentComponent>(state, ref->scene, ref->id, type, entity); return 1;
         case ComponentType::Ragdoll:             PushNewComponentRef<RagdollComponent>(state, ref->scene, ref->id, type, entity); return 1;
+        case ComponentType::BehaviorTree:        PushNewComponentRef<BehaviorTreeComponent>(state, ref->scene, ref->id, type, entity); return 1;
         }
         lua_pushnil(state);
         return 1;
@@ -2183,6 +2826,7 @@ namespace ignite::lua
         case ComponentType::ParticleSystem:      if (entity.HasComponent<ParticleSystemComponent>()) entity.RemoveComponent<ParticleSystemComponent>(); break;
         case ComponentType::NavAgent:            if (entity.HasComponent<NavAgentComponent>()) entity.RemoveComponent<NavAgentComponent>(); break;
         case ComponentType::Ragdoll:             if (entity.HasComponent<RagdollComponent>()) entity.RemoveComponent<RagdollComponent>(); break;
+        case ComponentType::BehaviorTree:        if (entity.HasComponent<BehaviorTreeComponent>()) entity.RemoveComponent<BehaviorTreeComponent>(); break;
         }
         return 0;
     }
@@ -2483,6 +3127,13 @@ namespace ignite::lua
             if (strcmp(key, "get_bool") == 0) { lua_pushcfunction(state, SkeletalGetBool); return 1; }
             if (strcmp(key, "get_int") == 0) { lua_pushcfunction(state, SkeletalGetInt); return 1; }
             if (strcmp(key, "play_state") == 0) { lua_pushcfunction(state, SkeletalPlayState); return 1; }
+            if (strcmp(key, "play_montage") == 0) { lua_pushcfunction(state, SkeletalPlayMontage); return 1; }
+            if (strcmp(key, "stop_montage") == 0) { lua_pushcfunction(state, SkeletalStopMontage); return 1; }
+            if (strcmp(key, "foot_ik_enabled") == 0) { lua_pushboolean(state, c.footIK.enabled); return 1; }
+            if (strcmp(key, "foot_ik_weight") == 0) { lua_pushnumber(state, c.footIK.weight); return 1; }
+            if (strcmp(key, "look_at_enabled") == 0) { lua_pushboolean(state, c.lookAtIK.enabled); return 1; }
+            if (strcmp(key, "look_at_weight") == 0) { lua_pushnumber(state, c.lookAtIK.weight); return 1; }
+            if (strcmp(key, "look_at_target") == 0) { PushVector(state, c.lookAtIK.targetWorldPos); return 1; }
             break;
         }
         case ComponentType::AudioSource:
@@ -2734,6 +3385,10 @@ namespace ignite::lua
             if (strcmp(key, "velocity") == 0) { PushVector(state, c.runtimeVelocity); return 1; }
             if (strcmp(key, "desired_velocity") == 0) { PushVector(state, c.desiredVelocity); return 1; }
             if (strcmp(key, "remaining_distance") == 0) { lua_pushnumber(state, c.remainingDistance); return 1; }
+            if (strcmp(key, "facing_mode") == 0) { lua_pushstring(state, c.facingMode == NavFacingMode::FaceTarget ? "target" : "velocity"); return 1; }
+            if (strcmp(key, "face_target") == 0) { PushVector(state, c.faceTargetPosition); return 1; }
+            if (strcmp(key, "was_stuck") == 0) { lua_pushboolean(state, c.wasStuck); return 1; }
+            if (strcmp(key, "repath_count") == 0) { lua_pushinteger(state, static_cast<lua_Integer>(c.repathCount)); return 1; }
             if (strcmp(key, "set_target") == 0) { lua_pushcfunction(state, NavAgentSetTarget); return 1; }
             if (strcmp(key, "clear_target") == 0) { lua_pushcfunction(state, NavAgentClearTarget); return 1; }
             break;
@@ -2744,6 +3399,44 @@ namespace ignite::lua
             if (strcmp(key, "active") == 0) { lua_pushboolean(state, c.active); return 1; }
             if (strcmp(key, "blend_weight") == 0) { lua_pushnumber(state, c.blendWeight); return 1; }
             if (strcmp(key, "total_mass") == 0) { lua_pushnumber(state, c.totalMass); return 1; }
+            if (strcmp(key, "add_impulse") == 0) { lua_pushcfunction(state, RagdollAddImpulse); return 1; }
+            if (strcmp(key, "add_impulse_at_position") == 0) { lua_pushcfunction(state, RagdollAddImpulseAtPosition); return 1; }
+            if (strcmp(key, "find_nearest_joint") == 0) { lua_pushcfunction(state, RagdollFindNearestJoint); return 1; }
+            if (strcmp(key, "get_hips_position") == 0) { lua_pushcfunction(state, RagdollGetHipsPosition); return 1; }
+            if (strcmp(key, "get_average_speed") == 0) { lua_pushcfunction(state, RagdollGetAverageSpeed); return 1; }
+            if (strcmp(key, "is_settled") == 0) { lua_pushcfunction(state, RagdollIsSettled); return 1; }
+            if (strcmp(key, "is_face_up") == 0) { lua_pushcfunction(state, RagdollIsFaceUp); return 1; }
+            break;
+        }
+        case ComponentType::BehaviorTree:
+        {
+            auto &c = entity.GetComponent<BehaviorTreeComponent>();
+            if (strcmp(key, "enabled") == 0) { lua_pushboolean(state, c.enabled); return 1; }
+            if (strcmp(key, "tick_interval") == 0) { lua_pushnumber(state, c.tickInterval); return 1; }
+            if (strcmp(key, "tree_name") == 0) { lua_pushstring(state, c.treeName.c_str()); return 1; }
+            if (strcmp(key, "active_node") == 0) { lua_pushstring(state, c.runner ? c.runner->GetActiveNodeName().c_str() : ""); return 1; }
+            if (strcmp(key, "last_leaf") == 0) { lua_pushstring(state, c.runner ? c.runner->GetLastLeafName().c_str() : ""); return 1; }
+            if (strcmp(key, "can_see_target") == 0) { lua_pushboolean(state, c.perception.state.canSeeTarget); return 1; }
+            if (strcmp(key, "has_alert") == 0) { lua_pushboolean(state, c.perception.state.hasAlert); return 1; }
+            if (strcmp(key, "has_heard_sound") == 0) { lua_pushboolean(state, c.perception.state.hasHeardSound); return 1; }
+            if (strcmp(key, "alert_level") == 0) { lua_pushnumber(state, c.perception.state.alertLevel); return 1; }
+            if (strcmp(key, "time_since_seen") == 0) { lua_pushnumber(state, c.perception.state.timeSinceLastSeen); return 1; }
+            if (strcmp(key, "last_known_pos") == 0) { PushVector(state, c.perception.state.lastKnownTargetPos); return 1; }
+            if (strcmp(key, "last_heard_pos") == 0) { PushVector(state, c.perception.state.lastHeardPos); return 1; }
+            if (strcmp(key, "sight_range") == 0) { lua_pushnumber(state, c.perception.config.sightRange); return 1; }
+            if (strcmp(key, "sight_half_angle") == 0) { lua_pushnumber(state, c.perception.config.sightHalfAngleDeg); return 1; }
+            if (strcmp(key, "hearing_range") == 0) { lua_pushnumber(state, c.perception.config.hearingRange); return 1; }
+            if (strcmp(key, "alert_decay_seconds") == 0) { lua_pushnumber(state, c.perception.config.alertDecaySeconds); return 1; }
+            if (strcmp(key, "set_root") == 0) { lua_pushcfunction(state, BTCompSetRoot); return 1; }
+            if (strcmp(key, "reset") == 0) { lua_pushcfunction(state, BTCompReset); return 1; }
+            if (strcmp(key, "update_perception") == 0) { lua_pushcfunction(state, BTCompUpdatePerception); return 1; }
+            if (strcmp(key, "notify_sound") == 0) { lua_pushcfunction(state, BTCompNotifySound); return 1; }
+            if (strcmp(key, "set_bb_bool") == 0) { lua_pushcfunction(state, BTCompSetBBBool); return 1; }
+            if (strcmp(key, "get_bb_bool") == 0) { lua_pushcfunction(state, BTCompGetBBBool); return 1; }
+            if (strcmp(key, "set_bb_float") == 0) { lua_pushcfunction(state, BTCompSetBBFloat); return 1; }
+            if (strcmp(key, "get_bb_float") == 0) { lua_pushcfunction(state, BTCompGetBBFloat); return 1; }
+            if (strcmp(key, "set_bb_vec3") == 0) { lua_pushcfunction(state, BTCompSetBBVec3); return 1; }
+            if (strcmp(key, "get_bb_vec3") == 0) { lua_pushcfunction(state, BTCompGetBBVec3); return 1; }
             break;
         }
         }
@@ -2994,6 +3687,11 @@ namespace ignite::lua
             if (strcmp(key, "animator_handle") == 0) { c.runtimeAnimatorHandle = AssetHandle(static_cast<uint64_t>(luaL_checkinteger(state, 3))); return 0; }
             if (strcmp(key, "current_state") == 0) { c.currentStateName = luaL_checkstring(state, 3); return 0; }
             if (strcmp(key, "unique_animator") == 0) { c.uniqueAnimator = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "foot_ik_enabled") == 0) { c.footIK.enabled = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "foot_ik_weight") == 0) { c.footIK.weight = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "look_at_enabled") == 0) { c.lookAtIK.enabled = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "look_at_weight") == 0) { c.lookAtIK.weight = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "look_at_target") == 0) { c.lookAtIK.targetWorldPos = ReadVector(state, 3); return 0; }
             break;
         }
         case ComponentType::Camera:
@@ -3204,6 +3902,13 @@ namespace ignite::lua
             if (strcmp(key, "draw_debug") == 0) { c.drawDebug = lua_toboolean(state, 3) != 0; return 0; }
             if (strcmp(key, "has_target") == 0) { c.hasTarget = lua_toboolean(state, 3) != 0; return 0; }
             if (strcmp(key, "target_position") == 0) { c.targetPosition = ReadVector(state, 3); return 0; }
+            if (strcmp(key, "facing_mode") == 0)
+            {
+                const std::string mode = luaL_checkstring(state, 3);
+                c.facingMode = (mode == "target" || mode == "strafe") ? NavFacingMode::FaceTarget : NavFacingMode::FaceVelocity;
+                return 0;
+            }
+            if (strcmp(key, "face_target") == 0) { c.faceTargetPosition = ReadVector(state, 3); return 0; }
             break;
         }
         case ComponentType::Ragdoll:
@@ -3212,6 +3917,18 @@ namespace ignite::lua
             if (strcmp(key, "active") == 0) { c.active = lua_toboolean(state, 3) != 0; return 0; }
             if (strcmp(key, "blend_weight") == 0) { c.blendWeight = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
             if (strcmp(key, "total_mass") == 0) { c.totalMass = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            break;
+        }
+        case ComponentType::BehaviorTree:
+        {
+            auto &c = entity.GetComponent<BehaviorTreeComponent>();
+            if (strcmp(key, "enabled") == 0) { c.enabled = lua_toboolean(state, 3) != 0; return 0; }
+            if (strcmp(key, "tick_interval") == 0) { c.tickInterval = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "tree_name") == 0) { c.treeName = luaL_checkstring(state, 3); return 0; }
+            if (strcmp(key, "sight_range") == 0) { c.perception.config.sightRange = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "sight_half_angle") == 0) { c.perception.config.sightHalfAngleDeg = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "hearing_range") == 0) { c.perception.config.hearingRange = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
+            if (strcmp(key, "alert_decay_seconds") == 0) { c.perception.config.alertDecaySeconds = static_cast<float>(luaL_checknumber(state, 3)); return 0; }
             break;
         }
         }
@@ -4504,11 +5221,37 @@ namespace ignite::lua
         RegisterSceneClosure(state, scene, "Load", LuaSceneLoad);
         RegisterSceneClosure(state, scene, "Stop", LuaSceneStop);
         RegisterSceneClosure(state, scene, "GetTime", LuaSceneGetTime);
+        RegisterSceneClosure(state, scene, "SetTimeScale", LuaSceneSetTimeScale);
+        RegisterSceneClosure(state, scene, "GetTimeScale", LuaSceneGetTimeScale);
+        RegisterSceneClosure(state, scene, "PopGymAction", LuaScenePopGymAction);
         RegisterSceneClosure(state, scene, "IsPlaying", LuaSceneIsPlaying);
         RegisterSceneClosure(state, scene, "IsSimulating", LuaSceneIsSimulating);
         RegisterSceneClosure(state, scene, "IsPaused", LuaSceneIsPaused);
         RegisterSceneClosure(state, scene, "GetPrimaryCamera", LuaSceneGetPrimaryCamera);
         lua_setfield(state, -2, "Scene");
+
+        // Ignite.NavMesh
+        lua_newtable(state);
+        RegisterSceneClosure(state, scene, "Bake", LuaNavMeshBake);
+        RegisterSceneClosure(state, scene, "FindPath", LuaNavMeshFindPath);
+        RegisterSceneClosure(state, scene, "FindRandomPointInRadius", LuaNavMeshFindRandomPoint);
+        RegisterSceneClosure(state, scene, "FindCoverPoint", LuaNavMeshFindCoverPoint);
+        RegisterSceneClosure(state, scene, "Raycast2D", LuaNavMeshRaycast2D);
+        RegisterSceneClosure(state, scene, "AddObstacleAABB", LuaNavMeshAddObstacleAABB);
+        RegisterSceneClosure(state, scene, "UpdateObstacleAABB", LuaNavMeshUpdateObstacleAABB);
+        RegisterSceneClosure(state, scene, "AddObstacleCircle", LuaNavMeshAddObstacleCircle);
+        RegisterSceneClosure(state, scene, "RemoveObstacle", LuaNavMeshRemoveObstacle);
+        lua_setfield(state, -2, "NavMesh");
+
+        // Ignite.BT
+        lua_newtable(state);
+        lua_pushcfunction(state, LuaBTReactiveSelector); lua_setfield(state, -2, "ReactiveSelector");
+        lua_pushcfunction(state, LuaBTSelector); lua_setfield(state, -2, "Selector");
+        lua_pushcfunction(state, LuaBTSequence); lua_setfield(state, -2, "Sequence");
+        lua_pushcfunction(state, LuaBTWait); lua_setfield(state, -2, "Wait");
+        lua_pushcfunction(state, LuaBTCondition); lua_setfield(state, -2, "Condition");
+        lua_pushcfunction(state, LuaBTAction); lua_setfield(state, -2, "Action");
+        lua_setfield(state, -2, "BT");
 
         // Ignite.Physics
         lua_newtable(state);

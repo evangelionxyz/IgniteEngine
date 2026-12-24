@@ -9,6 +9,7 @@
 #include "ignite/asset/asset_manager.hpp"
 #include "ignite/asset/material_manager.hpp"
 #include "ignite/core/profiler/profiler.hpp"
+#include "ignite/ai/nav_mesh.hpp"
 #include "ignite/physics/2d/physics_2d.hpp"
 #include "ignite/physics/3d/physics_3d.hpp"
 
@@ -67,6 +68,7 @@ namespace ignite
         physics::Physics3DSettings physicsSettings;
         ServerSettings serverSettings;
         EditorSettings editorSettings;
+        NavigationSettings navigationSettings;
         ProjectConfiguration configuration = ProjectConfiguration::Debug;
     };
 

@@ -97,5 +97,6 @@ mod tests {
         assert_eq!(size_of::<IgniteEngineStatus>(), 148);
         assert_eq!(size_of::<IgniteGIStatus>(), 20);
         assert_eq!(size_of::<IgnitePrefabIsolation>(), 132);
+        assert_eq!(size_of::<IgniteAIDebugFlags>(), 8);
     }
 }

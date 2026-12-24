@@ -27,6 +27,7 @@
 #include "ignite/terrain/terrain_editor.hpp"
 #include "ignite/scene/icamera.hpp"
 #include <entt/entt.hpp>
+#include <array>
 
 namespace ignite
 {
@@ -106,6 +107,8 @@ namespace ignite
         bool taaHistoryValid = false;
         int msaaSampleCount = 1;           // Tracks the current MSAA sample count (1 = no MSAA)
         RenderPlan previousPlan;
+        std::array<Ref<ConstantBuffer>, 4> compositePostProcessBuffers;
+        uint32_t compositePostProcessSlot = 0;
     };
 
     class IGN_API SceneRenderer : public ISceneRenderer

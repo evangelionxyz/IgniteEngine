@@ -170,8 +170,23 @@ namespace ignite
             uint32_t copySrcLayer = 0;
         };
 
+        static constexpr uint32_t kFrameSlots = 4;
+        struct FrameBufferSlot
+        {
+            Ref<VertexBuffer> vertexBuffer;
+            Ref<IndexBuffer> indexBuffer;
+            size_t vertexBufferCapacity = 0;
+            size_t indexBufferCapacity = 0;
+
+            nri::Buffer *uniformBuffer = nullptr;
+            nri::Descriptor *uniformSRV = nullptr;
+            uint8_t *uniformMapped = nullptr;
+            size_t uniformBufferCapacity = 0;
+        };
+
         void EnsureBuffers(size_t vertexCount, size_t indexCount, size_t uniformCount);
-        void DestroyUniformBuffer();
+        void DestroyUniformBuffer(FrameBufferSlot &slot);
+        void DestroyAllUniformBuffers();
 
         RenderTarget *ResolveLayerTarget(uint32_t layerIndex) const;
         uint32_t AcquireLayerSlot();
@@ -227,15 +242,8 @@ namespace ignite
         std::vector<RmlDrawUniform> m_FrameUniforms;
         std::vector<RmlCommand> m_FrameCommands;
 
-        Ref<VertexBuffer> m_VertexBuffer;
-        Ref<IndexBuffer> m_IndexBuffer;
-        size_t m_VertexBufferCapacity = 0;
-        size_t m_IndexBufferCapacity = 0;
-
-        nri::Buffer *m_UniformBuffer = nullptr;
-        nri::Descriptor *m_UniformSRV = nullptr;
-        uint8_t *m_UniformMapped = nullptr;
-        size_t m_UniformBufferCapacity = 0;
+        FrameBufferSlot m_FrameSlots[kFrameSlots];
+        uint32_t m_CurrentSlot = 0;
 
         uint64_t m_NextGeometryHandle = 1;
         uint64_t m_NextTextureHandle = 1;

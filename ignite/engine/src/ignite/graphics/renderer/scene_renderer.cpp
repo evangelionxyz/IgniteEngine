@@ -530,8 +530,18 @@ namespace ignite
         // 7. Check for Selection / Object ID
         plan.requiresObjectId = (plan.HasRenderables() && !isGameCamera) || !m_SelectedEntities.empty();
 
-        // 8. Check for Debug Overlays (completely disabled in Play mode)
+        // 8. Check for Debug Overlays (editor overlays disabled in Play mode; AI/Anim/Ragdoll overlays allowed in Play mode)
         const bool isPlayMode = isGameCamera || (m_Scene && m_Scene->IsPlaying());
+        const bool hasAIDebug = sceneRenderSettings.showNavMesh
+            || sceneRenderSettings.showCrowdVelocities
+            || sceneRenderSettings.showBTLabels
+            || sceneRenderSettings.showPerceptionCones
+            || sceneRenderSettings.showIKTargets
+            || sceneRenderSettings.showRagdollColliders;
+        if (hasAIDebug)
+        {
+            plan.requiresDebugOverlay = true;
+        }
         if (!isPlayMode)
         {
             const bool wantsEntityNames = (drawDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
@@ -567,6 +577,10 @@ namespace ignite
             {
                 plan.requiresDebugOverlay = true;
             }
+        }
+        else if (!m_Scene->GetDebugLines().empty() || !m_Scene->GetDebugWorldTexts().empty())
+        {
+            plan.requiresDebugOverlay = true;
         }
 
         // 9. Check for Grid
@@ -737,11 +751,17 @@ namespace ignite
 
             if (plan.hasWidgets || plan.hasScreenText)
             {
+                const bool hadWidgetRT = target->widgetRT != nullptr;
                 EnsureWidgetRT(target, baseWidth, baseHeight);
+                if (!hadWidgetRT && target->widgetRT)
+                    m_CompositeBindingSetCache.clear();
             }
             if (plan.requiresDebugOverlay)
             {
+                const bool hadDebugRT = target->debugRT != nullptr;
                 EnsureDebugRT(target, renderWidth, renderHeight);
+                if (!hadDebugRT && target->debugRT)
+                    m_CompositeBindingSetCache.clear();
             }
             if (plan.requiresGizmo)
             {
@@ -1026,6 +1046,13 @@ namespace ignite
             RGTextureHandle debugColorH = importIfValid("Debug.Color", target->debugRT ? target->debugRT->GetColorAttachment(0) : nullptr);
             RGTextureHandle debugObjectIdH = importIfValid("Debug.ObjectID", (target->debugRT && target->debugRT->GetColorAttachmentCount() > 1) ? target->debugRT->GetColorAttachment(1) : nullptr);
             RGTextureHandle debugDepthH = importIfValid("Debug.Depth", target->debugRT ? target->debugRT->GetDepthAttachment() : nullptr);
+            const bool debugSharesSceneDepth = target->debugRT && target->sceneRT
+                && target->debugRT->GetDepthAttachment() != nullptr
+                && target->debugRT->GetDepthAttachment() == target->sceneRT->GetDepthAttachment();
+            if (debugSharesSceneDepth && debugDepthH.IsValid() && sceneDepthH.IsValid())
+            {
+                debugDepthH = sceneDepthH;
+            }
             RGTextureHandle gizmoColorH = importIfValid("Gizmo.Color", target->gizmoRT ? target->gizmoRT->GetColorAttachment(0) : nullptr);
             RGTextureHandle gizmoDepthH = importIfValid("Gizmo.Depth", target->gizmoRT ? target->gizmoRT->GetDepthAttachment() : nullptr);
 
@@ -1066,7 +1093,7 @@ namespace ignite
                     {
                         target->widgetRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
                         target->widgetRT->SetClearDepthAttachment(1.0f, 0);
-                        if ((plan.hasWidgets || plan.hasScreenText) || (target->previousPlan.hasWidgets || target->previousPlan.hasScreenText))
+                        if (!(plan.hasWidgets || plan.hasScreenText) && (target->previousPlan.hasWidgets || target->previousPlan.hasScreenText))
                         {
                             target->widgetRT->BeginRendering(c, true, target->widgetRT->HasDepthAttachment());
                             target->widgetRT->EndRendering(c);
@@ -1077,9 +1104,9 @@ namespace ignite
                     {
                         target->debugRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
                         target->debugRT->SetClearColorAttachmentUint(0xFFFFFFFFu, 1);
-                        if (plan.requiresDebugOverlay || target->previousPlan.requiresDebugOverlay)
+                        if (!plan.requiresDebugOverlay && target->previousPlan.requiresDebugOverlay)
                         {
-                            target->debugRT->BeginRendering(c, true, target->debugRT->HasDepthAttachment());
+                            target->debugRT->BeginRendering(c, true, !debugSharesSceneDepth && target->debugRT->HasDepthAttachment());
                             target->debugRT->EndRendering(c);
                         }
                     }
@@ -1372,11 +1399,21 @@ namespace ignite
                         if (debugObjectIdH.IsValid())
                             b.WriteColor(debugObjectIdH);
                         if (debugDepthH.IsValid())
-                            b.WriteDepth(debugDepthH);
+                        {
+                            if (debugSharesSceneDepth)
+                                b.ReadDepthAttachment(debugDepthH);
+                            else
+                                b.WriteDepth(debugDepthH);
+                        }
                     },
-                    [&](nri::CommandBuffer *c, const RGPassResources &)
+                    [&, debugSharesSceneDepth](nri::CommandBuffer *c, const RGPassResources &)
                     {
-                        DebugPass(c, camera, target->debugRT->GetFramebuffer(), frameContext);
+                        RenderTarget *dbgFb = target->debugRT->GetFramebuffer();
+                        dbgFb->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
+                        dbgFb->SetClearColorAttachmentUint(0xFFFFFFFFu, 1);
+                        dbgFb->BeginRendering(c, true, !debugSharesSceneDepth && dbgFb->HasDepthAttachment());
+                        dbgFb->EndRendering(c);
+                        DebugPass(c, camera, dbgFb, frameContext);
                     });
             }
 

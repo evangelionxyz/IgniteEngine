@@ -133,7 +133,7 @@ impl AssetFilterCategory {
             AssetFilterCategory::Scenes => ext == "ixscene",
             AssetFilterCategory::Materials => matches!(ext.as_str(), "ixmat" | "ixmat2d"),
             AssetFilterCategory::Meshes => {
-                matches!(ext.as_str(), "mesh" | "skmesh" | "fbx" | "gltf" | "glb" | "obj")
+                matches!(ext.as_str(), "mesh" | "skmesh")
             }
             AssetFilterCategory::Textures => {
                 matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr")
@@ -1000,6 +1000,10 @@ impl ContentBrowserPanel {
         );
 
         let cur_dir_bg = self.current_dir.clone();
+        let cur_dir_drop = self.current_dir.clone();
+        let eng_drop = self.engine.clone();
+        let imp_drop = self.importer_state.clone();
+        let rescan_drop = self.needs_rescan.clone();
         let eng_bg = self.engine.clone();
         let ov_bg = self.overlay.clone();
         let rescan_bg = self.needs_rescan.clone();
@@ -1581,6 +1585,91 @@ impl ContentBrowserPanel {
                                 div()
                                     .id("cb-grid-container")
                                     .size_full()
+                                    .on_drop::<gpui::ExternalPaths>(move |paths, _, cx| {
+                                        let Some(dst_dir) = cur_dir_drop.clone() else {
+                                            return;
+                                        };
+                                        let mut raw_models: Vec<PathBuf> = Vec::new();
+                                        let mut other_files: Vec<PathBuf> = Vec::new();
+                                        for p in paths.paths() {
+                                            if p.is_file() && is_raw_3d_source_path(p) {
+                                                raw_models.push(p.clone());
+                                            } else if p.is_file() {
+                                                other_files.push(p.clone());
+                                            }
+                                        }
+                                        // Copy non-3D external assets (textures, audio, etc.) into the current folder.
+                                        if !other_files.is_empty() {
+                                            let mut copied_any = false;
+                                            for src in &other_files {
+                                                if let Some(parent) = src.parent() {
+                                                    if move_or_copy_unregistered_file(src, parent, &dst_dir, false).is_ok() {
+                                                        copied_any = true;
+                                                    }
+                                                }
+                                            }
+                                            if copied_any {
+                                                eng_drop.borrow().asset_manager_refresh();
+                                                *rescan_drop.borrow_mut() = true;
+                                            }
+                                        }
+                                        // Raw 3D source models (.fbx/.gltf/.glb/.obj) are NEVER copied into Assets/.
+                                        // Read directly from the external source path and emit only native Ignite binaries.
+                                        if raw_models.len() == 1 {
+                                            if let Some(imp) = &imp_drop {
+                                                let mut st = imp.borrow_mut();
+                                                st.open(Some(dst_dir.clone()), &eng_drop.borrow());
+                                                st.set_source(raw_models[0].clone(), &eng_drop.borrow());
+                                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                            } else {
+                                                let eng = eng_drop.borrow();
+                                                let info = eng.inspect_mesh_file(&raw_models[0].to_string_lossy());
+                                                let as_skel = info.get("isSkinned").and_then(|v| v.as_bool()).unwrap_or(false);
+                                                let payload = serde_json::json!({
+                                                    "asSkeletal": as_skel,
+                                                    "trackSourceAsset": false,
+                                                    "importMaterials": true,
+                                                    "importTextures": true,
+                                                    "generatePrefab": true,
+                                                    "optimizeMesh": true,
+                                                    "generateLODs": true,
+                                                    "lodCount": 4,
+                                                });
+                                                let _ = eng.import_mesh_file_async(
+                                                    &raw_models[0].to_string_lossy(),
+                                                    &dst_dir.to_string_lossy(),
+                                                    &payload,
+                                                );
+                                                eng.asset_manager_refresh();
+                                                *rescan_drop.borrow_mut() = true;
+                                            }
+                                        } else if raw_models.len() > 1 {
+                                            let eng = eng_drop.borrow();
+                                            for src in &raw_models {
+                                                let info = eng.inspect_mesh_file(&src.to_string_lossy());
+                                                let as_skel = info.get("isSkinned").and_then(|v| v.as_bool()).unwrap_or(false);
+                                                let payload = serde_json::json!({
+                                                    "asSkeletal": as_skel,
+                                                    "trackSourceAsset": false,
+                                                    "importMaterials": true,
+                                                    "importTextures": true,
+                                                    "generatePrefab": true,
+                                                    "optimizeMesh": true,
+                                                    "generateLODs": true,
+                                                    "lodCount": 4,
+                                                });
+                                                let _ = eng.import_mesh_file_async(
+                                                    &src.to_string_lossy(),
+                                                    &dst_dir.to_string_lossy(),
+                                                    &payload,
+                                                );
+                                            }
+                                            eng.asset_manager_refresh();
+                                            *rescan_drop.borrow_mut() = true;
+                                        }
+                                        notify_editor_views(EditorViewKind::ContentBrowser, cx);
+                                        notify_editor_views(EditorViewKind::AssetRegistry, cx);
+                                    })
                                     .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
                                         let Some(dir) = cur_dir_bg.clone() else {
                                             return;
@@ -2825,12 +2914,21 @@ fn copy_registered_asset(
     Ok(duplicate_handle)
 }
 
+fn is_raw_3d_source_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "fbx" | "gltf" | "glb" | "obj"))
+}
+
 fn move_or_copy_unregistered_file(
     source: &Path,
     source_parent: &Path,
     target_dir: &Path,
     move_item: bool,
 ) -> Result<(), String> {
+    if is_raw_3d_source_path(source) {
+        return Err("raw 3D source models (.fbx/.gltf/.glb/.obj) cannot be copied into Assets/; use the Asset Importer to generate native Ignite binaries".to_string());
+    }
     let filename = source
         .file_name()
         .ok_or_else(|| "the source has no file name".to_string())?;

@@ -200,7 +200,11 @@ namespace ignite
                 bool cascadeCleared = false;
                 Frustum cascadeFrustum(cascadeGpuData.lightViewProj[i]);
                 const float cascadeTexelSize = m_CascadedShadowMap->GetCascadeTexelSize(i);
-                const float minFarCascadeSizeSq = (i >= 2 && cascadeTexelSize > 0.0f) ? (cascadeTexelSize * cascadeTexelSize * 9.0f) : 0.0f;
+                // Cull casters smaller than N x N shadow texels: 2 on C1, 3 on C2, 4 on C3 (C0 keeps everything).
+                const float minCasterTexels = (i >= 1) ? static_cast<float>(i + 1 > 4 ? 4 : i + 1) : 0.0f;
+                const float minFarCascadeSizeSq = (minCasterTexels > 0.0f && cascadeTexelSize > 0.0f) ? (cascadeTexelSize * cascadeTexelSize * minCasterTexels * minCasterTexels) : 0.0f;
+                // Far cascades don't resolve fine detail: bias the caster LOD coarser (C1 +1, C2/C3 +2).
+                const uint32_t shadowLodBias = (i >= 2) ? 2u : (i == 1 ? 1u : 0u);
 
                 // Static Mesh Shadows — batch instanced from pre-extracted FramePacket
                 {
@@ -246,9 +250,9 @@ namespace ignite
                                 }
 
                                 const uint32_t objectIndex = m_FramePacket.staticMeshObjectIndices[item.firstObjectIndexOffset + idx];
-                                // Match the shadow caster LOD to the rendered receiver LOD across cascades so
-                                // simplified shadow geometry never mismatches high-detail receivers or pops at cascade splits.
-                                const uint32_t shadowLod = std::min(item.selectedLOD, primitive->GetLODCount() - 1u);
+                                // Bias the caster LOD coarser on far cascades (1 texel there is 10-40 cm), clamped to the last LOD.
+                                const uint32_t maxShadowLod = primitive->GetLODCount() > 0u ? primitive->GetLODCount() - 1u : 0u;
+                                const uint32_t shadowLod = std::min(item.selectedLOD + shadowLodBias, maxShadowLod);
                                 const Ref<IndexBuffer> lodIB = primitive->GetLODIndexBuffer(shadowLod);
                                 const Ref<IndexBuffer> &activeIB = lodIB ? lodIB : primitive->indexBuffer;
                                 const uint32_t lodIndexCount = activeIB->GetCount();
@@ -606,8 +610,9 @@ namespace ignite
         params.enableDepthWrite = true;
         params.enableDepthStencil = false;
         params.fillMode = nri::FillMode::SOLID;
-        params.cullMode = nri::CullMode::NONE;
+        params.cullMode = nri::CullMode::BACK;
         params.depthFunc = nri::CompareOp::LESS_EQUAL;
+        params.vertexStrideOverride = static_cast<uint32_t>(animated ? sizeof(VertexMeshAnim) : sizeof(VertexMeshStatic));
 
         Ref<Shader> vertexShader = Shader::Create(
             animated ? "resources/shaders/gi_point_shadow_anim.vertex.hlsl" : "resources/shaders/gi_point_shadow.vertex.hlsl",
@@ -1216,8 +1221,10 @@ namespace ignite
         params.enableDepthTest = true;
         params.enableDepthClip = false;
         params.depthFunc = nri::CompareOp::LESS;
-        params.cullMode = nri::CullMode::NONE;
+        params.cullMode = nri::CullMode::BACK;
         params.fillMode = nri::FillMode::SOLID;
+        // Shader only reads a subset of the vertex; stream stride must be the full buffer stride.
+        params.vertexStrideOverride = static_cast<uint32_t>(meshLayout == EBindingLayout::MESH_ANIM ? sizeof(VertexMeshAnim) : sizeof(VertexMeshStatic));
 
         Ref<Shader> vertexShader = Shader::Create(vertexShaderPath, UMBRA_SHADER_TYPE_VERTEX, false);
         (void)pixelShaderPath;

@@ -271,6 +271,11 @@ namespace ignite
                         freeCount,
                         g_DescriptorSetPool.freeSets.size(),
                         g_DescriptorSetPool.currentFrame);
+                    for (const auto &[bName, bCount] : Renderer::Stats.bindingSetCounts)
+                    {
+                        if (bCount >= 10)
+                            LOG_ERROR("[BindingSet]   live[{}] = {}", bName, bCount);
+                    }
                 }
                 LOG_ASSERT(res == nri::Result::SUCCESS && descriptorSet, "[BindingSet] Failed to allocate descriptor set!");
                 if (res == nri::Result::SUCCESS && descriptorSet)
@@ -278,7 +283,7 @@ namespace ignite
                     g_DescriptorSetPool.allocatedMeta[descriptorSet] = key;
                     g_DescriptorSetPool.inUseSets.insert(descriptorSet);
                     const size_t totalAlloc = g_DescriptorSetPool.allocatedMeta.size();
-                    if (totalAlloc >= 3500 && (totalAlloc % 500) == 0)
+                    if (totalAlloc >= 1000 && (totalAlloc % 500) == 0)
                     {
                         size_t freeCount = 0;
                         for (const auto &[k, vec] : g_DescriptorSetPool.freeSets)

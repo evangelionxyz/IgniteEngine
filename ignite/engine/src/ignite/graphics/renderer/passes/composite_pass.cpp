@@ -114,7 +114,16 @@ namespace ignite
             m_PostProcessingData.padding_fog = static_cast<float>(overlayMask);
         }
 
-        m_CompositePostProcessBuffer.SetData(&m_PostProcessingData, sizeof(m_PostProcessingData));
+        const uint32_t cbSlot = target->compositePostProcessSlot;
+        target->compositePostProcessSlot = (target->compositePostProcessSlot + 1u) % static_cast<uint32_t>(target->compositePostProcessBuffers.size());
+        if (!target->compositePostProcessBuffers[cbSlot])
+        {
+            target->compositePostProcessBuffers[cbSlot] = ConstantBuffer::Create(sizeof(CompositePostProcess_GPUData), true, 1, "Composite PostProcess Buffer");
+        }
+        ConstantBuffer &postProcessCB = target->compositePostProcessBuffers[cbSlot]
+            ? *target->compositePostProcessBuffers[cbSlot]
+            : m_CompositePostProcessBuffer;
+        postProcessCB.SetData(&m_PostProcessingData, sizeof(m_PostProcessingData));
 
         auto isTextureReady = [](const Ref<Texture> &tex) -> bool
         {
@@ -134,7 +143,7 @@ namespace ignite
             return;
 
         Ref<BindingSet> bindingSet = GetOrCreateCompositeBindingSet(compositePipeline->GetPipelineLayout(), target,
-            edgeTexture, bloomTexture, ssaoTexture, taaHistoryTexture, gizmoTexture, m_CompositePostProcessBuffer, m_CompositeSampler, msaaResolved, sceneColorOverride, autoExposureTexture,
+            edgeTexture, bloomTexture, ssaoTexture, taaHistoryTexture, gizmoTexture, postProcessCB, m_CompositeSampler, msaaResolved, sceneColorOverride, autoExposureTexture,
             volumetricFogTexture, volumetricCloudTexture);
         if (!bindingSet || !bindingSet->GetHandle())
             return;
@@ -458,6 +467,17 @@ namespace ignite
         Ref<Texture> debug = isTextureReady(rawDebug) ? rawDebug : Renderer::GetBlackTexture();
         Ref<Texture> rawWidget = target->widgetRT ? target->widgetRT->GetColorAttachment(0) : nullptr;
         Ref<Texture> widget = isTextureReady(rawWidget) ? rawWidget : Renderer::GetBlackTexture();
+        if (rawWidget)
+        {
+            static bool s_LoggedWidgetComposite = false;
+            if (!s_LoggedWidgetComposite)
+            {
+                LOG_INFO("[CompositePass] widgetRT ready={}, layout={}, size={}x{}, usingFallback={}",
+                    isTextureReady(rawWidget), static_cast<int>(rawWidget->GetCurrentLayout()),
+                    rawWidget->GetWidth(), rawWidget->GetHeight(), !isTextureReady(rawWidget));
+                s_LoggedWidgetComposite = true;
+            }
+        }
 
         // When MSAA is active use the resolved single-sample textures for the composite pass
         const bool hasResolved = useResolvedScene && target->sceneResolvedRT;
@@ -524,6 +544,10 @@ namespace ignite
         LOG_ASSERT(bindingSet && bindingSet->GetHandle(), "[Composite] Failed to create Composite Binding Set");
 
         m_CompositeBindingSetCache.emplace(key, bindingSet);
+        if (m_CompositeBindingSetCache.size() == 65)
+        {
+            LOG_WARN("[Composite] BindingSet cache grew unexpectedly to {}", m_CompositeBindingSetCache.size());
+        }
 
         return bindingSet;
     }

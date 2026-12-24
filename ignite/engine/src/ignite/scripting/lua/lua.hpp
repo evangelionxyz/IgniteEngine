@@ -51,7 +51,8 @@ namespace ignite::lua
         PhysicsJoint,
         ParticleSystem,
         NavAgent,
-        Ragdoll
+        Ragdoll,
+        BehaviorTree
     };
 
     struct EntityRef

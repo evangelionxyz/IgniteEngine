@@ -106,6 +106,11 @@ namespace ignite
         bool showEntityNames = false;
         bool showGIProbes = false;
         bool showNavMesh = false;
+        bool showCrowdVelocities = false;
+        bool showBTLabels = false;
+        bool showPerceptionCones = false;
+        bool showIKTargets = false;
+        bool showRagdollColliders = false;
         bool renderEnvironment = true;
 
         int giModeOverride = -1;     // -1 = Volume default, 0 = Off, 1 = Fast, 2 = LeakResistant

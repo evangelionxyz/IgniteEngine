@@ -521,6 +521,12 @@ namespace ignite
                 auto &tr = entity.GetTransform();
                 uint64_t userData = static_cast<uint64_t>(entity.GetUUID());
 
+                const bool isDynamicAgent = entity.HasComponent<NavAgentComponent>() || entity.HasComponent<CharacterControllerComponent>();
+                if (isDynamicAgent)
+                {
+                    rb.bodyType = physics::BodyType::Kinematic;
+                }
+
                 physics::RigidBodyDesc rbDesc;
                 rbDesc.bodyType = rb.bodyType;
                 rbDesc.motionQuality = rb.motionQuality;
@@ -562,8 +568,9 @@ namespace ignite
                 auto &tr = entity.GetTransform();
                 uint64_t userData = static_cast<uint64_t>(entity.GetUUID());
 
+                const bool isDynamicAgent = entity.HasComponent<NavAgentComponent>() || entity.HasComponent<CharacterControllerComponent>();
                 physics::RigidBodyDesc rbDesc;
-                rbDesc.bodyType = physics::BodyType::Static;
+                rbDesc.bodyType = isDynamicAgent ? physics::BodyType::Kinematic : physics::BodyType::Static;
 
                 physics::PhysicsTransformData transformData;
                 transformData.position = tr.world.translation;
@@ -572,16 +579,35 @@ namespace ignite
                 Ref<physics::PhysicsCollider> collider = createCollider(entity, tr);
                 if (collider)
                 {
-                    auto staticActor = m_Physics3D->CreateStaticBody(rbDesc, transformData, userData, collider);
-                    if (entity.HasComponent<RigidbodyComponent>())
+                    if (isDynamicAgent)
                     {
-                        entity.GetComponent<RigidbodyComponent>().staticActor = staticActor;
+                        auto dynActor = m_Physics3D->CreateDynamicBody(rbDesc, transformData, userData, collider);
+                        if (entity.HasComponent<RigidbodyComponent>())
+                        {
+                            auto &rb = entity.GetComponent<RigidbodyComponent>();
+                            rb.bodyType = physics::BodyType::Kinematic;
+                            rb.dynamicActor = dynActor;
+                        }
+                        else
+                        {
+                            auto &rb = entity.AddComponent<RigidbodyComponent>();
+                            rb.bodyType = physics::BodyType::Kinematic;
+                            rb.dynamicActor = dynActor;
+                        }
                     }
                     else
                     {
-                        auto &rb = entity.AddComponent<RigidbodyComponent>();
-                        rb.bodyType = physics::BodyType::Static;
-                        rb.staticActor = staticActor;
+                        auto staticActor = m_Physics3D->CreateStaticBody(rbDesc, transformData, userData, collider);
+                        if (entity.HasComponent<RigidbodyComponent>())
+                        {
+                            entity.GetComponent<RigidbodyComponent>().staticActor = staticActor;
+                        }
+                        else
+                        {
+                            auto &rb = entity.AddComponent<RigidbodyComponent>();
+                            rb.bodyType = physics::BodyType::Static;
+                            rb.staticActor = staticActor;
+                        }
                     }
                 }
                 processedEntities.insert(e);
@@ -1187,6 +1213,8 @@ namespace ignite
         if (deltaTime > 0.1f)
             deltaTime = 0.1f;
 
+        deltaTime *= m_TimeScale;
+
         if (!IsPaused() || m_StepFrame-- > 0)
         {
             IGN_PROFILE_SCOPE("Scene::RuntimeTick");
@@ -1543,8 +1571,22 @@ namespace ignite
                             }
                         }
 
+                        const bool isNavAgent = registry->any_of<NavAgentComponent>(e);
                         const bool isRemoteNetEntity = IsClient() && registry->any_of<NetworkIdentityComponent>(e) && !registry->get<NetworkIdentityComponent>(e).isLocalPlayer;
-                        if (!isRemoteNetEntity)
+                        if (isNavAgent)
+                        {
+                            if (dynActor && rb.bodyType == physics::BodyType::Kinematic)
+                            {
+                                dynActor->SetPosition(tr.world.translation, false);
+                                dynActor->SetRotation(tr.world.rotation, false);
+                            }
+                            else if (stActor)
+                            {
+                                stActor->SetPosition(tr.world.translation, false);
+                                stActor->SetRotation(tr.world.rotation, false);
+                            }
+                        }
+                        else if (!isRemoteNetEntity)
                         {
                             if (dynActor)
                             {
@@ -1836,6 +1878,7 @@ namespace ignite
         {
             if (const auto *rc = registry->try_get<RenderingComponent>(te); rc && !rc->visible)
                 continue;
+
             const auto &ttr = terrainView.get<TransformComponent>(te);
             const auto &tc = terrainView.get<TerrainComponent>(te);
             if (tc.data && !tc.data->heightmap.empty())
@@ -1879,15 +1922,35 @@ namespace ignite
             auto meshView = registry->view<TransformComponent, StaticMeshComponent>();
             for (entt::entity me : meshView)
             {
-                if (const auto *rc = registry->try_get<RenderingComponent>(me); rc && !rc->visible)
+                // Ignore if not visible OR Static Meshes Only
+                if (const auto *rc = registry->try_get<RenderingComponent>(me))
+                {
+                    if (!rc->visible || (nmc.settings.staticOnly && rc->mobility != EntityMobility::Static))
+                        continue;
+                }
+
+                // Skip when it is sensor OR layer mask included
+                if (const auto *rb = registry->try_get<RigidbodyComponent>(me))
+                {
+                    if (nmc.settings.skipSensors && rb->isSensor)
+                        continue;
+                    if ((nmc.settings.layerMask & (1u << rb->layer)) == 0)
+                        continue;
+                }
+                else if (!nmc.settings.includeWithoutRigidbody)
+                {
                     continue;
+                }
+
                 const auto &mtr = meshView.get<TransformComponent>(me);
                 const auto &smc = meshView.get<StaticMeshComponent>(me);
                 if (smc.handle == AssetHandle(0))
                     continue;
+
                 Ref<StaticMesh> sm = am->GetAsset<StaticMesh>(smc.handle);
                 if (!sm)
                     continue;
+
                 std::vector<glm::vec3> localV;
                 std::vector<uint32_t> localI;
                 sm->ExtractMeshData(localV, localI);
@@ -1944,6 +2007,23 @@ namespace ignite
         // 2. Ragdolls
         if (m_Physics3D)
         {
+            auto resolveSkeletonForRagdoll = [&](SkeletalMeshComponent &smc) -> Ref<Skeleton>
+            {
+                if (!m_AssetManager || smc.handle == AssetHandle(0))
+                    return nullptr;
+                AssetHandle skelHandle = AssetHandle(0);
+                if (Ref<SkeletalMesh> skm = m_AssetManager->GetAsset<SkeletalMesh>(smc.handle))
+                    skelHandle = skm->GetSkeletonHandle();
+                if (skelHandle == AssetHandle(0) && smc.runtimeAnimatorInstance)
+                    skelHandle = smc.runtimeAnimatorInstance->GetSkeletonHandle();
+                if (skelHandle == AssetHandle(0) && smc.runtimeAnimatorHandle != AssetHandle(0))
+                {
+                    if (Ref<AnimatorController> ac = m_AssetManager->GetAsset<AnimatorController>(smc.runtimeAnimatorHandle))
+                        skelHandle = ac->GetSkeletonHandle();
+                }
+                return skelHandle != AssetHandle(0) ? m_AssetManager->GetAsset<Skeleton>(skelHandle) : nullptr;
+            };
+
             auto ragView = registry->view<TransformComponent, SkeletalMeshComponent, RagdollComponent>();
             for (entt::entity e : ragView)
             {
@@ -1953,39 +2033,64 @@ namespace ignite
 
                 if (rc.active && !rc.runtimeWasActive)
                 {
-                    if (smc.handle != AssetHandle(0) && m_AssetManager)
+                    if (Ref<Skeleton> skel = resolveSkeletonForRagdoll(smc))
                     {
-                        if (Ref<SkeletalMesh> skm = m_AssetManager->GetAsset<SkeletalMesh>(smc.handle))
+                        // Disable conflicting character controller / rigidbody (both dynamic and static) on the same entity
+                        if (registry->any_of<CharacterControllerComponent>(e))
                         {
-                            if (Ref<Skeleton> skel = m_AssetManager->GetAsset<Skeleton>(skm->GetSkeletonHandle()))
+                            auto &cc = registry->get<CharacterControllerComponent>(e);
+                            if (auto charCtrl = cc.character.lock())
                             {
-                                // Disable conflicting character controller / rigidbody on the same entity
-                                if (registry->any_of<CharacterControllerComponent>(e))
-                                {
-                                    auto &cc = registry->get<CharacterControllerComponent>(e);
-                                    if (auto charCtrl = cc.character.lock())
-                                    {
-                                        m_Physics3D->DestroyCharacterController(charCtrl);
-                                        cc.character.reset();
-                                    }
-                                }
-                                if (registry->any_of<RigidbodyComponent>(e))
-                                {
-                                    auto &rb = registry->get<RigidbodyComponent>(e);
-                                    if (auto dyn = rb.dynamicActor.lock())
-                                    {
-                                        m_Physics3D->DestroyDynamicBody(dyn);
-                                        rb.dynamicActor.reset();
-                                    }
-                                }
-
-                                if (!rc.runtimeRagdoll)
-                                    rc.runtimeRagdoll = CreateRef<RagdollInstance>();
-                                const uint64_t uuid = registry->any_of<IDComponent>(e)
-                                    ? static_cast<uint64_t>(registry->get<IDComponent>(e).uuid) : 0ULL;
-                                rc.runtimeRagdoll->Build(m_Physics3D, *skel, rc.boneConfigs, tr.world.GetMatrix(), smc.globalJointTransforms, uuid, rc.physicsLayer, rc.totalMass);
+                                m_Physics3D->DestroyCharacterController(charCtrl);
+                                cc.character.reset();
                             }
                         }
+                        if (registry->any_of<RigidbodyComponent>(e))
+                        {
+                            auto &rb = registry->get<RigidbodyComponent>(e);
+                            if (auto dyn = rb.dynamicActor.lock())
+                            {
+                                m_Physics3D->DestroyDynamicBody(dyn);
+                                rb.dynamicActor.reset();
+                            }
+                            if (auto st = rb.staticActor.lock())
+                            {
+                                m_Physics3D->DestroyStaticBody(st);
+                                rb.staticActor.reset();
+                            }
+                        }
+
+                        if (!rc.runtimeRagdoll)
+                            rc.runtimeRagdoll = CreateRef<RagdollInstance>();
+                        const uint64_t uuid = registry->any_of<IDComponent>(e)
+                            ? static_cast<uint64_t>(registry->get<IDComponent>(e).uuid) : 0ULL;
+                        const bool built = rc.runtimeRagdoll->Build(m_Physics3D, *skel, rc.boneConfigs, tr.world.GetMatrix(), smc.globalJointTransforms, uuid, rc.physicsLayer, rc.totalMass);
+                        if (!built)
+                        {
+                            LOG_WARN("[Ragdoll] Failed to build ragdoll instance for entity {}", uuid);
+                        }
+                        else
+                        {
+                            LOG_INFO("[Ragdoll] Built ragdoll for entity {} (pendingImpulse={})", uuid, rc.hasPendingImpulse);
+                            if (rc.hasPendingImpulse)
+                            {
+                                if (rc.pendingImpulseAtPosition)
+                                {
+                                    if (!rc.runtimeRagdoll->AddImpulseAtPosition(rc.pendingImpulse, rc.pendingImpulseWorldPos))
+                                        rc.runtimeRagdoll->AddImpulse(rc.pendingImpulse, -1);
+                                }
+                                else
+                                {
+                                    rc.runtimeRagdoll->AddImpulse(rc.pendingImpulse, rc.pendingImpulseJointIndex);
+                                }
+                                rc.hasPendingImpulse = false;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        LOG_WARN("[Ragdoll] Unable to resolve skeleton for ragdoll activation on entity {}",
+                            registry->any_of<IDComponent>(e) ? static_cast<uint64_t>(registry->get<IDComponent>(e).uuid) : 0ULL);
                     }
                     rc.runtimeWasActive = true;
                 }
@@ -1993,21 +2098,47 @@ namespace ignite
                 {
                     if (rc.runtimeRagdoll)
                         rc.runtimeRagdoll->Destroy();
+                    rc.hasPendingImpulse = false;
                     rc.runtimeWasActive = false;
+
+                    // Restore kinematic hit-collider capsule on nav agents after ragdoll recovery
+                    if (registry->all_of<NavAgentComponent, CapsuleColliderComponent, RigidbodyComponent>(e))
+                    {
+                        auto &rb = registry->get<RigidbodyComponent>(e);
+                        if (rb.dynamicActor.expired() && rb.staticActor.expired())
+                        {
+                            const auto &capsule = registry->get<CapsuleColliderComponent>(e);
+                            const float maxScale = glm::compMax(glm::abs(tr.world.scale));
+                            physics::CapsuleColliderDesc capDesc;
+                            capDesc.center = capsule.center * tr.world.scale;
+                            capDesc.radius = capsule.radius * maxScale;
+                            capDesc.halfHeight = glm::max(capsule.height * 0.5f - capsule.radius, 0.0f) * maxScale;
+                            if (Ref<physics::PhysicsCollider> col = m_Physics3D->CreateCapsuleCollider(capDesc))
+                            {
+                                physics::RigidBodyDesc rbDesc;
+                                rbDesc.bodyType = physics::BodyType::Kinematic;
+                                physics::PhysicsTransformData xform;
+                                xform.position = tr.world.translation;
+                                xform.rotation = tr.world.rotation;
+                                const uint64_t uuid = registry->any_of<IDComponent>(e)
+                                    ? static_cast<uint64_t>(registry->get<IDComponent>(e).uuid) : 0ULL;
+                                rb.bodyType = physics::BodyType::Kinematic;
+                                rb.dynamicActor = m_Physics3D->CreateDynamicBody(rbDesc, xform, uuid, col);
+                            }
+                        }
+                    }
                 }
 
-                if (rc.active && rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive() && smc.handle != AssetHandle(0) && m_AssetManager)
+                if (rc.active && rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive())
                 {
-                    if (Ref<SkeletalMesh> skm = m_AssetManager->GetAsset<SkeletalMesh>(smc.handle))
+                    rc.runtimeRagdoll->UpdateSettlement(deltaTime);
+                    if (Ref<Skeleton> skel = resolveSkeletonForRagdoll(smc))
                     {
-                        if (Ref<Skeleton> skel = m_AssetManager->GetAsset<Skeleton>(skm->GetSkeletonHandle()))
+                        rc.runtimeRagdoll->SyncToSkeleton(*skel, tr.world.GetMatrix(), smc.globalJointTransforms, smc.finalBoneTransforms, rc.blendWeight);
+                        const AABB ragAABB = rc.runtimeRagdoll->ComputeWorldAABB();
+                        if (glm::all(glm::isfinite(ragAABB.min)) && glm::all(glm::isfinite(ragAABB.max)))
                         {
-                            rc.runtimeRagdoll->SyncToSkeleton(*skel, tr.world.GetMatrix(), smc.globalJointTransforms, smc.finalBoneTransforms, rc.blendWeight);
-                            const AABB ragAABB = rc.runtimeRagdoll->ComputeWorldAABB();
-                            if (glm::all(glm::isfinite(ragAABB.min)) && glm::all(glm::isfinite(ragAABB.max)))
-                            {
-                                smc.worldAABB = ragAABB;
-                            }
+                            smc.worldAABB = ragAABB;
                         }
                     }
                 }
@@ -2041,6 +2172,9 @@ namespace ignite
             const uint64_t agentId = static_cast<uint64_t>(idComp.uuid);
             activeAgentIds.insert(agentId);
 
+            const auto *ragComp = registry->try_get<RagdollComponent>(e);
+            const bool ragActive = ragComp && ragComp->active;
+
             NavCrowdAgent desc;
             desc.id = agentId;
             desc.position = tr.local.translation;
@@ -2049,24 +2183,35 @@ namespace ignite
             desc.acceleration = ag.acceleration;
             desc.stoppingDistance = ag.stoppingDistance;
             desc.avoidanceWeight = ag.avoidanceWeight;
-            desc.active = true;
-            desc.updatePosition = !ag.useRootMotion;
+            desc.facingMode = ag.facingMode;
+            desc.faceTargetPos = ag.faceTargetPosition;
+            desc.angularSpeedDeg = ag.angularSpeed;
+            desc.active = !ragActive;
+            desc.updatePosition = !ag.useRootMotion && !ragActive;
 
             NavCrowdAgent *crowdAgent = m_NavCrowd.AddOrUpdateAgent(desc);
             if (crowdAgent)
             {
-                if (ag.useRootMotion)
+                if (ragActive)
                 {
                     m_NavCrowd.SyncAgentPosition(agentId, tr.local.translation, activeNavMesh);
-                }
-
-                if (!ag.hasTarget)
-                {
                     m_NavCrowd.ClearAgentTarget(agentId);
                 }
-                else if (!crowdAgent->hasTarget || glm::distance(crowdAgent->target, ag.targetPosition) > 0.05f)
+                else
                 {
-                    m_NavCrowd.SetAgentTarget(agentId, ag.targetPosition, activeNavMesh);
+                    if (ag.useRootMotion)
+                    {
+                        m_NavCrowd.SyncAgentPosition(agentId, tr.local.translation, activeNavMesh);
+                    }
+
+                    if (!ag.hasTarget)
+                    {
+                        m_NavCrowd.ClearAgentTarget(agentId);
+                    }
+                    else if (!crowdAgent->hasTarget || glm::distance(crowdAgent->target, ag.targetPosition) > 0.05f)
+                    {
+                        m_NavCrowd.SetAgentTarget(agentId, ag.targetPosition, activeNavMesh);
+                    }
                 }
             }
         }
@@ -2079,12 +2224,21 @@ namespace ignite
             const auto &idComp = agentView.get<IDComponent>(e);
             auto &tr = agentView.get<TransformComponent>(e);
             auto &ag = agentView.get<NavAgentComponent>(e);
+            const auto *ragComp = registry->try_get<RagdollComponent>(e);
+            if (ragComp && ragComp->active)
+            {
+                ag.runtimeVelocity = glm::vec3(0.0f);
+                ag.desiredVelocity = glm::vec3(0.0f);
+                continue;
+            }
             if (NavCrowdAgent *crowdAgent = m_NavCrowd.FindAgent(static_cast<uint64_t>(idComp.uuid)))
             {
                 ag.desiredVelocity = crowdAgent->desiredVelocity;
                 ag.currentPath = crowdAgent->path;
                 ag.pathCursor = crowdAgent->pathCursor;
                 ag.hasTarget = crowdAgent->hasTarget;
+                ag.wasStuck = crowdAgent->wasStuck;
+                ag.repathCount = crowdAgent->repathCount;
 
                 // Compute remaining distance along path
                 float remDist = 0.0f;
@@ -2101,12 +2255,23 @@ namespace ignite
                 }
                 ag.remainingDistance = remDist;
 
-                // Smoothly rotate toward desired steering direction
+                // Smoothly rotate toward desired facing direction (FaceVelocity vs FaceTarget)
                 if (ag.autoRotate)
                 {
-                    glm::vec3 steerDir(crowdAgent->desiredVelocity.x, 0.0f, crowdAgent->desiredVelocity.z);
-                    if (glm::length2(steerDir) <= 1e-4f)
-                        steerDir = glm::vec3(crowdAgent->velocity.x, 0.0f, crowdAgent->velocity.z);
+                    glm::vec3 steerDir(0.0f);
+                    if (ag.facingMode == NavFacingMode::FaceTarget)
+                    {
+                        steerDir = glm::vec3(
+                            ag.faceTargetPosition.x - tr.local.translation.x,
+                            0.0f,
+                            ag.faceTargetPosition.z - tr.local.translation.z);
+                    }
+                    else
+                    {
+                        steerDir = glm::vec3(crowdAgent->desiredVelocity.x, 0.0f, crowdAgent->desiredVelocity.z);
+                        if (glm::length2(steerDir) <= 1e-4f)
+                            steerDir = glm::vec3(crowdAgent->velocity.x, 0.0f, crowdAgent->velocity.z);
+                    }
                     if (glm::length(steerDir) > 0.05f)
                     {
                         const float targetYaw = std::atan2(steerDir.x, steerDir.z);
@@ -2162,9 +2327,22 @@ namespace ignite
                 }
 
                 tr.dirty = true;
-                if (idComp.parent == 0)
+                glm::mat4 parentWorld(1.0f);
+                if (idComp.parent != 0)
                 {
-                    UpdateTransformRecursive(Entity{ e, this }, glm::mat4(1.0f));
+                    Entity parentEnt = SceneManager::GetEntity(this, idComp.parent);
+                    if (parentEnt.IsValid())
+                        parentWorld = parentEnt.GetTransform().world.GetMatrix();
+                }
+                UpdateTransformRecursive(Entity{ e, this }, parentWorld);
+
+                if (auto *rb = registry->try_get<RigidbodyComponent>(e); rb && rb->bodyType == physics::BodyType::Kinematic)
+                {
+                    if (auto dynActor = rb->dynamicActor.lock())
+                    {
+                        dynActor->SetPosition(tr.world.translation, false);
+                        dynActor->SetRotation(tr.world.rotation, false);
+                    }
                 }
             }
         }
@@ -3105,6 +3283,13 @@ namespace ignite
                 runtime.transitionElapsed = smc.transitionElapsed;
                 runtime.blendSpaceSmoothedInput = smc.blendSpaceSmoothedInput;
                 runtime.blendSpaceVelocity = smc.blendSpaceVelocity;
+                runtime.layerElapsedTimes = smc.layerElapsedTimes;
+                runtime.activeMontageHandle = smc.activeMontageHandle;
+                runtime.montageElapsed = smc.montageElapsed;
+                runtime.montageBlendIn = smc.montageBlendIn;
+                runtime.montageBlendOut = smc.montageBlendOut;
+                runtime.montageWeight = smc.montageWeight;
+                runtime.montageLoop = smc.montageLoop;
 
                 if (animController->UpdateSkeleton(deltaTime, runtime, m_AssetManager))
                 {
@@ -3126,6 +3311,14 @@ namespace ignite
                     smc.transitionElapsed = runtime.transitionElapsed;
                     smc.blendSpaceSmoothedInput = runtime.blendSpaceSmoothedInput;
                     smc.blendSpaceVelocity = runtime.blendSpaceVelocity;
+                    smc.layerElapsedTimes = std::move(runtime.layerElapsedTimes);
+                    smc.activeMontageHandle = runtime.activeMontageHandle;
+                    smc.montageElapsed = runtime.montageElapsed;
+                    smc.montageBlendIn = runtime.montageBlendIn;
+                    smc.montageBlendOut = runtime.montageBlendOut;
+                    smc.montageWeight = runtime.montageWeight;
+                    smc.montageLoop = runtime.montageLoop;
+                    smc.triggeredMontageNotifies = std::move(runtime.triggeredMontageNotifies);
 
                     smc.hasLastRootMotion = runtime.hasRootMotion;
                     smc.lastRootMotionDelta = runtime.rootMotionDelta;
@@ -3148,57 +3341,48 @@ namespace ignite
                         tr.dirty = true;
                     }
 
-                    // Terrain / Physics Foot Placement Two-Bone IK
-                    if (smc.footIK.enabled && m_Physics3D && smc.footIK.weight > 0.001f && !smc.globalJointTransforms.empty())
+                    // Reusable Runtime Foot IK (with damped pelvis adjustment) & Look-At IK pass
+                    const auto *ragComp = registry->try_get<RagdollComponent>(ent);
+                    const bool skipIKForFullRagdoll = ragComp && ragComp->active && ragComp->blendWeight > 0.95f;
+                    if (!skipIKForFullRagdoll && (smc.footIK.enabled || smc.lookAtIK.enabled) && !smc.globalJointTransforms.empty())
                     {
                         if (Ref<SkeletalMesh> skm = m_AssetManager->GetAsset<SkeletalMesh>(smc.handle))
                         {
                             if (Ref<Skeleton> skel = m_AssetManager->GetAsset<Skeleton>(skm->GetSkeletonHandle()))
                             {
-                                auto findJointBySubstr = [&](int32_t currentIdx, std::initializer_list<const char *> names) -> int32_t
-                                {
-                                    if (currentIdx >= 0 && currentIdx < static_cast<int32_t>(skel->joints.size()))
-                                        return currentIdx;
-                                    for (const auto &j : skel->joints)
-                                    {
-                                        for (const char *n : names)
-                                        {
-                                            if (j.name.find(n) != std::string::npos)
-                                                return j.id;
-                                        }
-                                    }
-                                    return -1;
-                                };
-                                const int32_t lHip = findJointBySubstr(smc.footIK.leftHipJoint, { "LeftUpLeg", "LeftThigh" });
-                                const int32_t lKnee = findJointBySubstr(smc.footIK.leftKneeJoint, { "LeftLeg", "LeftShin" });
-                                const int32_t lFoot = findJointBySubstr(smc.footIK.leftFootJoint, { "LeftFoot" });
-                                const int32_t rHip = findJointBySubstr(smc.footIK.rightHipJoint, { "RightUpLeg", "RightThigh" });
-                                const int32_t rKnee = findJointBySubstr(smc.footIK.rightKneeJoint, { "RightLeg", "RightShin" });
-                                const int32_t rFoot = findJointBySubstr(smc.footIK.rightFootJoint, { "RightFoot" });
-
                                 const glm::mat4 worldMat = tr.world.GetMatrix();
-                                const glm::mat4 invWorldMat = glm::inverse(worldMat);
-
-                                auto solveFoot = [&](int32_t hipIdx, int32_t kneeIdx, int32_t footIdx)
+                                if (smc.footIK.enabled && m_Physics3D && smc.footIK.weight > 0.001f)
                                 {
-                                    if (hipIdx < 0 || kneeIdx < 0 || footIdx < 0 || footIdx >= static_cast<int32_t>(smc.globalJointTransforms.size()))
-                                        return;
-                                    const glm::vec3 footModelPos = glm::vec3(smc.globalJointTransforms[footIdx][3]);
-                                    const glm::vec3 footWorldPos = glm::vec3(worldMat * glm::vec4(footModelPos, 1.0f));
-                                    Ray ray(footWorldPos + glm::vec3(0.0f, smc.footIK.raycastUpOffset, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f));
-                                    RaycastHit hit;
-                                    if (m_Physics3D->Raycast(ray, hit, smc.footIK.raycastDistance))
+                                    const uint64_t selfUuid = registry->any_of<IDComponent>(ent)
+                                        ? static_cast<uint64_t>(registry->get<IDComponent>(ent).uuid) : 0ULL;
+                                    IKRaycastFn rayFn = [this, selfUuid](const glm::vec3 &origin, const glm::vec3 &dir, float maxDist, glm::vec3 &outHitPt, glm::vec3 &outHitN) -> bool
                                     {
-                                        const glm::vec3 targetWorld = hit.hitPoint + glm::vec3(0.0f, smc.footIK.footHeightOffset, 0.0f);
-                                        const glm::vec3 targetModel = glm::vec3(invWorldMat * glm::vec4(targetWorld, 1.0f));
-                                        const glm::vec3 kneeModel = glm::vec3(smc.globalJointTransforms[kneeIdx][3]);
-                                        const glm::vec3 poleModel = kneeModel + glm::vec3(0.0f, 0.0f, 0.5f);
-                                        IKSolver::ApplyTwoBoneIKToPose(smc.globalJointTransforms, hipIdx, kneeIdx, footIdx, targetModel, poleModel, smc.footIK.weight);
-                                    }
-                                };
+                                        Ray ray(origin, dir);
+                                        RaycastHit hit;
+                                        if (!m_Physics3D->Raycast(ray, hit, maxDist))
+                                            return false;
+                                        if (selfUuid != 0 && hit.userData == selfUuid)
+                                            return false;
+                                        outHitPt = hit.hitPoint;
+                                        outHitN = hit.hitNormal;
+                                        return true;
+                                    };
+                                    IKSolver::ApplyFootAndPelvisIK(*skel, smc.footIK, smc.runtimeIKState, worldMat, smc.globalJointTransforms, deltaTime, rayFn);
+                                }
+                                else
+                                {
+                                    smc.runtimeIKState.leftFootHit = false;
+                                    smc.runtimeIKState.rightFootHit = false;
+                                }
 
-                                solveFoot(lHip, lKnee, lFoot);
-                                solveFoot(rHip, rKnee, rFoot);
+                                if (smc.lookAtIK.enabled && smc.lookAtIK.weight > 0.001f)
+                                {
+                                    IKSolver::ApplyLookAtIK(*skel, smc.lookAtIK, smc.runtimeIKState, worldMat, smc.globalJointTransforms);
+                                }
+                                else
+                                {
+                                    smc.runtimeIKState.lookAtActive = false;
+                                }
 
                                 smc.finalBoneTransforms.resize(skel->joints.size());
                                 for (size_t i = 0; i < skel->joints.size() && i < smc.globalJointTransforms.size(); ++i)

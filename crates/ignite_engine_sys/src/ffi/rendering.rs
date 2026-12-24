@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
-use crate::types::{IgniteGIStatus, IgniteRenderSettings, IgniteRenderStats};
+use crate::types::{IgniteAIDebugFlags, IgniteGIStatus, IgniteRenderSettings, IgniteRenderStats};
 use std::ffi::{c_char, c_int};
 
 unsafe extern "C" {
@@ -18,6 +18,15 @@ unsafe extern "C" {
         show_physics_collider: bool,
         show_entity_names: bool,
     ) -> bool;
+
+    /// Reads flat AI/Animation/Ragdoll debug overlay flags.
+    pub fn Ignite_AIDebug_GetFlags(out_flags: *mut IgniteAIDebugFlags) -> bool;
+
+    /// Writes flat AI/Animation/Ragdoll debug overlay flags.
+    pub fn Ignite_AIDebug_SetFlags(flags: *const IgniteAIDebugFlags) -> bool;
+
+    /// Triggers a named Tactical Bot Gym action (`spawn_wave`, `radial_impulse`, `reset_scene`).
+    pub fn Ignite_Gym_TriggerAction(action_name: *const c_char) -> bool;
 
     /// Loads game settings into the editor.
     pub fn Ignite_GameSettings_Load() -> bool;

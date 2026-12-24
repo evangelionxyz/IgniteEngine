@@ -13,6 +13,12 @@
 
 namespace ignite
 {
+    enum class NavFacingMode : uint8_t
+    {
+        FaceVelocity = 0,
+        FaceTarget = 1
+    };
+
     struct NavCrowdAgent
     {
         uint64_t id = 0;
@@ -28,6 +34,22 @@ namespace ignite
         bool hasTarget = false;
         bool active = true;
         bool updatePosition = true;
+
+        // Facing mode & angular turn speed
+        NavFacingMode facingMode = NavFacingMode::FaceVelocity;
+        glm::vec3 faceTargetPos = glm::vec3(0.0f);
+        float angularSpeedDeg = 360.0f;
+        float currentYaw = 0.0f;
+
+        // Stuck detection & automatic repath
+        float stuckCheckWindow = 1.25f;
+        float stuckMinProgress = 0.25f;
+        float stuckTimer = 0.0f;
+        glm::vec3 stuckAnchorPos = glm::vec3(0.0f);
+        bool stuckInitialized = false;
+        bool wasStuck = false;
+        uint32_t repathCount = 0;
+        uint64_t lastNavRevision = 0;
 
         std::vector<glm::vec3> path;
         size_t pathCursor = 0;

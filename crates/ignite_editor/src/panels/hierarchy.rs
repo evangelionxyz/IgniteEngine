@@ -248,13 +248,31 @@ impl HierarchyPanel {
         }
         let native_selection: HashSet<u64> = selected_uuids.iter().copied().collect();
         let selection_anchor = self.engine.borrow().selection_anchor();
+        // The tree's own click handler syncs `primary_selected` before the next render, so a
+        // mismatch here means the selection changed elsewhere (e.g. picked in the viewport).
+        let mut reveal_target: Option<u64> = None;
         {
             let mut st = self.tree_state.borrow_mut();
             if st.selected != native_selection {
                 st.selected = native_selection;
                 st.anchor_selected = selection_anchor.or(selected_uuid);
             }
-            st.primary_selected = selected_uuid.filter(|uid| st.selected.contains(uid));
+            let new_primary = selected_uuid.filter(|uid| st.selected.contains(uid));
+            if new_primary.is_some() && new_primary != st.primary_selected {
+                reveal_target = new_primary;
+            }
+            st.primary_selected = new_primary;
+        }
+
+        // Expand collapsed ancestors so the selected row exists in the flattened list.
+        if let Some(target) = reveal_target {
+            let mut path = Vec::new();
+            if collect_ancestors(hierarchy, target, &mut path) {
+                let mut st = self.tree_state.borrow_mut();
+                for ancestor in path {
+                    st.collapsed.remove(&ancestor);
+                }
+            }
         }
 
         let search_ent = self.ensure_search(cx);
@@ -274,6 +292,14 @@ impl HierarchyPanel {
                 &mut flat,
                 &mut meta_map,
             );
+        }
+        if let Some(target) = reveal_target {
+            if let Some(index) = flat.iter().position(|row| row.id == target) {
+                self.tree_state
+                    .borrow()
+                    .scroll_handle
+                    .scroll_to_item(index, gpui::ScrollStrategy::Center);
+            }
         }
         let selection_order = hierarchy_entity_order(hierarchy);
         let order_select = selection_order.clone();
@@ -781,6 +807,21 @@ fn entity_icon_and_tint(node: &HierarchyNodeJson) -> (Icon, u32) {
     } else {
         (Icon::Layers, TEXT_SECONDARY)
     }
+}
+
+/// Collects the ids of every ancestor of `target` (excluding itself). Returns false if not found.
+fn collect_ancestors(nodes: &[HierarchyNodeJson], target: u64, path: &mut Vec<u64>) -> bool {
+    for node in nodes {
+        if node.raw_id == target {
+            return true;
+        }
+        path.push(node.raw_id);
+        if collect_ancestors(&node.children, target, path) {
+            return true;
+        }
+        path.pop();
+    }
+    false
 }
 
 fn node_matches_filter(node: &HierarchyNodeJson, query: &str) -> bool {

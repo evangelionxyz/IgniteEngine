@@ -889,8 +889,11 @@ namespace ignite
                     }
                     else
                     {
+                        glm::quat targetRot = glm::normalize(sampled.rotation);
+                        if (glm::dot(runtime.localPoses[j].rotation, targetRot) < 0.0f)
+                            targetRot = -targetRot;
                         runtime.localPoses[j].translation = glm::mix(runtime.localPoses[j].translation, sampled.translation, w);
-                        runtime.localPoses[j].rotation = glm::normalize(glm::slerp(runtime.localPoses[j].rotation, glm::normalize(sampled.rotation), w));
+                        runtime.localPoses[j].rotation = glm::normalize(glm::slerp(runtime.localPoses[j].rotation, targetRot, w));
                         runtime.localPoses[j].scale = glm::mix(runtime.localPoses[j].scale, sampled.scale, w);
                     }
                 }
@@ -949,8 +952,11 @@ namespace ignite
                                     continue;
                                 const Transform &bindPose = skeleton->joints[j].defaultTransform;
                                 const Transform sampled = chIt->second.Calculate(mTicks, bindPose);
+                                glm::quat targetRot = glm::normalize(sampled.rotation);
+                                if (glm::dot(runtime.localPoses[j].rotation, targetRot) < 0.0f)
+                                    targetRot = -targetRot;
                                 runtime.localPoses[j].translation = glm::mix(runtime.localPoses[j].translation, sampled.translation, fadeW);
-                                runtime.localPoses[j].rotation = glm::normalize(glm::slerp(runtime.localPoses[j].rotation, glm::normalize(sampled.rotation), fadeW));
+                                runtime.localPoses[j].rotation = glm::normalize(glm::slerp(runtime.localPoses[j].rotation, targetRot, fadeW));
                                 runtime.localPoses[j].scale = glm::mix(runtime.localPoses[j].scale, sampled.scale, fadeW);
                             }
                         }

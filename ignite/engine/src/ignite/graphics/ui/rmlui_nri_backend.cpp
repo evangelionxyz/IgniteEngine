@@ -344,7 +344,7 @@ namespace ignite
         if (Rml::GetRenderInterface() == this)
             Rml::SetRenderInterface(nullptr);
 
-        DestroyUniformBuffer();
+        DestroyAllUniformBuffers();
         m_LayerPool.clear();
         m_SavedLayerRTs.clear();
         m_Geometries.clear();
@@ -357,54 +357,64 @@ namespace ignite
         s_RmlUiBindingSetCache.clear();
     }
 
-    void RmlUiRenderInterface::DestroyUniformBuffer()
+    void RmlUiRenderInterface::DestroyUniformBuffer(FrameBufferSlot &slot)
     {
         auto *dm = DeviceManager::GetInstance();
-        if (m_UniformSRV)
+        if (slot.uniformSRV)
         {
             if (dm)
             {
-                dm->GetCoreInterface().DestroyDescriptor(m_UniformSRV);
+                dm->GetCoreInterface().DestroyDescriptor(slot.uniformSRV);
             }
-            m_UniformSRV = nullptr;
+            slot.uniformSRV = nullptr;
         }
-        if (m_UniformBuffer)
+        if (slot.uniformBuffer)
         {
             if (dm)
             {
                 const auto &nri = dm->GetCoreInterface();
-                if (m_UniformMapped)
+                if (slot.uniformMapped)
                 {
-                    nri.UnmapBuffer(*m_UniformBuffer);
-                    m_UniformMapped = nullptr;
+                    nri.UnmapBuffer(*slot.uniformBuffer);
+                    slot.uniformMapped = nullptr;
                 }
-                nri.DestroyBuffer(m_UniformBuffer);
+                nri.DestroyBuffer(slot.uniformBuffer);
             }
-            m_UniformBuffer = nullptr;
+            slot.uniformBuffer = nullptr;
         }
-        m_UniformBufferCapacity = 0;
+        slot.uniformBufferCapacity = 0;
         s_RmlUiBindingSetCache.clear();
+    }
+
+    void RmlUiRenderInterface::DestroyAllUniformBuffers()
+    {
+        for (auto &slot : m_FrameSlots)
+        {
+            DestroyUniformBuffer(slot);
+        }
     }
 
     void RmlUiRenderInterface::EnsureBuffers(size_t vertexCount, size_t indexCount, size_t uniformCount)
     {
-        if (vertexCount > m_VertexBufferCapacity)
+        FrameBufferSlot &slot = m_FrameSlots[m_CurrentSlot];
+
+        if (vertexCount > slot.vertexBufferCapacity)
         {
-            const size_t newCap = std::max(vertexCount, m_VertexBufferCapacity > 0 ? m_VertexBufferCapacity * 2 : size_t(4096));
-            m_VertexBuffer = VertexBuffer::Create(newCap * sizeof(VertexRmlUi));
-            m_VertexBufferCapacity = newCap;
+            const size_t newCap = std::max(vertexCount, slot.vertexBufferCapacity > 0 ? slot.vertexBufferCapacity * 2 : size_t(4096));
+            slot.vertexBuffer = VertexBuffer::Create(newCap * sizeof(VertexRmlUi));
+            slot.vertexBufferCapacity = newCap;
         }
 
-        if (indexCount > m_IndexBufferCapacity)
+        if (indexCount > slot.indexBufferCapacity)
         {
-            const size_t newCap = std::max(indexCount, m_IndexBufferCapacity > 0 ? m_IndexBufferCapacity * 2 : size_t(8192));
-            m_IndexBuffer = IndexBuffer::Create(newCap * sizeof(uint32_t));
-            m_IndexBufferCapacity = newCap;
+            const size_t newCap = std::max(indexCount, slot.indexBufferCapacity > 0 ? slot.indexBufferCapacity * 2 : size_t(8192));
+            slot.indexBuffer = IndexBuffer::Create(newCap * sizeof(uint32_t));
+            slot.indexBufferCapacity = newCap;
         }
 
-        if (uniformCount > m_UniformBufferCapacity)
+        if (uniformCount > slot.uniformBufferCapacity)
         {
-            DestroyUniformBuffer();
+            DestroyUniformBuffer(slot);
             const size_t newCap = std::max(uniformCount, size_t(256));
             const size_t byteSize = newCap * sizeof(RmlDrawUniform);
 
@@ -418,20 +428,20 @@ namespace ignite
                 bufDesc.usage = nri::BufferUsageBits::SHADER_RESOURCE;
                 bufDesc.structureStride = sizeof(RmlDrawUniform);
 
-                nri::Result res = nri.CreateCommittedBuffer(*device, nri::MemoryLocation::HOST_UPLOAD, 1.0f, bufDesc, m_UniformBuffer);
-                if (res == nri::Result::SUCCESS && m_UniformBuffer)
+                nri::Result res = nri.CreateCommittedBuffer(*device, nri::MemoryLocation::HOST_UPLOAD, 1.0f, bufDesc, slot.uniformBuffer);
+                if (res == nri::Result::SUCCESS && slot.uniformBuffer)
                 {
-                    nri.SetDebugName(m_UniformBuffer, "[RmlUi] DrawUniformBuffer");
-                    m_UniformMapped = static_cast<uint8_t *>(nri.MapBuffer(*m_UniformBuffer, 0, byteSize));
+                    nri.SetDebugName(slot.uniformBuffer, "[RmlUi] DrawUniformBuffer");
+                    slot.uniformMapped = static_cast<uint8_t *>(nri.MapBuffer(*slot.uniformBuffer, 0, byteSize));
 
                     nri::BufferViewDesc viewDesc = {};
-                    viewDesc.buffer = m_UniformBuffer;
+                    viewDesc.buffer = slot.uniformBuffer;
                     viewDesc.type = nri::BufferView::STRUCTURED_BUFFER;
                     viewDesc.offset = 0;
                     viewDesc.size = byteSize;
                     viewDesc.structureStride = sizeof(RmlDrawUniform);
-                    nri.CreateBufferView(viewDesc, m_UniformSRV);
-                    m_UniformBufferCapacity = newCap;
+                    nri.CreateBufferView(viewDesc, slot.uniformSRV);
+                    slot.uniformBufferCapacity = newCap;
                 }
             }
         }
@@ -588,6 +598,7 @@ namespace ignite
 
     void RmlUiRenderInterface::BeginFrame(nri::CommandBuffer *cmd, RenderTarget *framebuffer, const glm::mat4 &projection, const glm::mat4 &view)
     {
+        m_CurrentSlot = (m_CurrentSlot + 1u) % kFrameSlots;
         m_Cmd = cmd;
         m_Framebuffer = framebuffer;
         m_FramebufferWidth = framebuffer ? std::max(1u, framebuffer->GetWidth()) : 1u;
@@ -626,19 +637,33 @@ namespace ignite
             std::max<size_t>(1, m_FrameIndices.size()),
             std::max<size_t>(1, m_FrameUniforms.size()));
 
-        if (!m_UniformSRV)
+        FrameBufferSlot &slot = m_FrameSlots[m_CurrentSlot];
+        if (!slot.uniformSRV)
         {
             m_Cmd = nullptr;
             m_Framebuffer = nullptr;
             return;
         }
 
+        static bool s_LoggedFirstDraw = false;
+        if (!s_LoggedFirstDraw)
+        {
+            LOG_INFO("[RmlUi] First EndFrame draw: cmds={}, verts={}, indices={}, uniforms={}, slot={}, fb={}x{}",
+                m_FrameCommands.size(), m_FrameVertices.size(), m_FrameIndices.size(), m_FrameUniforms.size(),
+                m_CurrentSlot, m_FramebufferWidth, m_FramebufferHeight);
+            s_LoggedFirstDraw = true;
+        }
+
+        // Ensure newly generated RmlUi font/glyph/image textures are written into the
+        // bindless descriptor set before recording draws that sample them.
+        BindlessSystem::FlushPendingWrites();
+
         if (!m_FrameVertices.empty())
-            m_VertexBuffer->SetData(Buffer(m_FrameVertices.data(), m_FrameVertices.size() * sizeof(VertexRmlUi)));
+            slot.vertexBuffer->SetData(Buffer(m_FrameVertices.data(), m_FrameVertices.size() * sizeof(VertexRmlUi)));
         if (!m_FrameIndices.empty())
-            m_IndexBuffer->SetData(Buffer(m_FrameIndices.data(), m_FrameIndices.size() * sizeof(uint32_t)));
-        if (!m_FrameUniforms.empty() && m_UniformMapped)
-            std::memcpy(m_UniformMapped, m_FrameUniforms.data(), m_FrameUniforms.size() * sizeof(RmlDrawUniform));
+            slot.indexBuffer->SetData(Buffer(m_FrameIndices.data(), m_FrameIndices.size() * sizeof(uint32_t)));
+        if (!m_FrameUniforms.empty() && slot.uniformMapped)
+            std::memcpy(slot.uniformMapped, m_FrameUniforms.data(), m_FrameUniforms.size() * sizeof(RmlDrawUniform));
 
         auto &nri = DeviceManager::GetInstance()->GetNRI();
 
@@ -650,11 +675,11 @@ namespace ignite
         auto bindVertexIndexBuffers = [&]()
         {
             nri::VertexBufferDesc vbDesc = {};
-            vbDesc.buffer = m_VertexBuffer->GetHandle();
+            vbDesc.buffer = slot.vertexBuffer->GetHandle();
             vbDesc.offset = 0;
             vbDesc.stride = sizeof(VertexRmlUi);
             nri.CmdSetVertexBuffers(*m_Cmd, 0, &vbDesc, 1);
-            nri.CmdSetIndexBuffer(*m_Cmd, *m_IndexBuffer->GetHandle(), 0, nri::IndexType::UINT32);
+            nri.CmdSetIndexBuffer(*m_Cmd, *slot.indexBuffer->GetHandle(), 0, nri::IndexType::UINT32);
         };
 
         auto switchTarget = [&](RenderTarget *target)
@@ -766,7 +791,7 @@ namespace ignite
                 nri.CmdSetScissors(*m_Cmd, &fullRect, 1);
 
                 Ref<GraphicsPipeline> gp = GetRmlUiPipelineForFB(dstRT, RmlShaderProgram::Passthrough, RmlPipelineBlend::Replace, RmlStencilMode::Off);
-                Ref<BindingSet> bindingSet = GetRmlUiBindingSet(gp->GetPipelineLayout(), m_UniformSRV);
+                Ref<BindingSet> bindingSet = GetRmlUiBindingSet(gp->GetPipelineLayout(), slot.uniformSRV);
 
                 nri.CmdSetPipelineLayout(*m_Cmd, nri::BindPoint::GRAPHICS, *gp->GetPipelineLayout());
                 nri.CmdSetPipeline(*m_Cmd, *gp->GetHandle());
@@ -844,7 +869,7 @@ namespace ignite
                 boundLayout = gp->GetPipelineLayout();
                 nri.CmdSetPipelineLayout(*m_Cmd, nri::BindPoint::GRAPHICS, *boundLayout);
 
-                Ref<BindingSet> bindingSet = GetRmlUiBindingSet(boundLayout, m_UniformSRV);
+                Ref<BindingSet> bindingSet = GetRmlUiBindingSet(boundLayout, slot.uniformSRV);
                 nri::SetDescriptorSetDesc set0Desc = {};
                 set0Desc.setIndex = 0;
                 set0Desc.descriptorSet = bindingSet->GetHandle();
@@ -1036,10 +1061,10 @@ namespace ignite
         createInfo.height = static_cast<uint32_t>(source_dimensions.y);
         createInfo.mipLevels = 1;
         createInfo.format = nri::Format::RGBA8_UNORM;
-        createInfo.initialAccess = nri::AccessBits::SHADER_RESOURCE;
-        createInfo.initialLayout = nri::Layout::SHADER_RESOURCE;
-        createInfo.initialStages = nri::StageBits::ALL;
-        createInfo.keepInitialState = true;
+        createInfo.initialAccess = nri::AccessBits::NONE;
+        createInfo.initialLayout = nri::Layout::UNDEFINED;
+        createInfo.initialStages = nri::StageBits::NONE;
+        createInfo.keepInitialState = false;
         createInfo.bindless = true;
         createInfo.samplerLinearFiltering = true;
 

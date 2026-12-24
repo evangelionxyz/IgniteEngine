@@ -1443,6 +1443,28 @@ pub fn render_extended_component_body(
         "NavMesh" => {
             let built = j.get("isBuilt").and_then(|v| v.as_bool()).unwrap_or(false);
             let nodes = j.get("nodeCount").and_then(|v| v.as_u64()).unwrap_or(0);
+            let layer_mask = j
+                .get("layerMask")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0xFFFF_FFFF) as u32;
+            let proj_settings = engine.borrow().project_settings_json();
+            let phys = proj_settings.get("physics").cloned().unwrap_or_default();
+            let layer_count = phys
+                .get("layerCount")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(16) as usize;
+            let layer_names: Vec<String> = phys
+                .get("layerNames")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .map(|x| x.as_str().unwrap_or("Layer").to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let shown_layers = layer_count.clamp(1, 32);
+            let sf_all = set_field.clone();
+            let sf_none = set_field.clone();
             div()
                 .flex()
                 .flex_col()
@@ -1477,6 +1499,108 @@ pub fn render_extended_component_body(
                 .child(flt("agentHeight", "Agent Height", 0.25, 0.5, 10.0))
                 .child(flt("maxSlopeDegrees", "Max Slope (deg)", 5.0, 5.0, 85.0))
                 .child(flt("maxStepHeight", "Max Step Height", 0.1, 0.05, 5.0))
+                .child(sw("staticOnly", "Static Only"))
+                .child(sw("skipSensors", "Skip Sensors"))
+                .child(sw("includeWithoutRigidbody", "Include Without Rigidbody"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(font_xs())
+                                .child(div().text_color(c(TEXT_MUTED)).child("Bake Layers"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            ui_button(
+                                                ElementId::Name(format!("{uuid}-nm-all").into()),
+                                                "All",
+                                                ButtonVariant::Ghost,
+                                                ButtonSize::Xs,
+                                                None,
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                sf_all(
+                                                    serde_json::json!({ "layerMask": 0xFFFF_FFFFu32 }),
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                        .child(
+                                            ui_button(
+                                                ElementId::Name(format!("{uuid}-nm-none").into()),
+                                                "None",
+                                                ButtonVariant::Ghost,
+                                                ButtonSize::Xs,
+                                                None,
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                sf_none(
+                                                    serde_json::json!({ "layerMask": 0u32 }),
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .children((0..shown_layers).map(|i| {
+                                    let name = layer_names
+                                        .get(i)
+                                        .cloned()
+                                        .unwrap_or_else(|| format!("L{i}"));
+                                    let active = (layer_mask & (1u32 << i)) != 0;
+                                    let next_mask = if active {
+                                        layer_mask & !(1u32 << i)
+                                    } else {
+                                        layer_mask | (1u32 << i)
+                                    };
+                                    let sf_l = set_field.clone();
+                                    div()
+                                        .id(ElementId::Name(format!("{uuid}-nm-l-{i}").into()))
+                                        .h(px(20.0))
+                                        .px_1p5()
+                                        .rounded(px(RADIUS_SM))
+                                        .bg(c(if active {
+                                            crate::ui::theme::PRIMARY_BG
+                                        } else {
+                                            BTN_BG
+                                        }))
+                                        .border_1()
+                                        .border_color(c(BORDER))
+                                        .hover(|s| s.border_color(c(TEXT_SECONDARY)))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .cursor_pointer()
+                                        .text_size(font_xs())
+                                        .text_color(c(if active {
+                                            crate::ui::theme::PRIMARY_FG
+                                        } else {
+                                            TEXT_SECONDARY
+                                        }))
+                                        .on_click(move |_, _, cx| {
+                                            sf_l(
+                                                serde_json::json!({ "layerMask": next_mask }),
+                                                cx,
+                                            );
+                                        })
+                                        .child(format!("{i}: {name}"))
+                                })),
+                        ),
+                )
                 .child(v3("boundsMin", "Bounds Min", 1.0))
                 .child(v3("boundsMax", "Bounds Max", 1.0))
                 .into_any_element()

@@ -152,6 +152,11 @@ impl SceneRendererPanel {
         let show_names = rs.showEntityNames != 0;
         let show_gi = rs.showGIProbes != 0;
         let show_nav = rs.showNavMesh != 0;
+        let (ai_flags, time_scale) = {
+            let eng = self.engine.borrow();
+            (eng.ai_debug_flags(), eng.scene_time_scale())
+        };
+        let is_slow_mo = time_scale < 0.5;
 
         let eng_s = self.engine.clone();
         let make_toggle = |id: &'static str, lbl: &'static str, key: &'static str, val: bool| {
@@ -184,6 +189,34 @@ impl SceneRendererPanel {
                     notify_editor_views(EditorViewKind::SceneRenderer, cx);
                 }))
         };
+
+        let eng_ai = self.engine.clone();
+        let make_ai_toggle = |id: &'static str,
+                              lbl: &'static str,
+                              val: bool,
+                              mutate: fn(&mut ignite_engine_sys::IgniteAIDebugFlags, bool)| {
+            let eng = eng_ai.clone();
+            div()
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child(lbl)
+                .child(ui_switch(id, val, move |_, cx| {
+                    let mut f = eng.borrow().ai_debug_flags();
+                    mutate(&mut f, !val);
+                    eng.borrow().set_ai_debug_flags(&f);
+                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                    notify_editor_views(EditorViewKind::Viewport, cx);
+                }))
+        };
+
+        let eng_wave = self.engine.clone();
+        let eng_imp = self.engine.clone();
+        let eng_slow = self.engine.clone();
+        let eng_reset = self.engine.clone();
 
         div()
             .flex()
@@ -316,6 +349,124 @@ impl SceneRendererPanel {
                         "showNavMesh",
                         show_nav,
                     ))
+                    .child(make_ai_toggle(
+                        "sr-ai-crowd",
+                        "Crowd Velocity Vectors",
+                        ai_flags.showCrowdVelocities != 0,
+                        |f, v| f.showCrowdVelocities = u8::from(v),
+                    ))
+                    .child(make_ai_toggle(
+                        "sr-ai-bt",
+                        "Active BT Node Labels",
+                        ai_flags.showBTLabels != 0,
+                        |f, v| f.showBTLabels = u8::from(v),
+                    ))
+                    .child(make_ai_toggle(
+                        "sr-ai-perc",
+                        "Perception Cones",
+                        ai_flags.showPerceptionCones != 0,
+                        |f, v| f.showPerceptionCones = u8::from(v),
+                    ))
+                    .child(make_ai_toggle(
+                        "sr-ai-ik",
+                        "IK Targets",
+                        ai_flags.showIKTargets != 0,
+                        |f, v| f.showIKTargets = u8::from(v),
+                    ))
+                    .child(make_ai_toggle(
+                        "sr-ai-rag",
+                        "Ragdoll Colliders",
+                        ai_flags.showRagdollColliders != 0,
+                        |f, v| f.showRagdollColliders = u8::from(v),
+                    ))
+                    .into_any_element(),
+            ))
+            // Tactical Bot Gym simulation controls reused inside Scene Renderer panel.
+            .child(collapsible_card(
+                "sr-card-gym-controls",
+                "Tactical Bot Gym",
+                Icon::Activity,
+                STATUS_WARNING,
+                false,
+                false,
+                |_, _| {},
+                None,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        ui_button(
+                            "sr-gym-spawn-wave",
+                            "Spawn 10-Bot Wave",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Xs,
+                            Some(Icon::Plus),
+                        )
+                        .w_full()
+                        .on_click(move |_, _, cx| {
+                            let _ = eng_wave.borrow().gym_trigger_action("spawn_wave");
+                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                        }),
+                    )
+                    .child(
+                        ui_button(
+                            "sr-gym-radial-imp",
+                            "Trigger Radial Impulse",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Xs,
+                            Some(Icon::Zap),
+                        )
+                        .w_full()
+                        .on_click(move |_, _, cx| {
+                            let _ = eng_imp.borrow().gym_trigger_action("radial_impulse");
+                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                ui_button(
+                                    "sr-gym-slow-mo",
+                                    if is_slow_mo {
+                                        "Slow-Mo: ON (0.2x)"
+                                    } else {
+                                        "Slow-Mo (0.2x)"
+                                    },
+                                    if is_slow_mo {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    ButtonSize::Xs,
+                                    Some(Icon::Activity),
+                                )
+                                .flex_1()
+                                .on_click(move |_, _, cx| {
+                                    let next = if is_slow_mo { 1.0 } else { 0.2 };
+                                    let _ = eng_slow.borrow().set_scene_time_scale(next);
+                                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    notify_editor_views(EditorViewKind::Viewport, cx);
+                                }),
+                            )
+                            .child(
+                                ui_button(
+                                    "sr-gym-reset-scene",
+                                    "Reset Scene",
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Xs,
+                                    Some(Icon::RefreshCw),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let _ = eng_reset.borrow().gym_trigger_action("reset_scene");
+                                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    notify_editor_views(EditorViewKind::Viewport, cx);
+                                }),
+                            ),
+                    )
                     .into_any_element(),
             ))
             .into_any_element()

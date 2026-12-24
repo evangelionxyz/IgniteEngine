@@ -82,11 +82,11 @@ namespace ignite
             // 1. Create global descriptor pool (bindless set is allocated first at heap offset 0)
             // Keep samplerMaxNum <= 2048 for D3D12 shader-visible sampler heap compatibility.
             nri::DescriptorPoolDesc poolDesc = {};
-            poolDesc.descriptorSetMaxNum = 4096;
+            poolDesc.descriptorSetMaxNum = 8192;
             poolDesc.mutableMaxNum = s_UseMutable ? s_Capacity : 0u;
-            poolDesc.samplerMaxNum = 1024;
-            poolDesc.constantBufferMaxNum = 8192;
-            poolDesc.textureMaxNum = s_UseMutable ? 8192u : (8192u + s_Capacity);
+            poolDesc.samplerMaxNum = 2048;
+            poolDesc.constantBufferMaxNum = 16384;
+            poolDesc.textureMaxNum = s_UseMutable ? 16384u : (16384u + s_Capacity);
             poolDesc.storageTextureMaxNum = 2048;
             poolDesc.bufferMaxNum = 2048;
             poolDesc.storageBufferMaxNum = 2048;

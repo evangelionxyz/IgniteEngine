@@ -8,10 +8,12 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace ignite
 {
+    class Skeleton;
     struct TwoBoneIKResult
     {
         glm::vec3 solvedMidPos = glm::vec3(0.0f);
@@ -35,8 +37,40 @@ namespace ignite
         float raycastUpOffset = 0.5f;
         float raycastDistance = 1.5f;
         float maxPelvisOffset = 0.45f;
+        float pelvisDamping = 12.0f;
+        glm::vec3 kneePoleLocalOffset = glm::vec3(0.0f, 0.0f, 0.5f);
         float weight = 1.0f;
     };
+
+    struct LookAtIKConfig
+    {
+        bool enabled = false;
+        int32_t headJoint = -1;
+        int32_t neckJoint = -1;
+        int32_t spineJoint = -1;
+        glm::vec3 targetWorldPos = glm::vec3(0.0f);
+        glm::vec3 localForwardAxis = glm::vec3(0.0f, 0.0f, 1.0f);
+        float maxAngleDegrees = 65.0f;
+        float weight = 0.0f;
+        float headWeight = 0.65f;
+        float spineWeight = 0.35f;
+    };
+
+    struct RuntimeIKState
+    {
+        float smoothedPelvisOffsetY = 0.0f;
+        glm::vec3 leftFootRayStartWorld = glm::vec3(0.0f);
+        glm::vec3 leftFootTargetWorld = glm::vec3(0.0f);
+        bool leftFootHit = false;
+        glm::vec3 rightFootRayStartWorld = glm::vec3(0.0f);
+        glm::vec3 rightFootTargetWorld = glm::vec3(0.0f);
+        bool rightFootHit = false;
+        glm::vec3 lookAtHeadWorld = glm::vec3(0.0f);
+        glm::vec3 lookAtTargetWorld = glm::vec3(0.0f);
+        bool lookAtActive = false;
+    };
+
+    using IKRaycastFn = std::function<bool(const glm::vec3 &origin, const glm::vec3 &dir, float maxDist, glm::vec3 &outHitPoint, glm::vec3 &outHitNormal)>;
 
     class IGN_API IKSolver
     {
@@ -78,6 +112,24 @@ namespace ignite
             const glm::vec3 &targetModelPos,
             const glm::vec3 &poleModelPos,
             float weight = 1.0f);
+
+        // Runtime Foot IK pass with damped pelvis height adjustment on stairs/ramps
+        static void ApplyFootAndPelvisIK(
+            const Skeleton &skeleton,
+            const FootIKConfig &config,
+            RuntimeIKState &state,
+            const glm::mat4 &entityWorldMatrix,
+            std::vector<glm::mat4> &inOutGlobalPoses,
+            float deltaTime,
+            const IKRaycastFn &raycastFn);
+
+        // Runtime Look-At IK pass distributing rotation across spine/head and propagating to descendants
+        static void ApplyLookAtIK(
+            const Skeleton &skeleton,
+            const LookAtIKConfig &config,
+            RuntimeIKState &state,
+            const glm::mat4 &entityWorldMatrix,
+            std::vector<glm::mat4> &inOutGlobalPoses);
     };
 }
 

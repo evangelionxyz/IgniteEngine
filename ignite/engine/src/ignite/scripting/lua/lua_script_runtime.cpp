@@ -50,6 +50,16 @@ namespace ignite::lua
         }
         m_WatchedFiles.clear();
 
+        if (m_Scene && m_Scene->registry)
+        {
+            for (entt::entity e : m_Scene->registry->view<BehaviorTreeComponent>())
+            {
+                auto &btc = m_Scene->registry->get<BehaviorTreeComponent>(e);
+                if (btc.runner)
+                    btc.runner->SetRoot(nullptr);
+            }
+        }
+
         if (m_VM && m_VM->IsInitialized())
         {
             for (auto &[id, instance] : m_Instances)

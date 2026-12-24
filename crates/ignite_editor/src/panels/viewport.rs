@@ -1492,11 +1492,9 @@ fn classify_viewport_drop(
     if lower.ends_with(".ixprefab") {
         return Some(("prefab", "Drop to Place Prefab"));
     }
-    if lower.ends_with(".ixmesh")
-        || lower.ends_with(".fbx")
-        || lower.ends_with(".gltf")
-        || lower.ends_with(".glb")
-        || lower.ends_with(".obj")
+    if lower.ends_with(".mesh")
+        || lower.ends_with(".skmesh")
+        || lower.ends_with(".ixmesh")
     {
         return Some(("mesh", "Drop to Place Mesh"));
     }

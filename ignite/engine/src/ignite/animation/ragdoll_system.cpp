@@ -461,12 +461,28 @@ namespace ignite
                 entry.localColliderOffset = scaledOffset;
                 entry.worldColliderHalfExtents = scaledHalfExtents;
                 entry.body = body;
+                const std::string lowerName = ToLowerCopy(skeleton.joints[static_cast<size_t>(jIdx)].name);
+                if (m_HipsBodyIndex < 0 && ContainsAny(lowerName, { "hips", "pelvis" }))
+                {
+                    m_HipsBodyIndex = static_cast<int32_t>(m_Bodies.size());
+                    const glm::vec3 entityForward = glm::normalize(entityRot * glm::vec3(0.0f, 0.0f, 1.0f));
+                    m_HipsLocalForward = glm::normalize(glm::inverse(worldRot) * entityForward);
+                }
                 m_Bodies.push_back(std::move(entry));
 
                 jointToBody[jIdx] = body;
                 jointToTransform[jIdx] = { worldPos, worldRot, glm::vec3(1.0f) };
             }
         }
+
+        if (m_HipsBodyIndex < 0 && !m_Bodies.empty())
+        {
+            m_HipsBodyIndex = 0;
+            const glm::quat hipsRot = glm::normalize(m_Bodies[0].body->GetRotation());
+            const glm::vec3 entityForward = glm::normalize(entityRot * glm::vec3(0.0f, 0.0f, 1.0f));
+            m_HipsLocalForward = glm::normalize(glm::inverse(hipsRot) * entityForward);
+        }
+        m_SettledTimer = 0.0f;
 
         // Link child ragdoll bones to nearest simulated ancestor via SwingTwist joints aligned along the bone
         for (const RagdollBoneConfig &cfg : resolvedBones)
@@ -533,6 +549,9 @@ namespace ignite
         m_Bodies.clear();
         m_BindLocalTransforms.clear();
         m_TopoOrder.clear();
+        m_HipsBodyIndex = -1;
+        m_HipsLocalForward = glm::vec3(0.0f, 0.0f, 1.0f);
+        m_SettledTimer = 0.0f;
         m_Physics = nullptr;
     }
 
@@ -548,6 +567,18 @@ namespace ignite
 
         const size_t jointCount = skeleton.joints.size();
         const float w = glm::clamp(blendWeight, 0.0f, 1.0f);
+
+        // At weight 0, return pure animated pose without touching simulated bones.
+        if (w <= 0.0001f)
+        {
+            if (inOutGlobalPoses.size() == jointCount)
+            {
+                outFinalTransforms.resize(jointCount);
+                for (size_t i = 0; i < jointCount; ++i)
+                    outFinalTransforms[i] = inOutGlobalPoses[i] * skeleton.joints[i].inverseBindPose;
+            }
+            return;
+        }
 
         const std::vector<int32_t> localTopo = m_TopoOrder.empty() ? ComputeTopologicalOrder(skeleton) : m_TopoOrder;
 
@@ -655,6 +686,118 @@ namespace ignite
                     break;
             }
         }
+    }
+
+    int32_t RagdollInstance::FindNearestJointIndex(const glm::vec3 &worldPos) const
+    {
+        if (m_Bodies.empty())
+            return -1;
+
+        int32_t bestJoint = -1;
+        float bestDistSq = std::numeric_limits<float>::infinity();
+        for (const auto &entry : m_Bodies)
+        {
+            if (!entry.body)
+                continue;
+            const glm::quat rot = glm::normalize(entry.body->GetRotation());
+            const glm::vec3 center = entry.body->GetPosition() + rot * entry.localColliderOffset;
+            const glm::vec3 d = center - worldPos;
+            const float distSq = glm::dot(d, d);
+            if (distSq < bestDistSq)
+            {
+                bestDistSq = distSq;
+                bestJoint = entry.jointIndex;
+            }
+        }
+        return bestJoint;
+    }
+
+    bool RagdollInstance::AddImpulseAtPosition(const glm::vec3 &impulse, const glm::vec3 &worldPos)
+    {
+        const int32_t nearestJoint = FindNearestJointIndex(worldPos);
+        if (nearestJoint < 0)
+            return false;
+
+        for (auto &entry : m_Bodies)
+        {
+            if (entry.body && entry.jointIndex == nearestJoint)
+            {
+                entry.body->AddImpulseAtPosition(impulse, worldPos);
+                m_SettledTimer = 0.0f;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    glm::mat4 RagdollInstance::GetHipsWorldTransform() const
+    {
+        if (m_Bodies.empty())
+            return glm::mat4(1.0f);
+
+        const int32_t idx = (m_HipsBodyIndex >= 0 && m_HipsBodyIndex < static_cast<int32_t>(m_Bodies.size())) ? m_HipsBodyIndex : 0;
+        const auto &entry = m_Bodies[static_cast<size_t>(idx)];
+        if (!entry.body)
+            return glm::mat4(1.0f);
+
+        const glm::vec3 pos = entry.body->GetPosition();
+        const glm::quat rot = glm::normalize(entry.body->GetRotation());
+        return glm::translate(glm::mat4(1.0f), pos) * glm::toMat4(rot);
+    }
+
+    glm::vec3 RagdollInstance::GetHipsWorldPosition() const
+    {
+        return glm::vec3(GetHipsWorldTransform()[3]);
+    }
+
+    float RagdollInstance::GetAverageSpeed() const
+    {
+        if (m_Bodies.empty())
+            return 0.0f;
+
+        float total = 0.0f;
+        size_t count = 0;
+        for (const auto &entry : m_Bodies)
+        {
+            if (!entry.body)
+                continue;
+            total += glm::length(entry.body->GetLinearVelocity());
+            ++count;
+        }
+        return count > 0 ? (total / static_cast<float>(count)) : 0.0f;
+    }
+
+    void RagdollInstance::UpdateSettlement(float deltaTime, float speedThreshold)
+    {
+        if (m_Bodies.empty())
+        {
+            m_SettledTimer = 0.0f;
+            return;
+        }
+        if (GetAverageSpeed() <= speedThreshold)
+            m_SettledTimer += std::max(0.0f, deltaTime);
+        else
+            m_SettledTimer = 0.0f;
+    }
+
+    bool RagdollInstance::IsSettled(float speedThreshold, float settledTime) const
+    {
+        return IsActive() && GetAverageSpeed() <= speedThreshold && m_SettledTimer >= settledTime;
+    }
+
+    bool RagdollInstance::IsFaceUp() const
+    {
+        if (m_Bodies.empty())
+            return true;
+
+        const int32_t idx = (m_HipsBodyIndex >= 0 && m_HipsBodyIndex < static_cast<int32_t>(m_Bodies.size())) ? m_HipsBodyIndex : 0;
+        const auto &entry = m_Bodies[static_cast<size_t>(idx)];
+        if (!entry.body)
+            return true;
+
+        const glm::quat hipsWorldRot = glm::normalize(entry.body->GetRotation());
+        const glm::vec3 worldForward = hipsWorldRot * m_HipsLocalForward;
+        return glm::dot(worldForward, glm::vec3(0.0f, 1.0f, 0.0f)) > 0.0f;
     }
 
     AABB RagdollInstance::ComputeWorldAABB() const

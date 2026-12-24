@@ -13,26 +13,13 @@ cbuffer                  SpotLightBuffer   : register(b7, space0) { } // unused 
 cbuffer                  GIBuffer          : register(b8, space0) { } // unused in VS
 StructuredBuffer<ReflectionProbeGPU> g_ReflectionProbes : register(t9, space0); // unused in VS
 
-PixelVertexInput main(VertexMesh input, uint instanceID : SV_InstanceID)
+float4 main(VertexMesh input, uint instanceID : SV_InstanceID) : SV_Position
 {
-    PixelVertexInput pixelInput;
-
     // Resolve per-instance object index via the instance index buffer
     const uint objectIndex = g_InstanceIndices[g_Push.baseInstanceOffset + instanceID];
 
     float4 worldPosition = mul(g_ObjectBuffer[objectIndex].transformMatrix, float4(input.position, 1.0f));
 
-    pixelInput.normal = input.normal;
-    pixelInput.tangent = input.tangent;
-    pixelInput.bitangent = input.bitangent;
-    pixelInput.worldPos = worldPosition.xyz;
-    pixelInput.uv = input.uv;
-    pixelInput.color = input.color;
-    pixelInput.objectID = g_ObjectBuffer[objectIndex].objectID;
-    pixelInput.receiveShadow = g_ObjectBuffer[objectIndex].receiveShadow;
-
     const int cascadeIdx = clamp(csm.cascadeIndex, 0, 3);
-    pixelInput.position = mul(csm.lightViewProjection[cascadeIdx], worldPosition);
-
-    return pixelInput;
+    return mul(csm.lightViewProjection[cascadeIdx], worldPosition);
 }

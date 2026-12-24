@@ -47,21 +47,14 @@ float4 SkinPosition(VertexMeshAnim input, uint objectIndex)
     return skinned;
 }
 
-PixelVertexInput main(VertexMeshAnim input)
+ShadowPixelInput main(VertexMeshAnim input)
 {
-    PixelVertexInput pixelInput;
+    ShadowPixelInput output;
     const uint objectIndex = g_Push.baseInstanceOffset;
     float4 localPosition = SkinPosition(input, objectIndex);
     float4 worldPosition = mul(g_ObjectBuffer[objectIndex].transformMatrix, localPosition);
 
-    pixelInput.normal = input.normal;
-    pixelInput.tangent = input.tangent;
-    pixelInput.bitangent = input.bitangent;
-    pixelInput.worldPos = worldPosition.xyz;
-    pixelInput.uv = input.uv;
-    pixelInput.color = input.color;
-    pixelInput.objectID = g_ObjectBuffer[objectIndex].objectID;
-    pixelInput.receiveShadow = g_ObjectBuffer[objectIndex].receiveShadow;
-    pixelInput.position = mul(mul(camera.projection, camera.view), worldPosition);
-    return pixelInput;
+    output.worldPos = worldPosition.xyz;
+    output.position = mul(mul(camera.projection, camera.view), worldPosition);
+    return output;
 }

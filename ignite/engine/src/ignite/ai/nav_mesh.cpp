@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <queue>
+#include <random>
 
 namespace ignite
 {
@@ -16,8 +17,11 @@ namespace ignite
     {
         m_Nodes.clear();
         m_CellToNode.clear();
+        m_DynamicBlockCount.clear();
+        m_DynamicObstacles.clear();
         m_GridW = 0;
         m_GridH = 0;
+        ++m_TopologyRevision;
     }
 
     static bool PointInTriangle2D(const glm::vec2 &p, const glm::vec2 &a, const glm::vec2 &b, const glm::vec2 &c, float &u, float &v, float &w)
@@ -247,6 +251,8 @@ namespace ignite
 
         m_CellToNode.assign(totalCells, -1);
         m_Nodes.clear();
+        m_DynamicBlockCount.clear();
+        m_DynamicObstacles.clear();
 
         for (int32_t gz = 0; gz < m_GridH; ++gz)
         {
@@ -268,40 +274,121 @@ namespace ignite
             }
         }
 
+        m_DynamicBlockCount.assign(m_Nodes.size(), 0);
+        RebuildLinksInRegion(0, 0, m_GridW - 1, m_GridH - 1);
+        ++m_TopologyRevision;
+    }
+
+    void NavMesh::RebuildLinksInRegion(int32_t gx0, int32_t gz0, int32_t gx1, int32_t gz1)
+    {
+        if (m_Nodes.empty() || m_GridW <= 0 || m_GridH <= 0)
+            return;
+
+        const int32_t x0 = std::clamp(gx0, 0, m_GridW - 1);
+        const int32_t z0 = std::clamp(gz0, 0, m_GridH - 1);
+        const int32_t x1 = std::clamp(gx1, 0, m_GridW - 1);
+        const int32_t z1 = std::clamp(gz1, 0, m_GridH - 1);
+
         constexpr int32_t kDirs[8][2] = {
             { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
             { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 }
         };
 
+        for (int32_t gz = z0; gz <= z1; ++gz)
+        {
+            for (int32_t gx = x0; gx <= x1; ++gx)
+            {
+                const int32_t nodeIdx = m_CellToNode[static_cast<size_t>(gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(gx)];
+                if (nodeIdx < 0)
+                    continue;
+
+                NavNode &n = m_Nodes[static_cast<size_t>(nodeIdx)];
+                n.neighbors.clear();
+                n.neighborCosts.clear();
+                if (!n.walkable)
+                    continue;
+
+                for (const auto &d : kDirs)
+                {
+                    const int32_t nx = n.gx + d[0];
+                    const int32_t nz = n.gz + d[1];
+                    if (nx < 0 || nx >= m_GridW || nz < 0 || nz >= m_GridH)
+                        continue;
+
+                    const int32_t neighborIdx = m_CellToNode[static_cast<size_t>(nz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(nx)];
+                    if (neighborIdx < 0 || !m_Nodes[static_cast<size_t>(neighborIdx)].walkable)
+                        continue;
+
+                    // Prevent corner-cutting on diagonals
+                    if (d[0] != 0 && d[1] != 0)
+                    {
+                        const int32_t c1 = m_CellToNode[static_cast<size_t>(n.gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(nx)];
+                        const int32_t c2 = m_CellToNode[static_cast<size_t>(nz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(n.gx)];
+                        if (c1 < 0 || c2 < 0 || !m_Nodes[static_cast<size_t>(c1)].walkable || !m_Nodes[static_cast<size_t>(c2)].walkable)
+                            continue;
+                    }
+
+                    const NavNode &nb = m_Nodes[static_cast<size_t>(neighborIdx)];
+                    if (std::abs(nb.center.y - n.center.y) > m_Settings.maxStepHeight)
+                        continue;
+
+                    n.neighbors.push_back(neighborIdx);
+                    n.neighborCosts.push_back(glm::length(nb.center - n.center));
+                }
+            }
+        }
+
+        // Compute connected components and prune tiny isolated islands (e.g., tops of pillars/bumpers/walls)
+        std::vector<size_t> compSizes;
+        for (size_t i = 0; i < m_Nodes.size(); ++i)
+            m_Nodes[i].componentId = -1;
+
+        std::queue<int32_t> bfs;
         for (size_t i = 0; i < m_Nodes.size(); ++i)
         {
-            NavNode &n = m_Nodes[i];
-            for (const auto &d : kDirs)
+            if (!m_Nodes[i].walkable || m_Nodes[i].componentId >= 0)
+                continue;
+            const int32_t compId = static_cast<int32_t>(compSizes.size());
+            size_t count = 0;
+            m_Nodes[i].componentId = compId;
+            bfs.push(static_cast<int32_t>(i));
+            while (!bfs.empty())
             {
-                const int32_t nx = n.gx + d[0];
-                const int32_t nz = n.gz + d[1];
-                if (nx < 0 || nx >= m_GridW || nz < 0 || nz >= m_GridH)
-                    continue;
-
-                const int32_t neighborIdx = m_CellToNode[static_cast<size_t>(nz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(nx)];
-                if (neighborIdx < 0)
-                    continue;
-
-                // Prevent corner-cutting on diagonals
-                if (d[0] != 0 && d[1] != 0)
+                const int32_t cur = bfs.front();
+                bfs.pop();
+                ++count;
+                for (int32_t nb : m_Nodes[static_cast<size_t>(cur)].neighbors)
                 {
-                    const int32_t c1 = m_CellToNode[static_cast<size_t>(n.gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(nx)];
-                    const int32_t c2 = m_CellToNode[static_cast<size_t>(nz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(n.gx)];
-                    if (c1 < 0 || c2 < 0)
-                        continue;
+                    if (nb >= 0 && m_Nodes[static_cast<size_t>(nb)].walkable && m_Nodes[static_cast<size_t>(nb)].componentId < 0)
+                    {
+                        m_Nodes[static_cast<size_t>(nb)].componentId = compId;
+                        bfs.push(nb);
+                    }
                 }
+            }
+            compSizes.push_back(count);
+        }
 
-                const NavNode &nb = m_Nodes[static_cast<size_t>(neighborIdx)];
-                if (std::abs(nb.center.y - n.center.y) > m_Settings.maxStepHeight)
+        size_t maxCompSize = 0;
+        for (size_t sz : compSizes)
+            maxCompSize = std::max(maxCompSize, sz);
+
+        if (maxCompSize >= 64)
+        {
+            for (size_t i = 0; i < m_Nodes.size(); ++i)
+            {
+                NavNode &n = m_Nodes[i];
+                if (!n.walkable || n.componentId < 0)
                     continue;
-
-                n.neighbors.push_back(neighborIdx);
-                n.neighborCosts.push_back(glm::length(nb.center - n.center));
+                if (compSizes[static_cast<size_t>(n.componentId)] < 24)
+                {
+                    n.walkable = false;
+                    n.neighbors.clear();
+                    n.neighborCosts.clear();
+                    const size_t cellIdx = static_cast<size_t>(n.gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(n.gx);
+                    if (cellIdx < m_CellToNode.size())
+                        m_CellToNode[cellIdx] = -1;
+                }
             }
         }
     }
@@ -329,7 +416,7 @@ namespace ignite
             for (int32_t gx = x0; gx <= x1; ++gx)
             {
                 const int32_t nodeIdx = m_CellToNode[static_cast<size_t>(gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(gx)];
-                if (nodeIdx < 0)
+                if (nodeIdx < 0 || !m_Nodes[static_cast<size_t>(nodeIdx)].walkable)
                     continue;
                 const glm::vec3 diff = m_Nodes[static_cast<size_t>(nodeIdx)].center - worldPos;
                 const float d2 = glm::dot(diff, diff);
@@ -363,7 +450,7 @@ namespace ignite
             return false;
 
         const int32_t nodeIdx = m_CellToNode[static_cast<size_t>(gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(gx)];
-        if (nodeIdx < 0)
+        if (nodeIdx < 0 || !m_Nodes[static_cast<size_t>(nodeIdx)].walkable)
             return false;
 
         outHeight = m_Nodes[static_cast<size_t>(nodeIdx)].center.y;
@@ -401,7 +488,7 @@ namespace ignite
             if (x0 < 0 || x0 >= m_GridW || z0 < 0 || z0 >= m_GridH)
                 return false;
             const int32_t cur = m_CellToNode[static_cast<size_t>(z0) * static_cast<size_t>(m_GridW) + static_cast<size_t>(x0)];
-            if (cur < 0)
+            if (cur < 0 || !m_Nodes[static_cast<size_t>(cur)].walkable)
                 return false;
             const float curY = m_Nodes[static_cast<size_t>(cur)].center.y;
             if (std::abs(curY - prevY) > m_Settings.maxStepHeight)
@@ -424,7 +511,7 @@ namespace ignite
                     return false;
                 const int32_t c1 = m_CellToNode[static_cast<size_t>(prevZ) * static_cast<size_t>(m_GridW) + static_cast<size_t>(x0)];
                 const int32_t c2 = m_CellToNode[static_cast<size_t>(z0) * static_cast<size_t>(m_GridW) + static_cast<size_t>(prevX)];
-                if (c1 < 0 || c2 < 0)
+                if (c1 < 0 || c2 < 0 || !m_Nodes[static_cast<size_t>(c1)].walkable || !m_Nodes[static_cast<size_t>(c2)].walkable)
                     return false;
             }
         }
@@ -479,7 +566,7 @@ namespace ignite
             for (size_t i = 0; i < node.neighbors.size(); ++i)
             {
                 const int32_t nb = node.neighbors[i];
-                if (closed[static_cast<size_t>(nb)])
+                if (closed[static_cast<size_t>(nb)] || !m_Nodes[static_cast<size_t>(nb)].walkable)
                     continue;
 
                 const float tentativeG = curG + node.neighborCosts[i];
@@ -534,12 +621,399 @@ namespace ignite
         return true;
     }
 
+    void NavMesh::ApplyObstacleDelta(const NavDynamicObstacle &obs, int delta)
+    {
+        if (m_Nodes.empty() || m_GridW <= 0 || m_GridH <= 0 || delta == 0)
+            return;
+
+        if (m_DynamicBlockCount.size() != m_Nodes.size())
+            m_DynamicBlockCount.assign(m_Nodes.size(), 0);
+
+        const float cellSize = std::max(0.1f, m_Settings.cellSize);
+        const float pad = std::max(0.0f, m_Settings.agentRadius * 0.5f);
+
+        float minX, maxX, minZ, maxZ;
+        if (obs.isCircle)
+        {
+            const float r = std::max(0.0f, obs.radius) + pad;
+            minX = obs.center.x - r;
+            maxX = obs.center.x + r;
+            minZ = obs.center.z - r;
+            maxZ = obs.center.z + r;
+        }
+        else
+        {
+            minX = std::min(obs.minBounds.x, obs.maxBounds.x) - pad;
+            maxX = std::max(obs.minBounds.x, obs.maxBounds.x) + pad;
+            minZ = std::min(obs.minBounds.z, obs.maxBounds.z) - pad;
+            maxZ = std::max(obs.minBounds.z, obs.maxBounds.z) + pad;
+        }
+
+        const int32_t gx0 = std::clamp(static_cast<int32_t>(std::floor((minX - m_Settings.boundsMin.x) / cellSize)), 0, m_GridW - 1);
+        const int32_t gx1 = std::clamp(static_cast<int32_t>(std::floor((maxX - m_Settings.boundsMin.x) / cellSize)), 0, m_GridW - 1);
+        const int32_t gz0 = std::clamp(static_cast<int32_t>(std::floor((minZ - m_Settings.boundsMin.z) / cellSize)), 0, m_GridH - 1);
+        const int32_t gz1 = std::clamp(static_cast<int32_t>(std::floor((maxZ - m_Settings.boundsMin.z) / cellSize)), 0, m_GridH - 1);
+
+        const float rSq = obs.isCircle ? ((std::max(0.0f, obs.radius) + pad) * (std::max(0.0f, obs.radius) + pad)) : 0.0f;
+
+        for (int32_t gz = gz0; gz <= gz1; ++gz)
+        {
+            for (int32_t gx = gx0; gx <= gx1; ++gx)
+            {
+                const int32_t nodeIdx = m_CellToNode[static_cast<size_t>(gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(gx)];
+                if (nodeIdx < 0)
+                    continue;
+
+                const NavNode &n = m_Nodes[static_cast<size_t>(nodeIdx)];
+                if (obs.isCircle)
+                {
+                    const float dx = n.center.x - obs.center.x;
+                    const float dz = n.center.z - obs.center.z;
+                    if (dx * dx + dz * dz > rSq)
+                        continue;
+                }
+                else
+                {
+                    const float minY = std::min(obs.minBounds.y, obs.maxBounds.y) - m_Settings.agentHeight * 0.5f;
+                    const float maxY = std::max(obs.minBounds.y, obs.maxBounds.y) + m_Settings.maxStepHeight;
+                    if (n.center.y < minY || n.center.y > maxY)
+                        continue;
+                }
+
+                uint16_t &cnt = m_DynamicBlockCount[static_cast<size_t>(nodeIdx)];
+                if (delta > 0)
+                {
+                    if (cnt < std::numeric_limits<uint16_t>::max())
+                        cnt += static_cast<uint16_t>(delta);
+                }
+                else
+                {
+                    const uint16_t dec = static_cast<uint16_t>(-delta);
+                    cnt = (cnt > dec) ? (cnt - dec) : 0;
+                }
+                m_Nodes[static_cast<size_t>(nodeIdx)].walkable = (cnt == 0);
+            }
+        }
+
+        RebuildLinksInRegion(gx0 - 1, gz0 - 1, gx1 + 1, gz1 + 1);
+        ++m_TopologyRevision;
+    }
+
+    uint32_t NavMesh::AddDynamicObstacleAABB(const glm::vec3 &minBounds, const glm::vec3 &maxBounds)
+    {
+        NavDynamicObstacle obs;
+        obs.id = m_NextObstacleId++;
+        obs.isCircle = false;
+        obs.minBounds = minBounds;
+        obs.maxBounds = maxBounds;
+        ApplyObstacleDelta(obs, +1);
+        m_DynamicObstacles.push_back(obs);
+        return obs.id;
+    }
+
+    uint32_t NavMesh::AddDynamicObstacleCircle(const glm::vec3 &center, float radius)
+    {
+        NavDynamicObstacle obs;
+        obs.id = m_NextObstacleId++;
+        obs.isCircle = true;
+        obs.center = center;
+        obs.radius = std::max(0.0f, radius);
+        ApplyObstacleDelta(obs, +1);
+        m_DynamicObstacles.push_back(obs);
+        return obs.id;
+    }
+
+    bool NavMesh::UpdateDynamicObstacleAABB(uint32_t id, const glm::vec3 &minBounds, const glm::vec3 &maxBounds)
+    {
+        for (auto &obs : m_DynamicObstacles)
+        {
+            if (obs.id == id)
+            {
+                ApplyObstacleDelta(obs, -1);
+                obs.isCircle = false;
+                obs.minBounds = minBounds;
+                obs.maxBounds = maxBounds;
+                ApplyObstacleDelta(obs, +1);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool NavMesh::UpdateDynamicObstacleCircle(uint32_t id, const glm::vec3 &center, float radius)
+    {
+        for (auto &obs : m_DynamicObstacles)
+        {
+            if (obs.id == id)
+            {
+                ApplyObstacleDelta(obs, -1);
+                obs.isCircle = true;
+                obs.center = center;
+                obs.radius = std::max(0.0f, radius);
+                ApplyObstacleDelta(obs, +1);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool NavMesh::RemoveDynamicObstacle(uint32_t id)
+    {
+        for (auto it = m_DynamicObstacles.begin(); it != m_DynamicObstacles.end(); ++it)
+        {
+            if (it->id == id)
+            {
+                ApplyObstacleDelta(*it, -1);
+                m_DynamicObstacles.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void NavMesh::ClearDynamicObstacles()
+    {
+        if (m_DynamicObstacles.empty())
+            return;
+        for (const auto &obs : m_DynamicObstacles)
+            ApplyObstacleDelta(obs, -1);
+        m_DynamicObstacles.clear();
+    }
+
+    bool NavMesh::Raycast2D(const glm::vec3 &start, const glm::vec3 &end, glm::vec3 &outHitPos) const
+    {
+        if (m_Nodes.empty() || m_GridW <= 0 || m_GridH <= 0)
+            return false;
+
+        const float cellSize = std::max(0.1f, m_Settings.cellSize);
+        int32_t x0 = static_cast<int32_t>(std::floor((start.x - m_Settings.boundsMin.x) / cellSize));
+        int32_t z0 = static_cast<int32_t>(std::floor((start.z - m_Settings.boundsMin.z) / cellSize));
+        const int32_t x1 = static_cast<int32_t>(std::floor((end.x - m_Settings.boundsMin.x) / cellSize));
+        const int32_t z1 = static_cast<int32_t>(std::floor((end.z - m_Settings.boundsMin.z) / cellSize));
+
+        const int32_t dx = std::abs(x1 - x0);
+        const int32_t dz = std::abs(z1 - z0);
+        const int32_t sx = x0 < x1 ? 1 : -1;
+        const int32_t sz = z0 < z1 ? 1 : -1;
+        int32_t err = dx - dz;
+        const int32_t maxSteps = dx + dz + 2;
+        const float totalLen = std::max(1e-4f, glm::length(glm::vec2(end.x - start.x, end.z - start.z)));
+
+        float prevY = start.y;
+        bool hasPrevWalkable = false;
+
+        for (int32_t step = 0; step < maxSteps; ++step)
+        {
+            const float cellWorldX = m_Settings.boundsMin.x + (static_cast<float>(x0) + 0.5f) * cellSize;
+            const float cellWorldZ = m_Settings.boundsMin.z + (static_cast<float>(z0) + 0.5f) * cellSize;
+            const float t = std::clamp(glm::length(glm::vec2(cellWorldX - start.x, cellWorldZ - start.z)) / totalLen, 0.0f, 1.0f);
+
+            if (x0 < 0 || x0 >= m_GridW || z0 < 0 || z0 >= m_GridH)
+            {
+                outHitPos = glm::mix(start, end, t);
+                return true;
+            }
+
+            const int32_t nodeIdx = m_CellToNode[static_cast<size_t>(z0) * static_cast<size_t>(m_GridW) + static_cast<size_t>(x0)];
+            if (nodeIdx < 0 || !m_Nodes[static_cast<size_t>(nodeIdx)].walkable)
+            {
+                outHitPos = glm::vec3(cellWorldX, glm::mix(start.y, end.y, t), cellWorldZ);
+                return true;
+            }
+
+            const float curY = m_Nodes[static_cast<size_t>(nodeIdx)].center.y;
+            if (hasPrevWalkable && std::abs(curY - prevY) > m_Settings.maxStepHeight)
+            {
+                outHitPos = glm::vec3(cellWorldX, curY, cellWorldZ);
+                return true;
+            }
+            prevY = curY;
+            hasPrevWalkable = true;
+
+            if (x0 == x1 && z0 == z1)
+                return false;
+
+            const int32_t prevX = x0;
+            const int32_t prevZ = z0;
+            const int32_t e2 = 2 * err;
+            if (e2 > -dz) { err -= dz; x0 += sx; }
+            if (e2 < dx)  { err += dx; z0 += sz; }
+
+            if (x0 != prevX && z0 != prevZ && x0 >= 0 && x0 < m_GridW && z0 >= 0 && z0 < m_GridH)
+            {
+                const int32_t c1 = m_CellToNode[static_cast<size_t>(prevZ) * static_cast<size_t>(m_GridW) + static_cast<size_t>(x0)];
+                const int32_t c2 = m_CellToNode[static_cast<size_t>(z0) * static_cast<size_t>(m_GridW) + static_cast<size_t>(prevX)];
+                if (c1 < 0 || c2 < 0 || !m_Nodes[static_cast<size_t>(c1)].walkable || !m_Nodes[static_cast<size_t>(c2)].walkable)
+                {
+                    outHitPos = glm::vec3(
+                        m_Settings.boundsMin.x + (static_cast<float>(x0) + 0.5f) * cellSize,
+                        prevY,
+                        m_Settings.boundsMin.z + (static_cast<float>(z0) + 0.5f) * cellSize);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool NavMesh::FindRandomPointInRadius(const glm::vec3 &center, float radius, glm::vec3 &outPoint, uint32_t *rngState) const
+    {
+        if (m_Nodes.empty() || radius <= 0.0f)
+            return false;
+
+        const float cellSize = std::max(0.1f, m_Settings.cellSize);
+        const float rSq = radius * radius;
+        const int32_t gx0 = std::clamp(static_cast<int32_t>(std::floor((center.x - radius - m_Settings.boundsMin.x) / cellSize)), 0, m_GridW - 1);
+        const int32_t gx1 = std::clamp(static_cast<int32_t>(std::floor((center.x + radius - m_Settings.boundsMin.x) / cellSize)), 0, m_GridW - 1);
+        const int32_t gz0 = std::clamp(static_cast<int32_t>(std::floor((center.z - radius - m_Settings.boundsMin.z) / cellSize)), 0, m_GridH - 1);
+        const int32_t gz1 = std::clamp(static_cast<int32_t>(std::floor((center.z + radius - m_Settings.boundsMin.z) / cellSize)), 0, m_GridH - 1);
+
+        const int32_t startNode = FindNearestNode(center, std::max(2.0f, radius));
+        const int32_t startComp = (startNode >= 0) ? m_Nodes[static_cast<size_t>(startNode)].componentId : -1;
+
+        std::vector<int32_t> candidates;
+        candidates.reserve(64);
+        for (int32_t gz = gz0; gz <= gz1; ++gz)
+        {
+            for (int32_t gx = gx0; gx <= gx1; ++gx)
+            {
+                const int32_t nodeIdx = m_CellToNode[static_cast<size_t>(gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(gx)];
+                if (nodeIdx < 0 || !m_Nodes[static_cast<size_t>(nodeIdx)].walkable)
+                    continue;
+                const NavNode &node = m_Nodes[static_cast<size_t>(nodeIdx)];
+                if (startComp >= 0 && node.componentId != startComp)
+                    continue;
+                const glm::vec3 &p = node.center;
+                const float dx = p.x - center.x;
+                const float dz = p.z - center.z;
+                if (dx * dx + dz * dz <= rSq)
+                    candidates.push_back(nodeIdx);
+            }
+        }
+
+        if (candidates.empty())
+            return false;
+
+        uint32_t rVal = 0;
+        if (rngState)
+        {
+            uint32_t s = (*rngState == 0) ? 0x9E3779B9u : *rngState;
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            *rngState = s;
+            rVal = s;
+        }
+        else
+        {
+            thread_local std::mt19937 s_Gen{ std::random_device{}() };
+            rVal = s_Gen();
+        }
+
+        outPoint = m_Nodes[static_cast<size_t>(candidates[rVal % candidates.size()])].center;
+        return true;
+    }
+
+    bool NavMesh::FindCoverPoint(
+        const glm::vec3 &agentPos,
+        const glm::vec3 &threatPos,
+        float searchRadius,
+        glm::vec3 &outCoverPos,
+        const std::function<bool(const glm::vec3 &candidate, const glm::vec3 &threat)> &coverCheckerFn) const
+    {
+        if (m_Nodes.empty() || searchRadius <= 0.0f)
+            return false;
+
+        const float cellSize = std::max(0.1f, m_Settings.cellSize);
+        const float rSq = searchRadius * searchRadius;
+        const int32_t gx0 = std::clamp(static_cast<int32_t>(std::floor((agentPos.x - searchRadius - m_Settings.boundsMin.x) / cellSize)), 0, m_GridW - 1);
+        const int32_t gx1 = std::clamp(static_cast<int32_t>(std::floor((agentPos.x + searchRadius - m_Settings.boundsMin.x) / cellSize)), 0, m_GridW - 1);
+        const int32_t gz0 = std::clamp(static_cast<int32_t>(std::floor((agentPos.z - searchRadius - m_Settings.boundsMin.z) / cellSize)), 0, m_GridH - 1);
+        const int32_t gz1 = std::clamp(static_cast<int32_t>(std::floor((agentPos.z + searchRadius - m_Settings.boundsMin.z) / cellSize)), 0, m_GridH - 1);
+
+        bool found = false;
+        float bestScore = -std::numeric_limits<float>::infinity();
+        glm::vec3 bestPos(0.0f);
+        glm::vec3 hitPos(0.0f);
+
+        const int32_t startNode = FindNearestNode(agentPos, std::max(2.0f, searchRadius));
+        const int32_t startComp = (startNode >= 0) ? m_Nodes[static_cast<size_t>(startNode)].componentId : -1;
+
+        constexpr int32_t kCardinal[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+
+        for (int32_t gz = gz0; gz <= gz1; ++gz)
+        {
+            for (int32_t gx = gx0; gx <= gx1; ++gx)
+            {
+                const int32_t nodeIdx = m_CellToNode[static_cast<size_t>(gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(gx)];
+                if (nodeIdx < 0 || !m_Nodes[static_cast<size_t>(nodeIdx)].walkable)
+                    continue;
+
+                const NavNode &n = m_Nodes[static_cast<size_t>(nodeIdx)];
+                if (startComp >= 0 && n.componentId != startComp)
+                    continue;
+                const float distAgentSq = (n.center.x - agentPos.x) * (n.center.x - agentPos.x) + (n.center.z - agentPos.z) * (n.center.z - agentPos.z);
+                if (distAgentSq > rSq)
+                    continue;
+
+                const float distThreat = glm::length(glm::vec2(n.center.x - threatPos.x, n.center.z - threatPos.z));
+                if (distThreat < 1.5f)
+                    continue;
+
+                // Favor cells directly hugging an unwalkable obstacle edge
+                bool nearObstacle = false;
+                for (const auto &d : kCardinal)
+                {
+                    const int32_t nx = n.gx + d[0];
+                    const int32_t nz = n.gz + d[1];
+                    if (nx < 0 || nx >= m_GridW || nz < 0 || nz >= m_GridH)
+                        continue;
+                    const int32_t nbIdx = m_CellToNode[static_cast<size_t>(nz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(nx)];
+                    if (nbIdx < 0 || !m_Nodes[static_cast<size_t>(nbIdx)].walkable)
+                    {
+                        nearObstacle = true;
+                        break;
+                    }
+                }
+
+                // When using a custom physics cover checker, only invoke it on edge-adjacent candidates first to stay cheap
+                const bool inCover = coverCheckerFn
+                    ? coverCheckerFn(n.center, threatPos)
+                    : Raycast2D(n.center, threatPos, hitPos);
+                if (!inCover)
+                    continue;
+
+                const float distAgent = std::sqrt(distAgentSq);
+                const float hugBonus = nearObstacle ? 4.0f : 0.0f;
+                const float score = hugBonus - distAgent * 0.65f + std::min(distThreat, 14.0f) * 0.35f;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestPos = n.center;
+                    found = true;
+                }
+            }
+        }
+
+        if (found)
+            outCoverPos = bestPos;
+        return found;
+    }
+
     void NavMesh::DrawDebug(DebugRenderer &dbg, const glm::vec4 &color) const
     {
+        const glm::vec4 blockedColor(1.0f, 0.25f, 0.2f, 0.9f);
+        const float half = std::max(0.1f, m_Settings.cellSize) * 0.35f;
         for (size_t i = 0; i < m_Nodes.size(); ++i)
         {
             const NavNode &n = m_Nodes[i];
             const glm::vec3 pA = n.center + glm::vec3(0.0f, 0.05f, 0.0f);
+            if (!n.walkable)
+            {
+                dbg.DrawLine(pA + glm::vec3(-half, 0.0f, -half), pA + glm::vec3(half, 0.0f, half), blockedColor);
+                dbg.DrawLine(pA + glm::vec3(half, 0.0f, -half), pA + glm::vec3(-half, 0.0f, half), blockedColor);
+                continue;
+            }
             for (int32_t nbIdx : n.neighbors)
             {
                 if (nbIdx > static_cast<int32_t>(i))

@@ -185,6 +185,7 @@ namespace ignite
         { ".fbx", AssetType::Mesh },
         { ".gltf", AssetType::Mesh },
         { ".glb", AssetType::Mesh },
+        { ".obj", AssetType::Mesh },
         { ".mesh", AssetType::StaticMesh },
         { ".skmesh", AssetType::SkeletalMesh },
 
@@ -262,6 +263,25 @@ namespace ignite
         if (s_AssetExtensionMap.contains(lower))
             return s_AssetExtensionMap.at(lower);
         return AssetType::Invalid;
+    }
+
+    static inline bool IsRawMeshSourceExtension(std::string_view ext)
+    {
+        std::string lower;
+        lower.reserve(ext.size());
+        for (unsigned char ch : ext)
+        {
+            if (ch >= 'A' && ch <= 'Z')
+                lower.push_back(static_cast<char>(ch - 'A' + 'a'));
+            else
+                lower.push_back(static_cast<char>(ch));
+        }
+        return lower == ".fbx" || lower == ".gltf" || lower == ".glb" || lower == ".obj";
+    }
+
+    static inline bool IsRawMeshSourceType(AssetType type)
+    {
+        return type == AssetType::Mesh;
     }
 
     class Project;

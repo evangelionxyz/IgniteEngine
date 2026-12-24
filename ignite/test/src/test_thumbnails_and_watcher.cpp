@@ -185,6 +185,7 @@ TEST(ThumbnailsAndWatcher, MaterialSphereAndGltfMeshThumbnailGenerationAndCachin
         payload.targetDirectory = project->GetAssetDirectory() / "Avocado";
         payload.importMaterials = true;
         payload.forceRebuild = true;
+        payload.trackSourceAsset = true;
 
         Ref<StaticMesh> avocadoMesh = AssetImporter::ImportStaticMesh(meshHandle, srcMeta, am, payload);
         ASSERT_NE(avocadoMesh, nullptr);
@@ -417,6 +418,7 @@ TEST(ThumbnailsAndWatcher, MeshSourceTrackingOnlyIfExistsAndAutoReload)
     payload.targetDirectory = project->GetAssetDirectory() / "Box";
     payload.importMaterials = true;
     payload.forceRebuild = true;
+    payload.trackSourceAsset = true;
 
     Ref<StaticMesh> boxMesh = AssetImporter::ImportStaticMesh(boxHandle, importMeta, am, payload);
     ASSERT_NE(boxMesh, nullptr);

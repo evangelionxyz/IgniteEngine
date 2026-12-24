@@ -375,7 +375,12 @@ R"(<Project>
         {
             std::error_code ec;
             const std::filesystem::path filepath = GetProjectFilepath(metadata.filepath);
-            if (metadata.filepath.empty() || !std::filesystem::exists(filepath, ec) || ec)
+            const std::string ext = metadata.filepath.extension().string();
+            if (metadata.filepath.empty()
+                || IsRawMeshSourceType(metadata.type)
+                || IsRawMeshSourceExtension(ext)
+                || !std::filesystem::exists(filepath, ec)
+                || ec)
             {
                 invalidRegistry.emplace_back(handle, metadata);
             }
@@ -450,7 +455,11 @@ R"(<Project>
                 {
                     const std::string extension = stringutils::ToLower(relativePath.extension().string());
                     const AssetType assetType = GetAssetTypeFromExtension(extension);
-                    if (assetType != AssetType::Invalid && assetType != AssetType::Metadata && assetType != AssetType::Project)
+                    if (assetType != AssetType::Invalid
+                        && assetType != AssetType::Metadata
+                        && assetType != AssetType::Project
+                        && !IsRawMeshSourceType(assetType)
+                        && !IsRawMeshSourceExtension(extension))
                     {
                         const AssetHandle handle = assetManager->GetAssetHandle(relativePath);
                         if (handle == AssetHandle(0))
@@ -584,6 +593,13 @@ R"(<Project>
             projectSr.AddKeyValue("RecordSelectionUndo", m_Info.editorSettings.recordSelectionUndo);
             projectSr.EndMap();
 
+            projectSr.BeginMap("Navigation");
+            projectSr.AddKeyValue("DefaultLayerMask", m_Info.navigationSettings.defaultLayerMask);
+            projectSr.AddKeyValue("StaticOnly", m_Info.navigationSettings.staticOnly);
+            projectSr.AddKeyValue("SkipSensors", m_Info.navigationSettings.skipSensors);
+            projectSr.AddKeyValue("IncludeWithoutRigidbody", m_Info.navigationSettings.includeWithoutRigidbody);
+            projectSr.EndMap();
+
             projectSr.EndMap();
         }
 
@@ -709,6 +725,18 @@ R"(<Project>
                 info.editorSettings.undoHistoryLimit = std::clamp<uint32_t>(n.as<uint32_t>(200u), 1u, 10000u);
             if (auto n = editorNode["RecordSelectionUndo"])
                 info.editorSettings.recordSelectionUndo = n.as<bool>(true);
+        }
+
+        if (JsonNode navNode = projectNode["Navigation"])
+        {
+            if (auto n = navNode["DefaultLayerMask"])
+                info.navigationSettings.defaultLayerMask = n.as<uint32_t>(0xFFFFFFFFu);
+            if (auto n = navNode["StaticOnly"])
+                info.navigationSettings.staticOnly = n.as<bool>(true);
+            if (auto n = navNode["SkipSensors"])
+                info.navigationSettings.skipSensors = n.as<bool>(true);
+            if (auto n = navNode["IncludeWithoutRigidbody"])
+                info.navigationSettings.includeWithoutRigidbody = n.as<bool>(true);
         }
 
         outInfo = std::move(info);

@@ -20,6 +20,7 @@
 #include "ignite/ai/nav_mesh.hpp"
 #include "ignite/ai/nav_crowd.hpp"
 #include "ignite/ai/behavior_tree.hpp"
+#include "ignite/ai/ai_perception.hpp"
 #include "ignite/core/uuid.hpp"
 #include "ignite/graphics/objects/material.hpp"
 #include "ignite/graphics/objects/material_2d.hpp"
@@ -766,7 +767,37 @@ namespace ignite
         }
 
         FootIKConfig footIK;
+        LookAtIKConfig lookAtIK;
+        RuntimeIKState runtimeIKState;
         bool usePhysicsRootMotion = true;
+
+        // Persistent runtime montage & layer state synced with AnimatorControllerRuntime each frame
+        AssetHandle activeMontageHandle = AssetHandle(0);
+        float montageElapsed = 0.0f;
+        float montageBlendIn = 0.12f;
+        float montageBlendOut = 0.15f;
+        float montageWeight = 1.0f;
+        bool montageLoop = false;
+        std::vector<float> layerElapsedTimes;
+        std::vector<std::string> triggeredMontageNotifies;
+
+        void PlayMontage(AssetHandle montageHandle, float blendIn = 0.12f, float blendOut = 0.15f, float weight = 1.0f, bool loop = false)
+        {
+            activeMontageHandle = montageHandle;
+            montageElapsed = 0.0f;
+            montageBlendIn = blendIn;
+            montageBlendOut = blendOut;
+            montageWeight = weight;
+            montageLoop = loop;
+            triggeredMontageNotifies.clear();
+        }
+
+        void StopMontage()
+        {
+            activeMontageHandle = AssetHandle(0);
+            montageElapsed = 0.0f;
+            triggeredMontageNotifies.clear();
+        }
 
         // Runtime root motion extracted by UpdateAnimations
         glm::vec3 lastRootMotionDelta = glm::vec3(0.0f);
@@ -1365,6 +1396,11 @@ namespace ignite
         // Runtime transient state
         Ref<RagdollInstance> runtimeRagdoll;
         bool runtimeWasActive = false;
+        bool hasPendingImpulse = false;
+        bool pendingImpulseAtPosition = false;
+        glm::vec3 pendingImpulse{ 0.0f };
+        glm::vec3 pendingImpulseWorldPos{ 0.0f };
+        int32_t pendingImpulseJointIndex = -1;
 
         RagdollComponent() = default;
         COMPONENT_CLASS_TYPE(CompType_Ragdoll)
@@ -1399,6 +1435,8 @@ namespace ignite
         bool drawDebug = true;
         glm::vec3 targetPosition = glm::vec3(0.0f);
         bool hasTarget = false;
+        NavFacingMode facingMode = NavFacingMode::FaceVelocity;
+        glm::vec3 faceTargetPosition = glm::vec3(0.0f);
 
         // Runtime path state
         std::vector<glm::vec3> currentPath;
@@ -1406,6 +1444,8 @@ namespace ignite
         glm::vec3 runtimeVelocity = glm::vec3(0.0f);
         glm::vec3 desiredVelocity = glm::vec3(0.0f);
         float remainingDistance = 0.0f;
+        bool wasStuck = false;
+        uint32_t repathCount = 0;
 
         NavAgentComponent() = default;
         COMPONENT_CLASS_TYPE(CompType_NavAgent)
@@ -1420,6 +1460,7 @@ namespace ignite
 
         // Runtime transient state
         Ref<BehaviorTreeRunner> runner = CreateRef<BehaviorTreeRunner>();
+        AIPerception perception;
         float runtimeTimer = 0.0f;
 
         BehaviorTreeComponent() = default;

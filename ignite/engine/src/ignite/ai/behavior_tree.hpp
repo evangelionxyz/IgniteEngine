@@ -9,6 +9,7 @@
 #include <glm/glm.hpp>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <variant>
@@ -60,6 +61,8 @@ namespace ignite
         float deltaTime = 0.0f;
         uint64_t entityUUID = 0;
         Blackboard *blackboard = nullptr;
+        std::string *activeNodeName = nullptr;
+        std::string *lastLeafName = nullptr;
     };
 
     class IGN_API BTNode
@@ -86,12 +89,33 @@ namespace ignite
         size_t m_RunningIndex = 0;
     };
 
-    // Succeeds as soon as any child succeeds
+    // Succeeds as soon as any child succeeds. When reactive=true, re-evaluates higher-priority
+    // children from index 0 each tick and resets any previously running lower-priority child on interrupt.
     class IGN_API BTSelector final : public BTCompositeNode
     {
     public:
-        using BTCompositeNode::BTCompositeNode;
+        explicit BTSelector(std::string nodeName = "Selector", bool reactive = false)
+            : BTCompositeNode(std::move(nodeName)), m_Reactive(reactive) {}
+        void SetReactive(bool reactive) { m_Reactive = reactive; }
+        bool IsReactive() const { return m_Reactive; }
+        void Reset() override;
         BTStatus Tick(BTContext &ctx) override;
+
+    private:
+        bool m_Reactive = false;
+        size_t m_LastRunningChild = std::numeric_limits<size_t>::max();
+    };
+
+    // Always evaluates children from index 0; higher-priority Running/Success immediately resets interrupted child.
+    class IGN_API BTReactiveSelector final : public BTCompositeNode
+    {
+    public:
+        using BTCompositeNode::BTCompositeNode;
+        void Reset() override;
+        BTStatus Tick(BTContext &ctx) override;
+
+    private:
+        size_t m_LastRunningChild = std::numeric_limits<size_t>::max();
     };
 
     // Runs children in order until one fails
@@ -203,11 +227,15 @@ namespace ignite
         Blackboard &GetBlackboard() { return m_Blackboard; }
         const Blackboard &GetBlackboard() const { return m_Blackboard; }
         BTStatus GetLastStatus() const { return m_LastStatus; }
+        const std::string &GetActiveNodeName() const { return m_ActiveNodeName; }
+        const std::string &GetLastLeafName() const { return m_LastLeafName; }
 
     private:
         Ref<BTNode> m_Root;
         Blackboard m_Blackboard;
         BTStatus m_LastStatus = BTStatus::Failure;
+        std::string m_ActiveNodeName;
+        std::string m_LastLeafName;
     };
 }
 

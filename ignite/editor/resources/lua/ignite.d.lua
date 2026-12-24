@@ -533,6 +533,12 @@ function Ignite.Scene.Load(path) end
 function Ignite.Scene.Stop() end
 ---@return number
 function Ignite.Scene.GetTime() end
+---@param scale number
+function Ignite.Scene.SetTimeScale(scale) end
+---@return number
+function Ignite.Scene.GetTimeScale() end
+---@return string?
+function Ignite.Scene.PopGymAction() end
 ---@return boolean
 function Ignite.Scene.IsPlaying() end
 ---@return boolean
@@ -541,6 +547,74 @@ function Ignite.Scene.IsSimulating() end
 function Ignite.Scene.IsPaused() end
 ---@return Entity?
 function Ignite.Scene.GetPrimaryCamera() end
+
+---@class IgniteNavMesh
+Ignite.NavMesh = {}
+---@return boolean
+function Ignite.NavMesh.Bake() end
+---@param start Vec3
+---@param goal Vec3
+---@return Vec3[]?
+function Ignite.NavMesh.FindPath(start, goal) end
+---@param center Vec3
+---@param radius? number
+---@return Vec3?
+function Ignite.NavMesh.FindRandomPointInRadius(center, radius) end
+---@param agentPos Vec3
+---@param threatPos Vec3
+---@param searchRadius? number
+---@return Vec3?
+function Ignite.NavMesh.FindCoverPoint(agentPos, threatPos, searchRadius) end
+---@param start Vec3
+---@param goal Vec3
+---@return Vec3?
+function Ignite.NavMesh.Raycast2D(start, goal) end
+---@param min Vec3
+---@param max Vec3
+---@return integer
+function Ignite.NavMesh.AddObstacleAABB(min, max) end
+---@param id integer
+---@param min Vec3
+---@param max Vec3
+---@return boolean
+function Ignite.NavMesh.UpdateObstacleAABB(id, min, max) end
+---@param center Vec3
+---@param radius number
+---@return integer
+function Ignite.NavMesh.AddObstacleCircle(center, radius) end
+---@param id integer
+---@return boolean
+function Ignite.NavMesh.RemoveObstacle(id) end
+
+---@class BTNode
+local BTNode = {}
+
+---@class IgniteBT
+Ignite.BT = {}
+---@param name string
+---@param children BTNode[]
+---@return BTNode
+function Ignite.BT.ReactiveSelector(name, children) end
+---@param name string
+---@param children BTNode[]
+---@return BTNode
+function Ignite.BT.Selector(name, children) end
+---@param name string
+---@param children BTNode[]
+---@return BTNode
+function Ignite.BT.Sequence(name, children) end
+---@param name string
+---@param duration number
+---@return BTNode
+function Ignite.BT.Wait(name, duration) end
+---@param name string
+---@param predicate fun(dt: number): boolean
+---@return BTNode
+function Ignite.BT.Condition(name, predicate) end
+---@param name string
+---@param action fun(dt: number): "success"|"failure"|"running"|boolean
+---@return BTNode
+function Ignite.BT.Action(name, action) end
 
 ---@class ignitePhysics
 Ignite.Physics = {}

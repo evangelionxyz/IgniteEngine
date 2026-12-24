@@ -922,7 +922,7 @@ namespace ignite
         }
 
         asset->handle = handle;
-        asset->SetSourcePath(resolveTrackedSourcePath(metadata.filepath));
+        asset->SetSourcePath(payload.trackSourceAsset ? resolveTrackedSourcePath(metadata.filepath) : std::filesystem::path{});
 
         if (payload.importMesh)
         {
@@ -1117,7 +1117,10 @@ namespace ignite
             }
 
             assetManager->AssignMetaData(handle, { meshRelativePath, AssetType::SkeletalMesh });
-            assetManager->TrackMeshSourceAsset(handle);
+            if (payload.trackSourceAsset)
+                assetManager->TrackMeshSourceAsset(handle);
+            else
+                assetManager->UntrackMeshSourceAsset(handle);
         }
 
         return asset;
@@ -1271,7 +1274,7 @@ namespace ignite
         }
 
         asset->handle = handle;
-        asset->SetSourcePath(resolveTrackedSourcePath(metadata.filepath));
+        asset->SetSourcePath(payload.trackSourceAsset ? resolveTrackedSourcePath(metadata.filepath) : std::filesystem::path{});
 
         const std::vector<OrderedMeshSceneNode> orderedNodes = CollectMeshBearingNodesPreOrder(meshScene);
         std::vector<MeshHierarchyNode> hierarchyNodes;
@@ -1450,7 +1453,10 @@ namespace ignite
         }
 
         assetManager->AssignMetaData(handle, { meshRelativePath, AssetType::StaticMesh });
-        assetManager->TrackMeshSourceAsset(handle);
+        if (payload.trackSourceAsset)
+            assetManager->TrackMeshSourceAsset(handle);
+        else
+            assetManager->UntrackMeshSourceAsset(handle);
 
         return asset;
     }

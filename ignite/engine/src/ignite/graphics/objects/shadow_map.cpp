@@ -292,7 +292,9 @@ namespace ignite
 
             // Rotation-invariant Z bounds from the sub-frustum bounding sphere + upstream/downstream padding
             // so farPlaneLS - nearPlaneLS never fluctuates as the camera rotates.
-            const float zPadding = glm::max(120.0f, m_ShadowDistance * 0.6f);
+            // Tight padding: scales with the cascade extent (small for C0, larger for far cascades) instead of a flat >=120 m.
+            // Depth clip is disabled in the CSM pipeline, so casters beyond the range are clamped, not clipped.
+            const float zPadding = glm::clamp(safeExtent * 1.0f, 30.0f, glm::max(30.0f, m_ShadowDistance * 0.3f));
             const float minZ_LS = centerLS.z - safeExtent - zPadding;
             const float maxZ_LS = centerLS.z + safeExtent + zPadding;
 
@@ -409,8 +411,9 @@ namespace ignite
 
         for (uint32_t f = 0; f < kCSMTextureCount; ++f)
         {
-            // D32_SFLOAT enables native hardware HTILE fast-clear and HiZ compression on AMD RDNA2/RDNA3.
-            constexpr nri::Format depthFormat = nri::Format::D32_SFLOAT;
+            // Ortho projection => linear depth, so D16_UNORM is sufficient once Z bounds are tight.
+            // Halves shadow VRAM/bandwidth and still supports HTILE fast-clear.
+            constexpr nri::Format depthFormat = nri::Format::D16_UNORM;
 
             TextureCreateInfo depthCI;
             depthCI.width = m_Resolution;

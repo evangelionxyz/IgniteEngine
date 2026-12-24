@@ -167,6 +167,13 @@ struct PixelVertexInput
     nointerpolation uint receiveShadow : RECEIVESHADOW;
 };
 
+// Minimal VS->PS interface for point/local shadow passes (linear distance written by the PS).
+struct ShadowPixelInput
+{
+    float4 position : SV_POSITION;
+    float3 worldPos : WORLDPOS;
+};
+
 // Lighting
 struct PointLight
 {

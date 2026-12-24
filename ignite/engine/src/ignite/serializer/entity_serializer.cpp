@@ -1281,6 +1281,10 @@ namespace ignite
                     sr.AddKeyValue("AgentHeight", comp.settings.agentHeight);
                     sr.AddKeyValue("MaxSlopeDegrees", comp.settings.maxSlopeDegrees);
                     sr.AddKeyValue("MaxStepHeight", comp.settings.maxStepHeight);
+                    sr.AddKeyValue("LayerMask", comp.settings.layerMask);
+                    sr.AddKeyValue("StaticOnly", comp.settings.staticOnly);
+                    sr.AddKeyValue("SkipSensors", comp.settings.skipSensors);
+                    sr.AddKeyValue("IncludeWithoutRigidbody", comp.settings.includeWithoutRigidbody);
                     sr.AddKeyValue("BoundsMin", comp.settings.boundsMin);
                     sr.AddKeyValue("BoundsMax", comp.settings.boundsMax);
                 }
@@ -1305,6 +1309,8 @@ namespace ignite
                     sr.AddKeyValue("DrawDebug", comp.drawDebug);
                     sr.AddKeyValue("TargetPosition", comp.targetPosition);
                     sr.AddKeyValue("HasTarget", comp.hasTarget);
+                    sr.AddKeyValue("FacingMode", static_cast<int>(comp.facingMode));
+                    sr.AddKeyValue("FaceTargetPosition", comp.faceTargetPosition);
                 }
                 sr.EndMap();
             }
@@ -2302,6 +2308,10 @@ namespace ignite
             if (auto n = node["AgentHeight"]) comp.settings.agentHeight = n.as<float>();
             if (auto n = node["MaxSlopeDegrees"]) comp.settings.maxSlopeDegrees = n.as<float>();
             if (auto n = node["MaxStepHeight"]) comp.settings.maxStepHeight = n.as<float>();
+            if (auto n = node["LayerMask"]) comp.settings.layerMask = n.as<uint32_t>();
+            if (auto n = node["StaticOnly"]) comp.settings.staticOnly = n.as<bool>();
+            if (auto n = node["SkipSensors"]) comp.settings.skipSensors = n.as<bool>();
+            if (auto n = node["IncludeWithoutRigidbody"]) comp.settings.includeWithoutRigidbody = n.as<bool>();
             if (auto n = node["BoundsMin"]) comp.settings.boundsMin = n.as<glm::vec3>();
             if (auto n = node["BoundsMax"]) comp.settings.boundsMax = n.as<glm::vec3>();
         }
@@ -2322,6 +2332,8 @@ namespace ignite
             if (auto n = node["DrawDebug"]) comp.drawDebug = n.as<bool>();
             if (auto n = node["TargetPosition"]) comp.targetPosition = n.as<glm::vec3>();
             if (auto n = node["HasTarget"]) comp.hasTarget = n.as<bool>();
+            if (auto n = node["FacingMode"]) comp.facingMode = static_cast<NavFacingMode>(n.as<int>());
+            if (auto n = node["FaceTargetPosition"]) comp.faceTargetPosition = n.as<glm::vec3>();
         }
 
         // BehaviorTree Component

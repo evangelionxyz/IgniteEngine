@@ -28,6 +28,7 @@ use crate::ui::theme::{
 /// Section currently selected in the project settings modal.
 pub enum ProjectSettingsTab {
     Physics,
+    Navigation,
     Server,
     Editor,
 }
@@ -73,11 +74,13 @@ pub fn render_project_settings_modal(
     let st_bg = state.clone();
     let eng_save = engine.clone();
     let st_t0 = state.clone();
+    let st_tn = state.clone();
     let st_t1 = state.clone();
     let st_t2 = state.clone();
 
     let body: AnyElement = match tab {
         ProjectSettingsTab::Physics => render_physics_tab(engine, overlay, &settings),
+        ProjectSettingsTab::Navigation => render_navigation_tab(engine, &settings),
         ProjectSettingsTab::Server => render_server_tab(engine, &settings),
         ProjectSettingsTab::Editor => render_editor_tab(engine, &settings),
     };
@@ -205,6 +208,19 @@ pub fn render_project_settings_modal(
                                 )
                                 .on_click(move |_, _, cx| {
                                     st_t0.borrow_mut().tab = ProjectSettingsTab::Physics;
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
+                                }),
+                            )
+                            .child(
+                                segmented_pill(
+                                    "ps-tab-nav",
+                                    "Navigation",
+                                    Some(Icon::Compass),
+                                    tab == ProjectSettingsTab::Navigation,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    st_tn.borrow_mut().tab = ProjectSettingsTab::Navigation;
                                     notify_editor_views(EditorViewKind::Workspace, cx);
                                     notify_overlay_views(cx);
                                 }),
@@ -493,6 +509,203 @@ fn render_physics_tab(
                                 .when(active, |d| d.child(lucide_icon(Icon::Check, 10.0, PRIMARY_FG)))
                         }))
                 })),
+        )
+        .into_any_element()
+}
+
+// Navigation bake filter defaults and included physics layers.
+fn render_navigation_tab(
+    engine: &Rc<RefCell<EngineBridge>>,
+    settings: &serde_json::Value,
+) -> AnyElement {
+    let phys = settings.get("physics").cloned().unwrap_or_default();
+    let nav = settings.get("navigation").cloned().unwrap_or_default();
+
+    let layer_count = phys
+        .get("layerCount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(16) as usize;
+    let layer_names: Vec<String> = phys
+        .get("layerNames")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|x| x.as_str().unwrap_or("Layer").to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let shown_layers = layer_count.clamp(1, 32);
+
+    let default_mask = nav
+        .get("defaultLayerMask")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0xFFFF_FFFF) as u32;
+    let static_only = nav
+        .get("staticOnly")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let skip_sensors = nav
+        .get("skipSensors")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let include_without_rb = nav
+        .get("includeWithoutRigidbody")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let switch_row = |id: &'static str, lbl: &'static str, key: &'static str, val: bool| {
+        let eng = engine.clone();
+        div()
+            .h(px(26.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(font_xs())
+            .text_color(c(TEXT_SECONDARY))
+            .child(lbl)
+            .child(ui_switch(id, val, move |_, cx| {
+                eng.borrow().set_project_settings_json(
+                    &serde_json::json!({ "navigation": { key: !val } }),
+                );
+                notify_editor_views(EditorViewKind::Workspace, cx);
+                notify_overlay_views(cx);
+            }))
+    };
+
+    let eng_all = engine.clone();
+    let eng_none = engine.clone();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .p_2()
+                .rounded(px(RADIUS_SM))
+                .bg(c(SURFACE))
+                .border_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(font_xs())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(c(TEXT))
+                        .child("Default Bake Filters"),
+                )
+                .child(switch_row("ps-nav-static", "Static Only", "staticOnly", static_only))
+                .child(switch_row("ps-nav-sensors", "Skip Sensors", "skipSensors", skip_sensors))
+                .child(switch_row(
+                    "ps-nav-no-rb",
+                    "Include Without Rigidbody",
+                    "includeWithoutRigidbody",
+                    include_without_rb,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(font_xs())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(c(TEXT))
+                                .child("Default Included Physics Layers"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    ui_button("ps-nav-all", "All", ButtonVariant::Ghost, ButtonSize::Xs, None)
+                                        .on_click(move |_, _, cx| {
+                                            eng_all.borrow().set_project_settings_json(
+                                                &serde_json::json!({ "navigation": { "defaultLayerMask": 0xFFFF_FFFFu32 } }),
+                                            );
+                                            notify_editor_views(EditorViewKind::Workspace, cx);
+                                            notify_overlay_views(cx);
+                                        }),
+                                )
+                                .child(
+                                    ui_button("ps-nav-none", "None", ButtonVariant::Ghost, ButtonSize::Xs, None)
+                                        .on_click(move |_, _, cx| {
+                                            eng_none.borrow().set_project_settings_json(
+                                                &serde_json::json!({ "navigation": { "defaultLayerMask": 0u32 } }),
+                                            );
+                                            notify_editor_views(EditorViewKind::Workspace, cx);
+                                            notify_overlay_views(cx);
+                                        }),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_MUTED))
+                        .child("Selected layers contribute geometry during NavMesh baking. Individual NavMesh components can override this mask in the Inspector."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children((0..shown_layers).map(|i| {
+                            let name = layer_names
+                                .get(i)
+                                .cloned()
+                                .unwrap_or_else(|| format!("Layer {i}"));
+                            let active = (default_mask & (1u32 << i)) != 0;
+                            let next_mask = if active {
+                                default_mask & !(1u32 << i)
+                            } else {
+                                default_mask | (1u32 << i)
+                            };
+                            let eng = engine.clone();
+                            div()
+                                .id(("ps-nav-layer", i))
+                                .h(px(22.0))
+                                .px_2()
+                                .rounded(px(RADIUS_SM))
+                                .bg(c(if active { PRIMARY_BG } else { BTN_BG }))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .hover(|s| s.border_color(c(TEXT_SECONDARY)))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .cursor_pointer()
+                                .text_size(font_xs())
+                                .on_click(move |_, _, cx| {
+                                    eng.borrow().set_project_settings_json(
+                                        &serde_json::json!({ "navigation": { "defaultLayerMask": next_mask } }),
+                                    );
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
+                                })
+                                .when(active, |d| d.child(lucide_icon(Icon::Check, 10.0, PRIMARY_FG)))
+                                .child(
+                                    div()
+                                        .text_color(c(if active { PRIMARY_FG } else { TEXT_MUTED }))
+                                        .child(format!("{i}:")),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(c(if active { PRIMARY_FG } else { TEXT }))
+                                        .child(name),
+                                )
+                        })),
+                ),
         )
         .into_any_element()
 }

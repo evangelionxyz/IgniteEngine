@@ -644,6 +644,44 @@ impl EngineBridge {
         self.initialized && unsafe { Ignite_SceneRenderer_SetDebugFlags(bbox, collider, names) }
     }
 
+    /// Reads AI/Animation/Ragdoll debug overlay flags without JSON overhead.
+    pub fn ai_debug_flags(&self) -> IgniteAIDebugFlags {
+        let mut flags = IgniteAIDebugFlags::default();
+        if self.initialized {
+            unsafe { Ignite_AIDebug_GetFlags(&mut flags) };
+        }
+        flags
+    }
+
+    /// Writes AI/Animation/Ragdoll debug overlay flags without JSON overhead.
+    pub fn set_ai_debug_flags(&self, flags: &IgniteAIDebugFlags) -> bool {
+        self.initialized && unsafe { Ignite_AIDebug_SetFlags(flags) }
+    }
+
+    /// Returns the active scene simulation time scale (1.0 = normal, 0.2 = slow-mo).
+    pub fn scene_time_scale(&self) -> f32 {
+        if !self.initialized {
+            return 1.0;
+        }
+        unsafe { Ignite_Scene_GetTimeScale() }
+    }
+
+    /// Sets the active scene simulation time scale (clamped to `[0.05, 4.0]`).
+    pub fn set_scene_time_scale(&self, scale: f32) -> bool {
+        self.initialized && unsafe { Ignite_Scene_SetTimeScale(scale) }
+    }
+
+    /// Triggers a Tactical Bot Gym action (`spawn_wave`, `radial_impulse`, `reset_scene`).
+    pub fn gym_trigger_action(&self, action: &str) -> bool {
+        if !self.initialized {
+            return false;
+        }
+        let Ok(c_action) = CString::new(action) else {
+            return false;
+        };
+        unsafe { Ignite_Gym_TriggerAction(c_action.as_ptr()) }
+    }
+
     /// Loads project game settings through the native engine.
     pub fn load_game_settings(&self) -> bool {
         self.initialized && unsafe { Ignite_GameSettings_Load() }

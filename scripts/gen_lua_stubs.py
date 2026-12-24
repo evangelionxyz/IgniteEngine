@@ -20,7 +20,7 @@ def cpp_api():
     end = body.find("\n    }\n")
     body = body[: end if end > 0 else len(body)]
     api, pending, root = {}, [], {}
-    tbl_names = ("Math", "Scene", "Physics", "Debug", "Net", "Input", "Key", "Mouse")
+    tbl_names = ("Math", "Scene", "Physics", "NavMesh", "BT", "Debug", "Net", "Input", "Key", "Mouse")
     root_pending = []
     for line in body.splitlines():
         if line.strip() == 'lua_newtable(state);':

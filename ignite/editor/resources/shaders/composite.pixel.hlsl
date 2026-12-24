@@ -346,7 +346,8 @@ float4 main(VSOutput input) : SV_Target
     if (sampleUI)
     {
         float4 uiColor = uiTexture.SampleLevel(linearSampler, input.uv, 0.0f);
-        finalColor = lerp(finalColor, uiColor.rgb, uiColor.a);
+        // RmlUi renders premultiplied alpha into widgetRT.
+        finalColor = finalColor * (1.0f - saturate(uiColor.a)) + uiColor.rgb;
     }
     if (taaParams.w > 0.5f)
     {
