@@ -4,13 +4,15 @@
 
 #include "vertex_buffer.hpp"
 #include "ignite/graphics/renderer.hpp"
+#include "ignite/graphics/texture.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/logger.hpp"
 #include "ignite/core/profiler/profiler.hpp"
 
 namespace ignite
 {
-    VertexBuffer::VertexBuffer(const size_t size, const std::string &debugName)
+    VertexBuffer::VertexBuffer(const size_t size, const std::string &debugName, bool deviceLocal)
+        : m_DeviceLocal(deviceLocal)
     {
         IGN_PROFILE_FUNCTION();
         m_ByteSize = size;
@@ -23,10 +25,22 @@ namespace ignite
         desc.size = size;
         desc.usage = nri::BufferUsageBits::VERTEX;
 
-        nri::Result result = nri.CreateCommittedBuffer(*device, nri::MemoryLocation::DEVICE_UPLOAD, 1.0f, desc, m_Handle);
-        if (result != nri::Result::SUCCESS || !m_Handle)
+        nri::Result result = nri::Result::FAILURE;
+        if (m_DeviceLocal)
         {
-            result = nri.CreateCommittedBuffer(*device, nri::MemoryLocation::HOST_UPLOAD, 1.0f, desc, m_Handle);
+            result = nri.CreateCommittedBuffer(*device, nri::MemoryLocation::DEVICE, 1.0f, desc, m_Handle);
+            if (result != nri::Result::SUCCESS || !m_Handle)
+            {
+                m_DeviceLocal = false;
+            }
+        }
+        if (!m_DeviceLocal)
+        {
+            result = nri.CreateCommittedBuffer(*device, nri::MemoryLocation::DEVICE_UPLOAD, 1.0f, desc, m_Handle);
+            if (result != nri::Result::SUCCESS || !m_Handle)
+            {
+                result = nri.CreateCommittedBuffer(*device, nri::MemoryLocation::HOST_UPLOAD, 1.0f, desc, m_Handle);
+            }
         }
         LOG_ASSERT(result == nri::Result::SUCCESS && m_Handle, "[Vertex Buffer] Failed to create handle!");
         if (m_Handle)
@@ -34,7 +48,10 @@ namespace ignite
             nri.SetDebugName((nri::Object*)m_Handle, debugName.c_str());
             IGN_PROFILE_ALLOC_N(m_Handle, size, "GPU Vertex Buffer");
             Renderer::Stats.gpuVertexBufferBytes += size;
-            m_MappedMemory = static_cast<uint8_t *>(nri.MapBuffer(*m_Handle, 0, size));
+            if (!m_DeviceLocal)
+            {
+                m_MappedMemory = static_cast<uint8_t *>(nri.MapBuffer(*m_Handle, 0, size));
+            }
         }
     }
 
@@ -61,6 +78,8 @@ namespace ignite
     void VertexBuffer::SetData(const void *data, size_t dataSize, size_t offset) const
     {
         if (!m_Handle || !data || dataSize == 0 || offset + dataSize > m_ByteSize) return;
+        LOG_ASSERT(!m_DeviceLocal, "[Vertex Buffer] Device-local buffer requires SetData(cmd, ...) for staging upload!");
+        if (m_DeviceLocal) return;
 
         if (m_MappedMemory)
         {
@@ -78,8 +97,66 @@ namespace ignite
         }
     }
 
-    Ref<VertexBuffer> VertexBuffer::Create(size_t size, const std::string &debugName)
+    void VertexBuffer::SetData(nri::CommandBuffer *cmd, const void *data, size_t dataSize, size_t offset) const
     {
-        return CreateRef<VertexBuffer>(size, debugName);
+        if (!m_Handle || !data || dataSize == 0 || offset + dataSize > m_ByteSize) return;
+
+        if (!m_DeviceLocal)
+        {
+            SetData(data, dataSize, offset);
+            return;
+        }
+
+        LOG_ASSERT(cmd != nullptr, "[Vertex Buffer] Device-local upload requires a valid command buffer!");
+        if (!cmd) return;
+
+        auto *deviceManager = DeviceManager::GetInstance();
+        nri::Device *device = deviceManager->GetDevice();
+        const auto &nri = deviceManager->GetCoreInterface();
+
+        nri::BufferDesc stagingDesc = {};
+        stagingDesc.size = dataSize;
+        stagingDesc.usage = nri::BufferUsageBits::NONE;
+
+        nri::Buffer *staging = nullptr;
+        const nri::Result res = nri.CreateCommittedBuffer(*device, nri::MemoryLocation::HOST_UPLOAD, 1.0f, stagingDesc, staging);
+        if (res != nri::Result::SUCCESS || !staging)
+        {
+            LOG_ERROR("[Vertex Buffer] Failed to create staging buffer ({} bytes)", dataSize);
+            return;
+        }
+
+        if (void *mapped = nri.MapBuffer(*staging, 0, dataSize))
+        {
+            std::memcpy(mapped, data, dataSize);
+            nri.UnmapBuffer(*staging);
+        }
+
+        nri::BufferBarrierDesc preBarrier = {};
+        preBarrier.buffer = m_Handle;
+        preBarrier.before = { nri::AccessBits::NONE, nri::StageBits::NONE };
+        preBarrier.after = { nri::AccessBits::COPY_DESTINATION, nri::StageBits::COPY };
+        nri::BarrierDesc preDesc = {};
+        preDesc.buffers = &preBarrier;
+        preDesc.bufferNum = 1;
+        nri.CmdBarrier(*cmd, preDesc);
+
+        nri.CmdCopyBuffer(*cmd, *m_Handle, offset, *staging, 0, dataSize);
+
+        nri::BufferBarrierDesc postBarrier = {};
+        postBarrier.buffer = m_Handle;
+        postBarrier.before = { nri::AccessBits::COPY_DESTINATION, nri::StageBits::COPY };
+        postBarrier.after = { nri::AccessBits::VERTEX_BUFFER, nri::StageBits::VERTEX_SHADER };
+        nri::BarrierDesc postDesc = {};
+        postDesc.buffers = &postBarrier;
+        postDesc.bufferNum = 1;
+        nri.CmdBarrier(*cmd, postDesc);
+
+        Texture::RetireStagingBuffer(staging);
+    }
+
+    Ref<VertexBuffer> VertexBuffer::Create(size_t size, const std::string &debugName, bool deviceLocal)
+    {
+        return CreateRef<VertexBuffer>(size, debugName, deviceLocal);
     }
 }

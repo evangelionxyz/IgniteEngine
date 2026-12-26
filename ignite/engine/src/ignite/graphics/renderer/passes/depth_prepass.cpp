@@ -24,6 +24,7 @@ namespace ignite
         params.depthFunc = nri::CompareOp::LESS;
         params.fillMode = nri::FillMode::SOLID;
         params.cullMode = cullMode;
+        params.vertexStrideOverride = static_cast<uint32_t>(meshLayout == EBindingLayout::MESH_ANIM ? sizeof(VertexMeshAnim) : sizeof(VertexMeshStatic));
 
         Ref<Shader> vertexShader = Shader::Create(vertexShaderPath, UMBRA_SHADER_TYPE_VERTEX, false);
         Ref<Shader> pixelShader = Shader::Create(pixelShaderPath, UMBRA_SHADER_TYPE_PIXEL, false);
@@ -229,7 +230,10 @@ namespace ignite
             }
         }
 
-        bool prepassCleared = FlushBatches(m_DepthPrepassBatchBuilder, cmd, frameContext, depthPrepassFB, true, true);
+        // Keep ONE dynamic rendering pass across static, terrain, and skeletal depth-normal draws
+        // to avoid mid-pass SHADER_RESOURCE barriers and depth decompression / LoadOp::LOAD stalls.
+        depthPrepassFB->BeginRendering(cmd, true, true);
+        FlushBatches(m_DepthPrepassBatchBuilder, cmd, frameContext, depthPrepassFB, false, false);
 
         if (!m_FramePacket.skeletalMeshes.empty())
         {
@@ -297,12 +301,15 @@ namespace ignite
                     if (!animatedPSO || !animatedPSO->GetHandle())
                         continue;
 
+                    const Ref<IndexBuffer> lodIB = primitive->GetLODIndexBuffer(item.selectedLOD);
+                    const Ref<IndexBuffer> &activeIB = lodIB ? lodIB : primitive->indexBuffer;
+
                     SkelPrepassDraw drawCall;
                     drawCall.pso = animatedPSO;
                     drawCall.materialSet = materialSet;
                     drawCall.vb = primitive->vertexBuffer->GetHandle();
-                    drawCall.ib = primitive->indexBuffer->GetHandle();
-                    drawCall.indexCount = primitive->indexBuffer->GetCount();
+                    drawCall.ib = activeIB->GetHandle();
+                    drawCall.indexCount = activeIB->GetCount();
                     drawCall.objectIndex = objectIt->second[idx];
                     skelDraws.push_back(std::move(drawCall));
                 }
@@ -310,30 +317,52 @@ namespace ignite
 
             if (!skelDraws.empty())
             {
-                const bool startedRendering = !depthPrepassFB->IsRendering();
-                if (startedRendering)
-                {
-                    depthPrepassFB->BeginRendering(cmd, !prepassCleared, !prepassCleared);
-                    prepassCleared = true;
-                }
-
                 const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
+                nri::PipelineLayout *lastLayout = nullptr;
+                nri::Pipeline *lastPipeline = nullptr;
+                nri::DescriptorSet *lastSet1 = nullptr;
+                nri::Buffer *lastVB = nullptr;
+                nri::Buffer *lastIB = nullptr;
+                nri::DescriptorSet *set0Handle = frameContext->animatedBindingSet->GetHandle();
+                nri::DescriptorSet *bindlessSet = BindlessSystem::GetDescriptorSet();
+
                 for (const SkelPrepassDraw &dc : skelDraws)
                 {
-                    nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::GRAPHICS, *dc.pso->GetPipelineLayout());
-                    nri.CmdSetPipeline(*cmd, *dc.pso->GetHandle());
-                    nri::SetDescriptorSetDesc set0 = { 0, frameContext->animatedBindingSet->GetHandle(), nri::BindPoint::GRAPHICS };
-                    nri::SetDescriptorSetDesc set1 = { 1, dc.materialSet->GetHandle(), nri::BindPoint::GRAPHICS };
-                    nri::SetDescriptorSetDesc set2 = { 2, BindlessSystem::GetDescriptorSet(), nri::BindPoint::GRAPHICS };
-                    nri.CmdSetDescriptorSet(*cmd, set0);
-                    nri.CmdSetDescriptorSet(*cmd, set1);
-                    nri.CmdSetDescriptorSet(*cmd, set2);
-
-                    nri::VertexBufferDesc vbDesc = {};
-                    vbDesc.buffer = dc.vb;
-                    vbDesc.stride = sizeof(VertexMeshAnim);
-                    nri.CmdSetVertexBuffers(*cmd, 0, &vbDesc, 1);
-                    nri.CmdSetIndexBuffer(*cmd, *dc.ib, 0, nri::IndexType::UINT32);
+                    nri::PipelineLayout *layout = dc.pso->GetPipelineLayout();
+                    if (layout != lastLayout)
+                    {
+                        nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::GRAPHICS, *layout);
+                        lastLayout = layout;
+                        nri::SetDescriptorSetDesc set0 = { 0, set0Handle, nri::BindPoint::GRAPHICS };
+                        nri::SetDescriptorSetDesc set2 = { 2, bindlessSet, nri::BindPoint::GRAPHICS };
+                        nri.CmdSetDescriptorSet(*cmd, set0);
+                        nri.CmdSetDescriptorSet(*cmd, set2);
+                        lastSet1 = nullptr;
+                    }
+                    if (dc.pso->GetHandle() != lastPipeline)
+                    {
+                        nri.CmdSetPipeline(*cmd, *dc.pso->GetHandle());
+                        lastPipeline = dc.pso->GetHandle();
+                    }
+                    if (dc.materialSet->GetHandle() != lastSet1)
+                    {
+                        nri::SetDescriptorSetDesc set1 = { 1, dc.materialSet->GetHandle(), nri::BindPoint::GRAPHICS };
+                        nri.CmdSetDescriptorSet(*cmd, set1);
+                        lastSet1 = dc.materialSet->GetHandle();
+                    }
+                    if (dc.vb != lastVB)
+                    {
+                        nri::VertexBufferDesc vbDesc = {};
+                        vbDesc.buffer = dc.vb;
+                        vbDesc.stride = sizeof(VertexMeshAnim);
+                        nri.CmdSetVertexBuffers(*cmd, 0, &vbDesc, 1);
+                        lastVB = dc.vb;
+                    }
+                    if (dc.ib != lastIB)
+                    {
+                        nri.CmdSetIndexBuffer(*cmd, *dc.ib, 0, nri::IndexType::UINT32);
+                        lastIB = dc.ib;
+                    }
 
                     nri::SetRootConstantsDesc root = {};
                     root.rootConstantIndex = 0;
@@ -347,15 +376,11 @@ namespace ignite
                     draw.instanceNum = 1;
                     nri.CmdDrawIndexed(*cmd, draw);
                 }
-
-                if (startedRendering)
-                    depthPrepassFB->EndRendering(cmd);
             }
         }
 
-        if (!prepassCleared)
+        if (depthPrepassFB->IsRendering())
         {
-            depthPrepassFB->BeginRendering(cmd, true, true);
             depthPrepassFB->EndRendering(cmd);
         }
     }

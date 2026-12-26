@@ -4,6 +4,7 @@
 
 #include "graphics_pipeline.hpp"
 #include "render_target.hpp"
+#include "vertex_data.hpp"
 #include "ignite/core/application.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/logger.hpp"
@@ -106,6 +107,7 @@ namespace ignite
         pipelineDesc.pipelineLayout = m_PipelineLayout;
 
         nri::VertexInputDesc vertexInputDesc = {};
+        std::vector<nri::VertexAttributeDesc> overriddenAttributes;
         std::vector<nri::VertexStreamDesc> overriddenStreams;
         std::vector<nri::ShaderDesc> shaderDescs;
         shaderDescs.reserve(m_Shaders.size());
@@ -123,6 +125,7 @@ namespace ignite
                 const auto &reflectedStreams = shader->GetVertexStreams();
                 if (!vertexAttributes.empty())
                 {
+                    overriddenAttributes = vertexAttributes;
                     overriddenStreams = reflectedStreams;
                     if (params.vertexStrideOverride != 0)
                     {
@@ -131,9 +134,48 @@ namespace ignite
                             if (s.bindingSlot == 0)
                                 s.stride = static_cast<uint16_t>(params.vertexStrideOverride);
                         }
+                        // When a vertex shader reads only a subset of VertexMeshStatic/VertexMeshAnim,
+                        // Shader::Reflect packs remaining attributes contiguously; restore exact struct offsets.
+                        const bool isStaticMeshStride = (params.vertexStrideOverride == sizeof(VertexMeshStatic));
+                        const bool isAnimMeshStride = (params.vertexStrideOverride == sizeof(VertexMeshAnim));
+                        if (isStaticMeshStride || isAnimMeshStride)
+                        {
+                            for (auto &attr : overriddenAttributes)
+                            {
+                                if (attr.streamIndex != 0 || !attr.d3d.semanticName)
+                                    continue;
+
+                                // Vulkan SPIR-V reflection prefixes HLSL semantics with "in.var." (e.g. "in.var.BONEIDS");
+                                // strip any namespace prefix and compare case-insensitively so both VK and D3D12 match.
+                                const char *rawSem = attr.d3d.semanticName;
+                                const char *dot = std::strrchr(rawSem, '.');
+                                std::string sem(dot ? (dot + 1) : rawSem);
+                                for (char &c : sem)
+                                    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+
+                                if (sem == "POSITION")
+                                    attr.offset = static_cast<uint32_t>(offsetof(VertexMeshStatic, position));
+                                else if (sem == "NORMAL")
+                                    attr.offset = static_cast<uint32_t>(offsetof(VertexMeshStatic, normal));
+                                else if (sem == "TANGENT")
+                                    attr.offset = static_cast<uint32_t>(offsetof(VertexMeshStatic, tangent));
+                                else if (sem == "BITANGENT")
+                                    attr.offset = static_cast<uint32_t>(offsetof(VertexMeshStatic, bitangent));
+                                else if (sem == "TEXCOORD")
+                                    attr.offset = static_cast<uint32_t>(offsetof(VertexMeshStatic, uv));
+                                else if (sem == "COLOR")
+                                    attr.offset = static_cast<uint32_t>(offsetof(VertexMeshStatic, color));
+                                else if (isAnimMeshStride && sem == "BONEIDS")
+                                    attr.offset = static_cast<uint32_t>(offsetof(VertexMeshAnim, boneIDs));
+                                else if (isAnimMeshStride && sem == "WEIGHTS")
+                                    attr.offset = static_cast<uint32_t>(offsetof(VertexMeshAnim, weights));
+                                else
+                                    LOG_WARN("[GraphicsPipeline] Unrecognized mesh semantic '{}' in '{}' during vertexStrideOverride", rawSem, m_Name);
+                            }
+                        }
                     }
-                    vertexInputDesc.attributes = vertexAttributes.data();
-                    vertexInputDesc.attributeNum = static_cast<uint8_t>(vertexAttributes.size());
+                    vertexInputDesc.attributes = overriddenAttributes.data();
+                    vertexInputDesc.attributeNum = static_cast<uint8_t>(overriddenAttributes.size());
                     vertexInputDesc.streams = overriddenStreams.data();
                     vertexInputDesc.streamNum = static_cast<uint8_t>(overriddenStreams.size());
                     pipelineDesc.vertexInput = &vertexInputDesc;

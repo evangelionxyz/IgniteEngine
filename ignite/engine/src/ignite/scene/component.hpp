@@ -666,6 +666,8 @@ namespace ignite
     public:
         AssetHandle handle = AssetHandle(0);                    // class SkeletalMesh in mesh.hpp
         std::vector<AssetHandle> materialOverrides;           // per-entity per-submesh material overrides (AssetHandle(0) = use mesh default)
+        int32_t forcedLOD = -1;                                 // -1 = Auto by screen size, >= 0 = force LOD level
+        float lodBias = 0.0f;                                   // per-component LOD bias
 
         glm::mat4 normalMatrix = glm::mat4(1.0f);
         AABB worldAABB;

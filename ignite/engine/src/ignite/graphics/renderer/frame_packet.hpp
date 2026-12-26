@@ -60,6 +60,7 @@ namespace ignite
         SkeletalMesh *mesh = nullptr;
         const SkeletalMeshComponent *component = nullptr;
         uint32_t boneOffset = 0;
+        uint32_t selectedLOD = 0;
         bool isStatic = false;
         bool castShadow = true;
         bool receiveShadow = true;

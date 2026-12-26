@@ -166,6 +166,13 @@ static PSOutput EvaluateMeshPixel(
         return result;
     }
 
+    // Early-out flat/unlit diffuse view mode before metallic/roughness/AO/normal/specular-AA work.
+    if (scene.renderMode == RENDER_MODE_DIFFUSE)
+    {
+        result.color = float4(rawBaseColor.rgb, 1.0f);
+        return result;
+    }
+
     float3 emissiveColor = float3(0.0f, 0.0f, 0.0f);
     if (any(material.emissiveFactor.rgb > 0.0f) && material.emissiveFactor.a > 0.0f && material.emissionLuminance > 0.0f)
     {

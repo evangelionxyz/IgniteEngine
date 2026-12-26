@@ -2242,13 +2242,21 @@ namespace ignite
         m_EntityObjectIndexCache.clear();
         m_EntityBoneOffsetCache.clear();
         m_SocketObjectIndexCache.clear();
-        m_EntityLastSelectedLOD.clear();
-        m_CSMLastCamera = nullptr;
-        m_CSMShadowCacheValid = false;
-        m_CSMCascadeInitialized.fill(false);
         m_FramePacket.Clear();
         m_FramePacket.Reserve();
         m_FramePacket.decals = DecalSystem::GatherDecals(m_Scene.get(), AssetManager::GetInstance());
+
+        float globalLodBias = 0.0f;
+        switch (sceneRenderSettings.scalability.overall)
+        {
+        case ScalabilityLevel::Low:    globalLodBias = 1.0f; break;
+        case ScalabilityLevel::Medium: globalLodBias = 0.5f; break;
+        case ScalabilityLevel::High:   globalLodBias = 0.0f; break;
+        case ScalabilityLevel::Ultra:  globalLodBias = -0.25f; break;
+        default: break;
+        }
+        const float projScaleY = std::abs(m_FramePacket.projection[1][1]);
+        const glm::vec3 camPos = m_FramePacket.cameraPosition;
 
         // 1. Preallocate and upload Skeletal Meshes (including bone data)
         auto skeletalMeshView = m_Scene->registry->view<TransformComponent, RenderingComponent, SkeletalMeshComponent>();
@@ -2277,9 +2285,24 @@ namespace ignite
             {
                 auto &meshInstance = instances[idx];
                 auto &primitive = meshInstance->GetPrimitive();
-                if (primitive && (!primitive->vertexBuffer || !primitive->indexBuffer))
+                if (primitive)
                 {
-                    primitive->WriteBuffer(cmd);
+                    bool needsWrite = (!primitive->vertexBuffer || !primitive->indexBuffer);
+                    if (!needsWrite)
+                    {
+                        for (const auto &lod : primitive->lods)
+                        {
+                            if (!lod.indices.empty() && !lod.indexBuffer)
+                            {
+                                needsWrite = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (needsWrite)
+                    {
+                        primitive->WriteBuffer(cmd);
+                    }
                 }
 
                 Mesh_GPUData gpuData;
@@ -2310,6 +2333,28 @@ namespace ignite
             }
             m_EntityObjectIndexCache[e] = indices;
 
+            auto prevSkelLodIt = m_EntityLastSelectedLOD.find(e);
+            const int32_t prevSkelLOD = (prevSkelLodIt != m_EntityLastSelectedLOD.end())
+                ? static_cast<int32_t>(prevSkelLodIt->second) : -1;
+            const float skelScreenSize = MeshOptimizer::ComputeProjectedScreenSize(smc.worldAABB, camPos, projScaleY);
+            const uint32_t skelAvailLods = skeletalMesh->GetLODCount();
+            std::vector<float> skelThresholds;
+            if (!instances.empty() && instances[0] && instances[0]->GetPrimitive())
+            {
+                for (const auto &lvl : instances[0]->GetPrimitive()->lods)
+                    skelThresholds.push_back(lvl.screenSizeThreshold);
+            }
+            const uint32_t skelSelectedLOD = MeshOptimizer::SelectLOD(
+                skeletalMesh->GetLODSettings(),
+                skelAvailLods,
+                skelThresholds,
+                skelScreenSize,
+                globalLodBias,
+                smc.forcedLOD,
+                smc.lodBias,
+                prevSkelLOD);
+            m_EntityLastSelectedLOD[e] = skelSelectedLOD;
+
             SkeletalMeshPacketItem skelItem;
             skelItem.entity = e;
             skelItem.objectID = objectID;
@@ -2318,6 +2363,7 @@ namespace ignite
             skelItem.mesh = skeletalMesh.get();
             skelItem.component = &smc;
             skelItem.boneOffset = boneOffset;
+            skelItem.selectedLOD = skelSelectedLOD;
             skelItem.isStatic = (rc.mobility == EntityMobility::Static);
             skelItem.castShadow = rc.castShadow;
             skelItem.receiveShadow = rc.receiveShadow;
@@ -2455,18 +2501,6 @@ namespace ignite
                 const int32_t prevLOD = (prevIt != m_EntityLastSelectedLOD.end()) ? static_cast<int32_t>(prevIt->second) : -1;
                 candidates.push_back({ e, &tr, &rc, &smc, std::move(staticMesh), objectID, prevLOD });
             }
-
-            float globalLodBias = 0.0f;
-            switch (sceneRenderSettings.scalability.overall)
-            {
-            case ScalabilityLevel::Low:    globalLodBias = 1.0f; break;
-            case ScalabilityLevel::Medium: globalLodBias = 0.5f; break;
-            case ScalabilityLevel::High:   globalLodBias = 0.0f; break;
-            case ScalabilityLevel::Ultra:  globalLodBias = -0.25f; break;
-            default: break;
-            }
-            const float projScaleY = std::abs(m_FramePacket.projection[1][1]);
-            const glm::vec3 camPos = m_FramePacket.cameraPosition;
 
             std::vector<StaticMeshPrepared> prepared(candidates.size());
             auto prepareRange = [&](size_t start, size_t len)

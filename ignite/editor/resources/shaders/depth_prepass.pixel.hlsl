@@ -12,7 +12,7 @@ SamplerState sampler0       : register(s0, space1);
 #ifdef IGN_DEPTH_PREPASS_OPAQUE
 [earlydepthstencil]
 #endif
-float2 main(PixelVertexInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET0
+float2 main(DepthPrepassPixelInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET0
 {
 #ifndef IGN_DEPTH_PREPASS_OPAQUE
     float2 tiledUV = input.uv * material.tilingFactor;

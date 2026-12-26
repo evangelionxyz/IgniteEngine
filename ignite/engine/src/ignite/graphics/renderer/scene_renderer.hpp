@@ -204,14 +204,14 @@ namespace ignite
         void DrawDebug3D(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext);
 
         /// Flush all accumulated opaque static-mesh batches to the command list.
-        bool FlushOpaqueBatches(nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor = false, bool clearDepth = false, bool sortFrontToBack = false);
-        bool FlushOpaqueBatchesIndirect(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack);
+        bool FlushOpaqueBatches(nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor = false, bool clearDepth = false, bool sortFrontToBack = false, bool keepRenderingOpen = false);
+        bool FlushOpaqueBatchesIndirect(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack, bool keepRenderingOpen = false);
 
         /// Flush all accumulated shadow (CSM) static-mesh batches to the command list.
         bool FlushShadowBatches(nri::CommandBuffer *cmd, FrameContext *frameContext, uint32_t cascadeIndex, bool clearDepth = false);
 
         bool FlushBatches(BatchBuilder &builder, nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer,
-            bool clearColor = false, bool clearDepth = false, bool sortFrontToBack = false, bool updateDrawStatistics = false);
+            bool clearColor = false, bool clearDepth = false, bool sortFrontToBack = false, bool updateDrawStatistics = false, bool keepRenderingOpen = false);
 
         // Depth + normal pre-pass / GTAO / SSR
         void EnsureDepthPrepassRT(Ref<CameraRenderTarget> target, uint32_t renderWidth, uint32_t renderHeight);
@@ -251,12 +251,12 @@ namespace ignite
             const glm::mat4 &normalMatrix, uint32_t objectID, const std::vector<glm::mat4> &boneTransforms,
             const std::vector<Mesh_GPUData> &cachedInstanceTransforms, ICamera *camera, Ref<GraphicsPipeline> opaquePSO, std::vector<TransparentDrawCall> &transparentDrawCalls,
             std::unordered_set<Material *> &uploadedMaterialsThisPass, entt::entity entity = entt::null, const std::string &socketName = "",
-            const std::vector<AssetHandle> *materialOverrides = nullptr);
+            const std::vector<AssetHandle> *materialOverrides = nullptr, uint32_t selectedLOD = 0);
 
         template<typename MeshT>
         void DrawMeshShadow(nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *csmFramebuffer, const Ref<MeshT> &mesh, const glm::mat4 &parentTransform,
             const glm::mat4 &normalMatrix, uint32_t objectID, const std::vector<glm::mat4> &boneTransforms, const std::vector<Mesh_GPUData> &cachedInstanceTransforms,
-            const Ref<GraphicsPipeline> &csmPSO, uint32_t cascadeIndex, entt::entity entity = entt::null, const std::string &socketName = "");
+            const Ref<GraphicsPipeline> &csmPSO, uint32_t cascadeIndex, entt::entity entity = entt::null, const std::string &socketName = "", uint32_t selectedLOD = 0);
 
         Ref<GraphicsPipeline> GetOrCreateMeshPSO(std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> &cache,
             RenderTarget *framebuffer, nri::FillMode fillMode, nri::CullMode cullMode, const char *vertexShaderPath, const char *pixelShaderPath,

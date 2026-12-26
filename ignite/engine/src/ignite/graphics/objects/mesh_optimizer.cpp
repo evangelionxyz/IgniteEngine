@@ -33,19 +33,19 @@ namespace ignite
 
     void MeshLODLevel::WriteBuffer(nri::CommandBuffer *cmd)
     {
-        (void)cmd;
         if (indices.empty())
             return;
 
+        const bool useDeviceLocal = (cmd != nullptr);
         const size_t requiredBytes = sizeof(uint32_t) * indices.size();
         if (!indexBuffer || indexBuffer->GetByteSize() != requiredBytes)
         {
-            indexBuffer = IndexBuffer::Create(requiredBytes);
+            indexBuffer = IndexBuffer::Create(requiredBytes, "Mesh LOD Index Buffer", useDeviceLocal);
         }
 
         if (indexBuffer)
         {
-            indexBuffer->SetData(Buffer(indices.data(), requiredBytes));
+            indexBuffer->SetData(cmd, indices.data(), requiredBytes);
         }
     }
 

@@ -121,13 +121,13 @@ namespace ignite
                 const void *meshPtr = item.mesh;
                 hashBytes(&meshPtr, sizeof(meshPtr));
                 hashBytes(&item.worldMatrix, sizeof(item.worldMatrix));
+                hashBytes(&item.selectedLOD, sizeof(item.selectedLOD));
                 const size_t boneCount = item.component ? item.component->finalBoneTransforms.size() : 0;
                 hashBytes(&boneCount, sizeof(boneCount));
                 if (boneCount > 0)
                 {
-                    // Animated skeletal meshes invalidate shadow cache every frame
-                    const uint32_t animTick = m_CSMUpdateCounter + 1u;
-                    hashBytes(&animTick, sizeof(animTick));
+                    hashBytes(item.component->finalBoneTransforms.data(),
+                        boneCount * sizeof(item.component->finalBoneTransforms[0]));
                 }
             }
             for (const TerrainPacketItem &tItem : m_FramePacket.terrains)
@@ -315,10 +315,12 @@ namespace ignite
                     }
 
                     // Flush instanced shadow draws for this cascade (folds clear into first BeginRendering)
-                    if (FlushShadowBatches(cmd, frameContext, static_cast<uint32_t>(i), !cascadeCleared))
-                    {
-                        cascadeCleared = true;
-                    }
+                // Open ONE dynamic rendering pass per cascade covering static, terrain, AND skeletal casters,
+                // and skip per-cascade SHADER_RESOURCE transitions until all cascades complete.
+                csmFramebuffer->BeginRendering(cmd, false, true);
+                cascadeCleared = true;
+
+                FlushShadowBatches(cmd, frameContext, static_cast<uint32_t>(i), false);
                 }
 
                 // Skeletal Mesh Shadows from FramePacket
@@ -331,8 +333,6 @@ namespace ignite
                         m_FramePacket.visibilityScratch.resize(skelCount);
                         cascadeFrustum.IsAABBVisibleBatch(m_FramePacket.skeletalMeshAABBs.data(), skelCount, m_FramePacket.visibilityScratch.data());
 
-                        bool startedSkelShadowPass = false;
-
                         for (size_t cIdx = 0; cIdx < skelCount; ++cIdx)
                         {
                             if (!m_FramePacket.visibilityScratch[cIdx])
@@ -342,19 +342,24 @@ namespace ignite
                             if (!item.mesh || !item.component || !item.castShadow)
                                 continue;
 
+                            if (minFarCascadeSizeSq > 0.0f && cIdx < m_FramePacket.skeletalMeshAABBs.size())
+                            {
+                                const AABB &skelAABB = m_FramePacket.skeletalMeshAABBs[cIdx];
+                                const glm::vec3 ext = skelAABB.max - skelAABB.min;
+                                if (glm::dot(ext, ext) < minFarCascadeSizeSq)
+                                    continue;
+                            }
+
                             Ref<SkeletalMesh> skeletalMesh = ResolveAsset<SkeletalMesh>(item.component->handle);
                             if (!skeletalMesh)
                                 continue;
 
-                            if (!startedSkelShadowPass && !csmFramebuffer->IsRendering())
-                            {
-                                csmFramebuffer->BeginRendering(cmd, false, !cascadeCleared);
-                                startedSkelShadowPass = true;
-                                cascadeCleared = true;
-                            }
+                            const uint32_t skelLodCount = skeletalMesh->GetLODCount();
+                            const uint32_t maxSkelLod = skelLodCount > 0u ? (skelLodCount - 1u) : 0u;
+                            const uint32_t skelShadowLod = std::min(item.selectedLOD + shadowLodBias, maxSkelLod);
 
                             DrawMeshShadow(cmd, frameContext, csmFramebuffer, skeletalMesh, item.worldMatrix, item.normalMatrix, item.objectID,
-                                item.component->finalBoneTransforms, item.component->cachedInstanceTransforms, animatedCSMPSO, i, item.entity);
+                                item.component->finalBoneTransforms, item.component->cachedInstanceTransforms, animatedCSMPSO, i, item.entity, "", skelShadowLod);
 
                             // --- SOCKET SYSTEM: Render attached meshes for Shadows ---
                             if (skeletalMesh->GetSkeletonHandle() != AssetHandle(0))
@@ -378,28 +383,24 @@ namespace ignite
                                         {
                                             auto attachedMesh = attachedMeshAsset->As<SkeletalMesh>();
                                             DrawMeshShadow(cmd, frameContext, csmFramebuffer, attachedMesh, socketWorld, normalMatrix, item.objectID,
-                                                item.component->finalBoneTransforms, std::vector<Mesh_GPUData>(), animatedCSMPSO, i, item.entity, socketName);
+                                                item.component->finalBoneTransforms, std::vector<Mesh_GPUData>(), animatedCSMPSO, i, item.entity, socketName, skelShadowLod);
                                         }
                                         else if (attachedMeshAsset->GetAssetType() == AssetType::StaticMesh)
                                         {
                                             auto attachedMesh = attachedMeshAsset->As<StaticMesh>();
                                             DrawMeshShadow(cmd, frameContext, csmFramebuffer, attachedMesh, socketWorld, normalMatrix, item.objectID,
-                                                std::vector<glm::mat4>(), std::vector<Mesh_GPUData>(), staticCSMPSO, i, item.entity, socketName);
+                                                std::vector<glm::mat4>(), std::vector<Mesh_GPUData>(), staticCSMPSO, i, item.entity, socketName, shadowLodBias);
                                         }
                                     }
                                 }
                             }
                         }
-
-                        if (startedSkelShadowPass && csmFramebuffer->IsRendering())
-                            csmFramebuffer->EndRendering(cmd);
                     }
                 }
 
-                if (!cascadeCleared)
+                if (csmFramebuffer->IsRendering())
                 {
-                    csmFramebuffer->BeginRendering(cmd, false, true);
-                    csmFramebuffer->EndRendering(cmd);
+                    csmFramebuffer->EndRendering(cmd, false);
                 }
                 }
 
@@ -931,12 +932,17 @@ namespace ignite
                                 if (!primitive || !primitive->vertexBuffer || !primitive->indexBuffer)
                                     continue;
 
+                                const uint32_t maxLod = primitive->GetLODCount() > 0u ? (primitive->GetLODCount() - 1u) : 0u;
+                                const uint32_t localShadowLod = std::min(item.selectedLOD + 1u, maxLod);
+                                const Ref<IndexBuffer> lodIB = primitive->GetLODIndexBuffer(localShadowLod);
+                                const Ref<IndexBuffer> &activeIB = lodIB ? lodIB : primitive->indexBuffer;
+
                                 nri::VertexBufferDesc vbDesc = {};
                                 vbDesc.buffer = primitive->vertexBuffer->GetHandle();
                                 vbDesc.offset = 0;
                                 vbDesc.stride = static_cast<uint32_t>(sizeof(VertexMeshAnim));
                                 nri.CmdSetVertexBuffers(*cmd, 0, &vbDesc, 1);
-                                nri.CmdSetIndexBuffer(*cmd, *primitive->indexBuffer->GetHandle(), 0, nri::IndexType::UINT32);
+                                nri.CmdSetIndexBuffer(*cmd, *activeIB->GetHandle(), 0, nri::IndexType::UINT32);
 
                                 uint32_t objectIndex = cacheIt->second[idx];
                                 nri::SetRootConstantsDesc rootConstDesc = {};
@@ -948,7 +954,7 @@ namespace ignite
                                 nri.CmdSetRootConstants(*cmd, rootConstDesc);
 
                                 nri::DrawIndexedDesc drawDesc = {};
-                                drawDesc.indexNum = primitive->indexBuffer->GetCount();
+                                drawDesc.indexNum = activeIB->GetCount();
                                 drawDesc.instanceNum = 1;
                                 nri.CmdDrawIndexed(*cmd, drawDesc);
                                 Renderer::Stats.shadowDrawCallCount++;
@@ -1379,7 +1385,7 @@ namespace ignite
     void SceneRenderer::DrawMeshShadow(nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *csmFramebuffer,
         const Ref<MeshT> &mesh, const glm::mat4 &parentTransform, const glm::mat4 &normalMatrix, uint32_t objectID,
         const std::vector<glm::mat4> &boneTransforms, const std::vector<Mesh_GPUData> &cachedInstanceTransforms,
-        const Ref<GraphicsPipeline> &csmPSO, uint32_t cascadeIndex, entt::entity entity, const std::string &socketName)
+        const Ref<GraphicsPipeline> &csmPSO, uint32_t cascadeIndex, entt::entity entity, const std::string &socketName, uint32_t selectedLOD)
     {
         if (!csmFramebuffer || !csmPSO || !csmPSO->GetHandle())
             return;
@@ -1391,7 +1397,7 @@ namespace ignite
         {
             auto &primitive = meshInstance->GetPrimitive();
             if (primitive && (!primitive->vertexBuffer || !primitive->indexBuffer))
-                primitive->WriteBuffer(cmd);
+                primitive->WriteBuffer(csmFramebuffer->IsRendering() ? nullptr : cmd);
         }
 
         const bool startedRendering = !csmFramebuffer->IsRendering();
@@ -1399,6 +1405,20 @@ namespace ignite
             csmFramebuffer->BeginRendering(cmd, false, false);
 
         const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
+        Ref<BindingSet> meshBindingSet = isSkeletal
+            ? frameContext->animatedMeshCSMBindingSet[cascadeIndex]
+            : frameContext->staticMeshCSMBindingSet[cascadeIndex];
+        if (!meshBindingSet || !meshBindingSet->GetHandle())
+        {
+            if (startedRendering)
+                csmFramebuffer->EndRendering(cmd);
+            return;
+        }
+
+        nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::GRAPHICS, *csmPSO->GetPipelineLayout());
+        nri.CmdSetPipeline(*cmd, *csmPSO->GetHandle());
+        nri::SetDescriptorSetDesc set0 = { 0, meshBindingSet->GetHandle(), nri::BindPoint::GRAPHICS };
+        nri.CmdSetDescriptorSet(*cmd, set0);
 
         for (size_t idx = 0; idx < instances.size(); ++idx)
         {
@@ -1435,50 +1455,38 @@ namespace ignite
             const uint32_t PushConstant_ObjectIndex = GetOrAllocateObjectIndex(cmd, frameContext, gpuData,
                 boneTransforms, isSkeletal, idx, entity, socketName);
 
-            Ref<BindingSet> meshBindingSet = frameContext->staticMeshCSMBindingSet[cascadeIndex];
-            if constexpr (isSkeletal)
+            const Ref<IndexBuffer> lodIB = primitive->GetLODIndexBuffer(selectedLOD);
+            const Ref<IndexBuffer> &activeIB = lodIB ? lodIB : primitive->indexBuffer;
+
+            constexpr uint32_t vertexStride = isSkeletal ? static_cast<uint32_t>(sizeof(VertexMeshAnim)) : static_cast<uint32_t>(sizeof(VertexMeshStatic));
+            nri::VertexBufferDesc vbDesc = {};
+            vbDesc.buffer = primitive->vertexBuffer->GetHandle();
+            vbDesc.offset = 0;
+            vbDesc.stride = vertexStride;
+            nri.CmdSetVertexBuffers(*cmd, 0, &vbDesc, 1);
+            nri.CmdSetIndexBuffer(*cmd, *activeIB->GetHandle(), 0, nri::IndexType::UINT32);
+
+            uint32_t rootConstantVal = PushConstant_ObjectIndex;
+            if constexpr (!isSkeletal)
             {
-                meshBindingSet = frameContext->animatedMeshCSMBindingSet[cascadeIndex];
+                rootConstantVal = frameContext->instanceIndexAllocator.Allocate(cmd, &PushConstant_ObjectIndex, 1);
             }
 
-            if (meshBindingSet && meshBindingSet->GetHandle())
-            {
-                nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::GRAPHICS, *csmPSO->GetPipelineLayout());
-                nri.CmdSetPipeline(*cmd, *csmPSO->GetHandle());
+            nri::SetRootConstantsDesc rootConstDesc = {};
+            rootConstDesc.rootConstantIndex = 0;
+            rootConstDesc.data = &rootConstantVal;
+            rootConstDesc.size = sizeof(rootConstantVal);
+            rootConstDesc.offset = 0;
+            rootConstDesc.bindPoint = nri::BindPoint::GRAPHICS;
+            nri.CmdSetRootConstants(*cmd, rootConstDesc);
 
-                nri::SetDescriptorSetDesc set0 = { 0, meshBindingSet->GetHandle(), nri::BindPoint::GRAPHICS };
-                nri.CmdSetDescriptorSet(*cmd, set0);
+            const uint32_t idxCount = activeIB->GetCount();
+            nri::DrawIndexedDesc drawDesc = {};
+            drawDesc.indexNum = idxCount;
+            drawDesc.instanceNum = 1;
+            nri.CmdDrawIndexed(*cmd, drawDesc);
 
-                constexpr uint32_t vertexStride = isSkeletal ? static_cast<uint32_t>(sizeof(VertexMeshAnim)) : static_cast<uint32_t>(sizeof(VertexMeshStatic));
-                nri::VertexBufferDesc vbDesc = {};
-                vbDesc.buffer = primitive->vertexBuffer->GetHandle();
-                vbDesc.offset = 0;
-                vbDesc.stride = vertexStride;
-                nri.CmdSetVertexBuffers(*cmd, 0, &vbDesc, 1);
-                nri.CmdSetIndexBuffer(*cmd, *primitive->indexBuffer->GetHandle(), 0, nri::IndexType::UINT32);
-
-                uint32_t rootConstantVal = PushConstant_ObjectIndex;
-                if constexpr (!isSkeletal)
-                {
-                    rootConstantVal = frameContext->instanceIndexAllocator.Allocate(cmd, &PushConstant_ObjectIndex, 1);
-                }
-
-                nri::SetRootConstantsDesc rootConstDesc = {};
-                rootConstDesc.rootConstantIndex = 0;
-                rootConstDesc.data = &rootConstantVal;
-                rootConstDesc.size = sizeof(rootConstantVal);
-                rootConstDesc.offset = 0;
-                rootConstDesc.bindPoint = nri::BindPoint::GRAPHICS;
-                nri.CmdSetRootConstants(*cmd, rootConstDesc);
-
-                const uint32_t idxCount = primitive->indexBuffer->GetCount();
-                nri::DrawIndexedDesc drawDesc = {};
-                drawDesc.indexNum = idxCount;
-                drawDesc.instanceNum = 1;
-                nri.CmdDrawIndexed(*cmd, drawDesc);
-
-                Renderer::Stats.shadowDrawCallCount++;
-            }
+            Renderer::Stats.shadowDrawCallCount++;
         }
 
         if (startedRendering)
@@ -1488,10 +1496,10 @@ namespace ignite
 
     template void SceneRenderer::DrawMeshShadow<StaticMesh>(
         nri::CommandBuffer *, FrameContext *, RenderTarget *, const Ref<StaticMesh> &, const glm::mat4 &, const glm::mat4 &, uint32_t,
-        const std::vector<glm::mat4> &, const std::vector<Mesh_GPUData> &, const Ref<GraphicsPipeline> &, uint32_t, entt::entity, const std::string &);
+        const std::vector<glm::mat4> &, const std::vector<Mesh_GPUData> &, const Ref<GraphicsPipeline> &, uint32_t, entt::entity, const std::string &, uint32_t);
 
     template void SceneRenderer::DrawMeshShadow<SkeletalMesh>(
         nri::CommandBuffer *, FrameContext *, RenderTarget *, const Ref<SkeletalMesh> &, const glm::mat4 &, const glm::mat4 &, uint32_t,
-        const std::vector<glm::mat4> &, const std::vector<Mesh_GPUData> &, const Ref<GraphicsPipeline> &, uint32_t, entt::entity, const std::string &);
+        const std::vector<glm::mat4> &, const std::vector<Mesh_GPUData> &, const Ref<GraphicsPipeline> &, uint32_t, entt::entity, const std::string &, uint32_t);
 
 }

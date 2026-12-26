@@ -174,6 +174,15 @@ struct ShadowPixelInput
     float3 worldPos : WORLDPOS;
 };
 
+// Minimal VS->PS interface for depth-normal prepass (no tangent/bitangent/worldPos/objectID).
+struct DepthPrepassPixelInput
+{
+    float4 position : SV_POSITION;
+    float3 normal : NORMAL;
+    float2 uv : TEXCOORD;
+    float4 color : COLOR;
+};
+
 // Lighting
 struct PointLight
 {

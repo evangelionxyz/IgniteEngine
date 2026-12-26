@@ -537,7 +537,7 @@ namespace ignite
         m_IsRendering = true;
     }
 
-    void RenderTarget::EndRendering(nri::CommandBuffer *commandBuffer)
+    void RenderTarget::EndRendering(nri::CommandBuffer *commandBuffer, bool transitionToShaderResource)
     {
         if (!commandBuffer || !m_IsRendering)
             return;
@@ -548,6 +548,13 @@ namespace ignite
 
         const auto &nri = deviceManager->GetCoreInterface();
         nri.CmdEndRendering(*commandBuffer);
+
+        if (!transitionToShaderResource)
+        {
+            m_AttachmentsInitialized = true;
+            m_IsRendering = false;
+            return;
+        }
 
         std::array<nri::TextureBarrierDesc, 9> barriers{};
         uint32_t barrierCount = 0;

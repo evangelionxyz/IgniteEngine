@@ -230,21 +230,27 @@ namespace ignite
 
         void WriteBuffer(nri::CommandBuffer *cmd = nullptr)
         {
-            (void)cmd;
             if (vertices.empty() || indices.empty())
             {
                 LOG_ASSERT(false, "[MeshPrimitive] Please validate buffers data");
                 return;
             }
 
+            const bool useDeviceLocal = (cmd != nullptr);
+            const size_t vertexBytes = sizeof(VertexType_T) * vertices.size();
+            const size_t indexBytes = sizeof(uint32_t) * indices.size();
+
             if (!vertexBuffer)
-                vertexBuffer = VertexBuffer::Create(sizeof(VertexType_T) * vertices.size());
+            {
+                vertexBuffer = VertexBuffer::Create(vertexBytes, "Mesh Vertex Buffer", useDeviceLocal);
+                vertexBuffer->SetData(cmd, vertices.data(), vertexBytes);
+            }
 
             if (!indexBuffer)
-                indexBuffer = IndexBuffer::Create(sizeof(uint32_t) * indices.size());
-
-            vertexBuffer->SetData(Buffer(vertices.data(), sizeof(VertexType_T) * vertices.size()));
-            indexBuffer->SetData(Buffer(indices.data(), sizeof(uint32_t) * indices.size()));
+            {
+                indexBuffer = IndexBuffer::Create(indexBytes, "Mesh Index Buffer", useDeviceLocal);
+                indexBuffer->SetData(cmd, indices.data(), indexBytes);
+            }
 
             for (auto &lod : lods)
             {

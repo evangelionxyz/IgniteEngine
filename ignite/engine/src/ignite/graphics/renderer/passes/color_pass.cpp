@@ -296,9 +296,11 @@ namespace ignite
             }
 
             // Flush all opaque static mesh batches (GPU indirect culling when enabled, CPU fallback otherwise)
+            // Keep the dynamic rendering pass open across skeletal, sky, grid, and transparent draws so we
+            // don't emit mid-pass SHADER_RESOURCE transitions / LoadOp::LOAD stalls.
             const bool flushedOpaque = (sceneRenderSettings.enableGPUCulling && m_ActiveGPUCuller && m_ActiveGPUCuller->IsSupported() && !framebuffer->IsRendering())
-                ? FlushOpaqueBatchesIndirect(cmd, camera, frameContext, framebuffer, !sceneColorCleared, !sceneDepthCleared, !m_ColorPassDepthReadOnly)
-                : FlushOpaqueBatches(cmd, frameContext, framebuffer, !sceneColorCleared, !sceneDepthCleared, !m_ColorPassDepthReadOnly);
+                ? FlushOpaqueBatchesIndirect(cmd, camera, frameContext, framebuffer, !sceneColorCleared, !sceneDepthCleared, !m_ColorPassDepthReadOnly, true)
+                : FlushOpaqueBatches(cmd, frameContext, framebuffer, !sceneColorCleared, !sceneDepthCleared, !m_ColorPassDepthReadOnly, true);
             if (flushedOpaque)
             {
                 sceneColorCleared = true;
@@ -309,7 +311,6 @@ namespace ignite
         if (framebuffer && !sceneColorCleared)
         {
             framebuffer->BeginRendering(cmd, true, !sceneDepthCleared);
-            framebuffer->EndRendering(cmd);
             sceneColorCleared = true;
             sceneDepthCleared = true;
         }
@@ -324,8 +325,7 @@ namespace ignite
                 m_FramePacket.visibilityScratch.resize(skelCount);
                 frustum.IsAABBVisibleBatch(m_FramePacket.skeletalMeshAABBs.data(), skelCount, m_FramePacket.visibilityScratch.data());
 
-                const bool startedSkelColorPass = framebuffer && !framebuffer->IsRendering();
-                if (startedSkelColorPass)
+                if (framebuffer && !framebuffer->IsRendering())
                     framebuffer->BeginRendering(cmd, false, false);
 
                 for (size_t cIdx = 0; cIdx < skelCount; ++cIdx)
@@ -345,7 +345,7 @@ namespace ignite
 
                     DrawMesh(cmd, frameContext, framebuffer, skeletalMesh, item.worldMatrix, item.normalMatrix, item.objectID,
                         item.component->finalBoneTransforms, item.component->cachedInstanceTransforms,
-                        camera, animatedPSO, transparentDrawCalls, uploadedMaterialsThisPass, item.entity, "", &item.component->materialOverrides);
+                        camera, animatedPSO, transparentDrawCalls, uploadedMaterialsThisPass, item.entity, "", &item.component->materialOverrides, item.selectedLOD);
                     Renderer::Stats.skeletalMeshCount++;
 
                     // --- SOCKET SYSTEM: Render attached meshes ---
@@ -371,7 +371,7 @@ namespace ignite
                                     auto attachedMesh = attachedMeshAsset->As<SkeletalMesh>();
                                     DrawMesh(cmd, frameContext, framebuffer, attachedMesh, socketWorld, normalMatrix, item.objectID,
                                         item.component->finalBoneTransforms, std::vector<Mesh_GPUData>(),
-                                        camera, animatedPSO, transparentDrawCalls, uploadedMaterialsThisPass, item.entity, socketName);
+                                        camera, animatedPSO, transparentDrawCalls, uploadedMaterialsThisPass, item.entity, socketName, nullptr, item.selectedLOD);
                                 }
                                 else if (attachedMeshAsset->GetAssetType() == AssetType::StaticMesh)
                                 {
@@ -384,9 +384,6 @@ namespace ignite
                         }
                     }
                 }
-
-                if (startedSkelColorPass && framebuffer->IsRendering())
-                    framebuffer->EndRendering(cmd);
             }
         }
 
@@ -425,6 +422,8 @@ namespace ignite
 
             if (sceneRenderSettings.showGIProbes)
             {
+                if (framebuffer && framebuffer->IsRendering())
+                    framebuffer->EndRendering(cmd, false);
                 RenderDebugProbes(cmd, framebuffer, frameContext);
             }
         }
@@ -441,8 +440,7 @@ namespace ignite
                 return a.pushConstants_ObjectIndex < b.pushConstants_ObjectIndex;
             });
 
-            const bool startedRendering = framebuffer && !framebuffer->IsRendering();
-            if (startedRendering)
+            if (framebuffer && !framebuffer->IsRendering())
                 framebuffer->BeginRendering(cmd, false, false);
 
             const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
@@ -494,10 +492,10 @@ namespace ignite
                 Renderer::Stats.drawCallCount++;
                 Renderer::Stats.indexCount3D += dc.indexCount;
             }
-
-            if (startedRendering)
-                framebuffer->EndRendering(cmd);
         }
+
+        if (framebuffer && framebuffer->IsRendering())
+            framebuffer->EndRendering(cmd);
 
         // Particle Systems Pass (Smoke, Fire, Sparks, etc.)
         {
@@ -766,7 +764,7 @@ namespace ignite
 
 
     bool SceneRenderer::FlushBatches(BatchBuilder &builder, nri::CommandBuffer *cmd, FrameContext *frameContext,
-        RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack, bool updateDrawStatistics)
+        RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack, bool updateDrawStatistics, bool keepRenderingOpen)
     {
         if (builder.IsEmpty() || !cmd || !frameContext || !framebuffer)
             return false;
@@ -877,7 +875,7 @@ namespace ignite
             }
         }
 
-        if (startedRendering)
+        if (startedRendering && !keepRenderingOpen)
             framebuffer->EndRendering(cmd);
 
         return true;
@@ -887,19 +885,19 @@ namespace ignite
     // Each DrawBatch contains N instances sharing the same vertex buffer, index buffer,
     // material binding set, and PSO. The object indices are uploaded to the
     // InstanceIndexBuffer and referenced via push constant base offset.
-    bool SceneRenderer::FlushOpaqueBatches(nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack)
+    bool SceneRenderer::FlushOpaqueBatches(nri::CommandBuffer *cmd, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack, bool keepRenderingOpen)
     {
         IGN_PROFILE_SCOPE("SceneRenderer::FlushOpaqueBatches");
         return FlushBatches(m_OpaqueBatchBuilder, cmd, frameContext, framebuffer, clearColor, clearDepth,
-            sortFrontToBack, true);
+            sortFrontToBack, true, keepRenderingOpen);
     }
 
-    bool SceneRenderer::FlushOpaqueBatchesIndirect(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack)
+    bool SceneRenderer::FlushOpaqueBatchesIndirect(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *framebuffer, bool clearColor, bool clearDepth, bool sortFrontToBack, bool keepRenderingOpen)
     {
         IGN_PROFILE_SCOPE("SceneRenderer::FlushOpaqueBatchesIndirect");
         if (m_OpaqueBatchBuilder.IsEmpty() || !cmd || !camera || !frameContext || !framebuffer || framebuffer->IsRendering() || !m_ActiveGPUCuller || !m_ActiveGPUCuller->IsSupported())
         {
-            return FlushOpaqueBatches(cmd, frameContext, framebuffer, clearColor, clearDepth, sortFrontToBack);
+            return FlushOpaqueBatches(cmd, frameContext, framebuffer, clearColor, clearDepth, sortFrontToBack, keepRenderingOpen);
         }
 
         m_OpaqueBatchBuilder.Finalize(sortFrontToBack);
@@ -944,14 +942,14 @@ namespace ignite
 
         if (!m_ActiveGPUCuller->CullBatches(cmd, frameSlot, frustum, viewProj, batches, instances, enableHiZ, batchBaseOffsets))
         {
-            return FlushOpaqueBatches(cmd, frameContext, framebuffer, clearColor, clearDepth, sortFrontToBack);
+            return FlushOpaqueBatches(cmd, frameContext, framebuffer, clearColor, clearDepth, sortFrontToBack, keepRenderingOpen);
         }
 
         nri::Buffer *drawArgsBuffer = m_ActiveGPUCuller->GetDrawArgsBuffer(frameSlot);
         nri::Descriptor *culledIndicesSRV = m_ActiveGPUCuller->GetVisibleObjectIndicesSRV(frameSlot);
         if (!drawArgsBuffer || !culledIndicesSRV)
         {
-            return FlushOpaqueBatches(cmd, frameContext, framebuffer, clearColor, clearDepth, sortFrontToBack);
+            return FlushOpaqueBatches(cmd, frameContext, framebuffer, clearColor, clearDepth, sortFrontToBack, keepRenderingOpen);
         }
 
         BindingSetDesc setDesc;
@@ -970,7 +968,7 @@ namespace ignite
             setDesc, Renderer::GetPipelineLayout(EBindingLayout::MESH_STATIC), 0, "GPUCulled StaticMesh");
         if (!indirectStaticSet || !indirectStaticSet->GetHandle())
         {
-            return FlushOpaqueBatches(cmd, frameContext, framebuffer, clearColor, clearDepth, sortFrontToBack);
+            return FlushOpaqueBatches(cmd, frameContext, framebuffer, clearColor, clearDepth, sortFrontToBack, keepRenderingOpen);
         }
 
         framebuffer->BeginRendering(cmd, clearColor, clearDepth);
@@ -1061,7 +1059,8 @@ namespace ignite
             Renderer::Stats.indexCount3D += batch.indexCount * batch.GetInstanceCount();
         }
 
-        framebuffer->EndRendering(cmd);
+        if (!keepRenderingOpen)
+            framebuffer->EndRendering(cmd);
         return true;
     }
 
@@ -1077,7 +1076,7 @@ namespace ignite
         const std::vector<glm::mat4> &boneTransforms,
         const std::vector<Mesh_GPUData> &cachedInstanceTransforms, ICamera *camera, Ref<GraphicsPipeline> opaquePSO,
         std::vector<TransparentDrawCall> &transparentDrawCalls, std::unordered_set<Material *> &uploadedMaterialsThisPass,
-        entt::entity entity, const std::string &socketName, const std::vector<AssetHandle> *materialOverrides)
+        entt::entity entity, const std::string &socketName, const std::vector<AssetHandle> *materialOverrides, uint32_t selectedLOD)
     {
         (void)opaquePSO;
         if (!framebuffer)
@@ -1094,7 +1093,7 @@ namespace ignite
             auto &primitive = meshInstance->GetPrimitive();
             if (primitive && (!primitive->vertexBuffer || !primitive->indexBuffer))
             {
-                primitive->WriteBuffer(cmd);
+                primitive->WriteBuffer(framebuffer->IsRendering() ? nullptr : cmd);
             }
         }
 
@@ -1178,6 +1177,8 @@ namespace ignite
                 }
 
                 MaterialType materialType = material ? material->GetType() : m_RuntimeMaterial->GetType();
+                const Ref<IndexBuffer> lodIB = primitive->GetLODIndexBuffer(selectedLOD);
+                const Ref<IndexBuffer> &activeIB = lodIB ? lodIB : primitive->indexBuffer;
 
                 if (materialType == MaterialType::Transparent)
                 {
@@ -1185,8 +1186,8 @@ namespace ignite
                     dc.meshBindingSet = meshBindingSet;
                     dc.materialBindingSet = materialBindingSet;
                     dc.vertexBuffer = primitive->vertexBuffer->GetHandle();
-                    dc.indexBuffer = primitive->indexBuffer->GetHandle();
-                    dc.indexCount = primitive->indexBuffer->GetCount();
+                    dc.indexBuffer = activeIB->GetHandle();
+                    dc.indexCount = activeIB->GetCount();
                     dc.pushConstants_ObjectIndex = PushConstant_ObjectIndex;
 
                     AABB localAABB = meshInstance->localAABB;
@@ -1229,7 +1230,7 @@ namespace ignite
                     vbDesc.offset = 0;
                     vbDesc.stride = vertexStride;
                     nri.CmdSetVertexBuffers(*cmd, 0, &vbDesc, 1);
-                    nri.CmdSetIndexBuffer(*cmd, *primitive->indexBuffer->GetHandle(), 0, nri::IndexType::UINT32);
+                    nri.CmdSetIndexBuffer(*cmd, *activeIB->GetHandle(), 0, nri::IndexType::UINT32);
 
                     uint32_t rootConstantVal = PushConstant_ObjectIndex;
                     if constexpr (!isSkeletal)
@@ -1245,7 +1246,7 @@ namespace ignite
                     rootConstDesc.bindPoint = nri::BindPoint::GRAPHICS;
                     nri.CmdSetRootConstants(*cmd, rootConstDesc);
 
-                    const uint32_t idxCount = primitive->indexBuffer->GetCount();
+                    const uint32_t idxCount = activeIB->GetCount();
                     nri::DrawIndexedDesc drawDesc = {};
                     drawDesc.indexNum = idxCount;
                     drawDesc.instanceNum = 1;
@@ -1266,12 +1267,12 @@ namespace ignite
     template void SceneRenderer::DrawMesh<StaticMesh>(
         nri::CommandBuffer *, FrameContext *, RenderTarget *, const Ref<StaticMesh> &, const glm::mat4 &, const glm::mat4 &, uint32_t,
         const std::vector<glm::mat4> &, const std::vector<Mesh_GPUData> &,
-        ICamera *, Ref<GraphicsPipeline>, std::vector<TransparentDrawCall> &, std::unordered_set<Material *> &, entt::entity, const std::string &, const std::vector<AssetHandle> *);
+        ICamera *, Ref<GraphicsPipeline>, std::vector<TransparentDrawCall> &, std::unordered_set<Material *> &, entt::entity, const std::string &, const std::vector<AssetHandle> *, uint32_t);
 
     template void SceneRenderer::DrawMesh<SkeletalMesh>(
         nri::CommandBuffer *, FrameContext *, RenderTarget *, const Ref<SkeletalMesh> &, const glm::mat4 &, const glm::mat4 &, uint32_t,
         const std::vector<glm::mat4> &, const std::vector<Mesh_GPUData> &,
-        ICamera *, Ref<GraphicsPipeline>, std::vector<TransparentDrawCall> &, std::unordered_set<Material *> &, entt::entity, const std::string &, const std::vector<AssetHandle> *);
+        ICamera *, Ref<GraphicsPipeline>, std::vector<TransparentDrawCall> &, std::unordered_set<Material *> &, entt::entity, const std::string &, const std::vector<AssetHandle> *, uint32_t);
 
 
 }

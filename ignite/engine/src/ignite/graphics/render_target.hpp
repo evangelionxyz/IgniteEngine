@@ -77,7 +77,7 @@ namespace ignite
 
         // Dynamic rendering helpers
         void BeginRendering(nri::CommandBuffer *commandBuffer, bool clearColor = false, bool clearDepth = false, bool discardColor = false);
-        void EndRendering(nri::CommandBuffer *commandBuffer);
+        void EndRendering(nri::CommandBuffer *commandBuffer, bool transitionToShaderResource = true);
         bool IsRendering() const { return m_IsRendering; }
 
         void ClearColorAndDepth(nri::CommandBuffer *commandBuffer);
