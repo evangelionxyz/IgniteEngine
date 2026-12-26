@@ -1553,10 +1553,23 @@ impl EditorWorkspace {
                 .map(|(h, ent)| (*h, ent.clone()))
                 .collect()
         };
-        // Avoid forcing full asset-editor JSON serialization on every frame when idle.
-        if revision_changed || stats_poll_due || tick_res.ui_dirty {
-            for (_, ae) in &ae_list {
+        // Repaint live 3D/Widget preview asset editors every frame (matching Viewport/GameViewport)
+        // so camera orbit/zoom runs at full framerate, while only re-serializing JSON metadata when
+        // state changes or on the 250 ms stats poll (which keeps live LOD metrics fresh).
+        let ae_state_refresh = revision_changed || stats_poll_due || tick_res.ui_dirty;
+        for (_, ae) in &ae_list {
+            if ae_state_refresh {
+                ae.update(cx, |panel, cx| {
+                    panel.mark_state_dirty();
+                    cx.notify();
+                });
+            } else if ae.read(cx).has_live_surface() {
                 ae.update(cx, |_, cx| cx.notify());
+            }
+        }
+        if stats_poll_due && !ae_list.is_empty() {
+            for insp in self.inspectors.values() {
+                insp.update(cx, |_, cx| cx.notify());
             }
         }
         let tl_open = self

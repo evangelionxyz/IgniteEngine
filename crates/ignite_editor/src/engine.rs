@@ -439,6 +439,7 @@ pub struct EngineBridge {
     thumb_scratch: RefCell<Vec<u8>>,
     pub thumbnails: RefCell<crate::ui::thumbnail_cache::AssetThumbnailCache>,
     component_cache_epoch: Cell<u64>,
+    asset_editor_state_epoch: Cell<u64>,
     hierarchy_dirty: Cell<bool>,
     mock: Option<RefCell<MockEngineState>>,
 }
@@ -519,6 +520,7 @@ impl EngineBridge {
             thumb_scratch: RefCell::new(Vec::new()),
             thumbnails: RefCell::new(crate::ui::thumbnail_cache::AssetThumbnailCache::new()),
             component_cache_epoch: Cell::new(0),
+            asset_editor_state_epoch: Cell::new(0),
             hierarchy_dirty: Cell::new(false),
             mock: None,
         }
@@ -554,6 +556,7 @@ impl EngineBridge {
             thumb_scratch: RefCell::new(Vec::new()),
             thumbnails: RefCell::new(crate::ui::thumbnail_cache::AssetThumbnailCache::new()),
             component_cache_epoch: Cell::new(0),
+            asset_editor_state_epoch: Cell::new(0),
             hierarchy_dirty: Cell::new(false),
             mock: Some(RefCell::new(state)),
         }
@@ -3260,9 +3263,23 @@ impl EngineBridge {
         self.initialized && unsafe { Ignite_AssetEditor_Close(handle, save) }
     }
 
+    /// Returns a monotonic counter incremented whenever asset-editor state mutates.
+    pub fn asset_editor_state_epoch(&self) -> u64 {
+        self.asset_editor_state_epoch.get()
+    }
+
+    fn bump_asset_editor_state_epoch(&self) {
+        self.asset_editor_state_epoch
+            .set(self.asset_editor_state_epoch.get().wrapping_add(1));
+    }
+
     /// Saves the current state of one asset editor.
     pub fn asset_editor_save(&self, handle: u64) -> bool {
-        self.initialized && unsafe { Ignite_AssetEditor_Save(handle) }
+        let ok = self.initialized && unsafe { Ignite_AssetEditor_Save(handle) };
+        if ok {
+            self.bump_asset_editor_state_epoch();
+        }
+        ok
     }
 
     /// Reads an asset editor's state and metadata as JSON.
@@ -3277,7 +3294,12 @@ impl EngineBridge {
         let Ok(c_json) = CString::new(value.to_string()) else {
             return false;
         };
-        self.initialized && unsafe { Ignite_AssetEditor_SetStateJson(handle, c_json.as_ptr()) }
+        let ok = self.initialized
+            && unsafe { Ignite_AssetEditor_SetStateJson(handle, c_json.as_ptr()) };
+        if ok {
+            self.bump_asset_editor_state_epoch();
+        }
+        ok
     }
 
     /// Runs a named asset-editor operation with its JSON payload.
@@ -3293,18 +3315,30 @@ impl EngineBridge {
         let Ok(c_pay) = CString::new(payload.to_string()) else {
             return false;
         };
-        self.initialized
-            && unsafe { Ignite_AssetEditor_Action(handle, c_act.as_ptr(), c_pay.as_ptr()) }
+        let ok = self.initialized
+            && unsafe { Ignite_AssetEditor_Action(handle, c_act.as_ptr(), c_pay.as_ptr()) };
+        if ok {
+            self.bump_asset_editor_state_epoch();
+        }
+        ok
     }
 
     /// Undoes the most recent asset-specific editor operation.
     pub fn asset_editor_undo(&self, handle: u64) -> bool {
-        self.initialized && unsafe { Ignite_AssetEditor_Undo(handle) }
+        let ok = self.initialized && unsafe { Ignite_AssetEditor_Undo(handle) };
+        if ok {
+            self.bump_asset_editor_state_epoch();
+        }
+        ok
     }
 
     /// Redoes the most recently undone asset-editor operation.
     pub fn asset_editor_redo(&self, handle: u64) -> bool {
-        self.initialized && unsafe { Ignite_AssetEditor_Redo(handle) }
+        let ok = self.initialized && unsafe { Ignite_AssetEditor_Redo(handle) };
+        if ok {
+            self.bump_asset_editor_state_epoch();
+        }
+        ok
     }
 
     /// Returns undo/redo availability and labels for one asset editor.

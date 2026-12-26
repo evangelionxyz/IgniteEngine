@@ -68,10 +68,18 @@ namespace ignite
 
         m_StaticGeometryPipelineCache.clear();
         m_StaticTransparentPipelineCache.clear();
+        m_StaticWireframePipelineCache.clear();
         m_SkeletalGeometryPipelineCache.clear();
         m_SkeletalTransparentPipelineCache.clear();
+        m_SkeletalWireframePipelineCache.clear();
         m_EnvironmentPipelineCache.clear();
         m_CompositePipelineCache.clear();
+        m_CachedCompositeBindingSet.reset();
+        for (auto &bs : m_RetiredCompositeBindingSets) bs.reset();
+        m_CachedCompSceneTex.reset();
+        m_CachedCompUITex.reset();
+        m_CachedCompGizmoTex.reset();
+        m_CachedCompPostProcessDesc = nullptr;
         m_GizmoRT.reset();
         m_Environment = nullptr;
 
@@ -161,7 +169,8 @@ namespace ignite
         }
         if (!m_CascadedShadowMap)
         {
-            m_CascadedShadowMap = CreateRef<CascadedShadowMap>(ShadowMapQuality::HIGH);
+            // Asset previews do not run a shadow pass; keep the placeholder CSM array minimal (512^2 D16).
+            m_CascadedShadowMap = CreateRef<CascadedShadowMap>(ShadowMapQuality::LOW);
         }
         m_PreviewSkeletalMesh = mesh;
     }
@@ -176,7 +185,7 @@ namespace ignite
         }
         if (!m_CascadedShadowMap)
         {
-            m_CascadedShadowMap = CreateRef<CascadedShadowMap>(ShadowMapQuality::HIGH);
+            m_CascadedShadowMap = CreateRef<CascadedShadowMap>(ShadowMapQuality::LOW);
         }
         m_PreviewStaticMesh = mesh;
     }
@@ -194,7 +203,7 @@ namespace ignite
             }
             if (!m_CascadedShadowMap)
             {
-                m_CascadedShadowMap = CreateRef<CascadedShadowMap>(ShadowMapQuality::HIGH);
+                m_CascadedShadowMap = CreateRef<CascadedShadowMap>(ShadowMapQuality::LOW);
             }
         }
     }
@@ -349,15 +358,25 @@ namespace ignite
             uniforms->spotLightBuffer.SetData(cmd, &spotLightData, sizeof(spotLightData));
         }
 
-        uiRT->ClearColorAttachmentFloat(cmd, 0, glm::vec4(0.0f));
-        uiRT->ClearColorAttachmentUint(cmd, 1, 0xFFFFFFFFu);
-        uiRT->ClearDepthAttachment(cmd, 1.0f, 0);
+        // Upload mesh vertex/index/LOD buffers BEFORE opening sceneRT's dynamic rendering pass
+        // (CmdCopyBuffer and transfer barriers are invalid inside an active render pass).
+        if (hasMeshPreview)
+        {
+            PreparePreviewMeshBuffers(m_PreviewStaticMesh, cmd);
+            PreparePreviewMeshBuffers(m_PreviewSkeletalMesh, cmd);
+            for (const auto &item : m_PreviewPrefabMeshes)
+            {
+                PreparePreviewMeshBuffers(item.staticMesh, cmd);
+                PreparePreviewMeshBuffers(item.skeletalMesh, cmd);
+            }
+        }
 
-        sceneRT->ClearColorAttachmentFloat(cmd, 0, glm::vec4(0.1f, 0.1f, 0.1f, 1.0f));
-        sceneRT->ClearColorAttachmentUint(cmd, 1, 0xFFFFFFFFu);
-        sceneRT->ClearDepthAttachment(cmd, 1.0f, 0);
-
-        compositeRT->ClearColorAttachmentFloat(cmd, 0, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        // Fold all scene clears into ONE dynamic rendering pass covering environment + all preview meshes.
+        // Skip clearing uiRT entirely when no widget is being previewed.
+        sceneRT->SetClearColorAttachmentFloat(glm::vec4(0.1f, 0.1f, 0.1f, 1.0f), 0);
+        sceneRT->SetClearColorAttachmentUint(0xFFFFFFFFu, 1);
+        sceneRT->SetClearDepthAttachment(1.0f, 0);
+        sceneRT->BeginRendering(cmd, true, true);
 
         if (m_Environment && m_UseEnvironment)
         {
@@ -399,8 +418,20 @@ namespace ignite
             }
         }
 
+        if (sceneRT->IsRendering())
+        {
+            sceneRT->EndRendering(cmd);
+        }
+
+        Ref<Texture> uiTexture = Renderer::GetBlackTexture();
         if (m_PreviewWidget)
         {
+            uiRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
+            uiRT->SetClearColorAttachmentUint(0xFFFFFFFFu, 1);
+            uiRT->SetClearDepthAttachment(1.0f, 0);
+            uiRT->BeginRendering(cmd, true, true);
+            uiRT->EndRendering(cmd);
+
             const uint32_t width  = std::max(1u, uiRT->GetWidth());
             const uint32_t height = std::max(1u, uiRT->GetHeight());
 
@@ -430,6 +461,7 @@ namespace ignite
 
             m_WidgetRenderer->Update(1.0f / 60.0f);
             m_WidgetRenderer->Render(cmd, uiRT.get());
+            uiTexture = uiRT->GetColorAttachment(0);
         }
 
         Ref<Texture> gizmoTexture = nullptr;
@@ -495,7 +527,7 @@ namespace ignite
             }
         }
 
-        CompositePass(cmd, camera, compositeRT.get(), sceneRT->GetColorAttachment(0), uiRT->GetColorAttachment(0), gizmoTexture, uniforms->compositePostProcessBuffer);
+        CompositePass(cmd, camera, compositeRT.get(), sceneRT->GetColorAttachment(0), uiTexture, gizmoTexture, uniforms->compositePostProcessBuffer);
         SubmitCommandBuffer(cmd);
     }
 
@@ -552,7 +584,8 @@ namespace ignite
     void AssetSceneRenderer::DrawEnvironment(nri::CommandBuffer *cmd, [[maybe_unused]] ICamera *camera, RenderTarget *rt, PreviewFrameUniforms &uniforms)
     {
         Ref<GraphicsPipeline> envPipeline;
-        if (auto it = m_EnvironmentPipelineCache.find(rt); it != m_EnvironmentPipelineCache.end())
+        const FramebufferKey envKey = MakeFramebufferKey(rt, nri::FillMode::SOLID, nri::CullMode::FRONT);
+        if (auto it = m_EnvironmentPipelineCache.find(envKey); it != m_EnvironmentPipelineCache.end())
         {
             envPipeline = it->second;
         }
@@ -577,7 +610,7 @@ namespace ignite
                 .AddBindingLayout(Renderer::GetBindingLayout(EBindingLayout::ENVIRONMENT))
                 .Build(rt, params);
 
-            m_EnvironmentPipelineCache[rt] = envPipeline;
+            m_EnvironmentPipelineCache[envKey] = envPipeline;
         }
 
         if (m_EnvTextureInvalidating)
@@ -594,27 +627,10 @@ namespace ignite
     }
 
     template<typename MeshT>
-    void AssetSceneRenderer::DrawPreviewMeshImpl(const Ref<MeshT> &mesh, nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt,
-        FrameContext *frameContext, PreviewFrameUniforms &uniforms,
-        const char *vertexShaderPath, const char *pixelShaderPath, EBindingLayout meshBindingLayout,
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &opaqueCache,
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &transparentCache,
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &wireframeCache,
-        const glm::mat4 &rootTransform)
+    void AssetSceneRenderer::PreparePreviewMeshBuffers(const Ref<MeshT> &mesh, nri::CommandBuffer *cmd)
     {
-        constexpr bool isSkeletal = std::is_same_v<MeshT, SkeletalMesh>;
-
-        static_assert(std::is_same_v<MeshT, StaticMesh> || std::is_same_v<MeshT, SkeletalMesh>,
-            "DrawPreviewMeshImpl: MeshT must be StaticMesh or SkeletalMesh");
-
-        if (!mesh || !m_RuntimeMaterial || !rt)
+        if (!mesh)
             return;
-
-        if (!m_RuntimeMaterial->UpdateBindingSet(GetEnvironmentMapColorTexture(), GetCascadedShadowMapDepthTexture()))
-            return;
-
-        RetainAssetForCurrentCommandBuffer(m_RuntimeMaterial);
-        m_RuntimeMaterial->UploadToGpu(cmd);
 
         for (auto &meshInstance : mesh->GetMeshInstances())
         {
@@ -635,6 +651,35 @@ namespace ignite
             }
             if (needsWrite)
                 primitive->WriteBuffer(cmd);
+        }
+    }
+
+    template<typename MeshT>
+    void AssetSceneRenderer::DrawPreviewMeshImpl(const Ref<MeshT> &mesh, nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt,
+        FrameContext *frameContext, PreviewFrameUniforms &uniforms,
+        const char *vertexShaderPath, const char *pixelShaderPath, EBindingLayout meshBindingLayout,
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> &opaqueCache,
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> &transparentCache,
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> &wireframeCache,
+        const glm::mat4 &rootTransform)
+    {
+        constexpr bool isSkeletal = std::is_same_v<MeshT, SkeletalMesh>;
+
+        static_assert(std::is_same_v<MeshT, StaticMesh> || std::is_same_v<MeshT, SkeletalMesh>,
+            "DrawPreviewMeshImpl: MeshT must be StaticMesh or SkeletalMesh");
+
+        if (!mesh || !m_RuntimeMaterial || !rt)
+            return;
+
+        if (!m_RuntimeMaterial->UpdateBindingSet(GetEnvironmentMapColorTexture(), GetCascadedShadowMapDepthTexture()))
+            return;
+
+        RetainAssetForCurrentCommandBuffer(m_RuntimeMaterial);
+        m_RuntimeMaterial->UploadToGpu(cmd);
+
+        if (!rt->IsRendering())
+        {
+            PreparePreviewMeshBuffers(mesh, cmd);
         }
 
         const float projScaleY = camera ? std::abs(camera->GetProjection()[1][1]) : 1.0f;
@@ -701,7 +746,9 @@ namespace ignite
                 : (isTransparent ? transparentCache : opaqueCache);
 
             Ref<GraphicsPipeline> geopPipeline;
-            if (auto it = pipelineCache.find(rt); it != pipelineCache.end())
+            const nri::FillMode fillMode = m_PreviewWireframe ? nri::FillMode::WIREFRAME : nri::FillMode::SOLID;
+            const FramebufferKey fbKey = MakeFramebufferKey(rt, fillMode, nri::CullMode::NONE);
+            if (auto it = pipelineCache.find(fbKey); it != pipelineCache.end())
             {
                 geopPipeline = it->second;
             }
@@ -710,7 +757,7 @@ namespace ignite
                 GraphicsPipelineParams params;
                 params.enableDepthTest = true;
                 params.enableDepthStencil = false;
-                params.fillMode = m_PreviewWireframe ? nri::FillMode::WIREFRAME : nri::FillMode::SOLID;
+                params.fillMode = fillMode;
                 params.cullMode = nri::CullMode::NONE;
                 params.depthFunc = nri::CompareOp::LESS_EQUAL;
                 params.enableBlend = (!m_PreviewWireframe && isTransparent);
@@ -738,7 +785,7 @@ namespace ignite
                     .AddBindingLayout(BindlessSystem::GetBindingLayout())
                     .Build(rt, params);
 
-                pipelineCache[rt] = geopPipeline;
+                pipelineCache[fbKey] = geopPipeline;
             }
 
             // Build per-instance GPU transform
@@ -912,7 +959,8 @@ namespace ignite
         postProcessBuffer.SetData(cmd, &m_PostProcessingData, sizeof(m_PostProcessingData));
 
         Ref<GraphicsPipeline> pipeline;
-        if (auto it = m_CompositePipelineCache.find(rt); it != m_CompositePipelineCache.end())
+        const FramebufferKey compKey = MakeFramebufferKey(rt, nri::FillMode::SOLID, nri::CullMode::NONE);
+        if (auto it = m_CompositePipelineCache.find(compKey); it != m_CompositePipelineCache.end())
         {
             pipeline = it->second;
         }
@@ -938,7 +986,7 @@ namespace ignite
             m_CompositeBindingLayout.AddItem(BindingLayoutItem::Sampler(0));
 
             GraphicsPipelineParams params;
-            params.enableBlend        = true;
+            params.enableBlend        = false;
             params.enableDepthWrite   = false;
             params.enableDepthTest    = false;
             params.enableDepthStencil = false;
@@ -953,7 +1001,7 @@ namespace ignite
                 .AddBindingLayout(m_CompositeBindingLayout)
                 .Build(rt, params);
 
-            m_CompositePipelineCache[rt] = pipeline;
+            m_CompositePipelineCache[compKey] = pipeline;
         }
 
         Ref<Texture> safeGizmo = gizmoTexture ? gizmoTexture : Renderer::GetBlackTexture();
@@ -975,30 +1023,56 @@ namespace ignite
             gizmoTexture->SetCurrentState(b.after.layout, b.after.access, b.after.stages);
         }
 
-        BindingSetDesc bindingSetDesc;
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(0, sceneTexture->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(1, uiTexture->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(2, Renderer::GetBlackTexture()->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(3, Renderer::GetBlackTexture()->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(4, Renderer::GetWhiteTexture()->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(5, Renderer::GetBlackTexture()->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(6, Renderer::GetBlackTexture()->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(7, Renderer::GetBlackUIntTexture()->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(8, Renderer::GetBlackTexture()->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(9, safeGizmo->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(10, Renderer::GetWhiteTexture()->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(11, VolumetricFogSystem::GetFallbackVolumeTexture()->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::TextureSRV(12, VolumetricClouds::GetFallbackTexture()->GetShaderResourceView()));
-        bindingSetDesc.AddItem(BindingSetItem::ConstantBuffer(0, postProcessBuffer.GetDescriptor()));
-        bindingSetDesc.AddItem(BindingSetItem::Sampler(0, m_CompositeSampler));
+        // Cache composite descriptor set per-AssetSceneRenderer using strong Ref<Texture> handles
+        // instead of the global BindingCache so resized/freed SRV pointers never alias stale descriptors.
+        nri::Descriptor *postProcDesc = postProcessBuffer.GetDescriptor();
+        const bool needNewBindingSet = !m_CachedCompositeBindingSet
+            || m_CachedCompSceneTex != sceneTexture
+            || m_CachedCompUITex != uiTexture
+            || m_CachedCompGizmoTex != safeGizmo
+            || m_CachedCompPostProcessDesc != postProcDesc;
+        if (needNewBindingSet)
+        {
+            if (m_CachedCompositeBindingSet)
+            {
+                m_RetiredCompositeBindingSets[m_RetiredCompositeSlot] = std::move(m_CachedCompositeBindingSet);
+                m_RetiredCompositeSlot = (m_RetiredCompositeSlot + 1u) % static_cast<uint32_t>(m_RetiredCompositeBindingSets.size());
+            }
 
-        Ref<BindingSet> bindingSet = BindingCache::GetOrCreateBindingSet(bindingSetDesc, pipeline->GetPipelineLayout(), 0);
+            BindingSetDesc bindingSetDesc;
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(0, sceneTexture->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(1, uiTexture->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(2, Renderer::GetBlackTexture()->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(3, Renderer::GetBlackTexture()->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(4, Renderer::GetWhiteTexture()->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(5, Renderer::GetBlackTexture()->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(6, Renderer::GetBlackTexture()->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(7, Renderer::GetBlackUIntTexture()->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(8, Renderer::GetBlackTexture()->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(9, safeGizmo->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(10, Renderer::GetWhiteTexture()->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(11, VolumetricFogSystem::GetFallbackVolumeTexture()->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::TextureSRV(12, VolumetricClouds::GetFallbackTexture()->GetShaderResourceView()));
+            bindingSetDesc.AddItem(BindingSetItem::ConstantBuffer(0, postProcDesc));
+            bindingSetDesc.AddItem(BindingSetItem::Sampler(0, m_CompositeSampler));
+
+            m_CachedCompositeBindingSet = BindingSet::Create(bindingSetDesc, pipeline->GetPipelineLayout(), 0, "AssetPreview Composite");
+            m_CachedCompSceneTex = sceneTexture;
+            m_CachedCompUITex = uiTexture;
+            m_CachedCompGizmoTex = safeGizmo;
+            m_CachedCompPostProcessDesc = postProcDesc;
+        }
+
+        Ref<BindingSet> bindingSet = m_CachedCompositeBindingSet;
         if (!bindingSet || !pipeline || !pipeline->GetHandle())
             return;
 
         const bool startedRendering = !rt->IsRendering();
         if (startedRendering)
-            rt->BeginRendering(cmd, false, false);
+        {
+            rt->SetClearColorAttachmentFloat(glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), 0);
+            rt->BeginRendering(cmd, true, false);
+        }
 
         const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
         nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::GRAPHICS, *pipeline->GetPipelineLayout());

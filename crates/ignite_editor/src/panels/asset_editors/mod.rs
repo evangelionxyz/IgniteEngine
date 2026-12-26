@@ -88,6 +88,11 @@ pub struct AssetEditorPanel {
     pub active_subtab: usize,
     pub texture_preview: Option<(u64, Arc<RenderImage>)>,
     pub texture_preview_dirty: Rc<RefCell<bool>>,
+    cached_state_json: serde_json::Value,
+    cached_undo_info_json: serde_json::Value,
+    cached_state_epoch: u64,
+    state_json_dirty: bool,
+    has_live_surface: bool,
 }
 
 impl AssetEditorPanel {
@@ -117,6 +122,49 @@ impl AssetEditorPanel {
             active_subtab: 0,
             texture_preview: None,
             texture_preview_dirty: Rc::new(RefCell::new(true)),
+            cached_state_json: serde_json::Value::Null,
+            cached_undo_info_json: serde_json::Value::Null,
+            cached_state_epoch: u64::MAX,
+            state_json_dirty: true,
+            has_live_surface: false,
+        }
+    }
+
+    /// Marks the cached asset-editor JSON state for refresh on the next render.
+    pub fn mark_state_dirty(&mut self) {
+        self.state_json_dirty = true;
+    }
+
+    /// Returns true if this editor displays a live 3D/Widget shared GPU surface that should
+    /// repaint every frame without re-serializing full JSON metadata.
+    pub fn has_live_surface(&self) -> bool {
+        self.has_live_surface
+    }
+
+    fn refresh_state_cache_if_needed(&mut self) {
+        let epoch = self.engine.borrow().asset_editor_state_epoch();
+        if self.state_json_dirty
+            || self.cached_state_json.is_null()
+            || self.cached_state_epoch != epoch
+        {
+            let eng = self.engine.borrow();
+            self.cached_state_json = eng.asset_editor_state_json(self.handle);
+            self.cached_undo_info_json = eng.asset_editor_undo_info_json(self.handle);
+            self.cached_state_epoch = epoch;
+            self.state_json_dirty = false;
+            let ty = json_str(&self.cached_state_json, "type", "Unknown");
+            self.has_live_surface = matches!(
+                ty.as_str(),
+                "StaticMesh"
+                    | "SkeletalMesh"
+                    | "Material"
+                    | "Skeleton"
+                    | "SkeletalAnimation"
+                    | "AnimationMontage"
+                    | "BlendSpace"
+                    | "Widget"
+                    | "Prefab"
+            );
         }
     }
 
@@ -146,11 +194,9 @@ impl AssetEditorPanel {
     /// Renders the selected asset editor and its toolbars.
     // Asset editor toolbar, undo controls and active editor content.
     pub fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let data = self.engine.borrow().asset_editor_state_json(self.handle);
-        let undo_info = self
-            .engine
-            .borrow()
-            .asset_editor_undo_info_json(self.handle);
+        self.refresh_state_cache_if_needed();
+        let data = self.cached_state_json.clone();
+        let undo_info = self.cached_undo_info_json.clone();
 
         let asset_type = json_str(&data, "type", "Unknown");
         let name = json_str(&data, "name", &format!("Asset {}", self.handle));
@@ -382,7 +428,8 @@ impl AssetEditorPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let data = self.engine.borrow().asset_editor_state_json(self.handle);
+        self.refresh_state_cache_if_needed();
+        let data = self.cached_state_json.clone();
         let asset_type = json_str(&data, "type", "Unknown");
         let name = json_str(&data, "name", &format!("Asset {}", self.handle));
         self.last_name = name;
@@ -546,6 +593,7 @@ impl AssetEditorPanel {
                 &self.preview_state,
                 &self.skeletal_state,
                 scroll,
+                &self.trigger_bounds,
                 window,
                 part,
             ),

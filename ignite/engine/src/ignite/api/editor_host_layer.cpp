@@ -4235,8 +4235,23 @@ namespace ignite
                 out["lodCount"] = skm->GetLODCount();
                 out["totalVertices"] = skm->GetTotalVertexCount();
                 out["totalTriangles"] = skm->GetTotalTriangleCount(0);
+                out["lodSettings"] = {
+                    { "autoGenerate", skm->GetLODSettings().autoGenerateLODs },
+                    { "lodCount", skm->GetLODSettings().lodCount },
+                    { "lodBias", skm->GetLODSettings().lodBias }
+                };
+                if (ed.previewRenderer)
+                {
+                    out["lastPreviewLod"] = ed.previewRenderer->GetLastPreviewLOD();
+                    out["lastPreviewScreenSize"] = ed.previewRenderer->GetLastPreviewScreenSize();
+                    out["lastPreviewTris"] = ed.previewRenderer->GetLastPreviewTriangleCount();
+                    out["lastPreviewVerts"] = ed.previewRenderer->GetLastPreviewVertexCount();
+                }
                 json submeshes = json::array();
+                json lodRows = json::array();
                 const auto &insts = skm->GetMeshInstances();
+                const uint32_t totalVerts = skm->GetTotalVertexCount();
+                const uint32_t totalLodCount = skm->GetLODCount();
                 for (size_t i = 0; i < insts.size(); ++i)
                 {
                     if (!insts[i]) continue;
@@ -4246,7 +4261,26 @@ namespace ignite
                         { "materialHandle", static_cast<uint64_t>(insts[i]->GetMaterialAssetHandle()) }
                     });
                 }
+                const auto *refPrim = (!insts.empty() && insts[0]) ? insts[0]->GetPrimitive().get() : nullptr;
+                for (uint32_t l = 0; l < totalLodCount; ++l)
+                {
+                    float screenSize = 1.0f;
+                    float targetRatio = 1.0f;
+                    if (l > 0 && refPrim && (l - 1u) < refPrim->lods.size())
+                    {
+                        screenSize = refPrim->lods[l - 1u].screenSizeThreshold;
+                        targetRatio = refPrim->lods[l - 1u].targetRatio;
+                    }
+                    lodRows.push_back({
+                        { "lod", l },
+                        { "screenSize", screenSize },
+                        { "targetRatio", targetRatio },
+                        { "triangles", skm->GetTotalTriangleCount(l) },
+                        { "vertices", totalVerts }
+                    });
+                }
                 out["submeshes"] = submeshes;
+                out["lods"] = lodRows;
                 if (am && skm->GetSkeletonHandle() != AssetHandle(0))
                 {
                     if (auto sk = am->GetAsset<Skeleton>(skm->GetSkeletonHandle()))
@@ -4867,6 +4901,27 @@ namespace ignite
                 {
                     if (j.contains("skeletonHandle")) { skm->SetSkeleton(AssetHandle(j["skeletonHandle"].get<uint64_t>())); mutatedAsset = true; }
                     if (j.contains("animatorHandle")) { skm->SetAnimator(AssetHandle(j["animatorHandle"].get<uint64_t>())); mutatedAsset = true; }
+                    if (j.contains("lodSettings"))
+                    {
+                        const auto &ls = j["lodSettings"];
+                        if (ls.contains("autoGenerate")) skm->GetLODSettings().autoGenerateLODs = ls["autoGenerate"].get<bool>();
+                        if (ls.contains("lodCount")) skm->GetLODSettings().lodCount = ls["lodCount"].get<uint32_t>();
+                        if (ls.contains("lodBias")) skm->GetLODSettings().lodBias = ls["lodBias"].get<float>();
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("submeshMaterials") && j["submeshMaterials"].is_array())
+                    {
+                        const auto &insts = skm->GetMeshInstances();
+                        for (const auto &entry : j["submeshMaterials"])
+                        {
+                            const size_t idx = entry.value("index", size_t(9999));
+                            if (idx < insts.size() && insts[idx])
+                            {
+                                insts[idx]->SetMaterial(AssetHandle(entry.value("materialHandle", uint64_t(0))));
+                                mutatedAsset = true;
+                            }
+                        }
+                    }
                 }
                 break;
             }
@@ -5224,6 +5279,26 @@ namespace ignite
                 sm->ClearLODs();
                 ed.dirty = true;
                 sm->SetDirtyFlag(true);
+                return true;
+            }
+        }
+        if (act == "generate_lods" && ed.type == AssetType::SkeletalMesh)
+        {
+            if (auto skm = ed.asset->As<SkeletalMesh>())
+            {
+                skm->GenerateLODs(&skm->GetLODSettings());
+                ed.dirty = true;
+                skm->SetDirtyFlag(true);
+                return true;
+            }
+        }
+        if (act == "clear_lods" && ed.type == AssetType::SkeletalMesh)
+        {
+            if (auto skm = ed.asset->As<SkeletalMesh>())
+            {
+                skm->ClearLODs();
+                ed.dirty = true;
+                skm->SetDirtyFlag(true);
                 return true;
             }
         }

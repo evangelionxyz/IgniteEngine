@@ -15,6 +15,7 @@ use gpui::{
 use crate::engine::EngineBridge;
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
 use crate::ui::icons::Icon;
+use crate::ui::overlay::{EditorViewKind, notify_editor_views};
 use crate::ui::theme::{BG, BORDER_SUBTLE, PANEL_BG, RADIUS_MD, TEXT_MUTED, c, c_alpha, font_xs};
 
 #[derive(Default)]
@@ -30,13 +31,14 @@ pub struct AssetPreviewState {
 }
 
 impl AssetPreviewState {
-    /// Sends a pending preview resize to the native engine immediately or rate-limited to ~60 Hz.
+    /// Sends a pending preview resize to the native engine rate-limited (~20 Hz) to avoid
+    /// thrashing D3D11/Vulkan shared-surface allocations while dragging panel dividers.
     pub fn flush_resize(&mut self, handle: u64, engine: &EngineBridge) {
         if let Some((sz, _)) = self.pending_resize {
             let now = Instant::now();
             let can_apply = self
                 .last_resize_applied
-                .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(16));
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(50));
             if can_apply {
                 self.pending_resize = None;
                 if sz != self.last_surface_size {
@@ -203,8 +205,12 @@ pub fn render_asset_preview_3d(
             e_um.borrow()
                 .asset_editor_preview_input(handle, 1, lx, ly, 0.0, 0.0, st.drag_buttons);
         })
-        .on_mouse_move(move |ev: &MouseMoveEvent, _, _| {
+        .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
             let mut st = st_move.borrow_mut();
+            // Clear stuck drag state if a mouse button was released outside the preview bounds.
+            if ev.pressed_button.is_none() && st.drag_buttons != 0 {
+                st.drag_buttons = 0;
+            }
             let b = st.last_bounds;
             let lx = (f32::from(ev.position.x - b.origin.x) * sf).max(0.0);
             let ly = (f32::from(ev.position.y - b.origin.y) * sf).max(0.0);
@@ -217,10 +223,14 @@ pub fn render_asset_preview_3d(
                 (0.0, 0.0)
             };
             st.last_pos = Some(ev.position);
+            let dragging = st.drag_buttons != 0;
             e_mv.borrow()
                 .asset_editor_preview_input(handle, 2, lx, ly, dx, dy, st.drag_buttons);
+            if dragging {
+                notify_editor_views(EditorViewKind::AssetEditor, cx);
+            }
         })
-        .on_scroll(move |ev: &ScrollEvent, _, _| {
+        .on_scroll(move |ev: &ScrollEvent, _, cx| {
             let st = st_scroll.borrow();
             let b = st.last_bounds;
             let lx = (f32::from(ev.position.x - b.origin.x) * sf).max(0.0);
@@ -230,6 +240,7 @@ pub fn render_asset_preview_3d(
             let dy = (f32::from(delta.y) / 32.0).clamp(-3.0, 3.0);
             e_sc.borrow()
                 .asset_editor_preview_input(handle, 3, lx, ly, dx, dy, st.drag_buttons);
+            notify_editor_views(EditorViewKind::AssetEditor, cx);
         })
         .child(
             div()

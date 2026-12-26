@@ -23,12 +23,14 @@ use crate::ui::canvases::anim_timeline::{
     AnimTimelineCallbacks, AnimTimelineState, TimelineMarker, TimelineMarkerKind,
     render_anim_timeline,
 };
-use crate::ui::controls::{ButtonSize, ButtonVariant, ui_button};
+use crate::ui::context_menu::MenuItem;
+use crate::ui::controls::{ButtonSize, ButtonVariant, segmented_pill, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
+use crate::ui::popover::{PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, ui_combo_box};
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
-    ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_PREFAB, ACCENT_SKELETAL_MESH, BORDER_SUBTLE, PANEL_BG,
-    RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
+    ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_MATERIAL, ACCENT_PREFAB, ACCENT_SKELETAL_MESH,
+    BORDER_SUBTLE, PANEL_BG, RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
 /// Transient selection and timeline state for skeletal asset editors.
@@ -309,8 +311,8 @@ fn render_joint_tree(
         .into_any_element()
 }
 
-/// Renders skeletal mesh metadata and associated mesh settings.
-// Skeletal mesh preview and material properties.
+/// Renders skeletal mesh metadata, LOD preview controls, and associated mesh settings.
+// Skeletal mesh preview, LOD inspection/generation, and material properties.
 pub fn render_skeletal_mesh_editor(
     handle: u64,
     data: &Value,
@@ -319,6 +321,7 @@ pub fn render_skeletal_mesh_editor(
     preview_state: &Rc<RefCell<AssetPreviewState>>,
     ui_state: &Rc<RefCell<SkeletalUiState>>,
     scroll_handle: &ScrollHandle,
+    trigger_bounds: &TriggerBoundsMap,
     window: &Window,
     part: AssetEditorPart,
 ) -> AnyElement {
@@ -328,35 +331,134 @@ pub fn render_skeletal_mesh_editor(
     let verts = json_u64(data, "totalVertices", 0);
     let tris = json_u64(data, "totalTriangles", 0);
     let wireframe = json_bool(data, "wireframe", false);
+    let forced_lod = json_i64(data, "forcedLod", -1);
+
+    let last_lod = json_u64(data, "lastPreviewLod", 0);
+    let last_screen = json_f32(data, "lastPreviewScreenSize", 1.0);
+    let last_tris = json_u64(data, "lastPreviewTris", tris);
+    let last_verts = json_u64(data, "lastPreviewVerts", verts);
+
+    let lod_settings = data.get("lodSettings").cloned().unwrap_or_default();
+    let auto_gen = json_bool(&lod_settings, "autoGenerate", true);
+    let target_lods = json_i64(&lod_settings, "lodCount", 4);
+    let lod_bias = json_f32(&lod_settings, "lodBias", 0.0);
+
+    let lod_rows = data
+        .get("lods")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let submeshes = data
+        .get("submeshes")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let joints: Vec<Value> = data
         .get("joints")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
 
-    // Preview pane for the skeletal asset.
+    let e_wf = engine.clone();
+    let e_lod = engine.clone();
+    let ov_lod = overlay.clone();
+    let tb_lod = trigger_bounds.clone();
+    let e_gen = engine.clone();
+    let e_clr = engine.clone();
+
+    let lod_label = if forced_lod < 0 {
+        "Forced LOD: Auto".to_string()
+    } else {
+        format!("Forced LOD: {forced_lod}")
+    };
+
+    // Preview pane with Forced LOD selector and Wireframe toggle (matching Static Mesh editor).
     let preview = div()
-        .flex_1()
-        .min_w_0()
-        .h_full()
+        .size_full()
         .p_2()
-        .child(render_asset_preview_3d(
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_1p5()
+                .child(
+                    ui_combo_box(
+                        "skm-forced-lod",
+                        lod_label,
+                        Some(Icon::Layers),
+                        false,
+                        None,
+                        format!("skm-lod-{handle}"),
+                        tb_lod.clone(),
+                    )
+                    .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                        let bounds = get_trigger_bounds(
+                            &tb_lod,
+                            &format!("skm-lod-{handle}"),
+                            ev.position(),
+                        );
+                        let mut items = vec![{
+                            let eng = e_lod.clone();
+                            MenuItem::toggle("Auto", forced_lod < 0, move |_, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "forcedLod": -1 }), cx);
+                            })
+                        }];
+                        for idx in 0..(lod_cnt.min(6) as i64) {
+                            let eng = e_lod.clone();
+                            items.push(MenuItem::toggle(
+                                format!("LOD {idx}"),
+                                forced_lod == idx,
+                                move |_, cx| {
+                                    apply_asset_patch(
+                                        &eng,
+                                        handle,
+                                        json!({ "forcedLod": idx }),
+                                        cx,
+                                    );
+                                },
+                            ));
+                        }
+                        ov_lod.borrow_mut().open_anchored_menu(
+                            bounds,
+                            PopoverPlacement::BottomStart,
+                            items,
+                        );
+                        cx.refresh_windows();
+                    }),
+                )
+                .child(
+                    segmented_pill("skm-wf-pill", "Wireframe", Some(Icon::Grid2x2), wireframe)
+                        .on_click(move |_, _, cx| {
+                            apply_asset_patch(
+                                &e_wf,
+                                handle,
+                                json!({ "wireframe": !wireframe }),
+                                cx,
+                            );
+                        }),
+                ),
+        )
+        .child(div().flex_1().min_h_0().child(render_asset_preview_3d(
             "smesh-prev",
             handle,
             engine,
             preview_state,
             window,
-        ));
+        )));
 
     let right = div().size_full().bg(c(PANEL_BG)).child(scroll_area(
         "skm-scroll",
         scroll_handle,
         AxisMode::Both,
         crate::ui::panel_layout::asset_property_stack()
-            // Summary of the mesh and its associated skeleton.
+            // Summary of the mesh, live LOD metrics, and its associated skeleton.
             .child(ae_card(
                 "skm-summary",
-                "Skeletal Mesh",
+                "Skeletal Mesh & Live LOD Metrics",
                 Icon::Package,
                 ACCENT_SKELETAL_MESH,
                 div()
@@ -403,14 +505,195 @@ pub fn render_skeletal_mesh_editor(
                             }
                         },
                     ))
-                    .child(ae_kv_row("LODs", format!("{lod_cnt}")))
-                    .child(ae_kv_row("Vertices", format!("{verts}")))
-                    .child(ae_kv_row("Triangles", format!("{tris}")))
-                    .child(ae_switch_row("skm-wf", "Wireframe Preview", wireframe, {
-                        let eng = engine.clone();
-                        move |_, cx| {
-                            apply_asset_patch(&eng, handle, json!({ "wireframe": !wireframe }), cx);
-                        }
+                    .child(ae_kv_row("Total Vertices", format!("{verts}")))
+                    .child(ae_kv_row("Base Triangles", format!("{tris}")))
+                    .child(ae_kv_row("LOD Levels", format!("{lod_cnt}")))
+                    .child(ae_kv_row(
+                        "Active Preview LOD",
+                        format!("LOD {last_lod} (screen {last_screen:.2}, {last_tris} tris / {last_verts} verts)"),
+                    ))
+                    .into_any_element(),
+            ))
+            // Settings used when generating skeletal mesh levels of detail.
+            .child(ae_card(
+                "skm-lod-cfg",
+                "LOD Generation (meshoptimizer)",
+                Icon::Layers,
+                ACCENT_SKELETAL_MESH,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(ae_switch_row(
+                        "skm-auto-lod",
+                        "Auto Generate LODs",
+                        auto_gen,
+                        {
+                            let eng = engine.clone();
+                            let mut next = lod_settings.clone();
+                            next["autoGenerate"] = json!(!auto_gen);
+                            move |_, cx| {
+                                apply_asset_patch(&eng, handle, json!({ "lodSettings": next }), cx)
+                            }
+                        },
+                    ))
+                    .child(ae_int_step_row(
+                        "skm-lod-cnt",
+                        "Target LOD Count",
+                        target_lods,
+                        1,
+                        1,
+                        6,
+                        {
+                            let eng = engine.clone();
+                            let base = lod_settings.clone();
+                            Rc::new(move |val, cx| {
+                                let mut next = base.clone();
+                                next["lodCount"] = json!(val);
+                                apply_asset_patch(&eng, handle, json!({ "lodSettings": next }), cx);
+                            })
+                        },
+                    ))
+                    .child(ae_float_step_row(
+                        "skm-lod-bias",
+                        "LOD Bias",
+                        lod_bias,
+                        0.25,
+                        -2.0,
+                        2.0,
+                        "",
+                        {
+                            let eng = engine.clone();
+                            let base = lod_settings.clone();
+                            Rc::new(move |val, cx| {
+                                let mut next = base.clone();
+                                next["lodBias"] = json!(val);
+                                apply_asset_patch(&eng, handle, json!({ "lodSettings": next }), cx);
+                            })
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                ui_button(
+                                    "skm-gen-lods",
+                                    "Generate LODs",
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Xs,
+                                    Some(Icon::Sparkles),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    e_gen.borrow().asset_editor_action(
+                                        handle,
+                                        "generate_lods",
+                                        &json!({}),
+                                    );
+                                    cx.refresh_windows();
+                                }),
+                            )
+                            .child(
+                                ui_button(
+                                    "skm-clr-lods",
+                                    "Clear LODs",
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Xs,
+                                    Some(Icon::Trash2),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    e_clr.borrow().asset_editor_action(
+                                        handle,
+                                        "clear_lods",
+                                        &json!({}),
+                                    );
+                                    cx.refresh_windows();
+                                }),
+                            ),
+                    )
+                    .into_any_element(),
+            ))
+            // Per-level mesh detail information.
+            .child(ae_card(
+                "skm-lod-tbl",
+                "LOD Table",
+                Icon::Grid2x2,
+                ACCENT_SKELETAL_MESH,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(lod_rows.iter().enumerate().map(|(i, row)| {
+                        let l = json_u64(row, "lod", i as u64);
+                        let ss = json_f32(row, "screenSize", 1.0);
+                        let ratio = json_f32(row, "targetRatio", 1.0);
+                        let l_tris = json_u64(row, "triangles", 0);
+                        let l_verts = json_u64(row, "vertices", 0);
+                        div()
+                            .h(px(22.0))
+                            .px_1p5()
+                            .rounded(px(4.0))
+                            .bg(c(SURFACE))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(font_xs())
+                            .child(
+                                div()
+                                    .text_color(c(ACCENT_SKELETAL_MESH))
+                                    .child(format!("LOD {l}")),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(format!("Scr {ss:.2}")),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(format!("{}%", (ratio * 100.0).round())),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("{l_tris} tris / {l_verts} v")),
+                            )
+                    }))
+                    .into_any_element(),
+            ))
+            // Material assignments for individual submeshes.
+            .child(ae_card(
+                "skm-submeshes",
+                "Submesh Material Slots",
+                Icon::Sparkles,
+                ACCENT_MATERIAL,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(submeshes.iter().map(|s| {
+                        let idx = json_u64(s, "index", 0);
+                        let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("Submesh");
+                        let mat_h = json_u64(s, "materialHandle", 0);
+                        let eng_m = engine.clone();
+                        crate::ui::asset_slot::ui_asset_slot(
+                            format!("skm-{handle}-submat-{idx}"),
+                            format!("[{idx}] {name}"),
+                            mat_h,
+                            &["Material"],
+                            true,
+                            engine,
+                            overlay,
+                            move |new_h, cx| {
+                                apply_asset_patch(
+                                    &eng_m,
+                                    handle,
+                                    json!({ "submeshMaterials": [{ "index": idx, "materialHandle": new_h }] }),
+                                    cx,
+                                );
+                            },
+                        )
                     }))
                     .into_any_element(),
             ))

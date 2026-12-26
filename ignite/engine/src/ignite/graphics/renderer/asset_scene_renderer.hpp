@@ -90,12 +90,15 @@ namespace ignite
         void DrawPreviewSkeletalMesh(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt, FrameContext *frameContext, PreviewFrameUniforms &uniforms);
 
         template<typename MeshT>
+        void PreparePreviewMeshBuffers(const Ref<MeshT> &mesh, nri::CommandBuffer *cmd);
+
+        template<typename MeshT>
         void DrawPreviewMeshImpl(const Ref<MeshT> &mesh, nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt,
             FrameContext *frameContext, PreviewFrameUniforms &uniforms,
             const char *vertexShaderPath, const char *pixelShaderPath, EBindingLayout meshBindingLayout,
-            std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &opaqueCache,
-            std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &transparentCache,
-            std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> &wireframeCache,
+            std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> &opaqueCache,
+            std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> &transparentCache,
+            std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> &wireframeCache,
             const glm::mat4 &rootTransform = glm::mat4(1.0f));
 
         void CompositePass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *rt, Ref<Texture> sceneTexture, Ref<Texture> uiTexture, Ref<Texture> gizmoTexture, ConstantBuffer &postProcessBuffer);
@@ -117,16 +120,26 @@ namespace ignite
 
         BindingLayoutDesc m_CompositeBindingLayout;
 
-        // Separate pipeline caches for static and skeletal meshes to avoid shader collision
-        // (static uses mesh_static.hlsl; skeletal uses mesh_anim.hlsl).
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_StaticGeometryPipelineCache;
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_StaticTransparentPipelineCache;
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_StaticWireframePipelineCache;
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_SkeletalGeometryPipelineCache;
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_SkeletalTransparentPipelineCache;
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_SkeletalWireframePipelineCache;
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_EnvironmentPipelineCache;
-        std::unordered_map<const RenderTarget *, Ref<GraphicsPipeline>> m_CompositePipelineCache;
+        // Keyed by FramebufferKey (attachment formats/samples) instead of raw RenderTarget* pointers
+        // so resizes and rotating shared surfaces never leak PSOs, rebuild unnecessarily, or alias freed addresses.
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_StaticGeometryPipelineCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_StaticTransparentPipelineCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_StaticWireframePipelineCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_SkeletalGeometryPipelineCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_SkeletalTransparentPipelineCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_SkeletalWireframePipelineCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_EnvironmentPipelineCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_CompositePipelineCache;
+
+        // Per-renderer composite binding set keyed by strong texture ownership so resized/destroyed
+        // SRV descriptors can never alias stale entries in the global BindingCache.
+        Ref<Texture> m_CachedCompSceneTex;
+        Ref<Texture> m_CachedCompUITex;
+        Ref<Texture> m_CachedCompGizmoTex;
+        nri::Descriptor *m_CachedCompPostProcessDesc = nullptr;
+        Ref<BindingSet> m_CachedCompositeBindingSet;
+        std::array<Ref<BindingSet>, 6> m_RetiredCompositeBindingSets;
+        uint32_t m_RetiredCompositeSlot = 0;
 
         std::vector<glm::mat4> m_BoneTransforms;
         int32_t  m_PreviewForcedLOD         = -1;
