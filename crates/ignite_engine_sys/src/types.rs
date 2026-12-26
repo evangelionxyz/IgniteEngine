@@ -97,6 +97,7 @@ pub struct IgniteCameraSettings {
 /// Flat scene renderer & scalability settings matching C++ `IgniteRenderSettings`.
 pub struct IgniteRenderSettings {
     pub giModeOverride: i32,
+    pub giBackend: i32,
     pub aoModeOverride: i32,
     pub sampleMethod: i32,
     pub upscalingMode: i32,

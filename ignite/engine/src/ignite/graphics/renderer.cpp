@@ -326,6 +326,7 @@ namespace ignite
         if (mesh)
         {
             mesh->handle = Renderer::GetDefaultMeshHandle(type);
+            mesh->BakeSurfaceCacheData(16u);
         }
         return mesh;
     }

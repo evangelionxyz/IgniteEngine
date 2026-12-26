@@ -23,6 +23,11 @@
 #define RENDER_MODE_GI_SPECULAR 10
 #define RENDER_MODE_AO 11
 #define RENDER_MODE_PROBE_WEIGHTS 12
+#define RENDER_MODE_SCGI_ALBEDO 13
+#define RENDER_MODE_SCGI_RADIANCE 14
+#define RENDER_MODE_SCGI_GLOBAL_SDF 15
+#define RENDER_MODE_SCGI_PROBES 16
+#define RENDER_MODE_SCGI_DIFFUSE_ONLY 17
 
 struct PushConstants
 {
@@ -239,6 +244,11 @@ struct GIData
     float ssrIntensity;
     float ssrMaxRoughness;
     uint renderFeatureFlags; // bit 0 = Specular AA, bit 1 = SSR
+
+    int scgiDiffuseTextureIndex;
+    float scgiIntensity;
+    int giBackend; // 0 = Off, 1 = IrradianceVolume, 2 = SurfaceCacheGI
+    int _scgiPad0;
 };
 
 struct ReflectionProbeGPU

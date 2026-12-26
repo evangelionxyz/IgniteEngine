@@ -330,6 +330,7 @@ namespace ignite
         m_SkyPrefilterCube.reset();
         m_SkyIBLState = {};
         ShutdownGIResources();
+        ShutdownSCGIResources();
         ShutdownLocalShadowResources();
 
         m_ResolvedAssetsCache.clear();
@@ -661,7 +662,9 @@ namespace ignite
             : (postProcessing.enableSSAO ? postProcessing.aoMode : AOMode::Off);
         postProcessing.aoMode = effectiveAOMode;
         postProcessing.enableSSAO = (effectiveAOMode != AOMode::Off);
-        const bool needsPrepassConsumers = (effectiveAOMode == AOMode::GTAO) || sceneRenderSettings.enableSSR;
+        const bool scgiActive = (sceneRenderSettings.giBackend == GIBackend::SurfaceCacheGI);
+        const bool scgiDebugActive = IsSCGIDebugRenderMode(m_SceneGPUData.renderMode);
+        const bool needsPrepassConsumers = (effectiveAOMode == AOMode::GTAO) || sceneRenderSettings.enableSSR || scgiActive;
 
         // 1. Build render plan before opening the command buffer so all render target /
         // post-process allocations & resizes happen while the GPU is synchronized.
@@ -723,10 +726,18 @@ namespace ignite
                 {
                     GetOrCreateGTAOs(camera, renderWidth, renderHeight, sceneRenderSettings.gtaoResolutionScale);
                 }
+                if (sceneRenderSettings.enableSSR || scgiActive)
+                {
+                    const float hizScale = sceneRenderSettings.enableSSR ? sceneRenderSettings.ssrResolutionScale : 0.5f;
+                    if (!target->minZHiZ)
+                        target->minZHiZ = CreateRef<MinZHiZPyramid>(renderWidth, renderHeight, hizScale);
+                    else
+                        target->minZHiZ->Resize(renderWidth, renderHeight, hizScale);
+                    EnsurePrevSceneColor(target, renderWidth, renderHeight);
+                }
                 if (sceneRenderSettings.enableSSR)
                 {
                     GetOrCreateSSRs(camera, renderWidth, renderHeight, sceneRenderSettings.ssrResolutionScale);
-                    EnsurePrevSceneColor(target, renderWidth, renderHeight);
                 }
             }
 
@@ -1021,7 +1032,7 @@ namespace ignite
                 prepassDepthH = sceneDepthH;
             }
 
-            RGTextureHandle prevSceneColorH = importIfValid("SSR.PrevSceneColor", (sceneRenderSettings.enableSSR && target->prevSceneColor) ? target->prevSceneColor : nullptr);
+            RGTextureHandle prevSceneColorH = importIfValid("SSR.PrevSceneColor", ((sceneRenderSettings.enableSSR || scgiActive) && target->prevSceneColor) ? target->prevSceneColor : nullptr);
             RGTextureHandle widgetColorH = importIfValid("UI.WidgetColor", target->widgetRT ? target->widgetRT->GetColorAttachment(0) : nullptr);
             RGTextureHandle widgetDepthH = importIfValid("UI.WidgetDepth", target->widgetRT ? target->widgetRT->GetDepthAttachment() : nullptr);
             RGTextureHandle debugColorH = importIfValid("Debug.Color", target->debugRT ? target->debugRT->GetColorAttachment(0) : nullptr);
@@ -1159,7 +1170,53 @@ namespace ignite
                     UpdateSkyIBL(c, camera, frameContext);
                 });
 
-            // 5. Depth-Normal Prepass + GTAO + SSR
+            // 4b. Surface Cache GI (scene-wide update once per frame when SCGI or SCGI debug mode is active)
+            if ((scgiActive || scgiDebugActive) && m_ViewsRenderedThisFrame <= 1 && m_Scene && m_Scene->registry)
+            {
+                EnsureSCGIResources();
+                if (m_GPUSceneBuffer && m_SurfaceCacheAtlas && m_GlobalSDFClipmap)
+                {
+                    const uint32_t scgiSlot = static_cast<uint32_t>(m_TAAFrameIndex % GPUSceneBuffer::kFramesInFlight);
+                    const glm::vec3 scgiCamPos = camera->position;
+                    m_RenderGraph.AddPass("SCGI.SceneUpload", RGPassType::Transfer,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.SetGPUTimerZone("GI.SC.SceneUpload");
+                            b.HasSideEffects();
+                        },
+                        [&, scgiCamPos, scgiSlot](nri::CommandBuffer *, const RGPassResources &)
+                        {
+                            IGN_PROFILE_SCOPE("SceneRenderer::SCGISceneUpload");
+                            m_GPUSceneBuffer->Update(m_Scene.get(), AssetManager::GetInstance(), scgiCamPos, scgiSlot, true);
+                        });
+
+                    m_RenderGraph.AddPass("SCGI.CardCapture", RGPassType::Graphics,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.SetGPUTimerZone("GI.SC.CardCapture");
+                            b.HasSideEffects();
+                        },
+                        [&, scgiCamPos, scgiSlot](nri::CommandBuffer *c, const RGPassResources &)
+                        {
+                            IGN_PROFILE_SCOPE("SceneRenderer::SCGICardCapture");
+                            m_SurfaceCacheAtlas->UpdateAndCapture(c, *m_GPUSceneBuffer, m_Scene.get(), scgiCamPos, m_TAAFrameIndex, scgiSlot, 6u);
+                        });
+
+                    m_RenderGraph.AddPass("SCGI.GlobalSDFUpdate", RGPassType::Compute,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.SetGPUTimerZone("GI.SC.GlobalSDF");
+                            b.HasSideEffects();
+                        },
+                        [&, scgiCamPos, scgiSlot](nri::CommandBuffer *c, const RGPassResources &)
+                        {
+                            IGN_PROFILE_SCOPE("SceneRenderer::SCGIGlobalSDFUpdate");
+                            m_GlobalSDFClipmap->Update(c, *m_GPUSceneBuffer, scgiCamPos, scgiSlot);
+                        });
+                }
+            }
+
+            // 5. Depth-Normal Prepass + Min-Z Hi-Z + GTAO + SSR
             RGTextureHandle gtaoOutH{};
             RGTextureHandle ssrOutH{};
             if (depthPrepassEnabled && target->depthPrepassRT)
@@ -1193,6 +1250,24 @@ namespace ignite
                             IGN_PROFILE_SCOPE("SceneRenderer::HiZMaxPyramid");
                             if (m_ActiveGPUCuller)
                                 m_ActiveGPUCuller->BuildHiZMaxPyramid(c, target->depthPrepassRT->GetDepthAttachment());
+                        });
+                }
+
+                if ((sceneRenderSettings.enableSSR || scgiActive) && target->minZHiZ && target->minZHiZ->GetTexture() && prepassDepthH.IsValid())
+                {
+                    RGTextureHandle minZHiZH = importIfValid("HiZ.MinZ", target->minZHiZ->GetTexture());
+                    Ref<MinZHiZPyramid> minZInstance = target->minZHiZ;
+                    m_RenderGraph.AddPass("MinZHiZPyramid", RGPassType::Compute,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.SetGPUTimerZone("MinZHiZPyramid");
+                            b.ReadDepthTexture(prepassDepthH, nri::StageBits::COMPUTE_SHADER);
+                            b.ProduceExternalTexture(minZHiZH);
+                        },
+                        [&, minZInstance](nri::CommandBuffer *c, const RGPassResources &)
+                        {
+                            IGN_PROFILE_SCOPE("SceneRenderer::MinZHiZPyramid");
+                            minZInstance->Build(c, target->depthPrepassRT->GetDepthAttachment());
                         });
                 }
 
@@ -1254,7 +1329,8 @@ namespace ignite
                                 ssr->Build(c, target->depthPrepassRT->GetDepthAttachment(), target->depthPrepassRT->GetColorAttachment(0),
                                     target->prevSceneColor, prevSsrTex, target->ssrHistoryValid, camera, projection, target->prevViewProj,
                                     sceneRenderSettings.ssrMaxRoughness, m_TAAFrameIndex,
-                                    sceneRenderSettings.ssrMaxSteps, sceneRenderSettings.ssrBinarySearchSteps);
+                                    sceneRenderSettings.ssrMaxSteps, sceneRenderSettings.ssrBinarySearchSteps,
+                                    target->minZHiZ ? target->minZHiZ->GetTexture() : nullptr);
                                 rgState.ssrBindlessIdx = static_cast<int32_t>(ssr->GetSSRTexture()->GetBindlessIndex());
                                 rgState.ssrActive = (rgState.ssrBindlessIdx > 0);
                                 target->ssrHistoryValid = rgState.ssrActive;
@@ -1338,6 +1414,9 @@ namespace ignite
                     m_GIGPUData.renderFeatureFlags =
                         (sceneRenderSettings.enableSpecularAA ? 1u : 0u) |
                         (sceneRenderSettings.enableSSR ? 2u : 0u);
+                    m_GIGPUData.giBackend = static_cast<int32_t>(sceneRenderSettings.giBackend);
+                    m_GIGPUData.scgiIntensity = sceneRenderSettings.scgiIntensity;
+                    m_GIGPUData.scgiDiffuseTextureIndex = -1; // Populated by Phase 5 ScreenProbeGI
                     m_GIGPUData.viewportInvSizeAndFlags = glm::vec4(
                         1.0f / static_cast<float>(std::max(renderWidth, 1u)),
                         1.0f / static_cast<float>(std::max(renderHeight, 1u)),
@@ -1437,8 +1516,8 @@ namespace ignite
             RGTextureHandle singleSampleSceneColorH = msaaActive ? sceneResolvedH : sceneColorH;
             RGTextureHandle resolvedOrSceneObjectIdH = (msaaActive && objectIdResolveH.IsValid()) ? objectIdResolveH : sceneObjectIdH;
 
-            // 11. Copy Single-Sample HDR Scene Color for next frame's SSR
-            if (sceneRenderSettings.enableSSR && prevSceneColorH.IsValid() && singleSampleSceneColorH.IsValid())
+            // 11. Copy Single-Sample HDR Scene Color for next frame's SSR / SCGI Hi-Z tracing
+            if ((sceneRenderSettings.enableSSR || scgiActive) && prevSceneColorH.IsValid() && singleSampleSceneColorH.IsValid())
             {
                 m_RenderGraph.AddPass("SSRCopyPrevColor", RGPassType::Transfer,
                     [&](RGPassBuilder &b)
@@ -1504,7 +1583,31 @@ namespace ignite
             bool sceneColorOverridden = false;
 
             bool fsr3Active = false;
-            const bool wantsFSR3 = (postProcessing.upscalingMode == UpscalingMode::FSR3)
+            if (scgiDebugActive && m_SurfaceCacheAtlas && m_GlobalSDFClipmap && m_GPUSceneBuffer)
+            {
+                RGTextureDesc dbgDesc{};
+                dbgDesc.width = std::max(1u, renderWidth);
+                dbgDesc.height = std::max(1u, renderHeight);
+                dbgDesc.format = nri::Format::RGBA16_SFLOAT;
+                dbgDesc.isRenderTarget = false;
+                dbgDesc.isUAV = true;
+                RGTextureHandle scgiDbgH = m_RenderGraph.CreateTexture("SCGI.DebugOut", dbgDesc);
+                const uint32_t scgiSlot = static_cast<uint32_t>(m_TAAFrameIndex % GPUSceneBuffer::kFramesInFlight);
+                m_RenderGraph.AddPass("SCGI.DebugView", RGPassType::Compute,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("GI.SC.DebugView");
+                        b.WriteStorageTexture(scgiDbgH, nri::StageBits::COMPUTE_SHADER);
+                    },
+                    [&, scgiDbgH, scgiSlot](nri::CommandBuffer *c, const RGPassResources &res)
+                    {
+                        RunSCGIDebugView(c, camera, res.GetTexture(scgiDbgH), scgiSlot);
+                    });
+                resolvedSceneColorH = scgiDbgH;
+                sceneColorOverridden = true;
+            }
+
+            const bool wantsFSR3 = !scgiDebugActive && (postProcessing.upscalingMode == UpscalingMode::FSR3)
                 && !msaaActive
                 && sceneDepthH.IsValid()
                 && DeviceManager::GetInstance()->IsUpscalerSupported(nri::UpscalerType::FSR);

@@ -2800,6 +2800,7 @@ namespace ignite
         const auto &rs = m_SceneRenderer->sceneRenderSettings;
         *outSettings = {};
         outSettings->giModeOverride = rs.giModeOverride;
+        outSettings->giBackend = static_cast<int32_t>(rs.giBackend);
         outSettings->aoModeOverride = rs.aoModeOverride;
         outSettings->sampleMethod = static_cast<int32_t>(rs.sampleMethod);
         outSettings->upscalingMode = static_cast<int32_t>(rs.upscalingMode);
@@ -2866,6 +2867,7 @@ namespace ignite
         rs.showNavMesh = (settings->showNavMesh != 0);
         rs.renderEnvironment = (settings->renderEnvironment != 0);
         rs.giModeOverride = settings->giModeOverride;
+        rs.giBackend = static_cast<GIBackend>(std::clamp(settings->giBackend, 0, 2));
         rs.aoModeOverride = settings->aoModeOverride;
         rs.enableDepthPrepass = (settings->enableDepthPrepass != 0);
         rs.enableGPUCulling = (settings->enableGPUCulling != 0);

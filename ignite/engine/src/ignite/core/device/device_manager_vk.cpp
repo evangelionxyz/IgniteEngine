@@ -1653,6 +1653,8 @@ namespace ignite
             .setFragmentStoresAndAtomics(supportedFeatures.fragmentStoresAndAtomics)
             .setDualSrcBlend(supportedFeatures.dualSrcBlend)
             .setVertexPipelineStoresAndAtomics(supportedFeatures.vertexPipelineStoresAndAtomics)
+            .setShaderStorageImageExtendedFormats(supportedFeatures.shaderStorageImageExtendedFormats)
+            .setShaderStorageImageWriteWithoutFormat(supportedFeatures.shaderStorageImageWriteWithoutFormat)
             .setMultiDrawIndirect(supportedFeatures.multiDrawIndirect)
             .setDrawIndirectFirstInstance(supportedFeatures.drawIndirectFirstInstance)
             .setDepthClamp(m_DepthClampSupported)
@@ -1666,7 +1668,8 @@ namespace ignite
         const bool storageBuffer16BitAccessSupported = vulkan11PhysicalFeatures.storageBuffer16BitAccess
             || (storage16BitSupported && physicalDeviceProperties.apiVersion < VK_API_VERSION_1_1);
         auto vulkan11features = vk::PhysicalDeviceVulkan11Features()
-            .setStorageBuffer16BitAccess(storageBuffer16BitAccessSupported);
+            .setStorageBuffer16BitAccess(storageBuffer16BitAccessSupported)
+            .setUniformAndStorageBuffer16BitAccess(vulkan11PhysicalFeatures.uniformAndStorageBuffer16BitAccess);
 
         // Vulkan memory model / scalar block layout / 8-bit storage are needed by the shader toolchain
         // (and by GPU-Assisted Validation). They are requested only when the device reports support, which
@@ -1688,6 +1691,7 @@ namespace ignite
             .setVulkanMemoryModel(vulkan12PhysicalFeatures.vulkanMemoryModel)
             .setVulkanMemoryModelDeviceScope(vulkan12PhysicalFeatures.vulkanMemoryModelDeviceScope)
             .setStorageBuffer8BitAccess(vulkan12PhysicalFeatures.storageBuffer8BitAccess)
+            .setShaderFloat16(vulkan12PhysicalFeatures.shaderFloat16)
             .setDrawIndirectCount(vulkan12PhysicalFeatures.drawIndirectCount)
             .setBufferDeviceAddress(accelStructSupported ? vulkan12PhysicalFeatures.bufferDeviceAddress : VK_FALSE);
 
@@ -1736,6 +1740,8 @@ namespace ignite
         // remember the bufferDeviceAddress and update-after-bind feature enablement
         m_BufferDeviceAddressSupported = (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) && vulkan12features.bufferDeviceAddress;
         m_UpdateAfterBindSupported = (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) && vulkan12features.descriptorBindingSampledImageUpdateAfterBind;
+        m_ShaderFloat16Supported = (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) && vulkan12features.shaderFloat16;
+        m_StorageImageExtendedFormatsSupported = (supportedFeatures.shaderStorageImageExtendedFormats != VK_FALSE);
 
         LOG_INFO("Created Vulkan device: {}", m_RendererString.c_str());
 

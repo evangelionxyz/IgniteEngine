@@ -289,7 +289,8 @@ namespace ignite
         float maxRoughness,
         uint64_t frameIndex,
         uint32_t maxSteps,
-        uint32_t binarySearchSteps)
+        uint32_t binarySearchSteps,
+        const Ref<Texture> &externalHiZ)
     {
         IGN_PROFILE_FUNCTION();
 
@@ -308,16 +309,28 @@ namespace ignite
             && prevSSRTexture != m_SSRFinal
             && prevSSRTexture->GetCurrentLayout() != nri::Layout::UNDEFINED;
 
+        const bool useExternalHiZ = externalHiZ && externalHiZ->GetHandle()
+            && static_cast<uint32_t>(std::max(externalHiZ->GetWidth(), 1)) == m_HalfWidth
+            && static_cast<uint32_t>(std::max(externalHiZ->GetHeight(), 1)) == m_HalfHeight;
+        const Ref<Texture> &activeHiZ = useExternalHiZ ? externalHiZ : m_HiZDepth;
+        const uint32_t activeHiZMips = useExternalHiZ
+            ? static_cast<uint32_t>(std::max(externalHiZ->GetMipLevel(), 1))
+            : m_DepthMipCount;
+
         const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
         TransitionSSRInputToSRV(cmd, depthTexture);
         TransitionSSRInputToSRV(cmd, normalTexture);
         TransitionSSRInputToSRV(cmd, prevSceneColor);
+        if (useExternalHiZ)
+        {
+            TransitionSSRInputToSRV(cmd, externalHiZ);
+        }
         if (useHistory)
         {
             TransitionSSRInputToSRV(cmd, prevSSRTexture);
         }
 
-        // Transition HiZ, Raw, Final into UAV
+        // Transition HiZ (if internal), Raw, Final into UAV
         {
             const auto currentState = [](const Ref<Texture> &texture)
             {
@@ -327,34 +340,43 @@ namespace ignite
             };
 
             nri::TextureBarrierDesc barriers[3] = {};
-            barriers[0].texture = m_HiZDepth->GetHandle();
-            barriers[0].before = currentState(m_HiZDepth);
-            barriers[0].after = { nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::Layout::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
-            barriers[0].mipNum = static_cast<nri::Dim_t>(m_DepthMipCount);
-            barriers[0].layerNum = 1;
-            barriers[0].planes = nri::PlaneBits::ALL;
+            uint32_t barrierCount = 0;
+            if (!useExternalHiZ)
+            {
+                barriers[barrierCount].texture = m_HiZDepth->GetHandle();
+                barriers[barrierCount].before = currentState(m_HiZDepth);
+                barriers[barrierCount].after = { nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::Layout::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
+                barriers[barrierCount].mipOffset = 0;
+                barriers[barrierCount].mipNum = static_cast<nri::Dim_t>(m_DepthMipCount);
+                barriers[barrierCount].layerNum = 1;
+                barriers[barrierCount].planes = nri::PlaneBits::ALL;
+                ++barrierCount;
+            }
 
-            barriers[1].texture = m_SSRRaw->GetHandle();
-            barriers[1].before = currentState(m_SSRRaw);
-            barriers[1].after = { nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::Layout::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
-            barriers[1].mipNum = 1;
-            barriers[1].layerNum = 1;
-            barriers[1].planes = nri::PlaneBits::ALL;
+            barriers[barrierCount].texture = m_SSRRaw->GetHandle();
+            barriers[barrierCount].before = currentState(m_SSRRaw);
+            barriers[barrierCount].after = { nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::Layout::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
+            barriers[barrierCount].mipNum = 1;
+            barriers[barrierCount].layerNum = 1;
+            barriers[barrierCount].planes = nri::PlaneBits::ALL;
+            ++barrierCount;
 
-            barriers[2].texture = m_SSRFinal->GetHandle();
-            barriers[2].before = currentState(m_SSRFinal);
-            barriers[2].after = { nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::Layout::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
-            barriers[2].mipNum = 1;
-            barriers[2].layerNum = 1;
-            barriers[2].planes = nri::PlaneBits::ALL;
+            barriers[barrierCount].texture = m_SSRFinal->GetHandle();
+            barriers[barrierCount].before = currentState(m_SSRFinal);
+            barriers[barrierCount].after = { nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::Layout::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
+            barriers[barrierCount].mipNum = 1;
+            barriers[barrierCount].layerNum = 1;
+            barriers[barrierCount].planes = nri::PlaneBits::ALL;
+            ++barrierCount;
 
             nri::BarrierDesc bd = {};
             bd.textures = barriers;
-            bd.textureNum = 3;
+            bd.textureNum = barrierCount;
             nri.CmdBarrier(*cmd, bd);
         }
 
-        // Pass 1: Build Hi-Z depth pyramid
+        // Pass 1: Build Hi-Z depth pyramid (skipped when caller supplies shared MinZHiZPyramid)
+        if (!useExternalHiZ)
         {
             IGN_PROFILE_SCOPE("SSR::HiZ");
             nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::COMPUTE, *m_HiZPipelineLayout);
@@ -428,7 +450,7 @@ namespace ignite
             tcb.invHalfRes = glm::vec2(1.0f / static_cast<float>(m_HalfWidth), 1.0f / static_cast<float>(m_HalfHeight));
             tcb.fullRes = glm::vec2(static_cast<float>(m_FullWidth), static_cast<float>(m_FullHeight));
             tcb.halfRes = glm::uvec2(m_HalfWidth, m_HalfHeight);
-            tcb.maxDepthMip = (m_DepthMipCount > 0u) ? (m_DepthMipCount - 1u) : 0u;
+            tcb.maxDepthMip = (activeHiZMips > 0u) ? (activeHiZMips - 1u) : 0u;
             tcb.frameIndex = static_cast<uint32_t>(frameIndex & 0xFFFFFFFFu);
             tcb.nearPlane = std::max(camera->nearPlane, 1e-3f);
             tcb.farPlane = std::max(camera->farPlane, tcb.nearPlane + 1.0f);
@@ -439,7 +461,7 @@ namespace ignite
 
             BindingSetDesc bsDesc;
             bsDesc.AddItem(BindingSetItem::ConstantBuffer(0, m_TraceCB->GetDescriptor()));
-            bsDesc.AddItem(BindingSetItem::TextureSRV(0, m_HiZDepth->GetShaderResourceView()));
+            bsDesc.AddItem(BindingSetItem::TextureSRV(0, activeHiZ->GetShaderResourceView()));
             bsDesc.AddItem(BindingSetItem::TextureSRV(1, normalTexture->GetShaderResourceView()));
             bsDesc.AddItem(BindingSetItem::TextureSRV(2, prevSceneColor->GetShaderResourceView()));
             bsDesc.AddItem(BindingSetItem::TextureUAV(0, m_SSRRaw->GetStorageView(0)));
@@ -489,7 +511,7 @@ namespace ignite
             BindingSetDesc bsDesc;
             bsDesc.AddItem(BindingSetItem::ConstantBuffer(0, m_DenoiseCB->GetDescriptor()));
             bsDesc.AddItem(BindingSetItem::TextureSRV(0, m_SSRRaw->GetShaderResourceView()));
-            bsDesc.AddItem(BindingSetItem::TextureSRV(1, m_HiZDepth->GetShaderResourceView()));
+            bsDesc.AddItem(BindingSetItem::TextureSRV(1, activeHiZ->GetShaderResourceView()));
             bsDesc.AddItem(BindingSetItem::TextureSRV(2, normalTexture->GetShaderResourceView()));
             bsDesc.AddItem(BindingSetItem::TextureSRV(3, prevSSRSrv));
             bsDesc.AddItem(BindingSetItem::TextureUAV(0, m_SSRFinal->GetStorageView(0)));
@@ -519,7 +541,10 @@ namespace ignite
             nri.CmdBarrier(*cmd, bd);
         }
 
-        m_HiZDepth->SetCurrentState(nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE, nri::StageBits::COMPUTE_SHADER);
+        if (!useExternalHiZ)
+        {
+            m_HiZDepth->SetCurrentState(nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE, nri::StageBits::COMPUTE_SHADER);
+        }
         m_SSRRaw->SetCurrentState(nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE, nri::StageBits::COMPUTE_SHADER);
         m_SSRFinal->SetCurrentState(nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE,
             nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER);

@@ -154,6 +154,7 @@ static_assert(sizeof(IgniteCameraSettings) == 64, "Unexpected IgniteCameraSettin
 struct IgniteRenderSettings
 {
     int32_t giModeOverride;
+    int32_t giBackend;
     int32_t aoModeOverride;
     int32_t sampleMethod;
     int32_t upscalingMode;
@@ -196,7 +197,7 @@ struct IgniteRenderSettings
     uint8_t enableBloom;
     uint8_t gridEnabled3D;
 };
-static_assert(sizeof(IgniteRenderSettings) == 132, "Unexpected IgniteRenderSettings ABI layout");
+static_assert(sizeof(IgniteRenderSettings) == 136, "Unexpected IgniteRenderSettings ABI layout");
 
 struct IgniteGpuPassTiming
 {

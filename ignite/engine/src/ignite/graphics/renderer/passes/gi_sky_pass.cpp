@@ -568,5 +568,172 @@ namespace ignite
         return gp;
     }
 
+    void SceneRenderer::EnsureSCGIResources()
+    {
+        if (!m_GPUSceneBuffer)
+            m_GPUSceneBuffer = CreateRef<GPUSceneBuffer>();
+        if (!m_SurfaceCacheAtlas)
+            m_SurfaceCacheAtlas = CreateRef<SurfaceCacheAtlas>(SurfaceCacheAtlas::kDefaultAtlasSize);
+        if (!m_GlobalSDFClipmap)
+            m_GlobalSDFClipmap = CreateRef<GlobalSDFClipmap>();
 
+        auto *dm = DeviceManager::GetInstance();
+        if (!dm || !dm->GetDevice())
+            return;
+        const auto &nri = dm->GetCoreInterface();
+        nri::Device *device = dm->GetDevice();
+
+        if (!m_SCGILinearClampSampler)
+        {
+            nri::SamplerDesc sd{};
+            sd.filters = { nri::Filter::LINEAR, nri::Filter::LINEAR, nri::Filter::LINEAR };
+            sd.addressModes = { nri::AddressMode::CLAMP_TO_EDGE, nri::AddressMode::CLAMP_TO_EDGE, nri::AddressMode::CLAMP_TO_EDGE };
+            sd.mipMax = 1.0f;
+            nri.CreateSampler(*device, sd, m_SCGILinearClampSampler);
+        }
+        if (!m_SCGILinearWrapSampler)
+        {
+            nri::SamplerDesc sd{};
+            sd.filters = { nri::Filter::LINEAR, nri::Filter::LINEAR, nri::Filter::LINEAR };
+            sd.addressModes = { nri::AddressMode::REPEAT, nri::AddressMode::REPEAT, nri::AddressMode::REPEAT };
+            sd.mipMax = 1.0f;
+            nri.CreateSampler(*device, sd, m_SCGILinearWrapSampler);
+        }
+
+        if (!m_SCGIDebugShader)
+            m_SCGIDebugShader = Shader::Create("resources/shaders/gi_sc_debug_view.compute.hlsl", UMBRA_SHADER_TYPE_COMPUTE, false);
+
+        if (!m_SCGIDebugPipelineLayout)
+        {
+            m_SCGIDebugLayout = {};
+            m_SCGIDebugLayout.SetRegisterSpace(0)
+                .SetVisibility(nri::StageBits::COMPUTE_SHADER)
+                .AddItem(BindingLayoutItem::VolatileConstantBuffer(0))
+                .AddItem(BindingLayoutItem::StructuredBufferSRV(0))
+                .AddItem(BindingLayoutItem::StructuredBufferSRV(1))
+                .AddItem(BindingLayoutItem::StructuredBufferSRV(2))
+                .AddItem(BindingLayoutItem::StructuredBufferSRV(3))
+                .AddItem(BindingLayoutItem::TextureUAV(0))
+                .AddItem(BindingLayoutItem::Sampler(0))
+                .AddItem(BindingLayoutItem::Sampler(1));
+            const BindingLayoutDesc bindlessLayout = BindlessSystem::GetBindingLayout();
+            m_SCGIDebugPipelineLayout = BindingLayoutDesc::CreatePipelineLayout(
+                { m_SCGIDebugLayout, bindlessLayout }, nri::StageBits::ALL, device);
+        }
+
+        if (!m_SCGIDebugPipeline && m_SCGIDebugShader && m_SCGIDebugShader->IsValid() && m_SCGIDebugPipelineLayout)
+        {
+            nri::ComputePipelineDesc desc{};
+            desc.pipelineLayout = m_SCGIDebugPipelineLayout;
+            desc.shader = m_SCGIDebugShader->GetShaderDesc();
+            nri.CreateComputePipeline(*device, desc, m_SCGIDebugPipeline);
+        }
+
+        if (!m_SCGIDebugCB)
+        {
+            m_SCGIDebugCB = ConstantBuffer::Create(512, true, 1, "[SCGI DebugView CB]");
+        }
+    }
+
+    void SceneRenderer::ShutdownSCGIResources()
+    {
+        auto *dm = DeviceManager::GetInstance();
+        if (dm && dm->GetDevice())
+        {
+            const auto &nri = dm->GetCoreInterface();
+            if (m_SCGIDebugPipeline)
+            {
+                nri.DestroyPipeline(m_SCGIDebugPipeline);
+                m_SCGIDebugPipeline = nullptr;
+            }
+            if (m_SCGIDebugPipelineLayout)
+            {
+                BindingSet::OnPipelineLayoutDestroyed(m_SCGIDebugPipelineLayout);
+                nri.DestroyPipelineLayout(m_SCGIDebugPipelineLayout);
+                m_SCGIDebugPipelineLayout = nullptr;
+            }
+            if (m_SCGILinearClampSampler)
+            {
+                nri.DestroyDescriptor(m_SCGILinearClampSampler);
+                m_SCGILinearClampSampler = nullptr;
+            }
+            if (m_SCGILinearWrapSampler)
+            {
+                nri.DestroyDescriptor(m_SCGILinearWrapSampler);
+                m_SCGILinearWrapSampler = nullptr;
+            }
+        }
+        m_SCGIDebugCB.reset();
+        m_SCGIDebugShader.reset();
+        m_GlobalSDFClipmap.reset();
+        m_SurfaceCacheAtlas.reset();
+        m_GPUSceneBuffer.reset();
+    }
+
+    void SceneRenderer::RunSCGIDebugView(nri::CommandBuffer *cmd, ICamera *camera, const Ref<Texture> &outTexture, uint32_t frameSlot)
+    {
+        if (!cmd || !camera || !outTexture || !outTexture->GetHandle()
+            || !m_SCGIDebugPipeline || !m_SCGIDebugPipelineLayout || !m_SCGIDebugCB
+            || !m_GPUSceneBuffer || !m_SurfaceCacheAtlas || !m_GlobalSDFClipmap
+            || !m_GPUSceneBuffer->HasGPUBuffers(frameSlot))
+        {
+            return;
+        }
+
+        struct alignas(16) SCGIDebugCBData
+        {
+            glm::mat4 viewInv{ 1.0f };
+            glm::mat4 projInv{ 1.0f };
+            glm::vec4 cameraPosAndMode{ 0.0f };
+            glm::uvec4 outputSizeAndAtlas{ 0u };
+            glm::uvec4 atlasExtra{ 0u };
+            GlobalSDFParamsGPU sdf{};
+            GPUTerrainSDFDesc terrain{};
+        };
+
+        const uint32_t outW = static_cast<uint32_t>(std::max(outTexture->GetWidth(), 1));
+        const uint32_t outH = static_cast<uint32_t>(std::max(outTexture->GetHeight(), 1));
+
+        SCGIDebugCBData cb{};
+        cb.viewInv = glm::inverse(camera->GetView());
+        cb.projInv = glm::inverse(camera->GetProjection());
+        cb.cameraPosAndMode = glm::vec4(camera->position, static_cast<float>(m_SceneGPUData.renderMode));
+        cb.outputSizeAndAtlas = glm::uvec4(
+            outW, outH,
+            m_SurfaceCacheAtlas->GetAlbedoAtlas() ? m_SurfaceCacheAtlas->GetAlbedoAtlas()->GetBindlessIndex() : 0u,
+            m_SurfaceCacheAtlas->GetNormalAtlas() ? m_SurfaceCacheAtlas->GetNormalAtlas()->GetBindlessIndex() : 0u);
+        cb.atlasExtra = glm::uvec4(
+            m_SurfaceCacheAtlas->GetEmissiveAtlas() ? m_SurfaceCacheAtlas->GetEmissiveAtlas()->GetBindlessIndex() : 0u,
+            m_SurfaceCacheAtlas->GetDepthAtlas() ? m_SurfaceCacheAtlas->GetDepthAtlas()->GetBindlessIndex() : 0u,
+            m_SurfaceCacheAtlas->GetFinalRadianceAtlas() ? m_SurfaceCacheAtlas->GetFinalRadianceAtlas()->GetBindlessIndex() : 0u,
+            0u);
+        cb.sdf = m_GlobalSDFClipmap->GetParamsGPU();
+        cb.terrain = m_GPUSceneBuffer->GetTerrainDesc();
+        m_SCGIDebugCB->SetData(&cb, sizeof(cb));
+
+        BindingSetDesc bsDesc;
+        bsDesc.AddItem(BindingSetItem::ConstantBuffer(0, m_SCGIDebugCB->GetDescriptor()));
+        bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(0, m_GPUSceneBuffer->GetInstanceSRV(frameSlot)));
+        bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(1, m_GPUSceneBuffer->GetCardSRV(frameSlot)));
+        bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(2, m_GPUSceneBuffer->GetSpatialCellSRV(frameSlot)));
+        bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(3, m_GPUSceneBuffer->GetCellIndexSRV(frameSlot)));
+        bsDesc.AddItem(BindingSetItem::TextureUAV(0, outTexture->GetStorageView(0)));
+        bsDesc.AddItem(BindingSetItem::Sampler(0, m_SCGILinearClampSampler));
+        bsDesc.AddItem(BindingSetItem::Sampler(1, m_SCGILinearWrapSampler));
+        Ref<BindingSet> bs = BindingCache::GetOrCreateBindingSet(bsDesc, m_SCGIDebugPipelineLayout, 0, "SCGI DebugView");
+        if (!bs || !bs->GetHandle())
+            return;
+
+        const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
+        nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::COMPUTE, *m_SCGIDebugPipelineLayout);
+        nri.CmdSetPipeline(*cmd, *m_SCGIDebugPipeline);
+        nri::SetDescriptorSetDesc set0Desc = { 0, bs->GetHandle(), nri::BindPoint::COMPUTE };
+        nri.CmdSetDescriptorSet(*cmd, set0Desc);
+        if (nri::DescriptorSet *bindlessSet = BindlessSystem::GetDescriptorSet())
+        {
+            nri::SetDescriptorSetDesc set1Desc = { 1, bindlessSet, nri::BindPoint::COMPUTE };
+            nri.CmdSetDescriptorSet(*cmd, set1Desc);
+        }
+        nri.CmdDispatch(*cmd, { (outW + 7u) / 8u, (outH + 7u) / 8u, 1u });
+    }
 }

@@ -1686,6 +1686,7 @@ fn render_scalability_popover_content(
     let overall = rs.scalabilityOverall;
     let shadow_scalability = rs.scalabilityShadows;
     let gi_scalability = rs.scalabilityGI;
+    let gi_backend = rs.giBackend;
     let ao_scalability = rs.scalabilityAO;
     let reflection_scalability = rs.scalabilityReflections;
     let resolution_scalability = rs.scalabilityResolutionScale;
@@ -1756,6 +1757,33 @@ fn render_scalability_popover_content(
             gi_scalability,
             rs,
         ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child("GI Backend")
+                .child(
+                    div().flex().gap_1().children(
+                        ["Off", "Probes", "SCGI"]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, lbl)| {
+                                let eng = engine.clone();
+                                segmented_pill(("vp-gi-backend", i), *lbl, None, gi_backend == i as i32)
+                                    .on_click(move |_, _, cx| {
+                                        let mut next = rs;
+                                        next.giBackend = i as i32;
+                                        eng.borrow().set_render_settings(&next);
+                                        notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                        notify_overlay_views(cx);
+                                    })
+                            }),
+                    ),
+                ),
+        )
         .child(render_scalability_reflections_row(
             engine,
             reflection_scalability,

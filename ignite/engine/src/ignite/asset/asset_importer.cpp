@@ -1356,6 +1356,10 @@ namespace ignite
                     }
 
                     partMesh->CalculateLocalAABB();
+                    if (importOpts.generateSurfaceCacheCards || importOpts.generateMeshSDF)
+                    {
+                        partMesh->BakeSurfaceCacheData(importOpts.meshSDFResolution);
+                    }
 
                     const std::string partBaseName = SanitizeAssetName(entry.name, "Part");
                     const std::filesystem::path partPath = BuildUniqueAssetPath(
@@ -1427,6 +1431,11 @@ namespace ignite
         }
 
         prepareMeshGpuAndMaterials(asset);
+        asset->CalculateLocalAABB();
+        if (importOpts.generateSurfaceCacheCards || importOpts.generateMeshSDF)
+        {
+            asset->BakeSurfaceCacheData(importOpts.meshSDFResolution);
+        }
         assetManager->SuppressWatchPath(meshBinaryPath);
         asset->Serialize(meshBinaryPath);
         asset->CalculateLocalAABB();

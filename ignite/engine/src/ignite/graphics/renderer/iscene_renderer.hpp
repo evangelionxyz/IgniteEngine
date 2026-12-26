@@ -46,6 +46,13 @@ namespace ignite
         Ultra = 3,
     };
 
+    enum class GIBackend : int32_t
+    {
+        Off = 0,
+        IrradianceVolume = 1,
+        SurfaceCacheGI = 2,
+    };
+
     inline const char *AOModeToString(AOMode mode)
     {
         switch (mode)
@@ -114,6 +121,8 @@ namespace ignite
         bool renderEnvironment = true;
 
         int giModeOverride = -1;     // -1 = Volume default, 0 = Off, 1 = Fast, 2 = LeakResistant
+        GIBackend giBackend = GIBackend::IrradianceVolume;
+        float scgiIntensity = 1.0f;
         int aoModeOverride = -1;     // -1 = Camera PostProcessing, 0 = Off, 1 = LegacySSAO, 2 = GTAO
         bool enableDepthPrepass = true;
         bool enableGPUCulling = true;

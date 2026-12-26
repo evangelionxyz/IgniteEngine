@@ -1331,6 +1331,49 @@ namespace ignite
                 }
             }
 
+            // Optional Surface Cache GI cards + zlib-compressed Mesh SDF tail chunk ("MSCG")
+            if constexpr (std::is_same_v<MeshType_T, StaticMesh>)
+            {
+                if (mesh->HasSurfaceCacheData())
+                {
+                    std::vector<std::byte> scgiPayload;
+                    const auto &cards = mesh->GetSurfaceCacheCards();
+                    const uint32_t cardCount = static_cast<uint32_t>(cards.size());
+                    AppendRaw(scgiPayload, cardCount);
+                    if (cardCount > 0u)
+                    {
+                        AppendBytes(scgiPayload, cards.data(), static_cast<size_t>(cardCount) * sizeof(MeshCardLocalDesc));
+                    }
+
+                    const MeshSDFData &sdf = mesh->GetMeshSDF();
+                    const uint8_t hasSDF = sdf.IsValid() ? 1u : 0u;
+                    AppendRaw(scgiPayload, hasSDF);
+                    if (hasSDF != 0u)
+                    {
+                        AppendRaw(scgiPayload, sdf.header);
+                        const uint32_t rawBytes = static_cast<uint32_t>(sdf.voxels.size());
+                        std::vector<std::byte> compressed;
+                        CompressBytesZlib(sdf.voxels.data(), rawBytes, compressed);
+                        const uint32_t compBytes = static_cast<uint32_t>(compressed.size());
+                        AppendRaw(scgiPayload, rawBytes);
+                        AppendRaw(scgiPayload, compBytes);
+                        if (compBytes > 0u)
+                        {
+                            AppendBytes(scgiPayload, compressed.data(), compressed.size());
+                        }
+                    }
+
+                    const uint32_t payloadBytes = static_cast<uint32_t>(scgiPayload.size());
+                    AppendRaw(buffer, kMeshSCGIMagic);
+                    AppendRaw(buffer, kMeshSCGIVersion);
+                    AppendRaw(buffer, payloadBytes);
+                    if (payloadBytes > 0u)
+                    {
+                        AppendBytes(buffer, scgiPayload.data(), scgiPayload.size());
+                    }
+                }
+            }
+
             std::ofstream of(filepath, std::ios::binary);
             of.write(reinterpret_cast<const char *>(buffer.data()), buffer.size());
             of.close();
@@ -1551,6 +1594,80 @@ namespace ignite
                             }
                         }
                     }
+                }
+                else if (tailMagic == kMeshSCGIMagic)
+                {
+                    uint32_t version = 0;
+                    uint32_t payloadBytes = 0;
+                    if (!ReadRaw(inFile, &version) || !ReadRaw(inFile, &payloadBytes))
+                        break;
+
+                    if (version != kMeshSCGIVersion)
+                    {
+                        // Forward-compatible skip for unknown MSCG chunk versions
+                        if (HasRemainingBytes(inFile, payloadBytes))
+                        {
+                            inFile.seekg(static_cast<std::streamoff>(payloadBytes), std::ios::cur);
+                            continue;
+                        }
+                        break;
+                    }
+
+                    if (!HasRemainingBytes(inFile, payloadBytes))
+                        break;
+
+                    const std::streampos chunkEnd = inFile.tellg() + static_cast<std::streamoff>(payloadBytes);
+                    uint32_t cardCount = 0;
+                    if (!ReadRaw(inFile, &cardCount))
+                        break;
+
+                    std::vector<MeshCardLocalDesc> cards;
+                    if (cardCount > 0u)
+                    {
+                        const size_t cardBytes = static_cast<size_t>(cardCount) * sizeof(MeshCardLocalDesc);
+                        if (!HasRemainingBytes(inFile, cardBytes))
+                            break;
+                        cards.resize(cardCount);
+                        if (!ReadRaw(inFile, cards.data(), cardBytes))
+                            break;
+                    }
+
+                    uint8_t hasSDF = 0u;
+                    if (!ReadRaw(inFile, &hasSDF))
+                        break;
+
+                    MeshSDFData sdfData{};
+                    if (hasSDF != 0u)
+                    {
+                        if (!ReadRaw(inFile, &sdfData.header))
+                            break;
+                        uint32_t rawBytes = 0;
+                        uint32_t compBytes = 0;
+                        if (!ReadRaw(inFile, &rawBytes) || !ReadRaw(inFile, &compBytes))
+                            break;
+                        if (compBytes > 0u && HasRemainingBytes(inFile, compBytes))
+                        {
+                            std::vector<std::byte> compressed(compBytes);
+                            if (!ReadRaw(inFile, compressed.data(), compBytes))
+                                break;
+                            std::vector<std::byte> raw;
+                            if (DecompressBytesZlib(compressed.data(), compBytes, rawBytes, raw))
+                            {
+                                sdfData.voxels.resize(raw.size());
+                                std::memcpy(sdfData.voxels.data(), raw.data(), raw.size());
+                            }
+                        }
+                    }
+
+                    if constexpr (std::is_same_v<MeshType_T, StaticMesh>)
+                    {
+                        if (!cards.empty())
+                            mesh->SetSurfaceCacheCards(std::move(cards));
+                        if (sdfData.IsValid())
+                            mesh->SetMeshSDF(std::move(sdfData));
+                    }
+
+                    inFile.seekg(chunkEnd);
                 }
                 else
                 {

@@ -15,6 +15,7 @@
 #include "ignite/graphics/vertex_data.hpp"
 #include "material.hpp"
 #include "mesh_optimizer.hpp"
+#include "ignite/graphics/gi/scgi_types.hpp"
 
 #include <tinygltf.h>
 #include <unordered_map>
@@ -92,6 +93,9 @@ namespace ignite
         bool optimizeMesh = true;
         bool generateLODs = true;
         uint32_t lodCount = 4;
+        bool generateSurfaceCacheCards = true;
+        bool generateMeshSDF = true;
+        uint32_t meshSDFResolution = 32;
     };
 
     struct IGN_API MeshAnimationClipInfo
@@ -406,8 +410,20 @@ namespace ignite
         uint32_t GetTotalVertexCount() const;
         uint32_t GetTotalTriangleCount(uint32_t lod = 0) const;
         void InvalidateGPUBuffers();
+
+        // Surface Cache GI metadata & lazy bindless 3D SDF texture
+        const std::vector<MeshCardLocalDesc> &GetSurfaceCacheCards() const { return m_SurfaceCacheCards; }
+        void SetSurfaceCacheCards(std::vector<MeshCardLocalDesc> cards) { m_SurfaceCacheCards = std::move(cards); }
+        const MeshSDFData &GetMeshSDF() const { return m_MeshSDF; }
+        MeshSDFData &GetMeshSDFMutable() { return m_MeshSDF; }
+        void SetMeshSDF(MeshSDFData sdf) { m_MeshSDF = std::move(sdf); }
+        bool HasSurfaceCacheData() const { return !m_SurfaceCacheCards.empty() || m_MeshSDF.IsValid(); }
+        bool BakeSurfaceCacheData(uint32_t sdfResolution = 32);
+        Ref<Texture> EnsureMeshSDFTexture();
     private:
         std::vector<Ref<StaticMeshInstance>> m_MeshInstances;
+        std::vector<MeshCardLocalDesc> m_SurfaceCacheCards;
+        MeshSDFData m_MeshSDF;
     };
 
     class IGN_API SkeletalMesh : public Mesh

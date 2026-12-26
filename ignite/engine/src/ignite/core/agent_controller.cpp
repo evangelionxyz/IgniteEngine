@@ -1850,6 +1850,11 @@ namespace ignite
                         if (s == "gi_specular" || s == "giSpecular") return RENDER_MODE_GI_SPECULAR;
                         if (s == "ao") return RENDER_MODE_AO;
                         if (s == "probe_weights" || s == "probeWeights") return RENDER_MODE_PROBE_WEIGHTS;
+                        if (s == "scgi_albedo" || s == "scgiAlbedo") return RENDER_MODE_SCGI_ALBEDO;
+                        if (s == "scgi_radiance" || s == "scgiRadiance") return RENDER_MODE_SCGI_RADIANCE;
+                        if (s == "scgi_global_sdf" || s == "scgiGlobalSdf") return RENDER_MODE_SCGI_GLOBAL_SDF;
+                        if (s == "scgi_probes" || s == "scgiProbes") return RENDER_MODE_SCGI_PROBES;
+                        if (s == "scgi_diffuse" || s == "scgiDiffuse") return RENDER_MODE_SCGI_DIFFUSE_ONLY;
                         return RENDER_MODE_COLOR;
                     }
                     if (val.is_number_integer())
@@ -1859,7 +1864,22 @@ namespace ignite
                 if (cmd.contains("render_mode")) ctx.sceneRenderer->SetRenderMode(parseRenderMode(cmd["render_mode"]));
                 else if (cmd.contains("renderMode")) ctx.sceneRenderer->SetRenderMode(parseRenderMode(cmd["renderMode"]));
                 if (cmd.contains("gi_debug_mode"))
-                    ctx.sceneRenderer->SetRenderMode(std::clamp(cmd["gi_debug_mode"].get<int>(), 9, 12));
+                    ctx.sceneRenderer->SetRenderMode(std::clamp(cmd["gi_debug_mode"].get<int>(), 9, 17));
+                if (cmd.contains("gi_backend"))
+                {
+                    const auto &gb = cmd["gi_backend"];
+                    if (gb.is_string())
+                    {
+                        const std::string s = gb.get<std::string>();
+                        if (s == "off") ctx.sceneRenderer->sceneRenderSettings.giBackend = GIBackend::Off;
+                        else if (s == "irradiance_volume" || s == "probes") ctx.sceneRenderer->sceneRenderSettings.giBackend = GIBackend::IrradianceVolume;
+                        else if (s == "surface_cache_gi" || s == "scgi") ctx.sceneRenderer->sceneRenderSettings.giBackend = GIBackend::SurfaceCacheGI;
+                    }
+                    else if (gb.is_number_integer())
+                    {
+                        ctx.sceneRenderer->sceneRenderSettings.giBackend = static_cast<GIBackend>(std::clamp(gb.get<int>(), 0, 2));
+                    }
+                }
                 if (cmd.contains("debug_shadow")) ctx.sceneRenderer->SetDebugShadowMode(cmd["debug_shadow"].get<int>());
                 auto parseGIMode = [](const nlohmann::ordered_json &val) -> int
                 {

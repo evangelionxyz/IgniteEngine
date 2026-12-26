@@ -12,7 +12,11 @@
 #include "ignite/graphics/renderer/debug/debug_renderer.hpp"
 #include "ignite/graphics/gpu_timer.hpp"
 #include "ignite/graphics/gtao.hpp"
+#include "ignite/graphics/min_z_hiz.hpp"
 #include "ignite/graphics/ssr.hpp"
+#include "ignite/graphics/gi/gpu_scene_buffer.hpp"
+#include "ignite/graphics/gi/surface_cache_atlas.hpp"
+#include "ignite/graphics/gi/global_sdf_clipmap.hpp"
 #include "ignite/graphics/auto_exposure.hpp"
 #include "ignite/graphics/fsr_upscaler.hpp"
 #include "volumetric_fog.hpp"
@@ -89,6 +93,7 @@ namespace ignite
         Ref<FSRUpscaler> fsrUpscaler;      // Per-camera FidelityFX FSR3 upscaler via NRI
         Ref<VolumetricFogSystem> volumetricFog;     // Per-camera Froxel volumetric fog
         Ref<VolumetricClouds> volumetricClouds;     // Per-camera raymarched volumetric clouds
+        Ref<MinZHiZPyramid> minZHiZ;       // Shared per-camera half-res Min-Z Hi-Z pyramid (SSR + SCGI)
         Ref<GPUCuller> gpuCuller;          // Per-camera HiZ + indirect batch culler (avoids cross-viewport thrashing)
 
         glm::mat4 prevViewProj = glm::mat4(1.0f);
@@ -292,6 +297,9 @@ namespace ignite
         void EnsureSkySHBuffers();
         void EnsureDebugProbeBuffers(size_t requiredCount);
         void ShutdownGIResources();
+        void EnsureSCGIResources();
+        void ShutdownSCGIResources();
+        void RunSCGIDebugView(nri::CommandBuffer *cmd, ICamera *camera, const Ref<Texture> &outTexture, uint32_t frameSlot);
 
         Ref<BindingSet> GetOrCreateDebugGridBindingSet(nri::PipelineLayout *pipelineLayout, const ConstantBuffer &cameraBuffer, const ConstantBuffer &gridBuffer);
         Ref<BindingSet> GetOrCreateCompositeBindingSet(nri::PipelineLayout *pipelineLayout, Ref<CameraRenderTarget> target, Ref<Texture> edgeTexture,
@@ -436,6 +444,18 @@ namespace ignite
 
         Ref<ReflectionProbeSet> m_ActiveReflectionProbeSet;
         std::string m_LoadedReflectionSignature;
+
+        // Surface Cache GI (scene-wide; updated once per frame across viewports)
+        Ref<GPUSceneBuffer> m_GPUSceneBuffer;
+        Ref<SurfaceCacheAtlas> m_SurfaceCacheAtlas;
+        Ref<GlobalSDFClipmap> m_GlobalSDFClipmap;
+        BindingLayoutDesc m_SCGIDebugLayout;
+        nri::PipelineLayout *m_SCGIDebugPipelineLayout = nullptr;
+        nri::Pipeline *m_SCGIDebugPipeline = nullptr;
+        Ref<Shader> m_SCGIDebugShader;
+        Ref<ConstantBuffer> m_SCGIDebugCB;
+        nri::Descriptor *m_SCGILinearClampSampler = nullptr;
+        nri::Descriptor *m_SCGILinearWrapSampler = nullptr;
 
         // Runtime Static (cached by hash) + Dynamic (movable casters) Point & Spot Light shadow cube arrays
         static constexpr uint32_t kMaxLocalShadowPointLights = 8;

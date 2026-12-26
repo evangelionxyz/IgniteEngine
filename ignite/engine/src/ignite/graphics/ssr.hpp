@@ -48,7 +48,8 @@ namespace ignite
             float maxRoughness,
             uint64_t frameIndex,
             uint32_t maxSteps = 32,
-            uint32_t binarySearchSteps = 4);
+            uint32_t binarySearchSteps = 4,
+            const Ref<Texture> &externalHiZ = nullptr);
 
         Ref<Texture> GetSSRTexture() const { return m_SSRFinal; }
         uint32_t GetHalfWidth() const { return m_HalfWidth; }

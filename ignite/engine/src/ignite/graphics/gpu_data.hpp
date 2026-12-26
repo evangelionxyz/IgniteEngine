@@ -195,6 +195,11 @@ namespace ignite
 		float ssrIntensity = 1.0f;
 		float ssrMaxRoughness = 0.6f;
 		uint32_t renderFeatureFlags = 3u; // bit 0 = Specular AA, bit 1 = SSR
+
+		int32_t scgiDiffuseTextureIndex = -1;
+		float scgiIntensity = 1.0f;
+		int32_t giBackend = 1; // 0 = Off, 1 = IrradianceVolume, 2 = SurfaceCacheGI
+		int32_t _scgiPad0 = 0;
 	};
 
 	struct ReflectionProbe_GPUData

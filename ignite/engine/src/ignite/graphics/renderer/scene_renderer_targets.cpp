@@ -111,6 +111,12 @@ namespace ignite
             }
         }
 
+        if (auto it = m_RenderTargets.find(camera); it != m_RenderTargets.end() && it->second && it->second->minZHiZ)
+        {
+            const float hizScale = sceneRenderSettings.enableSSR ? sceneRenderSettings.ssrResolutionScale : 0.5f;
+            it->second->minZHiZ->Resize(renderWidth, renderHeight, hizScale);
+        }
+
         if (m_OutlineJFA && m_OutlineJFA->GetOutputTexture())
         {
             m_OutlineJFA->CreateOutputTexture(renderWidth, renderHeight);

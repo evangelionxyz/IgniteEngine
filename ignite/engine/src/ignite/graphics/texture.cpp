@@ -77,12 +77,16 @@ namespace ignite
             case nri::Format::D32_SFLOAT:
             case nri::Format::RG16_SFLOAT:
             case nri::Format::RG16_UNORM:
+            case nri::Format::R11_G11_B10_UFLOAT:
                 return 4;
             case nri::Format::RG8_UNORM:
+            case nri::Format::RG8_SNORM:
             case nri::Format::R16_UNORM:
             case nri::Format::R16_SFLOAT:
+            case nri::Format::D16_UNORM:
                 return 2;
             case nri::Format::R8_UNORM:
+            case nri::Format::R8_SNORM:
             case nri::Format::R8_UINT:
                 return 1;
             default:

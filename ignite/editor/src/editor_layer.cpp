@@ -1397,10 +1397,19 @@ namespace ignite
 
                 if (ImGui::BeginMenu("Debug Mode"))
                 {
-                    static constexpr int kGIModes[] = { RENDER_MODE_GI_DIFFUSE, RENDER_MODE_GI_SPECULAR,
-                        RENDER_MODE_AO, RENDER_MODE_PROBE_WEIGHTS };
-                    static constexpr const char *kGINames[] = { "GI Diffuse", "GI Specular", "AO", "Probe Weights" };
-                    for (int i = 0; i < 4; ++i)
+                    static constexpr int kGIModes[] = {
+                        RENDER_MODE_GI_DIFFUSE, RENDER_MODE_GI_SPECULAR,
+                        RENDER_MODE_AO, RENDER_MODE_PROBE_WEIGHTS,
+                        RENDER_MODE_SCGI_ALBEDO, RENDER_MODE_SCGI_RADIANCE,
+                        RENDER_MODE_SCGI_GLOBAL_SDF, RENDER_MODE_SCGI_PROBES,
+                        RENDER_MODE_SCGI_DIFFUSE_ONLY
+                    };
+                    static constexpr const char *kGINames[] = {
+                        "GI Diffuse", "GI Specular", "AO", "Probe Weights",
+                        "SCGI Albedo", "SCGI Radiance", "SCGI Global SDF", "SCGI Probes",
+                        "SCGI Diffuse"
+                    };
+                    for (int i = 0; i < 9; ++i)
                     {
                         if (ImGui::MenuItem(kGINames[i], nullptr, m_SceneRenderer->GetRenderMode() == kGIModes[i]))
                             m_SceneRenderer->SetRenderMode(kGIModes[i]);

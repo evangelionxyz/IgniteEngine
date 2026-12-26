@@ -228,6 +228,12 @@ namespace ignite
             options.AddCompilerOptions("2"); // set index (space2)
         }
 
+        if (DeviceManager *dm = DeviceManager::GetInstance(); dm && dm->IsShaderFloat16Supported())
+        {
+            options.AddCompilerOptions("-enable-16bit-types");
+            options.defines.emplace_back("IGN_HAS_FP16=1");
+        }
+
         bool cacheValid = !recompile && cacheExists;
         if (cacheValid)
         {

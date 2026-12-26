@@ -7,6 +7,8 @@
 #include "ignite/core/time.hpp"
 #include "ignite/graphics/renderer.hpp"
 #include "ignite/graphics/binding_cache.hpp"
+#include "ignite/graphics/gi/mesh_card_builder.hpp"
+#include "ignite/graphics/gi/mesh_sdf_baker.hpp"
 #include "ignite/core/application.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/animation/skeleton.hpp"
@@ -771,6 +773,7 @@ namespace ignite
 
     StaticMesh::~StaticMesh()
     {
+        m_MeshSDF.gpuTexture.reset();
         m_MeshInstances.clear();
     }
 
@@ -1022,6 +1025,12 @@ namespace ignite
     void StaticMesh::InvalidateGPUBuffers()
     {
         auto *am = AssetManager::GetInstance();
+        if (m_MeshSDF.gpuTexture)
+        {
+            if (am)
+                am->DeferReleaseResource(std::move(m_MeshSDF.gpuTexture));
+            m_MeshSDF.gpuTexture.reset();
+        }
         for (const auto &inst : m_MeshInstances)
         {
             if (inst && inst->GetPrimitive())
@@ -1047,6 +1056,55 @@ namespace ignite
                 }
             }
         }
+    }
+
+    bool StaticMesh::BakeSurfaceCacheData(uint32_t sdfResolution)
+    {
+        return MeshSDFBaker::BakeForStaticMesh(*this, sdfResolution);
+    }
+
+    Ref<Texture> StaticMesh::EnsureMeshSDFTexture()
+    {
+        if (m_MeshSDF.gpuTexture)
+            return m_MeshSDF.gpuTexture;
+
+        if (!m_MeshSDF.IsValid())
+            return nullptr;
+
+        auto *dm = DeviceManager::GetInstance();
+        if (!dm || !dm->GetDevice())
+            return nullptr;
+
+        const uint32_t res = m_MeshSDF.header.resolution;
+        TextureCreateInfo info{};
+        info.width = res;
+        info.height = res;
+        info.depth = res;
+        info.mipLevels = 1;
+        info.arraySize = 1;
+        info.sampleCount = 1;
+        info.dimension = nri::TextureType::TEXTURE_3D;
+        info.format = nri::Format::R8_SNORM;
+        info.isRenderTarget = false;
+        info.isUAV = false;
+        info.bindless = true;
+        info.forceBindless = true;
+        info.samplerLinearFiltering = true;
+        info.samplerAddressU = nri::AddressMode::CLAMP_TO_EDGE;
+        info.samplerAddressV = nri::AddressMode::CLAMP_TO_EDGE;
+        info.samplerAddressW = nri::AddressMode::CLAMP_TO_EDGE;
+
+        Ref<Texture> tex = Texture::Create(info, "[SCGI Mesh SDF 3D]");
+        if (!tex)
+            return nullptr;
+
+        const uint32_t rowPitch = res; // R8_SNORM = 1 byte per voxel
+        const uint32_t slicePitch = rowPitch * res;
+        if (!tex->UploadRawData(m_MeshSDF.voxels.data(), rowPitch, slicePitch, 0, 0))
+            return nullptr;
+
+        m_MeshSDF.gpuTexture = tex;
+        return m_MeshSDF.gpuTexture;
     }
 
     // ===================================

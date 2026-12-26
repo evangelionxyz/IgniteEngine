@@ -707,6 +707,8 @@ namespace ignite
             sr.AddKeyValue("UpscalingMode", static_cast<int>(upscalingMode));
             sr.AddKeyValue("ShadowQuality", static_cast<int>(shadowQuality));
             sr.AddKeyValue("GIModeOverride", giModeOverride);
+            sr.AddKeyValue("GIBackend", static_cast<int>(giBackend));
+            sr.AddKeyValue("SCGIIntensity", scgiIntensity);
             sr.AddKeyValue("AOModeOverride", aoModeOverride);
             sr.AddKeyValue("EnableDepthPrepass", enableDepthPrepass);
             sr.AddKeyValue("EnableGPUCulling", enableGPUCulling);
@@ -776,6 +778,8 @@ namespace ignite
             if (sr["UpscalingMode"]) upscalingMode = static_cast<UpscalingMode>(std::clamp(sr["UpscalingMode"].as<int>(), 0, 3));
             if (sr["ShadowQuality"]) shadowQuality = static_cast<ShadowMapQuality>(std::clamp(sr["ShadowQuality"].as<int>(), 0, 4));
             if (sr["GIModeOverride"]) giModeOverride = std::clamp(sr["GIModeOverride"].as<int>(), -1, 2);
+            if (sr["GIBackend"]) giBackend = static_cast<GIBackend>(std::clamp(sr["GIBackend"].as<int>(), 0, 2));
+            if (sr["SCGIIntensity"]) scgiIntensity = std::clamp(sr["SCGIIntensity"].as<float>(), 0.0f, 4.0f);
             if (sr["AOModeOverride"])
             {
                 aoModeOverride = std::clamp(sr["AOModeOverride"].as<int>(), -1, 2);
