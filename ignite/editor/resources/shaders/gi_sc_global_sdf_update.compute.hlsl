@@ -18,7 +18,11 @@ StructuredBuffer<GPUSceneInstance> g_Instances    : register(t0, space0);
 StructuredBuffer<GPUSpatialCell>   g_SpatialCells : register(t1, space0);
 StructuredBuffer<uint>             g_CellIndices  : register(t2, space0);
 #ifdef TARGET_VULKAN
-    [[vk::image_format("r8snorm")]]
+    #ifdef IGN_HAS_EXT_STORAGE_FORMATS
+        [[vk::image_format("r8snorm")]]
+    #else
+        [[vk::image_format("r16f")]]
+    #endif
 #endif
 RWTexture3D<float>                 u_CascadeSDF   : register(u0, space0);
 SamplerState                       s_LinearClamp  : register(s0, space0);

@@ -75,6 +75,7 @@ namespace ignite
         bool IsUpdateAfterBindSupported() const override { return m_UpdateAfterBindSupported; }
         bool IsShaderFloat16Supported() const override { return m_ShaderFloat16Supported; }
         bool IsStorageImageExtendedFormatsSupported() const override { return m_StorageImageExtendedFormatsSupported; }
+        bool IsRayQuerySupported() const override { return m_RayQuerySupported; }
 
         bool IsVulkanInstanceExtensionEnabled(const char *extensionName) const override;
         bool IsVulkanDeviceExtensionEnabled(const char *extensionName) const override;
@@ -318,6 +319,7 @@ namespace ignite
         bool m_UpdateAfterBindSupported = false;
         bool m_ShaderFloat16Supported = false;
         bool m_StorageImageExtendedFormatsSupported = false;
+        bool m_RayQuerySupported = false;
 
 #if defined(VK_HEADER_VERSION) && (VK_HEADER_VERSION >= 301)
         typedef vk::detail::DynamicLoader VulkanDynamicLoader;

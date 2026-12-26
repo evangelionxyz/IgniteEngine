@@ -1243,8 +1243,12 @@ impl ViewportPanel {
                         |button, width| button.w(px(width)),
                     ),
             )
-            // Top-right floating HUD (View Presets + Focus + Camera Settings + Quality)
-            .child(
+            // Top-right floating HUD (Debug View + View Presets + Focus + Camera Settings + Quality)
+            .child({
+                let cur_render_mode = self.engine.borrow().render_mode();
+                let cur_shadow_dbg = self.engine.borrow().debug_shadow_mode();
+                let dbg_label = debug_view_short_label(cur_render_mode, cur_shadow_dbg);
+                let dbg_active = cur_render_mode != 0 || cur_shadow_dbg != 0;
                 div()
                     .absolute()
                     .top_2()
@@ -1261,6 +1265,88 @@ impl ViewportPanel {
                     .gap_1()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        ui_combo_box(
+                            "hud-debug-view",
+                            dbg_label,
+                            Some(Icon::Layers),
+                            dbg_active,
+                            None,
+                            "vp-debug-view",
+                            self.trigger_bounds.clone(),
+                        )
+                        .on_click(cx.listener(
+                            |this, ev: &gpui::ClickEvent, _, cx| {
+                                let rm = this.engine.borrow().render_mode();
+                                let sd = this.engine.borrow().debug_shadow_mode();
+                                let make_mode = |lbl: &'static str, mode_id: i32| {
+                                    let eng = this.engine.clone();
+                                    MenuItem::toggle(lbl, sd == 0 && rm == mode_id, move |_, cx| {
+                                        let e = eng.borrow();
+                                        e.set_debug_shadow_mode(0);
+                                        e.set_render_mode(mode_id);
+                                        notify_editor_views(EditorViewKind::Viewport, cx);
+                                        notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    })
+                                };
+                                let make_shadow = |lbl: &'static str, shadow_id: i32| {
+                                    let eng = this.engine.clone();
+                                    MenuItem::toggle(lbl, sd == shadow_id, move |_, cx| {
+                                        let e = eng.borrow();
+                                        if shadow_id != 0 {
+                                            e.set_render_mode(0);
+                                        }
+                                        e.set_debug_shadow_mode(shadow_id);
+                                        notify_editor_views(EditorViewKind::Viewport, cx);
+                                        notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    })
+                                };
+                                let items = vec![
+                                    MenuItem::Header("Shading".into()),
+                                    make_mode("Lit (Color)", 0),
+                                    make_mode("Diffuse Albedo", 1),
+                                    make_mode("World Normals", 2),
+                                    make_mode("Metallic", 3),
+                                    make_mode("Roughness", 4),
+                                    make_mode("Subsurface", 5),
+                                    make_mode("Transmission", 6),
+                                    make_mode("Coat", 7),
+                                    make_mode("Fuzz", 8),
+                                    MenuItem::Separator,
+                                    MenuItem::Header("GI & AO".into()),
+                                    make_mode("GI Diffuse", 9),
+                                    make_mode("GI Specular", 10),
+                                    make_mode("Ambient Occlusion", 11),
+                                    make_mode("Probe Weights", 12),
+                                    MenuItem::Separator,
+                                    MenuItem::Header("Surface Cache GI".into()),
+                                    make_mode("SCGI Atlas (A/N/D/E)", 13),
+                                    make_mode("SCGI Final Radiance", 14),
+                                    make_mode("SCGI Global SDF", 15),
+                                    make_mode("SCGI Screen Probes", 16),
+                                    make_mode("SCGI Diffuse Only", 17),
+                                    MenuItem::Separator,
+                                    MenuItem::Header("Shadows".into()),
+                                    make_shadow("Shadow Debug: Off", 0),
+                                    make_shadow("Shadow Cascades", 1),
+                                    make_shadow("Shadow Mask", 2),
+                                ];
+                                let bounds = get_trigger_bounds(
+                                    &this.trigger_bounds,
+                                    "vp-debug-view",
+                                    ev.position(),
+                                );
+                                this.overlay.borrow_mut().open_anchored_menu(
+                                    bounds,
+                                    PopoverPlacement::BottomEnd,
+                                    items,
+                                );
+                                notify_overlay_views(cx);
+                                cx.notify();
+                            },
+                        ))
+                        .with_tooltip("hud-debug-view", "Viewport Shading & SCGI Debug View"),
+                    )
                     .child(
                         ui_combo_box(
                             "hud-view-presets",
@@ -1351,8 +1437,8 @@ impl ViewportPanel {
                             this.toggle_scalability_popover(ev.position(), cx);
                         }))
                         .with_tooltip("hud-scal-btn", "Graphics Quality & Anti-Aliasing Settings"),
-                    ),
-            )
+                    )
+            })
             // Top-center Prefab Isolation Mode banner
             .when(in_prefab, |this| {
                 let eng_save = self.engine.clone();
@@ -1492,6 +1578,36 @@ impl ViewportPanel {
                         ),
                 )
             })
+    }
+}
+
+fn debug_view_short_label(render_mode: i32, debug_shadow: i32) -> &'static str {
+    if debug_shadow == 1 {
+        return "Cascades";
+    }
+    if debug_shadow == 2 {
+        return "Shadow Mask";
+    }
+    match render_mode {
+        0 => "Lit",
+        1 => "Albedo",
+        2 => "Normals",
+        3 => "Metallic",
+        4 => "Roughness",
+        5 => "Subsurface",
+        6 => "Transm.",
+        7 => "Coat",
+        8 => "Fuzz",
+        9 => "GI Diffuse",
+        10 => "GI Spec",
+        11 => "AO",
+        12 => "Probe Wt",
+        13 => "SCGI Atlas",
+        14 => "SCGI Rad",
+        15 => "SCGI SDF",
+        16 => "SCGI Probes",
+        17 => "SCGI Diff",
+        _ => "Lit",
     }
 }
 
@@ -1687,7 +1803,6 @@ fn render_scalability_popover_content(
     let shadow_scalability = rs.scalabilityShadows;
     let gi_scalability = rs.scalabilityGI;
     let gi_backend = rs.giBackend;
-    let ao_scalability = rs.scalabilityAO;
     let reflection_scalability = rs.scalabilityReflections;
     let resolution_scalability = rs.scalabilityResolutionScale;
     let post_scalability = rs.scalabilityPostProcessing;

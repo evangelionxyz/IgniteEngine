@@ -32,6 +32,7 @@ namespace ignite
     constexpr uint32_t kSCGISpatialCellCount = kSCGISpatialGridX * kSCGISpatialGridY * kSCGISpatialGridZ;
     constexpr float kSCGISpatialWorldExtent = 144.0f;
 
+    constexpr uint32_t kSCGIMaxCascades = 4u;
     constexpr uint32_t kSCGICascadeCount = 3u;
     constexpr uint32_t kSCGICascadeDim = 128u;
 
@@ -150,6 +151,28 @@ namespace ignite
         uint32_t valid = 0u;
     };
     static_assert(sizeof(ScreenProbeHeader) == 32, "ScreenProbeHeader must match HLSL layout (32 bytes)");
+
+    // 8x8 tile work item for Surface Cache direct/radiosity/combine compute passes (32 bytes).
+    struct alignas(16) SurfaceCacheBlockItem
+    {
+        uint32_t cardIndex = 0u;
+        uint32_t tileX = 0u;
+        uint32_t tileY = 0u;
+        uint32_t tileSize = 32u;
+        uint32_t localOffsetX = 0u;
+        uint32_t localOffsetY = 0u;
+        uint32_t flags = 0u; // bit0 = newlyCaptured (reset radiosity history)
+        uint32_t _pad0 = 0u;
+    };
+    static_assert(sizeof(SurfaceCacheBlockItem) == 32, "SurfaceCacheBlockItem must match HLSL layout (32 bytes)");
+
+    // Cosine-convolved / PI L2 SH per screen probe for temporal reprojection (160 bytes).
+    struct alignas(16) ScreenProbeSH
+    {
+        glm::vec4 coeff[9]{};   // Matching sh.hlsli ordering & / PI convention
+        glm::vec4 meta{ 0.0f }; // x = temporal sample count, y = valid (0/1), zw = unused
+    };
+    static_assert(sizeof(ScreenProbeSH) == 160, "ScreenProbeSH must match HLSL layout (160 bytes)");
 
     // Packed helper for GPUCardDesc::atlasPagePacked
     inline uint32_t PackAtlasPage(bool resident, uint32_t sizeTier, uint32_t tileX, uint32_t tileY)

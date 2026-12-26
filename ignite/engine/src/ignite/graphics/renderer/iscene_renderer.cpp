@@ -53,12 +53,23 @@ namespace ignite
         nri::FenceDesc fenceDesc = {};
         fenceDesc.initialValue = 0;
         nri.CreateFence(*m_Device, fenceDesc, m_CommandFence);
+        nri.CreateFence(*m_Device, fenceDesc, m_AsyncComputeFence);
+
+        nri::Queue *computeQueue = deviceManager->HasDedicatedComputeQueue() ? deviceManager->GetComputeQueue() : nullptr;
 
         for (auto &slot : m_CommandBufferSlots)
         {
             nri.CreateCommandAllocator(*graphicsQueue, slot.allocator);
             nri.CreateCommandBuffer(*slot.allocator, slot.commandBuffer);
+            nri.CreateCommandBuffer(*slot.allocator, slot.overlapCommandBuffer);
+            nri.CreateCommandBuffer(*slot.allocator, slot.postAsyncCommandBuffer);
+            if (computeQueue)
+            {
+                nri.CreateCommandAllocator(*computeQueue, slot.computeAllocator);
+                nri.CreateCommandBuffer(*slot.computeAllocator, slot.computeCommandBuffer);
+            }
             slot.fenceValue = 0;
+            slot.asyncFenceValue = 0;
         }
 
         m_CompositeVertexBuffer->SetData(screenVertices.data(), sizeof(screenVertices));
@@ -120,15 +131,69 @@ namespace ignite
             }
         }
 
+        if (m_AsyncComputeFence && slot.asyncFenceValue > 0)
+        {
+            const uint64_t currentAsyncVal = nri.GetFenceValue(*m_AsyncComputeFence);
+            if (currentAsyncVal != std::numeric_limits<uint64_t>::max() && currentAsyncVal < slot.asyncFenceValue)
+            {
+                IGN_PROFILE_SCOPE("ISceneRenderer::WaitSlotAsyncFence");
+                nri.Wait(*m_AsyncComputeFence, slot.asyncFenceValue);
+            }
+        }
+
         // GPU has completed previous execution of this slot; safe to release retained assets.
         slot.retainedAssets.clear();
         slot.retainedAssetSet.clear();
         slot.retainedRenderTargets.clear();
 
         nri.ResetCommandAllocator(*slot.allocator);
+        if (slot.computeAllocator)
+            nri.ResetCommandAllocator(*slot.computeAllocator);
         nri.BeginCommandBuffer(*slot.commandBuffer, BindlessSystem::GetDescriptorPool());
         m_IsCommandBufferRecording = true;
         return slot.commandBuffer;
+    }
+
+    void ISceneRenderer::SubmitQueueCommandBuffer(nri::Queue *queue, nri::CommandBuffer *cmd,
+        nri::Fence *waitFence, uint64_t waitValue, nri::StageBits waitStages,
+        nri::Fence *signalFence, uint64_t signalValue, nri::StageBits signalStages)
+    {
+        if (!queue || !cmd)
+            return;
+
+        const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
+        nri.EndCommandBuffer(*cmd);
+
+        nri::FenceSubmitDesc waitDesc = {};
+        waitDesc.fence = waitFence;
+        waitDesc.value = waitValue;
+        waitDesc.stages = waitStages;
+
+        nri::FenceSubmitDesc signalDesc = {};
+        signalDesc.fence = signalFence;
+        signalDesc.value = signalValue;
+        signalDesc.stages = signalStages;
+
+        nri::QueueSubmitDesc submitDesc = {};
+        submitDesc.commandBuffers = &cmd;
+        submitDesc.commandBufferNum = 1;
+        if (waitFence && waitValue > 0)
+        {
+            submitDesc.waitFences = &waitDesc;
+            submitDesc.waitFenceNum = 1;
+        }
+        if (signalFence && signalValue > 0)
+        {
+            submitDesc.signalFences = &signalDesc;
+            submitDesc.signalFenceNum = 1;
+        }
+
+        std::lock_guard<std::mutex> lock(GPUUploadSync::GetQueueMutex());
+        const nri::Result result = nri.QueueSubmit(*queue, submitDesc);
+        if (result != nri::Result::SUCCESS)
+        {
+            LOG_ERROR("[SceneRenderer] SubmitQueueCommandBuffer failed with NRI result {}", static_cast<uint32_t>(result));
+        }
     }
 
     void ISceneRenderer::SubmitCommandBuffer(nri::CommandBuffer *cmd)
@@ -366,13 +431,38 @@ namespace ignite
                     nri.DestroyCommandBuffer(slot.commandBuffer);
                     slot.commandBuffer = nullptr;
                 }
+                if (slot.overlapCommandBuffer)
+                {
+                    nri.DestroyCommandBuffer(slot.overlapCommandBuffer);
+                    slot.overlapCommandBuffer = nullptr;
+                }
+                if (slot.postAsyncCommandBuffer)
+                {
+                    nri.DestroyCommandBuffer(slot.postAsyncCommandBuffer);
+                    slot.postAsyncCommandBuffer = nullptr;
+                }
                 if (slot.allocator)
                 {
                     nri.DestroyCommandAllocator(slot.allocator);
                     slot.allocator = nullptr;
                 }
+                if (slot.computeCommandBuffer)
+                {
+                    nri.DestroyCommandBuffer(slot.computeCommandBuffer);
+                    slot.computeCommandBuffer = nullptr;
+                }
+                if (slot.computeAllocator)
+                {
+                    nri.DestroyCommandAllocator(slot.computeAllocator);
+                    slot.computeAllocator = nullptr;
+                }
             }
 
+            if (m_AsyncComputeFence)
+            {
+                nri.DestroyFence(m_AsyncComputeFence);
+                m_AsyncComputeFence = nullptr;
+            }
             if (m_CommandFence)
             {
                 nri.DestroyFence(m_CommandFence);
@@ -465,10 +555,66 @@ namespace ignite
 
         switch (scalability.globalIllumination)
         {
-        case ScalabilityLevel::Low: giModeOverride = 0; break;    // Off
-        case ScalabilityLevel::Medium: giModeOverride = 1; break; // Fast
-        case ScalabilityLevel::High: giModeOverride = 1; break;   // Fast
-        case ScalabilityLevel::Ultra: giModeOverride = 2; break;  // LeakResistant
+        case ScalabilityLevel::Low:
+            giModeOverride = 0; // Off (for IrradianceVolume)
+            scgiAtlasSize = 1024u;
+            scgiMaxTileSize = 64u;
+            scgiActiveCascades = 2u;
+            scgiCardCapturesPerFrame = 4u;
+            scgiLightTilesPerFrame = 12u;
+            scgiRadiosityRays = 4u;
+            scgiProbeTileSize = 16u;
+            scgiProbeOctWidth = 4u;
+            scgiProbeOctHeight = 4u;
+            scgiProbeHiZSteps = 12u;
+            scgiProbeSDFSteps = 16u;
+            scgiIntegrateScale = 0.5f;
+            break;
+        case ScalabilityLevel::Medium:
+            giModeOverride = 1; // Fast
+            scgiAtlasSize = 2048u;
+            scgiMaxTileSize = 128u;
+            scgiActiveCascades = 3u;
+            scgiCardCapturesPerFrame = 6u;
+            scgiLightTilesPerFrame = 24u;
+            scgiRadiosityRays = 4u;
+            scgiProbeTileSize = 16u;
+            scgiProbeOctWidth = 8u;
+            scgiProbeOctHeight = 4u;
+            scgiProbeHiZSteps = 16u;
+            scgiProbeSDFSteps = 24u;
+            scgiIntegrateScale = 0.75f;
+            break;
+        case ScalabilityLevel::High:
+            giModeOverride = 1; // Fast
+            scgiAtlasSize = 4096u;
+            scgiMaxTileSize = 128u;
+            scgiActiveCascades = 3u;
+            scgiCardCapturesPerFrame = 8u;
+            scgiLightTilesPerFrame = 32u;
+            scgiRadiosityRays = 6u;
+            scgiProbeTileSize = 16u;
+            scgiProbeOctWidth = 8u;
+            scgiProbeOctHeight = 8u;
+            scgiProbeHiZSteps = 20u;
+            scgiProbeSDFSteps = 32u;
+            scgiIntegrateScale = 1.0f;
+            break;
+        case ScalabilityLevel::Ultra:
+            giModeOverride = 2; // LeakResistant
+            scgiAtlasSize = 4096u;
+            scgiMaxTileSize = 128u;
+            scgiActiveCascades = 4u;
+            scgiCardCapturesPerFrame = 8u;
+            scgiLightTilesPerFrame = 48u;
+            scgiRadiosityRays = 8u;
+            scgiProbeTileSize = 8u;
+            scgiProbeOctWidth = 8u;
+            scgiProbeOctHeight = 4u;
+            scgiProbeHiZSteps = 24u;
+            scgiProbeSDFSteps = 40u;
+            scgiIntegrateScale = 1.0f;
+            break;
         }
 
         switch (scalability.ambientOcclusion)
@@ -709,6 +855,7 @@ namespace ignite
             sr.AddKeyValue("GIModeOverride", giModeOverride);
             sr.AddKeyValue("GIBackend", static_cast<int>(giBackend));
             sr.AddKeyValue("SCGIIntensity", scgiIntensity);
+            sr.AddKeyValue("EnableAsyncCompute", enableAsyncCompute);
             sr.AddKeyValue("AOModeOverride", aoModeOverride);
             sr.AddKeyValue("EnableDepthPrepass", enableDepthPrepass);
             sr.AddKeyValue("EnableGPUCulling", enableGPUCulling);
@@ -780,6 +927,7 @@ namespace ignite
             if (sr["GIModeOverride"]) giModeOverride = std::clamp(sr["GIModeOverride"].as<int>(), -1, 2);
             if (sr["GIBackend"]) giBackend = static_cast<GIBackend>(std::clamp(sr["GIBackend"].as<int>(), 0, 2));
             if (sr["SCGIIntensity"]) scgiIntensity = std::clamp(sr["SCGIIntensity"].as<float>(), 0.0f, 4.0f);
+            if (sr["EnableAsyncCompute"]) enableAsyncCompute = sr["EnableAsyncCompute"].as<bool>();
             if (sr["AOModeOverride"])
             {
                 aoModeOverride = std::clamp(sr["AOModeOverride"].as<int>(), -1, 2);

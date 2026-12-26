@@ -3530,6 +3530,30 @@ IGN_API bool Ignite_SceneRenderer_SetSettings(const IgniteRenderSettings *settin
         ? s_EmbeddedApp->GetEditorHostLayer()->SetRenderSettings(settings) : false;
 }
 
+IGN_API int Ignite_SceneRenderer_GetRenderMode()
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetRenderMode() : 0;
+}
+
+IGN_API bool Ignite_SceneRenderer_SetRenderMode(int renderMode)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->SetRenderMode(renderMode) : false;
+}
+
+IGN_API int Ignite_SceneRenderer_GetDebugShadowMode()
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetDebugShadowMode() : 0;
+}
+
+IGN_API bool Ignite_SceneRenderer_SetDebugShadowMode(int debugShadow)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->SetDebugShadowMode(debugShadow) : false;
+}
+
 IGN_API bool Ignite_SceneRenderer_ApplyScalabilityPreset(int level)
 {
     if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())

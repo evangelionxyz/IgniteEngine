@@ -16,7 +16,9 @@
 #include "ignite/graphics/ssr.hpp"
 #include "ignite/graphics/gi/gpu_scene_buffer.hpp"
 #include "ignite/graphics/gi/surface_cache_atlas.hpp"
+#include "ignite/graphics/gi/surface_cache_lighting.hpp"
 #include "ignite/graphics/gi/global_sdf_clipmap.hpp"
+#include "ignite/graphics/gi/screen_probe_gi.hpp"
 #include "ignite/graphics/auto_exposure.hpp"
 #include "ignite/graphics/fsr_upscaler.hpp"
 #include "volumetric_fog.hpp"
@@ -94,6 +96,7 @@ namespace ignite
         Ref<VolumetricFogSystem> volumetricFog;     // Per-camera Froxel volumetric fog
         Ref<VolumetricClouds> volumetricClouds;     // Per-camera raymarched volumetric clouds
         Ref<MinZHiZPyramid> minZHiZ;       // Shared per-camera half-res Min-Z Hi-Z pyramid (SSR + SCGI)
+        Ref<ScreenProbeGI> screenProbeGI;  // Per-camera hybrid Screen Probe Final Gather (Phase 5)
         Ref<GPUCuller> gpuCuller;          // Per-camera HiZ + indirect batch culler (avoids cross-viewport thrashing)
 
         glm::mat4 prevViewProj = glm::mat4(1.0f);
@@ -299,7 +302,7 @@ namespace ignite
         void ShutdownGIResources();
         void EnsureSCGIResources();
         void ShutdownSCGIResources();
-        void RunSCGIDebugView(nri::CommandBuffer *cmd, ICamera *camera, const Ref<Texture> &outTexture, uint32_t frameSlot);
+        void RunSCGIDebugView(nri::CommandBuffer *cmd, ICamera *camera, CameraRenderTarget *target, const Ref<Texture> &outTexture, uint32_t frameSlot);
 
         Ref<BindingSet> GetOrCreateDebugGridBindingSet(nri::PipelineLayout *pipelineLayout, const ConstantBuffer &cameraBuffer, const ConstantBuffer &gridBuffer);
         Ref<BindingSet> GetOrCreateCompositeBindingSet(nri::PipelineLayout *pipelineLayout, Ref<CameraRenderTarget> target, Ref<Texture> edgeTexture,
@@ -448,6 +451,7 @@ namespace ignite
         // Surface Cache GI (scene-wide; updated once per frame across viewports)
         Ref<GPUSceneBuffer> m_GPUSceneBuffer;
         Ref<SurfaceCacheAtlas> m_SurfaceCacheAtlas;
+        Ref<SurfaceCacheLighting> m_SurfaceCacheLighting;
         Ref<GlobalSDFClipmap> m_GlobalSDFClipmap;
         BindingLayoutDesc m_SCGIDebugLayout;
         nri::PipelineLayout *m_SCGIDebugPipelineLayout = nullptr;

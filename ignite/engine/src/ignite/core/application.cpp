@@ -237,6 +237,7 @@ namespace ignite
         deviceParams.enableVulkanSyncValidation = enableValidation;
 #endif
         deviceParams.swapChainBufferCount = 3; // TRIPLE BUFFER
+        deviceParams.enableComputeQueue = true;
         deviceParams.enablePerMonitorDPI = true;
         deviceParams.supportExplicitDisplayScaling = true;
         deviceParams.enableHeapDirectlyIndexed = true;

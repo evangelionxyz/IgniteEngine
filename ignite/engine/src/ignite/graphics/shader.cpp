@@ -234,6 +234,11 @@ namespace ignite
             options.defines.emplace_back("IGN_HAS_FP16=1");
         }
 
+        if (DeviceManager *dm = DeviceManager::GetInstance(); dm && dm->IsStorageImageExtendedFormatsSupported())
+        {
+            options.defines.emplace_back("IGN_HAS_EXT_STORAGE_FORMATS=1");
+        }
+
         bool cacheValid = !recompile && cacheExists;
         if (cacheValid)
         {

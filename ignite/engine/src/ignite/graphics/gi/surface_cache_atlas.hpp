@@ -46,7 +46,7 @@ namespace ignite
 
         void Shutdown();
         void Reset();
-        void Resize(uint32_t atlasSize);
+        void Resize(uint32_t atlasSize, uint32_t maxTileSize = 128u);
 
         // Allocates/updates buddy pages for visible/nearby GPUCardDescs, writes packed page +
         // UV rects back into gpuScene.GetCards(), uploads cards, and rasterizes up to
@@ -69,8 +69,16 @@ namespace ignite
         Ref<Texture> GetFinalRadianceAtlas() const { return m_FinalRadianceAtlas; }
 
         uint32_t GetAtlasSize() const { return m_AtlasSize; }
+        uint32_t GetMaxTileSize() const { return m_MaxTileSize; }
         uint32_t GetAllocatedPageCount() const { return m_Allocator.GetAllocatedPageCount(); }
         uint32_t GetLastCaptureCount() const { return m_LastCaptureCount; }
+        const std::vector<uint32_t> &GetLastCapturedCardIndices() const { return m_LastCapturedCardIndices; }
+        bool ConsumeLightingAtlasesNeedClear()
+        {
+            const bool need = m_LightingAtlasesNeedClear;
+            m_LightingAtlasesNeedClear = false;
+            return need;
+        }
         bool IsInitialized() const { return m_Initialized && m_AlbedoAtlas && m_DepthAtlas; }
 
         static nri::CullMode InvertCullModeForYFlip(nri::CullMode cullMode);
@@ -114,10 +122,13 @@ namespace ignite
         void EnsureSlotObjectCapacity(CaptureSlot &slot, uint32_t count);
 
         uint32_t m_AtlasSize = kDefaultAtlasSize;
+        uint32_t m_MaxTileSize = 128u;
         SurfaceCachePageAllocator m_Allocator;
         bool m_Initialized = false;
         bool m_NeedsFullClear = true;
+        bool m_LightingAtlasesNeedClear = true;
         uint32_t m_LastCaptureCount = 0u;
+        std::vector<uint32_t> m_LastCapturedCardIndices;
 
         glm::vec3 m_LastTerrainCardCenter{ 1e9f };
         bool m_TerrainCardValid = false;

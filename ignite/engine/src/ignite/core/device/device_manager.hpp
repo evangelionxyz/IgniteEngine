@@ -274,6 +274,8 @@ namespace ignite
         virtual bool IsUpdateAfterBindSupported() const { return true; }
         virtual bool IsShaderFloat16Supported() const { return false; }
         virtual bool IsStorageImageExtendedFormatsSupported() const { return false; }
+        virtual bool IsRayQuerySupported() const { return false; }
+        virtual bool HasDedicatedComputeQueue() const { return GetComputeQueue() != nullptr && GetComputeQueue() != GetGraphicsQueue(); }
 
         virtual bool IsVulkanInstanceExtensionEnabled(const char *extensionName) const { return false; }
         virtual bool IsVulkanDeviceExtensionEnabled(const char *extensionName) const { return false; }

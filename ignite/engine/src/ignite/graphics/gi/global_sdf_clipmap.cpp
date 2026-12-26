@@ -81,7 +81,8 @@ namespace ignite
         }
     }
 
-    GlobalSDFClipmap::GlobalSDFClipmap()
+    GlobalSDFClipmap::GlobalSDFClipmap(uint32_t activeCascadeCount)
+        : m_ActiveCascadeCount(std::clamp(activeCascadeCount, 2u, kSCGIMaxCascades))
     {
         m_UpdateLayout.SetRegisterSpace(0)
             .SetVisibility(nri::StageBits::COMPUTE_SHADER)
@@ -101,13 +102,41 @@ namespace ignite
         CreateTextures();
     }
 
+    float GlobalSDFClipmap::GetCascadeExtent(uint32_t idx) const
+    {
+        if (m_ActiveCascadeCount == 2u && idx == 1u)
+            return 64.0f;
+        return (idx < kSCGIMaxCascades) ? kCascadeExtents[idx] : kCascadeExtents.back();
+    }
+
+    void GlobalSDFClipmap::SetActiveCascadeCount(uint32_t count)
+    {
+        const uint32_t clamped = std::clamp(count, 2u, kSCGIMaxCascades);
+        if (clamped == m_ActiveCascadeCount)
+            return;
+
+        m_ActiveCascadeCount = clamped;
+        m_CascadeValid.fill(false);
+        for (uint32_t c = 0; c < m_ActiveCascadeCount; ++c)
+        {
+            EnsureCascadeTexture(c);
+        }
+        if (BindlessSystem::HasPendingWrites())
+        {
+            BindlessSystem::FlushPendingWrites();
+        }
+    }
+
     GlobalSDFClipmap::~GlobalSDFClipmap()
     {
         Shutdown();
     }
 
-    void GlobalSDFClipmap::CreateTextures()
+    void GlobalSDFClipmap::EnsureCascadeTexture(uint32_t c)
     {
+        if (c >= kSCGIMaxCascades || m_Cascades[c])
+            return;
+
         auto *dm = DeviceManager::GetInstance();
         if (!dm || !dm->GetDevice())
             return;
@@ -116,30 +145,39 @@ namespace ignite
             ? nri::Format::R8_SNORM
             : nri::Format::R16_SFLOAT;
 
-        for (uint32_t c = 0; c < kSCGICascadeCount; ++c)
+        TextureCreateInfo info{};
+        info.width = kSCGICascadeDim;
+        info.height = kSCGICascadeDim;
+        info.depth = kSCGICascadeDim;
+        info.mipLevels = 1;
+        info.arraySize = 1;
+        info.sampleCount = 1;
+        info.dimension = nri::TextureType::TEXTURE_3D;
+        info.format = sdfFormat;
+        info.isRenderTarget = false;
+        info.isUAV = true;
+        info.bindless = true;
+        info.forceBindless = true;
+        info.samplerLinearFiltering = true;
+        info.samplerAddressU = nri::AddressMode::REPEAT;
+        info.samplerAddressV = nri::AddressMode::REPEAT;
+        info.samplerAddressW = nri::AddressMode::REPEAT;
+        info.initialLayout = nri::Layout::SHADER_RESOURCE;
+        info.initialAccess = nri::AccessBits::SHADER_RESOURCE;
+        info.initialStages = nri::StageBits::COMPUTE_SHADER;
+        m_Cascades[c] = Texture::Create(info, "[SCGI GlobalSDF Cascade " + std::to_string(c) + "]");
+        m_CascadeValid[c] = false;
+    }
+
+    void GlobalSDFClipmap::CreateTextures()
+    {
+        auto *dm = DeviceManager::GetInstance();
+        if (!dm || !dm->GetDevice())
+            return;
+
+        for (uint32_t c = 0; c < m_ActiveCascadeCount; ++c)
         {
-            TextureCreateInfo info{};
-            info.width = kSCGICascadeDim;
-            info.height = kSCGICascadeDim;
-            info.depth = kSCGICascadeDim;
-            info.mipLevels = 1;
-            info.arraySize = 1;
-            info.sampleCount = 1;
-            info.dimension = nri::TextureType::TEXTURE_3D;
-            info.format = sdfFormat;
-            info.isRenderTarget = false;
-            info.isUAV = true;
-            info.bindless = true;
-            info.forceBindless = true;
-            info.samplerLinearFiltering = true;
-            info.samplerAddressU = nri::AddressMode::REPEAT;
-            info.samplerAddressV = nri::AddressMode::REPEAT;
-            info.samplerAddressW = nri::AddressMode::REPEAT;
-            info.initialLayout = nri::Layout::SHADER_RESOURCE;
-            info.initialAccess = nri::AccessBits::SHADER_RESOURCE;
-            info.initialStages = nri::StageBits::COMPUTE_SHADER | nri::StageBits::FRAGMENT_SHADER;
-            m_Cascades[c] = Texture::Create(info, "[SCGI GlobalSDF Cascade " + std::to_string(c) + "]");
-            m_CascadeValid[c] = false;
+            EnsureCascadeTexture(c);
         }
 
         if (!m_LinearClampSampler)
@@ -225,10 +263,10 @@ namespace ignite
 
     void GlobalSDFClipmap::UpdateParams(const GPUSceneBuffer &gpuScene)
     {
-        m_ParamsGPU.cascadeTexIndices = glm::ivec4(-1, -1, -1, static_cast<int32_t>(kSCGICascadeCount));
-        for (uint32_t c = 0; c < kSCGICascadeCount; ++c)
+        m_ParamsGPU.cascadeTexIndices = glm::ivec4(-1, -1, -1, -1);
+        for (uint32_t c = 0; c < m_ActiveCascadeCount; ++c)
         {
-            const float extent = kCascadeExtents[c];
+            const float extent = GetCascadeExtent(c);
             const float voxelSize = extent / static_cast<float>(kSCGICascadeDim);
             const float maxDist = 8.0f * voxelSize;
             const glm::vec3 originWorld = glm::vec3(m_OriginVoxels[c]) * voxelSize;
@@ -237,8 +275,13 @@ namespace ignite
             if (m_Cascades[c])
                 m_ParamsGPU.cascadeTexIndices[static_cast<int>(c)] = static_cast<int32_t>(m_Cascades[c]->GetBindlessIndex());
         }
+        for (uint32_t c = m_ActiveCascadeCount; c < kSCGIMaxCascades; ++c)
+        {
+            m_ParamsGPU.cascadeOriginAndVoxelSize[c] = glm::vec4(0.0f);
+            m_ParamsGPU.cascadeExtentAndMaxDist[c] = glm::vec4(0.0f);
+        }
         m_ParamsGPU.spatialGridOriginAndExtent = glm::vec4(gpuScene.GetGridOrigin(), kSCGISpatialWorldExtent);
-        m_ParamsGPU.spatialCellSizeAndPad = glm::vec4(gpuScene.GetGridCellSize(), 1.0f);
+        m_ParamsGPU.spatialCellSizeAndActiveCascades = glm::vec4(gpuScene.GetGridCellSize(), static_cast<float>(m_ActiveCascadeCount));
     }
 
     void GlobalSDFClipmap::Update(
@@ -270,10 +313,11 @@ namespace ignite
         uint32_t cbCursor = 0u;
 
         // First compute snapped origins for all cascades so params are coherent across cascades
-        std::array<std::vector<VoxelBox>, kSCGICascadeCount> cascadeBoxes;
-        for (uint32_t c = 0; c < kSCGICascadeCount; ++c)
+        std::array<std::vector<VoxelBox>, kSCGIMaxCascades> cascadeBoxes;
+        for (uint32_t c = 0; c < m_ActiveCascadeCount; ++c)
         {
-            const float extent = kCascadeExtents[c];
+            EnsureCascadeTexture(c);
+            const float extent = GetCascadeExtent(c);
             const float voxelSize = extent / static_cast<float>(kSCGICascadeDim);
             const glm::ivec3 newOrigin = glm::ivec3(glm::floor((cameraPos - glm::vec3(extent * 0.5f)) / voxelSize));
 
@@ -309,7 +353,7 @@ namespace ignite
 
         UpdateParams(gpuScene);
 
-        for (uint32_t c = 0; c < kSCGICascadeCount; ++c)
+        for (uint32_t c = 0; c < m_ActiveCascadeCount; ++c)
         {
             const Ref<Texture> &tex = m_Cascades[c];
             if (!tex || !tex->GetHandle() || cascadeBoxes[c].empty())
@@ -365,13 +409,12 @@ namespace ignite
                 ++cbCursor;
             }
 
-            // Transition cascade back to SHADER_RESOURCE for tracing & debug views
+            // Transition cascade back to SHADER_RESOURCE (COMPUTE_SHADER only so async compute queue barriers remain valid)
             {
                 nri::TextureBarrierDesc b{};
                 b.texture = tex->GetHandle();
                 b.before = { nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::Layout::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
-                b.after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE,
-                    nri::StageBits::COMPUTE_SHADER | nri::StageBits::FRAGMENT_SHADER };
+                b.after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::COMPUTE_SHADER };
                 b.mipNum = 1;
                 b.layerNum = nri::REMAINING;
                 b.planes = nri::PlaneBits::ALL;

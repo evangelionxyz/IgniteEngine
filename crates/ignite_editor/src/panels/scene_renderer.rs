@@ -153,6 +153,9 @@ impl SceneRendererPanel {
         let show_gi = rs.showGIProbes != 0;
         let show_nav = rs.showNavMesh != 0;
         let ai_flags = self.engine.borrow().ai_debug_flags();
+        let gi_backend = rs.giBackend;
+        let render_mode = self.engine.borrow().render_mode();
+        let debug_shadow = self.engine.borrow().debug_shadow_mode();
 
         let eng_s = self.engine.clone();
         let make_toggle = |id: &'static str, lbl: &'static str, key: &'static str, val: bool| {
@@ -214,6 +217,125 @@ impl SceneRendererPanel {
             .flex()
             .flex_col()
             .gap_2()
+            // Debug view modes and GI backend selection.
+            .child(collapsible_card(
+                "sr-card-debug-view",
+                "Debug View & GI",
+                Icon::Layers,
+                STATUS_WARNING,
+                false,
+                false,
+                |_, _| {},
+                None,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("GI Backend"),
+                            )
+                            .child(div().flex().gap_1().children(
+                                ["Off", "Probes", "SCGI"].iter().enumerate().map(|(idx, lbl)| {
+                                    let eng = self.engine.clone();
+                                    segmented_pill(
+                                        ("sr-gi-backend", idx),
+                                        *lbl,
+                                        None,
+                                        gi_backend == idx as i32,
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            let mut next = eng.borrow().render_settings();
+                                            next.giBackend = idx as i32;
+                                            eng.borrow().set_render_settings(&next);
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                            notify_editor_views(EditorViewKind::Viewport, cx);
+                                        },
+                                    )
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(font_xs())
+                            .text_color(c(TEXT_SECONDARY))
+                            .child("Debug View"),
+                    )
+                    .child(
+                        div().flex().flex_wrap().gap_1().children(
+                            [
+                                ("Lit", 0),
+                                ("GI Diff", 9),
+                                ("SCGI Atlas", 13),
+                                ("SCGI Rad", 14),
+                                ("SCGI SDF", 15),
+                                ("SCGI Probes", 16),
+                                ("SCGI Diff", 17),
+                                ("Normals", 2),
+                                ("AO", 11),
+                            ]
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, &(lbl, mode_id))| {
+                                let eng = self.engine.clone();
+                                segmented_pill(
+                                    ("sr-dbg-mode", idx),
+                                    lbl,
+                                    None,
+                                    debug_shadow == 0 && render_mode == mode_id,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let e = eng.borrow();
+                                    e.set_debug_shadow_mode(0);
+                                    e.set_render_mode(mode_id);
+                                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    notify_editor_views(EditorViewKind::Viewport, cx);
+                                })
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Shadow Debug"),
+                            )
+                            .child(div().flex().gap_1().children(
+                                ["Off", "Cascades", "Mask"].iter().enumerate().map(|(idx, lbl)| {
+                                    let eng = self.engine.clone();
+                                    segmented_pill(
+                                        ("sr-dbg-shadow", idx),
+                                        *lbl,
+                                        None,
+                                        debug_shadow == idx as i32,
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        let e = eng.borrow();
+                                        if idx != 0 {
+                                            e.set_render_mode(0);
+                                        }
+                                        e.set_debug_shadow_mode(idx as i32);
+                                        notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                        notify_editor_views(EditorViewKind::Viewport, cx);
+                                    })
+                                }),
+                            )),
+                    )
+                    .into_any_element(),
+            ))
             // Scene rendering features and quality switches.
             .child(collapsible_card(
                 "sr-card-render-properties",

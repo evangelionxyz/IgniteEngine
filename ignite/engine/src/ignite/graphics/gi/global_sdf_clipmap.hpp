@@ -31,22 +31,23 @@ namespace ignite
 
     struct alignas(16) GlobalSDFParamsGPU
     {
-        glm::vec4 cascadeOriginAndVoxelSize[kSCGICascadeCount]{};
-        glm::vec4 cascadeExtentAndMaxDist[kSCGICascadeCount]{};
-        glm::ivec4 cascadeTexIndices{ -1, -1, -1, 0 };
+        glm::vec4 cascadeOriginAndVoxelSize[kSCGIMaxCascades]{};
+        glm::vec4 cascadeExtentAndMaxDist[kSCGIMaxCascades]{};
+        glm::ivec4 cascadeTexIndices{ -1, -1, -1, -1 };
         glm::vec4 spatialGridOriginAndExtent{ 0.0f };
-        glm::vec4 spatialCellSizeAndPad{ 1.0f };
+        glm::vec4 spatialCellSizeAndActiveCascades{ 1.0f, 1.0f, 1.0f, 3.0f };
     };
+    static_assert(sizeof(GlobalSDFParamsGPU) == 176, "GlobalSDFParamsGPU must match HLSL layout (176 bytes)");
 
-    // 3-cascade toroidal Global SDF 3D clipmap (128^3 x 3 R8_SNORM / R16_SFLOAT fallback).
+    // Up to 4-cascade toroidal Global SDF 3D clipmap (128^3 R8_SNORM / R16_SFLOAT fallback).
     // Supports incremental toroidal scrolling, movable dirty-AABB updates, and Terrain heightfield SDF.
     class IGN_API GlobalSDFClipmap
     {
     public:
         static constexpr uint32_t kMaxDirtyBoxesPerCascadePerFrame = 8u;
-        static constexpr std::array<float, kSCGICascadeCount> kCascadeExtents = { 16.0f, 48.0f, 144.0f };
+        static constexpr std::array<float, kSCGIMaxCascades> kCascadeExtents = { 16.0f, 48.0f, 144.0f, 384.0f };
 
-        GlobalSDFClipmap();
+        GlobalSDFClipmap(uint32_t activeCascadeCount = kSCGICascadeCount);
         ~GlobalSDFClipmap();
 
         GlobalSDFClipmap(const GlobalSDFClipmap &) = delete;
@@ -54,6 +55,10 @@ namespace ignite
 
         void Shutdown();
         void Reset();
+
+        void SetActiveCascadeCount(uint32_t count);
+        uint32_t GetActiveCascadeCount() const { return m_ActiveCascadeCount; }
+        float GetCascadeExtent(uint32_t idx) const;
 
         // Pure CPU toroidal scroll delta helper (unit-testable).
         // Returns up to 3 non-overlapping axis-aligned slab boxes covering only newly exposed
@@ -71,7 +76,7 @@ namespace ignite
             uint32_t frameSlot);
 
         const GlobalSDFParamsGPU &GetParamsGPU() const { return m_ParamsGPU; }
-        Ref<Texture> GetCascadeTexture(uint32_t idx) const { return idx < kSCGICascadeCount ? m_Cascades[idx] : nullptr; }
+        Ref<Texture> GetCascadeTexture(uint32_t idx) const { return idx < m_ActiveCascadeCount ? m_Cascades[idx] : nullptr; }
         bool IsInitialized() const { return m_Initialized && m_Cascades[0] != nullptr; }
 
     private:
@@ -86,12 +91,14 @@ namespace ignite
         };
 
         void CreateTextures();
+        void EnsureCascadeTexture(uint32_t idx);
         void EnsurePipeline();
         void UpdateParams(const GPUSceneBuffer &gpuScene);
 
-        std::array<Ref<Texture>, kSCGICascadeCount> m_Cascades{};
-        std::array<glm::ivec3, kSCGICascadeCount> m_OriginVoxels{};
-        std::array<bool, kSCGICascadeCount> m_CascadeValid{ false, false, false };
+        uint32_t m_ActiveCascadeCount = kSCGICascadeCount;
+        std::array<Ref<Texture>, kSCGIMaxCascades> m_Cascades{};
+        std::array<glm::ivec3, kSCGIMaxCascades> m_OriginVoxels{};
+        std::array<bool, kSCGIMaxCascades> m_CascadeValid{ false, false, false, false };
 
         GlobalSDFParamsGPU m_ParamsGPU{};
         bool m_Initialized = false;
@@ -102,7 +109,7 @@ namespace ignite
         Ref<Shader> m_UpdateShader;
         nri::Descriptor *m_LinearClampSampler = nullptr;
 
-        std::array<Ref<ConstantBuffer>, kSCGICascadeCount * (kMaxDirtyBoxesPerCascadePerFrame + 4u)> m_UpdateCBs{};
+        std::array<Ref<ConstantBuffer>, kSCGIMaxCascades * (kMaxDirtyBoxesPerCascadePerFrame + 4u)> m_UpdateCBs{};
     };
 }
 

@@ -292,11 +292,11 @@ namespace ignite
             return false;
         }
 
-        if (m_DeviceParameters.enableComputeQueue)
+        if (m_DeviceParameters.enableComputeQueue && m_ComputeQueueFamily != -1)
         {
             m_NRI.GetQueue(*m_Device, nri::QueueType::COMPUTE, 0, m_NriComputeQueue);
         }
-        if (m_DeviceParameters.enableCopyQueue)
+        if (m_DeviceParameters.enableCopyQueue && m_TransferQueueFamily != -1)
         {
             m_NRI.GetQueue(*m_Device, nri::QueueType::COPY, 0, m_NriCopyQueue);
         }
@@ -396,6 +396,8 @@ namespace ignite
             nriDestroyDevice(m_Device);
             m_Device = nullptr;
             m_NriGraphicsQueue = nullptr;
+            m_NriComputeQueue = nullptr;
+            m_NriCopyQueue = nullptr;
         }
 
         if (m_VulkanDevice)
@@ -1419,7 +1421,6 @@ namespace ignite
 
         if (m_GraphicsQueueFamily == -1 ||
             (m_PresentQueueFamily == -1 && !m_DeviceParameters.headlessDevice && !m_DeviceParameters.offscreen) ||
-            (m_ComputeQueueFamily == -1 && m_DeviceParameters.enableComputeQueue) ||
             (m_TransferQueueFamily == -1 && m_DeviceParameters.enableCopyQueue))
         {
             return false;
@@ -1566,7 +1567,7 @@ namespace ignite
         if (!m_DeviceParameters.headlessDevice && !m_DeviceParameters.offscreen)
             uniqueQueueFamilies.insert(m_PresentQueueFamily);
 
-        if (m_DeviceParameters.enableComputeQueue)
+        if (m_DeviceParameters.enableComputeQueue && m_ComputeQueueFamily != -1)
             uniqueQueueFamilies.insert(m_ComputeQueueFamily);
 
         if (m_DeviceParameters.enableCopyQueue)
@@ -1728,7 +1729,7 @@ namespace ignite
         }
 
         m_VulkanDevice.getQueue(m_GraphicsQueueFamily, kGraphicsQueueIndex, &m_GraphicsQueue);
-        if (m_DeviceParameters.enableComputeQueue)
+        if (m_DeviceParameters.enableComputeQueue && m_ComputeQueueFamily != -1)
             m_VulkanDevice.getQueue(m_ComputeQueueFamily, kComputeQueueIndex, &m_ComputeQueue);
         if (m_DeviceParameters.enableCopyQueue)
             m_VulkanDevice.getQueue(m_TransferQueueFamily, kTransferQueueIndex, &m_TransferQueue);
@@ -1742,6 +1743,7 @@ namespace ignite
         m_UpdateAfterBindSupported = (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) && vulkan12features.descriptorBindingSampledImageUpdateAfterBind;
         m_ShaderFloat16Supported = (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) && vulkan12features.shaderFloat16;
         m_StorageImageExtendedFormatsSupported = (supportedFeatures.shaderStorageImageExtendedFormats != VK_FALSE);
+        m_RayQuerySupported = rayQuerySupported;
 
         LOG_INFO("Created Vulkan device: {}", m_RendererString.c_str());
 

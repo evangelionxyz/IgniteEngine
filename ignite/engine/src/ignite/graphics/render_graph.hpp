@@ -78,6 +78,14 @@ namespace ignite
         Custom
     };
 
+    enum class RGExecutionPhase : uint8_t
+    {
+        PreAsyncGraphics = 0,
+        AsyncCompute = 1,
+        OverlappedGraphics = 2,
+        PostAsyncGraphics = 3
+    };
+
     struct IGN_API RenderGraphStats
     {
         uint32_t totalPasses = 0;
@@ -90,6 +98,7 @@ namespace ignite
         uint32_t barriersEmitted = 0;
         uint32_t barrierCount = 0;
         uint32_t asyncComputePasses = 0;
+        uint32_t asyncComputeWaves = 0;
     };
 
     class RenderGraph;
@@ -245,9 +254,20 @@ namespace ignite
 
         void Compile(RenderGraphResourcePool *pool = nullptr);
         void Execute(nri::CommandBuffer *cmd, GPUTimer *gpuTimer = nullptr);
+        void ExecuteWithAsyncCompute(
+            nri::CommandBuffer *preGraphicsCmd,
+            nri::CommandBuffer *computeCmd,
+            nri::CommandBuffer *overlapGraphicsCmd,
+            nri::CommandBuffer *postGraphicsCmd,
+            const std::function<void()> &submitPreAndFork,
+            const std::function<void()> &submitCompute,
+            const std::function<void()> &submitOverlap,
+            GPUTimer *gpuTimer = nullptr);
 
         const RenderGraphStats &GetStats() const { return m_Stats; }
         bool IsPassCulled(uint32_t passIndex) const;
+        RGExecutionPhase GetPassPhase(uint32_t passIndex) const;
+        bool HasAsyncComputeWork() const { return m_Stats.asyncComputeWaves > 0u; }
         Ref<Texture> GetTexture(RGTextureHandle handle) const;
         nri::Buffer *GetBuffer(RGBufferHandle handle) const;
 
@@ -288,6 +308,7 @@ namespace ignite
             bool hasSideEffects = false;
             bool useAsyncCompute = false;
             bool culled = false;
+            RGExecutionPhase phase = RGExecutionPhase::PreAsyncGraphics;
         };
 
         std::vector<TextureNode> m_Textures;

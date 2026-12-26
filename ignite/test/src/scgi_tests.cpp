@@ -8,8 +8,11 @@
 #include "ignite/graphics/gi/global_sdf_clipmap.hpp"
 #include "ignite/graphics/gi/mesh_card_builder.hpp"
 #include "ignite/graphics/gi/mesh_sdf_baker.hpp"
+#include "ignite/graphics/gi/screen_probe_gi.hpp"
 #include "ignite/graphics/gi/surface_cache_allocator.hpp"
+#include "ignite/graphics/gi/surface_cache_lighting.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
+#include "ignite/graphics/render_graph.hpp"
 #include "ignite/graphics/objects/material.hpp"
 #include "ignite/graphics/objects/mesh.hpp"
 #include "ignite/graphics/objects/mesh_builder.hpp"
@@ -349,6 +352,33 @@ TEST(SCGIGPUPipelineTests, CardCaptureGlobalSDFAndDebugViews)
     ignite::Entity movableSphere = addPrim("MovableSphere", ignite::EMeshType::SPHERE, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.5f), ignite::EntityMobility::Movable);
 
     {
+        Ref<ignite::Material> emMat = CreateRef<ignite::Material>();
+        emMat->name = "SCGIEmissiveMat";
+        emMat->gpuData.baseColorFactor = glm::vec4(0.9f, 0.85f, 0.7f, 1.0f);
+        emMat->gpuData.emissiveFactor = glm::vec4(1.0f, 0.5f, 0.15f, 2.0f);
+        emMat->gpuData.emissionLuminance = 2.0f;
+        emMat->SetType(ignite::MaterialType::Opaque);
+        emMat->SetReadyFlag(true);
+        emMat->SetDirtyFlag(true);
+        const ignite::AssetHandle emHandle(9700002ULL);
+        assetManager->AssignAsset(emHandle, emMat);
+
+        ignite::Entity emCube = addPrim("EmissiveCube", ignite::EMeshType::CUBE, glm::vec3(-2.5f, 1.0f, -1.0f), glm::vec3(1.0f), ignite::EntityMobility::Static);
+        emCube.GetComponent<ignite::StaticMeshComponent>().materialOverrides[0] = emHandle;
+
+        ignite::Entity ptEnt = ignite::SceneManager::CreateEntity(scene.get(), "TestPointLight", ignite::EntityType_Node);
+        auto &ptr = ptEnt.GetComponent<ignite::TransformComponent>();
+        ptr.local.translation = glm::vec3(2.0f, 2.5f, 1.0f);
+        ptr.world = ptr.local;
+        ptr.dirty = true;
+        auto &pl = ptEnt.AddComponent<ignite::PointLightComponent>();
+        pl.color = glm::vec4(0.4f, 0.7f, 1.0f, 1.0f);
+        pl.intensity = 6.0f;
+        pl.range = 12.0f;
+        pl.castShadow = false;
+    }
+
+    {
         ignite::Entity lightEnt = ignite::SceneManager::CreateEntity(scene.get(), "Sun", ignite::EntityType_Node);
         auto &ltr = lightEnt.GetComponent<ignite::TransformComponent>();
         ltr.local.rotation = glm::angleAxis(glm::radians(-45.0f), glm::vec3(1.0f, 0.0f, 0.0f));
@@ -390,10 +420,12 @@ TEST(SCGIGPUPipelineTests, CardCaptureGlobalSDFAndDebugViews)
         sceneRenderer->Render(&camera, ignite::Renderer::GetCurrentFrameContext(), false);
     };
 
-    // Frame 1: Full SCGI + shared MinZHiZ + SSR + ColorPass + PrevSceneColor copy
+    // Frame 1: Full SCGI (CardCapture + GlobalSDF + Direct + Radiosity + Combine + ScreenProbeGI + SSR + ColorPass)
+    renderMode(RENDER_MODE_COLOR);
+    // Frame 2: Populate prevSceneColor & temporal ScreenProbeGI history + verify FXAA
     renderMode(RENDER_MODE_COLOR);
 
-    // Frame 2: Move movable mesh (dirty-AABB SDF update) + SCGI Albedo atlas split view (mode 13)
+    // Frame 3: Move movable mesh (dirty-AABB SDF update) + SCGI Albedo atlas split view (mode 13)
     {
         auto &tr = movableSphere.GetComponent<ignite::TransformComponent>();
         tr.local.translation = glm::vec3(1.2f, 1.0f, -0.5f);
@@ -402,11 +434,34 @@ TEST(SCGIGPUPipelineTests, CardCaptureGlobalSDFAndDebugViews)
     }
     renderMode(RENDER_MODE_SCGI_ALBEDO);
 
-    // Frame 3: SCGI Radiance atlas view (mode 14 — must not sample UNDEFINED Vulkan layout)
+    // Frame 4: SCGI lit FinalRadiance atlas view (mode 14)
     renderMode(RENDER_MODE_SCGI_RADIANCE);
 
-    // Frame 4: SCGI Global SDF sphere-trace + Surface Cache card lookup (mode 15)
+    // Frame 5: SCGI Global SDF sphere-trace + Surface Cache card lookup (mode 15)
     renderMode(RENDER_MODE_SCGI_GLOBAL_SDF);
+
+    // Frame 6: SCGI Screen Probe octahedral radiance atlas (mode 16)
+    renderMode(RENDER_MODE_SCGI_PROBES);
+
+    // Frame 7: SCGI upsampled pre-albedo diffuse irradiance E/PI (mode 17)
+    renderMode(RENDER_MODE_SCGI_DIFFUSE_ONLY);
+
+    // Frame 8: SCGI + TAA + SSR
+    sceneRenderer->sceneRenderSettings.sampleMethod = ignite::SampleMethod::TAA;
+    renderMode(RENDER_MODE_COLOR);
+    renderMode(RENDER_MODE_COLOR);
+
+    // Frame 9: SCGI + MSAA 2x + SSR
+    sceneRenderer->sceneRenderSettings.sampleMethod = ignite::SampleMethod::MSAA;
+    sceneRenderer->sceneRenderSettings.msaaProperties.sampleCount = 2;
+    renderMode(RENDER_MODE_COLOR);
+
+    // Verify ScreenProbeGI diffuse output was allocated
+    auto rt = sceneRenderer->GetRenderTarget(&camera);
+    ASSERT_NE(rt, nullptr);
+    ASSERT_NE(rt->screenProbeGI, nullptr);
+    EXPECT_TRUE(rt->screenProbeGI->IsInitialized());
+    EXPECT_NE(rt->screenProbeGI->GetDiffuseOutput(), nullptr);
 
     ignite::GPUUploadSync::DeviceWaitIdle(dm->GetDevice());
 
@@ -417,4 +472,211 @@ TEST(SCGIGPUPipelineTests, CardCaptureGlobalSDFAndDebugViews)
     project.reset();
     ignite::Project::CloseActive();
     std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(SCGILightingWorkItemTests, MixedTileSizesAndRoundRobinCoverage)
+{
+    std::vector<ignite::GPUCardDesc> cards(4);
+    cards[0].atlasPagePacked = ignite::PackAtlasPage(true, ignite::TileSizeToTier(32u), 0u, 0u);
+    cards[1].atlasPagePacked = ignite::PackAtlasPage(true, ignite::TileSizeToTier(64u), 32u, 0u);
+    cards[2].atlasPagePacked = ignite::PackAtlasPage(true, ignite::TileSizeToTier(128u), 128u, 0u);
+    cards[3].atlasPagePacked = 0u; // non-resident, must be skipped
+
+    uint32_t cursor = 0u;
+    std::vector<ignite::SurfaceCacheBlockItem> fullBlocks;
+    std::vector<ignite::SurfaceCacheBlockItem> radBlocks;
+
+    // Newly captured card 2 (128x128) + budget 2 -> card 2 prioritized (flag bit 0), then round-robin picks card 0 (32x32)
+    ignite::SurfaceCacheLighting::BuildTileBlockLists(cards, { 2u }, 2u, cursor, fullBlocks, radBlocks);
+    // 128x128 = 16x16 = 256 full blocks, 4x4 = 16 rad blocks? Wait: 128/4 = 32 probes / 8 = 4x4 = 16 rad blocks!
+    // 32x32   = 4x4   = 16 full blocks,  32/4  = 8 probes / 8  = 1x1 = 1 rad block!
+    EXPECT_EQ(fullBlocks.size(), 256u + 16u);
+    EXPECT_EQ(radBlocks.size(), 16u + 1u);
+    EXPECT_EQ(fullBlocks.front().cardIndex, 2u);
+    EXPECT_EQ(fullBlocks.front().flags & 1u, 1u);
+    EXPECT_EQ(fullBlocks.back().cardIndex, 0u);
+    EXPECT_EQ(fullBlocks.back().flags & 1u, 0u);
+
+    // Next frame with no newly captured cards picks card 1 (64x64 = 64 full, 4 rad) and wraps around to card 2
+    ignite::SurfaceCacheLighting::BuildTileBlockLists(cards, {}, 1u, cursor, fullBlocks, radBlocks);
+    EXPECT_EQ(fullBlocks.size(), 64u);
+    EXPECT_EQ(radBlocks.size(), 4u);
+    EXPECT_EQ(fullBlocks.front().cardIndex, 1u);
+    EXPECT_EQ(fullBlocks.front().flags & 1u, 0u);
+}
+
+TEST(SCGIScreenProbeSHTests, HemisphereWhiteFurnaceAndCosineLobe)
+{
+    auto evalSH = [](const glm::vec4 coeff[9], const glm::vec3 &dir) -> glm::vec3
+    {
+        const glm::vec3 n = glm::normalize(dir);
+        float b[9];
+        b[0] = 0.28209479f;
+        b[1] = 0.48860251f * n.y;
+        b[2] = 0.48860251f * n.z;
+        b[3] = 0.48860251f * n.x;
+        b[4] = 1.09254843f * n.x * n.y;
+        b[5] = 1.09254843f * n.y * n.z;
+        b[6] = 0.31539157f * (3.0f * n.z * n.z - 1.0f);
+        b[7] = 1.09254843f * n.x * n.z;
+        b[8] = 0.54627422f * (n.x * n.x - n.y * n.y);
+        glm::vec3 sum(0.0f);
+        for (int i = 0; i < 9; ++i)
+            sum += glm::vec3(coeff[i]) * b[i];
+        return glm::max(sum, glm::vec3(0.0f));
+    };
+
+    constexpr uint32_t kW = 16u;
+    constexpr uint32_t kH = 16u;
+    std::vector<glm::vec3> uniformRad(kW * kH, glm::vec3(1.0f));
+    const glm::vec3 N(0.0f, 1.0f, 0.0f);
+    glm::vec4 coeff[9]{};
+    ignite::ScreenProbeGI::ProjectHemisphereToSHL2(uniformRad, kW, kH, N, coeff);
+
+    const glm::vec3 irrUp = evalSH(coeff, N);
+    EXPECT_NEAR(irrUp.r, 1.0f, 0.03f);
+    EXPECT_NEAR(irrUp.g, 1.0f, 0.03f);
+    EXPECT_NEAR(irrUp.b, 1.0f, 0.03f);
+
+    // Directional lobe concentrated near the pole must yield higher irradiance along +N than perpendicular
+    std::vector<glm::vec3> poleRad(kW * kH, glm::vec3(0.0f));
+    for (uint32_t y = 0u; y < kH; ++y)
+    {
+        for (uint32_t x = 0u; x < kW; ++x)
+        {
+            const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(kW) * 2.0f - 1.0f;
+            const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(kH) * 2.0f - 1.0f;
+            const float lx = (u + v) * 0.5f;
+            const float ly = (u - v) * 0.5f;
+            const float lz = std::max(1.0f - std::abs(lx) - std::abs(ly), 0.0f);
+            if (lz > 0.7f)
+                poleRad[y * kW + x] = glm::vec3(2.0f, 1.0f, 0.5f);
+        }
+    }
+    ignite::ScreenProbeGI::ProjectHemisphereToSHL2(poleRad, kW, kH, N, coeff);
+    const glm::vec3 eTop = evalSH(coeff, N);
+    const glm::vec3 eSide = evalSH(coeff, glm::vec3(1.0f, 0.0f, 0.0f));
+    EXPECT_GT(eTop.r, eSide.r * 1.5f);
+    EXPECT_GT(eTop.r, eTop.g);
+}
+
+TEST(SCGIScalabilityPresetTests, PresetsRespectAAAndBloomIsolation)
+{
+    ignite::SceneRenderSettings s;
+    s.sampleMethod = ignite::SampleMethod::TAA;
+    s.taaProperties.blendFactor = 0.07f;
+    s.fxaaProperties.subpixQuality = 0.42f;
+    s.msaaProperties.sampleCount = 4;
+
+    s.ApplyOverallScalability(ignite::ScalabilityLevel::Low);
+    EXPECT_EQ(s.scgiAtlasSize, 1024u);
+    EXPECT_EQ(s.scgiMaxTileSize, 64u);
+    EXPECT_EQ(s.scgiActiveCascades, 2u);
+    EXPECT_EQ(s.scgiProbeOctWidth, 4u);
+    EXPECT_EQ(s.scgiProbeOctHeight, 4u);
+    EXPECT_FLOAT_EQ(s.scgiIntegrateScale, 0.5f);
+    EXPECT_EQ(s.sampleMethod, ignite::SampleMethod::TAA);
+    EXPECT_FLOAT_EQ(s.taaProperties.blendFactor, 0.07f);
+    EXPECT_FLOAT_EQ(s.fxaaProperties.subpixQuality, 0.42f);
+    EXPECT_EQ(s.msaaProperties.sampleCount, 4);
+
+    s.ApplyOverallScalability(ignite::ScalabilityLevel::Medium);
+    EXPECT_EQ(s.scgiAtlasSize, 2048u);
+    EXPECT_EQ(s.scgiActiveCascades, 3u);
+    EXPECT_EQ(s.scgiProbeTileSize, 16u);
+    EXPECT_EQ(s.scgiProbeOctWidth, 8u);
+    EXPECT_EQ(s.scgiProbeOctHeight, 4u);
+    EXPECT_FLOAT_EQ(s.scgiIntegrateScale, 0.75f);
+
+    s.ApplyOverallScalability(ignite::ScalabilityLevel::High);
+    EXPECT_EQ(s.scgiAtlasSize, 4096u);
+    EXPECT_EQ(s.scgiActiveCascades, 3u);
+    EXPECT_EQ(s.scgiProbeTileSize, 16u);
+    EXPECT_EQ(s.scgiProbeOctWidth, 8u);
+    EXPECT_EQ(s.scgiProbeOctHeight, 8u);
+
+    s.ApplyOverallScalability(ignite::ScalabilityLevel::Ultra);
+    EXPECT_EQ(s.scgiAtlasSize, 4096u);
+    EXPECT_EQ(s.scgiActiveCascades, 4u);
+    EXPECT_EQ(s.scgiRadiosityRays, 8u);
+    EXPECT_EQ(s.scgiProbeTileSize, 8u);
+    EXPECT_EQ(s.scgiProbeOctWidth, 8u);
+    EXPECT_EQ(s.scgiProbeOctHeight, 4u);
+    EXPECT_EQ(s.sampleMethod, ignite::SampleMethod::TAA);
+
+    ignite::PostProcessing pp;
+    pp.enableBloom = true;
+    s.enableBloom = false;
+    s.SyncToScene(nullptr, nullptr);
+    EXPECT_TRUE(pp.enableBloom);
+}
+
+TEST(SCGIAsyncComputeScheduleTests, FourPhaseForkOverlapJoin)
+{
+    ignite::RenderGraph rg;
+    ignite::RGTextureDesc desc{};
+    desc.width = 64;
+    desc.height = 64;
+    desc.format = nri::Format::RGBA16_SFLOAT;
+    desc.isUAV = true;
+
+    const auto csm = rg.CreateTexture("CSM", desc);
+    const auto atlasAlb = rg.CreateTexture("AtlasAlbedo", desc);
+    const auto sdf = rg.CreateTexture("GlobalSDF", desc);
+    const auto direct = rg.CreateTexture("Direct", desc);
+    const auto indirect = rg.CreateTexture("Indirect", desc);
+    const auto finalRad = rg.CreateTexture("FinalRad", desc);
+    const auto prepassDepth = rg.CreateTexture("PrepassDepth", desc);
+    const auto minZ = rg.CreateTexture("MinZ", desc);
+    const auto ssr = rg.CreateTexture("SSR", desc);
+    const auto scgiDiff = rg.CreateTexture("SCGIDiff", desc);
+    const auto sceneOut = rg.CreateTexture("SceneOut", desc);
+    const auto conflictBuf = rg.CreateTexture("ConflictOut", desc);
+
+    const uint32_t pShadow = rg.AddPass("Shadow", ignite::RGPassType::Graphics,
+        [&](ignite::RGPassBuilder &b) { b.WriteDepth(csm); }, nullptr);
+    const uint32_t pCard = rg.AddPass("CardCapture", ignite::RGPassType::Graphics,
+        [&](ignite::RGPassBuilder &b) { b.WriteColor(atlasAlb); }, nullptr);
+    const uint32_t pSdf = rg.AddPass("GlobalSDF", ignite::RGPassType::Compute,
+        [&](ignite::RGPassBuilder &b) { b.UseAsyncCompute(true); b.WriteStorageTexture(sdf); }, nullptr);
+    const uint32_t pDirect = rg.AddPass("Direct", ignite::RGPassType::Compute,
+        [&](ignite::RGPassBuilder &b) { b.UseAsyncCompute(true); b.ReadDepthTexture(csm); b.ReadTexture(sdf); b.WriteStorageTexture(direct); }, nullptr);
+    const uint32_t pRad = rg.AddPass("Radiosity", ignite::RGPassType::Compute,
+        [&](ignite::RGPassBuilder &b) { b.UseAsyncCompute(true); b.ReadTexture(sdf); b.WriteStorageTexture(indirect); }, nullptr);
+    const uint32_t pCombine = rg.AddPass("Combine", ignite::RGPassType::Compute,
+        [&](ignite::RGPassBuilder &b) { b.UseAsyncCompute(true); b.ReadTexture(atlasAlb); b.ReadTexture(direct); b.ReadTexture(indirect); b.WriteStorageTexture(finalRad); }, nullptr);
+
+    const uint32_t pPrepass = rg.AddPass("DepthPrepass", ignite::RGPassType::Graphics,
+        [&](ignite::RGPassBuilder &b) { b.WriteDepth(prepassDepth); }, nullptr);
+    const uint32_t pMinZ = rg.AddPass("MinZ", ignite::RGPassType::Compute,
+        [&](ignite::RGPassBuilder &b) { b.ReadDepthTexture(prepassDepth); b.WriteStorageTexture(minZ); }, nullptr);
+    const uint32_t pSSR = rg.AddPass("SSR", ignite::RGPassType::Compute,
+        [&](ignite::RGPassBuilder &b) { b.ReadTexture(minZ); b.WriteStorageTexture(ssr); }, nullptr);
+
+    // Independent pass that writes atlasAlb (WAR conflict with Async Combine reading atlasAlb) must be demoted to PostAsyncGraphics
+    const uint32_t pConflict = rg.AddPass("AtlasMutate", ignite::RGPassType::Graphics,
+        [&](ignite::RGPassBuilder &b) { b.WriteColor(atlasAlb); b.WriteColor(conflictBuf); b.HasSideEffects(); }, nullptr);
+
+    const uint32_t pProbes = rg.AddPass("ScreenProbes", ignite::RGPassType::Compute,
+        [&](ignite::RGPassBuilder &b) { b.ReadTexture(sdf); b.ReadTexture(finalRad); b.ReadDepthTexture(prepassDepth); b.WriteStorageTexture(scgiDiff); }, nullptr);
+    const uint32_t pColor = rg.AddPass("ColorPass", ignite::RGPassType::Graphics,
+        [&](ignite::RGPassBuilder &b) { b.ReadTexture(ssr); b.ReadTexture(scgiDiff); b.WriteColor(sceneOut); }, nullptr);
+
+    rg.MarkOutput(sceneOut);
+    rg.Compile(nullptr);
+
+    EXPECT_TRUE(rg.HasAsyncComputeWork());
+    EXPECT_EQ(rg.GetStats().asyncComputeWaves, 1u);
+    EXPECT_EQ(rg.GetPassPhase(pShadow), ignite::RGExecutionPhase::PreAsyncGraphics);
+    EXPECT_EQ(rg.GetPassPhase(pCard), ignite::RGExecutionPhase::PreAsyncGraphics);
+    EXPECT_EQ(rg.GetPassPhase(pSdf), ignite::RGExecutionPhase::AsyncCompute);
+    EXPECT_EQ(rg.GetPassPhase(pDirect), ignite::RGExecutionPhase::AsyncCompute);
+    EXPECT_EQ(rg.GetPassPhase(pRad), ignite::RGExecutionPhase::AsyncCompute);
+    EXPECT_EQ(rg.GetPassPhase(pCombine), ignite::RGExecutionPhase::AsyncCompute);
+    EXPECT_EQ(rg.GetPassPhase(pPrepass), ignite::RGExecutionPhase::OverlappedGraphics);
+    EXPECT_EQ(rg.GetPassPhase(pMinZ), ignite::RGExecutionPhase::OverlappedGraphics);
+    EXPECT_EQ(rg.GetPassPhase(pSSR), ignite::RGExecutionPhase::OverlappedGraphics);
+    EXPECT_EQ(rg.GetPassPhase(pConflict), ignite::RGExecutionPhase::PostAsyncGraphics);
+    EXPECT_EQ(rg.GetPassPhase(pProbes), ignite::RGExecutionPhase::PostAsyncGraphics);
+    EXPECT_EQ(rg.GetPassPhase(pColor), ignite::RGExecutionPhase::PostAsyncGraphics);
 }

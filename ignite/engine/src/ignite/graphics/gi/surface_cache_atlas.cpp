@@ -95,7 +95,7 @@ namespace ignite
             info.samplerAddressV = nri::AddressMode::CLAMP_TO_EDGE;
             info.initialLayout = nri::Layout::SHADER_RESOURCE;
             info.initialAccess = nri::AccessBits::SHADER_RESOURCE;
-            info.initialStages = nri::StageBits::COMPUTE_SHADER | nri::StageBits::FRAGMENT_SHADER;
+            info.initialStages = nri::StageBits::COMPUTE_SHADER;
             return Texture::Create(info, name);
         };
 
@@ -119,7 +119,7 @@ namespace ignite
             info.samplerAddressV = nri::AddressMode::CLAMP_TO_EDGE;
             info.initialLayout = nri::Layout::SHADER_RESOURCE;
             info.initialAccess = nri::AccessBits::SHADER_RESOURCE;
-            info.initialStages = nri::StageBits::COMPUTE_SHADER | nri::StageBits::FRAGMENT_SHADER;
+            info.initialStages = nri::StageBits::COMPUTE_SHADER;
             return Texture::Create(info, name);
         };
 
@@ -162,6 +162,7 @@ namespace ignite
 
         m_Initialized = true;
         m_NeedsFullClear = true;
+        m_LightingAtlasesNeedClear = true;
     }
 
     void SurfaceCacheAtlas::DestroyCaptureSlots()
@@ -229,27 +230,33 @@ namespace ignite
         m_Allocator.Reset();
         m_Initialized = false;
         m_NeedsFullClear = true;
+        m_LightingAtlasesNeedClear = true;
         m_TerrainCardValid = false;
+        m_LastCapturedCardIndices.clear();
     }
 
     void SurfaceCacheAtlas::Reset()
     {
         m_Allocator.Reset(m_AtlasSize);
         m_NeedsFullClear = true;
+        m_LightingAtlasesNeedClear = true;
         m_TerrainCardValid = false;
         m_LastTerrainCardCenter = glm::vec3(1e9f);
         m_LastCaptureCount = 0u;
+        m_LastCapturedCardIndices.clear();
     }
 
-    void SurfaceCacheAtlas::Resize(uint32_t atlasSize)
+    void SurfaceCacheAtlas::Resize(uint32_t atlasSize, uint32_t maxTileSize)
     {
         const uint32_t safeSize = std::max(atlasSize, 512u);
-        if (safeSize == m_AtlasSize && m_Initialized)
+        const uint32_t safeMaxTile = (maxTileSize <= 64u) ? 64u : 128u;
+        if (safeSize == m_AtlasSize && safeMaxTile == m_MaxTileSize && m_Initialized)
             return;
 
         Shutdown();
         m_AtlasSize = safeSize;
-        m_Allocator.Reset(m_AtlasSize);
+        m_MaxTileSize = safeMaxTile;
+        m_Allocator = SurfaceCachePageAllocator(m_AtlasSize, 32u, m_MaxTileSize);
         CreateAtlasTextures();
     }
 
@@ -460,7 +467,7 @@ namespace ignite
                     postBarriers[i].after = {
                         nri::AccessBits::SHADER_RESOURCE,
                         nri::Layout::SHADER_RESOURCE,
-                        nri::StageBits::COMPUTE_SHADER | nri::StageBits::FRAGMENT_SHADER
+                        nri::StageBits::COMPUTE_SHADER
                     };
                 }
                 bd.textures = postBarriers;
@@ -472,7 +479,7 @@ namespace ignite
                     if (tex && tex->GetHandle())
                     {
                         tex->SetCurrentState(nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE,
-                            nri::StageBits::COMPUTE_SHADER | nri::StageBits::FRAGMENT_SHADER);
+                            nri::StageBits::COMPUTE_SHADER);
                     }
                 }
             }
@@ -499,6 +506,7 @@ namespace ignite
         IGN_PROFILE_FUNCTION();
 
         m_LastCaptureCount = 0u;
+        m_LastCapturedCardIndices.clear();
         if (!cmd || !m_Initialized || !m_CaptureRT)
             return;
 
@@ -673,6 +681,7 @@ namespace ignite
 
                 m_LastTerrainCardCenter = card.worldCenter;
                 m_TerrainCardValid = true;
+                m_LastCapturedCardIndices.push_back(task.cardIndex);
                 ++m_LastCaptureCount;
                 continue;
             }
@@ -767,6 +776,7 @@ namespace ignite
                 ++objCursor;
             }
 
+            m_LastCapturedCardIndices.push_back(task.cardIndex);
             ++m_LastCaptureCount;
         }
 

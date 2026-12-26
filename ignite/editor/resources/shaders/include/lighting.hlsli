@@ -475,7 +475,18 @@ static PSOutput EvaluateMeshPixel(
         {
             const bool hasVol = (gi.giMode > 0 && gi.biasAndFade.w > 0.5f && gi.viewportInvSizeAndFlags.w > 0.5f);
             float3 combinedDiff = skyDiffuseIrradiance;
-            if (hasVol)
+            if (gi.giBackend == 0)
+            {
+                combinedDiff = skyDiffuseIrradiance;
+            }
+            else if (gi.giBackend == 2 && gi.scgiDiffuseTextureIndex >= 0 && material.blendMode != 1)
+            {
+                float2 halfTexelSCGI = gi.viewportInvSizeAndFlags.xy;
+                float2 scgiUV = clamp(input.position.xy * gi.viewportInvSizeAndFlags.xy, halfTexelSCGI, 1.0f - halfTexelSCGI);
+                Texture2D scgiDiffTex = ResourceDescriptorHeap[SafeBindlessIndex(gi.scgiDiffuseTextureIndex)];
+                combinedDiff = max(scgiDiffTex.SampleLevel(sampler0, scgiUV, 0.0f).rgb, float3(0.0f, 0.0f, 0.0f)) * max(gi.scgiIntensity, 0.0f);
+            }
+            else if (hasVol)
             {
                 if (gi.skyVisibilitySplit != 0 && gi.skyVisibilityTexIndex >= 0)
                 {

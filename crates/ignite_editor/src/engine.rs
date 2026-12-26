@@ -2087,6 +2087,34 @@ impl EngineBridge {
         self.initialized && unsafe { Ignite_SceneRenderer_SetSettings(settings) }
     }
 
+    /// Returns the active scene renderer visualization mode (`RENDER_MODE_*`, 0..17).
+    pub fn render_mode(&self) -> i32 {
+        if self.initialized {
+            unsafe { Ignite_SceneRenderer_GetRenderMode() }
+        } else {
+            0
+        }
+    }
+
+    /// Sets the active scene renderer visualization mode (`RENDER_MODE_*`, 0..17).
+    pub fn set_render_mode(&self, mode: i32) -> bool {
+        self.initialized && unsafe { Ignite_SceneRenderer_SetRenderMode(mode) }
+    }
+
+    /// Returns the active shadow debug mode (0 = Off, 1 = Cascades, 2 = Mask).
+    pub fn debug_shadow_mode(&self) -> i32 {
+        if self.initialized {
+            unsafe { Ignite_SceneRenderer_GetDebugShadowMode() }
+        } else {
+            0
+        }
+    }
+
+    /// Sets the active shadow debug mode (0 = Off, 1 = Cascades, 2 = Mask).
+    pub fn set_debug_shadow_mode(&self, mode: i32) -> bool {
+        self.initialized && unsafe { Ignite_SceneRenderer_SetDebugShadowMode(mode) }
+    }
+
     /// Reads flat frame counters and GPU pass timings without JSON overhead.
     pub fn renderer_stats(&self) -> IgniteRenderStats {
         let mut s = IgniteRenderStats::default();

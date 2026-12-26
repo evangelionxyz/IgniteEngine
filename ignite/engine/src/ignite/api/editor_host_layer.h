@@ -187,6 +187,10 @@ namespace ignite
         bool SetRenderSettingsJson(const char *jsonStr);
         bool GetRenderSettings(IgniteRenderSettings *outSettings) const;
         bool SetRenderSettings(const IgniteRenderSettings *settings);
+        int GetRenderMode() const;
+        bool SetRenderMode(int renderMode);
+        int GetDebugShadowMode() const;
+        bool SetDebugShadowMode(int debugShadow);
         std::string GetRendererStatsJson() const;
         bool GetRendererStats(IgniteRenderStats *outStats) const;
         bool StartGIBake();

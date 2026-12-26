@@ -123,6 +123,19 @@ namespace ignite
         int giModeOverride = -1;     // -1 = Volume default, 0 = Off, 1 = Fast, 2 = LeakResistant
         GIBackend giBackend = GIBackend::IrradianceVolume;
         float scgiIntensity = 1.0f;
+        uint32_t scgiAtlasSize = 2048u;
+        uint32_t scgiMaxTileSize = 128u;
+        uint32_t scgiActiveCascades = 3u;
+        uint32_t scgiCardCapturesPerFrame = 6u;
+        uint32_t scgiLightTilesPerFrame = 24u;
+        uint32_t scgiRadiosityRays = 4u;
+        uint32_t scgiProbeTileSize = 16u;
+        uint32_t scgiProbeOctWidth = 8u;
+        uint32_t scgiProbeOctHeight = 4u;
+        uint32_t scgiProbeHiZSteps = 20u;
+        uint32_t scgiProbeSDFSteps = 32u;
+        float scgiIntegrateScale = 1.0f;
+        bool enableAsyncCompute = true;
         int aoModeOverride = -1;     // -1 = Camera PostProcessing, 0 = Off, 1 = LegacySSAO, 2 = GTAO
         bool enableDepthPrepass = true;
         bool enableGPUCulling = true;
@@ -330,7 +343,12 @@ namespace ignite
         {
             nri::CommandAllocator *allocator = nullptr;
             nri::CommandBuffer *commandBuffer = nullptr;
+            nri::CommandBuffer *overlapCommandBuffer = nullptr;
+            nri::CommandBuffer *postAsyncCommandBuffer = nullptr;
+            nri::CommandAllocator *computeAllocator = nullptr;
+            nri::CommandBuffer *computeCommandBuffer = nullptr;
             uint64_t fenceValue = 0;
+            uint64_t asyncFenceValue = 0;
             std::vector<Ref<Asset>> retainedAssets;
             std::unordered_set<const Asset *> retainedAssetSet;
             std::vector<Ref<RenderTarget>> retainedRenderTargets;
@@ -338,6 +356,9 @@ namespace ignite
 
         nri::CommandBuffer *BeginCommandBuffer();
         void SubmitCommandBuffer(nri::CommandBuffer *cmd);
+        void SubmitQueueCommandBuffer(nri::Queue *queue, nri::CommandBuffer *cmd,
+            nri::Fence *waitFence, uint64_t waitValue, nri::StageBits waitStages,
+            nri::Fence *signalFence, uint64_t signalValue, nri::StageBits signalStages);
         void WaitForPreviousCommandBuffer();
         uint32_t GetActiveCommandBufferSlotIndex() const { return m_ActiveSlotIndex; }
         void RetainAssetForCurrentCommandBuffer(const Ref<Asset> &asset);
@@ -384,7 +405,9 @@ namespace ignite
 
         std::array<CommandBufferSlot, 6> m_CommandBufferSlots;
         nri::Fence *m_CommandFence = nullptr;
+        nri::Fence *m_AsyncComputeFence = nullptr;
         uint64_t m_NextFenceValue = 1;
+        uint64_t m_NextAsyncFenceValue = 1;
         uint32_t m_CurrentSlotIndex = 0;
         uint32_t m_ActiveSlotIndex = 0;
         bool m_IsCommandBufferRecording = false;

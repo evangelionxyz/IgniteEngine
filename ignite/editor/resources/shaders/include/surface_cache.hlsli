@@ -10,8 +10,12 @@
 #include "sh.hlsli"
 
 #define SCGI_INVALID_INDEX 0xFFFFFFFFu
-#define SCGI_CASCADE_COUNT 3
+#define SCGI_CASCADE_COUNT 4
 #define SCGI_CASCADE_DIM 128
+
+#ifndef SCGI_USE_HWRT_RAYQUERY
+#define SCGI_USE_HWRT_RAYQUERY 0
+#endif
 
 #define SCGI_SPATIAL_GRID_X 32
 #define SCGI_SPATIAL_GRID_Y 16
@@ -77,9 +81,36 @@ struct GlobalSDFParams
 {
     float4 cascadeOriginAndVoxelSize[SCGI_CASCADE_COUNT]; // xyz = snapped min world origin, w = voxelSize
     float4 cascadeExtentAndMaxDist[SCGI_CASCADE_COUNT];   // x = extent, y = maxDist, z = invExtent, w = dim
-    int4   cascadeTexIndices;                             // xyz = bindless 3D texture indices, w = validCount
+    int4   cascadeTexIndices;                             // xyzw = bindless 3D texture indices (-1 if inactive)
     float4 spatialGridOriginAndExtent;                    // xyz = origin, w = worldExtentXZ
-    float4 spatialCellSizeAndPad;                         // xyz = cellSize, w = 1
+    float4 spatialCellSizeAndActiveCascades;              // xyz = cellSize, w = activeCascadeCount [2..4]
+};
+
+struct SurfaceCacheBlockItem
+{
+    uint cardIndex;
+    uint tileX;
+    uint tileY;
+    uint tileSize;
+    uint localOffsetX;
+    uint localOffsetY;
+    uint flags; // bit0 = newlyCaptured (reset radiosity history)
+    uint _pad0;
+};
+
+struct ScreenProbeHeader
+{
+    float3 worldPos;
+    float  linearDepth;
+    float2 octWorldNormal;
+    uint   pixelCoordPacked;
+    uint   valid;
+};
+
+struct ScreenProbeSH
+{
+    float4 coeff[9]; // Cosine-convolved / PI L2 SH matching sh.hlsli
+    float4 meta;     // x = temporal sample count, y = valid (0/1), zw = unused
 };
 
 struct WorldRayHit
@@ -91,10 +122,16 @@ struct WorldRayHit
     bool   hit;
 };
 
+static int GetActiveCascadeCount(GlobalSDFParams sdf)
+{
+    return clamp(int(sdf.spatialCellSizeAndActiveCascades.w + 0.5f), 0, SCGI_CASCADE_COUNT);
+}
+
 static int SelectGlobalSDFCascade(float3 worldPos, GlobalSDFParams sdf)
 {
-    [unroll]
-    for (int i = 0; i < sdf.cascadeTexIndices.w; ++i)
+    int count = GetActiveCascadeCount(sdf);
+    [loop]
+    for (int i = 0; i < count; ++i)
     {
         float3 origin = sdf.cascadeOriginAndVoxelSize[i].xyz;
         float extent = sdf.cascadeExtentAndMaxDist[i].x;
@@ -161,8 +198,7 @@ static float3 EstimateGlobalSDFNormal(float3 worldPos, int cascadeIdx, GlobalSDF
     return (lenSq > 1e-10f) ? (g * rsqrt(lenSq)) : float3(0.0f, 1.0f, 0.0f);
 }
 
-// Abstract world-space ray tracer (swappable for future DXR 1.1 / VK_KHR_ray_query backend)
-static WorldRayHit TraceWorldRay(float3 origin, float3 dir, float tMin, float tMax, uint maxSteps, GlobalSDFParams sdf, SamplerState linWrap)
+static WorldRayHit TraceWorldRaySDF(float3 origin, float3 dir, float tMin, float tMax, uint maxSteps, GlobalSDFParams sdf, SamplerState linWrap)
 {
     WorldRayHit result;
     result.position = origin + dir * tMax;
@@ -202,12 +238,95 @@ static WorldRayHit TraceWorldRay(float3 origin, float3 dir, float tMin, float tM
     return result;
 }
 
+// Abstract world-space ray tracer (swappable for future DXR 1.1 / VK_KHR_ray_query backend).
+// Set SCGI_USE_HWRT_RAYQUERY=1 when providing a bound RaytracingAccelerationStructure TLAS.
+static WorldRayHit TraceWorldRay(float3 origin, float3 dir, float tMin, float tMax, uint maxSteps, GlobalSDFParams sdf, SamplerState linWrap)
+{
+#if SCGI_USE_HWRT_RAYQUERY
+    // Reserved for inline RayQuery<RAY_FLAG_NONE> TLAS traversal in a future HWRT backend.
+    return TraceWorldRaySDF(origin, dir, tMin, tMax, maxSteps, sdf, linWrap);
+#else
+    return TraceWorldRaySDF(origin, dir, tMin, tMax, maxSteps, sdf, linWrap);
+#endif
+}
+
+static float3 ReconstructCardWorldPos(GPUCardDesc card, float2 cardUV, float depth01)
+{
+    float uLocal = cardUV.x * 2.0f - 1.0f;
+    float vLocal = 1.0f - cardUV.y * 2.0f;
+    float zLocal = card.extentZ * (1.0f - 2.0f * depth01);
+    return card.worldCenter
+        + card.axisX * (uLocal * card.extentX)
+        + card.axisY * (vLocal * card.extentY)
+        + card.axisZ * zLocal;
+}
+
+static void SCGIBuildOrthonormalBasis(float3 N, out float3 T, out float3 B)
+{
+    float s = (N.z >= 0.0f) ? 1.0f : -1.0f;
+    float a = -1.0f / (s + N.z);
+    float b = N.x * N.y * a;
+    T = float3(1.0f + s * N.x * N.x * a, s * b, -s * N.x);
+    B = float3(b, s + N.y * N.y * a, -N.y);
+}
+
+static float3 SCGICosineSampleHemisphere(float2 u)
+{
+    float r = sqrt(saturate(u.x));
+    float phi = 6.2831853f * u.y;
+    float x = r * cos(phi);
+    float y = r * sin(phi);
+    float z = sqrt(max(1.0f - u.x, 0.0f));
+    return float3(x, y, z);
+}
+
+static float2 SCGIR2Sequence(uint index, uint2 salt)
+{
+    // Generalized golden ratio (R2) low-discrepancy sequence
+    const float g = 1.32471795724f;
+    const float a1 = 1.0f / g;
+    const float a2 = 1.0f / (g * g);
+    float2 saltOffset = float2(
+        frac(float(salt.x) * 0.754877666f + float(salt.y) * 0.569840291f),
+        frac(float(salt.x) * 0.618033989f + float(salt.y) * 0.381966011f));
+    return frac(saltOffset + float2(a1, a2) * float(index & 1023u));
+}
+
+// Equal-area-style octahedral upper-hemisphere decoding (z >= 0 in tangent space).
+// Returns unit tangent-space direction and exact Jacobian weight (1 / |raw|^3).
+static float3 HemiOctDecode(float2 uv01, out float outJacobianWeight)
+{
+    float2 p = uv01 * 2.0f - 1.0f;
+    float x = (p.x + p.y) * 0.5f;
+    float y = (p.x - p.y) * 0.5f;
+    float z = max(1.0f - abs(x) - abs(y), 0.0f);
+    float3 raw = float3(x, y, z);
+    float invLen = rsqrt(max(dot(raw, raw), 1e-8f));
+    outJacobianWeight = invLen * invLen * invLen;
+    return raw * invLen;
+}
+
+static float3 SampleSCGISkyRadiance(float3 dir, int skyPrefilterIdx, int skyMipCount, float4 skySH[9], SamplerState linClamp)
+{
+    if (skyPrefilterIdx >= 0)
+    {
+        TextureCube skyCube = ResourceDescriptorHeap[SafeBindlessIndex(skyPrefilterIdx)];
+        float mip = float(max(skyMipCount - 2, 0));
+        return max(skyCube.SampleLevel(linClamp, dir, mip).rgb, float3(0.0f, 0.0f, 0.0f));
+    }
+    if (skySH[0].w > 0.5f)
+    {
+        return EvalSHIrradiance4(skySH, dir);
+    }
+    return float3(0.0f, 0.0f, 0.0f);
+}
+
 static bool LookupSpatialCell(float3 worldPos, GlobalSDFParams sdf, StructuredBuffer<GPUSpatialCell> cells, out GPUSpatialCell outCell)
 {
     outCell.instanceOffset = 0u;
     outCell.instanceCount = 0u;
 
-    float3 rel = (worldPos - sdf.spatialGridOriginAndExtent.xyz) / max(sdf.spatialCellSizeAndPad.xyz, float3(1e-4f, 1e-4f, 1e-4f));
+    float3 rel = (worldPos - sdf.spatialGridOriginAndExtent.xyz) / max(sdf.spatialCellSizeAndActiveCascades.xyz, float3(1e-4f, 1e-4f, 1e-4f));
     int3 coord = int3(floor(rel));
     if (coord.x < 0 || coord.y < 0 || coord.z < 0 ||
         coord.x >= SCGI_SPATIAL_GRID_X || coord.y >= SCGI_SPATIAL_GRID_Y || coord.z >= SCGI_SPATIAL_GRID_Z)
@@ -262,14 +381,14 @@ static float3 SampleSurfaceCacheAtHit(
                     continue;
 
                 float align = dot(hitNormal, card.axisZ);
-                if (align < 0.25f)
+                if (align < 0.15f)
                     continue;
 
                 float3 rel = hitPos - card.worldCenter;
                 float uLocal = dot(rel, card.axisX) / max(card.extentX, 1e-4f);
                 float vLocal = dot(rel, card.axisY) / max(card.extentY, 1e-4f);
                 float zLocal = dot(rel, card.axisZ);
-                if (abs(uLocal) > 1.05f || abs(vLocal) > 1.05f || abs(zLocal) > card.extentZ * 1.15f)
+                if (abs(uLocal) > 1.05f || abs(vLocal) > 1.05f || abs(zLocal) > card.extentZ * 1.35f + 0.12f)
                     continue;
 
                 float2 cardUV = float2(uLocal * 0.5f + 0.5f, 0.5f - vLocal * 0.5f);
@@ -283,7 +402,8 @@ static float3 SampleSurfaceCacheAtHit(
                     continue;
 
                 float expectedDepth = saturate((card.extentZ - zLocal) / max(2.0f * card.extentZ, 1e-3f));
-                if (abs(expectedDepth - sampledDepth) > 0.20f)
+                float depthTol = clamp(0.18f / max(card.extentZ, 0.15f), 0.22f, 0.48f);
+                if (abs(expectedDepth - sampledDepth) > depthTol)
                     continue;
 
                 if (align > bestScore)

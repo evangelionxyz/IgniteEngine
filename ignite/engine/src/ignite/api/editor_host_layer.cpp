@@ -2919,6 +2919,38 @@ namespace ignite
         return true;
     }
 
+    int EditorHostLayer::GetRenderMode() const
+    {
+        return m_SceneRenderer ? m_SceneRenderer->GetRenderMode() : 0;
+    }
+
+    bool EditorHostLayer::SetRenderMode(int renderMode)
+    {
+        if (!m_SceneRenderer)
+            return false;
+        const int clamped = std::clamp(renderMode, 0, 17);
+        if (m_SceneRenderer->GetRenderMode() != clamped)
+        {
+            m_SceneRenderer->SetRenderMode(clamped);
+            m_SceneRenderer->ResetTemporalHistory();
+        }
+        return true;
+    }
+
+    int EditorHostLayer::GetDebugShadowMode() const
+    {
+        return m_SceneRenderer ? m_SceneRenderer->GetDebugShadowMode() : 0;
+    }
+
+    bool EditorHostLayer::SetDebugShadowMode(int debugShadow)
+    {
+        if (!m_SceneRenderer)
+            return false;
+        const int clamped = std::clamp(debugShadow, 0, 2);
+        m_SceneRenderer->SetDebugShadowMode(clamped);
+        return true;
+    }
+
     bool EditorHostLayer::GetRendererStats(IgniteRenderStats *outStats) const
     {
         if (!outStats || !m_SceneRenderer)

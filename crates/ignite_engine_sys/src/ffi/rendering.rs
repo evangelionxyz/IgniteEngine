@@ -45,6 +45,18 @@ unsafe extern "C" {
     /// Writes flat scene renderer settings without JSON overhead.
     pub fn Ignite_SceneRenderer_SetSettings(settings: *const IgniteRenderSettings) -> bool;
 
+    /// Returns the active scene renderer visualization mode (`RENDER_MODE_*`, 0..17).
+    pub fn Ignite_SceneRenderer_GetRenderMode() -> c_int;
+
+    /// Sets the active scene renderer visualization mode (`RENDER_MODE_*`, 0..17).
+    pub fn Ignite_SceneRenderer_SetRenderMode(render_mode: c_int) -> bool;
+
+    /// Returns the active shadow debug visualization mode (0 = Off, 1 = Cascades, 2 = Mask).
+    pub fn Ignite_SceneRenderer_GetDebugShadowMode() -> c_int;
+
+    /// Sets the active shadow debug visualization mode (0 = Off, 1 = Cascades, 2 = Mask).
+    pub fn Ignite_SceneRenderer_SetDebugShadowMode(debug_shadow: c_int) -> bool;
+
     /// Applies the selected graphics scalability preset.
     pub fn Ignite_SceneRenderer_ApplyScalabilityPreset(level: c_int) -> bool;
 

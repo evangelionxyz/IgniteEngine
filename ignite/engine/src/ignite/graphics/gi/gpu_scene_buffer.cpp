@@ -6,6 +6,7 @@
 #include "ignite/asset/asset_manager.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/profiler/profiler.hpp"
+#include "ignite/graphics/binding_cache.hpp"
 #include "ignite/graphics/bindless_system.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/graphics/objects/mesh.hpp"
@@ -139,6 +140,7 @@ namespace ignite
         if (buf.buffer)
         {
             GPUUploadSync::DeviceWaitIdle(dm->GetDevice());
+            BindingCache::Clear();
             DestroyUploadBuffer(buf);
         }
 

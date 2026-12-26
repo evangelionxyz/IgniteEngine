@@ -924,6 +924,377 @@ namespace ignite
         {
             pool->EndGraphCompilation();
         }
+
+        // Compute 4-phase single-fork / single-join async compute schedule
+        for (auto &pass : m_Passes)
+        {
+            pass.phase = RGExecutionPhase::PreAsyncGraphics;
+        }
+        m_Stats.asyncComputeWaves = 0u;
+
+        if (m_Stats.asyncComputePasses > 0u)
+        {
+            const uint32_t n = static_cast<uint32_t>(m_Passes.size());
+            std::vector<std::vector<uint32_t>> consumers(n);
+            for (uint32_t p = 0u; p < n; ++p)
+            {
+                if (m_Passes[p].culled) continue;
+                for (uint32_t prod : m_Passes[p].producers)
+                {
+                    if (prod < n && !m_Passes[prod].culled)
+                        consumers[prod].push_back(p);
+                }
+            }
+
+            // First mark transitive dependents of async passes (forward order since topologically sorted)
+            std::vector<bool> dependsOnAsync(n, false);
+            std::vector<bool> hasNonAsyncAfterAsyncProd(n, false);
+            uint32_t firstAsyncOrigIdx = std::numeric_limits<uint32_t>::max();
+            for (uint32_t p = 0u; p < n; ++p)
+            {
+                if (m_Passes[p].culled) continue;
+                for (uint32_t prod : m_Passes[p].producers)
+                {
+                    if (prod >= n || m_Passes[prod].culled) continue;
+                    if (m_Passes[prod].useAsyncCompute || dependsOnAsync[prod])
+                        dependsOnAsync[p] = true;
+                    if (!m_Passes[prod].useAsyncCompute && dependsOnAsync[prod])
+                        hasNonAsyncAfterAsyncProd[p] = true;
+                }
+                // Keep a single async wave: demote an async pass if it waits on a non-async pass downstream of async.
+                if (m_Passes[p].useAsyncCompute && hasNonAsyncAfterAsyncProd[p])
+                {
+                    m_Passes[p].useAsyncCompute = false;
+                }
+                if (m_Passes[p].useAsyncCompute && m_Passes[p].originalIndex < firstAsyncOrigIdx)
+                {
+                    firstAsyncOrigIdx = m_Passes[p].originalIndex;
+                }
+            }
+
+            // Mark transitive producers of async passes (backward order)
+            std::vector<bool> feedsAsync(n, false);
+            for (uint32_t idx = n; idx > 0u; --idx)
+            {
+                const uint32_t p = idx - 1u;
+                if (m_Passes[p].culled) continue;
+                if (m_Passes[p].useAsyncCompute || feedsAsync[p])
+                {
+                    for (uint32_t prod : m_Passes[p].producers)
+                    {
+                        if (prod < n && !m_Passes[prod].culled)
+                            feedsAsync[prod] = true;
+                    }
+                }
+            }
+
+            // Initial phase assignment
+            uint32_t asyncCount = 0u;
+            for (uint32_t p = 0u; p < n; ++p)
+            {
+                if (m_Passes[p].culled) continue;
+                if (m_Passes[p].useAsyncCompute)
+                {
+                    m_Passes[p].phase = RGExecutionPhase::AsyncCompute;
+                    ++asyncCount;
+                }
+                else if (dependsOnAsync[p])
+                {
+                    m_Passes[p].phase = RGExecutionPhase::PostAsyncGraphics;
+                }
+                else if (feedsAsync[p])
+                {
+                    m_Passes[p].phase = RGExecutionPhase::PreAsyncGraphics;
+                }
+                else if (m_Passes[p].hasSideEffects && m_Passes[p].originalIndex < firstAsyncOrigIdx)
+                {
+                    m_Passes[p].phase = RGExecutionPhase::PreAsyncGraphics;
+                }
+                else
+                {
+                    m_Passes[p].phase = RGExecutionPhase::OverlappedGraphics;
+                }
+            }
+
+            // Detect WAR/WAW conflicts between AsyncCompute and OverlappedGraphics
+            std::unordered_set<uint32_t> asyncReadTex, asyncWriteTex;
+            std::unordered_set<uint32_t> asyncReadBuf, asyncWriteBuf;
+            for (uint32_t p = 0u; p < n; ++p)
+            {
+                if (m_Passes[p].culled || m_Passes[p].phase != RGExecutionPhase::AsyncCompute) continue;
+                for (const auto &acc : m_Passes[p].textureAccesses)
+                {
+                    if (!acc.handle.IsValid()) continue;
+                    if (acc.isWrite) asyncWriteTex.insert(acc.handle.index);
+                    else asyncReadTex.insert(acc.handle.index);
+                }
+                for (const auto &acc : m_Passes[p].bufferAccesses)
+                {
+                    if (!acc.handle.IsValid()) continue;
+                    if (acc.isWrite) asyncWriteBuf.insert(acc.handle.index);
+                    else asyncReadBuf.insert(acc.handle.index);
+                }
+            }
+
+            std::queue<uint32_t> demoteQ;
+            for (uint32_t p = 0u; p < n; ++p)
+            {
+                if (m_Passes[p].culled || m_Passes[p].phase != RGExecutionPhase::OverlappedGraphics) continue;
+                bool conflict = false;
+                for (const auto &acc : m_Passes[p].textureAccesses)
+                {
+                    if (!acc.handle.IsValid()) continue;
+                    if (asyncWriteTex.contains(acc.handle.index) || (acc.isWrite && asyncReadTex.contains(acc.handle.index)))
+                    {
+                        conflict = true;
+                        break;
+                    }
+                }
+                if (!conflict)
+                {
+                    for (const auto &acc : m_Passes[p].bufferAccesses)
+                    {
+                        if (!acc.handle.IsValid()) continue;
+                        if (asyncWriteBuf.contains(acc.handle.index) || (acc.isWrite && asyncReadBuf.contains(acc.handle.index)))
+                        {
+                            conflict = true;
+                            break;
+                        }
+                    }
+                }
+                if (conflict)
+                {
+                    m_Passes[p].phase = RGExecutionPhase::PostAsyncGraphics;
+                    demoteQ.push(p);
+                }
+            }
+            while (!demoteQ.empty())
+            {
+                const uint32_t cur = demoteQ.front();
+                demoteQ.pop();
+                for (uint32_t cons : consumers[cur])
+                {
+                    if (!m_Passes[cons].culled && m_Passes[cons].phase == RGExecutionPhase::OverlappedGraphics)
+                    {
+                        m_Passes[cons].phase = RGExecutionPhase::PostAsyncGraphics;
+                        demoteQ.push(cons);
+                    }
+                }
+            }
+
+            m_Stats.asyncComputePasses = asyncCount;
+            m_Stats.asyncComputeWaves = asyncCount > 0u ? 1u : 0u;
+        }
+    }
+
+    void RenderGraph::ExecuteWithAsyncCompute(
+        nri::CommandBuffer *preGraphicsCmd,
+        nri::CommandBuffer *computeCmd,
+        nri::CommandBuffer *overlapGraphicsCmd,
+        nri::CommandBuffer *postGraphicsCmd,
+        const std::function<void()> &submitPreAndFork,
+        const std::function<void()> &submitCompute,
+        const std::function<void()> &submitOverlap,
+        GPUTimer *gpuTimer)
+    {
+        IGN_PROFILE_FUNCTION();
+
+        if (!m_Compiled)
+            Compile(nullptr);
+
+        DeviceManager *dm = DeviceManager::GetInstance();
+        const bool hasNri = (dm != nullptr && dm->GetDevice() != nullptr);
+        RGPassResources resources(*this);
+        std::vector<nri::TextureBarrierDesc> texBarriers;
+        std::vector<nri::BufferBarrierDesc> bufBarriers;
+        texBarriers.reserve(16);
+        bufBarriers.reserve(8);
+
+        auto maskComputeStages = [](nri::StageBits s) -> nri::StageBits
+        {
+            return (s == nri::StageBits::NONE) ? nri::StageBits::NONE : nri::StageBits::COMPUTE_SHADER;
+        };
+
+        auto emitPass = [&](const PassNode &pass, nri::CommandBuffer *cmd, bool computeOnly, GPUTimer *timer)
+        {
+            const bool hasCmdAndNri = (cmd != nullptr && hasNri);
+            texBarriers.clear();
+            bufBarriers.clear();
+
+            for (const auto &acc : pass.textureAccesses)
+            {
+                if (!acc.manageBarrier || !acc.handle.IsValid() || acc.handle.index >= m_Textures.size())
+                    continue;
+                const Ref<Texture> &tex = m_Textures[acc.handle.index].texture;
+                if (!tex) continue;
+
+                const nri::Layout curLayout = tex->GetCurrentLayout();
+                const nri::AccessBits curAccess = tex->GetCurrentAccess();
+                const nri::StageBits curStages = tex->GetCurrentStages();
+                const nri::StageBits dstStages = computeOnly ? maskComputeStages(acc.stages) : acc.stages;
+
+                const bool layoutDiffers = curLayout != acc.layout;
+                const bool accessInsufficient = (curAccess | acc.access) != curAccess;
+                const bool hazardWrite = acc.isWrite || IsWriteAccess(curAccess);
+
+                if (layoutDiffers || accessInsufficient || hazardWrite)
+                {
+                    ++m_Stats.barriersEmitted;
+                    if (hasCmdAndNri && tex->GetHandle())
+                    {
+                        nri::TextureBarrierDesc b{};
+                        b.texture = tex->GetHandle();
+                        if (curLayout == nri::Layout::UNDEFINED)
+                        {
+                            b.before = { nri::AccessBits::NONE, nri::Layout::UNDEFINED, nri::StageBits::NONE };
+                        }
+                        else
+                        {
+                            nri::StageBits srcStages = computeOnly ? maskComputeStages(curStages) : curStages;
+                            if (!computeOnly && curLayout == nri::Layout::PRESENT && srcStages == nri::StageBits::NONE)
+                                srcStages = nri::StageBits::COLOR_ATTACHMENT;
+                            b.before = { curAccess, curLayout, srcStages };
+                        }
+                        b.after = { acc.access, acc.layout, dstStages };
+                        b.mipOffset = 0;
+                        b.mipNum = nri::REMAINING;
+                        b.layerOffset = 0;
+                        b.layerNum = nri::REMAINING;
+                        b.planes = GetTexturePlanes(tex->GetFormat());
+                        texBarriers.push_back(b);
+                    }
+                    tex->SetCurrentState(acc.layout, acc.access, dstStages);
+                }
+            }
+
+            for (const auto &acc : pass.bufferAccesses)
+            {
+                if (!acc.handle.IsValid() || acc.handle.index >= m_Buffers.size())
+                    continue;
+                auto &bufNode = m_Buffers[acc.handle.index];
+                if (!bufNode.buffer) continue;
+
+                const nri::StageBits dstStages = computeOnly ? maskComputeStages(acc.stages) : acc.stages;
+                const bool accessInsufficient = (bufNode.currentAccess | acc.access) != bufNode.currentAccess;
+                const bool hazardWrite = acc.isWrite || IsWriteAccess(bufNode.currentAccess);
+                if (accessInsufficient || hazardWrite)
+                {
+                    ++m_Stats.barriersEmitted;
+                    if (hasCmdAndNri)
+                    {
+                        nri::BufferBarrierDesc b{};
+                        b.buffer = bufNode.buffer;
+                        b.before = { bufNode.currentAccess, computeOnly ? maskComputeStages(bufNode.currentStages) : bufNode.currentStages };
+                        b.after = { acc.access, dstStages };
+                        bufBarriers.push_back(b);
+                    }
+                    bufNode.currentAccess = acc.access;
+                    bufNode.currentStages = dstStages;
+                }
+            }
+
+            if (hasCmdAndNri && (!texBarriers.empty() || !bufBarriers.empty()))
+            {
+                nri::BarrierDesc bd{};
+                bd.textures = texBarriers.empty() ? nullptr : texBarriers.data();
+                bd.textureNum = static_cast<uint32_t>(texBarriers.size());
+                bd.buffers = bufBarriers.empty() ? nullptr : bufBarriers.data();
+                bd.bufferNum = static_cast<uint32_t>(bufBarriers.size());
+                dm->GetCoreInterface().CmdBarrier(*cmd, bd);
+            }
+
+            if (pass.execute)
+            {
+                if (hasCmdAndNri && timer && pass.timerZone)
+                {
+                    const uint32_t zone = timer->BeginZone(cmd, pass.timerZone);
+                    pass.execute(cmd, resources);
+                    timer->EndZone(cmd, zone);
+                }
+                else
+                {
+                    pass.execute(cmd, resources);
+                }
+            }
+        };
+
+        // Phase 0: PreAsyncGraphics
+        for (const auto &pass : m_Passes)
+        {
+            if (!pass.culled && pass.phase == RGExecutionPhase::PreAsyncGraphics)
+                emitPass(pass, preGraphicsCmd, false, gpuTimer);
+        }
+
+        // Pre-transition any texture read by AsyncCompute into SHADER_RESOURCE on the Graphics Queue
+        // so the compute-only queue never executes graphics-stage barriers.
+        if (hasNri && preGraphicsCmd)
+        {
+            texBarriers.clear();
+            for (const auto &pass : m_Passes)
+            {
+                if (pass.culled || pass.phase != RGExecutionPhase::AsyncCompute) continue;
+                for (const auto &acc : pass.textureAccesses)
+                {
+                    if (acc.isWrite || !acc.handle.IsValid() || acc.handle.index >= m_Textures.size())
+                        continue;
+                    const Ref<Texture> &tex = m_Textures[acc.handle.index].texture;
+                    if (!tex || !tex->GetHandle()) continue;
+                    const nri::Layout curLayout = tex->GetCurrentLayout();
+                    if (curLayout == nri::Layout::UNDEFINED) continue;
+                    if (curLayout != nri::Layout::SHADER_RESOURCE || (tex->GetCurrentStages() & nri::StageBits::COMPUTE_SHADER) == 0)
+                    {
+                        nri::TextureBarrierDesc b{};
+                        b.texture = tex->GetHandle();
+                        b.before = { tex->GetCurrentAccess(), curLayout, tex->GetCurrentStages() };
+                        b.after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE,
+                            nri::StageBits::COMPUTE_SHADER | nri::StageBits::FRAGMENT_SHADER };
+                        b.mipNum = nri::REMAINING;
+                        b.layerNum = nri::REMAINING;
+                        b.planes = GetTexturePlanes(tex->GetFormat());
+                        texBarriers.push_back(b);
+                        tex->SetCurrentState(b.after.layout, b.after.access, b.after.stages);
+                        ++m_Stats.barriersEmitted;
+                    }
+                }
+            }
+            if (!texBarriers.empty())
+            {
+                nri::BarrierDesc bd{};
+                bd.textures = texBarriers.data();
+                bd.textureNum = static_cast<uint32_t>(texBarriers.size());
+                dm->GetCoreInterface().CmdBarrier(*preGraphicsCmd, bd);
+            }
+        }
+
+        if (submitPreAndFork)
+            submitPreAndFork();
+
+        // Phase 1: AsyncCompute (no gpuTimer on compute queue to avoid cross-queue query pool races)
+        for (const auto &pass : m_Passes)
+        {
+            if (!pass.culled && pass.phase == RGExecutionPhase::AsyncCompute)
+                emitPass(pass, computeCmd, true, nullptr);
+        }
+        if (submitCompute)
+            submitCompute();
+
+        // Phase 2: OverlappedGraphics
+        for (const auto &pass : m_Passes)
+        {
+            if (!pass.culled && pass.phase == RGExecutionPhase::OverlappedGraphics)
+                emitPass(pass, overlapGraphicsCmd, false, gpuTimer);
+        }
+        if (submitOverlap)
+            submitOverlap();
+
+        // Phase 3: PostAsyncGraphics
+        for (const auto &pass : m_Passes)
+        {
+            if (!pass.culled && pass.phase == RGExecutionPhase::PostAsyncGraphics)
+                emitPass(pass, postGraphicsCmd, false, gpuTimer);
+        }
+
+        m_Stats.barrierCount = m_Stats.barriersEmitted;
     }
 
     void RenderGraph::Execute(nri::CommandBuffer *cmd, GPUTimer *gpuTimer)
@@ -1062,6 +1433,16 @@ namespace ignite
                 return pass.culled;
         }
         return true;
+    }
+
+    RGExecutionPhase RenderGraph::GetPassPhase(uint32_t passIndex) const
+    {
+        for (const auto &pass : m_Passes)
+        {
+            if (pass.originalIndex == passIndex)
+                return pass.phase;
+        }
+        return RGExecutionPhase::PreAsyncGraphics;
     }
 
     Ref<Texture> RenderGraph::GetTexture(RGTextureHandle handle) const

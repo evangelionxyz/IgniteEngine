@@ -573,9 +573,11 @@ namespace ignite
         if (!m_GPUSceneBuffer)
             m_GPUSceneBuffer = CreateRef<GPUSceneBuffer>();
         if (!m_SurfaceCacheAtlas)
-            m_SurfaceCacheAtlas = CreateRef<SurfaceCacheAtlas>(SurfaceCacheAtlas::kDefaultAtlasSize);
+            m_SurfaceCacheAtlas = CreateRef<SurfaceCacheAtlas>(sceneRenderSettings.scgiAtlasSize);
+        if (!m_SurfaceCacheLighting)
+            m_SurfaceCacheLighting = CreateRef<SurfaceCacheLighting>();
         if (!m_GlobalSDFClipmap)
-            m_GlobalSDFClipmap = CreateRef<GlobalSDFClipmap>();
+            m_GlobalSDFClipmap = CreateRef<GlobalSDFClipmap>(sceneRenderSettings.scgiActiveCascades);
 
         auto *dm = DeviceManager::GetInstance();
         if (!dm || !dm->GetDevice())
@@ -631,7 +633,7 @@ namespace ignite
 
         if (!m_SCGIDebugCB)
         {
-            m_SCGIDebugCB = ConstantBuffer::Create(512, true, 1, "[SCGI DebugView CB]");
+            m_SCGIDebugCB = ConstantBuffer::Create(640, true, 1, "[SCGI DebugView CB]");
         }
     }
 
@@ -666,11 +668,12 @@ namespace ignite
         m_SCGIDebugCB.reset();
         m_SCGIDebugShader.reset();
         m_GlobalSDFClipmap.reset();
+        m_SurfaceCacheLighting.reset();
         m_SurfaceCacheAtlas.reset();
         m_GPUSceneBuffer.reset();
     }
 
-    void SceneRenderer::RunSCGIDebugView(nri::CommandBuffer *cmd, ICamera *camera, const Ref<Texture> &outTexture, uint32_t frameSlot)
+    void SceneRenderer::RunSCGIDebugView(nri::CommandBuffer *cmd, ICamera *camera, CameraRenderTarget *target, const Ref<Texture> &outTexture, uint32_t frameSlot)
     {
         if (!cmd || !camera || !outTexture || !outTexture->GetHandle()
             || !m_SCGIDebugPipeline || !m_SCGIDebugPipelineLayout || !m_SCGIDebugCB
@@ -687,6 +690,8 @@ namespace ignite
             glm::vec4 cameraPosAndMode{ 0.0f };
             glm::uvec4 outputSizeAndAtlas{ 0u };
             glm::uvec4 atlasExtra{ 0u };
+            glm::uvec4 probeAtlasInfo{ 0u };
+            glm::uvec4 probeOctAndScale{ 0u };
             GlobalSDFParamsGPU sdf{};
             GPUTerrainSDFDesc terrain{};
         };
@@ -702,11 +707,32 @@ namespace ignite
             outW, outH,
             m_SurfaceCacheAtlas->GetAlbedoAtlas() ? m_SurfaceCacheAtlas->GetAlbedoAtlas()->GetBindlessIndex() : 0u,
             m_SurfaceCacheAtlas->GetNormalAtlas() ? m_SurfaceCacheAtlas->GetNormalAtlas()->GetBindlessIndex() : 0u);
+
+        const ScreenProbeGI *sp = (target && target->screenProbeGI && target->screenProbeGI->IsInitialized()) ? target->screenProbeGI.get() : nullptr;
+        const Ref<Texture> scgiDiff = sp ? sp->GetDiffuseOutput() : nullptr;
+        const Ref<Texture> probeRad = sp ? sp->GetProbeRadianceAtlas() : nullptr;
+
         cb.atlasExtra = glm::uvec4(
             m_SurfaceCacheAtlas->GetEmissiveAtlas() ? m_SurfaceCacheAtlas->GetEmissiveAtlas()->GetBindlessIndex() : 0u,
             m_SurfaceCacheAtlas->GetDepthAtlas() ? m_SurfaceCacheAtlas->GetDepthAtlas()->GetBindlessIndex() : 0u,
             m_SurfaceCacheAtlas->GetFinalRadianceAtlas() ? m_SurfaceCacheAtlas->GetFinalRadianceAtlas()->GetBindlessIndex() : 0u,
-            0u);
+            scgiDiff ? scgiDiff->GetBindlessIndex() : 0u);
+        if (sp)
+        {
+            cb.probeAtlasInfo = glm::uvec4(
+                probeRad ? probeRad->GetBindlessIndex() : 0u,
+                sp->GetProbeGridW(),
+                sp->GetProbeGridH(),
+                sp->GetConfig().tileSize);
+            float intensity = sceneRenderSettings.scgiIntensity;
+            uint32_t intensityBits = 0u;
+            std::memcpy(&intensityBits, &intensity, sizeof(intensityBits));
+            cb.probeOctAndScale = glm::uvec4(
+                sp->GetConfig().octWidth,
+                sp->GetConfig().octHeight,
+                intensityBits,
+                probeRad ? 1u : 0u);
+        }
         cb.sdf = m_GlobalSDFClipmap->GetParamsGPU();
         cb.terrain = m_GPUSceneBuffer->GetTerrainDesc();
         m_SCGIDebugCB->SetData(&cb, sizeof(cb));
