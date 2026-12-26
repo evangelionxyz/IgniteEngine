@@ -24,6 +24,7 @@
 #include "ignite/graphics/objects/material.hpp"
 #include "ignite/graphics/objects/mesh.hpp"
 #include "ignite/physics/3d/physics_3d.hpp"
+#include "ignite/core/input/input_system.hpp"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -954,3 +955,137 @@ TEST(TacticalGymBuilder, DISABLED_BuildTacticalBotGymAssetsAndScene)
     Project::CloseActive();
     project.reset();
 }
+
+namespace
+{
+    void AppendBoxMesh(
+        std::vector<glm::vec3> &verts,
+        std::vector<uint32_t> &indices,
+        const glm::vec3 &center,
+        const glm::vec3 &halfExtents,
+        const glm::quat &rot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f))
+    {
+        const uint32_t base = static_cast<uint32_t>(verts.size());
+        const glm::vec3 local[8] = {
+            { -halfExtents.x, -halfExtents.y, -halfExtents.z },
+            {  halfExtents.x, -halfExtents.y, -halfExtents.z },
+            {  halfExtents.x,  halfExtents.y, -halfExtents.z },
+            { -halfExtents.x,  halfExtents.y, -halfExtents.z },
+            { -halfExtents.x, -halfExtents.y,  halfExtents.z },
+            {  halfExtents.x, -halfExtents.y,  halfExtents.z },
+            {  halfExtents.x,  halfExtents.y,  halfExtents.z },
+            { -halfExtents.x,  halfExtents.y,  halfExtents.z },
+        };
+        for (const auto &v : local)
+            verts.push_back(center + rot * v);
+
+        // Outward-facing CCW triangles (right-handed Y-up)
+        static constexpr uint32_t kFaces[12][3] = {
+            { 3, 6, 2 }, { 3, 7, 6 }, // +Y top
+            { 0, 1, 5 }, { 0, 5, 4 }, // -Y bottom
+            { 4, 5, 6 }, { 4, 6, 7 }, // +Z
+            { 0, 2, 1 }, { 0, 3, 2 }, // -Z
+            { 1, 2, 6 }, { 1, 6, 5 }, // +X
+            { 0, 4, 7 }, { 0, 7, 3 }, // -X
+        };
+        for (const auto &f : kFaces)
+        {
+            indices.push_back(base + f[0]);
+            indices.push_back(base + f[1]);
+            indices.push_back(base + f[2]);
+        }
+    }
+}
+
+TEST(NavMeshRampAndStairsTests, ThinRampConnectsFloorToPlatform)
+{
+    std::vector<glm::vec3> verts;
+    std::vector<uint32_t> indices;
+
+    // Ground slab
+    AppendBoxMesh(verts, indices, { 0.0f, -0.25f, 0.0f }, { 12.0f, 0.25f, 8.0f });
+    // Thin 18-degree tilted ramp (0.30m thick) rising from floor to y=2.0
+    const glm::quat rampRot = glm::angleAxis(glm::radians(18.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    AppendBoxMesh(verts, indices, { 0.0f, 0.90f, 0.0f }, { 3.5f, 0.15f, 2.0f }, rampRot);
+    // Elevated landing platform at ramp top
+    AppendBoxMesh(verts, indices, { 5.0f, 1.0f, 0.0f }, { 2.5f, 1.0f, 2.5f });
+
+    NavBuildSettings settings;
+    settings.cellSize = 0.5f;
+    settings.agentRadius = 0.35f;
+    settings.agentHeight = 2.0f;
+    settings.maxSlopeDegrees = 42.0f;
+    settings.maxStepHeight = 0.55f;
+    settings.boundsMin = { -12.0f, -2.0f, -8.0f };
+    settings.boundsMax = {  12.0f,  6.0f,  8.0f };
+
+    NavMesh nav;
+    ASSERT_TRUE(nav.BuildFromGeometry(verts, indices, settings));
+
+    std::vector<glm::vec3> path;
+    EXPECT_TRUE(nav.FindPath({ -6.0f, 0.0f, 0.0f }, { 5.5f, 2.0f, 0.0f }, path));
+    EXPECT_GE(path.size(), 2u);
+}
+
+TEST(NavMeshRampAndStairsTests, StaircaseAndOverhangsRespectHeadroom)
+{
+    std::vector<glm::vec3> verts;
+    std::vector<uint32_t> indices;
+
+    // Ground slab
+    AppendBoxMesh(verts, indices, { 0.0f, -0.25f, 0.0f }, { 12.0f, 0.25f, 10.0f });
+    // 6-step staircase (0.22m rise, 0.8m tread) leading up to landing
+    for (int i = 0; i < 6; ++i)
+    {
+        const float topY = 0.22f * static_cast<float>(i + 1);
+        const float cx = -2.0f + 0.8f * static_cast<float>(i);
+        AppendBoxMesh(verts, indices, { cx, topY * 0.5f, 0.0f }, { 0.42f, topY * 0.5f, 2.0f });
+    }
+    AppendBoxMesh(verts, indices, { 4.4f, 0.66f, 0.0f }, { 2.4f, 0.66f, 2.5f });
+
+    // High ceiling soffit (3.2m clearance > agentHeight 2.0m) above x=-6, z=4 -> should stay walkable
+    const auto appendCeilingQuad = [&](float cx, float y, float cz, float hx, float hz)
+    {
+        const uint32_t b = static_cast<uint32_t>(verts.size());
+        verts.push_back({ cx - hx, y, cz - hz });
+        verts.push_back({ cx + hx, y, cz - hz });
+        verts.push_back({ cx + hx, y, cz + hz });
+        verts.push_back({ cx - hx, y, cz + hz });
+        // Downward-facing (-Y) normal
+        indices.push_back(b + 0); indices.push_back(b + 1); indices.push_back(b + 2);
+        indices.push_back(b + 0); indices.push_back(b + 2); indices.push_back(b + 3);
+    };
+    appendCeilingQuad(-6.0f, 3.2f, 4.0f, 1.5f, 1.5f);
+    // Low overhang (1.0m clearance < agentHeight 2.0m) above x=-6, z=-4 -> should block
+    appendCeilingQuad(-6.0f, 1.0f, -4.0f, 1.5f, 1.5f);
+
+    NavBuildSettings settings;
+    settings.cellSize = 0.5f;
+    settings.agentRadius = 0.35f;
+    settings.agentHeight = 2.0f;
+    settings.maxSlopeDegrees = 42.0f;
+    settings.maxStepHeight = 0.55f;
+    settings.boundsMin = { -12.0f, -2.0f, -10.0f };
+    settings.boundsMax = {  12.0f,  6.0f,  10.0f };
+
+    NavMesh nav;
+    ASSERT_TRUE(nav.BuildFromGeometry(verts, indices, settings));
+
+    std::vector<glm::vec3> path;
+    EXPECT_TRUE(nav.FindPath({ -6.0f, 0.0f, 0.0f }, { 4.5f, 1.32f, 0.0f }, path));
+
+    float h = 0.0f;
+    EXPECT_TRUE(nav.IsPointWalkable({ -6.0f, 0.0f, 4.0f }, h));
+    EXPECT_FALSE(nav.IsPointWalkable({ -6.0f, 0.0f, -4.0f }, h));
+}
+
+TEST(InputGameplayGateTests, DisablingGameplayInputGatesStateWithoutClearing)
+{
+    InputSystem::SetGameplayInputEnabled(true);
+    EXPECT_TRUE(InputSystem::IsGameplayInputEnabled());
+    InputSystem::SetGameplayInputEnabled(false);
+    EXPECT_FALSE(InputSystem::IsGameplayInputEnabled());
+    InputSystem::SetGameplayInputEnabled(true);
+    EXPECT_TRUE(InputSystem::IsGameplayInputEnabled());
+}
+

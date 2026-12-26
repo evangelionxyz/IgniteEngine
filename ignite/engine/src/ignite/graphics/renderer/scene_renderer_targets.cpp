@@ -148,7 +148,9 @@ namespace ignite
             target->prevSceneColor.reset();
             target->prevSceneColorValid = false;
             target->ssrHistoryValid = false;
-            target->taaHistoryValid = false;
+            target->prevViewProjValid = false;
+            if (target->volumetricClouds)
+                target->volumetricClouds->OnResize(width, height);
 
             if (target->debugRT)
             {
@@ -228,6 +230,12 @@ namespace ignite
 
     void SceneRenderer::EnsureDebugRT(Ref<CameraRenderTarget> target, uint32_t renderWidth, uint32_t renderHeight)
     {
+        Ref<Texture> sharedDepth = nullptr;
+        if (target->sceneRT && target->msaaSampleCount == 1)
+            sharedDepth = target->sceneRT->GetDepthAttachment();
+        else if (target->depthPrepassRT && target->depthPrepassRT->GetDepthAttachment())
+            sharedDepth = target->depthPrepassRT->GetDepthAttachment();
+
         if (!target->debugRT)
         {
             RenderTargetCreateInfo createInfo = {};
@@ -239,12 +247,13 @@ namespace ignite
                 FramebufferAttachments{ "[Scene DebugObjectIDAttachment]", nri::Format::R32_UINT, nri::Layout::COLOR_ATTACHMENT },
                 FramebufferAttachments{ "[Scene DepthAttachment]", nri::Format::D32_SFLOAT_S8_UINT, nri::Layout::DEPTH_STENCIL_ATTACHMENT }
             };
-            createInfo.depthAttachmentOverride = (target->sceneRT && target->msaaSampleCount == 1) ? target->sceneRT->GetDepthAttachment() : nullptr;
+            createInfo.depthAttachmentOverride = sharedDepth;
             target->debugRT = RenderTarget::Create(createInfo, "[Scene Renderer] Debug RT");
         }
-        else if (target->debugRT->GetWidth() != renderWidth || target->debugRT->GetHeight() != renderHeight)
+        else if (target->debugRT->GetWidth() != renderWidth || target->debugRT->GetHeight() != renderHeight
+            || target->debugRT->GetCreateInfo().depthAttachmentOverride != sharedDepth)
         {
-            target->debugRT->GetCreateInfo().depthAttachmentOverride = (target->sceneRT && target->msaaSampleCount == 1) ? target->sceneRT->GetDepthAttachment() : nullptr;
+            target->debugRT->GetCreateInfo().depthAttachmentOverride = sharedDepth;
             target->debugRT->Resize(renderWidth, renderHeight);
         }
     }

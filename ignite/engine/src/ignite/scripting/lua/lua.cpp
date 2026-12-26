@@ -1615,22 +1615,6 @@ namespace ignite::lua
             return 1;
         }
 
-        int LuaScenePopGymAction(lua_State *state)
-        {
-            Scene *scene = GetSceneUpvalue(state);
-            if (!scene)
-            {
-                lua_pushnil(state);
-                return 1;
-            }
-            const std::string action = scene->PopGymAction();
-            if (action.empty())
-                lua_pushnil(state);
-            else
-                lua_pushstring(state, action.c_str());
-            return 1;
-        }
-
         int ParticleSetPreset(lua_State *state)
         {
             auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
@@ -2170,6 +2154,11 @@ namespace ignite::lua
 
         int LuaInputGetMouseDelta(lua_State *state)
         {
+            if (!InputSystem::IsGameplayInputEnabled())
+            {
+                PushVector(state, glm::vec2(0.0f));
+                return 1;
+            }
             PushVector(state, InputSystem::GetMouseDelta());
             return 1;
         }
@@ -2410,6 +2399,38 @@ namespace ignite::lua
             {
                 canvas->MarkRmlDirty();
                 GameUISystem::TriggerHotReload();
+            }
+            return 0;
+        }
+
+        int WidgetOnClick(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const char *id = luaL_checkstring(state, 2);
+            luaL_checktype(state, 3, LUA_TFUNCTION);
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (Ref<WidgetCanvas> canvas = FindLuaRmlCanvasForElement(GetLuaWidgetCanvas(ref->scene, entity), id))
+            {
+                lua_pushvalue(state, 3);
+                const int fnRef = luaL_ref(state, LUA_REGISTRYINDEX);
+                canvas->SetRmlEventCallback(id, WidgetDomEventType::Click, [state, fnRef]()
+                {
+                    if (!state)
+                        return;
+                    lua_rawgeti(state, LUA_REGISTRYINDEX, fnRef);
+                    if (lua_isfunction(state, -1))
+                    {
+                        if (lua_pcall(state, 0, 0, 0) != LUA_OK)
+                        {
+                            LOG_ERROR("[Lua] Widget on_click error: {}", LuaErrorMessage(state));
+                            lua_pop(state, 1);
+                        }
+                    }
+                    else
+                    {
+                        lua_pop(state, 1);
+                    }
+                });
             }
             return 0;
         }
@@ -3294,6 +3315,7 @@ namespace ignite::lua
             if (strcmp(key, "set_inner_rml") == 0) { lua_pushcfunction(state, WidgetSetInnerRml); return 1; }
             if (strcmp(key, "set_attribute") == 0) { lua_pushcfunction(state, WidgetSetAttribute); return 1; }
             if (strcmp(key, "reload_rml") == 0) { lua_pushcfunction(state, WidgetReloadRml); return 1; }
+            if (strcmp(key, "on_click") == 0) { lua_pushcfunction(state, WidgetOnClick); return 1; }
             break;
         }
         case ComponentType::NetworkIdentity:
@@ -3997,6 +4019,11 @@ namespace ignite::lua
     int LuaInputIsKeyPressed(lua_State *state)
     {
         const int key = static_cast<int>(luaL_checkinteger(state, 1));
+        if (!InputSystem::IsGameplayInputEnabled())
+        {
+            lua_pushboolean(state, false);
+            return 1;
+        }
         lua_pushboolean(state, InputSystem::IsKeyPressed(static_cast<KeyCode>(key)));
         return 1;
     }
@@ -4004,6 +4031,11 @@ namespace ignite::lua
     int LuaInputIsMouseButtonPressed(lua_State *state)
     {
         const int button = static_cast<int>(luaL_checkinteger(state, 1));
+        if (!InputSystem::IsGameplayInputEnabled())
+        {
+            lua_pushboolean(state, false);
+            return 1;
+        }
         lua_pushboolean(state, InputSystem::IsMouseButtonPressed(static_cast<MouseCode>(button)));
         return 1;
     }
@@ -4011,12 +4043,22 @@ namespace ignite::lua
     int LuaInputIsActionPressed(lua_State *state)
     {
         const char *action = luaL_checkstring(state, 1);
+        if (!InputSystem::IsGameplayInputEnabled())
+        {
+            lua_pushboolean(state, false);
+            return 1;
+        }
         lua_pushboolean(state, InputSystem::IsActionPressed(action));
         return 1;
     }
 
     int LuaInputGetMousePosition(lua_State *state)
     {
+        if (InputSystem::IsGameplayMousePositionEnabled())
+        {
+            PushVector(state, InputSystem::GetGameplayMousePosition());
+            return 1;
+        }
         const glm::ivec2 pos = InputSystem::GetMousePosition();
         PushVector(state, glm::vec2(static_cast<float>(pos.x), static_cast<float>(pos.y)));
         return 1;
@@ -5223,7 +5265,6 @@ namespace ignite::lua
         RegisterSceneClosure(state, scene, "GetTime", LuaSceneGetTime);
         RegisterSceneClosure(state, scene, "SetTimeScale", LuaSceneSetTimeScale);
         RegisterSceneClosure(state, scene, "GetTimeScale", LuaSceneGetTimeScale);
-        RegisterSceneClosure(state, scene, "PopGymAction", LuaScenePopGymAction);
         RegisterSceneClosure(state, scene, "IsPlaying", LuaSceneIsPlaying);
         RegisterSceneClosure(state, scene, "IsSimulating", LuaSceneIsSimulating);
         RegisterSceneClosure(state, scene, "IsPaused", LuaSceneIsPaused);

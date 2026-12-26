@@ -288,7 +288,6 @@ IGN_API bool Ignite_AIDebug_GetFlags(IgniteAIDebugFlags *outFlags);
 IGN_API bool Ignite_AIDebug_SetFlags(const IgniteAIDebugFlags *flags);
 IGN_API float Ignite_Scene_GetTimeScale();
 IGN_API bool Ignite_Scene_SetTimeScale(float scale);
-IGN_API bool Ignite_Gym_TriggerAction(const char *actionName);
 IGN_API bool Ignite_GameSettings_Load();
 IGN_API bool Ignite_GameSettings_Save();
 
@@ -406,6 +405,12 @@ IGN_API void     Ignite_Input_InjectMouseDelta(float dx, float dy);
 IGN_API void     Ignite_Input_SetRelativeDragActive(bool active);
 IGN_API void     Ignite_Input_InjectMouseScroll(float xOffset, float yOffset);
 IGN_API void     Ignite_Input_ResetMouseTracking();
+/// Controls whether gameplay scripts (Lua/C#) and in-game UI accept live input.
+/// Default is true for standalone runtime; the Editor sets this true only when Game Viewport is focused in Play/Simulate.
+IGN_API void     Ignite_Input_SetGameplayInputEnabled(bool enabled);
+IGN_API bool     Ignite_Input_IsGameplayInputEnabled();
+/// Triggers an immediate RmlUI hot-reload pass across active documents.
+IGN_API void     Ignite_UI_TriggerHotReload();
 
 // ======================================
 // Editor Undo/Redo & Window Settings API
@@ -462,6 +467,9 @@ IGN_API void        Ignite_GameViewport_SetActive(bool active);
 IGN_API void        Ignite_GameViewport_Resize(uint32_t width, uint32_t height);
 IGN_API void        Ignite_GameViewport_ResizeCamera(uint32_t width, uint32_t height);
 IGN_API bool        Ignite_GameViewport_GetSharedSurfaceInfo(IgniteSharedSurfaceInfo *outInfo);
+IGN_API void        Ignite_GameViewport_InjectMouseMove(float x, float y, bool hovered);
+IGN_API bool        Ignite_GameViewport_InjectMouseButton(int button, bool isDown, float x, float y);
+IGN_API bool        Ignite_GameViewport_InjectMouseWheel(float dx, float dy);
 
 // ======================================
 // M4 Render Settings, Scalability, Shaders & GI Extensions

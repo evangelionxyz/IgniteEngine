@@ -2,20 +2,26 @@
 
 body, div, p, h1, h2, h3, h4, h5, h6,
 section, header, footer, main, nav, article, aside,
-ul, ol, li, form, hr, tabset, tabs {
-    display: block;
+ul, ol, li, form, hr, tabset, tabs, button, input, select, textarea {
     box-sizing: border-box;
 }
 
-span, em, strong, a, label {
+body, div, p, h1, h2, h3, h4, h5, h6,
+section, header, footer, main, nav, article, aside,
+ul, ol, li, form, hr, tabset, tabs {
+    display: block;
+}
+
+button {
+    display: inline-block;
+    cursor: pointer;
+}
+
+span, em, strong, a, label, b, i {
     display: inline;
 }
 
-em {
-    font-style: italic;
-}
-
-strong {
+b, strong {
     font-weight: bold;
 }
 

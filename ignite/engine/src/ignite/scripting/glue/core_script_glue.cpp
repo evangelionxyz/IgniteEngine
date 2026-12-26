@@ -45,16 +45,22 @@ namespace ignite
 
         static bool Input_IsKeyPressed(uint32_t keyCode)
         {
+            if (!InputSystem::IsGameplayInputEnabled())
+                return false;
             return InputSystem::IsKeyPressed(static_cast<KeyCode>(keyCode));
         }
 
         static bool Input_IsModifierPressed(uint16_t modCode)
         {
+            if (!InputSystem::IsGameplayInputEnabled())
+                return false;
             return InputSystem::IsModifierPressed(static_cast<KeyModCode>(modCode));
         }
 
         static bool Input_IsMouseButtonPressed(uint8_t button)
         {
+            if (!InputSystem::IsGameplayInputEnabled())
+                return false;
             return InputSystem::IsMouseButtonPressed(static_cast<MouseCode>(button));
         }
 
@@ -107,6 +113,11 @@ namespace ignite
         {
             if (!result)
                 return;
+            if (!InputSystem::IsGameplayInputEnabled())
+            {
+                *result = glm::vec2(0.0f);
+                return;
+            }
             *result = InputSystem::GetMouseDelta();
         }
 
@@ -134,6 +145,8 @@ namespace ignite
 
         static bool Input_IsActionPressed(const char *actionName)
         {
+            if (!InputSystem::IsGameplayInputEnabled())
+                return false;
             return InputSystem::IsActionPressed(actionName ? actionName : "");
         }
 

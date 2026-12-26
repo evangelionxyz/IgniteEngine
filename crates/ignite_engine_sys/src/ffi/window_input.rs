@@ -35,6 +35,15 @@ unsafe extern "C" {
     /// Resets the mouse tracking for the input system.
     pub fn Ignite_Input_ResetMouseTracking();
 
+    /// Enables or disables gameplay input reads in Lua/C# and in-game UI.
+    pub fn Ignite_Input_SetGameplayInputEnabled(enabled: bool);
+
+    /// Reports whether gameplay input is currently enabled.
+    pub fn Ignite_Input_IsGameplayInputEnabled() -> bool;
+
+    /// Triggers an immediate RmlUI hot-reload across active documents.
+    pub fn Ignite_UI_TriggerHotReload();
+
     /// Reports whether vertical synchronization is enabled.
     pub fn Ignite_Window_IsVsyncEnabled() -> bool;
 

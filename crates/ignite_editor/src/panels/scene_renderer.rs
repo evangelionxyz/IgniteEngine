@@ -152,11 +152,7 @@ impl SceneRendererPanel {
         let show_names = rs.showEntityNames != 0;
         let show_gi = rs.showGIProbes != 0;
         let show_nav = rs.showNavMesh != 0;
-        let (ai_flags, time_scale) = {
-            let eng = self.engine.borrow();
-            (eng.ai_debug_flags(), eng.scene_time_scale())
-        };
-        let is_slow_mo = time_scale < 0.5;
+        let ai_flags = self.engine.borrow().ai_debug_flags();
 
         let eng_s = self.engine.clone();
         let make_toggle = |id: &'static str, lbl: &'static str, key: &'static str, val: bool| {
@@ -170,7 +166,7 @@ impl SceneRendererPanel {
                 .text_color(c(TEXT_SECONDARY))
                 .child(lbl)
                 .child(ui_switch(id, val, move |_, cx| {
-                    let mut next = rs;
+                    let mut next = eng.borrow().render_settings();
                     let b = if val { 0 } else { 1 };
                     match key {
                         "enableBloom" => next.enableBloom = b,
@@ -187,6 +183,7 @@ impl SceneRendererPanel {
                     }
                     eng.borrow().set_render_settings(&next);
                     notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                    notify_editor_views(EditorViewKind::Viewport, cx);
                 }))
         };
 
@@ -212,11 +209,6 @@ impl SceneRendererPanel {
                     notify_editor_views(EditorViewKind::Viewport, cx);
                 }))
         };
-
-        let eng_wave = self.engine.clone();
-        let eng_imp = self.engine.clone();
-        let eng_slow = self.engine.clone();
-        let eng_reset = self.engine.clone();
 
         div()
             .flex()
@@ -379,94 +371,6 @@ impl SceneRendererPanel {
                         ai_flags.showRagdollColliders != 0,
                         |f, v| f.showRagdollColliders = u8::from(v),
                     ))
-                    .into_any_element(),
-            ))
-            // Tactical Bot Gym simulation controls reused inside Scene Renderer panel.
-            .child(collapsible_card(
-                "sr-card-gym-controls",
-                "Tactical Bot Gym",
-                Icon::Activity,
-                STATUS_WARNING,
-                false,
-                false,
-                |_, _| {},
-                None,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(
-                        ui_button(
-                            "sr-gym-spawn-wave",
-                            "Spawn 10-Bot Wave",
-                            ButtonVariant::Secondary,
-                            ButtonSize::Xs,
-                            Some(Icon::Plus),
-                        )
-                        .w_full()
-                        .on_click(move |_, _, cx| {
-                            let _ = eng_wave.borrow().gym_trigger_action("spawn_wave");
-                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                        }),
-                    )
-                    .child(
-                        ui_button(
-                            "sr-gym-radial-imp",
-                            "Trigger Radial Impulse",
-                            ButtonVariant::Secondary,
-                            ButtonSize::Xs,
-                            Some(Icon::Zap),
-                        )
-                        .w_full()
-                        .on_click(move |_, _, cx| {
-                            let _ = eng_imp.borrow().gym_trigger_action("radial_impulse");
-                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                ui_button(
-                                    "sr-gym-slow-mo",
-                                    if is_slow_mo {
-                                        "Slow-Mo: ON (0.2x)"
-                                    } else {
-                                        "Slow-Mo (0.2x)"
-                                    },
-                                    if is_slow_mo {
-                                        ButtonVariant::Primary
-                                    } else {
-                                        ButtonVariant::Secondary
-                                    },
-                                    ButtonSize::Xs,
-                                    Some(Icon::Activity),
-                                )
-                                .flex_1()
-                                .on_click(move |_, _, cx| {
-                                    let next = if is_slow_mo { 1.0 } else { 0.2 };
-                                    let _ = eng_slow.borrow().set_scene_time_scale(next);
-                                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                                    notify_editor_views(EditorViewKind::Viewport, cx);
-                                }),
-                            )
-                            .child(
-                                ui_button(
-                                    "sr-gym-reset-scene",
-                                    "Reset Scene",
-                                    ButtonVariant::Ghost,
-                                    ButtonSize::Xs,
-                                    Some(Icon::RefreshCw),
-                                )
-                                .on_click(move |_, _, cx| {
-                                    let _ = eng_reset.borrow().gym_trigger_action("reset_scene");
-                                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                                    notify_editor_views(EditorViewKind::Viewport, cx);
-                                }),
-                            ),
-                    )
                     .into_any_element(),
             ))
             .into_any_element()

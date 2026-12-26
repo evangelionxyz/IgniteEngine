@@ -69,81 +69,98 @@ namespace ignite
 
         const float minNormalY = std::cos(glm::radians(std::clamp(settings.maxSlopeDegrees, 0.0f, 89.0f)));
 
-        for (size_t i = 0; i + 2 < indices.size(); i += 3)
+        auto rasterizePass = [&](bool walkablePass)
         {
-            const uint32_t i0 = indices[i];
-            const uint32_t i1 = indices[i + 1];
-            const uint32_t i2 = indices[i + 2];
-            if (i0 >= vertices.size() || i1 >= vertices.size() || i2 >= vertices.size())
-                continue;
-
-            const glm::vec3 &p0 = vertices[i0];
-            const glm::vec3 &p1 = vertices[i1];
-            const glm::vec3 &p2 = vertices[i2];
-
-            const glm::vec3 crossN = glm::cross(p1 - p0, p2 - p0);
-            const float area2 = glm::length(crossN);
-            if (area2 < 1e-6f)
-                continue;
-            const glm::vec3 normal = crossN / area2;
-            const bool triWalkable = normal.y >= minNormalY;
-
-            const float minX = std::min({ p0.x, p1.x, p2.x });
-            const float maxX = std::max({ p0.x, p1.x, p2.x });
-            const float minZ = std::min({ p0.z, p1.z, p2.z });
-            const float maxZ = std::max({ p0.z, p1.z, p2.z });
-
-            const int32_t gx0 = std::clamp(static_cast<int32_t>(std::floor((minX - settings.boundsMin.x) / cellSize)), 0, m_GridW - 1);
-            const int32_t gx1 = std::clamp(static_cast<int32_t>(std::floor((maxX - settings.boundsMin.x) / cellSize)), 0, m_GridW - 1);
-            const int32_t gz0 = std::clamp(static_cast<int32_t>(std::floor((minZ - settings.boundsMin.z) / cellSize)), 0, m_GridH - 1);
-            const int32_t gz1 = std::clamp(static_cast<int32_t>(std::floor((maxZ - settings.boundsMin.z) / cellSize)), 0, m_GridH - 1);
-
-            const glm::vec2 a2(p0.x, p0.z);
-            const glm::vec2 b2(p1.x, p1.z);
-            const glm::vec2 c2(p2.x, p2.z);
-
-            for (int32_t gz = gz0; gz <= gz1; ++gz)
+            for (size_t i = 0; i + 2 < indices.size(); i += 3)
             {
-                const float wz = settings.boundsMin.z + (static_cast<float>(gz) + 0.5f) * cellSize;
-                for (int32_t gx = gx0; gx <= gx1; ++gx)
+                const uint32_t i0 = indices[i];
+                const uint32_t i1 = indices[i + 1];
+                const uint32_t i2 = indices[i + 2];
+                if (i0 >= vertices.size() || i1 >= vertices.size() || i2 >= vertices.size())
+                    continue;
+
+                const glm::vec3 &p0 = vertices[i0];
+                const glm::vec3 &p1 = vertices[i1];
+                const glm::vec3 &p2 = vertices[i2];
+
+                const glm::vec3 crossN = glm::cross(p1 - p0, p2 - p0);
+                const float area2 = glm::length(crossN);
+                if (area2 < 1e-6f)
+                    continue;
+                const glm::vec3 normal = crossN / area2;
+                const bool triWalkable = normal.y >= minNormalY;
+                if (triWalkable != walkablePass)
+                    continue;
+
+                const float minX = std::min({ p0.x, p1.x, p2.x });
+                const float maxX = std::max({ p0.x, p1.x, p2.x });
+                const float minZ = std::min({ p0.z, p1.z, p2.z });
+                const float maxZ = std::max({ p0.z, p1.z, p2.z });
+
+                const int32_t gx0 = std::clamp(static_cast<int32_t>(std::floor((minX - settings.boundsMin.x) / cellSize)), 0, m_GridW - 1);
+                const int32_t gx1 = std::clamp(static_cast<int32_t>(std::floor((maxX - settings.boundsMin.x) / cellSize)), 0, m_GridW - 1);
+                const int32_t gz0 = std::clamp(static_cast<int32_t>(std::floor((minZ - settings.boundsMin.z) / cellSize)), 0, m_GridH - 1);
+                const int32_t gz1 = std::clamp(static_cast<int32_t>(std::floor((maxZ - settings.boundsMin.z) / cellSize)), 0, m_GridH - 1);
+
+                const glm::vec2 a2(p0.x, p0.z);
+                const glm::vec2 b2(p1.x, p1.z);
+                const glm::vec2 c2(p2.x, p2.z);
+
+                for (int32_t gz = gz0; gz <= gz1; ++gz)
                 {
-                    const float wx = settings.boundsMin.x + (static_cast<float>(gx) + 0.5f) * cellSize;
-                    float u, v, w;
-                    if (!PointInTriangle2D({ wx, wz }, a2, b2, c2, u, v, w))
-                        continue;
-
-                    const float wy = u * p0.y + v * p1.y + w * p2.y;
-                    if (wy < settings.boundsMin.y || wy > settings.boundsMax.y)
-                        continue;
-
-                    const size_t cellIdx = static_cast<size_t>(gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(gx);
-                    if (triWalkable)
+                    const float wz = settings.boundsMin.z + (static_cast<float>(gz) + 0.5f) * cellSize;
+                    for (int32_t gx = gx0; gx <= gx1; ++gx)
                     {
-                        if (wy > cellHeights[cellIdx])
+                        const float wx = settings.boundsMin.x + (static_cast<float>(gx) + 0.5f) * cellSize;
+                        float u, v, w;
+                        if (!PointInTriangle2D({ wx, wz }, a2, b2, c2, u, v, w))
+                            continue;
+
+                        const float wy = u * p0.y + v * p1.y + w * p2.y;
+                        if (wy < settings.boundsMin.y || wy > settings.boundsMax.y)
+                            continue;
+
+                        const size_t cellIdx = static_cast<size_t>(gz) * static_cast<size_t>(m_GridW) + static_cast<size_t>(gx);
+                        if (walkablePass)
                         {
-                            cellHeights[cellIdx] = wy;
-                            cellWalkable[cellIdx] = 1;
+                            if (wy > cellHeights[cellIdx])
+                            {
+                                cellHeights[cellIdx] = wy;
+                                cellWalkable[cellIdx] = 1;
+                            }
                         }
-                    }
-                    else
-                    {
-                        cellHasSteep[cellIdx] = 1;
-                        cellSteepMaxY[cellIdx] = std::max(cellSteepMaxY[cellIdx], wy);
+                        else
+                        {
+                            if (!cellWalkable[cellIdx])
+                            {
+                                cellHasSteep[cellIdx] = 1;
+                                cellSteepMaxY[cellIdx] = std::max(cellSteepMaxY[cellIdx], wy);
+                            }
+                            else if (wy > cellHeights[cellIdx] + 0.05f && wy < cellHeights[cellIdx] + settings.agentHeight)
+                            {
+                                // Only block walkable cells when non-walkable geometry genuinely intrudes
+                                // into agent standing headroom above the surface (ignore undersides of thin ramps/stairs
+                                // and high ceilings above agentHeight).
+                                cellHasSteep[cellIdx] = 1;
+                                cellSteepMaxY[cellIdx] = std::max(cellSteepMaxY[cellIdx], wy);
+                            }
+                        }
                     }
                 }
             }
-        }
+        };
+
+        // Pass 1: Walkable top surfaces; Pass 2: Steep obstacles and low overhangs.
+        rasterizePass(true);
+        rasterizePass(false);
 
         for (size_t idx = 0; idx < totalCells; ++idx)
         {
             if (cellHasSteep[idx])
             {
-                if (!cellWalkable[idx] || cellSteepMaxY[idx] > cellHeights[idx] - settings.maxStepHeight)
-                {
-                    cellWalkable[idx] = 0;
-                    if (!std::isfinite(cellHeights[idx]))
-                        cellHeights[idx] = cellSteepMaxY[idx];
-                }
+                cellWalkable[idx] = 0;
+                if (!std::isfinite(cellHeights[idx]))
+                    cellHeights[idx] = cellSteepMaxY[idx];
             }
         }
 
@@ -202,6 +219,11 @@ namespace ignite
     {
         const size_t totalCells = static_cast<size_t>(m_GridW) * static_cast<size_t>(m_GridH);
         const float cellSize = std::max(0.1f, m_Settings.cellSize);
+        const float maxTanSlope = std::tan(glm::radians(std::clamp(m_Settings.maxSlopeDegrees, 0.0f, 89.0f)));
+        auto allowedDeltaY = [&](float distXZ) -> float
+        {
+            return std::max(m_Settings.maxStepHeight, distXZ * maxTanSlope + 0.05f);
+        };
 
         // Agent radius erosion near unwalkable obstacle cells and steep height jumps
         std::vector<uint8_t> finalWalkable = cellWalkable;
@@ -236,7 +258,8 @@ namespace ignite
                                 nearObstacle = true;
                                 break;
                             }
-                            if (cellWalkable[nIdx] && std::isfinite(cellHeights[nIdx]) && std::abs(cellHeights[nIdx] - cellHeights[idx]) > m_Settings.maxStepHeight)
+                            const float distXZ = std::sqrt(static_cast<float>(dx * dx + dz * dz)) * cellSize;
+                            if (cellWalkable[nIdx] && std::isfinite(cellHeights[nIdx]) && std::abs(cellHeights[nIdx] - cellHeights[idx]) > allowedDeltaY(distXZ))
                             {
                                 nearObstacle = true;
                                 break;
@@ -289,6 +312,13 @@ namespace ignite
         const int32_t x1 = std::clamp(gx1, 0, m_GridW - 1);
         const int32_t z1 = std::clamp(gz1, 0, m_GridH - 1);
 
+        const float cellSize = std::max(0.1f, m_Settings.cellSize);
+        const float maxTanSlope = std::tan(glm::radians(std::clamp(m_Settings.maxSlopeDegrees, 0.0f, 89.0f)));
+        auto allowedDeltaY = [&](float distXZ) -> float
+        {
+            return std::max(m_Settings.maxStepHeight, distXZ * maxTanSlope + 0.05f);
+        };
+
         constexpr int32_t kDirs[8][2] = {
             { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
             { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 }
@@ -329,7 +359,8 @@ namespace ignite
                     }
 
                     const NavNode &nb = m_Nodes[static_cast<size_t>(neighborIdx)];
-                    if (std::abs(nb.center.y - n.center.y) > m_Settings.maxStepHeight)
+                    const float distXZ = std::sqrt(static_cast<float>(d[0] * d[0] + d[1] * d[1])) * cellSize;
+                    if (std::abs(nb.center.y - n.center.y) > allowedDeltaY(distXZ))
                         continue;
 
                     n.neighbors.push_back(neighborIdx);
@@ -482,7 +513,16 @@ namespace ignite
         const int32_t sz = z0 < z1 ? 1 : -1;
         int32_t err = dx - dz;
 
+        const float cellSize = std::max(0.1f, m_Settings.cellSize);
+        const float maxTanSlope = std::tan(glm::radians(std::clamp(m_Settings.maxSlopeDegrees, 0.0f, 89.0f)));
+        auto allowedDeltaY = [&](float distXZ) -> float
+        {
+            return std::max(m_Settings.maxStepHeight, distXZ * maxTanSlope + 0.05f);
+        };
+
         float prevY = m_Nodes[static_cast<size_t>(nodeA)].center.y;
+        int32_t prevCellX = x0;
+        int32_t prevCellZ = z0;
         while (true)
         {
             if (x0 < 0 || x0 >= m_GridW || z0 < 0 || z0 >= m_GridH)
@@ -491,9 +531,12 @@ namespace ignite
             if (cur < 0 || !m_Nodes[static_cast<size_t>(cur)].walkable)
                 return false;
             const float curY = m_Nodes[static_cast<size_t>(cur)].center.y;
-            if (std::abs(curY - prevY) > m_Settings.maxStepHeight)
+            const float stepDistXZ = std::sqrt(static_cast<float>((x0 - prevCellX) * (x0 - prevCellX) + (z0 - prevCellZ) * (z0 - prevCellZ))) * cellSize;
+            if (stepDistXZ > 0.0f && std::abs(curY - prevY) > allowedDeltaY(stepDistXZ))
                 return false;
             prevY = curY;
+            prevCellX = x0;
+            prevCellZ = z0;
 
             if (x0 == x1 && z0 == z1)
                 break;
@@ -799,7 +842,15 @@ namespace ignite
         const int32_t maxSteps = dx + dz + 2;
         const float totalLen = std::max(1e-4f, glm::length(glm::vec2(end.x - start.x, end.z - start.z)));
 
+        const float maxTanSlope = std::tan(glm::radians(std::clamp(m_Settings.maxSlopeDegrees, 0.0f, 89.0f)));
+        auto allowedDeltaY = [&](float distXZ) -> float
+        {
+            return std::max(m_Settings.maxStepHeight, distXZ * maxTanSlope + 0.05f);
+        };
+
         float prevY = start.y;
+        int32_t prevCellX = x0;
+        int32_t prevCellZ = z0;
         bool hasPrevWalkable = false;
 
         for (int32_t step = 0; step < maxSteps; ++step)
@@ -822,12 +873,15 @@ namespace ignite
             }
 
             const float curY = m_Nodes[static_cast<size_t>(nodeIdx)].center.y;
-            if (hasPrevWalkable && std::abs(curY - prevY) > m_Settings.maxStepHeight)
+            const float stepDistXZ = std::sqrt(static_cast<float>((x0 - prevCellX) * (x0 - prevCellX) + (z0 - prevCellZ) * (z0 - prevCellZ))) * cellSize;
+            if (hasPrevWalkable && stepDistXZ > 0.0f && std::abs(curY - prevY) > allowedDeltaY(stepDistXZ))
             {
                 outHitPos = glm::vec3(cellWorldX, curY, cellWorldZ);
                 return true;
             }
             prevY = curY;
+            prevCellX = x0;
+            prevCellZ = z0;
             hasPrevWalkable = true;
 
             if (x0 == x1 && z0 == z1)

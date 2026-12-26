@@ -7,20 +7,22 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, IntoElement, ObjectFit, ParentElement, Styled, Window,
-    WindowsSharedSurface, div, prelude::*, px, surface,
+    AnyElement, Bounds, Context, FocusHandle, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, ScrollEvent, Styled,
+    Window, WindowsSharedSurface, div, prelude::*, px, surface,
 };
 
 use crate::engine::EngineBridge;
 use crate::ui::context_menu::MenuItem;
-use crate::ui::controls::segmented_pill;
+use crate::ui::controls::{segmented_pill, ui_badge};
 use crate::ui::icons::Icon;
 use crate::ui::overlay::OverlayState;
 use crate::ui::popover::{
     PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, new_trigger_bounds_map, ui_combo_box,
 };
 use crate::ui::theme::{
-    BG, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
+    ACCENT_CAMERA, BG, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG, STATUS_SUCCESS, TEXT_MUTED,
+    TEXT_SECONDARY, c, font_xs,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,8 +77,10 @@ pub struct GameViewportPanel {
     engine: Rc<RefCell<EngineBridge>>,
     overlay: Rc<RefCell<OverlayState>>,
     trigger_bounds: TriggerBoundsMap,
+    pub focus_handle: FocusHandle,
     pub aspect: AspectPreset,
     pub last_size: Rc<RefCell<(f32, f32)>>,
+    surface_bounds: Rc<RefCell<Bounds<Pixels>>>,
     pending_camera_resize: Rc<RefCell<Option<(u32, u32)>>>,
     applied_camera_size: Rc<Cell<(u32, u32)>>,
     pending_texture_resize: Rc<RefCell<Option<((u32, u32), Instant)>>>,
@@ -84,17 +88,21 @@ pub struct GameViewportPanel {
     last_surface_size: Rc<Cell<(u32, u32)>>,
     was_resizing: Cell<bool>,
     shared_surface: Option<WindowsSharedSurface>,
+    on_focus_game: Option<Rc<dyn Fn(&mut Window, &mut gpui::App)>>,
+    pub is_gameplay_focused: bool,
 }
 
 impl GameViewportPanel {
     /// Creates a game viewport connected to the engine bridge.
-    pub fn new(engine: Rc<RefCell<EngineBridge>>) -> Self {
+    pub fn new(engine: Rc<RefCell<EngineBridge>>, cx: &mut Context<Self>) -> Self {
         Self {
             engine,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
             trigger_bounds: new_trigger_bounds_map(),
+            focus_handle: cx.focus_handle(),
             aspect: AspectPreset::Free,
             last_size: Rc::new(RefCell::new((640.0, 360.0))),
+            surface_bounds: Rc::new(RefCell::new(Bounds::default())),
             pending_camera_resize: Rc::new(RefCell::new(None)),
             applied_camera_size: Rc::new(Cell::new((0, 0))),
             pending_texture_resize: Rc::new(RefCell::new(None)),
@@ -102,7 +110,19 @@ impl GameViewportPanel {
             last_surface_size: Rc::new(Cell::new((0, 0))),
             was_resizing: Cell::new(false),
             shared_surface: None,
+            on_focus_game: None,
+            is_gameplay_focused: false,
         }
+    }
+
+    /// Registers a callback invoked when the user clicks the Game Viewport surface to focus gameplay.
+    pub fn set_on_focus_game(&mut self, cb: Rc<dyn Fn(&mut Window, &mut gpui::App)>) {
+        self.on_focus_game = Some(cb);
+    }
+
+    /// Updates visual indicator for active gameplay input focus.
+    pub fn set_gameplay_focused(&mut self, focused: bool) {
+        self.is_gameplay_focused = focused;
     }
 
     /// Replaces the shared render surface presented by the viewport.
@@ -113,6 +133,14 @@ impl GameViewportPanel {
     /// Connects the viewport to the workspace's shared overlay state.
     pub fn set_overlay(&mut self, overlay: Rc<RefCell<OverlayState>>) {
         self.overlay = overlay;
+    }
+
+    fn local_coords(bounds: &Bounds<Pixels>, pos: Point<Pixels>, scale_factor: f32) -> (f32, f32) {
+        let lx = (f32::from(pos.x) - f32::from(bounds.origin.x))
+            .clamp(0.0, f32::from(bounds.size.width).max(1.0));
+        let ly = (f32::from(pos.y) - f32::from(bounds.origin.y))
+            .clamp(0.0, f32::from(bounds.size.height).max(1.0));
+        (lx * scale_factor, ly * scale_factor)
     }
 
     /// Returns a live camera-projection resize immediately (even while dragging).
@@ -149,7 +177,6 @@ impl GameViewportPanel {
     }
 
     /// Renders the game surface with aspect-ratio and camera controls.
-    // Game camera toolbar and the rendered game surface.
     pub fn render_panel(
         &mut self,
         shared_surface: Option<WindowsSharedSurface>,
@@ -179,6 +206,7 @@ impl GameViewportPanel {
         };
 
         let last_size_ref = self.last_size.clone();
+        let surface_bounds_ref = self.surface_bounds.clone();
         let pending_camera_resize = self.pending_camera_resize.clone();
         let applied_camera_size = self.applied_camera_size.clone();
         let pending_texture_resize = self.pending_texture_resize.clone();
@@ -259,9 +287,11 @@ impl GameViewportPanel {
         let aspect_for_resize = self.aspect;
         let view_ent = cx.entity().clone();
         let tb_aspect = self.trigger_bounds.clone();
+        let gameplay_focused = self.is_gameplay_focused;
 
         div()
             .id("game-viewport-panel")
+            .track_focus(&self.focus_handle)
             .p_0()
             .m_0()
             .size_full()
@@ -269,7 +299,10 @@ impl GameViewportPanel {
             .flex_col()
             .bg(c(BG))
             .font_family(FONT_UI)
-            // Compact toolbar directly flush above the surface (no gap/padding below)
+            .when(gameplay_focused, |d| {
+                d.border_1().border_color(c(ACCENT_CAMERA))
+            })
+            // Compact toolbar directly flush above the surface
             .child(
                 div()
                     .h(px(28.0))
@@ -283,10 +316,20 @@ impl GameViewportPanel {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT_SECONDARY))
-                            .truncate()
-                            .child(camera_label),
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .truncate()
+                                    .child(camera_label),
+                            )
+                            .when(gameplay_focused, |d| {
+                                d.child(ui_badge("Input Focused (ESC to release)", Some(STATUS_SUCCESS)))
+                            }),
                     )
                     .child(
                         div()
@@ -357,9 +400,10 @@ impl GameViewportPanel {
                             ),
                     ),
             )
-            // Full-bleed viewport frame (zero padding or margin around surface)
+            // Full-bleed viewport frame (captures focus & forwards pointer events to gameplay/RmlUI)
             .child(
                 div()
+                    .id("game-viewport-surface-host")
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -371,6 +415,94 @@ impl GameViewportPanel {
                     .items_center()
                     .justify_center()
                     .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&this.focus_handle, cx);
+                            if let Some(cb) = &this.on_focus_game {
+                                cb(window, cx);
+                            }
+                            let b = *this.surface_bounds.borrow();
+                            let (px_x, px_y) = Self::local_coords(&b, ev.position, window.scale_factor());
+                            this.engine.borrow().game_viewport_inject_mouse_move(px_x, px_y, true);
+                            let _ = this.engine.borrow().game_viewport_inject_mouse_button(1, true, px_x, px_y);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                            let b = *this.surface_bounds.borrow();
+                            let (px_x, px_y) = Self::local_coords(&b, ev.position, window.scale_factor());
+                            let _ = this.engine.borrow().game_viewport_inject_mouse_button(1, false, px_x, px_y);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&this.focus_handle, cx);
+                            if let Some(cb) = &this.on_focus_game {
+                                cb(window, cx);
+                            }
+                            let b = *this.surface_bounds.borrow();
+                            let (px_x, px_y) = Self::local_coords(&b, ev.position, window.scale_factor());
+                            this.engine.borrow().game_viewport_inject_mouse_move(px_x, px_y, true);
+                            let _ = this.engine.borrow().game_viewport_inject_mouse_button(3, true, px_x, px_y);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                            let b = *this.surface_bounds.borrow();
+                            let (px_x, px_y) = Self::local_coords(&b, ev.position, window.scale_factor());
+                            let _ = this.engine.borrow().game_viewport_inject_mouse_button(3, false, px_x, px_y);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&this.focus_handle, cx);
+                            if let Some(cb) = &this.on_focus_game {
+                                cb(window, cx);
+                            }
+                            let b = *this.surface_bounds.borrow();
+                            let (px_x, px_y) = Self::local_coords(&b, ev.position, window.scale_factor());
+                            this.engine.borrow().game_viewport_inject_mouse_move(px_x, px_y, true);
+                            let _ = this.engine.borrow().game_viewport_inject_mouse_button(2, true, px_x, px_y);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                            let b = *this.surface_bounds.borrow();
+                            let (px_x, px_y) = Self::local_coords(&b, ev.position, window.scale_factor());
+                            let _ = this.engine.borrow().game_viewport_inject_mouse_button(2, false, px_x, px_y);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _| {
+                        let b = *this.surface_bounds.borrow();
+                        let (px_x, px_y) = Self::local_coords(&b, ev.position, window.scale_factor());
+                        let inside = ev.position.x >= b.origin.x
+                            && ev.position.x <= b.origin.x + b.size.width
+                            && ev.position.y >= b.origin.y
+                            && ev.position.y <= b.origin.y + b.size.height;
+                        this.engine.borrow().game_viewport_inject_mouse_move(px_x, px_y, inside);
+                    }))
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, _| {
+                        let delta = ev.delta.pixel_delta(px(20.0));
+                        let _ = this
+                            .engine
+                            .borrow()
+                            .game_viewport_inject_mouse_wheel(f32::from(delta.x) * 0.05, f32::from(delta.y) * 0.05);
+                    }))
                     .child(surf_el)
                     .child(
                         gpui::canvas(
@@ -390,6 +522,13 @@ impl GameViewportPanel {
                                         }
                                     }
                                 };
+                                let ox = f32::from(bounds.origin.x) + (w - tw) * 0.5;
+                                let oy = f32::from(bounds.origin.y) + (h - th) * 0.5;
+                                *surface_bounds_ref.borrow_mut() = Bounds::new(
+                                    gpui::point(px(ox), px(oy)),
+                                    gpui::size(px(tw), px(th)),
+                                );
+
                                 let phys_w = (tw * scale_factor).round().max(32.0) as u32;
                                 let phys_h = (th * scale_factor).round().max(32.0) as u32;
                                 let target = (phys_w, phys_h);

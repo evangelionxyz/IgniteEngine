@@ -85,6 +85,7 @@ pub fn render_widget_editor(
     overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     preview_state: &Rc<RefCell<AssetPreviewState>>,
     ui_state: &Rc<RefCell<WidgetUiState>>,
+    on_open_script: Option<&Rc<dyn Fn(std::path::PathBuf, &mut Window, &mut gpui::App)>>,
     scroll_handle: &ScrollHandle,
     window: &Window,
     part: AssetEditorPart,
@@ -112,6 +113,21 @@ pub fn render_widget_editor(
     let tab = ui_state.borrow().right_tab;
     let st_tabs = ui_state.clone();
     let eng_dbg = engine.clone();
+    let rml_path_edit = rml_path.clone();
+    let open_rml_cb = on_open_script.cloned();
+    let open_rcss_cb = on_open_script.cloned();
+    let rcss_candidate = if !rml_path.is_empty() {
+        let p = std::path::PathBuf::from(&rml_path);
+        let rcss_p = p.with_extension("rcss");
+        if rcss_p.exists() {
+            Some(rcss_p)
+        } else {
+            let css_p = p.with_extension("css");
+            css_p.exists().then_some(css_p)
+        }
+    } else {
+        None
+    };
 
     // Widget preview canvas beside the document properties.
     let preview_pane = div()
@@ -142,31 +158,67 @@ pub fn render_widget_editor(
                         ),
                 )
                 .child(
-                    div().flex().items_center().gap_1().child(
-                        ui_button(
-                            "wdg-dbg",
-                            if debugger_on {
-                                "Debugger: On"
-                            } else {
-                                "RmlUi Debugger"
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .when_some(
+                            open_rml_cb.filter(|_| !rml_path_edit.is_empty()),
+                            |row, cb| {
+                                let p = std::path::PathBuf::from(rml_path_edit.clone());
+                                row.child(
+                                    ui_button(
+                                        "wdg-edit-rml",
+                                        "Edit RML/HTML",
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Xs,
+                                        Some(Icon::FileCode),
+                                    )
+                                    .on_click(move |_, win, cx| {
+                                        cb(p.clone(), win, cx);
+                                    }),
+                                )
                             },
-                            if debugger_on {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Secondary
-                            },
-                            ButtonSize::Xs,
-                            None,
                         )
-                        .on_click(move |_, _, cx| {
-                            eng_dbg.borrow().asset_editor_action(
-                                handle,
-                                "toggle_rml_debugger",
-                                &json!({}),
-                            );
-                            cx.refresh_windows();
-                        }),
-                    ),
+                        .when_some(open_rcss_cb.zip(rcss_candidate), |row, (cb, p)| {
+                            row.child(
+                                ui_button(
+                                    "wdg-edit-rcss",
+                                    "Edit CSS/RCSS",
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Xs,
+                                    Some(Icon::FileCode),
+                                )
+                                .on_click(move |_, win, cx| {
+                                    cb(p.clone(), win, cx);
+                                }),
+                            )
+                        })
+                        .child(
+                            ui_button(
+                                "wdg-dbg",
+                                if debugger_on {
+                                    "Debugger: On"
+                                } else {
+                                    "RmlUi Debugger"
+                                },
+                                if debugger_on {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(move |_, _, cx| {
+                                eng_dbg.borrow().asset_editor_action(
+                                    handle,
+                                    "toggle_rml_debugger",
+                                    &json!({}),
+                                );
+                                cx.refresh_windows();
+                            }),
+                        ),
                 ),
         )
         .child(

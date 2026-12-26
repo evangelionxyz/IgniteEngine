@@ -172,7 +172,7 @@ impl Default for EditorLayoutConfig {
             stage_layouts.insert(stage, WorkspaceLayout::for_stage(stage));
         }
         Self {
-            version: 2,
+            version: 3,
             window_x: None,
             window_y: None,
             window_width: 1600.0,
@@ -205,34 +205,34 @@ impl WorkspaceLayout {
 
     /// Creates a Blender-style preset workspace tuned for `stage`.
     pub fn for_stage(stage: EditorStage) -> Self {
-        let (center_panel, left, right, bottom) = match stage {
+        let (center_tabs, left, right, bottom) = match stage {
             EditorStage::Editing => (
-                PanelId::Viewport,
+                vec![PanelId::Viewport],
                 vec![PanelId::Hierarchy, PanelId::ProjectHub],
                 vec![PanelId::Inspector(0)],
                 vec![PanelId::ContentBrowser(0), PanelId::Console],
             ),
             EditorStage::Material => (
-                PanelId::Viewport,
-                vec![PanelId::Hierarchy],
+                Vec::new(),
+                vec![PanelId::AssetRegistry],
                 vec![PanelId::Inspector(0)],
                 vec![PanelId::ContentBrowser(0), PanelId::Console],
             ),
             EditorStage::Vfx => (
-                PanelId::Viewport,
-                vec![PanelId::Hierarchy],
+                Vec::new(),
+                vec![PanelId::AssetRegistry],
                 vec![PanelId::Inspector(0)],
                 vec![PanelId::ContentBrowser(0), PanelId::Console],
             ),
             EditorStage::Scripting => (
-                PanelId::Viewport,
-                vec![PanelId::Hierarchy],
+                vec![PanelId::CodeEditor],
+                vec![PanelId::AssetRegistry],
                 vec![PanelId::Inspector(0)],
                 vec![PanelId::Console, PanelId::ContentBrowser(0)],
             ),
             EditorStage::Animation => (
-                PanelId::Viewport,
-                vec![PanelId::Hierarchy],
+                Vec::new(),
+                vec![PanelId::AssetRegistry],
                 vec![PanelId::Inspector(0)],
                 vec![
                     PanelId::AnimTimeline,
@@ -241,13 +241,13 @@ impl WorkspaceLayout {
                 ],
             ),
             EditorStage::Compositing => (
-                PanelId::Viewport,
+                vec![PanelId::Viewport],
                 vec![PanelId::Hierarchy],
                 vec![PanelId::SceneRenderer, PanelId::Inspector(0)],
                 vec![PanelId::Console, PanelId::ContentBrowser(0)],
             ),
             EditorStage::Export => (
-                PanelId::Export,
+                vec![PanelId::Export],
                 vec![PanelId::AssetRegistry],
                 vec![PanelId::Inspector(0)],
                 vec![PanelId::Console, PanelId::ContentBrowser(0)],
@@ -257,7 +257,7 @@ impl WorkspaceLayout {
             name: stage.label().to_string(),
             root: DockNode::Tabs {
                 id: 1,
-                tabs: vec![center_panel],
+                tabs: center_tabs,
                 active: 0,
             },
             sidebars: SidebarDockConfig {

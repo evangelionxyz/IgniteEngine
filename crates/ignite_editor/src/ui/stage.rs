@@ -115,7 +115,9 @@ impl EditorStage {
         match asset_type {
             "Material" | "Material2D" => Some(EditorStage::Material),
             "ParticleSystem" => Some(EditorStage::Vfx),
-            "CSharpScript" | "LuaScript" => Some(EditorStage::Scripting),
+            "CSharpScript" | "LuaScript" | "RmlDocument" | "RmlStyleSheet" => {
+                Some(EditorStage::Scripting)
+            }
             "SkeletalAnimation"
             | "AnimationMontage"
             | "AnimatorController"
@@ -293,6 +295,14 @@ mod tests {
         assert_eq!(
             EditorStage::stage_for_asset_type("AnimationMontage"),
             Some(EditorStage::Animation)
+        );
+        assert_eq!(
+            EditorStage::stage_for_asset_type("RmlDocument"),
+            Some(EditorStage::Scripting)
+        );
+        assert_eq!(
+            EditorStage::stage_for_asset_type("RmlStyleSheet"),
+            Some(EditorStage::Scripting)
         );
         assert_eq!(
             EditorStage::stage_for_asset_type("Scene"),

@@ -141,6 +141,7 @@ pub struct ViewportPanel {
     inspector_target: Rc<RefCell<InspectorTarget>>,
     overlay: Rc<RefCell<OverlayState>>,
     modal_blocking: Rc<Cell<bool>>,
+    on_focus_editor: Option<Rc<dyn Fn()>>,
     trigger_bounds: TriggerBoundsMap,
     last_bounds: Rc<RefCell<Bounds<Pixels>>>,
     pending_camera_resize: Rc<RefCell<Option<(u32, u32)>>>,
@@ -185,6 +186,7 @@ impl ViewportPanel {
             inspector_target,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
             modal_blocking: Rc::new(Cell::new(false)),
+            on_focus_editor: None,
             trigger_bounds: new_trigger_bounds_map(),
             last_bounds: Rc::new(RefCell::new(Bounds::default())),
             pending_camera_resize: Rc::new(RefCell::new(None)),
@@ -224,6 +226,11 @@ impl ViewportPanel {
     /// Sets whether an open modal should block viewport input.
     pub fn set_modal_blocking(&mut self, flag: Rc<Cell<bool>>) {
         self.modal_blocking = flag;
+    }
+
+    /// Registers a callback invoked whenever the user clicks the Editor Viewport surface.
+    pub fn set_on_focus_editor(&mut self, cb: Rc<dyn Fn()>) {
+        self.on_focus_editor = Some(cb);
     }
 
     /// Reports whether camera navigation currently owns a pointer drag.
@@ -703,6 +710,9 @@ impl ViewportPanel {
                     }
                     // Transfer keyboard focus to the viewport so any previously focused TextInput
                     // blurs immediately and WASD fly navigation keys are never dropped.
+                    if let Some(cb) = &this.on_focus_editor {
+                        cb();
+                    }
                     window.focus(&this.focus_handle, cx);
                     let bounds = *this.last_bounds.borrow();
                     let (lx, ly) = Self::local_coords(&bounds, ev.position);
@@ -825,6 +835,9 @@ impl ViewportPanel {
                     if this.is_input_blocked() {
                         return;
                     }
+                    if let Some(cb) = &this.on_focus_editor {
+                        cb();
+                    }
                     window.focus(&this.focus_handle, cx);
                     let bounds = *this.last_bounds.borrow();
                     let (lx, ly) = Self::local_coords(&bounds, ev.position);
@@ -877,6 +890,9 @@ impl ViewportPanel {
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     if this.is_input_blocked() {
                         return;
+                    }
+                    if let Some(cb) = &this.on_focus_editor {
+                        cb();
                     }
                     window.focus(&this.focus_handle, cx);
                     *this.right_down_pos.borrow_mut() = Some(ev.position);

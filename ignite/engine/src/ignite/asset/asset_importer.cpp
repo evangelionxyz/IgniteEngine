@@ -449,6 +449,7 @@ namespace ignite
         { AssetType::Font, AssetImporter::ImportFont },
         { AssetType::Widget, AssetImporter::ImportWidget },
         { AssetType::RmlDocument, AssetImporter::ImportRmlDocument },
+        { AssetType::RmlStyleSheet, AssetImporter::ImportRmlStyleSheet },
         { AssetType::Skeleton, AssetImporter::ImportSkeleton },
         { AssetType::SkeletalAnimation, AssetImporter::ImportSkeletalAnimation },
         { AssetType::AnimationMontage, AssetImporter::ImportAnimationMontage },
@@ -564,6 +565,23 @@ namespace ignite
         widget->SetDirtyFlag(false);
         widget->SetReadyFlag(true);
         return widget;
+    }
+
+    Ref<Asset> AssetImporter::ImportRmlStyleSheet(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
+    {
+        (void)assetManager;
+        if (!std::filesystem::exists(metadata.filepath))
+        {
+            LOG_ERROR("File does not exists {0}", metadata.filepath.generic_string());
+            return nullptr;
+        }
+
+        Ref<Asset> sheet = CreateRef<Asset>();
+        sheet->handle = handle;
+        sheet->SetSourcePath(metadata.filepath);
+        sheet->SetDirtyFlag(false);
+        sheet->SetReadyFlag(true);
+        return sheet;
     }
 
     void AssetImporter::ImportAsync(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager, std::function<void(Ref<Asset>, AssetHandle)> callback)

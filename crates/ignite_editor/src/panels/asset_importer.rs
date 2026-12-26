@@ -80,6 +80,12 @@ pub struct AssetImporterState {
     pub status_message: Option<(bool, String)>,
 }
 
+fn is_ui_asset_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "rml" | "rcss" | "html" | "htm" | "css"))
+}
+
 impl AssetImporterState {
     /// Opens the importer and refreshes its destination from the active project.
     pub fn open(&mut self, dest_dir: Option<PathBuf>, engine: &EngineBridge) {
@@ -94,6 +100,12 @@ impl AssetImporterState {
 
     /// Selects a source file and refreshes format-specific import options.
     pub fn set_source(&mut self, path: PathBuf, engine: &EngineBridge) {
+        if is_ui_asset_path(&path) {
+            self.source_path = Some(path);
+            self.inspection = None;
+            self.status_message = None;
+            return;
+        }
         let info = engine.inspect_mesh_file(&path.to_string_lossy());
         if let Some(skel) = info.get("isSkinned").and_then(|v| v.as_bool()) {
             self.options.as_skeletal = skel;
@@ -138,7 +150,8 @@ pub fn render_asset_importer_modal(
     let src_label = source_path
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Select .fbx / .gltf / .glb / .obj source file...".to_string());
+        .unwrap_or_else(|| "Select mesh (.fbx/.gltf/.glb/.obj) or UI (.rml/.rcss/.html/.css)...".to_string());
+    let is_ui_source = source_path.as_deref().is_some_and(is_ui_asset_path);
     let dst_label = dest_dir
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
@@ -296,16 +309,33 @@ pub fn render_asset_importer_modal(
                                                         files: true,
                                                         directories: false,
                                                         multiple: false,
-                                                        prompt: Some("Select Mesh File (.fbx, .gltf, .glb, .obj)".into()),
-                                                        filters: vec![gpui::FileDialogFilter {
-                                                            name: "3D Mesh Files".into(),
-                                                            extensions: vec![
-                                                                "fbx".into(),
-                                                                "gltf".into(),
-                                                                "glb".into(),
-                                                                "obj".into(),
-                                                            ],
-                                                        }],
+                                                        prompt: Some("Select Asset (.fbx, .gltf, .glb, .obj, .rml, .rcss, .html, .css)".into()),
+                                                        filters: vec![
+                                                            gpui::FileDialogFilter {
+                                                                name: "Supported Assets (3D & RmlUI)".into(),
+                                                                extensions: vec![
+                                                                    "fbx".into(),
+                                                                    "gltf".into(),
+                                                                    "glb".into(),
+                                                                    "obj".into(),
+                                                                    "rml".into(),
+                                                                    "rcss".into(),
+                                                                    "html".into(),
+                                                                    "htm".into(),
+                                                                    "css".into(),
+                                                                ],
+                                                            },
+                                                            gpui::FileDialogFilter {
+                                                                name: "RmlUI Documents & Styles".into(),
+                                                                extensions: vec![
+                                                                    "rml".into(),
+                                                                    "rcss".into(),
+                                                                    "html".into(),
+                                                                    "htm".into(),
+                                                                    "css".into(),
+                                                                ],
+                                                            },
+                                                        ],
                                                         ..Default::default()
                                                     });
                                                     let st_async = st_pick.clone();
@@ -319,14 +349,14 @@ pub fn render_asset_importer_modal(
                                                                     .is_some_and(|e| {
                                                                         matches!(
                                                                             e.to_ascii_lowercase().as_str(),
-                                                                            "fbx" | "gltf" | "glb" | "obj"
+                                                                            "fbx" | "gltf" | "glb" | "obj" | "rml" | "rcss" | "html" | "htm" | "css"
                                                                         )
                                                                     });
                                                                 if ok_ext {
                                                                     st_async.borrow_mut().set_source(p, &eng_async.borrow());
                                                                     let _ = cx.refresh();
                                                                 } else {
-                                                                    log::warn!("Refused unsupported mesh import extension: {}", p.display());
+                                                                    log::warn!("Refused unsupported import extension: {}", p.display());
                                                                 }
                                                             }
                                                         }
@@ -346,11 +376,15 @@ pub fn render_asset_importer_modal(
                                         div()
                                             .text_size(font_xs())
                                             .text_color(c(STATUS_INFO))
-                                            .child("Emits self-contained native assets (.mesh/.skmesh/.ixskel/.ixanim/.ixmat/.ixprefab). Source models are never copied into Assets/."),
+                                            .child(if is_ui_source {
+                                                "Copies the RmlUI markup/stylesheet (.rml/.rcss/.html/.css) into the target folder and registers it for live editing and hot-reload."
+                                            } else {
+                                                "Emits self-contained native assets (.mesh/.skmesh/.ixskel/.ixanim/.ixmat/.ixprefab). Source models are never copied into Assets/."
+                                            }),
                                     ),
                             )
                             // Inspection summary
-                            .when_some(inspection, |this, insp| {
+                            .when_some(inspection.filter(|_| !is_ui_source), |this, insp| {
                                 let valid = insp.get("valid").and_then(|v| v.as_bool()).unwrap_or(false);
                                 let fmt = insp.get("sourceFormat").and_then(|v| v.as_str()).unwrap_or("Unknown");
                                 let meshes = insp.get("meshCount").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -387,8 +421,9 @@ pub fn render_asset_importer_modal(
                                         ),
                                 )
                             })
-                            // Options
-                            .child(
+                            // Options (hidden for RmlUI markup/stylesheet imports)
+                            .when(!is_ui_source, |this| {
+                                this.child(
                                 div()
                                     .p_2()
                                     .rounded(px(RADIUS_SM))
@@ -463,7 +498,8 @@ pub fn render_asset_importer_modal(
                                                 )),
                                         )
                                     }),
-                            )
+                                )
+                            })
                             .when_some(status, |this, (ok, msg)| {
                                 this.child(
                                     div()
@@ -500,6 +536,30 @@ pub fn render_asset_importer_modal(
                                         (st.source_path.clone(), st.dest_dir.clone(), st.options.clone())
                                     };
                                     if let Some(src_p) = src {
+                                        if is_ui_asset_path(&src_p) {
+                                            let dst_dir = dst.unwrap_or_else(|| {
+                                                eng_imp
+                                                    .borrow()
+                                                    .project_asset_directory()
+                                                    .map(PathBuf::from)
+                                                    .unwrap_or_default()
+                                            });
+                                            let file_name = src_p.file_name().unwrap_or_default();
+                                            let target = dst_dir.join(file_name);
+                                            let _ = std::fs::create_dir_all(&dst_dir);
+                                            match std::fs::copy(&src_p, &target) {
+                                                Ok(_) => {
+                                                    eng_imp.borrow().asset_manager_refresh();
+                                                    st_imp.borrow_mut().is_open = false;
+                                                    on_imported(cx);
+                                                }
+                                                Err(err) => {
+                                                    st_imp.borrow_mut().status_message = Some((false, format!("Copy failed: {err}")));
+                                                }
+                                            }
+                                            notify_editor_views(EditorViewKind::Workspace, cx);
+                                            return;
+                                        }
                                         let dst_str = dst
                                             .map(|d| d.to_string_lossy().into_owned())
                                             .unwrap_or_default();

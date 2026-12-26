@@ -18,6 +18,17 @@ namespace ignite
     Window* InputSystem::s_Window = nullptr;
     static bool s_SyntheticMouseOverride = false;
     static glm::vec2 s_SyntheticMousePos = { 0.0f, 0.0f };
+    static bool s_GameplayInputEnabled = true;
+
+    void InputSystem::SetGameplayInputEnabled(bool enabled)
+    {
+        s_GameplayInputEnabled = enabled;
+    }
+
+    bool InputSystem::IsGameplayInputEnabled()
+    {
+        return s_GameplayInputEnabled;
+    }
 
     void InputSystem::Init()
     {

@@ -132,6 +132,8 @@ float4 main(VSOutput input) : SV_Target
 
     float falloff = 1.0f - smoothstep(0.7f, 1.0f, length(uv - cameraUv) / (input.gridSize * 0.8f));
     color.a *= falloff;
+    if (color.a <= 0.001f)
+        discard;
 
     return color;
 }

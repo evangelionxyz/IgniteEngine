@@ -28,8 +28,14 @@ namespace ignite
 
         static Ref<VolumetricClouds> Create();
 
-        void EnsureResources(uint32_t viewportWidth, uint32_t viewportHeight);
-        void ResetHistory() { m_FrameIndex = 0; }
+        bool EnsureResources(uint32_t viewportWidth, uint32_t viewportHeight);
+        void OnResize(uint32_t viewportWidth, uint32_t viewportHeight);
+        void ResetHistory()
+        {
+            m_FrameIndex = 0;
+            m_CurrentIndex = 0;
+            m_HasLastProjection = false;
+        }
 
         bool Build(
             nri::CommandBuffer *cmd,
@@ -83,6 +89,8 @@ namespace ignite
 
         uint32_t m_CurrentIndex = 0;
         uint32_t m_FrameIndex = 0;
+        glm::mat4 m_LastProjection = glm::mat4(1.0f);
+        bool m_HasLastProjection = false;
         std::chrono::steady_clock::time_point m_StartTime = std::chrono::steady_clock::now();
     };
 }

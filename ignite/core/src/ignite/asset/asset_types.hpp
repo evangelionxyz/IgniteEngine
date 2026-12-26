@@ -208,7 +208,10 @@ namespace ignite
         { ".lua", AssetType::LuaScript },
         { ".cs", AssetType::CSharpScript },
         { ".rml", AssetType::RmlDocument },
+        { ".html", AssetType::RmlDocument },
+        { ".htm", AssetType::RmlDocument },
         { ".rcss", AssetType::RmlStyleSheet },
+        { ".css", AssetType::RmlStyleSheet },
     };
 
     // Binary Extensions

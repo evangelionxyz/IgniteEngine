@@ -566,7 +566,7 @@ namespace ignite
                 LOG_INFO("[GameUISystem] Hot-reloading RmlUi asset: {}", e.path.string());
                 s_GameUIData.hotReloadGeneration.fetch_add(1, std::memory_order_release);
             },
-            { ".rml", ".rcss" });
+            { ".rml", ".rcss", ".html", ".htm", ".css" });
     }
 
     void GameUISystem::WatchFile(const std::filesystem::path &filePath)

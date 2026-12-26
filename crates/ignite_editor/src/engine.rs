@@ -674,17 +674,6 @@ impl EngineBridge {
         self.initialized && unsafe { Ignite_Scene_SetTimeScale(scale) }
     }
 
-    /// Triggers a Tactical Bot Gym action (`spawn_wave`, `radial_impulse`, `reset_scene`).
-    pub fn gym_trigger_action(&self, action: &str) -> bool {
-        if !self.initialized {
-            return false;
-        }
-        let Ok(c_action) = CString::new(action) else {
-            return false;
-        };
-        unsafe { Ignite_Gym_TriggerAction(c_action.as_ptr()) }
-    }
-
     /// Loads project game settings through the native engine.
     pub fn load_game_settings(&self) -> bool {
         self.initialized && unsafe { Ignite_GameSettings_Load() }
@@ -2225,6 +2214,43 @@ impl EngineBridge {
         if self.initialized {
             unsafe { Ignite_Input_ResetMouseTracking() };
         }
+    }
+
+    /// Controls whether gameplay scripts (Lua/C#) and in-game UI accept live input.
+    pub fn set_gameplay_input_enabled(&self, enabled: bool) {
+        if self.initialized {
+            unsafe { Ignite_Input_SetGameplayInputEnabled(enabled) };
+        }
+    }
+
+    /// Triggers an immediate RmlUI hot-reload pass across active documents.
+    pub fn trigger_ui_hot_reload(&self) {
+        if self.initialized {
+            unsafe { Ignite_UI_TriggerHotReload() };
+        }
+    }
+
+    /// Forwards game-viewport-local pointer movement for gameplay and RmlUI hover.
+    pub fn game_viewport_inject_mouse_move(&self, x: f32, y: f32, hovered: bool) {
+        if self.initialized {
+            unsafe { Ignite_GameViewport_InjectMouseMove(x, y, hovered) };
+        }
+    }
+
+    /// Forwards a game-viewport mouse button event; returns true if RmlUI consumed it.
+    pub fn game_viewport_inject_mouse_button(
+        &self,
+        button: i32,
+        down: bool,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        self.initialized && unsafe { Ignite_GameViewport_InjectMouseButton(button, down, x, y) }
+    }
+
+    /// Forwards a game-viewport mouse wheel event; returns true if RmlUI consumed it.
+    pub fn game_viewport_inject_mouse_wheel(&self, dx: f32, dy: f32) -> bool {
+        self.initialized && unsafe { Ignite_GameViewport_InjectMouseWheel(dx, dy) }
     }
 
     // ======================================

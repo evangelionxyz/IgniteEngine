@@ -135,4 +135,18 @@ unsafe extern "C" {
     /// The reported native handles are opaque shared-surface handles; use the associated metadata as returned.
     pub fn Ignite_GameViewport_GetSharedSurfaceInfo(out_info: *mut IgniteSharedSurfaceInfo)
     -> bool;
+
+    /// Injects game-viewport-local mouse coordinates for gameplay and RmlUI hover/click.
+    pub fn Ignite_GameViewport_InjectMouseMove(x: f32, y: f32, hovered: bool);
+
+    /// Injects a game-viewport mouse button event; returns true if RmlUI consumed it.
+    pub fn Ignite_GameViewport_InjectMouseButton(
+        button: c_int,
+        is_down: bool,
+        x: f32,
+        y: f32,
+    ) -> bool;
+
+    /// Injects a game-viewport mouse wheel event; returns true if RmlUI consumed it.
+    pub fn Ignite_GameViewport_InjectMouseWheel(dx: f32, dy: f32) -> bool;
 }

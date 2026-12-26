@@ -66,6 +66,9 @@ namespace ignite
 		static bool IsCursorForceUnlocked();
 		static void ResetCursorState();
 
+		static void SetGameplayInputEnabled(bool enabled);
+		static bool IsGameplayInputEnabled();
+
 		// Instance implementations
 		bool IsKeyPressedImpl(KeyCode keycode) const;
 		bool IsModifierPressedImpl(KeyModCode modcode) const;

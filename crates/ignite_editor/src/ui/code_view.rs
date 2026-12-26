@@ -20,6 +20,8 @@ use crate::ui::theme::{
 pub enum CodeLanguage {
     CSharp,
     Lua,
+    Markup,
+    StyleSheet,
     PlainText,
 }
 
@@ -34,6 +36,8 @@ impl CodeLanguage {
         {
             Some("cs") => Self::CSharp,
             Some("lua") => Self::Lua,
+            Some("rml" | "html" | "htm") => Self::Markup,
+            Some("rcss" | "css") => Self::StyleSheet,
             _ => Self::PlainText,
         }
     }
@@ -42,6 +46,8 @@ impl CodeLanguage {
         match self {
             Self::CSharp => "C#",
             Self::Lua => "Lua 5.4",
+            Self::Markup => "RML/HTML",
+            Self::StyleSheet => "RCSS/CSS",
             Self::PlainText => "Text",
         }
     }
@@ -50,6 +56,8 @@ impl CodeLanguage {
         match self {
             Self::CSharp => ACCENT_SCRIPT_CS,
             Self::Lua => ACCENT_SCRIPT_LUA,
+            Self::Markup => SYNTAX_ATTRIBUTE,
+            Self::StyleSheet => SYNTAX_DIRECTIVE,
             Self::PlainText => TEXT_MUTED,
         }
     }
@@ -59,6 +67,8 @@ impl CodeLanguage {
         match self {
             Self::CSharp => Some("//"),
             Self::Lua => Some("--"),
+            Self::Markup => None,
+            Self::StyleSheet => None,
             Self::PlainText => None,
         }
     }
@@ -1826,10 +1836,212 @@ pub fn compute_block_comment_states(language: CodeLanguage, lines: &[String]) ->
                     }
                 }
             }
+            CodeLanguage::Markup => {
+                let bytes = line.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if in_comment {
+                        if i + 2 < bytes.len() && &bytes[i..i + 3] == b"-->" {
+                            in_comment = false;
+                            i += 3;
+                        } else {
+                            i += 1;
+                        }
+                    } else if i + 3 < bytes.len() && &bytes[i..i + 4] == b"<!--" {
+                        in_comment = true;
+                        i += 4;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            CodeLanguage::StyleSheet => {
+                let bytes = line.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if in_comment {
+                        if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                            in_comment = false;
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        in_comment = true;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
             CodeLanguage::PlainText => {}
         }
     }
     states
+}
+
+fn highlight_markup_line_state(
+    line: &str,
+    starts_in_block_comment: bool,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_comment = starts_in_block_comment;
+    while i < bytes.len() {
+        if in_comment {
+            let start = i;
+            if let Some(rel) = line[i..].find("-->") {
+                i += rel + 3;
+                in_comment = false;
+            } else {
+                i = bytes.len();
+            }
+            out.push((start..i, style_color(SYNTAX_COMMENT)));
+            continue;
+        }
+        if i + 3 < bytes.len() && &bytes[i..i + 4] == b"<!--" {
+            let start = i;
+            i += 4;
+            if let Some(rel) = line[i..].find("-->") {
+                i += rel + 3;
+            } else {
+                i = bytes.len();
+                in_comment = true;
+            }
+            out.push((start..i, style_color(SYNTAX_COMMENT)));
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] != q {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            out.push((start..i, style_color(SYNTAX_STRING)));
+            continue;
+        }
+        if bytes[i] == b'<' {
+            let start = i;
+            i += 1;
+            if i < bytes.len() && (bytes[i] == b'/' || bytes[i] == b'!') {
+                i += 1;
+            }
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            out.push((start..i, style_color(SYNTAX_KEYWORD)));
+            continue;
+        }
+        if bytes[i] == b'>' || (i + 1 < bytes.len() && &bytes[i..i + 2] == b"/>") {
+            let len = if bytes[i] == b'/' { 2 } else { 1 };
+            out.push((i..i + len, style_color(SYNTAX_KEYWORD)));
+            i += len;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn highlight_stylesheet_line_state(
+    line: &str,
+    starts_in_block_comment: bool,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_comment = starts_in_block_comment;
+    while i < bytes.len() {
+        if in_comment {
+            let start = i;
+            if let Some(rel) = line[i..].find("*/") {
+                i += rel + 2;
+                in_comment = false;
+            } else {
+                i = bytes.len();
+            }
+            out.push((start..i, style_color(SYNTAX_COMMENT)));
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            if let Some(rel) = line[i..].find("*/") {
+                i += rel + 2;
+            } else {
+                i = bytes.len();
+                in_comment = true;
+            }
+            out.push((start..i, style_color(SYNTAX_COMMENT)));
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] != q {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            out.push((start..i, style_color(SYNTAX_STRING)));
+            continue;
+        }
+        if bytes[i] == b'#' || bytes[i] == b'.' || bytes[i] == b'@' {
+            let start = i;
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            let col = if bytes[start] == b'@' {
+                SYNTAX_DIRECTIVE
+            } else if bytes[start] == b'#' {
+                SYNTAX_NUMBER
+            } else {
+                SYNTAX_TYPE
+            };
+            out.push((start..i, style_color(col)));
+            continue;
+        }
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'%')
+            {
+                i += 1;
+            }
+            out.push((start..i, style_color(SYNTAX_NUMBER)));
+            continue;
+        }
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'-' {
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            let mut look = i;
+            while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                look += 1;
+            }
+            if look < bytes.len() && bytes[look] == b':' {
+                out.push((start..i, style_color(SYNTAX_ATTRIBUTE)));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Computes syntax highlight byte ranges for one line (single-line convenience wrapper).
@@ -1846,6 +2058,8 @@ pub fn highlight_line_with_state(
     match language {
         CodeLanguage::CSharp => highlight_csharp_line_state(line, starts_in_block_comment),
         CodeLanguage::Lua => highlight_lua_line_state(line, starts_in_block_comment),
+        CodeLanguage::Markup => highlight_markup_line_state(line, starts_in_block_comment),
+        CodeLanguage::StyleSheet => highlight_stylesheet_line_state(line, starts_in_block_comment),
         CodeLanguage::PlainText => Vec::new(),
     }
 }

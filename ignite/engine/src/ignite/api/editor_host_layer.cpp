@@ -435,15 +435,16 @@ namespace ignite
             auto *imguiLayer = Application::GetInstance()->GetImGuiLayer();
             const bool blockMouse = imguiLayer ? imguiLayer->WantCaptureMouse() : false;
             const bool blockKeyboard = imguiLayer ? imguiLayer->WantCaptureKeyboard() : false;
-            const bool gizmoEnabled = m_GizmoOperation != GizmoOperation::NONE && !m_SelectedEntities.empty();
+            const bool gameplayFocused = activeScene->IsRunning() && InputSystem::IsGameplayInputEnabled();
+            const bool gizmoEnabled = !gameplayFocused && m_GizmoOperation != GizmoOperation::NONE && !m_SelectedEntities.empty();
             const bool isGizmoManipulating = gizmoEnabled && (m_Gizmo.IsManipulating() || m_IsGizmoManipulating);
 
             // Camera navigation: RMB look/orbit, MMB pan, or Fly + Alt + LMB orbit around selected entity.
-            // Navigation can only begin if mouse is not blocked by ImGui and gizmo is not manipulating.
+            // Navigation is suppressed while Game Viewport holds gameplay focus.
             const bool altDown = InputSystem::IsModifierPressed(KeyMod::LeftAlt) || InputSystem::IsModifierPressed(KeyMod::RightAlt);
-            const bool wantsNavigate = m_EditorCamera.mouse.rightButtonDown
+            const bool wantsNavigate = !gameplayFocused && (m_EditorCamera.mouse.rightButtonDown
                 || m_EditorCamera.mouse.middleButtonDown
-                || (m_EditorCamera.GetNavigationMode() == EditorCamera::NavigationMode::Fly && altDown && m_EditorCamera.mouse.leftButtonDown);
+                || (m_EditorCamera.GetNavigationMode() == EditorCamera::NavigationMode::Fly && altDown && m_EditorCamera.mouse.leftButtonDown));
             if (!m_IsCameraNavigating)
             {
                 if (wantsNavigate && !blockMouse && !isGizmoManipulating)
@@ -459,7 +460,7 @@ namespace ignite
                 }
             }
 
-            if ((!blockMouse || m_IsCameraNavigating) && !isGizmoManipulating)
+            if (!gameplayFocused && (!blockMouse || m_IsCameraNavigating) && !isGizmoManipulating)
             {
                 switch (m_EditorCamera.GetNavigationMode())
                 {
@@ -1329,6 +1330,9 @@ namespace ignite
 
     void EditorHostLayer::OnEvent(Event &e)
     {
+        if (m_ActiveScene && m_ActiveScene->IsRunning() && InputSystem::IsGameplayInputEnabled())
+            return;
+
         EventDispatcher dispatcher(e);
 
         // =============================

@@ -547,33 +547,10 @@ namespace ignite
             const bool wantsEntityNames = (drawDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
             const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty()
                 || m_DebugRenderer.GetLineCount() > 0 || m_DebugRenderer.GetTextCount() > 0;
-            bool hasNavDebug = false;
-            if (drawDebug && sceneRenderSettings.showNavMesh)
-            {
-                for (entt::entity e : registry->view<NavMeshComponent>())
-                {
-                    if (registry->get<NavMeshComponent>(e).drawDebug)
-                    {
-                        hasNavDebug = true;
-                        break;
-                    }
-                }
-                if (!hasNavDebug)
-                {
-                    for (entt::entity e : registry->view<NavAgentComponent>())
-                    {
-                        if (registry->get<NavAgentComponent>(e).drawDebug)
-                        {
-                            hasNavDebug = true;
-                            break;
-                        }
-                    }
-                }
-            }
             const bool hasArrowsOrDecals = drawDebug
                 && (!registry->view<ArrowComponent>().empty() || !registry->view<DecalComponent>().empty());
             if ((drawDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider
-                || sceneRenderSettings.showGIProbes || HasSelectedGIEntity())) || wantsEntityNames || hasQueuedDebug || hasNavDebug || hasArrowsOrDecals)
+                || sceneRenderSettings.showGIProbes || HasSelectedGIEntity())) || wantsEntityNames || hasQueuedDebug || hasArrowsOrDecals)
             {
                 plan.requiresDebugOverlay = true;
             }
@@ -583,7 +560,7 @@ namespace ignite
             plan.requiresDebugOverlay = true;
         }
 
-        // 9. Check for Grid
+        // 9. Check for Grid (rendered inside DebugPass so it is excluded from post-processing)
         if (drawDebug)
         {
             if (camera && camera->projectionType == ProjectionType::Orthographic)
@@ -593,6 +570,10 @@ namespace ignite
             else
             {
                 plan.requiresGrid = sceneRenderSettings.worldGrid3D.enabled;
+            }
+            if (plan.requiresGrid)
+            {
+                plan.requiresDebugOverlay = true;
             }
         }
 
@@ -1046,12 +1027,15 @@ namespace ignite
             RGTextureHandle debugColorH = importIfValid("Debug.Color", target->debugRT ? target->debugRT->GetColorAttachment(0) : nullptr);
             RGTextureHandle debugObjectIdH = importIfValid("Debug.ObjectID", (target->debugRT && target->debugRT->GetColorAttachmentCount() > 1) ? target->debugRT->GetColorAttachment(1) : nullptr);
             RGTextureHandle debugDepthH = importIfValid("Debug.Depth", target->debugRT ? target->debugRT->GetDepthAttachment() : nullptr);
-            const bool debugSharesSceneDepth = target->debugRT && target->sceneRT
-                && target->debugRT->GetDepthAttachment() != nullptr
-                && target->debugRT->GetDepthAttachment() == target->sceneRT->GetDepthAttachment();
-            if (debugSharesSceneDepth && debugDepthH.IsValid() && sceneDepthH.IsValid())
+            const bool debugSharesSceneDepth = target->debugRT && target->debugRT->GetDepthAttachment() != nullptr
+                && ((target->sceneRT && target->debugRT->GetDepthAttachment() == target->sceneRT->GetDepthAttachment())
+                    || (target->depthPrepassRT && target->debugRT->GetDepthAttachment() == target->depthPrepassRT->GetDepthAttachment()));
+            if (debugSharesSceneDepth && debugDepthH.IsValid())
             {
-                debugDepthH = sceneDepthH;
+                if (target->sceneRT && target->debugRT->GetDepthAttachment() == target->sceneRT->GetDepthAttachment() && sceneDepthH.IsValid())
+                    debugDepthH = sceneDepthH;
+                else if (target->depthPrepassRT && target->debugRT->GetDepthAttachment() == target->depthPrepassRT->GetDepthAttachment() && prepassDepthH.IsValid())
+                    debugDepthH = prepassDepthH;
             }
             RGTextureHandle gizmoColorH = importIfValid("Gizmo.Color", target->gizmoRT ? target->gizmoRT->GetColorAttachment(0) : nullptr);
             RGTextureHandle gizmoDepthH = importIfValid("Gizmo.Depth", target->gizmoRT ? target->gizmoRT->GetDepthAttachment() : nullptr);
@@ -1657,7 +1641,8 @@ namespace ignite
                 if (!target->volumetricClouds)
                     target->volumetricClouds = VolumetricClouds::Create();
 
-                target->volumetricClouds->EnsureResources(width, height);
+                if (target->volumetricClouds->EnsureResources(width, height))
+                    m_CompositeBindingSetCache.clear();
                 vcloudOutH = importIfValid("Atmosphere.VolumetricClouds", target->volumetricClouds->GetNextOutputTexture());
                 Ref<VolumetricClouds> vcloudInstance = target->volumetricClouds;
                 const auto cloudSettings = m_WorldEnvironment->volumetricClouds;

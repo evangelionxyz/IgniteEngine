@@ -95,17 +95,20 @@ namespace ignite
         s_FallbackCloudTexture.reset();
     }
 
-    void VolumetricClouds::EnsureResources(uint32_t viewportWidth, uint32_t viewportHeight)
+    void VolumetricClouds::OnResize(uint32_t viewportWidth, uint32_t viewportHeight)
     {
+        // Caller (SceneRenderer::ResizeFramebuffer) has already waited for GPU idle.
+        m_BindingCache.clear();
+        m_FrameIndex = 0;
+        m_CurrentIndex = 0;
+        m_HasLastProjection = false;
+
         const uint32_t halfW = std::max(1u, viewportWidth / 2u);
         const uint32_t halfH = std::max(1u, viewportHeight / 2u);
-
         if (!m_CloudRT[0] || !m_CloudRT[1] || m_Width != halfW || m_Height != halfH)
         {
-            m_BindingCache.clear();
             m_Width = halfW;
             m_Height = halfH;
-            m_FrameIndex = 0;
 
             auto makeRT = [&](const char *name) -> Ref<Texture>
             {
@@ -127,8 +130,53 @@ namespace ignite
             m_CloudRT[1] = makeRT("[VolumetricClouds] RT 1");
             m_LastOutputTex = m_CloudRT[0];
         }
+    }
+
+    bool VolumetricClouds::EnsureResources(uint32_t viewportWidth, uint32_t viewportHeight)
+    {
+        const uint32_t halfW = std::max(1u, viewportWidth / 2u);
+        const uint32_t halfH = std::max(1u, viewportHeight / 2u);
+        bool recreated = false;
+
+        if (!m_CloudRT[0] || !m_CloudRT[1] || m_Width != halfW || m_Height != halfH)
+        {
+            if (m_CloudRT[0] || m_CloudRT[1])
+            {
+                if (auto *dm = DeviceManager::GetInstance(); dm && dm->GetDevice())
+                    GPUUploadSync::DeviceWaitIdle(dm->GetDevice());
+            }
+
+            m_BindingCache.clear();
+            m_Width = halfW;
+            m_Height = halfH;
+            m_FrameIndex = 0;
+            m_CurrentIndex = 0;
+            m_HasLastProjection = false;
+
+            auto makeRT = [&](const char *name) -> Ref<Texture>
+            {
+                TextureCreateInfo info;
+                info.dimension = nri::TextureType::TEXTURE_2D;
+                info.width = halfW;
+                info.height = halfH;
+                info.format = nri::Format::RGBA16_SFLOAT;
+                info.isUAV = true;
+                info.bindless = false;
+                info.initialLayout = nri::Layout::SHADER_RESOURCE;
+                info.initialAccess = nri::AccessBits::SHADER_RESOURCE;
+                info.initialStages = nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER;
+                info.keepInitialState = true;
+                return Texture::Create(info, name);
+            };
+
+            m_CloudRT[0] = makeRT("[VolumetricClouds] RT 0");
+            m_CloudRT[1] = makeRT("[VolumetricClouds] RT 1");
+            m_LastOutputTex = m_CloudRT[0];
+            recreated = true;
+        }
 
         EnsurePipeline();
+        return recreated;
     }
 
     void VolumetricClouds::EnsurePipeline()
@@ -231,12 +279,36 @@ namespace ignite
         if (!cmd || !camera || !m_Pipeline || !m_CloudRT[0] || !m_CloudRT[1])
             return false;
 
+        const glm::mat4 currProj = camera->GetProjection();
+        if (m_HasLastProjection)
+        {
+            bool projChanged = false;
+            for (int col = 0; col < 4 && !projChanged; ++col)
+            {
+                for (int row = 0; row < 4; ++row)
+                {
+                    if (std::abs(currProj[col][row] - m_LastProjection[col][row]) > 1e-4f)
+                    {
+                        projChanged = true;
+                        break;
+                    }
+                }
+            }
+            if (projChanged)
+            {
+                m_FrameIndex = 0;
+                m_CurrentIndex = 0;
+            }
+        }
+        m_LastProjection = currProj;
+        m_HasLastProjection = true;
+
         const bool hasDepth = (depthTex && depthTex->GetShaderResourceView() && depthTex->GetCurrentLayout() != nri::Layout::UNDEFINED);
         nri::Descriptor *depthSRV = hasDepth
             ? depthTex->GetShaderResourceView()
             : Renderer::GetWhiteTexture()->GetShaderResourceView();
 
-        const uint32_t writeIndex = m_CurrentIndex & 1u;
+        const uint32_t writeIndex = (m_FrameIndex == 0) ? 0u : (m_CurrentIndex & 1u);
         const uint32_t prevIndex = 1u - writeIndex;
 
         Ref<BindingSet> set = GetOrCreateBindingSet(writeIndex, depthSRV);
@@ -252,7 +324,7 @@ namespace ignite
         const glm::vec3 normSun = glm::length(sunDir) > 1e-4f ? glm::normalize(sunDir) : glm::vec3(0.0f, -1.0f, 0.0f);
 
         VolumetricCloud_GPUData cb{};
-        cb.invViewProj = glm::inverse(camera->GetProjection() * camera->GetView());
+        cb.invViewProj = glm::inverse(currProj * camera->GetView());
         cb.prevViewProj = prevViewProj;
         cb.cameraPosMaxDist = glm::vec4(camera->position, std::max(500.0f, settings.maxDistance));
         cb.sunDirIntensity = glm::vec4(normSun, std::max(0.0f, sunIntensity));

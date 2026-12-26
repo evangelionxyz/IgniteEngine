@@ -405,27 +405,12 @@ namespace ignite
             gpuTimer.EndZone(cmd, skyZone);
         }
 
-        // Draw debug grid directly into scene framebuffer before transparent meshes
-        if (drawDebug)
+        // Draw editor-only GI probes directly into scene framebuffer before transparent meshes
+        if (drawDebug && sceneRenderSettings.showGIProbes)
         {
-            int gridPlaneMode = 0;
-            if (camera && camera->projectionType == ProjectionType::Orthographic)
-            {
-                const glm::vec3 fwd = camera->GetForwardDirection();
-                if (std::abs(fwd.z) > 0.995f)
-                    gridPlaneMode = 1;
-                else if (std::abs(fwd.x) > 0.995f)
-                    gridPlaneMode = 2;
-            }
-            const bool use2DGridStyle = (gridPlaneMode == 1);
-            DrawDebugGrid(cmd, framebuffer, frameContext, use2DGridStyle ? sceneRenderSettings.worldGrid2D : sceneRenderSettings.worldGrid3D, gridPlaneMode);
-
-            if (sceneRenderSettings.showGIProbes)
-            {
-                if (framebuffer && framebuffer->IsRendering())
-                    framebuffer->EndRendering(cmd, false);
-                RenderDebugProbes(cmd, framebuffer, frameContext);
-            }
+            if (framebuffer && framebuffer->IsRendering())
+                framebuffer->EndRendering(cmd, false);
+            RenderDebugProbes(cmd, framebuffer, frameContext);
         }
 
         // Transparent sub-pass: sorted back-to-front, alpha blending, no depth write

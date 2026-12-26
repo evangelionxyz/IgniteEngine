@@ -146,7 +146,10 @@ impl AssetFilterCategory {
             ),
             AssetFilterCategory::Prefabs => ext == "ixprefab",
             AssetFilterCategory::Audio => matches!(ext.as_str(), "wav" | "ogg" | "mp3"),
-            AssetFilterCategory::Widgets => ext == "ixwdgt",
+            AssetFilterCategory::Widgets => matches!(
+                ext.as_str(),
+                "ixwdgt" | "wdgt" | "rml" | "rcss" | "html" | "htm" | "css"
+            ),
             AssetFilterCategory::Terrain => matches!(ext.as_str(), "ixterrain" | "terrain"),
             AssetFilterCategory::Folders => false,
         }
@@ -2314,7 +2317,11 @@ fn asset_visuals(path: &Path, is_dir: bool) -> (&'static str, Icon, u32) {
         "ixskel" => ("SKEL", Icon::LayoutGrid, ACCENT_SKELETON),
         "ixprefab" => ("PFB", Icon::Package, ACCENT_PREFAB),
         "ixanim" | "ixanimctrl" => ("ANM", Icon::Activity, ACCENT_ANIMATION),
-        "ixwdgt" => ("WGT", Icon::LayoutGrid, ACCENT_WIDGET),
+        "ixwdgt" | "wdgt" => ("WGT", Icon::LayoutGrid, ACCENT_WIDGET),
+        "rml" => ("RML", Icon::FileCode, ACCENT_WIDGET),
+        "html" | "htm" => ("HTML", Icon::FileCode, ACCENT_WIDGET),
+        "rcss" => ("RCSS", Icon::FileCode, ACCENT_MATERIAL),
+        "css" => ("CSS", Icon::FileCode, ACCENT_MATERIAL),
         "lua" => ("LUA", Icon::Code, ACCENT_SCRIPT_LUA),
         "cs" => ("CS", Icon::Code, ACCENT_SCRIPT_CS),
         "fbx" | "gltf" | "glb" | "obj" => ("MDL", Icon::Box, ACCENT_SOURCE_MESH),

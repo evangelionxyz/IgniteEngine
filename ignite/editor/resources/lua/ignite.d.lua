@@ -260,6 +260,10 @@ function WidgetComponent:set_position(itemName, pos) end
 function WidgetComponent:set_canvas_enabled(enabled) end
 ---@return boolean
 function WidgetComponent:is_canvas_enabled() end
+---@param id string
+---@param callback fun()
+function WidgetComponent:on_click(id, callback) end
+function WidgetComponent:reload_rml() end
 
 ---@class ColliderComponent : Component
 ---@field center Vec3
@@ -537,8 +541,6 @@ function Ignite.Scene.GetTime() end
 function Ignite.Scene.SetTimeScale(scale) end
 ---@return number
 function Ignite.Scene.GetTimeScale() end
----@return string?
-function Ignite.Scene.PopGymAction() end
 ---@return boolean
 function Ignite.Scene.IsPlaying() end
 ---@return boolean

@@ -206,6 +206,14 @@ struct ActiveTabDrag {
     hover_target: Option<DockDropTarget>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ActiveViewportFocus {
+    #[default]
+    None,
+    Editor,
+    Game,
+}
+
 /// Root GPUI view coordinating editor panels, layout, and engine state.
 pub struct EditorWorkspace {
     entity_id: EntityId,
@@ -213,6 +221,7 @@ pub struct EditorWorkspace {
     overlay: Rc<RefCell<OverlayState>>,
     overlay_layer: Entity<OverlayLayerView>,
     has_floating_windows: Rc<Cell<bool>>,
+    active_vp_focus: Rc<Cell<ActiveViewportFocus>>,
     inspector_target: Rc<RefCell<InspectorTarget>>,
     asset_details_path: Rc<RefCell<Option<PathBuf>>>,
     hierarchy_panel: Entity<HierarchyPanel>,
@@ -311,10 +320,15 @@ impl EditorWorkspace {
             h.set_hierarchy_cache(hierarchy_cache.clone());
             h
         });
+        let active_vp_focus = Rc::new(Cell::new(ActiveViewportFocus::None));
+        let vp_focus_for_editor = active_vp_focus.clone();
         let viewport_panel = cx.new(|cx| {
             let mut v = ViewportPanel::new(engine.clone(), inspector_target.clone(), cx);
             v.set_overlay(overlay.clone());
             v.set_modal_blocking(modal_blocking.clone());
+            v.set_on_focus_editor(Rc::new(move || {
+                vp_focus_for_editor.set(ActiveViewportFocus::Editor);
+            }));
             v
         });
         let console_panel = cx.new(|_| {
@@ -322,9 +336,13 @@ impl EditorWorkspace {
             con.set_overlay(overlay.clone());
             con
         });
-        let game_viewport_panel = cx.new(|_| {
-            let mut gv = GameViewportPanel::new(engine.clone());
+        let vp_focus_for_game = active_vp_focus.clone();
+        let game_viewport_panel = cx.new(|cx| {
+            let mut gv = GameViewportPanel::new(engine.clone(), cx);
             gv.set_overlay(overlay.clone());
+            gv.set_on_focus_game(Rc::new(move |_, _| {
+                vp_focus_for_game.set(ActiveViewportFocus::Game);
+            }));
             gv
         });
         let scene_renderer_panel = cx.new(|_| SceneRendererPanel::new(engine.clone()));
@@ -594,6 +612,7 @@ impl EditorWorkspace {
             overlay,
             overlay_layer,
             has_floating_windows,
+            active_vp_focus,
             inspector_target,
             asset_details_path,
             hierarchy_panel,
@@ -662,9 +681,28 @@ impl EditorWorkspace {
     fn sanitize_layout(layout: &mut EditorLayoutConfig) {
         if layout.version < 2 {
             // Migrate legacy v1 layouts (which embedded Hierarchy/Inspector/CB/Console in root)
-            // to the v2 multi-stage + sidebar shell cleanly.
+            // to the multi-stage + sidebar shell cleanly.
             *layout = EditorLayoutConfig::default();
             return;
+        }
+        if layout.version == 2 {
+            // Migrate v2 -> v3: Material, VFX, Scripting, and Animation stages now hide
+            // Scene Hierarchy and Editor Viewport so each stage focuses on its dedicated tools.
+            for stage in [
+                EditorStage::Material,
+                EditorStage::Vfx,
+                EditorStage::Scripting,
+                EditorStage::Animation,
+            ] {
+                let fresh = WorkspaceLayout::for_stage(stage);
+                layout.stage_layouts.insert(stage, fresh.clone());
+                if layout.active_stage == stage {
+                    if let Some(ws) = layout.workspaces.get_mut(layout.active_workspace) {
+                        *ws = fresh;
+                    }
+                }
+            }
+            layout.version = 3;
         }
         if layout.workspaces.is_empty() {
             layout
@@ -837,13 +875,21 @@ impl EditorWorkspace {
                 return;
             }
         }
-        // Double-click on `.cs` / `.lua` opens the dedicated Code Editor side-by-side with Viewport
-        // without hijacking the Inspector with raw source code.
+        // Double-click on scripts or RmlUI markup/stylesheets opens the dedicated Code Editor
+        // inside the Scripting stage without hijacking the Inspector with raw source code.
         if let Some((ref rel_or_name, ref typ)) = asset_info {
+            let lower = rel_or_name.to_ascii_lowercase();
             if typ.eq_ignore_ascii_case("CSharpScript")
                 || typ.eq_ignore_ascii_case("LuaScript")
-                || rel_or_name.to_ascii_lowercase().ends_with(".cs")
-                || rel_or_name.to_ascii_lowercase().ends_with(".lua")
+                || typ.eq_ignore_ascii_case("RmlDocument")
+                || typ.eq_ignore_ascii_case("RmlStyleSheet")
+                || lower.ends_with(".cs")
+                || lower.ends_with(".lua")
+                || lower.ends_with(".rml")
+                || lower.ends_with(".rcss")
+                || lower.ends_with(".html")
+                || lower.ends_with(".htm")
+                || lower.ends_with(".css")
             {
                 let abs = self
                     .engine
@@ -868,9 +914,15 @@ impl EditorWorkspace {
             let eng = self.engine.clone();
             let ov = self.overlay.clone();
             let tgt = self.inspector_target.clone();
+            let ws_weak_ae = cx.entity().downgrade();
             let ent = cx.new(|_| {
                 let mut p = AssetEditorPanel::new(handle, eng, ov);
                 p.set_inspector_target(tgt);
+                p.on_open_script = Some(Rc::new(move |path, _win, cx| {
+                    if let Some(ws) = ws_weak_ae.upgrade() {
+                        ws.update(cx, |this, cx| this.open_script_file(path, cx));
+                    }
+                }));
                 p
             });
             self.asset_editors.borrow_mut().insert(handle, ent);
@@ -1074,6 +1126,19 @@ impl EditorWorkspace {
             cx.notify();
             return;
         }
+        if self
+            .active_workspace()
+            .root
+            .contains_panel(PanelId::CodeEditor)
+        {
+            self.active_workspace_mut()
+                .root
+                .focus_panel(PanelId::CodeEditor);
+            cx.notify();
+            return;
+        }
+        // Focus the dedicated Scripting stage (which hides Scene Hierarchy & Viewport).
+        self.switch_stage(EditorStage::Scripting, cx);
         self.active_workspace_mut()
             .root
             .open_tab_with(PanelId::Viewport, PanelId::CodeEditor);
@@ -1294,15 +1359,32 @@ impl EditorWorkspace {
             }
         }
 
+        // Gameplay input rule: NEVER accept gameplay input while focused on Editor Viewport.
+        // Gameplay input is enabled ONLY when Game Viewport is open and explicitly focused during Play/Simulate.
+        let scene_state_now = self.engine.borrow().scene_state();
+        let input_unblocked = is_focused
+            && !self.is_modal_active()
+            && !self.overlay.borrow().has_blocking_overlay()
+            && !self.is_text_input_focused(window, cx);
+        let gameplay_input_active = input_unblocked
+            && game_vp_open
+            && scene_state_now != SceneState::Edit
+            && self.active_vp_focus.get() == ActiveViewportFocus::Game;
+        if scene_state_now == SceneState::Edit && self.active_vp_focus.get() == ActiveViewportFocus::Game {
+            self.active_vp_focus.set(ActiveViewportFocus::None);
+        }
+        self.engine
+            .borrow()
+            .set_gameplay_input_enabled(gameplay_input_active);
+        self.game_viewport_panel.update(cx, |gv, _| {
+            gv.set_gameplay_focused(gameplay_input_active);
+        });
+
         // Poll relative camera drag delta and reconcile live physical key/button state
         // right before native tick so heavy frames never delay releasing WASD or RMB.
         self.viewport_panel.read(cx).poll_camera_drag();
-        let allow_nav_keys = is_focused
-            && !self.is_modal_active()
-            && !self.overlay.borrow().has_blocking_overlay()
-            && !self.is_text_input_focused(window, cx)
-            && (self.viewport_panel.read(cx).is_camera_dragging()
-                || self.engine.borrow().scene_state() != SceneState::Edit);
+        let allow_nav_keys = input_unblocked
+            && (self.viewport_panel.read(cx).is_camera_dragging() || gameplay_input_active);
         self.viewport_panel.read(cx).sync_nav_keys(allow_nav_keys);
 
         let tick_res = self.engine.borrow_mut().tick(dt);
@@ -2383,6 +2465,16 @@ impl EditorWorkspace {
                 cx.notify();
                 return;
             }
+            if self.active_vp_focus.get() == ActiveViewportFocus::Game {
+                self.active_vp_focus.set(ActiveViewportFocus::None);
+                self.engine.borrow().set_gameplay_input_enabled(false);
+                self.game_viewport_panel.update(cx, |gv, cx| {
+                    gv.set_gameplay_focused(false);
+                    cx.notify();
+                });
+                cx.notify();
+                return;
+            }
             if !self.is_text_input_focused(window, cx) {
                 self.engine.borrow_mut().set_gizmo_operation(-1);
                 cx.notify();
@@ -2487,6 +2579,8 @@ impl EditorWorkspace {
         let cam_dragging = self.viewport_panel.read(cx).is_camera_dragging();
         let nav_mode = self.engine.borrow().nav_mode;
         let scene_playing = self.engine.borrow().scene_state() != SceneState::Edit;
+        let gameplay_focused =
+            scene_playing && self.active_vp_focus.get() == ActiveViewportFocus::Game;
         let is_nav_key = matches!(
             key,
             "w" | "a"
@@ -2504,11 +2598,22 @@ impl EditorWorkspace {
             let mod_mask = gpui_mods_to_sdl(mods);
             // Skip OS auto-repeat spam for navigation keys — their held state is
             // reconciled directly from live hardware state in `sync_nav_keys()`.
-            if !(is_nav_key && ev.is_held) && (scene_playing || cam_dragging || is_nav_key) {
+            if gameplay_focused {
+                if !(is_nav_key && ev.is_held) {
+                    self.engine
+                        .borrow()
+                        .inject_key(sdl_code, true, mod_mask, ev.is_held);
+                }
+            } else if cam_dragging || (is_nav_key && !ev.is_held) {
+                // Editor Viewport only drives editor camera navigation, never gameplay input.
                 self.engine
                     .borrow()
                     .inject_key(sdl_code, true, mod_mask, ev.is_held);
             }
+        }
+        // When Game Viewport holds focus during Play, suppress editor gizmo/focus shortcuts.
+        if gameplay_focused {
+            return;
         }
         if nav_mode == 1 && cam_dragging {
             return;
@@ -2803,9 +2908,57 @@ impl EditorWorkspace {
                 let sb_pin_cb = sb_callbacks.map(|c| c.on_toggle_pin.clone());
                 let sb_col_cb = sb_callbacks.map(|c| c.on_toggle_collapse.clone());
 
+                let active_stage = self.layout.active_stage;
                 let body = active_panel
                     .map(|p| self.render_panel_content(p, window, cx))
-                    .unwrap_or_else(|| div().size_full().into_any_element());
+                    .unwrap_or_else(|| {
+                        let (title, hint) = match active_stage {
+                            EditorStage::Material => (
+                                "Material Stage",
+                                "Open a Material (.ixmat) from the Content Browser or Asset Registry to edit it here.",
+                            ),
+                            EditorStage::Vfx => (
+                                "VFX Stage",
+                                "Open a Particle System asset from the Content Browser or Asset Registry to tune emitters here.",
+                            ),
+                            EditorStage::Animation => (
+                                "Animation Stage",
+                                "Open an Animation, Montage, Animator, or BlendSpace from the Content Browser or Asset Registry.",
+                            ),
+                            _ => (
+                                active_stage.label(),
+                                "Open an asset from the Content Browser or Asset Registry to begin.",
+                            ),
+                        };
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .bg(c(BG))
+                            .child(lucide_icon(
+                                active_stage.icon(),
+                                28.0,
+                                active_stage.accent_color(),
+                            ))
+                            .child(
+                                div()
+                                    .text_size(font_md())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(420.0))
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(hint),
+                            )
+                            .into_any_element()
+                    });
 
                 let gb_map = self.group_bounds.clone();
                 let drop_preview = self
@@ -3425,6 +3578,15 @@ impl Render for EditorWorkspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    // Clicking outside the Game Viewport releases gameplay input focus.
+                    if this.active_vp_focus.get() == ActiveViewportFocus::Game {
+                        this.active_vp_focus.set(ActiveViewportFocus::None);
+                        this.engine.borrow().set_gameplay_input_enabled(false);
+                        this.game_viewport_panel.update(cx, |gv, cx| {
+                            gv.set_gameplay_focused(false);
+                            cx.notify();
+                        });
+                    }
                     let _ = commit_global_numeric_edit(cx);
                     let insp_list: Vec<_> = this.inspectors.values().cloned().collect();
                     for insp in insp_list {

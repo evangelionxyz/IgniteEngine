@@ -7,6 +7,21 @@ namespace ignite
 {
     void SceneRenderer::DebugPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext)
     {
+        if (m_FramePacket.drawDebug)
+        {
+            int gridPlaneMode = 0;
+            if (camera && camera->projectionType == ProjectionType::Orthographic)
+            {
+                const glm::vec3 fwd = camera->GetForwardDirection();
+                if (std::abs(fwd.z) > 0.995f)
+                    gridPlaneMode = 1;
+                else if (std::abs(fwd.x) > 0.995f)
+                    gridPlaneMode = 2;
+            }
+            const bool use2DGridStyle = (gridPlaneMode == 1);
+            DrawDebugGrid(cmd, framebuffer, frameContext, use2DGridStyle ? sceneRenderSettings.worldGrid2D : sceneRenderSettings.worldGrid3D, gridPlaneMode);
+        }
+
         DrawDebug2D(cmd, framebuffer, frameContext);
         DrawDebug3D(cmd, camera, framebuffer, frameContext);
     }
@@ -196,34 +211,13 @@ namespace ignite
         const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty()
             || m_DebugRenderer.GetLineCount() > 0 || m_DebugRenderer.GetTextCount() > 0;
 
-        bool drawNavDebug = false;
-        if (sceneRenderSettings.showNavMesh || sceneRenderSettings.showCrowdVelocities)
-        {
-            for (entt::entity e : m_Scene->registry->view<NavMeshComponent>())
-            {
-                if (m_Scene->registry->get<NavMeshComponent>(e).drawDebug || sceneRenderSettings.showNavMesh)
-                {
-                    drawNavDebug = true;
-                    break;
-                }
-            }
-            if (!drawNavDebug)
-            {
-                for (entt::entity e : m_Scene->registry->view<NavAgentComponent>())
-                {
-                    if (m_Scene->registry->get<NavAgentComponent>(e).drawDebug || sceneRenderSettings.showCrowdVelocities)
-                    {
-                        drawNavDebug = true;
-                        break;
-                    }
-                }
-            }
-        }
+        const bool drawNavMesh = sceneRenderSettings.showNavMesh;
+        const bool drawCrowdVelocities = sceneRenderSettings.showCrowdVelocities;
 
         const bool hasArrowsOrDecals = allowEditorDebug
             && (!m_Scene->registry->view<ArrowComponent>().empty() || !m_Scene->registry->view<DecalComponent>().empty());
 
-        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug || hasArrowsOrDecals || hasAIDebug)
+        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavMesh || drawCrowdVelocities || hasArrowsOrDecals || hasAIDebug)
         {
             m_DebugRenderer2D->Begin(cmd);
         }
@@ -860,7 +854,7 @@ namespace ignite
             }
         }
 
-        if (drawNavDebug)
+        if (drawNavMesh)
         {
             const glm::vec4 volumeBoundsColor(0.15f, 0.75f, 0.95f, 0.55f);
             const glm::vec4 navGridColor(0.12f, 0.85f, 0.95f, 0.45f);
@@ -869,9 +863,6 @@ namespace ignite
             for (entt::entity e : m_Scene->registry->view<NavMeshComponent>())
             {
                 const auto &nmc = m_Scene->registry->get<NavMeshComponent>(e);
-                if (!nmc.drawDebug)
-                    continue;
-
                 m_DebugRenderer2D->DrawAABB(AABB::FromMinMax(nmc.settings.boundsMin, nmc.settings.boundsMax), volumeBoundsColor);
 
                 if (nmc.navMesh && nmc.navMesh->IsBuilt())
@@ -880,7 +871,10 @@ namespace ignite
                     const auto &cellToNode = nmc.navMesh->GetCellToNode();
                     const int32_t gw = nmc.navMesh->GetGridWidth();
                     const int32_t gh = nmc.navMesh->GetGridHeight();
-                    const float halfCell = std::max(0.1f, nmc.settings.cellSize) * 0.48f;
+                    const float cellSize = std::max(0.1f, nmc.settings.cellSize);
+                    const float halfCell = cellSize * 0.48f;
+                    const float maxTanSlope = std::tan(glm::radians(std::clamp(nmc.settings.maxSlopeDegrees, 0.0f, 89.0f)));
+                    const float allowedCardinalDeltaY = std::max(nmc.settings.maxStepHeight, cellSize * maxTanSlope + 0.05f);
                     const glm::vec3 lift(0.0f, 0.04f, 0.0f);
 
                     for (size_t i = 0; i < nodes.size(); ++i)
@@ -910,7 +904,7 @@ namespace ignite
                             const int32_t nbIdx = cellToNode[static_cast<size_t>(gz) * static_cast<size_t>(gw) + static_cast<size_t>(gx)];
                             if (nbIdx < 0)
                                 return false;
-                            return std::abs(nodes[static_cast<size_t>(nbIdx)].center.y - n.center.y) <= nmc.settings.maxStepHeight;
+                            return std::abs(nodes[static_cast<size_t>(nbIdx)].center.y - n.center.y) <= allowedCardinalDeltaY;
                         };
 
                         if (!isWalkableCell(n.gx, n.gz - 1)) m_DebugRenderer2D->DrawLine(c00, c10, navBoundaryColor);
@@ -922,19 +916,22 @@ namespace ignite
                         if (n.gx + 1 < gw)
                         {
                             const int32_t rightIdx = cellToNode[static_cast<size_t>(n.gz) * static_cast<size_t>(gw) + static_cast<size_t>(n.gx + 1)];
-                            if (rightIdx >= 0 && std::abs(nodes[static_cast<size_t>(rightIdx)].center.y - n.center.y) <= nmc.settings.maxStepHeight)
+                            if (rightIdx >= 0 && std::abs(nodes[static_cast<size_t>(rightIdx)].center.y - n.center.y) <= allowedCardinalDeltaY)
                                 m_DebugRenderer2D->DrawLine(c, nodes[static_cast<size_t>(rightIdx)].center + lift, navGridColor);
                         }
                         if (n.gz + 1 < gh)
                         {
                             const int32_t downIdx = cellToNode[static_cast<size_t>(n.gz + 1) * static_cast<size_t>(gw) + static_cast<size_t>(n.gx)];
-                            if (downIdx >= 0 && std::abs(nodes[static_cast<size_t>(downIdx)].center.y - n.center.y) <= nmc.settings.maxStepHeight)
+                            if (downIdx >= 0 && std::abs(nodes[static_cast<size_t>(downIdx)].center.y - n.center.y) <= allowedCardinalDeltaY)
                                 m_DebugRenderer2D->DrawLine(c, nodes[static_cast<size_t>(downIdx)].center + lift, navGridColor);
                         }
                     }
                 }
             }
+        }
 
+        if (drawCrowdVelocities)
+        {
             // NavAgent cylinders, A* paths, target beacons, and desired/actual velocity arrows
             const glm::vec4 pathColor(1.0f, 0.85f, 0.15f, 1.0f);
             const glm::vec4 targetColor(1.0f, 0.25f, 0.85f, 1.0f);
@@ -944,8 +941,6 @@ namespace ignite
             for (entt::entity e : m_Scene->registry->view<TransformComponent, NavAgentComponent>())
             {
                 const auto &[tr, ag] = m_Scene->registry->get<TransformComponent, NavAgentComponent>(e);
-                if (!ag.drawDebug && !sceneRenderSettings.showCrowdVelocities)
-                    continue;
 
                 const glm::vec3 basePos = tr.world.translation;
                 const glm::vec4 agentColor = ag.wasStuck ? glm::vec4(1.0f, 0.2f, 0.2f, 1.0f) : (ag.useRootMotion ? actualVelColor : desiredVelColor);
@@ -1039,7 +1034,7 @@ namespace ignite
             }
         }
 
-        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavDebug || hasArrowsOrDecals || hasAIDebug)
+        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavMesh || drawCrowdVelocities || hasArrowsOrDecals || hasAIDebug)
         {
             m_DebugRenderer2D->Flush(framebuffer, frameContext->cameraBuffer, true);
             m_DebugRenderer2D->End();
@@ -1060,13 +1055,26 @@ namespace ignite
         }
 
         const bool hasDepthAttachment = framebuffer->HasDepthAttachment();
+        const bool isDebugMRT = framebuffer->GetColorAttachmentCount() > 1;
 
         GraphicsPipelineParams params;
-        params.enableBlend = true;
-        params.srcBlend = nri::BlendFactor::SRC_ALPHA;
-        params.destBlend = nri::BlendFactor::ONE_MINUS_SRC_ALPHA;
-        params.srcBlendAlpha = nri::BlendFactor::ONE;
-        params.destBlendAlpha = nri::BlendFactor::ONE_MINUS_SRC_ALPHA;
+        if (isDebugMRT)
+        {
+            // debugRT starts cleared to (0,0,0,0) and is composited with straight alpha lerp;
+            // write straight RGBA directly so grid lines don't double-premultiply against compositeRT.
+            params.enableBlend = false;
+            params.colorWriteMask[0] = nri::ColorWriteBits::RGBA;
+            for (size_t i = 1; i < std::size(params.colorWriteMask); ++i)
+                params.colorWriteMask[i] = nri::ColorWriteBits::NONE;
+        }
+        else
+        {
+            params.enableBlend = true;
+            params.srcBlend = nri::BlendFactor::SRC_ALPHA;
+            params.destBlend = nri::BlendFactor::ONE_MINUS_SRC_ALPHA;
+            params.srcBlendAlpha = nri::BlendFactor::ONE;
+            params.destBlendAlpha = nri::BlendFactor::ONE_MINUS_SRC_ALPHA;
+        }
         params.enableDepthWrite = false;
         params.enableDepthTest = hasDepthAttachment;
         params.enableDepthStencil = false;

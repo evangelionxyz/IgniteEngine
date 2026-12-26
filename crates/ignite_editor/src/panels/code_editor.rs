@@ -175,6 +175,10 @@ impl CodeEditorPanel {
             CodeLanguage::CSharp if self.auto_build_csharp => {
                 self.start_async_csharp_build(cx);
             }
+            CodeLanguage::Markup | CodeLanguage::StyleSheet => {
+                self.engine.borrow().trigger_ui_hot_reload();
+                notify_editor_views(EditorViewKind::Viewport, cx);
+            }
             _ => {}
         }
         cx.notify();
@@ -240,6 +244,8 @@ impl CodeEditorPanel {
                 asset_type: match t.language {
                     CodeLanguage::CSharp => "CSharpScript".to_string(),
                     CodeLanguage::Lua => "LuaScript".to_string(),
+                    CodeLanguage::Markup => "RmlDocument".to_string(),
+                    CodeLanguage::StyleSheet => "RmlStyleSheet".to_string(),
                     CodeLanguage::PlainText => "Text".to_string(),
                 },
                 path: t.file_path.to_string_lossy().into_owned(),
@@ -1952,10 +1958,10 @@ impl Render for CodeEditorPanel {
     }
 }
 
-/// Helper used by `workspace.rs` and `content_browser.rs` to check if a path is an editable script.
+/// Helper used by `workspace.rs` and `content_browser.rs` to check if a path is an editable script or UI markup/style file.
 pub fn is_script_path(path: &Path) -> bool {
     matches!(
         CodeLanguage::from_path(path),
-        CodeLanguage::CSharp | CodeLanguage::Lua
+        CodeLanguage::CSharp | CodeLanguage::Lua | CodeLanguage::Markup | CodeLanguage::StyleSheet
     )
 }

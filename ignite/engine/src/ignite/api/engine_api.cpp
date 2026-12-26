@@ -20,6 +20,7 @@
 #include "ignite/core/input/key_event.hpp"
 #include "ignite/core/input/mouse_event.hpp"
 #include "ignite/core/input/input_system.hpp"
+#include "ignite/graphics/ui/game_ui_system.hpp"
 #include "ignite/serializer/scene_serializer.hpp"
 #include "ignite/scene/prefab.hpp"
 #include "ignite/scene/entity_reparent_command.hpp"
@@ -971,62 +972,6 @@ IGN_API bool Ignite_Scene_SetTimeScale(float scale)
     if (!scene)
         return false;
     scene->SetTimeScale(scale);
-    return true;
-}
-
-IGN_API bool Ignite_Gym_TriggerAction(const char *actionName)
-{
-    if (!actionName || !*actionName)
-        return false;
-    Ref<ignite::Scene> scene = helper::GetActiveScene();
-    if (!scene)
-        return false;
-
-    const std::string action(actionName);
-    if (auto logger = ignite::Logger::GetLogger())
-        logger->info("[Gym] Triggered action '{}'", action);
-    if (action == "radial_impulse")
-    {
-        if (scene->registry)
-        {
-            const glm::vec3 epicenter(0.0f, 1.0f, 0.0f);
-            for (entt::entity e : scene->registry->view<ignite::RagdollComponent>())
-            {
-                auto &rc = scene->registry->get<ignite::RagdollComponent>(e);
-                if (rc.runtimeRagdoll && rc.runtimeRagdoll->IsActive())
-                {
-                    const glm::vec3 hips = rc.runtimeRagdoll->GetHipsWorldPosition();
-                    glm::vec3 dir = hips - epicenter;
-                    if (glm::length(dir) < 0.1f)
-                        dir = glm::vec3(1.0f, 0.5f, 0.0f);
-                    dir = glm::normalize(dir);
-                    rc.runtimeRagdoll->AddImpulse(dir * 65.0f + glm::vec3(0.0f, 40.0f, 0.0f), -1);
-                }
-            }
-        }
-        scene->PushGymAction("radial_impulse");
-        return true;
-    }
-    if (action == "spawn_wave")
-    {
-        scene->PushGymAction("spawn_wave");
-        return true;
-    }
-    if (action == "reset_scene")
-    {
-        scene->SetTimeScale(1.0f);
-        if (s_EmbeddedApp && scene->IsRunning())
-        {
-            s_EmbeddedApp->SceneStop();
-            s_EmbeddedApp->ScenePlay();
-        }
-        else
-        {
-            scene->PushGymAction("reset_scene");
-        }
-        return true;
-    }
-    scene->PushGymAction(action);
     return true;
 }
 
@@ -2568,6 +2513,21 @@ IGN_API void Ignite_Input_ResetMouseTracking()
     }
 }
 
+IGN_API void Ignite_Input_SetGameplayInputEnabled(bool enabled)
+{
+    ignite::InputSystem::SetGameplayInputEnabled(enabled);
+}
+
+IGN_API bool Ignite_Input_IsGameplayInputEnabled()
+{
+    return ignite::InputSystem::IsGameplayInputEnabled();
+}
+
+IGN_API void Ignite_UI_TriggerHotReload()
+{
+    ignite::GameUISystem::TriggerHotReload();
+}
+
 // ======================================
 // Editor Undo/Redo & Window Settings API
 // ======================================
@@ -3457,6 +3417,65 @@ IGN_API void Ignite_GameViewport_ResizeCamera(uint32_t width, uint32_t height)
 {
     if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
         s_EmbeddedApp->GetEditorHostLayer()->ResizeGameViewportCamera(width, height);
+}
+
+IGN_API void Ignite_GameViewport_InjectMouseMove(float x, float y, bool hovered)
+{
+    static float s_LastGameMouseX = 0.0f;
+    static float s_LastGameMouseY = 0.0f;
+    static bool s_HasLastGameMouse = false;
+
+    ignite::InputSystem::SetGameplayMousePosition(x, y, hovered);
+    if (hovered && ignite::InputSystem::IsGameplayInputEnabled())
+    {
+        if (auto *activeInput = ignite::InputSystem::GetActiveSystem())
+        {
+            if (s_HasLastGameMouse)
+            {
+                activeInput->AddMouseDelta(x - s_LastGameMouseX, y - s_LastGameMouseY);
+            }
+        }
+        s_LastGameMouseX = x;
+        s_LastGameMouseY = y;
+        s_HasLastGameMouse = true;
+    }
+    else if (!hovered)
+    {
+        s_HasLastGameMouse = false;
+    }
+
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+    {
+        if (auto sr = s_EmbeddedApp->GetEditorHostLayer()->GetSceneRenderer())
+        {
+            sr->SetGameplayWidgetMousePosition(
+                static_cast<uint32_t>(std::max(0.0f, x)),
+                static_cast<uint32_t>(std::max(0.0f, y)),
+                hovered);
+        }
+    }
+    ignite::GameUISystem::ProcessViewportMouseMove(x, y, hovered);
+}
+
+IGN_API bool Ignite_GameViewport_InjectMouseButton(int button, bool isDown, float x, float y)
+{
+    ignite::InputSystem::SetGameplayMousePosition(x, y, true);
+    int rmlBtn = 0;
+    if (button == 1) rmlBtn = 0;      // Left
+    else if (button == 2) rmlBtn = 2; // Middle
+    else if (button == 3) rmlBtn = 1; // Right
+    const bool uiConsumed = ignite::GameUISystem::ProcessViewportMouseButton(rmlBtn, isDown);
+    if (!uiConsumed && ignite::InputSystem::IsGameplayInputEnabled())
+    {
+        if (auto *activeInput = ignite::InputSystem::GetActiveSystem())
+            activeInput->SetMouseButton(static_cast<MouseCode>(button), isDown);
+    }
+    return uiConsumed;
+}
+
+IGN_API bool Ignite_GameViewport_InjectMouseWheel(float dx, float dy)
+{
+    return ignite::GameUISystem::ProcessViewportMouseWheel(dx, dy);
 }
 
 IGN_API bool Ignite_GameViewport_GetSharedSurfaceInfo(IgniteSharedSurfaceInfo *outInfo)

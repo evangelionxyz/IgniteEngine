@@ -21,25 +21,74 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <fstream>
 #include <functional>
+#include <sstream>
 #include <unordered_set>
 
 namespace ignite
 {
     namespace
     {
+        static std::string NormalizeHtmlToRml(const std::string &src)
+        {
+            std::string out = src;
+            auto replaceInsensitive = [](std::string &s, const std::string &from, const std::string &to)
+            {
+                if (from.empty())
+                    return;
+                std::string lower;
+                lower.reserve(s.size());
+                for (unsigned char ch : s)
+                    lower.push_back(static_cast<char>(std::tolower(ch)));
+                std::string lowerFrom;
+                lowerFrom.reserve(from.size());
+                for (unsigned char ch : from)
+                    lowerFrom.push_back(static_cast<char>(std::tolower(ch)));
+
+                size_t pos = 0;
+                while ((pos = lower.find(lowerFrom, pos)) != std::string::npos)
+                {
+                    s.replace(pos, from.size(), to);
+                    lower.replace(pos, from.size(), to);
+                    pos += to.size();
+                }
+            };
+            replaceInsensitive(out, "<!doctype html>", "");
+            replaceInsensitive(out, "<html", "<rml");
+            replaceInsensitive(out, "</html>", "</rml>");
+            replaceInsensitive(out, "rel=\"stylesheet\"", "type=\"text/rcss\"");
+            replaceInsensitive(out, "rel='stylesheet'", "type=\"text/rcss\"");
+            replaceInsensitive(out, "type=\"text/css\"", "type=\"text/rcss\"");
+            replaceInsensitive(out, "type='text/css'", "type=\"text/rcss\"");
+            return out;
+        }
+
+        static bool IsHtmlFilePath(const std::string &path)
+        {
+            std::string lower;
+            lower.reserve(path.size());
+            for (unsigned char ch : path)
+                lower.push_back(static_cast<char>(std::tolower(ch)));
+            return lower.ends_with(".html") || lower.ends_with(".htm");
+        }
+
         static const char *kFallbackRmlUaRcss = R"rcss(
+body, div, p, h1, h2, h3, h4, h5, h6,
+section, header, footer, main, nav, article, aside,
+ul, ol, li, form, hr, tabset, tabs, button, input, select, textarea {
+    box-sizing: border-box;
+}
 body, div, p, h1, h2, h3, h4, h5, h6,
 section, header, footer, main, nav, article, aside,
 ul, ol, li, form, hr, tabset, tabs {
     display: block;
-    box-sizing: border-box;
 }
-span, em, strong, a, label {
-    display: inline;
-}
+button { display: inline-block; cursor: pointer; }
+span, em, strong, a, label, b, i { display: inline; }
 em { font-style: italic; }
-strong { font-weight: bold; }
+b, strong { font-weight: bold; }
 table { box-sizing: border-box; display: table; }
 tr { box-sizing: border-box; display: table-row; }
 td { box-sizing: border-box; display: table-cell; }
@@ -321,19 +370,24 @@ td { box-sizing: border-box; display: table-cell; }
             const uint32_t vpW = std::max(1u, m_Width);
             const uint32_t vpH = std::max(1u, m_Height);
 
+            const float sx = static_cast<float>(vpW) / static_cast<float>(refW);
+            const float sy = static_cast<float>(vpH) / static_cast<float>(refH);
+            const float uniformScale = std::clamp(std::sqrt(sx * sy), 0.45f, 2.5f);
+
             switch (rootCanvas->GetScaleMode())
             {
             case WidgetScaleMode::ScaleToReferenceResolution:
-                rmlCtxW = refW;
-                rmlCtxH = refH;
-                m_RmlProjection = glm::ortho(0.0f, static_cast<float>(refW), static_cast<float>(refH), 0.0f);
-                rmlMouseX = static_cast<float>(m_MouseX) * static_cast<float>(refW) / static_cast<float>(vpW);
-                rmlMouseY = static_cast<float>(m_MouseY) * static_cast<float>(refH) / static_cast<float>(vpH);
+                // Preserve exact viewport aspect ratio so UI never squashes on 4:3, 1:1, 21:9, or narrow panes.
+                rmlCtxW = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(vpW) / uniformScale)));
+                rmlCtxH = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(vpH) / uniformScale)));
+                m_RmlProjection = glm::ortho(0.0f, static_cast<float>(rmlCtxW), static_cast<float>(rmlCtxH), 0.0f);
+                rmlMouseX = static_cast<float>(m_MouseX) * static_cast<float>(rmlCtxW) / static_cast<float>(vpW);
+                rmlMouseY = static_cast<float>(m_MouseY) * static_cast<float>(rmlCtxH) / static_cast<float>(vpH);
                 break;
             case WidgetScaleMode::ScaleDpWithViewport:
                 rmlCtxW = vpW;
                 rmlCtxH = vpH;
-                dpRatio = std::max(0.25f, std::min(static_cast<float>(vpW) / static_cast<float>(refW), static_cast<float>(vpH) / static_cast<float>(refH)));
+                dpRatio = std::clamp(std::sqrt(sx * sy), 0.5f, 2.5f);
                 m_RmlProjection = m_Projection;
                 break;
             case WidgetScaleMode::ConstantPixelSize:
@@ -418,7 +472,22 @@ td { box-sizing: border-box; display: table-cell; }
                 else if (!docPath.empty())
                 {
                     GameUISystem::WatchFile(docPath);
-                    doc = m_RmlContext->LoadDocument(docPath);
+                    if (IsHtmlFilePath(docPath))
+                    {
+                        const std::filesystem::path resolved = RmlUiFileInterface::ResolvePath(docPath);
+                        std::ifstream ifs(resolved, std::ios::binary);
+                        if (ifs.is_open())
+                        {
+                            std::ostringstream oss;
+                            oss << ifs.rdbuf();
+                            const std::string normalized = NormalizeHtmlToRml(oss.str());
+                            doc = m_RmlContext->LoadDocumentFromMemory(normalized, resolved.generic_string());
+                        }
+                    }
+                    else
+                    {
+                        doc = m_RmlContext->LoadDocument(docPath);
+                    }
                 }
 
                 if (doc)

@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, ElementId, Entity, EntityId, FocusHandle, IntoElement, ParentElement, Styled,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    App, Context, ElementId, Entity, EntityId, FocusHandle, IntoElement, ParentElement,
+    ScrollHandle, Styled, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::engine::EngineBridge;
@@ -17,7 +17,9 @@ use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::{
     EditorViewKind, notify_editor_views, register_editor_view, unregister_editor_view,
 };
-use crate::ui::scrollbar::uniform_list_scrollbar;
+use crate::ui::scrollbar::{
+    AxisMode, horizontal_toolbar_scroll, scroll_area, scroll_horizontally, uniform_list_scrollbar,
+};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_PREFAB, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_MONO, FONT_UI, PANEL_BG, RADIUS_SM,
@@ -34,6 +36,8 @@ pub struct AssetRegistryPanel {
     search_generation: Rc<Cell<u64>>,
     type_filter: &'static str,
     scroll_handle: UniformListScrollHandle,
+    filter_scroll_handle: ScrollHandle,
+    h_scroll_handle: ScrollHandle,
     on_open_asset: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
 }
 
@@ -48,6 +52,8 @@ impl AssetRegistryPanel {
             search_generation: Rc::new(Cell::new(0)),
             type_filter: "All",
             scroll_handle: UniformListScrollHandle::new(),
+            filter_scroll_handle: ScrollHandle::new(),
+            h_scroll_handle: ScrollHandle::new(),
             on_open_asset: None,
         }
     }
@@ -72,7 +78,7 @@ impl AssetRegistryPanel {
         let owner = cx.entity().downgrade();
         let generation = self.search_generation.clone();
         let ent = cx.new(|cx| {
-            TextInput::new("Filter registry by path or handle...", cx)
+            TextInput::new("Filter registry by path or UUID...", cx)
                 .with_leading_icon(Icon::Search)
                 .with_clearable(true)
                 .with_compact(true)
@@ -94,7 +100,6 @@ impl AssetRegistryPanel {
     }
 
     /// Renders the registry table and its asset actions.
-    // Asset registry toolbar, type filters and virtualized asset list.
     pub fn render_panel(
         &mut self,
         _window: &mut Window,
@@ -146,9 +151,13 @@ impl AssetRegistryPanel {
             })
             .collect();
 
+        let max_path_chars = rows.iter().map(|r| r.path.len()).max().unwrap_or(24);
+        let min_row_width = (max_path_chars as f32 * 6.8 + 460.0).max(680.0);
+
         let eng_list = self.engine.clone();
         let rows_rc = Rc::new(rows);
         let list_len = rows_rc.len();
+        let filter_scroll = self.filter_scroll_handle.clone();
 
         div()
             .id("asset-registry-panel")
@@ -166,12 +175,14 @@ impl AssetRegistryPanel {
                             .flex()
                             .items_center()
                             .gap_1p5()
+                            .flex_shrink_0()
                             .child(lucide_icon(Icon::Package, 13.0, ACCENT_PREFAB))
                             .child(
                                 div()
                                     .text_size(font_sm())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT))
+                                    .whitespace_nowrap()
                                     .child("Asset Registry"),
                             )
                             .child(ui_badge(
@@ -184,7 +195,8 @@ impl AssetRegistryPanel {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(div().w(px(190.0)).child(search_ent))
+                            .min_w_0()
+                            .child(div().w(px(160.0)).min_w(px(90.0)).child(search_ent))
                             .child(
                                 ui_button(
                                     "ar-refresh",
@@ -193,6 +205,7 @@ impl AssetRegistryPanel {
                                     ButtonSize::Xs,
                                     Some(Icon::RefreshCw),
                                 )
+                                .flex_shrink_0()
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.engine.borrow().asset_manager_refresh();
@@ -202,41 +215,64 @@ impl AssetRegistryPanel {
                             ),
                     ),
             )
-            // Type filter strip
+            // Horizontally scrollable type filter strip
             .child(
                 div()
-                    .h(px(26.0))
+                    .h(px(28.0))
                     .px_2()
                     .bg(c(SURFACE))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .children(
-                        [
-                            "All",
-                            "Scene",
-                            "Prefab",
-                            "StaticMesh",
-                            "Material",
-                            "Texture",
-                            "Audio",
-                            "Lua",
-                        ]
-                        .iter()
-                        .enumerate()
-                        .map(|(i, lbl)| {
-                            let filter = *lbl;
-                            segmented_pill(("ar-flt", i), filter, None, self.type_filter == filter)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.type_filter = filter;
-                                    cx.notify();
-                                }))
-                        }),
-                    ),
+                    .on_scroll(move |ev, _, _| {
+                        scroll_horizontally(ev, &filter_scroll);
+                    })
+                    .child(horizontal_toolbar_scroll(
+                        "ar-filter-scroll",
+                        &self.filter_scroll_handle,
+                        div()
+                            .flex()
+                            .flex_nowrap()
+                            .items_center()
+                            .gap_1()
+                            .pr_2()
+                            .children(
+                                [
+                                    "All",
+                                    "Scene",
+                                    "Prefab",
+                                    "StaticMesh",
+                                    "SkeletalMesh",
+                                    "Material",
+                                    "Texture",
+                                    "Audio",
+                                    "Widget",
+                                    "RmlDocument",
+                                    "RmlStyleSheet",
+                                    "CSharp",
+                                    "Lua",
+                                ]
+                                .iter()
+                                .enumerate()
+                                .map(|(i, lbl)| {
+                                    let filter = *lbl;
+                                    segmented_pill(
+                                        ("ar-flt", i),
+                                        filter,
+                                        None,
+                                        self.type_filter == filter,
+                                    )
+                                    .flex_shrink_0()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.type_filter = filter;
+                                        cx.notify();
+                                    }))
+                                }),
+                            ),
+                    )),
             )
-            // Virtualized list
+            // Horizontally + vertically scrollable virtualized list
             .child(div().flex_1().min_h_0().p_1().child(if list_len == 0 {
                 div()
                     .size_full()
@@ -249,9 +285,10 @@ impl AssetRegistryPanel {
                     .into_any_element()
             } else {
                 let open_cb_list = self.on_open_asset.clone();
-                div()
+                let list_area = div()
                     .relative()
-                    .size_full()
+                    .w(px(min_row_width))
+                    .h_full()
                     .child(
                         uniform_list("ar-list", list_len, move |range, _, _| {
                             range
@@ -264,23 +301,26 @@ impl AssetRegistryPanel {
                                     div()
                                         .id(ElementId::Name(format!("ar-row-{idx}").into()))
                                         .h(px(26.0))
+                                        .w_full()
                                         .px_2()
                                         .rounded(px(RADIUS_SM))
                                         .flex()
+                                        .flex_nowrap()
                                         .items_center()
                                         .justify_between()
-                                        .gap_2()
+                                        .gap_3()
                                         .bg(c(if idx % 2 == 0 { PANEL_BG } else { SURFACE }))
                                         .hover(|s| s.bg(c(BTN_HOVER)))
                                         .child(
                                             div()
                                                 .flex_1()
-                                                .min_w_0()
                                                 .flex()
+                                                .flex_nowrap()
                                                 .items_center()
                                                 .gap_2()
                                                 .child(
                                                     div()
+                                                        .flex_shrink_0()
                                                         .w(px(6.0))
                                                         .h(px(6.0))
                                                         .rounded(px(3.0))
@@ -293,23 +333,26 @@ impl AssetRegistryPanel {
                                                 .child(
                                                     div()
                                                         .flex_1()
-                                                        .min_w_0()
                                                         .text_size(font_xs())
                                                         .text_color(c(TEXT))
-                                                        .truncate()
+                                                        .whitespace_nowrap()
                                                         .child(row.path.clone()),
                                                 )
                                                 .child(
                                                     div()
+                                                        .flex_shrink_0()
                                                         .text_size(font_xs())
                                                         .font_family(FONT_MONO)
                                                         .text_color(c(TEXT_MUTED))
-                                                        .child(format!("{h:#x}")),
+                                                        .whitespace_nowrap()
+                                                        .child(format!("{h}")),
                                                 ),
                                         )
                                         .child(
                                             div()
+                                                .flex_shrink_0()
                                                 .flex()
+                                                .flex_nowrap()
                                                 .items_center()
                                                 .gap_1()
                                                 .child(ui_badge(row.asset_type.clone(), None))
@@ -319,6 +362,7 @@ impl AssetRegistryPanel {
                                                             .id(ElementId::Name(
                                                                 format!("ar-ed-{idx}").into(),
                                                             ))
+                                                            .flex_shrink_0()
                                                             .h(px(18.0))
                                                             .px_1p5()
                                                             .rounded(px(RADIUS_SM))
@@ -340,6 +384,7 @@ impl AssetRegistryPanel {
                                                         .id(ElementId::Name(
                                                             format!("ar-re-{idx}").into(),
                                                         ))
+                                                        .flex_shrink_0()
                                                         .h(px(18.0))
                                                         .px_1p5()
                                                         .rounded(px(RADIUS_SM))
@@ -364,6 +409,7 @@ impl AssetRegistryPanel {
                                                         .id(ElementId::Name(
                                                             format!("ar-del-{idx}").into(),
                                                         ))
+                                                        .flex_shrink_0()
                                                         .w(px(18.0))
                                                         .h(px(18.0))
                                                         .rounded(px(RADIUS_SM))
@@ -401,8 +447,9 @@ impl AssetRegistryPanel {
                     .when_some(
                         uniform_list_scrollbar("ar-sb", &self.scroll_handle),
                         |d, sb| d.child(sb),
-                    )
-                    .into_any_element()
+                    );
+
+                scroll_area("ar-h-scroll", &self.h_scroll_handle, AxisMode::Horizontal, list_area)
             }))
     }
 }
