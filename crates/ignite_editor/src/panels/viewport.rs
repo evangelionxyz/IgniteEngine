@@ -1756,7 +1756,6 @@ fn render_scalability_popover_content(
             gi_scalability,
             rs,
         ))
-        .child(render_scalability_ao_row(engine, ao_scalability, rs))
         .child(render_scalability_reflections_row(
             engine,
             reflection_scalability,
@@ -1889,7 +1888,7 @@ fn render_scalability_popover_content(
                 .justify_between()
                 .text_size(font_xs())
                 .text_color(c(TEXT_SECONDARY))
-                .child("AO")
+                .child("Ambient Occlusion")
                 .child(
                     div().flex().gap_1().children(
                         [("Auto", -1), ("Off", 0), ("SSAO", 1), ("GTAO", 2)]
@@ -2015,42 +2014,6 @@ fn render_scalability_reflections_row(
                             })
                     },
                 )),
-        )
-        .into_any_element()
-}
-
-fn render_scalability_ao_row(
-    engine: &Rc<RefCell<EngineBridge>>,
-    current: i32,
-    base: ignite_engine_sys::IgniteRenderSettings,
-) -> gpui::AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .text_size(font_xs())
-        .text_color(c(TEXT_SECONDARY))
-        .child("Ambient Occlusion")
-        .child(
-            div()
-                .flex()
-                .gap_1()
-                .children(
-                    ["None", "SSAO", "GTAO"]
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, name)| {
-                            let eng = engine.clone();
-                            segmented_pill(("vp-scal-ao", idx), *name, None, current == idx as i32)
-                                .on_click(move |_, _, cx| {
-                                    let mut next = base;
-                                    next.scalabilityAO = idx as i32;
-                                    eng.borrow().set_render_settings(&next);
-                                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
-                                    notify_overlay_views(cx);
-                                })
-                        }),
-                ),
         )
         .into_any_element()
 }
