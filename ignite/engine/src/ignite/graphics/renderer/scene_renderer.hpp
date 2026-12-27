@@ -14,11 +14,7 @@
 #include "ignite/graphics/gtao.hpp"
 #include "ignite/graphics/min_z_hiz.hpp"
 #include "ignite/graphics/ssr.hpp"
-#include "ignite/graphics/gi/gpu_scene_buffer.hpp"
-#include "ignite/graphics/gi/surface_cache_atlas.hpp"
-#include "ignite/graphics/gi/surface_cache_lighting.hpp"
-#include "ignite/graphics/gi/global_sdf_clipmap.hpp"
-#include "ignite/graphics/gi/screen_probe_gi.hpp"
+#include "ignite/graphics/gi/scgi_system.hpp"
 #include "ignite/graphics/auto_exposure.hpp"
 #include "ignite/graphics/fsr_upscaler.hpp"
 #include "volumetric_fog.hpp"
@@ -96,7 +92,7 @@ namespace ignite
         Ref<VolumetricFogSystem> volumetricFog;     // Per-camera Froxel volumetric fog
         Ref<VolumetricClouds> volumetricClouds;     // Per-camera raymarched volumetric clouds
         Ref<MinZHiZPyramid> minZHiZ;       // Shared per-camera half-res Min-Z Hi-Z pyramid (SSR + SCGI)
-        Ref<ScreenProbeGI> screenProbeGI;  // Per-camera hybrid Screen Probe Final Gather (Phase 5)
+        Ref<SCGIViewState> scgiViewState;  // Per-camera 5D World-Space Patch SCGI buffers
         Ref<GPUCuller> gpuCuller;          // Per-camera HiZ + indirect batch culler (avoids cross-viewport thrashing)
 
         glm::mat4 prevViewProj = glm::mat4(1.0f);
@@ -174,6 +170,7 @@ namespace ignite
 
         Ref<CameraRenderTarget> GetRenderTarget(ICamera *camera);
 
+        SCGISystem *GetSCGISystem() const { return m_SCGISystem.get(); }
         void PreallocateGPUData(nri::CommandBuffer *cmd, FrameContext *frameContext);
         const FramePacket &GetLastFramePacket() const { return m_FramePacket; }
         DebugRenderer &GetDebugRenderer() { return m_DebugRenderer; }
@@ -302,7 +299,8 @@ namespace ignite
         void ShutdownGIResources();
         void EnsureSCGIResources();
         void ShutdownSCGIResources();
-        void RunSCGIDebugView(nri::CommandBuffer *cmd, ICamera *camera, CameraRenderTarget *target, const Ref<Texture> &outTexture, uint32_t frameSlot);
+        void RunSCGIDebugView(nri::CommandBuffer *cmd, ICamera *camera, const glm::mat4 &projection, CameraRenderTarget *target, const Ref<Texture> &outTexture, uint32_t frameSlot);
+        SCGIRuntimeParams BuildSCGIRuntimeParams() const;
 
         Ref<BindingSet> GetOrCreateDebugGridBindingSet(nri::PipelineLayout *pipelineLayout, const ConstantBuffer &cameraBuffer, const ConstantBuffer &gridBuffer);
         Ref<BindingSet> GetOrCreateCompositeBindingSet(nri::PipelineLayout *pipelineLayout, Ref<CameraRenderTarget> target, Ref<Texture> edgeTexture,
@@ -448,18 +446,8 @@ namespace ignite
         Ref<ReflectionProbeSet> m_ActiveReflectionProbeSet;
         std::string m_LoadedReflectionSignature;
 
-        // Surface Cache GI (scene-wide; updated once per frame across viewports)
-        Ref<GPUSceneBuffer> m_GPUSceneBuffer;
-        Ref<SurfaceCacheAtlas> m_SurfaceCacheAtlas;
-        Ref<SurfaceCacheLighting> m_SurfaceCacheLighting;
-        Ref<GlobalSDFClipmap> m_GlobalSDFClipmap;
-        BindingLayoutDesc m_SCGIDebugLayout;
-        nri::PipelineLayout *m_SCGIDebugPipelineLayout = nullptr;
-        nri::Pipeline *m_SCGIDebugPipeline = nullptr;
-        Ref<Shader> m_SCGIDebugShader;
-        Ref<ConstantBuffer> m_SCGIDebugCB;
-        nri::Descriptor *m_SCGILinearClampSampler = nullptr;
-        nri::Descriptor *m_SCGILinearWrapSampler = nullptr;
+        // 5D World-Space Patch SCGI (scene-wide persistent hash cache; updated once per frame)
+        Ref<SCGISystem> m_SCGISystem;
 
         // Runtime Static (cached by hash) + Dynamic (movable casters) Point & Spot Light shadow cube arrays
         static constexpr uint32_t kMaxLocalShadowPointLights = 8;

@@ -86,7 +86,7 @@ namespace ignite
                                   | nri::StageBits::GEOMETRY_SHADER
                                   | nri::StageBits::FRAGMENT_SHADER
                                   | nri::StageBits::COMPUTE_SHADER;
-            if (dm && dm->GetDeviceParameters().enableRayTracingExtensions)
+            if (dm && dm->IsRayTracingPipelineSupported())
             {
                 effectiveShaderStages |= nri::StageBits::RAY_TRACING_SHADERS;
             }

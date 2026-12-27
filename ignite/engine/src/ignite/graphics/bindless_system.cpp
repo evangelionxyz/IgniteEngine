@@ -92,6 +92,7 @@ namespace ignite
             poolDesc.storageBufferMaxNum = 2048;
             poolDesc.structuredBufferMaxNum = 4096;
             poolDesc.storageStructuredBufferMaxNum = 2048;
+            poolDesc.accelerationStructureMaxNum = (devDesc.tiers.rayTracing >= 1) ? 64u : 0u;
             poolDesc.flags = s_AllowUpdateAfterSet ? nri::DescriptorPoolBits::ALLOW_UPDATE_AFTER_SET : nri::DescriptorPoolBits::NONE;
 
             nri::Result res = nri.CreateDescriptorPool(*s_Device, poolDesc, s_DescriptorPool);
@@ -103,7 +104,7 @@ namespace ignite
                                                   | nri::StageBits::GEOMETRY_SHADER
                                                   | nri::StageBits::FRAGMENT_SHADER
                                                   | nri::StageBits::COMPUTE_SHADER;
-            if (dm && dm->GetDeviceParameters().enableRayTracingExtensions)
+            if (dm && dm->IsRayTracingPipelineSupported())
             {
                 effectiveShaderStages |= nri::StageBits::RAY_TRACING_SHADERS;
             }

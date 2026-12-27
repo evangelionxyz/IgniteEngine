@@ -569,6 +569,14 @@ namespace ignite
             scgiProbeHiZSteps = 12u;
             scgiProbeSDFSteps = 16u;
             scgiIntegrateScale = 0.5f;
+            scgiBounceCount = 1;
+            scgiRaysPerPatch = 2u;
+            scgiWarmUpMultiplier = 2u;
+            scgiBaseCellSize = 0.35f;
+            scgiBaseHalfExtent = 6.0f;
+            scgiResolveHalfRes = false;
+            scgiEnableRIS = false;
+            scgiBouncePatchAlloc = false;
             break;
         case ScalabilityLevel::Medium:
             giModeOverride = 1; // Fast
@@ -584,12 +592,20 @@ namespace ignite
             scgiProbeHiZSteps = 16u;
             scgiProbeSDFSteps = 24u;
             scgiIntegrateScale = 0.75f;
+            scgiBounceCount = 1;
+            scgiRaysPerPatch = 4u;
+            scgiWarmUpMultiplier = 3u;
+            scgiBaseCellSize = 0.28f;
+            scgiBaseHalfExtent = 8.0f;
+            scgiResolveHalfRes = false;
+            scgiEnableRIS = true;
+            scgiBouncePatchAlloc = false;
             break;
         case ScalabilityLevel::High:
             giModeOverride = 1; // Fast
             scgiAtlasSize = 4096u;
             scgiMaxTileSize = 128u;
-            scgiActiveCascades = 3u;
+            scgiActiveCascades = 4u;
             scgiCardCapturesPerFrame = 8u;
             scgiLightTilesPerFrame = 32u;
             scgiRadiosityRays = 6u;
@@ -599,6 +615,14 @@ namespace ignite
             scgiProbeHiZSteps = 20u;
             scgiProbeSDFSteps = 32u;
             scgiIntegrateScale = 1.0f;
+            scgiBounceCount = 2;
+            scgiRaysPerPatch = 4u;
+            scgiWarmUpMultiplier = 4u;
+            scgiBaseCellSize = 0.25f;
+            scgiBaseHalfExtent = 8.0f;
+            scgiResolveHalfRes = false;
+            scgiEnableRIS = true;
+            scgiBouncePatchAlloc = true;
             break;
         case ScalabilityLevel::Ultra:
             giModeOverride = 2; // LeakResistant
@@ -614,6 +638,14 @@ namespace ignite
             scgiProbeHiZSteps = 24u;
             scgiProbeSDFSteps = 40u;
             scgiIntegrateScale = 1.0f;
+            scgiBounceCount = 3;
+            scgiRaysPerPatch = 8u;
+            scgiWarmUpMultiplier = 4u;
+            scgiBaseCellSize = 0.18f;
+            scgiBaseHalfExtent = 10.0f;
+            scgiResolveHalfRes = true;
+            scgiEnableRIS = true;
+            scgiBouncePatchAlloc = true;
             break;
         }
 
@@ -855,6 +887,18 @@ namespace ignite
             sr.AddKeyValue("GIModeOverride", giModeOverride);
             sr.AddKeyValue("GIBackend", static_cast<int>(giBackend));
             sr.AddKeyValue("SCGIIntensity", scgiIntensity);
+            sr.AddKeyValue("SCGIBounceCount", scgiBounceCount);
+            sr.AddKeyValue("SCGITemporalStability", scgiTemporalStability);
+            sr.AddKeyValue("SCGIRaysPerPatch", static_cast<int>(scgiRaysPerPatch));
+            sr.AddKeyValue("SCGIBaseCellSize", scgiBaseCellSize);
+            sr.AddKeyValue("SCGIBaseHalfExtent", scgiBaseHalfExtent);
+            sr.AddKeyValue("SCGITraceBackend", scgiTraceBackend);
+            sr.AddKeyValue("SCGIEnableRIS", scgiEnableRIS);
+            sr.AddKeyValue("SCGIEnableEmissiveMIS", scgiEnableEmissiveMIS);
+            sr.AddKeyValue("SCGIBouncePatchAlloc", scgiBouncePatchAlloc);
+            sr.AddKeyValue("SCGISpatialFilter", scgiSpatialFilter);
+            sr.AddKeyValue("SCGIPatchWarping", scgiPatchWarping);
+            sr.AddKeyValue("SCGIResolveHalfRes", scgiResolveHalfRes);
             sr.AddKeyValue("EnableAsyncCompute", enableAsyncCompute);
             sr.AddKeyValue("AOModeOverride", aoModeOverride);
             sr.AddKeyValue("EnableDepthPrepass", enableDepthPrepass);
@@ -927,6 +971,18 @@ namespace ignite
             if (sr["GIModeOverride"]) giModeOverride = std::clamp(sr["GIModeOverride"].as<int>(), -1, 2);
             if (sr["GIBackend"]) giBackend = static_cast<GIBackend>(std::clamp(sr["GIBackend"].as<int>(), 0, 2));
             if (sr["SCGIIntensity"]) scgiIntensity = std::clamp(sr["SCGIIntensity"].as<float>(), 0.0f, 4.0f);
+            if (sr["SCGIBounceCount"]) scgiBounceCount = std::clamp(sr["SCGIBounceCount"].as<int>(), 0, 4);
+            if (sr["SCGITemporalStability"]) scgiTemporalStability = std::clamp(sr["SCGITemporalStability"].as<float>(), 0.50f, 0.98f);
+            if (sr["SCGIRaysPerPatch"]) scgiRaysPerPatch = static_cast<uint32_t>(std::clamp(sr["SCGIRaysPerPatch"].as<int>(), 1, 16));
+            if (sr["SCGIBaseCellSize"]) scgiBaseCellSize = std::clamp(sr["SCGIBaseCellSize"].as<float>(), 0.08f, 2.0f);
+            if (sr["SCGIBaseHalfExtent"]) scgiBaseHalfExtent = std::clamp(sr["SCGIBaseHalfExtent"].as<float>(), 2.0f, 64.0f);
+            if (sr["SCGITraceBackend"]) scgiTraceBackend = std::clamp(sr["SCGITraceBackend"].as<int>(), 0, 2);
+            if (sr["SCGIEnableRIS"]) scgiEnableRIS = sr["SCGIEnableRIS"].as<bool>();
+            if (sr["SCGIEnableEmissiveMIS"]) scgiEnableEmissiveMIS = sr["SCGIEnableEmissiveMIS"].as<bool>();
+            if (sr["SCGIBouncePatchAlloc"]) scgiBouncePatchAlloc = sr["SCGIBouncePatchAlloc"].as<bool>();
+            if (sr["SCGISpatialFilter"]) scgiSpatialFilter = sr["SCGISpatialFilter"].as<bool>();
+            if (sr["SCGIPatchWarping"]) scgiPatchWarping = sr["SCGIPatchWarping"].as<bool>();
+            if (sr["SCGIResolveHalfRes"]) scgiResolveHalfRes = sr["SCGIResolveHalfRes"].as<bool>();
             if (sr["EnableAsyncCompute"]) enableAsyncCompute = sr["EnableAsyncCompute"].as<bool>();
             if (sr["AOModeOverride"])
             {

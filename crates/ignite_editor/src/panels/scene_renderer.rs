@@ -154,6 +154,7 @@ impl SceneRendererPanel {
         let show_nav = rs.showNavMesh != 0;
         let ai_flags = self.engine.borrow().ai_debug_flags();
         let gi_backend = rs.giBackend;
+        let scgi = self.engine.borrow().scgi_settings();
         let render_mode = self.engine.borrow().render_mode();
         let debug_shadow = self.engine.borrow().debug_shadow_mode();
 
@@ -211,6 +212,37 @@ impl SceneRendererPanel {
                     notify_editor_views(EditorViewKind::SceneRenderer, cx);
                     notify_editor_views(EditorViewKind::Viewport, cx);
                 }))
+        };
+
+        let eng_scgi = self.engine.clone();
+        let make_scgi_toggle = |id: &'static str,
+                                lbl: &'static str,
+                                val: bool,
+                                mutate: fn(&mut ignite_engine_sys::IgniteSCGISettings, u8)| {
+            let eng = eng_scgi.clone();
+            div()
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child(lbl)
+                .child(ui_switch(id, val, move |_, cx| {
+                    let mut s = eng.borrow().scgi_settings();
+                    mutate(&mut s, if val { 0 } else { 1 });
+                    eng.borrow().set_scgi_settings(&s);
+                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                    notify_editor_views(EditorViewKind::Viewport, cx);
+                }))
+        };
+
+        let scgi_badge = if scgi.activeBackendIsRT != 0 {
+            ui_badge("HW RayQuery", Some(STATUS_SUCCESS))
+        } else if scgi.rayQueryCapable != 0 {
+            ui_badge("HLBVH (RT Capable)", Some(STATUS_INFO))
+        } else {
+            ui_badge("Compute HLBVH", Some(STATUS_WARNING))
         };
 
         div()
@@ -274,10 +306,10 @@ impl SceneRendererPanel {
                             [
                                 ("Lit", 0),
                                 ("GI Diff", 9),
-                                ("SCGI Atlas", 13),
-                                ("SCGI Rad", 14),
-                                ("SCGI SDF", 15),
-                                ("SCGI Probes", 16),
+                                ("SCGI Patches", 13),
+                                ("SCGI Irrad", 14),
+                                ("SCGI Cascades", 15),
+                                ("SCGI RayHits", 16),
                                 ("SCGI Diff", 17),
                                 ("Normals", 2),
                                 ("AO", 11),
@@ -334,6 +366,263 @@ impl SceneRendererPanel {
                                 }),
                             )),
                     )
+                    .into_any_element(),
+            ))
+            // 5D World-Space Patch SCGI controls (bounces, stability, cell size, backend, toggles).
+            .child(collapsible_card(
+                "sr-card-scgi-controls",
+                "SCGI Controls (5D Patch)",
+                Icon::Sun,
+                STATUS_SUCCESS,
+                false,
+                false,
+                |_, _| {},
+                None,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Active Tracer"),
+                            )
+                            .child(scgi_badge),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Ray Tracer"),
+                            )
+                            .child(div().flex().gap_1().children(
+                                [("Auto", 0), ("RT", 1), ("HLBVH", 2)]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(idx, &(lbl, val))| {
+                                        let eng = self.engine.clone();
+                                        segmented_pill(
+                                            ("sr-scgi-tracer", idx),
+                                            lbl,
+                                            None,
+                                            scgi.traceBackend == val,
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            let mut s = eng.borrow().scgi_settings();
+                                            s.traceBackend = val;
+                                            eng.borrow().set_scgi_settings(&s);
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                        })
+                                    }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Bounces"),
+                            )
+                            .child(div().flex().gap_1().children(
+                                [("0", 0), ("1", 1), ("2", 2), ("3", 3), ("4", 4)]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(idx, &(lbl, b))| {
+                                        let eng = self.engine.clone();
+                                        segmented_pill(
+                                            ("sr-scgi-bounce", idx),
+                                            lbl,
+                                            None,
+                                            scgi.bounceCount == b,
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            let mut s = eng.borrow().scgi_settings();
+                                            s.bounceCount = b;
+                                            eng.borrow().set_scgi_settings(&s);
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                        })
+                                    }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Intensity"),
+                            )
+                            .child(div().flex().gap_1().children(
+                                [("0.5", 0.5_f32), ("1.0", 1.0), ("1.5", 1.5), ("2.0", 2.0)]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(idx, &(lbl, v))| {
+                                        let eng = self.engine.clone();
+                                        segmented_pill(
+                                            ("sr-scgi-int", idx),
+                                            lbl,
+                                            None,
+                                            (scgi.intensity - v).abs() < 0.15,
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            let mut s = eng.borrow().scgi_settings();
+                                            s.intensity = v;
+                                            eng.borrow().set_scgi_settings(&s);
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                        })
+                                    }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Stability"),
+                            )
+                            .child(div().flex().gap_1().children(
+                                [("0.85", 0.85_f32), ("0.92", 0.92), ("0.96", 0.96)]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(idx, &(lbl, v))| {
+                                        let eng = self.engine.clone();
+                                        segmented_pill(
+                                            ("sr-scgi-stab", idx),
+                                            lbl,
+                                            None,
+                                            (scgi.temporalStability - v).abs() < 0.025,
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            let mut s = eng.borrow().scgi_settings();
+                                            s.temporalStability = v;
+                                            eng.borrow().set_scgi_settings(&s);
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                        })
+                                    }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Rays / Patch"),
+                            )
+                            .child(div().flex().gap_1().children(
+                                [("2", 2_u32), ("4", 4), ("8", 8), ("16", 16)]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(idx, &(lbl, r))| {
+                                        let eng = self.engine.clone();
+                                        segmented_pill(
+                                            ("sr-scgi-rays", idx),
+                                            lbl,
+                                            None,
+                                            scgi.raysPerPatch == r,
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            let mut s = eng.borrow().scgi_settings();
+                                            s.raysPerPatch = r;
+                                            eng.borrow().set_scgi_settings(&s);
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                        })
+                                    }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Base Cell Size"),
+                            )
+                            .child(div().flex().gap_1().children(
+                                [("0.15m", 0.15_f32), ("0.25m", 0.25), ("0.50m", 0.50)]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(idx, &(lbl, v))| {
+                                        let eng = self.engine.clone();
+                                        segmented_pill(
+                                            ("sr-scgi-cell", idx),
+                                            lbl,
+                                            None,
+                                            (scgi.baseCellSize - v).abs() < 0.04,
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            let mut s = eng.borrow().scgi_settings();
+                                            s.baseCellSize = v;
+                                            eng.borrow().set_scgi_settings(&s);
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                        })
+                                    }),
+                            )),
+                    )
+                    .child(make_scgi_toggle(
+                        "sr-scgi-ris",
+                        "Local Light RIS",
+                        scgi.enableRIS != 0,
+                        |s, b| s.enableRIS = b,
+                    ))
+                    .child(make_scgi_toggle(
+                        "sr-scgi-mis",
+                        "Emissive Triangle MIS",
+                        scgi.enableEmissiveMIS != 0,
+                        |s, b| s.enableEmissiveMIS = b,
+                    ))
+                    .child(make_scgi_toggle(
+                        "sr-scgi-balloc",
+                        "Bounce Patch Alloc",
+                        scgi.bouncePatchAlloc != 0,
+                        |s, b| s.bouncePatchAlloc = b,
+                    ))
+                    .child(make_scgi_toggle(
+                        "sr-scgi-sfilt",
+                        "3x3x3 Spatial Filter",
+                        scgi.spatialFilter != 0,
+                        |s, b| s.spatialFilter = b,
+                    ))
+                    .child(make_scgi_toggle(
+                        "sr-scgi-warp",
+                        "IGN Patch Warping",
+                        scgi.patchWarping != 0,
+                        |s, b| s.patchWarping = b,
+                    ))
+                    .child(make_scgi_toggle(
+                        "sr-scgi-halfres",
+                        "Half-Res Resolve",
+                        scgi.resolveHalfRes != 0,
+                        |s, b| s.resolveHalfRes = b,
+                    ))
                     .into_any_element(),
             ))
             // Scene rendering features and quality switches.

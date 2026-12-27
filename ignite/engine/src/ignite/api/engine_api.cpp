@@ -3530,6 +3530,18 @@ IGN_API bool Ignite_SceneRenderer_SetSettings(const IgniteRenderSettings *settin
         ? s_EmbeddedApp->GetEditorHostLayer()->SetRenderSettings(settings) : false;
 }
 
+IGN_API bool Ignite_SceneRenderer_GetSCGISettings(IgniteSCGISettings *outSettings)
+{
+    return (outSettings && s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetSCGISettings(outSettings) : false;
+}
+
+IGN_API bool Ignite_SceneRenderer_SetSCGISettings(const IgniteSCGISettings *settings)
+{
+    return (settings && s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->SetSCGISettings(settings) : false;
+}
+
 IGN_API int Ignite_SceneRenderer_GetRenderMode()
 {
     return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())

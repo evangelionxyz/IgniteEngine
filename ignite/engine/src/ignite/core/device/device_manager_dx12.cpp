@@ -402,6 +402,19 @@ namespace ignite
             LOG_WARN("[D3D12 Device] NRI UpscalerInterface unavailable");
         }
 
+        const auto &rtDevDesc = m_NRI.GetDeviceDesc(*m_Device);
+        if (rtDevDesc.tiers.rayTracing >= 2 && nriGetInterface(*m_Device, NRI_INTERFACE(nri::RayTracingInterface), &m_RayTracingNRI) == nri::Result::SUCCESS)
+        {
+            m_HasRayTracingInterface = true;
+            m_RayQuerySupported = true;
+            LOG_INFO("[D3D12 Device] NRI RayTracingInterface ready (tier={})", rtDevDesc.tiers.rayTracing);
+        }
+        else
+        {
+            m_HasRayTracingInterface = false;
+            m_RayQuerySupported = false;
+        }
+
         if (m_NRI.GetQueue(*m_Device, nri::QueueType::GRAPHICS, 0, m_NriGraphicsQueue) != nri::Result::SUCCESS)
         {
             LOG_ERROR("Failed to get NRI graphics queue");

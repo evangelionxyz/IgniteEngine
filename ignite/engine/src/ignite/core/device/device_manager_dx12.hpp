@@ -70,6 +70,9 @@ namespace ignite
         nri::HelperInterface m_HelperNRI{};
         nri::UpscalerInterface m_UpscalerNRI{};
         bool m_HasUpscalerInterface = false;
+        nri::RayTracingInterface m_RayTracingNRI{};
+        bool m_HasRayTracingInterface = false;
+        bool m_RayQuerySupported = false;
         nri::WrapperD3D12Interface m_WrapperD3D12{};
         nri::Queue *m_NriGraphicsQueue = nullptr;
         nri::Queue *m_NriComputeQueue = nullptr;
@@ -152,6 +155,10 @@ namespace ignite
             return m_HasUpscalerInterface && m_Device && m_UpscalerNRI.IsUpscalerSupported
                 && m_UpscalerNRI.IsUpscalerSupported(*m_Device, type);
         }
+
+        bool IsRayQuerySupported() const override { return m_RayQuerySupported; }
+        bool HasRayTracingInterface() const override { return m_HasRayTracingInterface; }
+        const nri::RayTracingInterface &GetRayTracingInterface() const override { return m_RayTracingNRI; }
 
         nri::Queue *GetGraphicsQueue() const override
         {

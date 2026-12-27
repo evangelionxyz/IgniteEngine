@@ -93,8 +93,8 @@ namespace ignite
         bool optimizeMesh = true;
         bool generateLODs = true;
         uint32_t lodCount = 4;
-        bool generateSurfaceCacheCards = true;
-        bool generateMeshSDF = true;
+        bool generateSurfaceCacheCards = false;
+        bool generateMeshSDF = false;
         uint32_t meshSDFResolution = 32;
     };
 

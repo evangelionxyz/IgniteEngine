@@ -2937,6 +2937,67 @@ namespace ignite
         return true;
     }
 
+    bool EditorHostLayer::GetSCGISettings(IgniteSCGISettings *outSettings) const
+    {
+        if (!outSettings || !m_SceneRenderer)
+            return false;
+        const auto &rs = m_SceneRenderer->sceneRenderSettings;
+        *outSettings = {};
+        outSettings->bounceCount = std::clamp(rs.scgiBounceCount, 0, 4);
+        outSettings->traceBackend = std::clamp(rs.scgiTraceBackend, 0, 2);
+        outSettings->activeCascades = std::clamp(rs.scgiActiveCascades, 2u, 4u);
+        outSettings->raysPerPatch = std::clamp(rs.scgiRaysPerPatch, 1u, 16u);
+        outSettings->warmUpMultiplier = std::clamp(rs.scgiWarmUpMultiplier, 1u, 4u);
+        outSettings->intensity = rs.scgiIntensity;
+        outSettings->temporalStability = rs.scgiTemporalStability;
+        outSettings->baseCellSize = rs.scgiBaseCellSize;
+        outSettings->baseHalfExtent = rs.scgiBaseHalfExtent;
+        outSettings->enableRIS = rs.scgiEnableRIS ? 1u : 0u;
+        outSettings->enableEmissiveMIS = rs.scgiEnableEmissiveMIS ? 1u : 0u;
+        outSettings->bouncePatchAlloc = rs.scgiBouncePatchAlloc ? 1u : 0u;
+        outSettings->spatialFilter = rs.scgiSpatialFilter ? 1u : 0u;
+        outSettings->patchWarping = rs.scgiPatchWarping ? 1u : 0u;
+        outSettings->resolveHalfRes = rs.scgiResolveHalfRes ? 1u : 0u;
+        if (const SCGISystem *sys = m_SceneRenderer->GetSCGISystem())
+        {
+            outSettings->rayQueryCapable = sys->IsRayQueryCapable() ? 1u : 0u;
+            outSettings->activeBackendIsRT = sys->IsLastFrameRayQuery() ? 1u : 0u;
+        }
+        return true;
+    }
+
+    bool EditorHostLayer::SetSCGISettings(const IgniteSCGISettings *settings)
+    {
+        if (!settings || !m_SceneRenderer)
+            return false;
+        auto &rs = m_SceneRenderer->sceneRenderSettings;
+        const bool cellChanged = std::abs(rs.scgiBaseCellSize - settings->baseCellSize) > 0.005f
+            || std::abs(rs.scgiBaseHalfExtent - settings->baseHalfExtent) > 0.05f
+            || rs.scgiActiveCascades != settings->activeCascades;
+        rs.scgiBounceCount = std::clamp(settings->bounceCount, 0, 4);
+        rs.scgiTraceBackend = std::clamp(settings->traceBackend, 0, 2);
+        rs.scgiActiveCascades = std::clamp(settings->activeCascades, 2u, 4u);
+        rs.scgiRaysPerPatch = std::clamp(settings->raysPerPatch, 1u, 16u);
+        rs.scgiWarmUpMultiplier = std::clamp(settings->warmUpMultiplier, 1u, 4u);
+        rs.scgiIntensity = std::clamp(settings->intensity, 0.0f, 4.0f);
+        rs.scgiTemporalStability = std::clamp(settings->temporalStability, 0.50f, 0.98f);
+        rs.scgiBaseCellSize = std::clamp(settings->baseCellSize, 0.08f, 2.0f);
+        rs.scgiBaseHalfExtent = std::clamp(settings->baseHalfExtent, 2.0f, 64.0f);
+        rs.scgiEnableRIS = (settings->enableRIS != 0u);
+        rs.scgiEnableEmissiveMIS = (settings->enableEmissiveMIS != 0u);
+        rs.scgiBouncePatchAlloc = (settings->bouncePatchAlloc != 0u);
+        rs.scgiSpatialFilter = (settings->spatialFilter != 0u);
+        rs.scgiPatchWarping = (settings->patchWarping != 0u);
+        rs.scgiResolveHalfRes = (settings->resolveHalfRes != 0u);
+        if (cellChanged)
+        {
+            if (SCGISystem *sys = m_SceneRenderer->GetSCGISystem())
+                sys->ResetWorldCache();
+        }
+        SaveGameSettings();
+        return true;
+    }
+
     int EditorHostLayer::GetDebugShadowMode() const
     {
         return m_SceneRenderer ? m_SceneRenderer->GetDebugShadowMode() : 0;

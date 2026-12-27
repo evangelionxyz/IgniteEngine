@@ -287,7 +287,8 @@ static PSOutput EvaluateMeshPixel(
         || scene.renderMode == RENDER_MODE_GI_DIFFUSE
         || scene.renderMode == RENDER_MODE_GI_SPECULAR
         || scene.renderMode == RENDER_MODE_AO
-        || scene.renderMode == RENDER_MODE_PROBE_WEIGHTS)
+        || scene.renderMode == RENDER_MODE_PROBE_WEIGHTS
+        || scene.renderMode >= RENDER_MODE_SCGI_ALBEDO)
     {
         OpenPBRSurface surface;
         surface.baseColor = baseColorSample.rgb * material.baseColorFactor.rgb;

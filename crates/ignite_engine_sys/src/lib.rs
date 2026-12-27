@@ -92,6 +92,7 @@ mod tests {
     fn flat_hot_path_structs_match_cpp_layout() {
         assert_eq!(size_of::<IgniteCameraSettings>(), 64);
         assert_eq!(size_of::<IgniteRenderSettings>(), 136);
+        assert_eq!(size_of::<IgniteSCGISettings>(), 48);
         assert_eq!(size_of::<IgniteGpuPassTiming>(), 72);
         assert_eq!(size_of::<IgniteRenderStats>(), 1232);
         assert_eq!(size_of::<IgniteEngineStatus>(), 148);

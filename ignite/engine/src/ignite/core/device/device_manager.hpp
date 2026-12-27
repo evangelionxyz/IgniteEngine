@@ -35,6 +35,7 @@
 #include <Extensions/NRISwapChain.h>
 #include <Extensions/NRIDeviceCreation.h>
 #include <Extensions/NRIUpscaler.h>
+#include <Extensions/NRIRayTracing.h>
 
 #include <optional>
 #include <array>
@@ -204,9 +205,17 @@ namespace ignite
         virtual const nri::UpscalerInterface &GetUpscalerInterface() const = 0;
         virtual bool HasUpscalerInterface() const = 0;
         virtual bool IsUpscalerSupported(nri::UpscalerType type) const = 0;
+        virtual bool HasRayTracingInterface() const { return false; }
+        virtual const nri::RayTracingInterface &GetRayTracingInterface() const
+        {
+            static const nri::RayTracingInterface s_Empty{};
+            return s_Empty;
+        }
+        virtual bool IsRayTracingPipelineSupported() const { return false; }
         const nri::CoreInterface &GetNRI() const { return GetCoreInterface(); }
         const nri::HelperInterface &GetHelperNRI() const { return GetHelperInterface(); }
         const nri::UpscalerInterface &GetUpscalerNRI() const { return GetUpscalerInterface(); }
+        const nri::RayTracingInterface &GetRayTracingNRI() const { return GetRayTracingInterface(); }
         virtual nri::Queue *GetGraphicsQueue() const = 0;
         virtual nri::Queue *GetComputeQueue() const { return GetGraphicsQueue(); }
         virtual nri::Queue *GetCopyQueue() const { return GetGraphicsQueue(); }

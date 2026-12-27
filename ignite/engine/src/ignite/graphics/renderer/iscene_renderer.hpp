@@ -125,7 +125,7 @@ namespace ignite
         float scgiIntensity = 1.0f;
         uint32_t scgiAtlasSize = 2048u;
         uint32_t scgiMaxTileSize = 128u;
-        uint32_t scgiActiveCascades = 3u;
+        uint32_t scgiActiveCascades = 4u;
         uint32_t scgiCardCapturesPerFrame = 6u;
         uint32_t scgiLightTilesPerFrame = 24u;
         uint32_t scgiRadiosityRays = 4u;
@@ -135,6 +135,20 @@ namespace ignite
         uint32_t scgiProbeHiZSteps = 20u;
         uint32_t scgiProbeSDFSteps = 32u;
         float scgiIntegrateScale = 1.0f;
+        // 5D World-Space Patch SCGI controls
+        int32_t scgiBounceCount = 2;          // 0..4
+        float scgiTemporalStability = 0.92f;  // 0.50..0.98
+        uint32_t scgiRaysPerPatch = 4u;       // 1..16
+        uint32_t scgiWarmUpMultiplier = 4u;   // 1..4
+        float scgiBaseCellSize = 0.25f;       // 0.08..2.0 meters
+        float scgiBaseHalfExtent = 8.0f;      // 2.0..64.0 meters
+        int32_t scgiTraceBackend = 0;         // 0 = Auto, 1 = RayQuery, 2 = Compute HLBVH
+        bool scgiEnableRIS = true;
+        bool scgiEnableEmissiveMIS = true;
+        bool scgiBouncePatchAlloc = true;
+        bool scgiSpatialFilter = true;
+        bool scgiPatchWarping = true;
+        bool scgiResolveHalfRes = false;
         bool enableAsyncCompute = true;
         int aoModeOverride = -1;     // -1 = Camera PostProcessing, 0 = Off, 1 = LegacySSAO, 2 = GTAO
         bool enableDepthPrepass = true;

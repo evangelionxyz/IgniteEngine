@@ -142,6 +142,30 @@ pub struct IgniteRenderSettings {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Flat 5D World-Space Patch SCGI controls matching C++ `IgniteSCGISettings`.
+pub struct IgniteSCGISettings {
+    pub bounceCount: i32,
+    pub traceBackend: i32,
+    pub activeCascades: u32,
+    pub raysPerPatch: u32,
+    pub warmUpMultiplier: u32,
+    pub intensity: f32,
+    pub temporalStability: f32,
+    pub baseCellSize: f32,
+    pub baseHalfExtent: f32,
+    pub enableRIS: u8,
+    pub enableEmissiveMIS: u8,
+    pub bouncePatchAlloc: u8,
+    pub spatialFilter: u8,
+    pub patchWarping: u8,
+    pub resolveHalfRes: u8,
+    pub rayQueryCapable: u8,
+    pub activeBackendIsRT: u8,
+    pub _pad: [u8; 4],
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 /// Single GPU pass timing entry matching C++ `IgniteGpuPassTiming`.
 pub struct IgniteGpuPassTiming {

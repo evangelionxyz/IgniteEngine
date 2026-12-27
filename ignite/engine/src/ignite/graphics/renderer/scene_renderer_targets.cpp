@@ -117,16 +117,9 @@ namespace ignite
             it->second->minZHiZ->Resize(renderWidth, renderHeight, hizScale);
         }
 
-        if (auto it = m_RenderTargets.find(camera); it != m_RenderTargets.end() && it->second && it->second->screenProbeGI)
+        if (auto it = m_RenderTargets.find(camera); it != m_RenderTargets.end() && it->second && it->second->scgiViewState)
         {
-            ScreenProbeConfig spCfg{};
-            spCfg.tileSize = sceneRenderSettings.scgiProbeTileSize;
-            spCfg.octWidth = sceneRenderSettings.scgiProbeOctWidth;
-            spCfg.octHeight = sceneRenderSettings.scgiProbeOctHeight;
-            spCfg.hizMaxSteps = sceneRenderSettings.scgiProbeHiZSteps;
-            spCfg.sdfMaxSteps = sceneRenderSettings.scgiProbeSDFSteps;
-            spCfg.integrateScale = sceneRenderSettings.scgiIntegrateScale;
-            it->second->screenProbeGI->Resize(renderWidth, renderHeight, spCfg);
+            it->second->scgiViewState->Resize(renderWidth, renderHeight, sceneRenderSettings.scgiIntegrateScale, sceneRenderSettings.scgiResolveHalfRes);
         }
 
         if (m_OutlineJFA && m_OutlineJFA->GetOutputTexture())

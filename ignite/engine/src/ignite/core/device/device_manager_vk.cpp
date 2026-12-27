@@ -286,6 +286,21 @@ namespace ignite
             LOG_WARN("[Vulkan Device] NRI UpscalerInterface unavailable");
         }
 
+        if (m_RayQuerySupported && nriGetInterface(*m_Device, NRI_INTERFACE(nri::RayTracingInterface), &m_RayTracingNRI) == nri::Result::SUCCESS)
+        {
+            m_HasRayTracingInterface = true;
+            LOG_INFO("[Vulkan Device] NRI RayTracingInterface ready (inline RayQuery: true, RT pipeline: {})",
+                m_RayTracingPipelineSupported);
+        }
+        else
+        {
+            m_HasRayTracingInterface = false;
+            if (m_RayQuerySupported)
+            {
+                LOG_WARN("[Vulkan Device] NRI RayTracingInterface unavailable; falling back to Compute HLBVH");
+            }
+        }
+
         if (m_NRI.GetQueue(*m_Device, nri::QueueType::GRAPHICS, 0, m_NriGraphicsQueue) != nri::Result::SUCCESS)
         {
             LOG_ERROR("Failed to get NRI graphics queue");
@@ -1743,7 +1758,8 @@ namespace ignite
         m_UpdateAfterBindSupported = (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) && vulkan12features.descriptorBindingSampledImageUpdateAfterBind;
         m_ShaderFloat16Supported = (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2) && vulkan12features.shaderFloat16;
         m_StorageImageExtendedFormatsSupported = (supportedFeatures.shaderStorageImageExtendedFormats != VK_FALSE);
-        m_RayQuerySupported = rayQuerySupported;
+        m_RayTracingPipelineSupported = rayPipelineSupported;
+        m_RayQuerySupported = rayQuerySupported && accelStructSupported && m_BufferDeviceAddressSupported;
 
         LOG_INFO("Created Vulkan device: {}", m_RendererString.c_str());
 

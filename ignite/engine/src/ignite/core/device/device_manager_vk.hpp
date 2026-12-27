@@ -76,6 +76,9 @@ namespace ignite
         bool IsShaderFloat16Supported() const override { return m_ShaderFloat16Supported; }
         bool IsStorageImageExtendedFormatsSupported() const override { return m_StorageImageExtendedFormatsSupported; }
         bool IsRayQuerySupported() const override { return m_RayQuerySupported; }
+        bool HasRayTracingInterface() const override { return m_HasRayTracingInterface; }
+        const nri::RayTracingInterface &GetRayTracingInterface() const override { return m_RayTracingNRI; }
+        bool IsRayTracingPipelineSupported() const override { return m_RayTracingPipelineSupported; }
 
         bool IsVulkanInstanceExtensionEnabled(const char *extensionName) const override;
         bool IsVulkanDeviceExtensionEnabled(const char *extensionName) const override;
@@ -229,6 +232,8 @@ namespace ignite
         nri::HelperInterface m_HelperNRI{};
         nri::UpscalerInterface m_UpscalerNRI{};
         bool m_HasUpscalerInterface = false;
+        nri::RayTracingInterface m_RayTracingNRI{};
+        bool m_HasRayTracingInterface = false;
         nri::WrapperVKInterface m_WrapperVK{};
         nri::Queue *m_NriGraphicsQueue = nullptr;
         nri::Queue *m_NriComputeQueue = nullptr;
@@ -320,6 +325,7 @@ namespace ignite
         bool m_ShaderFloat16Supported = false;
         bool m_StorageImageExtendedFormatsSupported = false;
         bool m_RayQuerySupported = false;
+        bool m_RayTracingPipelineSupported = false;
 
 #if defined(VK_HEADER_VERSION) && (VK_HEADER_VERSION >= 301)
         typedef vk::detail::DynamicLoader VulkanDynamicLoader;

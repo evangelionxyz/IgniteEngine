@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
-use crate::types::{IgniteAIDebugFlags, IgniteGIStatus, IgniteRenderSettings, IgniteRenderStats};
+use crate::types::{
+    IgniteAIDebugFlags, IgniteGIStatus, IgniteRenderSettings, IgniteRenderStats,
+    IgniteSCGISettings,
+};
 use std::ffi::{c_char, c_int};
 
 unsafe extern "C" {
@@ -44,6 +47,12 @@ unsafe extern "C" {
 
     /// Writes flat scene renderer settings without JSON overhead.
     pub fn Ignite_SceneRenderer_SetSettings(settings: *const IgniteRenderSettings) -> bool;
+
+    /// Reads flat 5D World-Space Patch SCGI controls without JSON overhead.
+    pub fn Ignite_SceneRenderer_GetSCGISettings(out_settings: *mut IgniteSCGISettings) -> bool;
+
+    /// Writes flat 5D World-Space Patch SCGI controls without JSON overhead.
+    pub fn Ignite_SceneRenderer_SetSCGISettings(settings: *const IgniteSCGISettings) -> bool;
 
     /// Returns the active scene renderer visualization mode (`RENDER_MODE_*`, 0..17).
     pub fn Ignite_SceneRenderer_GetRenderMode() -> c_int;

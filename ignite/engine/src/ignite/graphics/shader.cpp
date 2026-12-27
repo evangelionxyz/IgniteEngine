@@ -239,6 +239,11 @@ namespace ignite
             options.defines.emplace_back("IGN_HAS_EXT_STORAGE_FORMATS=1");
         }
 
+        if (DeviceManager *dm = DeviceManager::GetInstance(); dm && dm->IsRayQuerySupported() && dm->HasRayTracingInterface())
+        {
+            options.defines.emplace_back("IGN_HAS_RAY_QUERY=1");
+        }
+
         bool cacheValid = !recompile && cacheExists;
         if (cacheValid)
         {

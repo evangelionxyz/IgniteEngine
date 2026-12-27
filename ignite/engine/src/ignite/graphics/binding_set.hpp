@@ -55,6 +55,11 @@ namespace ignite
             return { slot, count, nri::DescriptorType::SAMPLER, false, nri::DescriptorRangeBits::NONE };
         }
 
+        static BindingLayoutItem AccelerationStructure(uint32_t slot, uint32_t count = 1)
+        {
+            return { slot, count, nri::DescriptorType::ACCELERATION_STRUCTURE, false, nri::DescriptorRangeBits::NONE };
+        }
+
         static BindingLayoutItem Texture_SRV(uint32_t slot, uint32_t count = 1) { return TextureSRV(slot, count); }
         static BindingLayoutItem Texture_UAV(uint32_t slot, uint32_t count = 1) { return TextureUAV(slot, count); }
         static BindingLayoutItem StructuredBuffer_SRV(uint32_t slot, uint32_t count = 1) { return StructuredBufferSRV(slot, count); }
@@ -170,6 +175,11 @@ namespace ignite
         }
 
         static BindingSetItem Sampler(uint32_t slotOrRangeIndex, nri::Descriptor *descriptor, uint32_t baseDescriptor = 0)
+        {
+            return { slotOrRangeIndex, baseDescriptor, descriptor, false };
+        }
+
+        static BindingSetItem AccelerationStructure(uint32_t slotOrRangeIndex, nri::Descriptor *descriptor, uint32_t baseDescriptor = 0)
         {
             return { slotOrRangeIndex, baseDescriptor, descriptor, false };
         }

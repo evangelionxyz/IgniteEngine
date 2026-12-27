@@ -2087,6 +2087,20 @@ impl EngineBridge {
         self.initialized && unsafe { Ignite_SceneRenderer_SetSettings(settings) }
     }
 
+    /// Reads flat 5D World-Space Patch SCGI controls without JSON overhead.
+    pub fn scgi_settings(&self) -> IgniteSCGISettings {
+        let mut s = IgniteSCGISettings::default();
+        if self.initialized {
+            unsafe { Ignite_SceneRenderer_GetSCGISettings(&mut s) };
+        }
+        s
+    }
+
+    /// Writes flat 5D World-Space Patch SCGI controls without JSON overhead.
+    pub fn set_scgi_settings(&self, settings: &IgniteSCGISettings) -> bool {
+        self.initialized && unsafe { Ignite_SceneRenderer_SetSCGISettings(settings) }
+    }
+
     /// Returns the active scene renderer visualization mode (`RENDER_MODE_*`, 0..17).
     pub fn render_mode(&self) -> i32 {
         if self.initialized {

@@ -199,6 +199,29 @@ struct IgniteRenderSettings
 };
 static_assert(sizeof(IgniteRenderSettings) == 136, "Unexpected IgniteRenderSettings ABI layout");
 
+struct IgniteSCGISettings
+{
+    int32_t bounceCount;          // 0..4
+    int32_t traceBackend;         // 0 = Auto, 1 = RayQuery, 2 = Compute HLBVH
+    uint32_t activeCascades;      // 2..4
+    uint32_t raysPerPatch;        // 1..16
+    uint32_t warmUpMultiplier;    // 1..4
+    float intensity;              // 0.0..4.0
+    float temporalStability;      // 0.50..0.98
+    float baseCellSize;           // 0.08..2.0
+    float baseHalfExtent;         // 2.0..64.0
+    uint8_t enableRIS;
+    uint8_t enableEmissiveMIS;
+    uint8_t bouncePatchAlloc;
+    uint8_t spatialFilter;
+    uint8_t patchWarping;
+    uint8_t resolveHalfRes;
+    uint8_t rayQueryCapable;      // Read-only hardware capability
+    uint8_t activeBackendIsRT;    // Read-only last-frame active backend
+    uint8_t _pad[4];
+};
+static_assert(sizeof(IgniteSCGISettings) == 48, "Unexpected IgniteSCGISettings ABI layout");
+
 struct IgniteGpuPassTiming
 {
     char name[64];
@@ -479,6 +502,8 @@ IGN_API const char *Ignite_SceneRenderer_GetSettingsJson();
 IGN_API bool        Ignite_SceneRenderer_SetSettingsJson(const char *json);
 IGN_API bool        Ignite_SceneRenderer_GetSettings(IgniteRenderSettings *outSettings);
 IGN_API bool        Ignite_SceneRenderer_SetSettings(const IgniteRenderSettings *settings);
+IGN_API bool        Ignite_SceneRenderer_GetSCGISettings(IgniteSCGISettings *outSettings);
+IGN_API bool        Ignite_SceneRenderer_SetSCGISettings(const IgniteSCGISettings *settings);
 IGN_API int         Ignite_SceneRenderer_GetRenderMode();
 IGN_API bool        Ignite_SceneRenderer_SetRenderMode(int renderMode);
 IGN_API int         Ignite_SceneRenderer_GetDebugShadowMode();

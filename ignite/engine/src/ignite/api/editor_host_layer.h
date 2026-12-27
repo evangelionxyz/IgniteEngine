@@ -187,6 +187,8 @@ namespace ignite
         bool SetRenderSettingsJson(const char *jsonStr);
         bool GetRenderSettings(IgniteRenderSettings *outSettings) const;
         bool SetRenderSettings(const IgniteRenderSettings *settings);
+        bool GetSCGISettings(IgniteSCGISettings *outSettings) const;
+        bool SetSCGISettings(const IgniteSCGISettings *settings);
         int GetRenderMode() const;
         bool SetRenderMode(int renderMode);
         int GetDebugShadowMode() const;
