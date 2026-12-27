@@ -3,10 +3,58 @@ name: CI-Pipeline
 on:
   push:
     branches: [master, dev]
+    paths:
+      - 'ignite/**/*.c'
+      - 'ignite/**/*.cc'
+      - 'ignite/**/*.cpp'
+      - 'ignite/**/*.cxx'
+      - 'ignite/**/*.h'
+      - 'ignite/**/*.hh'
+      - 'ignite/**/*.hpp'
+      - 'ignite/**/*.hxx'
+      - 'ignite/**/*.inl'
+      - 'crates/**/*.rs'
+      - 'crates/**/Cargo.toml'
+      - 'crates/**/Cargo.lock'
+      - 'ignite/**/*.lua'
+      - 'crates/**/*.lua'
+      - 'thirdparty/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'scripts/premake5*.lua'
+      - 'scripts/thirdparty_scripts/**'
+      - 'scripts/setup*.py'
+      - 'gen.bat'
+      - 'gen.sh'
+      - '.github/workflows/ci.yml'
 
   pull_request:
     branches: [master, dev]
     types: [opened, synchronize, reopened]
+    paths:
+      - 'ignite/**/*.c'
+      - 'ignite/**/*.cc'
+      - 'ignite/**/*.cpp'
+      - 'ignite/**/*.cxx'
+      - 'ignite/**/*.h'
+      - 'ignite/**/*.hh'
+      - 'ignite/**/*.hpp'
+      - 'ignite/**/*.hxx'
+      - 'ignite/**/*.inl'
+      - 'crates/**/*.rs'
+      - 'crates/**/Cargo.toml'
+      - 'crates/**/Cargo.lock'
+      - 'ignite/**/*.lua'
+      - 'crates/**/*.lua'
+      - 'thirdparty/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'scripts/premake5*.lua'
+      - 'scripts/thirdparty_scripts/**'
+      - 'scripts/setup*.py'
+      - 'gen.bat'
+      - 'gen.sh'
+      - '.github/workflows/ci.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
