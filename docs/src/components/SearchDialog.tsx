@@ -67,16 +67,16 @@ export function SearchDialog({ open, onClose }: SearchDialogProps) {
       ref={dialogRef}
       aria-labelledby={titleId}
       onClose={onClose}
-      className="mx-auto mt-[12dvh] w-[min(92vw,580px)]"
+      className="mx-auto mt-[12dvh] w-[min(92vw,600px)]"
       {...({ closedby: "any" } as Record<string, string>)}
     >
-      <div className="flex flex-col bg-[var(--bg)]">
-        <div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2.5">
+      <div className="flex flex-col bg-[var(--surface-elevated)]">
+        <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
           <h2 id={titleId} className="sr-only">
             Search documentation
           </h2>
-          <search className="flex flex-1 items-center gap-2">
-            <Search size={15} className="shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+          <search className="flex flex-1 items-center gap-2.5">
+            <Search size={16} strokeWidth={1.5} absoluteStrokeWidth className="shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
             <label htmlFor={inputId} className="sr-only">
               Filter documentation pages
             </label>
@@ -93,23 +93,23 @@ export function SearchDialog({ open, onClose }: SearchDialogProps) {
                 }
               }}
               placeholder="Search setup, ECS, physics, SCGI, Lua, networking, MCP..."
-              className="w-full bg-transparent text-[14.5px] text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+              className="w-full bg-transparent text-[15px] font-normal text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
             />
           </search>
           <form method="dialog">
             <button
               type="submit"
               aria-label="Close search"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-raised)]"
+              className="surface-control inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink)]"
             >
-              <X size={14} aria-hidden="true" />
+              <X size={15} strokeWidth={1.5} absoluteStrokeWidth aria-hidden="true" />
             </button>
           </form>
         </div>
 
-        <ul className="scroller m-0 max-h-[55dvh] list-none overflow-y-auto p-1.5">
+        <ul className="scroller m-0 max-h-[55dvh] list-none overflow-y-auto p-2">
           {matches.length === 0 ? (
-            <li className="px-3 py-6 text-center text-[13.5px] text-[var(--ink-muted)]">
+            <li className="px-4 py-8 text-center text-[14px] font-normal text-[var(--ink-muted)]">
               No documentation pages match "{query}". Try searching for "ecs", "physics", "scgi", or "lua".
             </li>
           ) : (
@@ -118,15 +118,15 @@ export function SearchDialog({ open, onClose }: SearchDialogProps) {
                 <button
                   type="button"
                   onClick={() => go(item.slug)}
-                  className="flex w-full flex-col gap-1 rounded-[2px] px-3 py-2.5 text-left hover:bg-[var(--surface)] focus-visible:bg-[var(--surface)]"
+                  className="flex w-full cursor-pointer flex-col gap-1 rounded-lg px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--surface)] focus-visible:bg-[var(--surface)]"
                 >
                   <div className="flex w-full items-center justify-between gap-2">
-                    <span className="text-[14px] font-semibold text-[var(--ink)]">{item.title}</span>
-                    <span className="shrink-0 rounded-[2px] border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--ink-muted)]">
+                    <span className="text-[14.5px] font-medium text-[var(--ink)]">{item.title}</span>
+                    <span className="shrink-0 rounded-md bg-[var(--surface)] px-2 py-0.5 text-[12px] font-normal text-[var(--ink-muted)]">
                       {item.groupLabel}
                     </span>
                   </div>
-                  <span className="text-[13px] leading-[1.45] text-[var(--ink-muted)]">{item.summary}</span>
+                  <span className="text-[13.5px] font-normal leading-[1.5] text-[var(--ink-muted)]">{item.summary}</span>
                 </button>
               </li>
             ))

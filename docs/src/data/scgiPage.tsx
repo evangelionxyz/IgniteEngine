@@ -63,25 +63,25 @@ export const SCGI_DOC_PAGE: DocPageContent = {
       <dl className="mb-7 grid grid-cols-2 border border-[var(--border)] bg-[var(--surface)] sm:grid-cols-4">
         <div className="border-r border-b border-[var(--border)] px-4 py-3 sm:border-b-0">
           <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">Hash capacity</dt>
-          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-medium text-[var(--ink)]">
             131,072 slots
           </dd>
         </div>
         <div className="border-b border-[var(--border)] px-4 py-3 sm:border-r sm:border-b-0">
           <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">World cascades</dt>
-          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-medium text-[var(--ink)]">
             4 nested levels
           </dd>
         </div>
         <div className="border-r border-[var(--border)] px-4 py-3">
           <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">Normal bins</dt>
-          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-medium text-[var(--ink)]">
             14 (6 card + 8 oct)
           </dd>
         </div>
         <div className="px-4 py-3">
           <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">Trace backends</dt>
-          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-medium text-[var(--ink)]">
             HW RayQuery / HLBVH
           </dd>
         </div>
@@ -482,7 +482,7 @@ float hemiWeight = (2.0f * SCGI_PI) / float(validRays);`}
         ]}
       />
       <aside className="my-5 rounded-[4px] border border-[var(--border)] border-l-[3px] border-l-[var(--accent)] bg-[var(--surface)] px-4 py-3.5 text-[14.5px]">
-        <strong className="block text-[13.5px] font-semibold text-[var(--ink)]">
+        <strong className="block text-[13.5px] font-medium text-[var(--ink)]">
           Why clean EMA replaced temporal variance weighting
         </strong>
         <p className="m-0 mt-1.5 text-[var(--ink-secondary)]">

@@ -41,16 +41,16 @@ export function Accordion({ heading, items }: AccordionProps) {
   };
 
   return (
-    <div className="my-5">
-      <div className="mb-2.5 flex items-center justify-between gap-3">
-        <h3 id={headingId} className="m-0 text-[15.5px] font-semibold text-[var(--ink)]">
+    <div className="my-6">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h3 id={headingId} className="m-0 font-[var(--font-display)] text-[16.5px] font-medium text-[var(--ink)]">
           {heading}
         </h3>
         <button
           type="button"
           onClick={handleToggleAll}
           aria-expanded={allOpen}
-          className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1 font-[var(--font-mono)] text-[12px] font-medium text-[var(--ink)] hover:bg-[var(--surface-raised)]"
+          className="surface-control cursor-pointer rounded-lg px-3 py-1 font-[var(--font-mono)] text-[12px] font-normal text-[var(--ink-secondary)] hover:text-[var(--ink)]"
         >
           {allOpen ? "Collapse all" : "Expand all"}
         </button>

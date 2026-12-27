@@ -28,25 +28,25 @@ export const RENDERING_DOC_PAGE: DocPageContent = {
       <dl className="mb-7 grid grid-cols-2 border border-[var(--border)] bg-[var(--surface)] sm:grid-cols-4">
         <div className="border-r border-b border-[var(--border)] px-4 py-3 sm:border-b-0">
           <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">Graphics API</dt>
-          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-medium text-[var(--ink)]">
             Vulkan 1.4 / NRI
           </dd>
         </div>
         <div className="border-b border-[var(--border)] px-4 py-3 sm:border-r sm:border-b-0">
           <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">Bindless cap</dt>
-          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-medium text-[var(--ink)]">
             16,384 textures
           </dd>
         </div>
         <div className="border-r border-[var(--border)] px-4 py-3">
           <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">Light froxels</dt>
-          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-medium text-[var(--ink)]">
             16×9×24 (3,456)
           </dd>
         </div>
         <div className="px-4 py-3">
           <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">AA modes</dt>
-          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-medium text-[var(--ink)]">
             NONE / MSAA / FXAA / TAA
           </dd>
         </div>

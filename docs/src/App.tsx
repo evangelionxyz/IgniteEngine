@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
+import { MotionConfig } from "framer-motion";
 import { Header } from "./components/Header";
 import { Footer } from "./components/Footer";
 import { SearchDialog } from "./components/SearchDialog";
@@ -69,29 +70,31 @@ export function App() {
   };
 
   return (
-    <HashRouter>
-      <div className="flex min-h-dvh flex-col bg-[var(--bg)] text-[var(--ink)]">
-        <a className="skip-link" href="#main-content">
-          Skip to main content
-        </a>
-        <Header
-          onOpenSearch={() => setSearchOpen(true)}
-          onOpenMenu={() => setMenuOpen(true)}
-          onToggleTheme={handleToggleTheme}
-        />
+    <MotionConfig reducedMotion="user">
+      <HashRouter>
+        <div className="flex min-h-dvh flex-col bg-[var(--bg)] text-[var(--ink)]">
+          <a className="skip-link" href="#main-content">
+            Skip to main content
+          </a>
+          <Header
+            onOpenSearch={() => setSearchOpen(true)}
+            onOpenMenu={() => setMenuOpen(true)}
+            onToggleTheme={handleToggleTheme}
+          />
 
-        <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/docs" element={<Navigate to="/docs/overview" replace />} />
-          <Route path="/docs/:slug" element={<DocsPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/docs" element={<Navigate to="/docs/overview" replace />} />
+            <Route path="/docs/:slug" element={<DocsPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
 
-        <Footer />
+          <Footer />
 
-        <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
-        <MobileNavDrawer open={menuOpen} onClose={() => setMenuOpen(false)} />
-      </div>
-    </HashRouter>
+          <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
+          <MobileNavDrawer open={menuOpen} onClose={() => setMenuOpen(false)} />
+        </div>
+      </HashRouter>
+    </MotionConfig>
   );
 }

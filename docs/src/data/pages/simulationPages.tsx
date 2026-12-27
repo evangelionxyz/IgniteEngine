@@ -21,7 +21,7 @@ function SummaryStrip({ items }: { items: { label: string; value: string }[] }) 
           } ${idx === 1 ? "sm:border-r" : ""}`}
         >
           <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">{item.label}</dt>
-          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[13.5px] font-semibold text-[var(--ink)]">
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[13.5px] font-medium text-[var(--ink)]">
             {item.value}
           </dd>
         </div>

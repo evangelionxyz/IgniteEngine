@@ -1,7 +1,9 @@
 @import "tailwindcss";
 
 /* =====================================================================
-   Ignite Engine Docs — Design Tokens (5-pair neutral + amber accent)
+   Ignite Engine Docs — Design Tokens
+   Editorial-technical palette, concentric radii, layered shadow rings,
+   Space Grotesk + Source Sans 3 + JetBrains Mono
    ===================================================================== */
 :root {
   color-scheme: light dark;
@@ -13,39 +15,82 @@
     color-scheme: light;
   }
 
-  --bg: light-dark(#fafafa, #0c0d10);
-  --surface: light-dark(#f2f4f7, #13151a);
-  --surface-raised: light-dark(#e8ebf0, #1b1e26);
-  --border: light-dark(#d4d8df, #262932);
-  --border-subtle: light-dark(#e4e7ec, #1d2028);
-  --border-strong: light-dark(#7a828f, #626877);
+  /* Core tonal surfaces */
+  --bg: light-dark(#f9f9fb, #0e1015);
+  --surface: light-dark(#f1f3f7, #14171f);
+  --surface-elevated: light-dark(#ffffff, #181c26);
+  --surface-raised: light-dark(#e7eaf1, #202532);
+  --header-bg: light-dark(oklch(0.985 0.003 260 / 0.84), oklch(0.165 0.012 260 / 0.84));
 
-  --ink: light-dark(#111318, #f3f4f6);
-  --ink-secondary: light-dark(#2e333d, #d8dce3);
-  --ink-muted: light-dark(#525866, #9ca3af);
+  /* Structural borders (dividers, table cells, inputs, selected edges) */
+  --border: light-dark(#dde1ea, #252a36);
+  --border-subtle: light-dark(#e9ecf2, #1d212c);
+  --border-strong: light-dark(#9ba3b4, #4c5468);
 
-  --accent: light-dark(#c2570a, #f0883e);
-  --accent-hover: light-dark(#a44807, #f59c5b);
-  --accent-fg: light-dark(#ffffff, #0c0d10);
-  --accent-soft: light-dark(#fdf1e8, #24170e);
+  /* Ink hierarchy */
+  --ink: light-dark(#14171f, #eef0f5);
+  --ink-secondary: light-dark(#383f4d, #c5cbd8);
+  --ink-muted: light-dark(#61697a, #8b93a6);
 
-  --syn-kw: light-dark(#9a3412, #f0883e);
-  --syn-ty: light-dark(#0550ae, #79c0ff);
-  --syn-fn: light-dark(#6639ba, #d2a8ff);
-  --syn-num: light-dark(#0a6a4c, #7ee787);
-  --syn-str: light-dark(#0a3069, #a5d6ff);
-  --syn-cmt: light-dark(#57606a, #8b949e);
-  --syn-pp: light-dark(#7a3e00, #ffa657);
+  /* Ignite Ember accent */
+  --accent: light-dark(#c9540c, #f28c45);
+  --accent-hover: light-dark(#a94408, #f7a468);
+  --accent-fg: light-dark(#ffffff, #111318);
+  --accent-soft: light-dark(oklch(0.62 0.17 44 / 0.10), oklch(0.75 0.15 48 / 0.14));
 
-  --scrollbar-thumb: light-dark(#6b7280, #6f7684);
-  --scrollbar-track: light-dark(#ebedf1, #15181e);
+  /* Layered shadow rings (better-ui/surfaces.md) */
+  --shadow-border: light-dark(
+    0px 0px 0px 1px oklch(0 0 0 / 0.06),
+    0px 0px 0px 1px oklch(1 0 0 / 0.08)
+  );
+  --shadow-card: light-dark(
+    0px 0px 0px 1px oklch(0 0 0 / 0.06),
+    0px 0px 0px 1px oklch(1 0 0 / 0.08)
+  );
+  --shadow-card-hover: light-dark(
+    0px 0px 0px 1px oklch(0 0 0 / 0.10),
+    0px 0px 0px 1px oklch(1 0 0 / 0.15)
+  );
+  --shadow-elevated: light-dark(
+    0px 1px 2px -1px oklch(0 0 0 / 0.06),
+    0px 1px 2px 0px oklch(0 0 0 / 0.28)
+  );
+  --shadow-elevated-lg: light-dark(
+    0px 8px 24px -6px oklch(0 0 0 / 0.08),
+    0px 12px 32px -8px oklch(0 0 0 / 0.45)
+  );
 
-  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+  /* Pure black / white image outlines (better-ui/surfaces.md) */
+  --image-outline: light-dark(oklch(0 0 0 / 0.1), oklch(1 0 0 / 0.1));
 
-  --header-h: 52px;
-  --r-xs: 2px;
-  --r-sm: 4px;
+  /* Code surface & syntax palette */
+  --code-bg: light-dark(#f4f6fa, #11141c);
+  --code-header: light-dark(#ebeef5, #171b26);
+  --code-ink: light-dark(#242936, #d6dce8);
+  --code-gutter: light-dark(#8d95a6, #525a6e);
+
+  --syn-kw: light-dark(#b43e0c, #ff9b5e);
+  --syn-ty: light-dark(#0a58a8, #79c0ff);
+  --syn-fn: light-dark(#6b38b8, #d2a8ff);
+  --syn-num: light-dark(#0d7252, #7ee787);
+  --syn-str: light-dark(#155c3c, #a5e3b8);
+  --syn-cmt: light-dark(#6c7585, #7d8699);
+  --syn-pp: light-dark(#9a5308, #f2cc60);
+  --syn-op: light-dark(#5c6578, #8d97ad);
+
+  --scrollbar-thumb: light-dark(#b4bcc9, #3e4556);
+  --scrollbar-track: transparent;
+
+  --font-display: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Source Sans 3", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+
+  --header-h: 58px;
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 20px;
 }
 
 @layer base {
@@ -55,15 +100,17 @@
 
   html {
     scroll-behavior: smooth;
-    scroll-padding-top: calc(var(--header-h) + 20px);
+    scroll-padding-top: calc(var(--header-h) + 24px);
     scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
     scrollbar-width: thin;
     background: var(--bg);
     color: var(--ink);
     font-family: var(--font-sans);
     font-size: 16px;
-    line-height: 1.65;
+    font-weight: 400;
+    line-height: 1.72;
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
 
   body {
@@ -73,14 +120,27 @@
     overflow-x: clip;
   }
 
+  h1, h2 {
+    font-family: var(--font-display);
+  }
+
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+
   a {
     color: var(--accent);
     text-decoration: none;
+    transition: color 140ms ease-out;
   }
 
-  a:hover {
-    text-decoration: underline;
-    text-underline-offset: 3px;
+  @media (hover: hover) {
+    a:hover {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      text-decoration-thickness: 1.25px;
+    }
   }
 
   :focus-visible {
@@ -90,22 +150,24 @@
 
   code {
     font-family: var(--font-mono);
-    font-size: 0.9em;
+    font-size: 0.875em;
+    font-weight: 400;
     font-variant-numeric: tabular-nums;
     background: var(--surface);
     border: 1px solid var(--border-subtle);
     border-radius: var(--r-xs);
-    padding: 0.08em 0.32em;
+    padding: 0.12em 0.42em;
     color: var(--ink);
   }
 
   pre code {
     background: none;
     border: 0;
+    border-radius: 0;
     padding: 0;
     font-size: 13.5px;
-    line-height: 1.6;
-    color: var(--ink-secondary);
+    line-height: 1.68;
+    color: var(--code-ink);
   }
 }
 
@@ -115,7 +177,54 @@
   }
 }
 
-/* Scrollbar styling + legacy fallback */
+/* =====================================================================
+   Surface utilities (better-ui shadow rings + forced-colors safety)
+   ===================================================================== */
+.surface-card {
+  border: 1px solid transparent;
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-card), var(--shadow-elevated);
+  transition: box-shadow 160ms ease-out, transform 160ms ease-out, background-color 160ms ease-out;
+}
+
+@media (hover: hover) {
+  .surface-card-interactive:hover {
+    box-shadow: var(--shadow-card-hover), var(--shadow-elevated-lg);
+  }
+}
+
+.surface-control {
+  border: 1px solid transparent;
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-border);
+  transition: box-shadow 150ms ease-out, background-color 150ms ease-out, color 150ms ease-out;
+}
+
+@media (hover: hover) {
+  .surface-control:hover {
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-card-hover);
+  }
+}
+
+.content-image {
+  outline: 1px solid var(--image-outline);
+  outline-offset: -1px;
+}
+
+/* =====================================================================
+   Syntax highlighting token classes
+   ===================================================================== */
+.tok-kw { color: var(--syn-kw); }
+.tok-ty { color: var(--syn-ty); }
+.tok-fn { color: var(--syn-fn); }
+.tok-num { color: var(--syn-num); }
+.tok-str { color: var(--syn-str); }
+.tok-cmt { color: var(--syn-cmt); font-style: italic; }
+.tok-pp { color: var(--syn-pp); }
+.tok-op { color: var(--syn-op); }
+
+/* Scrollbar styling + scroll containment */
 .scroller,
 .table-wrapper,
 pre,
@@ -125,58 +234,25 @@ pre,
   scrollbar-width: thin;
 }
 
-@supports not (scrollbar-color: auto) {
-  html,
-  .scroller,
-  .table-wrapper,
-  pre,
-  .docs-sidebar,
-  .docs-toc {
-    scrollbar-width: auto;
-  }
-
-  html::-webkit-scrollbar,
-  .scroller::-webkit-scrollbar,
-  .table-wrapper::-webkit-scrollbar,
-  pre::-webkit-scrollbar,
-  .docs-sidebar::-webkit-scrollbar,
-  .docs-toc::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-  }
-
-  html::-webkit-scrollbar-thumb,
-  .scroller::-webkit-scrollbar-thumb,
-  .table-wrapper::-webkit-scrollbar-thumb,
-  pre::-webkit-scrollbar-thumb,
-  .docs-sidebar::-webkit-scrollbar-thumb,
-  .docs-toc::-webkit-scrollbar-thumb {
-    background: var(--scrollbar-thumb);
-  }
-
-  html::-webkit-scrollbar-track,
-  .scroller::-webkit-scrollbar-track,
-  .table-wrapper::-webkit-scrollbar-track,
-  pre::-webkit-scrollbar-track,
-  .docs-sidebar::-webkit-scrollbar-track,
-  .docs-toc::-webkit-scrollbar-track {
-    background: var(--scrollbar-track);
-  }
+.docs-sidebar,
+.docs-toc,
+.scroller {
+  overscroll-behavior: contain;
 }
 
-/* Skip link & screen reader utility */
+/* Skip link */
 .skip-link {
   position: fixed;
   inset-block-start: -100%;
   inset-inline-start: 12px;
   z-index: 100;
-  padding: 6px 12px;
-  background: var(--bg);
+  padding: 8px 14px;
+  background: var(--surface-elevated);
   color: var(--ink);
   border: 1px solid var(--accent);
-  border-radius: var(--r-xs);
-  font-size: 13px;
-  font-weight: 600;
+  border-radius: var(--r-sm);
+  font-size: 13.5px;
+  font-weight: 500;
 }
 .skip-link:focus {
   inset-block-start: 10px;
@@ -221,9 +297,10 @@ pre,
 dialog:modal {
   overscroll-behavior: contain;
   color: var(--ink);
-  background: var(--bg);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-sm);
+  background: var(--surface-elevated);
+  border: 1px solid transparent;
+  box-shadow: var(--shadow-card-hover), var(--shadow-elevated-lg);
+  border-radius: var(--r-lg);
   padding: 0;
   max-width: min(94vw, 1180px);
   max-height: 92dvh;
@@ -232,7 +309,8 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background: rgba(12, 13, 16, 0.72);
+  background: oklch(0.1 0.01 260 / 0.62);
+  backdrop-filter: blur(4px);
 }
 
 dialog.drawer-dialog {
@@ -240,13 +318,13 @@ dialog.drawer-dialog {
   inset: 0 auto 0 0;
   height: 100dvh;
   max-height: 100dvh;
-  width: min(300px, 84vw);
-  border-radius: 0;
-  border-width: 0 1px 0 0;
+  width: min(312px, 86vw);
+  border-radius: 0 var(--r-lg) var(--r-lg) 0;
+  border-inline-end: 1px solid var(--border);
 }
 
 /* =====================================================================
-   Accessible Tabs (single-row scroll + border-block-end indicator)
+   Accessible Tabs (single-row scroll + Framer Motion shared indicator)
    ===================================================================== */
 .ignite-tablist {
   display: flex;
@@ -254,7 +332,7 @@ dialog.drawer-dialog {
   scrollbar-width: none;
   scroll-snap-type: inline proximity;
   border-block-end: 1px solid var(--border);
-  gap: 2px;
+  gap: 4px;
 }
 .ignite-tablist::-webkit-scrollbar {
   display: none;
@@ -267,43 +345,42 @@ dialog.drawer-dialog {
   padding: 9px 14px;
   background: transparent;
   border: 0;
+  border-radius: var(--r-sm) var(--r-sm) 0 0;
   color: var(--ink-muted);
   font-family: var(--font-sans);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
   cursor: pointer;
+  transition: color 140ms ease-out;
 }
-.ignite-tab:hover {
-  color: var(--ink);
+@media (hover: hover) {
+  .ignite-tab:hover {
+    color: var(--ink);
+  }
 }
 .ignite-tab[aria-selected="true"] {
   color: var(--ink);
-}
-.ignite-tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0;
-  border-block-end: 2px solid var(--accent);
+  font-weight: 500;
 }
 
-/* Panel element stays unstyled so hidden="until-found" leaves zero empty strips */
 .ignite-tabpanel-inner {
-  padding-block-start: 14px;
+  padding-block-start: 16px;
 }
 
 /* =====================================================================
-   Responsive Tables (sticky headers + @container stacked cards)
+   Responsive Tables (soft elevation, no bold on small cells)
    ===================================================================== */
 .table-wrapper {
-  margin: 16px 0 24px;
+  margin: 20px 0 28px;
   overflow: auto;
   max-inline-size: 100%;
   max-block-size: min(560px, 78vh);
   container-type: inline-size;
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: var(--bg);
+  border: 1px solid transparent;
+  box-shadow: var(--shadow-card), var(--shadow-elevated);
+  border-radius: var(--r-md);
+  background: var(--surface-elevated);
 }
 
 .table-wrapper table {
@@ -311,7 +388,7 @@ dialog.drawer-dialog {
   border-collapse: separate;
   border-spacing: 0;
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 1.62;
   font-variant-numeric: tabular-nums;
 }
 
@@ -321,12 +398,12 @@ dialog.drawer-dialog {
   max-inline-size: 100cqi;
   caption-side: top;
   text-align: start;
-  padding: 10px 14px;
-  font-size: 13.5px;
-  font-weight: 600;
+  padding: 12px 16px;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--ink);
   background: var(--surface);
-  border-block-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--border-subtle);
 }
 
 .table-wrapper code {
@@ -341,10 +418,10 @@ dialog.drawer-dialog {
 }
 
 .table-wrapper thead th {
-  padding: 9px 12px;
+  padding: 10px 14px;
   text-align: start;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-muted);
   background: var(--surface);
   border-block-end: 1px solid var(--border);
@@ -355,16 +432,17 @@ dialog.drawer-dialog {
   position: sticky;
   inset-inline-start: 0;
   z-index: 3;
-  border-inline-end: 1px solid var(--border);
+  border-inline-end: 1px solid var(--border-subtle);
 }
 
 .table-wrapper tbody th,
 .table-wrapper tbody td {
-  padding: 8.5px 12px;
+  padding: 10px 14px;
   text-align: start;
   vertical-align: top;
   border-block-end: 1px solid var(--border-subtle);
   color: var(--ink-secondary);
+  font-weight: 400;
 }
 
 .table-wrapper tbody tr:last-child th,
@@ -376,18 +454,20 @@ dialog.drawer-dialog {
   position: sticky;
   inset-inline-start: 0;
   z-index: 1;
-  background: var(--bg);
+  background: var(--surface-elevated);
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 500;
   white-space: normal;
   overflow-wrap: anywhere;
   max-inline-size: min(270px, 42cqi);
   border-inline-end: 1px solid var(--border-subtle);
 }
 
-.table-wrapper tbody tr:hover th,
-.table-wrapper tbody tr:hover td {
-  background: var(--surface);
+@media (hover: hover) {
+  .table-wrapper tbody tr:hover th,
+  .table-wrapper tbody tr:hover td {
+    background: var(--surface);
+  }
 }
 
 @container (width < 600px) {
@@ -411,9 +491,10 @@ dialog.drawer-dialog {
 
   .table-wrapper tbody tr {
     margin: 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--r-xs);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--r-sm);
     background: var(--bg);
+    overflow: hidden;
   }
 
   .table-wrapper tbody th {
@@ -421,7 +502,7 @@ dialog.drawer-dialog {
     inset-block-start: 0;
     z-index: 2;
     background: var(--surface);
-    border-block-end: 1px solid var(--border);
+    border-block-end: 1px solid var(--border-subtle);
     border-inline-end: 0;
     max-inline-size: none;
     white-space: normal;
@@ -431,14 +512,14 @@ dialog.drawer-dialog {
     display: grid;
     grid-template-columns: minmax(100px, 36%) 1fr;
     gap: 8px;
-    padding: 7px 10px;
+    padding: 8px 12px;
     text-align: start;
     border-block-end: 1px solid var(--border-subtle);
   }
 
   .table-wrapper tbody td::before {
-    font-size: 12.5px;
-    font-weight: 600;
+    font-size: 13px;
+    font-weight: 500;
     color: var(--ink-muted);
   }
 
@@ -451,43 +532,46 @@ dialog.drawer-dialog {
 /* =====================================================================
    Non-Exclusive Accordions (<details> + <summary>)
    ===================================================================== */
-.ignite-accordion details {
-  border: 1px solid var(--border);
-  background: var(--bg);
-  margin-block-end: -1px;
+.ignite-accordion {
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  box-shadow: var(--shadow-card), var(--shadow-elevated);
+  overflow: hidden;
+  background: var(--surface-elevated);
 }
 
-.ignite-accordion details:first-of-type {
-  border-start-start-radius: var(--r-sm);
-  border-start-end-radius: var(--r-sm);
+.ignite-accordion details {
+  border-block-end: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
 }
 
 .ignite-accordion details:last-of-type {
-  border-end-start-radius: var(--r-sm);
-  border-end-end-radius: var(--r-sm);
-  margin-block-end: 0;
+  border-block-end: 0;
 }
 
 .ignite-accordion summary {
   list-style: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 11px 14px;
-  font-size: 14.5px;
-  font-weight: 600;
+  gap: 10px;
+  padding: 13px 16px;
+  font-size: 15px;
+  font-weight: 500;
   color: var(--ink);
-  background: var(--surface);
+  background: var(--surface-elevated);
   cursor: pointer;
   user-select: none;
+  transition: background-color 140ms ease-out;
 }
 
 .ignite-accordion summary::-webkit-details-marker {
   display: none;
 }
 
-.ignite-accordion summary:hover {
-  background: var(--surface-raised);
+@media (hover: hover) {
+  .ignite-accordion summary:hover {
+    background: var(--surface);
+  }
 }
 
 .ignite-accordion summary::before {
@@ -495,25 +579,30 @@ dialog.drawer-dialog {
   inline-size: 14px;
   block-size: 14px;
   flex-shrink: 0;
-  background-color: currentColor;
+  background-color: var(--ink-muted);
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='black' d='M3.22 5.97a.75.75 0 0 1 1.06 0L8 9.69l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L3.22 7.03a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E") no-repeat center / contain;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='black' d='M3.22 5.97a.75.75 0 0 1 1.06 0L8 9.69l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L3.22 7.03a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E") no-repeat center / contain;
   rotate: -90deg;
 }
 
 .ignite-accordion details[open] > summary {
-  border-block-end: 1px solid var(--border);
+  background: var(--surface);
+  border-block-end: 1px solid var(--border-subtle);
 }
 
 .ignite-accordion details[open] > summary::before {
+  background-color: var(--accent);
   rotate: 0deg;
 }
 
 .ignite-accordion-body {
-  padding: 14px 16px;
-  font-size: 15px;
-  line-height: 1.62;
+  padding: 16px 18px;
+  font-size: 15.5px;
+  line-height: 1.72;
   color: var(--ink-secondary);
+  text-align: justify;
+  text-justify: inter-word;
+  hyphens: auto;
 }
 
 .ignite-accordion-body > :first-child {
@@ -536,88 +625,99 @@ details:not([open])::details-content {
 
 @media (prefers-reduced-motion: no-preference) {
   .ignite-accordion summary::before {
-    transition: rotate 0.16s ease;
+    transition: rotate 0.18s ease, background-color 0.18s ease;
   }
 
   details::details-content {
     transition: block-size, content-visibility, display;
-    transition-duration: 0.2s;
-    transition-timing-function: ease-in-out;
+    transition-duration: 0.22s;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
     transition-behavior: allow-discrete;
   }
 }
 
 /* =====================================================================
-   Docs prose typography (comfortable measure + wide diagrams/tables)
+   Docs prose typography (full-column alignment, justified reading rhythm)
    ===================================================================== */
 .doc-prose {
-  max-width: 980px;
-}
-
-.doc-prose > h1,
-.doc-prose > h2,
-.doc-prose > h3,
-.doc-prose > h4,
-.doc-prose > .lead,
-.doc-prose > p,
-.doc-prose > ul,
-.doc-prose > ol {
-  max-width: 78ch;
+  width: 100%;
+  max-width: 100%;
 }
 
 .doc-prose h1 {
-  margin: 0 0 12px;
-  font-size: clamp(28px, 3vw, 34px);
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.18;
+  margin: 0 0 14px;
+  font-family: var(--font-display);
+  font-size: clamp(30px, 3.2vw, 38px);
+  font-weight: 600;
+  letter-spacing: -0.028em;
+  line-height: 1.15;
   color: var(--ink);
 }
 
 .doc-prose .lead {
-  margin: 0 0 26px;
-  font-size: 16px;
-  line-height: 1.6;
+  margin: 0 0 32px;
+  font-size: 17.5px;
+  font-weight: 400;
+  line-height: 1.72;
   color: var(--ink-muted);
+  text-align: justify;
+  text-justify: inter-word;
+  hyphens: auto;
 }
 
 .doc-prose h2 {
-  margin: 44px 0 14px;
-  padding-block-end: 8px;
-  border-block-end: 1px solid var(--border);
-  font-size: 22px;
+  margin: 48px 0 16px;
+  padding-block-end: 10px;
+  border-block-end: 1px solid var(--border-subtle);
+  font-family: var(--font-display);
+  font-size: 23px;
   font-weight: 600;
-  letter-spacing: -0.015em;
-  line-height: 1.3;
+  letter-spacing: -0.02em;
+  line-height: 1.28;
   color: var(--ink);
 }
 
 .doc-prose h3 {
-  margin: 28px 0 10px;
-  font-size: 16px;
-  font-weight: 600;
+  margin: 32px 0 12px;
+  font-family: var(--font-display);
+  font-size: 17.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
   line-height: 1.35;
   color: var(--ink);
 }
 
 .doc-prose p {
-  margin: 0 0 15px;
-  font-size: 16px;
-  line-height: 1.65;
+  margin: 0 0 18px;
+  font-size: 16.5px;
+  font-weight: 400;
+  line-height: 1.78;
   color: var(--ink-secondary);
+  text-align: justify;
+  text-justify: inter-word;
+  hyphens: auto;
 }
 
 .doc-prose ul,
 .doc-prose ol {
-  margin: 0 0 16px;
+  margin: 0 0 20px;
   padding-inline-start: 22px;
-  font-size: 16px;
-  line-height: 1.65;
+  font-size: 16.5px;
+  font-weight: 400;
+  line-height: 1.76;
   color: var(--ink-secondary);
 }
 
 .doc-prose li {
-  margin-block-end: 7px;
+  margin-block-end: 9px;
+  text-align: justify;
+  text-justify: inter-word;
+  hyphens: auto;
+}
+
+.doc-prose strong {
+  font-weight: 500;
+  color: var(--ink);
 }
 
 .diagram-figure svg {
@@ -633,6 +733,7 @@ details:not([open])::details-content {
   :root {
     --bg: Canvas;
     --surface: Canvas;
+    --surface-elevated: Canvas;
     --surface-raised: Canvas;
     --border: CanvasText;
     --border-subtle: GrayText;
@@ -643,10 +744,6 @@ details:not([open])::details-content {
     --accent: LinkText;
     --accent-soft: Canvas;
     --accent-fg: HighlightText;
-  }
-
-  .ignite-tab[aria-selected="true"]::after {
-    border-block-end-color: Highlight;
   }
 
   .ignite-accordion summary::before {

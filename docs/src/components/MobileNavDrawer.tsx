@@ -46,30 +46,30 @@ export function MobileNavDrawer({ open, onClose }: MobileNavDrawerProps) {
       className="drawer-dialog"
       {...({ closedby: "any" } as Record<string, string>)}
     >
-      <div className="flex h-full flex-col bg-[var(--surface)]">
-        <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
-          <h2 id={titleId} className="m-0 text-[14.5px] font-semibold text-[var(--ink)]">
+      <div className="flex h-full flex-col bg-[var(--surface-elevated)]">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
+          <h2 id={titleId} className="m-0 font-[var(--font-display)] text-[15px] font-medium text-[var(--ink)]">
             Navigation
           </h2>
           <form method="dialog">
             <button
               type="submit"
               aria-label="Close navigation menu"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg)] text-[var(--ink)]"
+              className="surface-control inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink)]"
             >
-              <X size={15} aria-hidden="true" />
+              <X size={15} strokeWidth={1.5} absoluteStrokeWidth aria-hidden="true" />
             </button>
           </form>
         </div>
 
         <nav aria-label="Mobile documentation navigation" className="scroller flex-1 overflow-y-auto px-3 py-4">
-          <ul className="m-0 mb-5 list-none p-0">
+          <ul className="m-0 mb-5 list-none space-y-0.5 p-0">
             <li>
               <Link
                 to="/"
                 onClick={onClose}
                 aria-current={pathname === "/" ? "page" : undefined}
-                className="block rounded-[2px] px-2.5 py-1.5 text-[14px] font-medium text-[var(--ink)] hover:bg-[var(--surface-raised)] hover:no-underline"
+                className="block rounded-lg px-3 py-1.5 text-[14px] font-medium text-[var(--ink)] transition-colors hover:bg-[var(--surface)] hover:no-underline"
               >
                 Home
               </Link>
@@ -79,7 +79,7 @@ export function MobileNavDrawer({ open, onClose }: MobileNavDrawerProps) {
                 href={GITHUB_URL}
                 target="_blank"
                 rel="noreferrer"
-                className="block rounded-[2px] px-2.5 py-1.5 text-[14px] text-[var(--ink-secondary)] hover:bg-[var(--surface-raised)] hover:no-underline"
+                className="block rounded-lg px-3 py-1.5 text-[14px] font-normal text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--ink)] hover:no-underline"
               >
                 GitHub repository
               </a>
@@ -88,10 +88,10 @@ export function MobileNavDrawer({ open, onClose }: MobileNavDrawerProps) {
 
           {DOC_NAV_GROUPS.map((group) => (
             <div key={group.label} className="mb-5">
-              <div className="px-2.5 pb-1.5 text-[12.5px] font-semibold text-[var(--ink-muted)]">
+              <div className="px-3 pb-1.5 text-[12.5px] font-normal text-[var(--ink-muted)]">
                 {group.label}
               </div>
-              <ul className="m-0 list-none p-0">
+              <ul className="m-0 list-none space-y-0.5 p-0">
                 {group.items.map((item) => {
                   const active = pathname === `/docs/${item.slug}`;
                   return (
@@ -100,10 +100,10 @@ export function MobileNavDrawer({ open, onClose }: MobileNavDrawerProps) {
                         to={`/docs/${item.slug}`}
                         onClick={onClose}
                         aria-current={active ? "page" : undefined}
-                        className={`block rounded-[2px] border-l-2 px-2.5 py-1.5 text-[14px] hover:bg-[var(--surface-raised)] hover:no-underline ${
+                        className={`block rounded-lg px-3 py-1.5 text-[14px] transition-colors hover:no-underline ${
                           active
-                            ? "border-[var(--accent)] bg-[var(--surface-raised)] font-semibold text-[var(--ink)]"
-                            : "border-transparent text-[var(--ink-secondary)]"
+                            ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                            : "font-normal text-[var(--ink-secondary)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
                         }`}
                       >
                         {item.title}

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
+import { motion } from "framer-motion";
 
 export interface TabItem {
   id: string;
@@ -79,7 +80,15 @@ export function Tabs({ ariaLabel, items, defaultId }: TabsProps) {
               className="ignite-tab"
               {...(isSelected ? ({ focusgroupstart: "" } as Record<string, string>) : {})}
             >
-              {item.label}
+              <span className="relative z-10">{item.label}</span>
+              {isSelected && (
+                <motion.span
+                  layoutId={`${baseId}-indicator`}
+                  transition={{ type: "spring", stiffness: 460, damping: 36 }}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-[var(--accent)]"
+                />
+              )}
             </button>
           );
         })}

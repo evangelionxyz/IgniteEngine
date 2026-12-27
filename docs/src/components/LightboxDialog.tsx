@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
 import type { ExampleScreenshot } from "../data/examples";
 
 interface LightboxDialogProps {
@@ -66,13 +67,13 @@ export function LightboxDialog({
       {...({ closedby: "any" } as Record<string, string>)}
     >
       {activeShot && activeIndex !== null ? (
-        <div className="flex flex-col bg-[var(--bg)]">
-          <div className="flex items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--surface)] px-4 py-2.5">
+        <div className="flex flex-col bg-[var(--surface-elevated)]">
+          <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--surface)] px-5 py-3">
             <div className="min-w-0">
-              <h2 id={titleId} className="m-0 truncate text-[14.5px] font-semibold text-[var(--ink)]">
+              <h2 id={titleId} className="m-0 truncate font-[var(--font-display)] text-[15px] font-medium text-[var(--ink)]">
                 {activeShot.title}
               </h2>
-              <p className="m-0 font-[var(--font-mono)] text-[12px] text-[var(--ink-muted)]">
+              <p className="m-0 font-[var(--font-mono)] text-[12px] font-normal text-[var(--ink-muted)]">
                 {activeIndex + 1} / {shots.length} — {activeShot.width}×{activeShot.height}
               </p>
             </div>
@@ -81,42 +82,49 @@ export function LightboxDialog({
                 type="button"
                 aria-label="Previous screenshot"
                 onClick={() => onChangeIndex((activeIndex - 1 + shots.length) % shots.length)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--surface-raised)]"
+                className="surface-control inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--ink)]"
               >
-                <ChevronLeft size={16} aria-hidden="true" />
+                <ChevronLeft size={16} strokeWidth={1.5} absoluteStrokeWidth aria-hidden="true" />
               </button>
               <button
                 type="button"
                 aria-label="Next screenshot"
                 onClick={() => onChangeIndex((activeIndex + 1) % shots.length)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--surface-raised)]"
+                className="surface-control inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--ink)]"
               >
-                <ChevronRight size={16} aria-hidden="true" />
+                <ChevronRight size={16} strokeWidth={1.5} absoluteStrokeWidth aria-hidden="true" />
               </button>
               <form method="dialog">
                 <button
                   type="submit"
                   aria-label="Close screenshot viewer"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--surface-raised)]"
+                  className="surface-control inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--ink)]"
                 >
-                  <X size={16} aria-hidden="true" />
+                  <X size={16} strokeWidth={1.5} absoluteStrokeWidth aria-hidden="true" />
                 </button>
               </form>
             </div>
           </div>
 
           <div className="overflow-auto bg-[var(--surface)] p-3">
-            <img
-              src={activeShot.src}
-              alt={activeShot.title}
-              width={activeShot.width}
-              height={activeShot.height}
-              fetchPriority="low"
-              className="mx-auto block max-h-[70dvh] w-auto rounded-[2px] border border-[var(--border)] object-contain"
-            />
+            <AnimatePresence mode="wait">
+              <motion.img
+                key={activeShot.id}
+                src={activeShot.src}
+                alt={activeShot.title}
+                width={activeShot.width}
+                height={activeShot.height}
+                fetchPriority="low"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16 }}
+                className="content-image mx-auto block max-h-[70dvh] w-auto rounded-lg object-contain"
+              />
+            </AnimatePresence>
           </div>
 
-          <p className="m-0 border-t border-[var(--border)] px-4 py-3 text-[14px] leading-[1.55] text-[var(--ink-secondary)]">
+          <p className="m-0 border-t border-[var(--border-subtle)] px-5 py-3.5 text-[14.5px] font-normal leading-[1.6] text-[var(--ink-secondary)]">
             {activeShot.caption}
           </p>
         </div>
