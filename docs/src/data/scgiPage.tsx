@@ -1,8 +1,12 @@
-import type { DocPageContent } from "./docsContent";
+import type { DocPageContent } from "./types";
 import { CodeBlock } from "../components/CodeBlock";
 import { DataTable } from "../components/DataTable";
 import { Accordion } from "../components/Accordion";
-import { ScgiKeyDiagram, ScgiPipelineDiagram } from "../components/ScgiDiagrams";
+import {
+  ScgiCascadeMultiBounceDiagram,
+  ScgiKeyDiagram,
+  ScgiPipelineDiagram,
+} from "../components/ScgiDiagrams";
 
 interface StepMetaProps {
   items: { k: string; v: string }[];
@@ -10,16 +14,16 @@ interface StepMetaProps {
 
 function StepMeta({ items }: StepMetaProps) {
   return (
-    <dl className="my-3 grid grid-cols-1 border border-[var(--border)] bg-[var(--surface)] text-[12px] sm:grid-cols-2 lg:grid-cols-4">
+    <dl className="my-4 grid grid-cols-1 border border-[var(--border)] bg-[var(--surface)] text-[13px] sm:grid-cols-2 lg:grid-cols-4">
       {items.map((item, idx) => (
         <div
           key={item.k}
-          className={`px-3 py-2 ${idx < items.length - 1 ? "border-b border-[var(--border)] lg:border-r lg:border-b-0" : ""} ${
+          className={`px-3.5 py-2.5 ${idx < items.length - 1 ? "border-b border-[var(--border)] lg:border-r lg:border-b-0" : ""} ${
             idx === 0 ? "sm:border-r" : ""
           } ${idx === 2 ? "sm:border-r sm:border-b-0" : ""}`}
         >
-          <dt className="text-[11px] font-medium text-[var(--ink-muted)]">{item.k}</dt>
-          <dd className="m-0 mt-0.5 break-words font-[var(--font-mono)] text-[11.5px] text-[var(--ink)]">
+          <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">{item.k}</dt>
+          <dd className="m-0 mt-1 break-words font-[var(--font-mono)] text-[13px] text-[var(--ink)]">
             {item.v}
           </dd>
         </div>
@@ -37,6 +41,7 @@ export const SCGI_DOC_PAGE: DocPageContent = {
     { id: "scgi-source-map", label: "Source file map" },
     { id: "scgi-structs", label: "Data structures & VRAM" },
     { id: "scgi-key", label: "5D spatial hash & key" },
+    { id: "scgi-cascades-mb", label: "Cascades, feedback & resolve" },
     { id: "scgi-steps", label: "Step-by-step pipeline" },
     { id: "scgi-step-0", label: "0. Accel & CDF", level: 3 },
     { id: "scgi-step-1", label: "1. Patch clear", level: 3 },
@@ -55,28 +60,28 @@ export const SCGI_DOC_PAGE: DocPageContent = {
   ],
   body: (
     <>
-      <dl className="mb-6 grid grid-cols-2 border border-[var(--border)] bg-[var(--surface)] sm:grid-cols-4">
-        <div className="border-r border-b border-[var(--border)] px-3.5 py-2.5 sm:border-b-0">
-          <dt className="text-[11px] font-medium text-[var(--ink-muted)]">Hash capacity</dt>
-          <dd className="m-0 font-[var(--font-mono)] text-[13px] font-semibold text-[var(--ink)]">
+      <dl className="mb-7 grid grid-cols-2 border border-[var(--border)] bg-[var(--surface)] sm:grid-cols-4">
+        <div className="border-r border-b border-[var(--border)] px-4 py-3 sm:border-b-0">
+          <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">Hash capacity</dt>
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
             131,072 slots
           </dd>
         </div>
-        <div className="border-b border-[var(--border)] px-3.5 py-2.5 sm:border-r sm:border-b-0">
-          <dt className="text-[11px] font-medium text-[var(--ink-muted)]">World cascades</dt>
-          <dd className="m-0 font-[var(--font-mono)] text-[13px] font-semibold text-[var(--ink)]">
+        <div className="border-b border-[var(--border)] px-4 py-3 sm:border-r sm:border-b-0">
+          <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">World cascades</dt>
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
             4 nested levels
           </dd>
         </div>
-        <div className="border-r border-[var(--border)] px-3.5 py-2.5">
-          <dt className="text-[11px] font-medium text-[var(--ink-muted)]">Normal bins</dt>
-          <dd className="m-0 font-[var(--font-mono)] text-[13px] font-semibold text-[var(--ink)]">
+        <div className="border-r border-[var(--border)] px-4 py-3">
+          <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">Normal bins</dt>
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
             14 (6 card + 8 oct)
           </dd>
         </div>
-        <div className="px-3.5 py-2.5">
-          <dt className="text-[11px] font-medium text-[var(--ink-muted)]">Trace backends</dt>
-          <dd className="m-0 font-[var(--font-mono)] text-[13px] font-semibold text-[var(--ink)]">
+        <div className="px-4 py-3">
+          <dt className="text-[12.5px] font-medium text-[var(--ink-muted)]">Trace backends</dt>
+          <dd className="m-0 mt-0.5 font-[var(--font-mono)] text-[14.5px] font-semibold text-[var(--ink)]">
             HW RayQuery / HLBVH
           </dd>
         </div>
@@ -316,6 +321,12 @@ static uint SCGI_HashLookup(StructuredBuffer<SCGIPatchHashSlot> table, uint key)
 }`}
       />
 
+      <h2 id="scgi-cascades-mb">Cascades, multi-bounce feedback &amp; resolve ladder</h2>
+      <p>
+        Three invariants guarantee stable world-space convergence without ping-pong history loss or black silhouette holes: four nested camera-centered cascades scale cell resolution smoothly with distance, permanent buffer ownership separates temporal EMA (<code>PatchSH[0]</code>) from spatially filtered multi-bounce reads (<code>PatchSH[1]</code>), and Step 7 falls back cleanly across six lookup tiers down to sky SH.
+      </p>
+      <ScgiCascadeMultiBounceDiagram />
+
       <h2 id="scgi-steps">Step-by-step frame pipeline</h2>
       <p>
         Each frame invokes <code>SCGISystem</code> passes in strict order with explicit NRI buffer/texture barriers ensuring zero SRV/UAV aliasing.
@@ -470,11 +481,11 @@ float hemiWeight = (2.0f * SCGI_PI) / float(validRays);`}
           ["Copy (mode 3)", <code>PatchSHRaw (unused)</code>, <code>PatchSH[0]</code>, <code>PatchSH[1]</code>, "Direct copy when spatialFilter == false."],
         ]}
       />
-      <aside className="my-4 rounded-[2px] border border-[var(--border)] border-l-[3px] border-l-[var(--accent)] bg-[var(--surface)] px-4 py-3 text-[13.5px]">
-        <strong className="block text-[12px] font-semibold text-[var(--ink)]">
+      <aside className="my-5 rounded-[4px] border border-[var(--border)] border-l-[3px] border-l-[var(--accent)] bg-[var(--surface)] px-4 py-3.5 text-[14.5px]">
+        <strong className="block text-[13.5px] font-semibold text-[var(--ink)]">
           Why clean EMA replaced temporal variance weighting
         </strong>
-        <p className="m-0 mt-1 text-[var(--ink-secondary)]">
+        <p className="m-0 mt-1.5 text-[var(--ink-secondary)]">
           Amplifying <code>alpha</code> with <code>relDiff / lumCurr</code> caused dark back-corridor patches to overreact to single-ray variance spikes, creating persistent polka dots. Clean sample-capped EMA paired with soft steady-state firefly clamping eliminates variance feedback while keeping light toggles instant (bypassed whenever <code>alphaMin &gt;= 0.40</code>).
         </p>
       </aside>

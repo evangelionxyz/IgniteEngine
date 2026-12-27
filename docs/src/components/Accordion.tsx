@@ -43,14 +43,14 @@ export function Accordion({ heading, items }: AccordionProps) {
   return (
     <div className="my-5">
       <div className="mb-2.5 flex items-center justify-between gap-3">
-        <h3 id={headingId} className="m-0 text-[15px] font-semibold text-[var(--ink)]">
+        <h3 id={headingId} className="m-0 text-[15.5px] font-semibold text-[var(--ink)]">
           {heading}
         </h3>
         <button
           type="button"
           onClick={handleToggleAll}
           aria-expanded={allOpen}
-          className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1 font-[var(--font-mono)] text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-raised)]"
+          className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1 font-[var(--font-mono)] text-[12px] font-medium text-[var(--ink)] hover:bg-[var(--surface-raised)]"
         >
           {allOpen ? "Collapse all" : "Expand all"}
         </button>
@@ -66,7 +66,7 @@ export function Accordion({ heading, items }: AccordionProps) {
             <summary>
               <span>{item.title}</span>
               {item.meta ? (
-                <span className="ml-auto font-[var(--font-mono)] text-[11px] font-normal text-[var(--ink-muted)]">
+                <span className="ml-auto font-[var(--font-mono)] text-[12.5px] font-normal text-[var(--ink-muted)]">
                   {item.meta}
                 </span>
               ) : null}

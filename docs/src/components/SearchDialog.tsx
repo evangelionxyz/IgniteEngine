@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Search, X } from "lucide-react";
-import { ALL_DOC_ITEMS } from "../data/navigation";
+import { ALL_DOC_ENTRIES } from "../data/navigation";
 
 interface SearchDialogProps {
   open: boolean;
@@ -18,12 +18,13 @@ export function SearchDialog({ open, onClose }: SearchDialogProps) {
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return ALL_DOC_ITEMS;
-    return ALL_DOC_ITEMS.filter(
+    if (!q) return ALL_DOC_ENTRIES;
+    return ALL_DOC_ENTRIES.filter(
       (item) =>
         item.title.toLowerCase().includes(q) ||
+        item.groupLabel.toLowerCase().includes(q) ||
         item.summary.toLowerCase().includes(q) ||
-        item.keywords.some((k) => k.includes(q)),
+        item.keywords.some((k) => k.toLowerCase().includes(q)),
     );
   }, [query]);
 
@@ -91,8 +92,8 @@ export function SearchDialog({ open, onClose }: SearchDialogProps) {
                   go(matches[0].slug);
                 }
               }}
-              placeholder="Search setup, CMake, SCGI, TAA, Lua, MCP..."
-              className="w-full bg-transparent text-[14px] text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+              placeholder="Search setup, ECS, physics, SCGI, Lua, networking, MCP..."
+              className="w-full bg-transparent text-[14.5px] text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
             />
           </search>
           <form method="dialog">
@@ -108,8 +109,8 @@ export function SearchDialog({ open, onClose }: SearchDialogProps) {
 
         <ul className="scroller m-0 max-h-[55dvh] list-none overflow-y-auto p-1.5">
           {matches.length === 0 ? (
-            <li className="px-3 py-6 text-center text-[13px] text-[var(--ink-muted)]">
-              No documentation pages match "{query}". Try searching for "build", "scgi", or "lua".
+            <li className="px-3 py-6 text-center text-[13.5px] text-[var(--ink-muted)]">
+              No documentation pages match "{query}". Try searching for "ecs", "physics", "scgi", or "lua".
             </li>
           ) : (
             matches.map((item) => (
@@ -117,10 +118,15 @@ export function SearchDialog({ open, onClose }: SearchDialogProps) {
                 <button
                   type="button"
                   onClick={() => go(item.slug)}
-                  className="flex w-full flex-col gap-0.5 rounded-[2px] px-3 py-2 text-left hover:bg-[var(--surface)] focus-visible:bg-[var(--surface)]"
+                  className="flex w-full flex-col gap-1 rounded-[2px] px-3 py-2.5 text-left hover:bg-[var(--surface)] focus-visible:bg-[var(--surface)]"
                 >
-                  <span className="text-[13.5px] font-semibold text-[var(--ink)]">{item.title}</span>
-                  <span className="text-[12.5px] text-[var(--ink-muted)]">{item.summary}</span>
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="text-[14px] font-semibold text-[var(--ink)]">{item.title}</span>
+                    <span className="shrink-0 rounded-[2px] border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--ink-muted)]">
+                      {item.groupLabel}
+                    </span>
+                  </div>
+                  <span className="text-[13px] leading-[1.45] text-[var(--ink-muted)]">{item.summary}</span>
                 </button>
               </li>
             ))

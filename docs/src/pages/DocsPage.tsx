@@ -38,13 +38,13 @@ export function DocsPage() {
   }, [page]);
 
   return (
-    <div className="mx-auto grid w-full max-w-[1440px] flex-1 lg:grid-cols-[256px_minmax(0,1fr)] xl:grid-cols-[256px_minmax(0,1fr)_220px]">
+    <div className="mx-auto grid w-full max-w-[1520px] flex-1 lg:grid-cols-[256px_minmax(0,1fr)] xl:grid-cols-[256px_minmax(0,1fr)_220px]">
       {/* Left Documentation Sidebar */}
       <aside className="docs-sidebar hidden border-r border-[var(--border)] bg-[var(--surface)] lg:sticky lg:top-[var(--header-h)] lg:block lg:h-[calc(100vh-var(--header-h))] lg:overflow-y-auto">
         <nav aria-label="Documentation sections" className="px-3 py-5">
           {DOC_NAV_GROUPS.map((group) => (
             <div key={group.label} className="mb-5">
-              <div className="px-2.5 pb-1.5 text-[12px] font-semibold text-[var(--ink-muted)]">
+              <div className="px-2.5 pb-1.5 text-[12.5px] font-semibold text-[var(--ink-muted)]">
                 {group.label}
               </div>
               <ul className="m-0 list-none p-0">
@@ -55,7 +55,7 @@ export function DocsPage() {
                       <Link
                         to={`/docs/${navItem.slug}`}
                         aria-current={active ? "page" : undefined}
-                        className={`block rounded-[2px] border-l-2 px-2.5 py-1.5 text-[13.5px] leading-[1.35] hover:bg-[var(--surface-raised)] hover:no-underline ${
+                        className={`block rounded-[2px] border-l-2 px-2.5 py-1.5 text-[14px] leading-[1.35] hover:bg-[var(--surface-raised)] hover:no-underline ${
                           active
                             ? "border-[var(--accent)] bg-[var(--surface-raised)] font-semibold text-[var(--ink)]"
                             : "border-transparent text-[var(--ink-secondary)]"
@@ -73,9 +73,9 @@ export function DocsPage() {
       </aside>
 
       {/* Main Article */}
-      <main id="main-content" className="min-w-0 px-4 py-8 sm:px-8 lg:px-12 lg:py-10">
+      <main id="main-content" className="min-w-0 px-4 py-8 sm:px-8 lg:px-10 lg:py-10">
         <article className="doc-prose mx-auto">
-          <nav aria-label="Breadcrumb" className="mb-4 flex items-center gap-2 text-[12.5px] text-[var(--ink-muted)]">
+          <nav aria-label="Breadcrumb" className="mb-4 flex items-center gap-2 text-[13px] text-[var(--ink-muted)]">
             <Link to="/" className="text-[var(--ink-muted)] hover:text-[var(--ink)]">
               Home
             </Link>
@@ -101,8 +101,8 @@ export function DocsPage() {
                 to={`/docs/${prev.slug}`}
                 className="flex flex-col rounded-[3px] border border-[var(--border)] bg-[var(--surface)] px-4 py-3 hover:border-[var(--border-strong)] hover:no-underline"
               >
-                <span className="text-[11.5px] text-[var(--ink-muted)]">Previous</span>
-                <span className="text-[14px] font-semibold text-[var(--ink)]">{prev.title}</span>
+                <span className="text-[12.5px] text-[var(--ink-muted)]">Previous</span>
+                <span className="text-[15px] font-semibold text-[var(--ink)]">{prev.title}</span>
               </Link>
             ) : (
               <div />
@@ -113,8 +113,8 @@ export function DocsPage() {
                 to={`/docs/${next.slug}`}
                 className="flex flex-col rounded-[3px] border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-right hover:border-[var(--border-strong)] hover:no-underline"
               >
-                <span className="text-[11.5px] text-[var(--ink-muted)]">Next</span>
-                <span className="text-[14px] font-semibold text-[var(--ink)]">{next.title}</span>
+                <span className="text-[12.5px] text-[var(--ink-muted)]">Next</span>
+                <span className="text-[15px] font-semibold text-[var(--ink)]">{next.title}</span>
               </Link>
             ) : (
               <div />
@@ -128,7 +128,7 @@ export function DocsPage() {
         aria-label="On this page"
         className="docs-toc hidden xl:sticky xl:top-[var(--header-h)] xl:block xl:h-[calc(100vh-var(--header-h))] xl:overflow-y-auto xl:px-4 xl:py-9"
       >
-        <div className="mb-2.5 pl-2.5 text-[12px] font-semibold text-[var(--ink)]">On this page</div>
+        <div className="mb-2.5 pl-2.5 text-[12.5px] font-semibold text-[var(--ink)]">On this page</div>
         <ul className="m-0 list-none border-l border-[var(--border)] p-0">
           {page.toc.map((entry) => {
             const active = activeHeading === entry.id;
@@ -138,7 +138,7 @@ export function DocsPage() {
                   href={`#${entry.id}`}
                   aria-current={active ? "location" : undefined}
                   className={`-ml-px block border-l-2 py-1 leading-[1.38] hover:text-[var(--ink)] hover:no-underline ${
-                    entry.level === 3 ? "pl-5 text-[12px]" : "pl-2.5 text-[12.5px]"
+                    entry.level === 3 ? "pl-5 text-[12.5px]" : "pl-2.5 text-[13px]"
                   } ${
                     active
                       ? "border-[var(--accent)] font-medium text-[var(--accent)]"

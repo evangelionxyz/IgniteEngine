@@ -16,8 +16,13 @@ import { LightboxDialog } from "../components/LightboxDialog";
 
 const SUBSYSTEMS = [
   {
+    title: "Core runtime, ECS & assets",
+    desc: "Application layer stack, VFS, EnTT scene graph, .ixscene serialization, prefabs, FBX/glTF import, LODs, and hot-reloadable asset registry.",
+    to: "/docs/core-runtime",
+  },
+  {
     title: "Vulkan 1.4 & NRI renderer",
-    desc: "OpenPBR materials, decoupled NONE/MSAA/FXAA/TAA, XeGTAO, Hi-Z Screen-Space Reflections, and live SPIR-V shader reflection.",
+    desc: "OpenPBR materials, shadows, decoupled NONE/MSAA/FXAA/TAA, XeGTAO, Hi-Z Screen-Space Reflections, and live SPIR-V shader reflection.",
     to: "/docs/rendering",
   },
   {
@@ -26,14 +31,19 @@ const SUBSYSTEMS = [
     to: "/docs/scgi",
   },
   {
-    title: "Rust GPUI authoring editor",
-    desc: "Seven toggleable stages, split docking, GPU thumbnail caching, collision-safe imports, unified undo/redo, and a Rope code editor.",
-    to: "/docs/editor",
+    title: "Physics, animation & audio",
+    desc: "Jolt 3D & Box2D 2D physics, vehicles & character controllers, Animator state machines, BlendSpaces, IK, ragdolls, and FMOD DSP mixing.",
+    to: "/docs/physics",
   },
   {
-    title: "C#, Lua 5.4 & multiplayer",
-    desc: ".NET 10 CoreCLR and hot-reloadable Lua scripts with Inspector decorators, dedicated Ignite.Network server, and standalone export.",
-    to: "/docs/scripting",
+    title: "AI navigation & terrain",
+    desc: "Custom grid/graph A* NavMesh & NavCrowd steering, BehaviorTrees & perception, streamed heightfield terrain, GPU culling, RVT, and foliage.",
+    to: "/docs/ai-terrain",
+  },
+  {
+    title: "GPUI editor, scripting & MCP",
+    desc: "7-stage Rust editor with flat #[repr(C)] FFI, .NET 10 C# & Lua 5.4 scripting, authoritative 60 Hz networking, packaging, and MCP automation.",
+    to: "/docs/editor",
   },
 ];
 
@@ -100,7 +110,7 @@ export function HomePage() {
                 </a>
                 <Link
                   to="/docs/scgi"
-                  className="inline-flex h-10 items-center rounded-[2px] border border-[var(--border)] bg-[var(--surface)] px-3.5 text-[13.5px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-raised)] hover:text-[var(--ink)] hover:no-underline"
+                  className="inline-flex h-10 items-center rounded-[2px] border border-[var(--border)] bg-[var(--surface)] px-3.5 text-[14px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-raised)] hover:text-[var(--ink)] hover:no-underline"
                 >
                   SCGI reference
                 </Link>
@@ -110,14 +120,14 @@ export function HomePage() {
             <div className="lg:col-span-5">
               <div className="overflow-hidden rounded-[3px] border border-[var(--border)] bg-[var(--surface)]">
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-2">
-                  <span className="font-[var(--font-mono)] text-[11.5px] font-medium text-[var(--ink-muted)]">
+                  <span className="font-[var(--font-mono)] text-[12.5px] font-medium text-[var(--ink-muted)]">
                     Clone development branch
                   </span>
                   <button
                     type="button"
                     onClick={handleCopyClone}
                     aria-label={cloned ? "Clone command copied" : "Copy clone command"}
-                    className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg)] px-2 py-0.5 font-[var(--font-mono)] text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-raised)]"
+                    className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-0.5 font-[var(--font-mono)] text-[12px] font-medium text-[var(--ink)] hover:bg-[var(--surface-raised)]"
                   >
                     {cloned ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                     <span>{cloned ? "Copied" : "Copy"}</span>
@@ -132,17 +142,17 @@ export function HomePage() {
                   <code>{CLONE_CMD}</code>
                 </pre>
               </div>
-              <dl className="mt-3 grid grid-cols-3 border border-[var(--border)] bg-[var(--surface)] text-[12.5px]">
+              <dl className="mt-3 grid grid-cols-3 border border-[var(--border)] bg-[var(--surface)] text-[13px]">
                 <div className="border-r border-[var(--border)] px-3 py-2">
-                  <dt className="text-[11px] text-[var(--ink-muted)]">Core</dt>
+                  <dt className="text-[12px] text-[var(--ink-muted)]">Core</dt>
                   <dd className="m-0 font-[var(--font-mono)] font-medium text-[var(--ink)]">C++23 / Rust</dd>
                 </div>
                 <div className="border-r border-[var(--border)] px-3 py-2">
-                  <dt className="text-[11px] text-[var(--ink-muted)]">Graphics</dt>
+                  <dt className="text-[12px] text-[var(--ink-muted)]">Graphics</dt>
                   <dd className="m-0 font-[var(--font-mono)] font-medium text-[var(--ink)]">Vulkan 1.4</dd>
                 </div>
                 <div className="px-3 py-2">
-                  <dt className="text-[11px] text-[var(--ink-muted)]">Scripting</dt>
+                  <dt className="text-[12px] text-[var(--ink-muted)]">Scripting</dt>
                   <dd className="m-0 font-[var(--font-mono)] font-medium text-[var(--ink)]">C# &amp; Lua 5.4</dd>
                 </div>
               </dl>
@@ -166,7 +176,7 @@ export function HomePage() {
                       role="tab"
                       aria-selected={selected}
                       onClick={() => setHeroShotId(shot.id)}
-                      className="ignite-tab py-1.5 text-[12.5px]"
+                      className="ignite-tab py-1.5 text-[13.5px]"
                     >
                       {shot.shortLabel}
                     </button>
@@ -176,7 +186,7 @@ export function HomePage() {
               <button
                 type="button"
                 onClick={() => openInLightbox(activeHero.id)}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink)] hover:bg-[var(--surface-raised)]"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1 text-[13px] font-medium text-[var(--ink)] hover:bg-[var(--surface-raised)]"
               >
                 <Expand size={13} aria-hidden="true" />
                 <span>Inspect full size</span>
@@ -196,11 +206,11 @@ export function HomePage() {
             </div>
 
             <figcaption className="flex flex-col gap-1 border-t border-[var(--border)] bg-[var(--bg)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-              <span className="text-[13.5px] text-[var(--ink-secondary)]">
+              <span className="text-[14px] text-[var(--ink-secondary)]">
                 <strong className="font-semibold text-[var(--ink)]">{activeHero.title}:</strong>{" "}
                 {activeHero.caption}
               </span>
-              <span className="shrink-0 font-[var(--font-mono)] text-[11.5px] text-[var(--ink-muted)]">
+              <span className="shrink-0 font-[var(--font-mono)] text-[12.5px] text-[var(--ink-muted)]">
                 {activeHero.width}×{activeHero.height}
               </span>
             </figcaption>
@@ -215,28 +225,26 @@ export function HomePage() {
             <h2 className="m-0 text-[24px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
               Built for modern rendering and fast iteration
             </h2>
-            <p className="mt-3 mb-0 text-[15px] leading-[1.6] text-[var(--ink-secondary)]">
-              Ignite Engine splits runtime simulation, rendering, physics, and authoring UI into focused native modules. You can prototype gameplay in hot-reloadable Lua 5.4 or compiled .NET 10 C#, debug shaders and Vulkan barriers live, and ship standalone executables with zero editor overhead.
+            <p className="mt-3 mb-0 text-[16px] leading-[1.62] text-[var(--ink-secondary)]">
+              Ignite Engine splits runtime simulation, rendering, physics, AI, terrain, and authoring UI into focused native modules documented from the ground up. Prototype gameplay in hot-reloadable Lua 5.4 or compiled .NET 10 C#, debug shaders and Vulkan barriers live, and ship standalone executables with zero editor overhead.
             </p>
           </div>
 
-          <div className="mt-8 grid border border-[var(--border)] bg-[var(--bg)] sm:grid-cols-2 lg:grid-cols-4">
-            {SUBSYSTEMS.map((sub, i) => (
+          <div className="mt-8 grid gap-px border border-[var(--border)] bg-[var(--border)] sm:grid-cols-2 lg:grid-cols-3">
+            {SUBSYSTEMS.map((sub) => (
               <div
                 key={sub.title}
-                className={`flex flex-col justify-between p-5 ${
-                  i < SUBSYSTEMS.length - 1 ? "border-b border-[var(--border)] lg:border-r lg:border-b-0" : ""
-                } ${i === 1 ? "sm:border-r-0 lg:border-r" : ""} ${i === 0 || i === 2 ? "sm:border-r" : ""} ${i === 2 ? "sm:border-b-0" : ""}`}
+                className="flex flex-col justify-between bg-[var(--bg)] p-5"
               >
                 <div>
-                  <h3 className="m-0 text-[15px] font-semibold text-[var(--ink)]">{sub.title}</h3>
-                  <p className="mt-2 mb-0 text-[13.5px] leading-[1.55] text-[var(--ink-muted)]">
+                  <h3 className="m-0 text-[15.5px] font-semibold text-[var(--ink)]">{sub.title}</h3>
+                  <p className="mt-2 mb-0 text-[14px] leading-[1.58] text-[var(--ink-muted)]">
                     {sub.desc}
                   </p>
                 </div>
                 <Link
                   to={sub.to}
-                  className="mt-4 inline-block text-[13px] font-medium text-[var(--accent)]"
+                  className="mt-4 inline-block text-[13.5px] font-medium text-[var(--accent)]"
                 >
                   Read guide
                 </Link>
@@ -254,14 +262,14 @@ export function HomePage() {
               <h2 className="m-0 text-[24px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
                 From clone to first build
               </h2>
-              <p className="mt-3 mb-0 text-[14.5px] leading-[1.6] text-[var(--ink-secondary)]">
+              <p className="mt-3 mb-0 text-[15.5px] leading-[1.62] text-[var(--ink-secondary)]">
                 Bootstrap scripts fetch the Vulkan SDK, Autodesk FBX SDK, AMD FidelityFX, and Premake5 automatically so you can open <code>IGN.slnx</code> or run <code>make</code> right away.
               </p>
-              <div className="mt-5 flex flex-wrap gap-3">
-                <Link to="/docs/setup" className="text-[13.5px] font-medium text-[var(--accent)]">
+              <div className="mt-5 flex flex-wrap gap-4">
+                <Link to="/docs/setup" className="text-[14px] font-medium text-[var(--accent)]">
                   Prerequisites &amp; setup
                 </Link>
-                <Link to="/docs/build" className="text-[13.5px] font-medium text-[var(--accent)]">
+                <Link to="/docs/build" className="text-[14px] font-medium text-[var(--accent)]">
                   Full build guide
                 </Link>
               </div>
@@ -281,7 +289,7 @@ export function HomePage() {
               <h2 className="m-0 text-[24px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
                 Example screenshots
               </h2>
-              <p className="mt-2 mb-0 text-[14.5px] text-[var(--ink-muted)]">
+              <p className="mt-2 mb-0 text-[15px] text-[var(--ink-muted)]">
                 All 12 engine captures from <code>ignite/editor/resources/examples</code>. Click any frame to inspect at full resolution.
               </p>
             </div>
@@ -298,7 +306,7 @@ export function HomePage() {
                   role="tab"
                   aria-selected={category === cat.id}
                   onClick={() => setCategory(cat.id)}
-                  className="ignite-tab py-1.5 text-[12.5px]"
+                  className="ignite-tab py-1.5 text-[13.5px]"
                 >
                   {cat.label}
                 </button>
@@ -329,10 +337,10 @@ export function HomePage() {
                 </button>
                 <figcaption className="flex items-start justify-between gap-2 border-t border-[var(--border)] px-3.5 py-2.5">
                   <div className="min-w-0">
-                    <div className="truncate text-[13.5px] font-semibold text-[var(--ink)]">
+                    <div className="truncate text-[14px] font-semibold text-[var(--ink)]">
                       {shot.title}
                     </div>
-                    <p className="mt-0.5 mb-0 line-clamp-2 text-[12.5px] leading-[1.45] text-[var(--ink-muted)]">
+                    <p className="mt-0.5 mb-0 line-clamp-2 text-[13px] leading-[1.48] text-[var(--ink-muted)]">
                       {shot.caption}
                     </p>
                   </div>
@@ -346,32 +354,56 @@ export function HomePage() {
       {/* Documentation Directory */}
       <section className="bg-[var(--bg)]">
         <div className="mx-auto max-w-[1360px] px-4 py-14 lg:px-6 lg:py-16">
-          <h2 className="m-0 text-[24px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
-            Explore documentation
-          </h2>
-          <div className="mt-7 grid gap-10 lg:grid-cols-2">
-            {DOC_NAV_GROUPS.map((group) => (
-              <div key={group.label}>
-                <h3 className="m-0 border-b border-[var(--border)] pb-2 text-[14px] font-semibold text-[var(--ink-muted)]">
-                  {group.label}
-                </h3>
-                <ul className="m-0 list-none p-0">
-                  {group.items.map((item) => (
-                    <li key={item.slug} className="border-b border-[var(--border-subtle)]">
-                      <Link
-                        to={`/docs/${item.slug}`}
-                        className="flex flex-col gap-0.5 py-3.5 hover:bg-[var(--surface)] hover:no-underline sm:px-2"
-                      >
-                        <span className="text-[14.5px] font-semibold text-[var(--ink)]">
-                          {item.title}
-                        </span>
-                        <span className="text-[13px] text-[var(--ink-muted)]">{item.summary}</span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="m-0 text-[24px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+                Explore documentation
+              </h2>
+              <p className="mt-1.5 mb-0 text-[15px] text-[var(--ink-muted)]">
+                16 ground-up guides organized across 5 layers from bootstrap and ECS to SCGI, simulation, and MCP automation.
+              </p>
+            </div>
+            <Link
+              to="/docs/overview"
+              className="shrink-0 text-[14px] font-medium text-[var(--accent)]"
+            >
+              Start at Overview
+            </Link>
+          </div>
+          <div className="mt-8 grid gap-x-10 gap-y-10 lg:grid-cols-2">
+            {DOC_NAV_GROUPS.map((group, idx) => {
+              const isFullWidth = idx === DOC_NAV_GROUPS.length - 1 && DOC_NAV_GROUPS.length % 2 === 1;
+              return (
+                <div key={group.label} className={isFullWidth ? "lg:col-span-2" : undefined}>
+                  <h3 className="m-0 border-b border-[var(--border)] pb-2 text-[14px] font-semibold text-[var(--ink-muted)]">
+                    {group.label}
+                  </h3>
+                  <ul
+                    className={
+                      isFullWidth
+                        ? "m-0 grid list-none gap-x-10 p-0 md:grid-cols-2"
+                        : "m-0 list-none p-0"
+                    }
+                  >
+                    {group.items.map((item) => (
+                      <li key={item.slug} className="border-b border-[var(--border-subtle)]">
+                        <Link
+                          to={`/docs/${item.slug}`}
+                          className="flex flex-col gap-1 py-3.5 hover:bg-[var(--surface)] hover:no-underline sm:px-2"
+                        >
+                          <span className="text-[15px] font-semibold text-[var(--ink)]">
+                            {item.title}
+                          </span>
+                          <span className="text-[13.5px] leading-[1.5] text-[var(--ink-muted)]">
+                            {item.summary}
+                          </span>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
           </div>
         </div>
       </section>

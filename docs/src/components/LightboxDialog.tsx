@@ -69,10 +69,10 @@ export function LightboxDialog({
         <div className="flex flex-col bg-[var(--bg)]">
           <div className="flex items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--surface)] px-4 py-2.5">
             <div className="min-w-0">
-              <h2 id={titleId} className="m-0 truncate text-[14px] font-semibold text-[var(--ink)]">
+              <h2 id={titleId} className="m-0 truncate text-[14.5px] font-semibold text-[var(--ink)]">
                 {activeShot.title}
               </h2>
-              <p className="m-0 font-[var(--font-mono)] text-[11px] text-[var(--ink-muted)]">
+              <p className="m-0 font-[var(--font-mono)] text-[12px] text-[var(--ink-muted)]">
                 {activeIndex + 1} / {shots.length} — {activeShot.width}×{activeShot.height}
               </p>
             </div>
@@ -116,7 +116,7 @@ export function LightboxDialog({
             />
           </div>
 
-          <p className="m-0 border-t border-[var(--border)] px-4 py-3 text-[13.5px] text-[var(--ink-secondary)]">
+          <p className="m-0 border-t border-[var(--border)] px-4 py-3 text-[14px] leading-[1.55] text-[var(--ink-secondary)]">
             {activeShot.caption}
           </p>
         </div>

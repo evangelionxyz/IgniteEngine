@@ -61,8 +61,8 @@
     background: var(--bg);
     color: var(--ink);
     font-family: var(--font-sans);
-    font-size: 15px;
-    line-height: 1.6;
+    font-size: 16px;
+    line-height: 1.65;
     -webkit-font-smoothing: antialiased;
   }
 
@@ -90,7 +90,7 @@
 
   code {
     font-family: var(--font-mono);
-    font-size: 0.87em;
+    font-size: 0.9em;
     font-variant-numeric: tabular-nums;
     background: var(--surface);
     border: 1px solid var(--border-subtle);
@@ -103,8 +103,8 @@
     background: none;
     border: 0;
     padding: 0;
-    font-size: 12.75px;
-    line-height: 1.56;
+    font-size: 13.5px;
+    line-height: 1.6;
     color: var(--ink-secondary);
   }
 }
@@ -269,7 +269,7 @@ dialog.drawer-dialog {
   border: 0;
   color: var(--ink-muted);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -310,8 +310,8 @@ dialog.drawer-dialog {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.55;
   font-variant-numeric: tabular-nums;
 }
 
@@ -321,8 +321,8 @@ dialog.drawer-dialog {
   max-inline-size: 100cqi;
   caption-side: top;
   text-align: start;
-  padding: 9px 12px;
-  font-size: 12.5px;
+  padding: 10px 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--ink);
   background: var(--surface);
@@ -341,9 +341,9 @@ dialog.drawer-dialog {
 }
 
 .table-wrapper thead th {
-  padding: 8px 12px;
+  padding: 9px 12px;
   text-align: start;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-muted);
   background: var(--surface);
@@ -437,7 +437,7 @@ dialog.drawer-dialog {
   }
 
   .table-wrapper tbody td::before {
-    font-size: 11.5px;
+    font-size: 12.5px;
     font-weight: 600;
     color: var(--ink-muted);
   }
@@ -473,8 +473,8 @@ dialog.drawer-dialog {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px;
-  font-size: 13.5px;
+  padding: 11px 14px;
+  font-size: 14.5px;
   font-weight: 600;
   color: var(--ink);
   background: var(--surface);
@@ -511,7 +511,8 @@ dialog.drawer-dialog {
 
 .ignite-accordion-body {
   padding: 14px 16px;
-  font-size: 13.75px;
+  font-size: 15px;
+  line-height: 1.62;
   color: var(--ink-secondary);
 }
 
@@ -547,15 +548,26 @@ details:not([open])::details-content {
 }
 
 /* =====================================================================
-   Docs prose typography (< 80ch comfortable line lengths)
+   Docs prose typography (comfortable measure + wide diagrams/tables)
    ===================================================================== */
 .doc-prose {
+  max-width: 980px;
+}
+
+.doc-prose > h1,
+.doc-prose > h2,
+.doc-prose > h3,
+.doc-prose > h4,
+.doc-prose > .lead,
+.doc-prose > p,
+.doc-prose > ul,
+.doc-prose > ol {
   max-width: 78ch;
 }
 
 .doc-prose h1 {
-  margin: 0 0 10px;
-  font-size: clamp(26px, 3vw, 32px);
+  margin: 0 0 12px;
+  font-size: clamp(28px, 3vw, 34px);
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.18;
@@ -563,17 +575,17 @@ details:not([open])::details-content {
 }
 
 .doc-prose .lead {
-  margin: 0 0 24px;
+  margin: 0 0 26px;
   font-size: 16px;
-  line-height: 1.56;
+  line-height: 1.6;
   color: var(--ink-muted);
 }
 
 .doc-prose h2 {
-  margin: 40px 0 12px;
+  margin: 44px 0 14px;
   padding-block-end: 8px;
   border-block-end: 1px solid var(--border);
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 1.3;
@@ -581,15 +593,17 @@ details:not([open])::details-content {
 }
 
 .doc-prose h3 {
-  margin: 26px 0 8px;
-  font-size: 15.5px;
+  margin: 28px 0 10px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.35;
   color: var(--ink);
 }
 
 .doc-prose p {
-  margin: 0 0 14px;
+  margin: 0 0 15px;
+  font-size: 16px;
+  line-height: 1.65;
   color: var(--ink-secondary);
 }
 
@@ -597,11 +611,19 @@ details:not([open])::details-content {
 .doc-prose ol {
   margin: 0 0 16px;
   padding-inline-start: 22px;
+  font-size: 16px;
+  line-height: 1.65;
   color: var(--ink-secondary);
 }
 
 .doc-prose li {
-  margin-block-end: 6px;
+  margin-block-end: 7px;
+}
+
+.diagram-figure svg {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
 /* =====================================================================
