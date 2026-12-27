@@ -321,6 +321,7 @@ fn panel_dom_seed(panel: PanelId) -> usize {
         PanelId::ProjectHub => 10,
         PanelId::CodeEditor => 11,
         PanelId::RmlUiStudio => 12,
+        PanelId::UiInspector => 13,
         PanelId::AssetEditor(h) => 10_000 + (h as usize & 0xFFFFF),
     }
 }

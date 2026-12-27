@@ -65,6 +65,9 @@ public static class CoreNativeAPI
         public IntPtr AssetManager_GetAssetHandleByPath;
         public IntPtr Scene_LoadByPath;
         public IntPtr Scene_Stop;
+        public IntPtr Scene_SetGameplayPaused;
+        public IntPtr Scene_IsGameplayPaused;
+        public IntPtr Scene_ToggleGameplayPause;
     }
 
     public struct Funcs
@@ -255,5 +258,15 @@ public static class CoreNativeAPI
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void SceneStopFn();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void SceneSetBoolFn([MarshalAs(UnmanagedType.I1)] bool value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool SceneGetBoolFn();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void SceneActionFn();
     }
 }

@@ -29,8 +29,7 @@ use crate::ui::popover::{
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
     ACCENT_CAMERA, ACCENT_WIDGET, BG, BORDER_SUBTLE, FONT_MONO, FONT_UI, HEADER_BG, PANEL_BG,
-    RADIUS_SM, STATUS_ERROR, STATUS_INFO, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY,
-    c, c_alpha, font_xs,
+    RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +212,30 @@ pub fn resolve_paired_rcss_path(doc_path: &Path, rml_source: &str) -> Option<Pat
     css.exists().then_some(css)
 }
 
+/// Shared inspection state synchronized between `RmlUiStudioPanel` (live preview)
+/// and `UiInspectorPanel` (DOM Tree + Computed Styles window).
+pub struct UiStudioSharedState {
+    pub dom_tree: Vec<Value>,
+    pub picked: Option<Value>,
+    pub inspect_mode: bool,
+    pub active_doc_label: String,
+    pub active_base_dir: Option<PathBuf>,
+    pub manual_reload_requested: Cell<bool>,
+}
+
+impl Default for UiStudioSharedState {
+    fn default() -> Self {
+        Self {
+            dom_tree: Vec::new(),
+            picked: None,
+            inspect_mode: false,
+            active_doc_label: "No UI Document".to_string(),
+            active_base_dir: None,
+            manual_reload_requested: Cell::new(false),
+        }
+    }
+}
+
 /// Dedicated GPUI panel hosting the isolated RmlUi Live Preview Studio.
 pub struct RmlUiStudioPanel {
     engine: Rc<RefCell<EngineBridge>>,
@@ -228,27 +251,19 @@ pub struct RmlUiStudioPanel {
     pub dpi_scale: f32,
     pub scale_mode: i32,
     pub backdrop: i32,
-    pub inspect_mode: bool,
     pub debugger_visible: bool,
     pub auto_reload: bool,
-    pub drawer_open: bool,
-    pub drawer_tab: usize, // 0 = Diagnostics, 1 = DOM Tree, 2 = Computed Styles
 
-    pub active_doc_label: String,
-    pub active_base_dir: Option<PathBuf>,
-    dom_tree: Vec<Value>,
-    diagnostics: Vec<Value>,
-    picked: Option<Value>,
-    drawer_scroll: ScrollHandle,
-    dom_scroll: ScrollHandle,
-    styles_scroll: ScrollHandle,
-
-    on_jump_to_location: Option<Rc<dyn Fn(PathBuf, usize, &mut Window, &mut gpui::App)>>,
-    on_manual_reload: Option<Rc<dyn Fn(&mut Window, &mut gpui::App)>>,
+    pub shared: Rc<RefCell<UiStudioSharedState>>,
+    inspector_entity: Option<gpui::WeakEntity<UiInspectorPanel>>,
 }
 
 impl RmlUiStudioPanel {
-    pub fn new(engine: Rc<RefCell<EngineBridge>>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        engine: Rc<RefCell<EngineBridge>>,
+        shared: Rc<RefCell<UiStudioSharedState>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             engine,
             overlay: Rc::new(RefCell::new(OverlayState::default())),
@@ -262,21 +277,22 @@ impl RmlUiStudioPanel {
             dpi_scale: 1.0,
             scale_mode: 1, // ScaleToReferenceResolution
             backdrop: 0,
-            inspect_mode: false,
             debugger_visible: false,
             auto_reload: true,
-            drawer_open: true,
-            drawer_tab: 0,
-            active_doc_label: "No UI Document".to_string(),
-            active_base_dir: None,
-            dom_tree: Vec::new(),
-            diagnostics: Vec::new(),
-            picked: None,
-            drawer_scroll: ScrollHandle::new(),
-            dom_scroll: ScrollHandle::new(),
-            styles_scroll: ScrollHandle::new(),
-            on_jump_to_location: None,
-            on_manual_reload: None,
+            shared,
+            inspector_entity: None,
+        }
+    }
+
+    pub fn set_inspector_entity(&mut self, ent: gpui::WeakEntity<UiInspectorPanel>) {
+        self.inspector_entity = Some(ent);
+    }
+
+    fn notify_inspector(&self, cx: &mut gpui::App) {
+        if let Some(weak) = &self.inspector_entity {
+            if let Some(ent) = weak.upgrade() {
+                ent.update(cx, |_, cx| cx.notify());
+            }
         }
     }
 
@@ -288,28 +304,34 @@ impl RmlUiStudioPanel {
         self.shared_surface = surface;
     }
 
-    pub fn set_on_jump_to_location(
-        &mut self,
-        cb: Rc<dyn Fn(PathBuf, usize, &mut Window, &mut gpui::App)>,
-    ) {
-        self.on_jump_to_location = Some(cb);
-    }
-
-    pub fn set_on_manual_reload(&mut self, cb: Rc<dyn Fn(&mut Window, &mut gpui::App)>) {
-        self.on_manual_reload = Some(cb);
-    }
-
     pub fn set_active_document_info(&mut self, label: String, base_dir: Option<PathBuf>) {
-        self.active_doc_label = label;
-        self.active_base_dir = base_dir;
+        let mut st = self.shared.borrow_mut();
+        st.active_doc_label = label;
+        st.active_base_dir = base_dir;
+    }
+
+    pub fn has_visualizer(&self) -> bool {
+        let st = self.shared.borrow();
+        st.picked.is_some() || st.inspect_mode
+    }
+
+    pub fn clear_visualizer(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut st = self.shared.borrow_mut();
+            st.picked = None;
+            st.inspect_mode = false;
+        }
+        self.notify_inspector(cx);
+        cx.notify();
+    }
+
+    pub fn take_manual_reload_requested(&self) -> bool {
+        self.shared.borrow().manual_reload_requested.replace(false)
     }
 
     pub fn refresh_inspection_data(&mut self) {
-        let eng = self.engine.borrow();
-        let dom = eng.ui_studio_dom_tree_json();
-        self.dom_tree = dom.as_array().cloned().unwrap_or_default();
-        let diag = eng.ui_studio_diagnostics_json();
-        self.diagnostics = diag.as_array().cloned().unwrap_or_default();
+        let dom = self.engine.borrow().ui_studio_dom_tree_json();
+        self.shared.borrow_mut().dom_tree = dom.as_array().cloned().unwrap_or_default();
     }
 
     pub fn push_settings(&self) {
@@ -345,6 +367,46 @@ impl RmlUiStudioPanel {
         let px_y = (ry / rh).clamp(0.0, 1.0) * ph as f32;
         (px_x, px_y, inside)
     }
+}
+
+/// Companion UI Inspector window (docked on the bottom-right next to Content Browser & Console)
+/// housing DOM Tree and Computed Styles in a single window.
+pub struct UiInspectorPanel {
+    engine: Rc<RefCell<EngineBridge>>,
+    shared: Rc<RefCell<UiStudioSharedState>>,
+    pub active_tab: usize, // 0 = DOM Tree, 1 = Styles
+    dom_scroll: ScrollHandle,
+    styles_scroll: ScrollHandle,
+    studio_entity: Option<gpui::WeakEntity<RmlUiStudioPanel>>,
+}
+
+impl UiInspectorPanel {
+    pub fn new(
+        engine: Rc<RefCell<EngineBridge>>,
+        shared: Rc<RefCell<UiStudioSharedState>>,
+        _cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            engine,
+            shared,
+            active_tab: 0,
+            dom_scroll: ScrollHandle::new(),
+            styles_scroll: ScrollHandle::new(),
+            studio_entity: None,
+        }
+    }
+
+    pub fn set_studio_entity(&mut self, ent: gpui::WeakEntity<RmlUiStudioPanel>) {
+        self.studio_entity = Some(ent);
+    }
+
+    fn notify_studio(&self, cx: &mut gpui::App) {
+        if let Some(weak) = &self.studio_entity {
+            if let Some(ent) = weak.upgrade() {
+                ent.update(cx, |_, cx| cx.notify());
+            }
+        }
+    }
 
     fn render_dom_rows(&self, nodes: &[Value], depth: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
@@ -375,7 +437,7 @@ impl RmlUiStudioPanel {
             let node_clone = node.clone();
             out.push(
                 div()
-                    .id(ElementId::Name(format!("uist-dom-{depth}-{idx}").into()))
+                    .id(ElementId::Name(format!("ui-insp-dom-{depth}-{idx}").into()))
                     .h(px(20.0))
                     .pl(px(8.0 + depth as f32 * 12.0))
                     .pr_2()
@@ -385,7 +447,8 @@ impl RmlUiStudioPanel {
                     .cursor_pointer()
                     .hover(|s| s.bg(c(SURFACE)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.picked = Some(node_clone.clone());
+                        this.shared.borrow_mut().picked = Some(node_clone.clone());
+                        this.notify_studio(cx);
                         cx.notify();
                     }))
                     .child(
@@ -410,201 +473,119 @@ impl RmlUiStudioPanel {
         }
         out
     }
+}
 
-    fn render_drawer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let diag_count = self.diagnostics.len();
-        let tab = self.drawer_tab;
-        let body: AnyElement = match tab {
-            0 => {
-                let mut rows = Vec::new();
-                if self.diagnostics.is_empty() {
-                    rows.push(
-                        div()
-                            .p_2()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT_MUTED))
-                            .child("No RmlUi diagnostics for the current reload.")
-                            .into_any_element(),
-                    );
-                } else {
-                    for (i, d) in self.diagnostics.iter().enumerate() {
-                        let level = d.get("level").and_then(|v| v.as_str()).unwrap_or("info");
-                        let msg = d.get("message").and_then(|v| v.as_str()).unwrap_or("");
-                        let file = d.get("file").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let line = d.get("line").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
-                        let col_hex = match level {
-                            "error" => STATUS_ERROR,
-                            "warning" => STATUS_WARNING,
-                            _ => STATUS_INFO,
-                        };
-                        let loc_str = if !file.is_empty() && line > 0 {
-                            format!("{file}:{line}")
-                        } else {
-                            file.clone()
-                        };
-                        let can_jump = !file.is_empty() && self.on_jump_to_location.is_some();
-                        let cb_opt = self.on_jump_to_location.clone();
-                        let base = self.active_base_dir.clone();
-                        rows.push(
-                            div()
-                                .id(ElementId::Name(format!("uist-diag-{i}").into()))
-                                .px_2()
-                                .py_1()
-                                .border_b_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .flex()
-                                .items_start()
-                                .gap_2()
-                                .when(can_jump, |el| {
-                                    el.cursor_pointer().hover(|s| s.bg(c(SURFACE))).on_click(
-                                        move |_, win, cx| {
-                                            if let Some(cb) = &cb_opt {
-                                                let p = PathBuf::from(&file);
-                                                let resolved = if p.is_absolute() {
-                                                    p
-                                                } else if let Some(b) = &base {
-                                                    b.join(p)
-                                                } else {
-                                                    p
-                                                };
-                                                cb(resolved, line.max(1), win, cx);
-                                            }
-                                        },
-                                    )
-                                })
-                                .child(ui_badge(level.to_ascii_uppercase(), Some(col_hex)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_family(FONT_MONO)
-                                        .text_size(font_xs())
-                                        .text_color(c(TEXT))
-                                        .child(msg.to_string()),
-                                )
-                                .when(!loc_str.is_empty(), |el| {
-                                    el.child(
-                                        div()
-                                            .font_family(FONT_MONO)
-                                            .text_size(font_xs())
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(loc_str),
-                                    )
-                                })
-                                .into_any_element(),
-                        );
-                    }
-                }
-                scroll_area(
-                    "uist-diag-scroll",
-                    &self.drawer_scroll,
-                    AxisMode::Vertical,
-                    div().flex().flex_col().children(rows),
-                )
-                .into_any_element()
-            }
-            1 => {
-                let mut rows = self.render_dom_rows(&self.dom_tree, 0, cx);
-                if rows.is_empty() {
-                    rows.push(
-                        div()
-                            .p_2()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT_MUTED))
-                            .child("DOM tree is empty.")
-                            .into_any_element(),
-                    );
-                }
-                scroll_area(
-                    "uist-dom-scroll",
-                    &self.dom_scroll,
-                    AxisMode::Vertical,
-                    div().flex().flex_col().children(rows),
-                )
-                .into_any_element()
-            }
-            _ => {
-                let content: AnyElement = if let Some(p) = &self.picked {
-                    let tag = p.get("tag").and_then(|v| v.as_str()).unwrap_or("div");
-                    let id_s = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                    let cls = p.get("classes").and_then(|v| v.as_str()).unwrap_or("");
-                    let header = format!(
-                        "<{tag}{}{}>",
-                        if id_s.is_empty() { String::new() } else { format!("#{id_s}") },
-                        if cls.is_empty() { String::new() } else { format!(".{cls}") },
-                    );
-                    let mut kv_rows = vec![div()
-                        .px_2()
-                        .py_1()
-                        .font_family(FONT_MONO)
-                        .text_size(font_xs())
-                        .text_color(c(ACCENT_WIDGET))
-                        .child(header)
-                        .into_any_element()];
-                    if let Some(b) = p.get("bounds").and_then(|v| v.as_array()).filter(|a| a.len() >= 4) {
-                        kv_rows.push(
-                            div()
-                                .px_2()
-                                .font_family(FONT_MONO)
-                                .text_size(font_xs())
-                                .text_color(c(TEXT_SECONDARY))
-                                .child(format!(
-                                    "box: x={:.1}, y={:.1}, w={:.1}, h={:.1}",
-                                    b[0].as_f64().unwrap_or(0.0),
-                                    b[1].as_f64().unwrap_or(0.0),
-                                    b[2].as_f64().unwrap_or(0.0),
-                                    b[3].as_f64().unwrap_or(0.0),
-                                ))
-                                .into_any_element(),
-                        );
-                    }
-                    if let Some(styles) = p.get("styles").and_then(|v| v.as_object()) {
-                        for (k, v) in styles {
-                            kv_rows.push(
-                                div()
-                                    .px_2()
-                                    .flex()
-                                    .justify_between()
-                                    .gap_2()
-                                    .font_family(FONT_MONO)
-                                    .text_size(font_xs())
-                                    .child(div().text_color(c(TEXT_MUTED)).child(k.clone()))
-                                    .child(
-                                        div()
-                                            .text_color(c(TEXT))
-                                            .child(v.as_str().unwrap_or("").to_string()),
-                                    )
-                                    .into_any_element(),
-                            );
-                        }
-                    }
-                    div().flex().flex_col().gap_0p5().children(kv_rows).into_any_element()
-                } else {
+impl gpui::Render for UiInspectorPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = self.active_tab;
+        let (dom_snapshot, picked_snapshot, has_vis) = {
+            let st = self.shared.borrow();
+            (
+                st.dom_tree.clone(),
+                st.picked.clone(),
+                st.picked.is_some() || st.inspect_mode,
+            )
+        };
+
+        let body: AnyElement = if tab == 0 {
+            let mut rows = self.render_dom_rows(&dom_snapshot, 0, cx);
+            if rows.is_empty() {
+                rows.push(
                     div()
                         .p_2()
                         .text_size(font_xs())
                         .text_color(c(TEXT_MUTED))
-                        .child("Enable Inspect and click an element (or pick from DOM Tree).")
-                        .into_any_element()
-                };
-                scroll_area(
-                    "uist-styles-scroll",
-                    &self.styles_scroll,
-                    AxisMode::Vertical,
-                    content,
-                )
-                .into_any_element()
+                        .child("DOM tree is empty. Open an .rml / .html file in Code Editor.")
+                        .into_any_element(),
+                );
             }
+            scroll_area(
+                "ui-insp-dom-scroll",
+                &self.dom_scroll,
+                AxisMode::Vertical,
+                div().flex().flex_col().children(rows),
+            )
+            .into_any_element()
+        } else {
+            let content: AnyElement = if let Some(p) = &picked_snapshot {
+                let tag = p.get("tag").and_then(|v| v.as_str()).unwrap_or("div");
+                let id_s = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let cls = p.get("classes").and_then(|v| v.as_str()).unwrap_or("");
+                let header = format!(
+                    "<{tag}{}{}>",
+                    if id_s.is_empty() { String::new() } else { format!("#{id_s}") },
+                    if cls.is_empty() { String::new() } else { format!(".{cls}") },
+                );
+                let mut kv_rows = vec![div()
+                    .px_2()
+                    .py_1()
+                    .font_family(FONT_MONO)
+                    .text_size(font_xs())
+                    .text_color(c(ACCENT_WIDGET))
+                    .child(header)
+                    .into_any_element()];
+                if let Some(b) = p.get("bounds").and_then(|v| v.as_array()).filter(|a| a.len() >= 4) {
+                    kv_rows.push(
+                        div()
+                            .px_2()
+                            .font_family(FONT_MONO)
+                            .text_size(font_xs())
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(format!(
+                                "box: x={:.1}, y={:.1}, w={:.1}, h={:.1}",
+                                b[0].as_f64().unwrap_or(0.0),
+                                b[1].as_f64().unwrap_or(0.0),
+                                b[2].as_f64().unwrap_or(0.0),
+                                b[3].as_f64().unwrap_or(0.0),
+                            ))
+                            .into_any_element(),
+                    );
+                }
+                if let Some(styles) = p.get("styles").and_then(|v| v.as_object()) {
+                    for (k, v) in styles {
+                        kv_rows.push(
+                            div()
+                                .px_2()
+                                .flex()
+                                .justify_between()
+                                .gap_2()
+                                .font_family(FONT_MONO)
+                                .text_size(font_xs())
+                                .child(div().text_color(c(TEXT_MUTED)).child(k.clone()))
+                                .child(
+                                    div()
+                                        .text_color(c(TEXT))
+                                        .child(v.as_str().unwrap_or("").to_string()),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                }
+                div().flex().flex_col().gap_0p5().children(kv_rows).into_any_element()
+            } else {
+                div()
+                    .p_2()
+                    .text_size(font_xs())
+                    .text_color(c(TEXT_MUTED))
+                    .child("Enable Inspect in UI Studio or click a node in DOM Tree.")
+                    .into_any_element()
+            };
+            scroll_area(
+                "ui-insp-styles-scroll",
+                &self.styles_scroll,
+                AxisMode::Vertical,
+                content,
+            )
+            .into_any_element()
         };
 
         div()
-            .h(px(172.0))
-            .w_full()
+            .id("ui-inspector-panel")
+            .size_full()
             .flex()
             .flex_col()
             .bg(c(PANEL_BG))
-            .border_t_1()
-            .border_color(c(BORDER_SUBTLE))
+            .font_family(FONT_UI)
             .child(
                 div()
                     .h(px(26.0))
@@ -621,50 +602,45 @@ impl RmlUiStudioPanel {
                             .items_center()
                             .gap_1()
                             .child(
-                                segmented_pill(
-                                    "uist-tab-diag",
-                                    format!("Diagnostics ({diag_count})"),
-                                    None,
-                                    tab == 0,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.drawer_tab = 0;
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                segmented_pill("uist-tab-dom", "DOM Tree", None, tab == 1)
+                                segmented_pill("ui-insp-tab-dom", "DOM Tree", None, tab == 0)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.drawer_tab = 1;
-                                        this.refresh_inspection_data();
+                                        this.active_tab = 0;
+                                        let dom = this.engine.borrow().ui_studio_dom_tree_json();
+                                        this.shared.borrow_mut().dom_tree =
+                                            dom.as_array().cloned().unwrap_or_default();
                                         cx.notify();
                                     })),
                             )
                             .child(
-                                segmented_pill("uist-tab-styles", "Styles", None, tab == 2)
+                                segmented_pill("ui-insp-tab-styles", "Styles", None, tab == 1)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.drawer_tab = 2;
+                                        this.active_tab = 1;
                                         cx.notify();
                                     })),
                             ),
                     )
-                    .child(
-                        ui_button(
-                            "uist-clear-diag",
-                            "Clear",
-                            ButtonVariant::Ghost,
-                            ButtonSize::Xs,
-                            None,
+                    .when(has_vis, |el| {
+                        el.child(
+                            ui_button(
+                                "ui-insp-clear-hl",
+                                "Hide Highlight",
+                                ButtonVariant::Ghost,
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                {
+                                    let mut st = this.shared.borrow_mut();
+                                    st.picked = None;
+                                    st.inspect_mode = false;
+                                }
+                                this.notify_studio(cx);
+                                cx.notify();
+                            })),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.engine.borrow().ui_studio_clear_diagnostics();
-                            this.diagnostics.clear();
-                            cx.notify();
-                        })),
-                    ),
+                    }),
             )
             .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
     }
 }
 
@@ -697,7 +673,8 @@ impl gpui::Render for RmlUiStudioPanel {
         let (pw, ph) = self.effective_preview_size();
 
         // Compute highlight rectangle in preview-host local coords if an element is picked
-        let highlight_el: Option<AnyElement> = self.picked.as_ref().and_then(|p| {
+        let picked_snap = self.shared.borrow().picked.clone();
+        let highlight_el: Option<AnyElement> = picked_snap.as_ref().and_then(|p| {
             let b = p.get("bounds")?.as_array()?;
             if b.len() < 4 {
                 return None;
@@ -741,6 +718,7 @@ impl gpui::Render for RmlUiStudioPanel {
                             .bg(c(ACCENT_CAMERA))
                             .font_family(FONT_MONO)
                             .text_size(font_xs())
+                            .whitespace_nowrap()
                             .text_color(c(BG))
                             .child(tip),
                     )
@@ -765,6 +743,7 @@ impl gpui::Render for RmlUiStudioPanel {
                 .into_any_element()
         };
 
+        let inspect_mode = self.shared.borrow().inspect_mode;
         let _ = window;
 
         div()
@@ -929,14 +908,18 @@ impl gpui::Render for RmlUiStudioPanel {
                                     "uist-inspect",
                                     "Inspect",
                                     Some(Icon::Crosshair),
-                                    self.inspect_mode,
+                                    inspect_mode,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.inspect_mode = !this.inspect_mode;
-                                    if this.inspect_mode {
-                                        this.drawer_open = true;
-                                        this.drawer_tab = 2;
+                                    let next = {
+                                        let mut st = this.shared.borrow_mut();
+                                        st.inspect_mode = !st.inspect_mode;
+                                        st.inspect_mode
+                                    };
+                                    if next {
+                                        this.refresh_inspection_data();
                                     }
+                                    this.notify_inspector(cx);
                                     cx.notify();
                                 })),
                             )
@@ -973,24 +956,9 @@ impl gpui::Render for RmlUiStudioPanel {
                                     ButtonSize::Xs,
                                     Some(Icon::RefreshCw),
                                 )
-                                .on_click(cx.listener(|this, _, win, cx| {
-                                    if let Some(cb) = &this.on_manual_reload {
-                                        cb(win, cx);
-                                    }
-                                    this.refresh_inspection_data();
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                ui_button(
-                                    "uist-drawer-toggle",
-                                    if self.drawer_open { "Hide Drawer" } else { "Drawer" },
-                                    ButtonVariant::Ghost,
-                                    ButtonSize::Xs,
-                                    None,
-                                )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.drawer_open = !this.drawer_open;
+                                    // Defer reload to EditorWorkspace::tick_frame to avoid re-entrant Entity::update crash.
+                                    this.shared.borrow().manual_reload_requested.set(true);
                                     cx.notify();
                                 })),
                             ),
@@ -1008,10 +976,12 @@ impl gpui::Render for RmlUiStudioPanel {
                     .overflow_hidden()
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                         let (px_x, px_y, inside) = this.map_to_preview_coords(ev.position);
-                        if this.inspect_mode && inside {
+                        let inspecting = this.shared.borrow().inspect_mode;
+                        if inspecting && inside {
                             let picked = this.engine.borrow().ui_studio_pick_element_json(px_x, px_y);
                             if picked.get("found").and_then(|v| v.as_bool()) == Some(true) {
-                                this.picked = Some(picked);
+                                this.shared.borrow_mut().picked = Some(picked);
+                                this.notify_inspector(cx);
                                 cx.notify();
                             }
                         } else {
@@ -1026,12 +996,12 @@ impl gpui::Render for RmlUiStudioPanel {
                             if !inside {
                                 return;
                             }
-                            if this.inspect_mode {
+                            let inspecting = this.shared.borrow().inspect_mode;
+                            if inspecting {
                                 let picked = this.engine.borrow().ui_studio_pick_element_json(px_x, px_y);
                                 if picked.get("found").and_then(|v| v.as_bool()) == Some(true) {
-                                    this.picked = Some(picked);
-                                    this.drawer_open = true;
-                                    this.drawer_tab = 2;
+                                    this.shared.borrow_mut().picked = Some(picked);
+                                    this.notify_inspector(cx);
                                 }
                                 cx.notify();
                             } else {
@@ -1043,7 +1013,8 @@ impl gpui::Render for RmlUiStudioPanel {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseUpEvent, _, cx| {
-                            if !this.inspect_mode {
+                            let inspecting = this.shared.borrow().inspect_mode;
+                            if !inspecting {
                                 let (px_x, px_y, _) = this.map_to_preview_coords(ev.position);
                                 let _ = this.engine.borrow().ui_studio_inject_mouse_button(0, false, px_x, px_y);
                                 cx.notify();
@@ -1082,7 +1053,6 @@ impl gpui::Render for RmlUiStudioPanel {
                         .inset_0(),
                     ),
             )
-            .when(self.drawer_open, |root| root.child(self.render_drawer(cx)))
     }
 }
 

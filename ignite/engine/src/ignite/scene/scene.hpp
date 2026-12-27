@@ -114,6 +114,10 @@ namespace ignite
         void Resume();
         void StepFrame(int frame);
 
+        void SetGameplayPaused(bool paused);
+        bool IsGameplayPaused() const { return m_GameplayPaused; }
+        void ToggleGameplayPause();
+
         void UpdateTransforms(float deltaTime);
         void UpdateTransformRecursive(Entity entity, const glm::mat4 &parentWorldTransform);
         void SyncPostPhysicsTransforms();
@@ -245,6 +249,7 @@ namespace ignite
 
         ScriptScheduler m_ScriptScheduler;
         NavCrowd m_NavCrowd;
+        bool m_GameplayPaused = false;
         float m_TimeScale = 1.0f;
 
         friend class SceneManager;

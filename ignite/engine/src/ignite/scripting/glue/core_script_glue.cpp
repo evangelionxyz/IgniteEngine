@@ -331,6 +331,24 @@ namespace ignite
             SceneManager::RequestStop();
         }
 
+        static void Scene_SetGameplayPaused(bool paused)
+        {
+            if (Scene *scene = GetSceneContext())
+                scene->SetGameplayPaused(paused);
+        }
+
+        static bool Scene_IsGameplayPaused()
+        {
+            Scene *scene = GetSceneContext();
+            return scene && scene->IsGameplayPaused();
+        }
+
+        static void Scene_ToggleGameplayPause()
+        {
+            if (Scene *scene = GetSceneContext())
+                scene->ToggleGameplayPause();
+        }
+
         // =========================================================================
         // Networking (NetworkManager)
         // =========================================================================
@@ -572,6 +590,9 @@ namespace ignite
             &AssetManager_GetAssetHandleByPath,
             &Scene_LoadByPath,
             &Scene_Stop,
+            &Scene_SetGameplayPaused,
+            &Scene_IsGameplayPaused,
+            &Scene_ToggleGameplayPause,
         };
     }
 

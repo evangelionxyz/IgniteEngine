@@ -11,9 +11,25 @@
 #include "ignite/project/input_mapping.hpp"
 
 #include <SDL3/SDL.h>
+#include <unordered_set>
 
 namespace ignite
 {
+    namespace
+    {
+        // Preserves single-frame fast key taps (press + release before the next engine tick)
+        // so polling scripts (e.g. ESC pause toggle) observe the key for at least one tick.
+        std::unordered_map<const InputSystem *, std::unordered_set<KeyCode>> s_KeysPressedThisFrame;
+        std::unordered_map<const InputSystem *, std::unordered_set<KeyCode>> s_DeferredKeyReleases;
+
+        static bool IsWindowVisibleForCursorControl(Window *window)
+        {
+            if (!window || !window->GetWindowHandle())
+                return false;
+            const SDL_WindowFlags flags = SDL_GetWindowFlags(window->GetWindowHandle());
+            return (flags & SDL_WINDOW_HIDDEN) == 0;
+        }
+    }
     InputSystem* InputSystem::s_ActiveSystem = nullptr;
     Window* InputSystem::s_Window = nullptr;
     static bool s_SyntheticMouseOverride = false;
@@ -40,6 +56,8 @@ namespace ignite
 
     void InputSystem::Shutdown()
     {
+        s_KeysPressedThisFrame.erase(this);
+        s_DeferredKeyReleases.erase(this);
         if (s_ActiveSystem == this)
         {
             s_ActiveSystem = nullptr;
@@ -192,7 +210,7 @@ namespace ignite
 
     void InputSystem::SetMouseToCenter()
     {
-        if (s_Window)
+        if (s_Window && IsWindowVisibleForCursorControl(s_Window))
         {
             const auto size = s_Window->GetSize();
             SDL_WarpMouseInWindow(s_Window->GetWindowHandle(), size.x / 2.0f, size.y / 2.0f);
@@ -397,11 +415,35 @@ namespace ignite
 
     void InputSystem::SetKey(SDL_Keycode key, bool pressed)
     {
-        bool wasPressed = m_KeyState[key];
-        if (wasPressed != pressed)
+        const KeyCode kc = static_cast<KeyCode>(key);
+        if (pressed)
         {
-            m_KeyState[key] = pressed;
-            UpdateActionStateOnKey(static_cast<KeyCode>(key), pressed);
+            s_KeysPressedThisFrame[this].insert(kc);
+            if (auto relIt = s_DeferredKeyReleases.find(this); relIt != s_DeferredKeyReleases.end())
+                relIt->second.erase(kc);
+
+            bool wasPressed = m_KeyState[kc];
+            if (!wasPressed)
+            {
+                m_KeyState[kc] = true;
+                UpdateActionStateOnKey(kc, true);
+            }
+        }
+        else
+        {
+            if (auto pressIt = s_KeysPressedThisFrame.find(this);
+                pressIt != s_KeysPressedThisFrame.end() && pressIt->second.count(kc) > 0)
+            {
+                s_DeferredKeyReleases[this].insert(kc);
+                return;
+            }
+
+            bool wasPressed = m_KeyState[kc];
+            if (wasPressed)
+            {
+                m_KeyState[kc] = false;
+                UpdateActionStateOnKey(kc, false);
+            }
         }
     }
 
@@ -441,6 +483,20 @@ namespace ignite
     void InputSystem::ResetMouseDelta()
     {
         m_MouseDelta = glm::vec2(0.0f);
+        s_KeysPressedThisFrame.erase(this);
+        if (auto relIt = s_DeferredKeyReleases.find(this); relIt != s_DeferredKeyReleases.end())
+        {
+            auto deferred = std::move(relIt->second);
+            s_DeferredKeyReleases.erase(relIt);
+            for (KeyCode kc : deferred)
+            {
+                if (m_KeyState[kc])
+                {
+                    m_KeyState[kc] = false;
+                    UpdateActionStateOnKey(kc, false);
+                }
+            }
+        }
     }
 
     void InputSystem::ApplyCursorModeToWindow(CursorMode mode, bool forceApply)
@@ -450,7 +506,7 @@ namespace ignite
 
         m_CursorMode = mode;
 
-        if (!s_Window)
+        if (!IsWindowVisibleForCursorControl(s_Window))
             return;
 
         switch (mode)
@@ -502,6 +558,9 @@ namespace ignite
 
     void InputSystem::SetCursorForceUnlockedImpl(bool forceUnlocked)
     {
+        if (m_CursorForceUnlocked == forceUnlocked)
+            return;
+
         m_CursorForceUnlocked = forceUnlocked;
         if (m_CursorForceUnlocked)
         {
@@ -519,6 +578,8 @@ namespace ignite
 
     void InputSystem::ResetCursorStateImpl()
     {
+        s_KeysPressedThisFrame.erase(this);
+        s_DeferredKeyReleases.erase(this);
         m_RequestedCursorMode = CursorMode::Normal;
         m_CursorForceUnlocked = false;
         ApplyCursorModeToWindow(CursorMode::Normal, true);

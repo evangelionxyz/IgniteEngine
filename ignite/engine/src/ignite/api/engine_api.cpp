@@ -72,6 +72,9 @@ static ignite::NativeEmbeddedApp *s_EmbeddedApp = nullptr;
 static bool s_HasLastInjectedMouse = false;
 static float s_LastInjectedMouseX = 0.0f;
 static float s_LastInjectedMouseY = 0.0f;
+static bool s_HasLastGameMouse = false;
+static float s_LastGameMouseX = 0.0f;
+static float s_LastGameMouseY = 0.0f;
 
 // Static string buffers for returning strings to host
 static std::string s_ProjectNameBuffer;
@@ -1972,12 +1975,14 @@ IGN_API bool Ignite_Entity_RemoveComponent(uint64_t uuid, int componentType)
 
 IGN_API void Ignite_Scene_Play()
 {
+    s_HasLastGameMouse = false;
     if (s_EmbeddedApp)
          s_EmbeddedApp->ScenePlay();
 }
 
 IGN_API void Ignite_Scene_Stop()
 {
+    s_HasLastGameMouse = false;
     if (s_EmbeddedApp)
         s_EmbeddedApp->SceneStop();
 }
@@ -2005,6 +2010,18 @@ IGN_API int Ignite_Scene_GetState()
     if (s_EmbeddedApp)
         return s_EmbeddedApp->SceneGetState();
     return 1;
+}
+
+IGN_API void Ignite_Scene_SetGameplayPaused(bool paused)
+{
+    if (Ref<ignite::Scene> scene = helper::GetActiveScene())
+        scene->SetGameplayPaused(paused);
+}
+
+IGN_API bool Ignite_Scene_IsGameplayPaused()
+{
+    Ref<ignite::Scene> scene = helper::GetActiveScene();
+    return scene && scene->IsGameplayPaused();
 }
 
 IGN_API bool Ignite_Entity_SetCamera(uint64_t uuid, bool isPerspective, float fov, float nearPlane, float farPlane, float orthoSize)
@@ -2515,6 +2532,7 @@ IGN_API void Ignite_Input_InjectMouseScroll(float xOffset, float yOffset)
 IGN_API void Ignite_Input_ResetMouseTracking()
 {
     s_HasLastInjectedMouse = false;
+    s_HasLastGameMouse = false;
     if (auto *activeInput = ignite::InputSystem::GetActiveSystem())
     {
         activeInput->ResetMouseDelta();
@@ -3433,19 +3451,25 @@ IGN_API void Ignite_GameViewport_ResizeCamera(uint32_t width, uint32_t height)
 
 IGN_API void Ignite_GameViewport_InjectMouseMove(float x, float y, bool hovered)
 {
-    static float s_LastGameMouseX = 0.0f;
-    static float s_LastGameMouseY = 0.0f;
-    static bool s_HasLastGameMouse = false;
+    auto *activeInput = ignite::InputSystem::GetActiveSystem();
+    const bool cursorLocked = activeInput && (
+        activeInput->GetCursorMode() == ignite::CursorMode::Disabled ||
+        activeInput->GetCursorMode() == ignite::CursorMode::Captured);
+    if (cursorLocked)
+    {
+        // While cursor is locked/hidden, all camera rotation comes exclusively from
+        // relative poll_delta() -> Ignite_GameViewport_InjectMouseDelta(). Ignore
+        // absolute position moves so warp/click coordinates never inject phantom deltas.
+        s_HasLastGameMouse = false;
+        return;
+    }
 
     ignite::InputSystem::SetGameplayMousePosition(x, y, hovered);
     if (hovered && ignite::InputSystem::IsGameplayInputEnabled())
     {
-        if (auto *activeInput = ignite::InputSystem::GetActiveSystem())
+        if (activeInput && s_HasLastGameMouse)
         {
-            if (s_HasLastGameMouse)
-            {
-                activeInput->AddMouseDelta(x - s_LastGameMouseX, y - s_LastGameMouseY);
-            }
+            activeInput->AddMouseDelta(x - s_LastGameMouseX, y - s_LastGameMouseY);
         }
         s_LastGameMouseX = x;
         s_LastGameMouseY = y;
@@ -3471,13 +3495,31 @@ IGN_API void Ignite_GameViewport_InjectMouseMove(float x, float y, bool hovered)
 
 IGN_API bool Ignite_GameViewport_InjectMouseButton(int button, bool isDown, float x, float y)
 {
+    auto *activeInput = ignite::InputSystem::GetActiveSystem();
+    const bool cursorLocked = activeInput && (
+        activeInput->GetCursorMode() == ignite::CursorMode::Disabled ||
+        activeInput->GetCursorMode() == ignite::CursorMode::Captured);
+    if (cursorLocked)
+    {
+        // When locked/hidden, route clicks straight to gameplay without moving the
+        // virtual pointer or letting clicks accidentally hit hidden HUD widgets.
+        if (activeInput)
+        {
+            if (!isDown)
+                activeInput->SetMouseButton(static_cast<MouseCode>(button), false);
+            else if (ignite::InputSystem::IsGameplayInputEnabled())
+                activeInput->SetMouseButton(static_cast<MouseCode>(button), true);
+        }
+        return false;
+    }
+
     ignite::InputSystem::SetGameplayMousePosition(x, y, true);
     int rmlBtn = 0;
     if (button == 1) rmlBtn = 0;      // Left
     else if (button == 2) rmlBtn = 2; // Middle
     else if (button == 3) rmlBtn = 1; // Right
     const bool uiConsumed = ignite::GameUISystem::ProcessViewportMouseButton(rmlBtn, isDown, x, y);
-    if (auto *activeInput = ignite::InputSystem::GetActiveSystem())
+    if (activeInput)
     {
         // Always forward button-up releases to prevent stuck firing/aiming when sliding over UI.
         if (!isDown)

@@ -373,6 +373,8 @@ IGN_API void        Ignite_Scene_Simulate();
 IGN_API void        Ignite_Scene_Pause();
 IGN_API void        Ignite_Scene_StepFrame(int frames);
 IGN_API int         Ignite_Scene_GetState();
+IGN_API void        Ignite_Scene_SetGameplayPaused(bool paused);
+IGN_API bool        Ignite_Scene_IsGameplayPaused();
 
 // ======================================
 // Entity & Component API

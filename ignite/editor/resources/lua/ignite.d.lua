@@ -547,6 +547,12 @@ function Ignite.Scene.IsPlaying() end
 function Ignite.Scene.IsSimulating() end
 ---@return boolean
 function Ignite.Scene.IsPaused() end
+---@param paused boolean
+function Ignite.Scene.SetGameplayPaused(paused) end
+---@return boolean
+function Ignite.Scene.IsGameplayPaused() end
+---@return boolean
+function Ignite.Scene.ToggleGameplayPause() end
 ---@return Entity?
 function Ignite.Scene.GetPrimaryCamera() end
 

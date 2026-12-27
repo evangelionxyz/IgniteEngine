@@ -58,6 +58,9 @@ public static class CoreInternalCalls
     private static CoreNativeAPI.Funcs.AssetManagerLoadFromPathFn? s_AssetManagerGetAssetHandleByPath;
     private static CoreNativeAPI.Funcs.SceneLoadByPathFn? s_SceneLoadByPath;
     private static CoreNativeAPI.Funcs.SceneStopFn? s_SceneStop;
+    private static CoreNativeAPI.Funcs.SceneSetBoolFn? s_SceneSetGameplayPaused;
+    private static CoreNativeAPI.Funcs.SceneGetBoolFn? s_SceneIsGameplayPaused;
+    private static CoreNativeAPI.Funcs.SceneActionFn? s_SceneToggleGameplayPause;
 
     public static void Initialize(ulong apiPtr)
     {
@@ -144,6 +147,12 @@ public static class CoreInternalCalls
                 s_SceneLoadByPath = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SceneLoadByPathFn>(api.Scene_LoadByPath);
             if (api.Scene_Stop != IntPtr.Zero)
                 s_SceneStop = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SceneStopFn>(api.Scene_Stop);
+            if (api.Scene_SetGameplayPaused != IntPtr.Zero)
+                s_SceneSetGameplayPaused = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SceneSetBoolFn>(api.Scene_SetGameplayPaused);
+            if (api.Scene_IsGameplayPaused != IntPtr.Zero)
+                s_SceneIsGameplayPaused = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SceneGetBoolFn>(api.Scene_IsGameplayPaused);
+            if (api.Scene_ToggleGameplayPause != IntPtr.Zero)
+                s_SceneToggleGameplayPause = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SceneActionFn>(api.Scene_ToggleGameplayPause);
         }
         catch { /* optional binding */ }
 
@@ -583,5 +592,23 @@ public static class CoreInternalCalls
     {
         EnsureInitialized();
         s_SceneStop?.Invoke();
+    }
+
+    internal static void Scene_SetGameplayPaused(bool paused)
+    {
+        EnsureInitialized();
+        s_SceneSetGameplayPaused?.Invoke(paused);
+    }
+
+    internal static bool Scene_IsGameplayPaused()
+    {
+        EnsureInitialized();
+        return s_SceneIsGameplayPaused != null && s_SceneIsGameplayPaused();
+    }
+
+    internal static void Scene_ToggleGameplayPause()
+    {
+        EnsureInitialized();
+        s_SceneToggleGameplayPause?.Invoke();
     }
 }

@@ -1597,6 +1597,53 @@ impl CodeDocument {
         target
     }
 
+    /// Adds a vertical cursor on the line above (`-1`) or below (`+1`) the extreme cursor
+    /// at the current/desired column (`Ctrl+Alt+Up/Down`). Returns the new cursor's line index.
+    pub fn add_cursor_vertical(&mut self, delta_line: isize) -> usize {
+        if delta_line == 0 {
+            return self.cursor_line_col().0;
+        }
+        let max_line = self.line_count().saturating_sub(1);
+        let (cur_line, cur_col) = self.cursor_line_col();
+        let target_col = self.desired_col.unwrap_or(cur_col);
+
+        let mut extreme_line = cur_line;
+        for &(s, e) in &self.extra_ranges {
+            let ls = self.rope.char_to_line(s.min(self.rope.len_chars()));
+            let le = self.rope.char_to_line(e.min(self.rope.len_chars()));
+            if delta_line < 0 {
+                extreme_line = extreme_line.min(ls).min(le);
+            } else {
+                extreme_line = extreme_line.max(ls).max(le);
+            }
+        }
+
+        let next_line = (extreme_line as isize + delta_line).clamp(0, max_line as isize) as usize;
+        if next_line == extreme_line {
+            return cur_line;
+        }
+
+        let (ls, le) = self.line_char_range(next_line);
+        let line_len = le.saturating_sub(ls);
+        let new_pos = ls + target_col.min(line_len);
+
+        let prev_entry = match self.anchor {
+            Some(a) if a != self.cursor => (a.min(self.cursor), a.max(self.cursor)),
+            _ => (self.cursor, self.cursor),
+        };
+        if !self.extra_ranges.contains(&prev_entry) {
+            self.extra_ranges.push(prev_entry);
+        }
+        self.extra_ranges.retain(|&r| r != (new_pos, new_pos));
+        self.extra_ranges.sort_unstable();
+        self.extra_ranges.dedup();
+
+        self.anchor = None;
+        self.cursor = new_pos;
+        self.desired_col = Some(target_col);
+        next_line
+    }
+
     /// Jumps cursor to the matching bracket (`Ctrl+Shift+\`) and returns its line index.
     pub fn jump_to_matching_bracket(&mut self) -> Option<usize> {
         let (_, m) = self.cursor_bracket_pair()?;
@@ -2484,6 +2531,299 @@ fn highlight_lua_line_state(
     out
 }
 
+/// Parsed RML/RCSS color literal span within a single line (character offsets).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParsedColorSpan {
+    pub start_char: usize,
+    pub end_char: usize,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl ParsedColorSpan {
+    pub fn to_rgba_u32(self) -> u32 {
+        ((self.r as u32) << 24) | ((self.g as u32) << 16) | ((self.b as u32) << 8) | (self.a as u32)
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8, u8)> {
+    let b = hex.as_bytes();
+    match b.len() {
+        3 => {
+            let r = hex_nibble(b[0])?;
+            let g = hex_nibble(b[1])?;
+            let bl = hex_nibble(b[2])?;
+            Some((r * 17, g * 17, bl * 17, 255))
+        }
+        4 => {
+            let r = hex_nibble(b[0])?;
+            let g = hex_nibble(b[1])?;
+            let bl = hex_nibble(b[2])?;
+            let a = hex_nibble(b[3])?;
+            Some((r * 17, g * 17, bl * 17, a * 17))
+        }
+        6 => {
+            let r = (hex_nibble(b[0])? << 4) | hex_nibble(b[1])?;
+            let g = (hex_nibble(b[2])? << 4) | hex_nibble(b[3])?;
+            let bl = (hex_nibble(b[4])? << 4) | hex_nibble(b[5])?;
+            Some((r, g, bl, 255))
+        }
+        8 => {
+            let r = (hex_nibble(b[0])? << 4) | hex_nibble(b[1])?;
+            let g = (hex_nibble(b[2])? << 4) | hex_nibble(b[3])?;
+            let bl = (hex_nibble(b[4])? << 4) | hex_nibble(b[5])?;
+            let a = (hex_nibble(b[6])? << 4) | hex_nibble(b[7])?;
+            Some((r, g, bl, a))
+        }
+        _ => None,
+    }
+}
+
+fn parse_channel_u8(tok: &str) -> Option<u8> {
+    let s = tok.trim();
+    if let Some(pct) = s.strip_suffix('%') {
+        let v = pct.trim().parse::<f32>().ok()?;
+        Some((v.clamp(0.0, 100.0) * 2.55).round() as u8)
+    } else {
+        let v = s.parse::<f32>().ok()?;
+        Some(v.clamp(0.0, 255.0).round() as u8)
+    }
+}
+
+fn parse_alpha_u8(tok: &str) -> Option<u8> {
+    let s = tok.trim();
+    if let Some(pct) = s.strip_suffix('%') {
+        let v = pct.trim().parse::<f32>().ok()?;
+        Some((v.clamp(0.0, 100.0) * 2.55).round() as u8)
+    } else {
+        let v = s.parse::<f32>().ok()?;
+        if s.contains('.') || (v >= 0.0 && v <= 1.0) {
+            // RmlUi supports both float 0.0..1.0 and int 0..255 (note: literal "1" treated as opaque).
+            Some((v.clamp(0.0, 1.0) * 255.0).round() as u8)
+        } else {
+            Some(v.clamp(0.0, 255.0).round() as u8)
+        }
+    }
+}
+
+fn hsl_to_rgb(h_deg: f32, s_frac: f32, l_frac: f32) -> (u8, u8, u8) {
+    let h = h_deg.rem_euclid(360.0) / 60.0;
+    let s = s_frac.clamp(0.0, 1.0);
+    let l = l_frac.clamp(0.0, 1.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
+    let (r1, g1, b1) = match h as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c * 0.5;
+    (
+        ((r1 + m).clamp(0.0, 1.0) * 255.0).round() as u8,
+        ((g1 + m).clamp(0.0, 1.0) * 255.0).round() as u8,
+        ((b1 + m).clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+fn parse_pct_or_unit(tok: &str) -> Option<f32> {
+    let s = tok.trim();
+    if let Some(pct) = s.strip_suffix('%') {
+        Some((pct.trim().parse::<f32>().ok()? / 100.0).clamp(0.0, 1.0))
+    } else {
+        let v = s.parse::<f32>().ok()?;
+        Some(if v > 1.0 { (v / 100.0).clamp(0.0, 1.0) } else { v.clamp(0.0, 1.0) })
+    }
+}
+
+fn parse_color_function(name_lower: &str, args_raw: &str) -> Option<(u8, u8, u8, u8)> {
+    let parts: Vec<&str> = args_raw.split(',').map(|s| s.trim()).collect();
+    match name_lower {
+        "rgb" if parts.len() == 3 => {
+            Some((parse_channel_u8(parts[0])?, parse_channel_u8(parts[1])?, parse_channel_u8(parts[2])?, 255))
+        }
+        "rgba" if parts.len() == 2 => {
+            // RmlUi supports rgba(#hex, alpha)
+            let hex = parts[0].strip_prefix('#')?;
+            let (r, g, b, _) = parse_hex_color(hex)?;
+            let a = parse_alpha_u8(parts[1])?;
+            Some((r, g, b, a))
+        }
+        "rgba" if parts.len() == 4 => {
+            Some((
+                parse_channel_u8(parts[0])?,
+                parse_channel_u8(parts[1])?,
+                parse_channel_u8(parts[2])?,
+                parse_alpha_u8(parts[3])?,
+            ))
+        }
+        "hsl" if parts.len() == 3 => {
+            let h = parts[0].trim_end_matches("deg").trim().parse::<f32>().ok()?;
+            let s = parse_pct_or_unit(parts[1])?;
+            let l = parse_pct_or_unit(parts[2])?;
+            let (r, g, b) = hsl_to_rgb(h, s, l);
+            Some((r, g, b, 255))
+        }
+        "hsla" if parts.len() == 4 => {
+            let h = parts[0].trim_end_matches("deg").trim().parse::<f32>().ok()?;
+            let s = parse_pct_or_unit(parts[1])?;
+            let l = parse_pct_or_unit(parts[2])?;
+            let a = parse_alpha_u8(parts[3])?;
+            let (r, g, b) = hsl_to_rgb(h, s, l);
+            Some((r, g, b, a))
+        }
+        _ => None,
+    }
+}
+
+fn byte_to_char_idx(s: &str, byte_idx: usize) -> usize {
+    s[..byte_idx.min(s.len())].chars().count()
+}
+
+/// Extracts all RmlUi/CSS color literals (`#hex`, `rgb(...)`, `rgba(...)`, `hsl(...)`, `hsla(...)`)
+/// from a single line of text, returning char-based ranges and decoded RGBA values.
+pub fn extract_rml_colors_in_line(line: &str) -> Vec<ParsedColorSpan> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+
+    while i < n {
+        // Hex color literal: #RGB, #RGBA, #RRGGBB, #RRGGBBAA
+        if bytes[i] == b'#' {
+            let prev_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if !prev_ident {
+                let mut j = i + 1;
+                while j < n && bytes[j].is_ascii_hexdigit() {
+                    j += 1;
+                }
+                let next_ident = j < n && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_');
+                let hex_len = j - (i + 1);
+                if !next_ident && matches!(hex_len, 3 | 4 | 6 | 8) {
+                    if let Some((r, g, b, a)) = parse_hex_color(&line[i + 1..j]) {
+                        out.push(ParsedColorSpan {
+                            start_char: byte_to_char_idx(line, i),
+                            end_char: byte_to_char_idx(line, j),
+                            r,
+                            g,
+                            b,
+                            a,
+                        });
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        // Function colors: rgb(...), rgba(...), hsl(...), hsla(...)
+        if bytes[i].is_ascii_alphabetic() {
+            let prev_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'-');
+            let mut j = i;
+            while j < n && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            if !prev_ident && j < n && bytes[j] == b'(' {
+                let name_lower = line[i..j].to_ascii_lowercase();
+                if matches!(name_lower.as_str(), "rgb" | "rgba" | "hsl" | "hsla") {
+                    if let Some(rel_close) = line[j + 1..].find(')') {
+                        let close = j + 1 + rel_close;
+                        let args = &line[j + 1..close];
+                        if let Some((r, g, b, a)) = parse_color_function(&name_lower, args) {
+                            out.push(ParsedColorSpan {
+                                start_char: byte_to_char_idx(line, i),
+                                end_char: byte_to_char_idx(line, close + 1),
+                                r,
+                                g,
+                                b,
+                                a,
+                            });
+                            i = close + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            i = j;
+            continue;
+        }
+
+        i += 1;
+    }
+
+    out
+}
+
+/// Extracts RmlUi/CSS color literals ONLY inside inline `style="..."` or `style='...'` attributes
+/// on a markup (`.rml`/`.html`) line, returning full-line character offsets.
+pub fn extract_rml_inline_style_colors(line: &str) -> Vec<ParsedColorSpan> {
+    let mut out = Vec::new();
+    let lower = line.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let n = bytes.len();
+    let mut search = 0usize;
+
+    while let Some(rel) = lower[search..].find("style") {
+        let start = search + rel;
+        let end_kw = start + 5;
+        let prev_ok = start == 0
+            || !(bytes[start - 1].is_ascii_alphanumeric()
+                || bytes[start - 1] == b'_'
+                || bytes[start - 1] == b'-');
+        if !prev_ok {
+            search = end_kw;
+            continue;
+        }
+        let mut p = end_kw;
+        while p < n && bytes[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        if p >= n || bytes[p] != b'=' {
+            search = end_kw;
+            continue;
+        }
+        p += 1;
+        while p < n && bytes[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        if p >= n || (bytes[p] != b'"' && bytes[p] != b'\'') {
+            search = p;
+            continue;
+        }
+        let quote = bytes[p] as char;
+        let val_start = p + 1;
+        let Some(rel_close) = line[val_start..].find(quote) else {
+            break;
+        };
+        let val_end = val_start + rel_close;
+        let val_slice = &line[val_start..val_end];
+        let base_char = byte_to_char_idx(line, val_start);
+        for mut span in extract_rml_colors_in_line(val_slice) {
+            span.start_char += base_char;
+            span.end_char += base_char;
+            out.push(span);
+        }
+        search = val_end + 1;
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2722,5 +3062,50 @@ mod tests {
             &["/* start".into(), "still comment".into(), "end */ int x;".into(), "int y;".into()],
         );
         assert_eq!(cs_block, vec![false, true, true, false]);
+    }
+
+    #[test]
+    fn add_cursor_vertical_creates_and_edits_multi_cursors() {
+        let mut doc = CodeDocument::from_text(
+            PathBuf::from("hud.rcss"),
+            "alpha = 1\nbeta  = 2\ngamma = 3",
+        );
+        doc.set_cursor_line_col(0, 0, false);
+        assert_eq!(doc.add_cursor_vertical(1), 1);
+        assert_eq!(doc.add_cursor_vertical(1), 2);
+        assert_eq!(doc.all_cursor_positions().len(), 3);
+        doc.insert_str("x_");
+        assert_eq!(doc.text(), "x_alpha = 1\nx_beta  = 2\nx_gamma = 3");
+
+        // Upward multi-cursor from bottom line.
+        doc.clear_extra_selections();
+        doc.set_cursor_line_col(2, 2, false);
+        assert_eq!(doc.add_cursor_vertical(-1), 1);
+        assert_eq!(doc.all_cursor_positions().len(), 2);
+    }
+
+    #[test]
+    fn extracts_rml_and_rcss_color_spans_accurately() {
+        let css = "color: #f0a; bg: #112233cc; b1: rgb(10, 20, 30); b2: rgba(255, 0, 128, 128); b3: rgba(12, 34, 56, 0.5); b4: rgba(#ff8800, 0.5); b5: hsl(120, 100%, 50%); b6: hsla(240, 100%, 50%, 0.5);";
+        let spans = extract_rml_colors_in_line(css);
+        assert_eq!(spans.len(), 8);
+        assert_eq!((spans[0].r, spans[0].g, spans[0].b, spans[0].a), (255, 0, 170, 255));
+        assert_eq!((spans[1].r, spans[1].g, spans[1].b, spans[1].a), (0x11, 0x22, 0x33, 0xcc));
+        assert_eq!((spans[2].r, spans[2].g, spans[2].b, spans[2].a), (10, 20, 30, 255));
+        assert_eq!((spans[3].r, spans[3].g, spans[3].b, spans[3].a), (255, 0, 128, 128));
+        assert_eq!((spans[4].r, spans[4].g, spans[4].b, spans[4].a), (12, 34, 56, 128));
+        assert_eq!((spans[5].r, spans[5].g, spans[5].b, spans[5].a), (255, 136, 0, 128));
+        assert_eq!((spans[6].r, spans[6].g, spans[6].b, spans[6].a), (0, 255, 0, 255));
+        assert_eq!((spans[7].r, spans[7].g, spans[7].b, spans[7].a), (0, 0, 255, 128));
+
+        // Inline style extractor ignores non-style attributes like id="#abc" or data-style.
+        let rml = r##"<div id="box" data-style="color:#00ff00;" style="color:#ff0000; background-color: rgba(0, 0, 255, 0.5);">hi</div>"##;
+        let inline = extract_rml_inline_style_colors(rml);
+        assert_eq!(inline.len(), 2);
+        assert_eq!((inline[0].r, inline[0].g, inline[0].b), (255, 0, 0));
+        let chars: Vec<char> = rml.chars().collect();
+        let tok: String = chars[inline[0].start_char..inline[0].end_char].iter().collect();
+        assert_eq!(tok, "#ff0000");
+        assert_eq!((inline[1].r, inline[1].g, inline[1].b, inline[1].a), (0, 0, 255, 128));
     }
 }

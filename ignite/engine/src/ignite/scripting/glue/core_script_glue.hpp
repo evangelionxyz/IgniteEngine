@@ -68,6 +68,9 @@ namespace ignite
         uint64_t (*AssetManager_GetAssetHandleByPath)(const char *filepath);
         void (*Scene_LoadByPath)(const char *scenePath);
         void (*Scene_Stop)();
+        void (*Scene_SetGameplayPaused)(bool paused);
+        bool (*Scene_IsGameplayPaused)();
+        void (*Scene_ToggleGameplayPause)();
     };
 
     class CoreScriptGlue

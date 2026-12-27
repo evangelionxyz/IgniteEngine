@@ -108,6 +108,9 @@ pub enum MenuCommand {
     OpenAssetImporter,
     BuildScript,
     RebuildScript,
+    ScenePlay,
+    SceneSimulate,
+    SceneStop,
 }
 
 /// Shared bounds recorded for the five top-level menu triggers.
@@ -295,6 +298,11 @@ pub fn build_top_menu_items(
                     cb(MenuCommand::TogglePanel(PanelId::RmlUiStudio)),
                 ),
                 MenuItem::toggle(
+                    "UI Inspector",
+                    has(PanelId::UiInspector),
+                    cb(MenuCommand::TogglePanel(PanelId::UiInspector)),
+                ),
+                MenuItem::toggle(
                     "Scene Renderer",
                     has(PanelId::SceneRenderer),
                     cb(MenuCommand::TogglePanel(PanelId::SceneRenderer)),
@@ -446,11 +454,11 @@ pub fn render_menu_bar_overlay(
     }
     let current_top = *active_top_menu.borrow();
 
-    let eng_play = engine.clone();
-    let eng_sim = engine.clone();
+    let disp_play = dispatch.clone();
+    let disp_sim = dispatch.clone();
     let eng_pause = engine.clone();
     let eng_step = engine.clone();
-    let eng_stop = engine.clone();
+    let disp_stop = dispatch.clone();
     let disp_close = dispatch.clone();
 
     let status_dot = if scene_saved {
@@ -620,10 +628,8 @@ pub fn render_menu_bar_overlay(
                             ButtonSize::Xs,
                             Some(Icon::Play),
                         )
-                        .on_click(move |_, _, cx| {
-                            eng_play.borrow().scene_play();
-                            notify_editor_views(EditorViewKind::Workspace, cx);
-                            notify_overlay_views(cx);
+                        .on_click(move |_, window, cx| {
+                            disp_play(MenuCommand::ScenePlay, window, cx);
                         })
                         .with_tooltip("tb-play", "Play Scene in Runtime Mode"),
                     )
@@ -635,10 +641,8 @@ pub fn render_menu_bar_overlay(
                             ButtonSize::Xs,
                             Some(Icon::Activity),
                         )
-                        .on_click(move |_, _, cx| {
-                            eng_sim.borrow().scene_simulate();
-                            notify_editor_views(EditorViewKind::Workspace, cx);
-                            notify_overlay_views(cx);
+                        .on_click(move |_, window, cx| {
+                            disp_sim(MenuCommand::SceneSimulate, window, cx);
                         })
                         .with_tooltip(
                             "tb-simulate",
@@ -709,10 +713,8 @@ pub fn render_menu_bar_overlay(
                             ButtonSize::Xs,
                             Some(Icon::Square),
                         )
-                        .on_click(move |_, _, cx| {
-                            eng_stop.borrow().scene_stop();
-                            notify_editor_views(EditorViewKind::Workspace, cx);
-                            notify_overlay_views(cx);
+                        .on_click(move |_, window, cx| {
+                            disp_stop(MenuCommand::SceneStop, window, cx);
                         })
                         .with_tooltip("tb-stop", "Stop Play / Simulate and Restore Scene"),
                     )

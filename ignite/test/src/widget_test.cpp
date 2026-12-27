@@ -353,3 +353,16 @@ TEST_F(WidgetSystemTest, RmlUi_DataModelBindingAndKeyboardNavigation)
     GameUISystem::ProcessKeyEvent(SDLK_TAB, false, 0);
     GameUISystem::ClearAllDataModels();
 }
+
+TEST_F(WidgetSystemTest, RmlUi_SanitizeDocumentUrlPreventsMalformedWindowsProtocol)
+{
+    const std::string badWinPath = R"(d:/Dev/IgniteEngine/projects/StarterProjects/Hello\Assets\UI\TacticalGymHUD.rml)";
+    const std::string sanitized = RmlUiFileInterface::SanitizeDocumentUrl(badWinPath);
+    EXPECT_EQ(sanitized.find('\\'), std::string::npos);
+    const bool isSafe = sanitized.rfind("file:///", 0) == 0 ||
+        !(sanitized.size() >= 2 && std::isalpha(static_cast<unsigned char>(sanitized[0])) && sanitized[1] == ':');
+    EXPECT_TRUE(isSafe) << "Sanitized URL still has bare Windows drive prefix: " << sanitized;
+
+    const std::filesystem::path resolved = RmlUiFileInterface::ResolvePath("file:///d:/Dev/IgniteEngine/projects/StarterProjects/Hello/Assets/UI/TacticalGymHUD.rml");
+    EXPECT_EQ(resolved.generic_string().find("file://"), std::string::npos);
+}

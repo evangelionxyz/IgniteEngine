@@ -1831,6 +1831,31 @@ namespace ignite::lua
             return 1;
         }
 
+        int LuaSceneSetGameplayPaused(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            const bool paused = lua_toboolean(state, 1) != 0;
+            if (scene)
+                scene->SetGameplayPaused(paused);
+            return 0;
+        }
+
+        int LuaSceneIsGameplayPaused(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            lua_pushboolean(state, scene && scene->IsGameplayPaused());
+            return 1;
+        }
+
+        int LuaSceneToggleGameplayPause(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (scene)
+                scene->ToggleGameplayPause();
+            lua_pushboolean(state, scene && scene->IsGameplayPaused());
+            return 1;
+        }
+
         int LuaSceneGetPrimaryCamera(lua_State *state)
         {
             Scene *scene = GetSceneUpvalue(state);
@@ -5268,6 +5293,9 @@ namespace ignite::lua
         RegisterSceneClosure(state, scene, "IsPlaying", LuaSceneIsPlaying);
         RegisterSceneClosure(state, scene, "IsSimulating", LuaSceneIsSimulating);
         RegisterSceneClosure(state, scene, "IsPaused", LuaSceneIsPaused);
+        RegisterSceneClosure(state, scene, "SetGameplayPaused", LuaSceneSetGameplayPaused);
+        RegisterSceneClosure(state, scene, "IsGameplayPaused", LuaSceneIsGameplayPaused);
+        RegisterSceneClosure(state, scene, "ToggleGameplayPause", LuaSceneToggleGameplayPause);
         RegisterSceneClosure(state, scene, "GetPrimaryCamera", LuaSceneGetPrimaryCamera);
         lua_setfield(state, -2, "Scene");
 

@@ -2486,6 +2486,7 @@ dependencies = [
  "ignite_engine_sys",
  "image",
  "log",
+ "raw-window-handle",
  "ropey",
  "serde",
  "serde_json",

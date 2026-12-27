@@ -19,6 +19,7 @@ use gpui::{
 use crate::engine::EngineBridge;
 use crate::ui::code_view::{
     CodeDocument, CodeLanguage, build_display_line, compute_block_comment_states,
+    extract_rml_colors_in_line, extract_rml_inline_style_colors,
 };
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_badge, ui_button};
 use crate::ui::icons::{Icon, lucide_icon};
@@ -63,6 +64,8 @@ pub struct CodeEditorPanel {
     code_area_origin_x: Rc<Cell<f32>>,
     viewport_code_w: Rc<Cell<f32>>,
     scroll_x: f32,
+    tab_scroll_x: f32,
+    tab_bar_w: Rc<Cell<f32>>,
     is_hscroll_dragging: bool,
     hscroll_drag_start_x: f32,
     hscroll_drag_start_scroll: f32,
@@ -106,6 +109,8 @@ impl CodeEditorPanel {
             code_area_origin_x: Rc::new(Cell::new(0.0)),
             viewport_code_w: Rc::new(Cell::new(600.0)),
             scroll_x: 0.0,
+            tab_scroll_x: 0.0,
+            tab_bar_w: Rc::new(Cell::new(400.0)),
             is_hscroll_dragging: false,
             hscroll_drag_start_x: 0.0,
             hscroll_drag_start_scroll: 0.0,
@@ -500,28 +505,72 @@ impl CodeEditorPanel {
         ent
     }
 
+    /// Opens the Go-To-Line bar (`Ctrl+G`), pre-filled and selected with the current 1-based line.
+    pub fn open_goto_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = false;
+        self.find_replace_open = false;
+        self.goto_open = true;
+        let inp = self.ensure_goto_input(cx);
+        let cur_line_1 = self
+            .tabs
+            .get(self.active_tab)
+            .map(|d| (d.cursor_line_col().0 + 1).to_string())
+            .unwrap_or_default();
+        inp.update(cx, |ti, cx| {
+            ti.set_value(cur_line_1);
+            ti.select_all();
+            cx.notify();
+        });
+        let fh = inp.read(cx).focus_handle.clone();
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    /// Parses `"line"` or `"line:col"` (1-based) and jumps the active document cursor there.
+    fn submit_goto_line(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let trimmed = raw.trim();
+        let (line_str, col_opt) = match trimmed.split_once(':') {
+            Some((l, c)) => (l.trim(), c.trim().parse::<usize>().ok()),
+            None => (trimmed, None),
+        };
+        if let Ok(line_num) = line_str.parse::<usize>() {
+            let idx = this_active_tab(self.active_tab, self.tabs.len());
+            if let Some(doc) = self.tabs.get_mut(idx) {
+                let line_idx = doc.goto_line(line_num);
+                if let Some(col_1) = col_opt {
+                    doc.set_cursor_line_col(line_idx, col_1.saturating_sub(1), false);
+                }
+                self.scroll_handle
+                    .scroll_to_item(line_idx, ScrollStrategy::Center);
+                self.ensure_cursor_horizontal_visible();
+            }
+            self.goto_open = false;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
     fn ensure_goto_input(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
         if let Some(ent) = &self.goto_input {
             return ent.clone();
         }
         let owner_submit = cx.entity().downgrade();
+        let owner_cancel = cx.entity().downgrade();
         let ent = cx.new(|cx| {
-            TextInput::new("Line number...", cx)
+            TextInput::new("Line or line:col...", cx)
                 .with_compact(true)
                 .on_submit(move |val, window, cx| {
-                    if let Ok(line_num) = val.trim().parse::<usize>() {
-                        let _ = owner_submit.update(cx, |this, cx| {
-                            if let Some(doc) = this.tabs.get_mut(this.active_tab) {
-                                let line_idx = doc.goto_line(line_num);
-                                this.scroll_handle
-                                    .scroll_to_item(line_idx, ScrollStrategy::Center);
-                                this.ensure_cursor_horizontal_visible();
-                            }
-                            this.goto_open = false;
-                            window.focus(&this.focus_handle, cx);
-                            cx.notify();
-                        });
-                    }
+                    let val_owned = val.to_string();
+                    let _ = owner_submit.update(cx, |this, cx| {
+                        this.submit_goto_line(&val_owned, window, cx);
+                    });
+                })
+                .on_cancel(move |window, cx| {
+                    let _ = owner_cancel.update(cx, |this, cx| {
+                        this.goto_open = false;
+                        window.focus(&this.focus_handle, cx);
+                        cx.notify();
+                    });
                 })
         });
         self.goto_input = Some(ent.clone());
@@ -703,24 +752,9 @@ impl CodeEditorPanel {
             self.open_find_bar(true, window, cx);
             return;
         }
-        if mods.control && key.eq_ignore_ascii_case("g") {
+        if mods.control && !mods.alt && !mods.shift && key.eq_ignore_ascii_case("g") {
             cx.stop_propagation();
-            self.find_open = false;
-            self.find_replace_open = false;
-            self.goto_open = true;
-            let inp = self.ensure_goto_input(cx);
-            let cur_line_1 = self
-                .tabs
-                .get(self.active_tab)
-                .map(|d| (d.cursor_line_col().0 + 1).to_string())
-                .unwrap_or_default();
-            inp.update(cx, |ti, cx| {
-                ti.set_value(cur_line_1);
-                cx.notify();
-            });
-            let fh = inp.read(cx).focus_handle.clone();
-            window.focus(&fh, cx);
-            cx.notify();
+            self.open_goto_bar(window, cx);
             return;
         }
 
@@ -729,6 +763,17 @@ impl CodeEditorPanel {
         };
 
         let mut scroll_to_cursor = false;
+
+        // Ctrl+Alt+Up / Ctrl+Alt+Down add vertical multi-cursors at the current column.
+        if mods.control && mods.alt && (key == "up" || key == "down") {
+            let line = doc.add_cursor_vertical(if key == "up" { -1 } else { 1 });
+            self.scroll_handle
+                .scroll_to_item(line, ScrollStrategy::Nearest);
+            self.ensure_cursor_horizontal_visible();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
 
         // Alt+Up / Alt+Down move lines; Alt+Shift+Up/Down duplicate lines above/below (VSCode).
         if mods.alt && !mods.control {
@@ -983,6 +1028,10 @@ impl CodeEditorPanel {
     }
 }
 
+fn this_active_tab(active: usize, len: usize) -> usize {
+    active.min(len.saturating_sub(1))
+}
+
 fn summarize_build_log(log: &str, ok: bool) -> String {
     if ok {
         return "C# build succeeded".to_string();
@@ -1001,18 +1050,54 @@ impl Render for CodeEditorPanel {
         let has_tabs = !self.tabs.is_empty();
         let active_idx = self.active_tab.min(self.tabs.len().saturating_sub(1));
 
-        // Tab strip
+        // Horizontally scrollable tab strip (scrolls without holding Shift)
+        let est_total_tabs_w: f32 = self
+            .tabs
+            .iter()
+            .map(|doc| {
+                let name_len = doc.display_name().chars().count() + if doc.dirty { 2 } else { 0 };
+                (name_len as f32 * 7.2 + 52.0).max(80.0)
+            })
+            .sum::<f32>()
+            + (self.tabs.len().saturating_sub(1) as f32 * 4.0)
+            + 16.0;
+        let max_tab_scroll = (est_total_tabs_w - self.tab_bar_w.get().max(1.0)).max(0.0);
+        self.tab_scroll_x = self.tab_scroll_x.clamp(0.0, max_tab_scroll);
+        let tab_scroll_x = self.tab_scroll_x;
+        let tab_bar_w_track = self.tab_bar_w.clone();
+
         let tab_bar = div()
+            .id("code-tab-bar")
+            .relative()
             .h(px(28.0))
-            .px_2()
+            .w_full()
             .bg(c(HEADER_BG))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
-            .flex()
-            .items_center()
-            .gap_1()
-            .overflow_x_hidden()
-            .children(self.tabs.iter().enumerate().map(|(idx, doc)| {
+            .overflow_hidden()
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let delta = ev.delta.pixel_delta(px(24.0));
+                let dx = f32::from(delta.x);
+                let dy = f32::from(delta.y);
+                let step = if dx.abs() > dy.abs() { -dx } else { -dy };
+                let max_s = (est_total_tabs_w - this.tab_bar_w.get().max(1.0)).max(0.0);
+                let next = (this.tab_scroll_x + step).clamp(0.0, max_s);
+                if (next - this.tab_scroll_x).abs() > 0.1 {
+                    this.tab_scroll_x = next;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .h_full()
+                    .px_2()
+                    .ml(px(-tab_scroll_x))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .children(self.tabs.iter().enumerate().map(|(idx, doc)| {
                 let is_active = idx == active_idx;
                 let title = if doc.dirty {
                     format!("{} *", doc.display_name())
@@ -1022,6 +1107,7 @@ impl Render for CodeEditorPanel {
                 let lang_accent = doc.language.accent();
                 div()
                     .id(ElementId::Name(format!("code-tab-{idx}").into()))
+                    .flex_shrink_0()
                     .h(px(22.0))
                     .px_2()
                     .rounded(px(RADIUS_SM))
@@ -1039,6 +1125,7 @@ impl Render for CodeEditorPanel {
                     .child(lucide_icon(Icon::Code, 11.0, lang_accent))
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .text_size(font_xs())
                             .text_color(c(if is_active { TEXT } else { TEXT_SECONDARY }))
                             .child(title),
@@ -1055,7 +1142,18 @@ impl Render for CodeEditorPanel {
                             }))
                             .child(lucide_icon(Icon::X, 10.0, TEXT_MUTED)),
                     )
-            }));
+            })),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        tab_bar_w_track.set(f32::from(bounds.size.width).max(1.0));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
 
         if !has_tabs {
             let eng_vs = self.engine.clone();
@@ -1579,17 +1677,7 @@ impl Render for CodeEditorPanel {
                         ui_button("ce-goto-go", "Go", ButtonVariant::Secondary, ButtonSize::Xs, None)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let raw = goto_ent_btn.read(cx).value.clone();
-                                if let Ok(line_num) = raw.trim().parse::<usize>() {
-                                    if let Some(doc) = this.tabs.get_mut(this.active_tab) {
-                                        let line_idx = doc.goto_line(line_num);
-                                        this.scroll_handle
-                                            .scroll_to_item(line_idx, ScrollStrategy::Center);
-                                        this.ensure_cursor_horizontal_visible();
-                                    }
-                                    this.goto_open = false;
-                                    window.focus(&this.focus_handle, cx);
-                                    cx.notify();
-                                }
+                                this.submit_goto_line(&raw, window, cx);
                             })),
                     )
                     .child(
@@ -1902,6 +1990,45 @@ impl Render for CodeEditorPanel {
 
                             code_inner = code_inner.child(styled);
 
+                            // Color swatches:
+                            // - .rcss/.css: rendered on the left side of the line-number gutter.
+                            // - .rml/.html: rendered directly ON TOP of each inline style="..." color span.
+                            let gutter_swatches = if lang == CodeLanguage::StyleSheet {
+                                extract_rml_colors_in_line(raw_line)
+                            } else {
+                                Vec::new()
+                            };
+                            if lang == CodeLanguage::Markup {
+                                for sw in extract_rml_inline_style_colors(raw_line) {
+                                    let vs = c2v.get(sw.start_char).copied().unwrap_or(sw.start_char);
+                                    let ve = c2v.get(sw.end_char).copied().unwrap_or(sw.end_char);
+                                    let span_w = ((ve.saturating_sub(vs)) as f32 * char_w).max(8.0);
+                                    let rgba_val = gpui::rgba(sw.to_rgba_u32());
+                                    code_inner = code_inner.child(
+                                        div()
+                                            .absolute()
+                                            .left(px(CODE_PAD_LEFT + vs as f32 * char_w))
+                                            .bottom(px(1.0))
+                                            .w(px(span_w))
+                                            .h(px(2.5))
+                                            .rounded(px(1.0))
+                                            .bg(rgba_val),
+                                    );
+                                    code_inner = code_inner.child(
+                                        div()
+                                            .absolute()
+                                            .left(px(CODE_PAD_LEFT + vs as f32 * char_w))
+                                            .top(px(0.5))
+                                            .w(px(6.5))
+                                            .h(px(6.5))
+                                            .rounded(px(1.5))
+                                            .border_1()
+                                            .border_color(c_alpha(TEXT, 0x66))
+                                            .bg(rgba_val),
+                                    );
+                                }
+                            }
+
                             // Render a caret for every active cursor (primary + secondary collapsed or selected).
                             let mut caret_cols: Vec<usize> = Vec::new();
                             for &pos in all_carets.iter() {
@@ -2018,7 +2145,8 @@ impl Render for CodeEditorPanel {
                                         .border_color(c(BORDER_SUBTLE))
                                         .flex()
                                         .items_center()
-                                        .justify_end()
+                                        .justify_between()
+                                        .pl_1()
                                         .cursor_pointer()
                                         .text_size(font_xs())
                                         .font_family(FONT_MONO)
@@ -2037,6 +2165,21 @@ impl Render for CodeEditorPanel {
                                                 cx.notify();
                                             });
                                         })
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_0p5()
+                                                .children(gutter_swatches.into_iter().take(2).map(|sw| {
+                                                    div()
+                                                        .w(px(8.0))
+                                                        .h(px(8.0))
+                                                        .rounded(px(2.0))
+                                                        .border_1()
+                                                        .border_color(c_alpha(TEXT, 0x55))
+                                                        .bg(gpui::rgba(sw.to_rgba_u32()))
+                                                })),
+                                        )
                                         .child(format!("{}", line_idx + 1)),
                                 )
                                 .child(code_cell)
@@ -2068,7 +2211,19 @@ impl Render for CodeEditorPanel {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(format!("Ln {}, Col {}", cur_line + 1, cur_col + 1))
+                    .child(
+                        div()
+                            .id("ce-footer-goto")
+                            .cursor_pointer()
+                            .px_1()
+                            .rounded(px(2.0))
+                            .hover(|s| s.bg(c(BTN_HOVER)).text_color(c(TEXT)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_goto_bar(window, cx);
+                            }))
+                            .child(format!("Ln {}, Col {}", cur_line + 1, cur_col + 1))
+                            .with_tooltip("ce-footer-goto-tip", "Go to Line (Ctrl+G)"),
+                    )
                     .when(cursor_count > 1 || sel_len > 0, |d| {
                         d.child(
                             div()

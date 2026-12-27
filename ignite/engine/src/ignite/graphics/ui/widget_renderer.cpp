@@ -579,7 +579,7 @@ td { box-sizing: border-box; display: table-cell; }
                         fullDoc = "<rml>\n<head></head>\n<body>\n" + fullDoc + "\n</body>\n</rml>";
                     }
 
-                    doc = m_RmlContext->LoadDocumentFromMemory(fullDoc, docPath.empty() ? "inline.rml" : docPath);
+                    doc = m_RmlContext->LoadDocumentFromMemory(fullDoc, RmlUiFileInterface::SanitizeDocumentUrl(docPath));
                 }
                 else if (!docPath.empty())
                 {
@@ -593,12 +593,12 @@ td { box-sizing: border-box; display: table-cell; }
                             std::ostringstream oss;
                             oss << ifs.rdbuf();
                             const std::string normalized = NormalizeHtmlToRmlImpl(oss.str());
-                            doc = m_RmlContext->LoadDocumentFromMemory(normalized, resolved.generic_string());
+                            doc = m_RmlContext->LoadDocumentFromMemory(normalized, RmlUiFileInterface::SanitizeDocumentUrl(resolved.generic_string()));
                         }
                     }
                     else
                     {
-                        doc = m_RmlContext->LoadDocument(docPath);
+                        doc = m_RmlContext->LoadDocument(RmlUiFileInterface::SanitizeDocumentUrl(docPath));
                     }
                 }
 

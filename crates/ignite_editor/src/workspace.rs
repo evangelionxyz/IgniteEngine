@@ -40,7 +40,7 @@ use crate::panels::menu_bar::{
 use crate::panels::network_panel::NetworkPanel;
 use crate::panels::project_hub::ProjectHubPanel;
 use crate::panels::project_settings::{ProjectSettingsState, render_project_settings_modal};
-use crate::panels::rmlui_studio::RmlUiStudioPanel;
+use crate::panels::rmlui_studio::{RmlUiStudioPanel, UiInspectorPanel, UiStudioSharedState};
 use crate::panels::scene_renderer::SceneRendererPanel;
 use crate::panels::status_bar::{STATUS_BAR_H, StatusBarPanel};
 use crate::panels::viewport::{ViewportPanel, gpui_key_to_sdl, gpui_mods_to_sdl};
@@ -57,8 +57,8 @@ use crate::ui::drag_number::{
 use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::{
     DragGhostState, EditorViewKind, LoadingNotificationState, OverlayLayerView, OverlayState,
-    notify_asset_drag_targets, notify_overlay_views, notify_scene_views, register_editor_view,
-    unregister_editor_view,
+    notify_asset_drag_targets, notify_editor_views, notify_overlay_views, notify_scene_views,
+    register_editor_view, unregister_editor_view,
 };
 use crate::ui::scrollbar::{handle_global_scrollbar_mouse_move, handle_global_scrollbar_mouse_up};
 use crate::ui::sidebar_dock::{
@@ -238,8 +238,10 @@ pub struct EditorWorkspace {
     project_hub_panel: Entity<ProjectHubPanel>,
     code_editor_panel: Entity<CodeEditorPanel>,
     rmlui_studio_panel: Entity<RmlUiStudioPanel>,
+    ui_inspector_panel: Entity<UiInspectorPanel>,
     last_ui_studio_hash: u64,
     pending_ui_studio_sync_at: Option<Instant>,
+    last_scene_state: SceneState,
     project_settings_state: Rc<RefCell<ProjectSettingsState>>,
     asset_importer_state: Rc<RefCell<AssetImporterState>>,
     inspectors: HashMap<u8, Entity<InspectorPanel>>,
@@ -511,32 +513,21 @@ impl EditorWorkspace {
             ce
         });
         let eng_uist = engine.clone();
+        let eng_ui_insp = engine.clone();
         let ov_uist = overlay.clone();
-        let ws_weak_uist = cx.entity().downgrade();
+        let ui_studio_shared = Rc::new(RefCell::new(UiStudioSharedState::default()));
+        let ui_studio_shared_insp = ui_studio_shared.clone();
         let rmlui_studio_panel = cx.new(|cx| {
-            let mut st = RmlUiStudioPanel::new(eng_uist, cx);
+            let mut st = RmlUiStudioPanel::new(eng_uist, ui_studio_shared, cx);
             st.set_overlay(ov_uist);
-            let w_jump = ws_weak_uist.clone();
-            st.set_on_jump_to_location(Rc::new(move |path, line, _, cx| {
-                if let Some(ws) = w_jump.upgrade() {
-                    ws.update(cx, |this, cx| {
-                        this.code_editor_panel.update(cx, |ce, cx| {
-                            ce.open_file_at_line(path, line, cx);
-                        });
-                        if this.active_workspace().root.contains_panel(PanelId::CodeEditor) {
-                            this.active_workspace_mut().root.focus_panel(PanelId::CodeEditor);
-                        }
-                        cx.notify();
-                    });
-                }
-            }));
-            let w_rel = ws_weak_uist.clone();
-            st.set_on_manual_reload(Rc::new(move |_, cx| {
-                if let Some(ws) = w_rel.upgrade() {
-                    ws.update(cx, |this, cx| this.sync_ui_studio_sources_now(cx));
-                }
-            }));
             st
+        });
+        let ui_inspector_panel = cx.new(|cx| UiInspectorPanel::new(eng_ui_insp, ui_studio_shared_insp, cx));
+        rmlui_studio_panel.update(cx, |st, _| {
+            st.set_inspector_entity(ui_inspector_panel.downgrade());
+        });
+        ui_inspector_panel.update(cx, |insp, _| {
+            insp.set_studio_entity(rmlui_studio_panel.downgrade());
         });
         {
             let ce_save_ref = code_editor_panel.downgrade();
@@ -676,8 +667,10 @@ impl EditorWorkspace {
             project_hub_panel,
             code_editor_panel,
             rmlui_studio_panel,
+            ui_inspector_panel,
             last_ui_studio_hash: 0,
             pending_ui_studio_sync_at: None,
+            last_scene_state: SceneState::Edit,
             project_settings_state,
             asset_importer_state,
             inspectors,
@@ -1223,7 +1216,98 @@ impl EditorWorkspace {
                 st.refresh_inspection_data();
                 cx.notify();
             });
+            self.ui_inspector_panel.update(cx, |_, cx| cx.notify());
         }
+    }
+
+    pub fn start_play_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(existing) = self.floating_windows.get(&PanelId::GameViewport).copied() {
+            let _ = existing.update(cx, |_, win, _| win.activate_window());
+        } else if self
+            .active_workspace()
+            .root
+            .contains_panel(PanelId::GameViewport)
+        {
+            self.active_workspace_mut()
+                .root
+                .focus_panel(PanelId::GameViewport);
+        } else if !self
+            .active_workspace_mut()
+            .root
+            .add_tab_next_to(PanelId::Viewport, PanelId::GameViewport)
+        {
+            self.active_workspace_mut()
+                .root
+                .open_tab_with(PanelId::Viewport, PanelId::GameViewport);
+            self.active_workspace_mut()
+                .root
+                .focus_panel(PanelId::GameViewport);
+        }
+
+        self.engine.borrow().scene_play();
+        self.engine.borrow().input_set_cursor_force_unlocked(false);
+        self.active_vp_focus.set(ActiveViewportFocus::Game);
+        self.last_scene_state = SceneState::Play;
+        let fh = self.game_viewport_panel.read(cx).focus_handle.clone();
+        window.focus(&fh, cx);
+        self.game_viewport_panel.update(cx, |gv, cx| {
+            gv.set_gameplay_focused(true);
+            cx.notify();
+        });
+        notify_editor_views(EditorViewKind::Workspace, cx);
+        notify_overlay_views(cx);
+        cx.notify();
+    }
+
+    pub fn start_simulate_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.engine.borrow().scene_simulate();
+        self.active_vp_focus.set(ActiveViewportFocus::Editor);
+        self.last_scene_state = SceneState::Simulate;
+        if self
+            .active_workspace()
+            .root
+            .contains_panel(PanelId::Viewport)
+        {
+            self.active_workspace_mut()
+                .root
+                .focus_panel(PanelId::Viewport);
+        }
+        let fh = self.viewport_panel.read(cx).focus_handle(cx).clone();
+        window.focus(&fh, cx);
+        notify_editor_views(EditorViewKind::Workspace, cx);
+        notify_overlay_views(cx);
+        cx.notify();
+    }
+
+    pub fn restore_editor_focus_after_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.engine.borrow().input_set_cursor_force_unlocked(true);
+        self.engine.borrow().set_gameplay_input_enabled(false);
+        self.game_viewport_panel.update(cx, |gv, cx| {
+            gv.release_capture();
+            gv.set_gameplay_focused(false);
+            cx.notify();
+        });
+        self.active_vp_focus.set(ActiveViewportFocus::Editor);
+        self.last_scene_state = SceneState::Edit;
+        if self
+            .active_workspace()
+            .root
+            .contains_panel(PanelId::Viewport)
+        {
+            self.active_workspace_mut()
+                .root
+                .focus_panel(PanelId::Viewport);
+        }
+        let fh = self.viewport_panel.read(cx).focus_handle(cx).clone();
+        window.focus(&fh, cx);
+        notify_editor_views(EditorViewKind::Workspace, cx);
+        notify_overlay_views(cx);
+        cx.notify();
+    }
+
+    pub fn stop_play_or_simulate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.engine.borrow().scene_stop();
+        self.restore_editor_focus_after_stop(window, cx);
     }
 
     pub fn open_script_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -1491,6 +1575,10 @@ impl EditorWorkspace {
             self.engine.borrow().asset_editor_set_active(h, vis);
         }
 
+        if self.rmlui_studio_panel.read(cx).take_manual_reload_requested() {
+            self.sync_ui_studio_sources_now(cx);
+        }
+
         let ui_studio_visible = self.is_panel_visible(PanelId::RmlUiStudio);
         self.engine.borrow().ui_studio_set_active(ui_studio_visible);
         if ui_studio_visible && self.rmlui_studio_panel.read(cx).auto_reload {
@@ -1510,6 +1598,11 @@ impl EditorWorkspace {
         // Gameplay input rule: NEVER accept gameplay input while focused on Editor Viewport.
         // Gameplay input is enabled ONLY when Game Viewport is visible and explicitly focused during Play/Simulate.
         let scene_state_now = self.engine.borrow().scene_state();
+        let prev_scene_state = self.last_scene_state;
+        self.last_scene_state = scene_state_now;
+        if prev_scene_state != SceneState::Edit && scene_state_now == SceneState::Edit {
+            self.restore_editor_focus_after_stop(window, cx);
+        }
         let input_unblocked = is_focused
             && !self.is_modal_active()
             && !self.overlay.borrow().has_blocking_overlay()
@@ -1871,7 +1964,7 @@ impl EditorWorkspace {
                 PanelId::AnimTimeline => !ae_list.is_empty() && tl_poll_due,
                 PanelId::Export | PanelId::ProjectHub => project_changed,
                 PanelId::CodeEditor => false,
-                PanelId::RmlUiStudio => ui_studio_visible,
+                PanelId::RmlUiStudio | PanelId::UiInspector => ui_studio_visible,
                 PanelId::AssetEditor(_) => true,
                 PanelId::ContentBrowser(_) => project_changed,
             };
@@ -2488,6 +2581,18 @@ impl EditorWorkspace {
                     log::warn!("Cannot build scripts: no project is currently open.");
                 }
             }
+            MenuCommand::ScenePlay => {
+                self.start_play_mode(window, cx);
+                return;
+            }
+            MenuCommand::SceneSimulate => {
+                self.start_simulate_mode(window, cx);
+                return;
+            }
+            MenuCommand::SceneStop => {
+                self.stop_play_or_simulate(window, cx);
+                return;
+            }
         }
         cx.notify();
     }
@@ -2603,7 +2708,49 @@ impl EditorWorkspace {
         let key = ev.keystroke.key.as_str();
         let mods = &ev.keystroke.modifiers;
 
+        if mods.shift
+            && key.eq_ignore_ascii_case("f1")
+            && self.active_vp_focus.get() == ActiveViewportFocus::Game
+        {
+            self.active_vp_focus.set(ActiveViewportFocus::None);
+            self.engine.borrow().input_set_cursor_force_unlocked(true);
+            self.engine.borrow().set_gameplay_input_enabled(false);
+            self.game_viewport_panel.update(cx, |gv, cx| {
+                gv.release_capture();
+                gv.set_gameplay_focused(false);
+                cx.notify();
+            });
+            cx.notify();
+            return;
+        }
+
+        if mods.control
+            && !mods.alt
+            && !mods.shift
+            && key.eq_ignore_ascii_case("g")
+            && !self.is_modal_active()
+            && self.is_panel_visible(PanelId::CodeEditor)
+        {
+            self.code_editor_panel
+                .update(cx, |ce, cx| ce.open_goto_bar(window, cx));
+            cx.notify();
+            return;
+        }
+
         if key == "escape" {
+            // During focused Play mode, forward ESC to the game for the in-game Pause menu
+            // while keeping the cursor strictly confined inside the Game Viewport.
+            // Use Shift+F1 to release focus entirely back to the GPUI Editor.
+            if self.active_vp_focus.get() == ActiveViewportFocus::Game
+                && self.engine.borrow().scene_state() != SceneState::Edit
+                && !self.is_modal_active()
+            {
+                let mod_mask = gpui_mods_to_sdl(mods);
+                self.engine
+                    .borrow()
+                    .inject_key(0x1B, true, mod_mask, ev.is_held);
+                return;
+            }
             if self.pending_close_asset.take().is_some() {
                 cx.notify();
                 return;
@@ -2628,15 +2775,9 @@ impl EditorWorkspace {
                 cx.notify();
                 return;
             }
-            if self.active_vp_focus.get() == ActiveViewportFocus::Game {
-                self.active_vp_focus.set(ActiveViewportFocus::None);
-                self.engine.borrow().input_set_cursor_force_unlocked(true);
-                self.engine.borrow().set_gameplay_input_enabled(false);
-                self.game_viewport_panel.update(cx, |gv, cx| {
-                    gv.release_capture();
-                    gv.set_gameplay_focused(false);
-                    cx.notify();
-                });
+            if self.rmlui_studio_panel.read(cx).has_visualizer() {
+                self.rmlui_studio_panel
+                    .update(cx, |st, cx| st.clear_visualizer(cx));
                 cx.notify();
                 return;
             }
@@ -2644,22 +2785,6 @@ impl EditorWorkspace {
                 self.engine.borrow_mut().set_gizmo_operation(-1);
                 cx.notify();
             }
-            return;
-        }
-
-        if mods.shift
-            && key.eq_ignore_ascii_case("f1")
-            && self.active_vp_focus.get() == ActiveViewportFocus::Game
-        {
-            self.active_vp_focus.set(ActiveViewportFocus::None);
-            self.engine.borrow().input_set_cursor_force_unlocked(true);
-            self.engine.borrow().set_gameplay_input_enabled(false);
-            self.game_viewport_panel.update(cx, |gv, cx| {
-                gv.release_capture();
-                gv.set_gameplay_focused(false);
-                cx.notify();
-            });
-            cx.notify();
             return;
         }
 
@@ -2838,20 +2963,20 @@ impl EditorWorkspace {
                 "f5" => {
                     let st = self.engine.borrow().scene_state();
                     if st == SceneState::Edit {
-                        self.engine.borrow().scene_play();
+                        self.start_play_mode(window, cx);
                     } else {
-                        self.engine.borrow().scene_stop();
+                        self.stop_play_or_simulate(window, cx);
                     }
-                    cx.notify();
+                    return;
                 }
                 "f6" => {
                     let st = self.engine.borrow().scene_state();
                     if st == SceneState::Edit {
-                        self.engine.borrow().scene_simulate();
+                        self.start_simulate_mode(window, cx);
                     } else {
-                        self.engine.borrow().scene_stop();
+                        self.stop_play_or_simulate(window, cx);
                     }
-                    cx.notify();
+                    return;
                 }
                 "v" => {
                     self.engine.borrow().set_vertex_snap_enabled(true);
@@ -2920,6 +3045,7 @@ impl EditorWorkspace {
             PanelId::ProjectHub => cached_full_view(&self.project_hub_panel),
             PanelId::CodeEditor => cached_full_view(&self.code_editor_panel),
             PanelId::RmlUiStudio => cached_full_view(&self.rmlui_studio_panel),
+            PanelId::UiInspector => cached_full_view(&self.ui_inspector_panel),
             PanelId::AnimTimeline => {
                 if let Some(h) = self.active_asset_editor_handle().filter(|h| {
                     self.asset_editors.borrow().contains_key(h) && self.is_timeline_asset_type(*h)

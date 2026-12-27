@@ -300,6 +300,7 @@ namespace ignite
         size_t Length(Rml::FileHandle file) override;
 
         static std::filesystem::path ResolvePath(const std::string &path);
+        static std::string SanitizeDocumentUrl(const std::string &path);
     };
 }
 

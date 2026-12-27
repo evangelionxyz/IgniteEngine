@@ -1337,6 +1337,22 @@ impl EngineBridge {
         }
     }
 
+    /// Sets the in-game pause state while keeping scripts running for pause menus.
+    pub fn scene_set_gameplay_paused(&self, paused: bool) {
+        if self.initialized {
+            unsafe { Ignite_Scene_SetGameplayPaused(paused) };
+        }
+    }
+
+    /// Returns whether the active scene is currently in the gameplay-paused state.
+    pub fn scene_is_gameplay_paused(&self) -> bool {
+        if self.initialized {
+            unsafe { Ignite_Scene_IsGameplayPaused() }
+        } else {
+            false
+        }
+    }
+
     /// Stops play or simulation and returns the scene to edit mode.
     pub fn scene_stop(&self) {
         if self.initialized {

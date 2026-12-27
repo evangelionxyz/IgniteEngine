@@ -10,6 +10,7 @@
 #include "ignite/graphics/render_target.hpp"
 #include "ignite/graphics/texture.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
+#include "ignite/graphics/ui/rmlui_nri_backend.hpp"
 #include "ignite/graphics/ui/widget_renderer.hpp"
 
 #include <RmlUi/Core/Box.h>
@@ -297,7 +298,7 @@ namespace ignite
             Rml::Factory::ClearTemplateCache();
         }
 
-        m_Canvas->SetRmlDocumentPath(virtualPath);
+        m_Canvas->SetRmlDocumentPath(RmlUiFileInterface::SanitizeDocumentUrl(virtualPath));
         m_Canvas->SetRmlSource(merged);
         m_Canvas->SetRmlStyleSheet(""); // Already merged in-order into <head>
         m_Canvas->MarkRmlDirty();

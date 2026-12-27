@@ -2065,12 +2065,75 @@ namespace ignite
             Rml::SetFileInterface(nullptr);
     }
 
+    std::string RmlUiFileInterface::SanitizeDocumentUrl(const std::string &path)
+    {
+        if (path.empty())
+            return "inline.rml";
+
+        std::string norm = path;
+        std::replace(norm.begin(), norm.end(), '\\', '/');
+
+        if (norm.rfind("file://", 0) == 0)
+            return norm;
+
+        std::error_code ec;
+        const std::filesystem::path rawPath(norm);
+        if (rawPath.is_absolute())
+        {
+            if (Ref<Project> project = Project::GetActive())
+            {
+                const std::filesystem::path assetDir = project->GetAssetDirectory();
+                if (!assetDir.empty())
+                {
+                    const std::filesystem::path rel = std::filesystem::relative(rawPath, assetDir, ec);
+                    if (!ec && !rel.empty())
+                    {
+                        const std::string relStr = rel.generic_string();
+                        if (relStr.rfind("..", 0) != 0)
+                            return relStr;
+                    }
+                    ec.clear();
+                }
+
+                const std::filesystem::path projDir = project->GetDirectory();
+                if (!projDir.empty())
+                {
+                    const std::filesystem::path rel = std::filesystem::relative(rawPath, projDir, ec);
+                    if (!ec && !rel.empty())
+                    {
+                        const std::string relStr = rel.generic_string();
+                        if (relStr.rfind("..", 0) != 0)
+                            return relStr;
+                    }
+                    ec.clear();
+                }
+            }
+
+            if (norm.size() >= 2 && std::isalpha(static_cast<unsigned char>(norm[0])) && norm[1] == ':')
+            {
+                return "file:///" + norm;
+            }
+        }
+
+        return norm;
+    }
+
     std::filesystem::path RmlUiFileInterface::ResolvePath(const std::string &path)
     {
         if (path.empty())
             return {};
 
-        std::filesystem::path p = std::filesystem::path(path).lexically_normal();
+        std::string stripped = path;
+        if (stripped.rfind("file:///", 0) == 0)
+        {
+            stripped = stripped.substr(8);
+        }
+        else if (stripped.rfind("file://", 0) == 0)
+        {
+            stripped = stripped.substr(7);
+        }
+
+        std::filesystem::path p = std::filesystem::path(stripped).lexically_normal();
         std::error_code ec;
         if (p.is_absolute() && std::filesystem::exists(p, ec))
         {

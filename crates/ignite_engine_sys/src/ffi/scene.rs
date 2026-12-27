@@ -63,6 +63,12 @@ unsafe extern "C" {
     /// Returns the state for the scene.
     pub fn Ignite_Scene_GetState() -> c_int;
 
+    /// Sets the in-game pause state while keeping scripts running for pause menus.
+    pub fn Ignite_Scene_SetGameplayPaused(paused: bool);
+
+    /// Reports whether the active scene is currently in the gameplay-paused state.
+    pub fn Ignite_Scene_IsGameplayPaused() -> bool;
+
     /// Returns the active scene time scale.
     pub fn Ignite_Scene_GetTimeScale() -> f32;
 

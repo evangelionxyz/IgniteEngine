@@ -1512,6 +1512,7 @@ namespace ignite
         {
             SetActiveScene(playScene);
             m_ActiveScene->OnStart(ESceneState::Play);
+            InputSystem::SetCursorMode(CursorMode::Disabled);
         }
     }
 

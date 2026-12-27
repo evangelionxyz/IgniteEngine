@@ -78,10 +78,26 @@ pub fn load_editor_layout(project_dir: Option<&str>) -> EditorLayoutConfig {
     };
 
     match std::fs::read_to_string(&p) {
-        Ok(content) => serde_json::from_str::<EditorLayoutConfig>(&content).unwrap_or_else(|e| {
-            log::warn!("Failed to parse EditorLayout '{}': {e}", p.display());
-            EditorLayoutConfig::default()
-        }),
+        Ok(content) => {
+            let mut cfg = serde_json::from_str::<EditorLayoutConfig>(&content).unwrap_or_else(|e| {
+                log::warn!("Failed to parse EditorLayout '{}': {e}", p.display());
+                EditorLayoutConfig::default()
+            });
+            if cfg.version < 4 {
+                let scripting_preset = crate::ui::dock::WorkspaceLayout::for_stage(
+                    crate::ui::stage::EditorStage::Scripting,
+                );
+                cfg.stage_layouts
+                    .insert(crate::ui::stage::EditorStage::Scripting, scripting_preset.clone());
+                if cfg.active_stage == crate::ui::stage::EditorStage::Scripting {
+                    if let Some(ws) = cfg.workspaces.get_mut(cfg.active_workspace) {
+                        *ws = scripting_preset;
+                    }
+                }
+                cfg.version = 4;
+            }
+            cfg
+        }
         Err(e) => {
             log::warn!("Failed to read EditorLayout '{}': {e}", p.display());
             EditorLayoutConfig::default()

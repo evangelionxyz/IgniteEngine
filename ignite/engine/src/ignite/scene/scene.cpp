@@ -19,6 +19,7 @@
 #include "ignite/scripting/lua/lua_engine.hpp"
 #include "ignite/scripting/lua/lua_script_runtime.hpp"
 #include "ignite/core/application.hpp"
+#include "ignite/core/input/input_system.hpp"
 #include "ignite/animation/skeleton.hpp"
 #include "ignite/animation/animation_2d.hpp"
 #include "ignite/animation/animator/animator_controller.hpp"
@@ -259,6 +260,7 @@ namespace ignite
 
         m_State = playOrSimulateState;
         m_PreviousState = playOrSimulateState;
+        m_GameplayPaused = false;
 
         PreloadReferencedAssets();
 
@@ -757,6 +759,7 @@ namespace ignite
 
         m_State = ESceneState::Stop;
         m_PreviousState = ESceneState::Stop;
+        m_GameplayPaused = false;
         ClearDebugDraw();
 
         m_StepFrame = 0;
@@ -875,6 +878,16 @@ namespace ignite
     void Scene::StepFrame(int frame)
     {
         m_StepFrame = frame;
+    }
+
+    void Scene::SetGameplayPaused(bool paused)
+    {
+        m_GameplayPaused = paused;
+    }
+
+    void Scene::ToggleGameplayPause()
+    {
+        SetGameplayPaused(!m_GameplayPaused);
     }
 
     void Scene::UpdateTransforms(float deltaTime)
@@ -1215,8 +1228,28 @@ namespace ignite
 
         deltaTime *= m_TimeScale;
 
-        if (!IsPaused() || m_StepFrame-- > 0)
+        bool runSimTick = !IsPaused();
+        if (!runSimTick && m_StepFrame > 0)
         {
+            --m_StepFrame;
+            runSimTick = true;
+        }
+
+        if (runSimTick)
+        {
+            if (m_GameplayPaused)
+            {
+                IGN_PROFILE_SCOPE("Scene::GameplayPausedTick");
+                registry->view<ScriptComponent>().each([](entt::entity, ScriptComponent &script)
+                {
+                    if (script.runtimeScriptInstance)
+                        script.runtimeScriptInstance->InvokeOnUpdate(0.0f);
+                });
+                if (m_LuaScriptRuntime)
+                    m_LuaScriptRuntime->Update(0.0f);
+                return;
+            }
+
             IGN_PROFILE_SCOPE("Scene::RuntimeTick");
             timeInSeconds += deltaTime;
             ClearDebugDraw();
@@ -2372,6 +2405,9 @@ namespace ignite
 
     void Scene::OnFixedUpdateRuntimeSimulate() const
     {
+        if (IsPaused() || m_GameplayPaused)
+            return;
+
         {
             IGN_PROFILE_SCOPE("Scene::Script OnFixedUpdate");
             registry->view<ScriptComponent>().each([](entt::entity e, ScriptComponent &script)

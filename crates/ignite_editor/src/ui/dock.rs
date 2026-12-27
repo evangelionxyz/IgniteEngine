@@ -27,6 +27,7 @@ pub enum PanelId {
     ProjectHub,
     CodeEditor,
     RmlUiStudio,
+    UiInspector,
     AssetEditor(u64),
 }
 
@@ -50,6 +51,7 @@ impl PanelId {
             PanelId::ProjectHub => "Projects".to_string(),
             PanelId::CodeEditor => "Code Editor".to_string(),
             PanelId::RmlUiStudio => "UI Studio".to_string(),
+            PanelId::UiInspector => "UI Inspector".to_string(),
             PanelId::AssetEditor(h) => format!("Asset {h:x}"),
         }
     }
@@ -71,6 +73,7 @@ impl PanelId {
             PanelId::ProjectHub => Icon::FolderPlus,
             PanelId::CodeEditor => Icon::Code,
             PanelId::RmlUiStudio => Icon::LayoutGrid,
+            PanelId::UiInspector => Icon::Layers,
             PanelId::AssetEditor(_) => Icon::SquarePen,
         }
     }
@@ -175,7 +178,7 @@ impl Default for EditorLayoutConfig {
             stage_layouts.insert(stage, WorkspaceLayout::for_stage(stage));
         }
         Self {
-            version: 3,
+            version: 4,
             window_x: None,
             window_y: None,
             window_width: 1600.0,
@@ -227,12 +230,60 @@ impl WorkspaceLayout {
                 vec![PanelId::Inspector(0)],
                 vec![PanelId::ContentBrowser(0), PanelId::Console],
             ),
-            EditorStage::Scripting => (
-                vec![PanelId::CodeEditor],
-                vec![PanelId::AssetRegistry],
-                vec![PanelId::Inspector(0)],
-                vec![PanelId::Console, PanelId::ContentBrowser(0)],
-            ),
+            EditorStage::Scripting => {
+                let mut right = SidebarEdgeState::new(
+                    vec![PanelId::Inspector(0)],
+                    SidebarEdge::Right.default_size(),
+                );
+                right.collapsed = true;
+                let mut bottom = SidebarEdgeState::new(
+                    vec![
+                        PanelId::ContentBrowser(0),
+                        PanelId::Console,
+                        PanelId::UiInspector,
+                    ],
+                    SidebarEdge::Bottom.default_size(),
+                );
+                bottom.dock = Some(DockNode::Split {
+                    axis: SplitAxis::Horizontal,
+                    children: vec![
+                        DockChild {
+                            weight: 0.62,
+                            node: DockNode::Tabs {
+                                id: 100,
+                                tabs: vec![PanelId::ContentBrowser(0), PanelId::Console],
+                                active: 0,
+                            },
+                        },
+                        DockChild {
+                            weight: 0.38,
+                            node: DockNode::Tabs {
+                                id: 101,
+                                tabs: vec![PanelId::UiInspector],
+                                active: 0,
+                            },
+                        },
+                    ],
+                });
+                let mut ws = Self {
+                    name: stage.label().to_string(),
+                    root: DockNode::Tabs {
+                        id: 1,
+                        tabs: vec![PanelId::CodeEditor],
+                        active: 0,
+                    },
+                    sidebars: SidebarDockConfig {
+                        left: SidebarEdgeState::new(
+                            vec![PanelId::AssetRegistry],
+                            SidebarEdge::Left.default_size(),
+                        ),
+                        right,
+                        bottom,
+                    },
+                };
+                ws.ensure_unique_group_ids();
+                return ws;
+            }
             EditorStage::Animation => (
                 Vec::new(),
                 vec![PanelId::AssetRegistry],
@@ -612,6 +663,29 @@ impl DockNode {
             DockNode::Split { children, .. } => {
                 children.iter_mut().any(|c| c.node.focus_panel(panel))
             }
+        }
+    }
+
+    /// Inserts `panel` as a tab inside the same tab group as `target` (never side-by-side)
+    /// and makes it the active tab. If `panel` is already in that group, just activates it.
+    pub fn add_tab_next_to(&mut self, target: PanelId, panel: PanelId) -> bool {
+        match self {
+            DockNode::Tabs { tabs, active, .. } => {
+                if tabs.contains(&target) {
+                    if let Some(pos) = tabs.iter().position(|t| *t == panel) {
+                        *active = pos;
+                    } else {
+                        tabs.push(panel);
+                        *active = tabs.len() - 1;
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            DockNode::Split { children, .. } => children
+                .iter_mut()
+                .any(|c| c.node.add_tab_next_to(target, panel)),
         }
     }
 
@@ -1467,5 +1541,39 @@ mod tests {
         assert!(split.is_panel_visible(PanelId::CodeEditor));
         assert!(split.is_panel_visible(PanelId::RmlUiStudio));
         assert!(!split.is_panel_visible(PanelId::GameViewport));
+    }
+
+    #[test]
+    fn add_tab_next_to_tabs_game_viewport_over_editor_viewport() {
+        let mut root = DockNode::Tabs {
+            id: 1,
+            tabs: vec![PanelId::Viewport],
+            active: 0,
+        };
+        assert!(root.add_tab_next_to(PanelId::Viewport, PanelId::GameViewport));
+        match root {
+            DockNode::Tabs { tabs, active, .. } => {
+                assert_eq!(tabs, vec![PanelId::Viewport, PanelId::GameViewport]);
+                assert_eq!(active, 1);
+            }
+            _ => panic!("expected tabbed group, not side-by-side split"),
+        }
+    }
+
+    #[test]
+    fn scripting_stage_has_collapsed_inspector_and_bottom_ui_inspector_split() {
+        let ws = WorkspaceLayout::for_stage(EditorStage::Scripting);
+        assert!(ws.sidebars.right.collapsed);
+        assert!(ws.sidebars.right.panels.contains(&PanelId::Inspector(0)));
+        assert!(ws.sidebars.bottom.is_split());
+        match ws.sidebars.bottom.dock_node().unwrap() {
+            DockNode::Split { axis, children } => {
+                assert_eq!(*axis, SplitAxis::Horizontal);
+                assert!(children[0].node.contains_panel(PanelId::ContentBrowser(0)));
+                assert!(children[0].node.contains_panel(PanelId::Console));
+                assert!(children[1].node.contains_panel(PanelId::UiInspector));
+            }
+            _ => panic!("expected horizontal split in bottom sidebar"),
+        }
     }
 }

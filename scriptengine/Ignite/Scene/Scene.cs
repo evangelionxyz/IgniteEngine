@@ -33,4 +33,29 @@ public static class Scene
     {
         CoreInternalCalls.Scene_Stop();
     }
+
+    /// <summary>
+    /// Pauses or resumes in-game simulation while keeping scripts running for menus or UI logic.
+    /// Cursor mode is controlled independently via Input.SetCursorMode so games decide how to handle menus.
+    /// </summary>
+    public static void SetGameplayPaused(bool paused)
+    {
+        CoreInternalCalls.Scene_SetGameplayPaused(paused);
+    }
+
+    /// <summary>
+    /// Returns true if the active scene is currently in gameplay-paused state.
+    /// </summary>
+    public static bool IsGameplayPaused()
+    {
+        return CoreInternalCalls.Scene_IsGameplayPaused();
+    }
+
+    /// <summary>
+    /// Toggles the in-game simulation pause state without forcing cursor mode changes.
+    /// </summary>
+    public static void ToggleGameplayPause()
+    {
+        CoreInternalCalls.Scene_ToggleGameplayPause();
+    }
 }
