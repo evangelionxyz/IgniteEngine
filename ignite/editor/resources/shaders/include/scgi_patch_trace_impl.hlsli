@@ -83,7 +83,7 @@ static uint SCGI_HashLookupRW(uint key)
     return result;
 }
 
-static float3 EvalDirectSunAtHit(float3 hitPos, float3 hitN, uint instCount, uint tlasRoot, float maxDist)
+static float3 EvalDirectSunAtHit(float3 hitPos, float3 hitN, uint instCount, uint tlasRoot, float maxDist, float rayBias)
 {
     float sunIntensity = g_SunColor.w;
     if (sunIntensity <= 1e-4f)
@@ -92,7 +92,7 @@ static float3 EvalDirectSunAtHit(float3 hitPos, float3 hitN, uint instCount, uin
     float ndl = saturate(dot(hitN, L));
     if (ndl <= 0.001f)
         return float3(0.0f, 0.0f, 0.0f);
-    bool occluded = SCGI_TraceAnyHit(hitPos + hitN * 0.05f, L, 0.02f, maxDist, instCount, tlasRoot, g_Terrain);
+    bool occluded = SCGI_TraceAnyHit(hitPos + hitN * rayBias, L, 0.02f, maxDist, instCount, tlasRoot, g_Terrain);
     if (occluded)
         return float3(0.0f, 0.0f, 0.0f);
     return (g_SunColor.rgb * sunIntensity) * (ndl / SCGI_PI);
@@ -200,7 +200,25 @@ static float3 EvalBounceFromPrevCache(
             return SCGI_EvalSHL1Raw(prev, hitN) * g_CellAndPower.w;
         }
     }
-    else if (allowAlloc)
+
+    if ((cascade + 1u) < activeCascades)
+    {
+        float fbCellSize = max(baseCellSize, 0.05f) * float(1u << (cascade + 1u));
+        float3 fbBiased = hitPos + hitN * (fbCellSize * 0.02f);
+        int3 fbCell = int3(floor(fbBiased / fbCellSize));
+        uint fbKey = SCGI_PackKeyFromCell(fbCell, cascade + 1u, normalBin);
+        uint fbIdx = SCGI_HashLookupRW(fbKey);
+        if (fbIdx != SCGI_INVALID_INDEX && fbIdx < SCGI_MAX_PATCHES)
+        {
+            SCGIPatchSHL1 fbPrev = t_PatchSHPrev[fbIdx];
+            if (fbPrev.meta.y > 0.5f)
+            {
+                return SCGI_EvalSHL1Raw(fbPrev, hitN) * g_CellAndPower.w;
+            }
+        }
+    }
+
+    if (idx == SCGI_INVALID_INDEX && allowAlloc)
     {
         bool inserted = false;
         uint newIdx = SCGI_HashFindOrInsert(u_HashTable, key, inserted);
@@ -212,6 +230,13 @@ static float3 EvalBounceFromPrevCache(
             m.worldNormal = hitN;
             m.sampleCount = 0u;
             u_PatchMeta[newIdx] = m;
+
+            uint qIdx = 0u;
+            InterlockedAdd(u_FreeCounter[0], 1u, qIdx);
+            if (qIdx < 1024u)
+            {
+                u_FreeStack[qIdx] = newIdx;
+            }
         }
     }
     return float3(0.0f, 0.0f, 0.0f);
@@ -261,7 +286,10 @@ void main(uint3 DTid : SV_DispatchThreadID)
     float baseHalfExt = g_CamPosAndHalfExt.w;
     float baseCellSize = g_CellAndPower.x;
     float maxDist = max(g_CellAndPower.y, 1.0f);
-    float rayBias = max(baseCellSize * 0.12f, 0.03f);
+    uint patchCascade = SCGI_SelectCascade(P, g_CamPosAndHalfExt.xyz, baseHalfExt, activeCascades);
+    float cellSize = max(baseCellSize, 0.05f) * float(1u << patchCascade);
+    float rayBias = clamp(cellSize * 0.12f, 0.03f, 0.20f);
+    float sunBias = max(0.04f, cellSize * 0.10f);
 
     uint rng = SCGI_WangHash(patchIdx ^ (frameIdx * 1664525u) ^ 0x9E3779B9u);
 
@@ -269,28 +297,40 @@ void main(uint3 DTid : SV_DispatchThreadID)
     raw.cR = float4(0.0f, 0.0f, 0.0f, 0.0f);
     raw.cG = float4(0.0f, 0.0f, 0.0f, 0.0f);
     raw.cB = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    raw.meta = float4(0.0f, 1.0f, float(numRays), float(SCGI_SelectCascade(P, g_CamPosAndHalfExt.xyz, baseHalfExt, activeCascades)));
+    raw.meta = float4(0.0f, 1.0f, float(numRays), float(patchCascade));
 
     float3 ro = P + N * rayBias;
-    float hemiWeight = (2.0f * SCGI_PI) / float(numRays);
+    float maxRayLum = clamp(g_SunColor.w * 0.25f, 10.0f, 16.0f);
+    float jPhi = SCGI_Rand01(rng);
 
     float lumSum = 0.0f;
     float lumSqSum = 0.0f;
+    uint validRays = 0u;
 
-    // 1. Uniform hemisphere rays (exact L1 radiance SH projection)
+    // 1. Stratified golden-angle uniform hemisphere rays (exact L1 radiance SH projection)
     [loop]
     for (uint r = 0u; r < numRays; ++r)
     {
-        float2 u = float2(SCGI_Rand01(rng), SCGI_Rand01(rng));
-        float3 rd = SampleUniformHemisphere(u, N);
+        float u0 = (float(r) + SCGI_Rand01(rng)) / float(numRays);
+        float u1 = frac(jPhi + float(r) * 0.61803398875f + (SCGI_Rand01(rng) - 0.5f) * (0.5f / float(numRays)));
+        float3 rd = SampleUniformHemisphere(float2(u0, u1), N);
 
         SCGIRayHit hit = SCGI_TraceScene(ro, rd, 0.02f, maxDist, instCount, tlasRoot, g_Terrain);
+        // Handle short-range interior backface self-intersection on single-sided opaque meshes
+        if (hit.hit && !hit.isFrontFace && hit.t < cellSize * 0.5f)
+        {
+            hit = SCGI_TraceScene(hit.worldPos + rd * 0.02f, rd, 0.01f, max(maxDist - hit.t, 0.1f), instCount, tlasRoot, g_Terrain);
+            if (hit.hit && !hit.isFrontFace && hit.t < cellSize * 0.5f)
+                continue;
+        }
+
         float3 radiance = float3(0.0f, 0.0f, 0.0f);
         if (hit.hit)
         {
             // Direct emissive (with balance-heuristic MIS weight when explicit emissive sampling is active)
             float3 emit = hit.emission;
-            if (useEmissiveMIS && emissiveTriCount > 0u && SCGI_Luminance(emit) > 1e-4f)
+            if (useEmissiveMIS && emissiveTriCount > 0u && SCGI_Luminance(emit) > 1e-4f
+                && hit.instanceIndex < instCount && t_Instances[hit.instanceIndex].emissiveTexIndex < 0)
             {
                 float lum = SCGI_Luminance(emit);
                 float totalPow = max(g_CellAndPower.z, 1e-5f);
@@ -305,7 +345,7 @@ void main(uint3 DTid : SV_DispatchThreadID)
             radiance += emit;
 
             // Direct sun at hit point + local lights fallback (when RIS is off) + multi-bounce cache read
-            float3 directSun = EvalDirectSunAtHit(hit.worldPos, hit.worldNormal, instCount, tlasRoot, maxDist);
+            float3 directSun = EvalDirectSunAtHit(hit.worldPos, hit.worldNormal, instCount, tlasRoot, maxDist, sunBias);
             float3 directLocal = float3(0.0f, 0.0f, 0.0f);
             if (!useRIS)
             {
@@ -316,7 +356,8 @@ void main(uint3 DTid : SV_DispatchThreadID)
             float3 prevBounce = EvalBounceFromPrevCache(
                 hit.worldPos, hit.worldNormal, instCount, tlasRoot, maxDist,
                 baseHalfExt, baseCellSize, activeCascades, bounceCount,
-                allowBounceAlloc && (r == 0u), frameIdx);
+                allowBounceAlloc && (r == 0u) && (activeCount < (SCGI_MAX_PATCHES / 3u)) && (((patchIdx ^ frameIdx) & 7u) == 0u),
+                frameIdx);
 
             radiance += hit.albedo * (directSun + directLocal + prevBounce);
         }
@@ -325,12 +366,20 @@ void main(uint3 DTid : SV_DispatchThreadID)
             radiance = SCGI_SampleSkyRadiance(g_SkyParams.x, g_SkyParams.y, g_SkySH, g_SkyParams.z, rd, s_LinearClamp);
         }
 
-        float maxRayLum = max(12.0f, g_SunColor.w * 0.5f);
         radiance = SCGI_ClampFirefly(radiance, maxRayLum);
         float rl = SCGI_Luminance(radiance);
         lumSum += rl;
         lumSqSum += rl * rl;
-        SCGI_AccumulateSHL1(raw, rd, radiance * hemiWeight);
+        SCGI_AccumulateSHL1(raw, rd, radiance);
+        validRays++;
+    }
+
+    if (validRays > 0u)
+    {
+        float hemiWeight = (2.0f * SCGI_PI) / float(validRays);
+        raw.cR *= hemiWeight;
+        raw.cG *= hemiWeight;
+        raw.cB *= hemiWeight;
     }
 
     // 2. Local-Light Bidirectional RIS reconnection (point & spot lights)
@@ -434,8 +483,9 @@ void main(uint3 DTid : SV_DispatchThreadID)
         }
     }
 
-    float meanLum = lumSum / float(numRays);
-    float var = max(0.0f, (lumSqSum / float(numRays)) - meanLum * meanLum);
+    float invValid = 1.0f / float(max(validRays, 1u));
+    float meanLum = lumSum * invValid;
+    float var = max(0.0f, (lumSqSum * invValid) - meanLum * meanLum);
     raw.meta.x = var;
     u_PatchSHRaw[patchIdx] = raw;
     u_PatchMeta[patchIdx].sampleCount = min(meta.sampleCount + 1u, 1000u);

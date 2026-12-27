@@ -464,7 +464,7 @@ namespace ignite
 
             nri::BottomLevelGeometryDesc geom{};
             geom.type = nri::BottomLevelGeometryType::TRIANGLES;
-            geom.flags = nri::BottomLevelGeometryBits::OPAQUE_GEOMETRY;
+            geom.flags = nri::BottomLevelGeometryBits::NONE;
             geom.triangles.vertexBuffer = m_VertexPool.buffer;
             geom.triangles.vertexOffset = static_cast<uint64_t>(entry.vertexOffset) * sizeof(SCGIVertex);
             geom.triangles.vertexNum = entry.vertexCount;
@@ -554,7 +554,7 @@ namespace ignite
                             continue;
 
                         bool poolReset = false;
-                        CachedSubmesh *cached = GetOrUploadSubmesh(mesh.get(), sIdx, 1u, poolReset);
+                        CachedSubmesh *cached = GetOrUploadSubmesh(mesh.get(), sIdx, 0u, poolReset);
                         if (!cached)
                             continue;
                         if (poolReset)
@@ -595,9 +595,12 @@ namespace ignite
                         if (mat)
                         {
                             const auto &g = mat->gpuData;
+                            const bool isMasked = (mat->GetType() == MaterialType::Masked);
+                            const float rawCutoff = (g.alphaCutoff > 0.0f) ? g.alphaCutoff : 0.5f;
+                            const float effCutoff = std::clamp(rawCutoff / std::max(g.baseColorFactor.a, 1e-4f), 0.01f, 0.999f);
                             gpuInst.baseColorFactor = glm::vec4(
                                 glm::clamp(glm::vec3(g.baseColorFactor) * g.baseWeight, glm::vec3(0.0f), glm::vec3(1.0f)),
-                                g.baseColorFactor.a);
+                                isMasked ? effCutoff : g.baseColorFactor.a);
                             const float lum = (g.emissiveFactor.a > 0.0f && g.emissionLuminance > 0.0f)
                                 ? (g.emissiveFactor.a * g.emissionLuminance) : 0.0f;
                             emRad = glm::max(glm::vec3(g.emissiveFactor), glm::vec3(0.0f)) * lum;
@@ -648,14 +651,23 @@ namespace ignite
                             tli.instanceId = instIdx & 0xFFFFFFu;
                             tli.mask = 0xFFu;
                             tli.shaderBindingTableRecordOffset = 0u;
-                            tli.flags = (gpuInst.materialFlags & kSCGIMatFlagDoubleSided)
-                                ? (nri::TopLevelInstanceBits::FORCE_OPAQUE | nri::TopLevelInstanceBits::TRIANGLE_CULL_DISABLE)
-                                : nri::TopLevelInstanceBits::FORCE_OPAQUE;
+                            if ((gpuInst.materialFlags & kSCGIMatFlagAlphaCutout) != 0u)
+                            {
+                                tli.flags = nri::TopLevelInstanceBits::FORCE_NON_OPAQUE | nri::TopLevelInstanceBits::TRIANGLE_CULL_DISABLE;
+                            }
+                            else if ((gpuInst.materialFlags & kSCGIMatFlagDoubleSided) != 0u)
+                            {
+                                tli.flags = nri::TopLevelInstanceBits::FORCE_OPAQUE | nri::TopLevelInstanceBits::TRIANGLE_CULL_DISABLE;
+                            }
+                            else
+                            {
+                                tli.flags = nri::TopLevelInstanceBits::FORCE_OPAQUE;
+                            }
                             tli.accelerationStructureHandle = cached->blasHandle;
                             m_TLASInstances.push_back(tli);
                         }
 
-                        if (isEmissive && m_EmissiveTris.size() < kSCGIMaxEmissiveTris)
+                        if (isEmissive && gpuInst.emissiveTexIndex < 0 && m_EmissiveTris.size() < kSCGIMaxEmissiveTris)
                         {
                             const uint32_t triCount = static_cast<uint32_t>(cached->cpuIndices.size() / 3u);
                             for (uint32_t t = 0u; t < triCount && m_EmissiveTris.size() < kSCGIMaxEmissiveTris; ++t)
@@ -778,7 +790,7 @@ namespace ignite
 
                             nri::BottomLevelGeometryDesc g{};
                             g.type = nri::BottomLevelGeometryType::TRIANGLES;
-                            g.flags = nri::BottomLevelGeometryBits::OPAQUE_GEOMETRY;
+                            g.flags = nri::BottomLevelGeometryBits::NONE;
                             g.triangles.vertexBuffer = m_VertexPool.buffer;
                             g.triangles.vertexOffset = static_cast<uint64_t>(sub.vertexOffset) * sizeof(SCGIVertex);
                             g.triangles.vertexNum = sub.vertexCount;

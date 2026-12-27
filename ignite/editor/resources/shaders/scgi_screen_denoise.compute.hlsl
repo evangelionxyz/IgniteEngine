@@ -8,6 +8,7 @@ cbuffer ScreenDenoiseCB : register(b0, space0)
     float4x4 g_PrevViewProj;
     float4x4 g_ViewInv;
     float4x4 g_ProjInv;
+    float4   g_PrevCamPos;
     uint4    g_ResAndMode;     // xy = resolveW/H, z = mode (0=temporal, 1=atrous), w = stepSize
     float4   g_TemporalParams; // x = alpha, y = historyValid, z = invW, w = invH
 };
@@ -56,6 +57,12 @@ void main(uint3 DTid : SV_DispatchThreadID)
     float currDist = currDN.x;
     float3 currN = OctDecode(currDN.yz);
 
+    float2 uv = (float2(px) + 0.5f) * g_TemporalParams.zw;
+    float2 ndcXY = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    float4 viewDirH = mul(g_ProjInv, float4(ndcXY, 0.5f, 1.0f));
+    float3 viewRay = normalize(viewDirH.xyz / max(abs(viewDirH.w), 1e-6f));
+    float3 worldRay = normalize(mul((float3x3)g_ViewInv, viewRay));
+
     // Mode 0: Temporal reprojection
     if (g_ResAndMode.z == 0u)
     {
@@ -64,14 +71,7 @@ void main(uint3 DTid : SV_DispatchThreadID)
 
         if (g_TemporalParams.y > 0.5f)
         {
-            float2 uv = (float2(px) + 0.5f) * g_TemporalParams.zw;
-            float2 ndcXY = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
-            float4 viewDirH = mul(g_ProjInv, float4(ndcXY, 0.5f, 1.0f));
-            float3 viewRay = normalize(viewDirH.xyz / max(abs(viewDirH.w), 1e-6f));
-            float3 worldRay = normalize(mul((float3x3)g_ViewInv, viewRay));
-            float3 camPos = g_ViewInv[3].xyz;
-            // In row-major/GLM column-major via DXC check: viewInv * (0,0,0,1)
-            camPos = mul(g_ViewInv, float4(0.0f, 0.0f, 0.0f, 1.0f)).xyz;
+            float3 camPos = mul(g_ViewInv, float4(0.0f, 0.0f, 0.0f, 1.0f)).xyz;
             float3 worldPos = camPos + worldRay * currDist;
 
             float4 prevClip = mul(g_PrevViewProj, float4(worldPos, 1.0f));
@@ -81,9 +81,11 @@ void main(uint3 DTid : SV_DispatchThreadID)
                 float2 prevUV = float2(prevNDC.x * 0.5f + 0.5f, 0.5f - prevNDC.y * 0.5f);
                 if (all(prevUV >= 0.0f) && all(prevUV <= 1.0f))
                 {
-                    float4 prevDN = t_PrevDN.SampleLevel(s_LinearClamp, prevUV, 0.0f);
+                    int2 prevPx = clamp(int2(prevUV * float2(rW, rH)), int2(0, 0), int2(int(rW) - 1, int(rH) - 1));
+                    float4 prevDN = t_PrevDN.Load(int3(prevPx, 0));
                     float3 prevN = OctDecode(prevDN.yz);
-                    float depthRel = abs(prevDN.x - currDist) / max(currDist, 0.25f);
+                    float expectedPrevDist = length(worldPos - g_PrevCamPos.xyz);
+                    float depthRel = abs(prevDN.x - expectedPrevDist) / max(expectedPrevDist, 0.25f);
                     float nDot = dot(prevN, currN);
                     if (prevDN.w > 0.5f && depthRel < 0.08f && nDot > 0.85f)
                     {
@@ -102,8 +104,10 @@ void main(uint3 DTid : SV_DispatchThreadID)
         return;
     }
 
-    // Mode 1: À-Trous 3x3 edge-preserving spatial filter
+    // Mode 1: À-Trous 3x3 edge-preserving spatial filter with grazing-angle depth tolerance
     int stepSize = int(max(g_ResAndMode.w, 1u));
+    float grazing = saturate(abs(dot(currN, -worldRay)));
+    float depthWeightScale = lerp(4.0f, 18.0f, grazing);
     static const float kKernel[3] = { 0.25f, 0.5f, 0.25f };
     float3 accum = float3(0.0f, 0.0f, 0.0f);
     float wSum = 0.0f;
@@ -121,7 +125,7 @@ void main(uint3 DTid : SV_DispatchThreadID)
             float3 sN = OctDecode(sDN.yz);
             float nW = pow(saturate(dot(currN, sN)), 16.0f);
             float dRel = abs(sDN.x - currDist) / max(currDist, 0.25f);
-            float dW = exp(-dRel * 18.0f);
+            float dW = exp(-dRel * depthWeightScale);
             float kW = kKernel[dx + 1] * kKernel[dy + 1];
             float w = kW * nW * dW;
             accum += t_InIrr.Load(int3(spx, 0)).rgb * w;

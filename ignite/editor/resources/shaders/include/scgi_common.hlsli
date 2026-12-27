@@ -10,8 +10,8 @@
 #include "helpers.hlsli"
 #include "sh.hlsli"
 
-#define SCGI_HASH_CAPACITY     65536u
-#define SCGI_MAX_PATCHES       65536u
+#define SCGI_HASH_CAPACITY     131072u
+#define SCGI_MAX_PATCHES       131072u
 #define SCGI_NUM_CASCADES      4u
 #define SCGI_MAX_LIGHT_POOL    8192u
 #define SCGI_MAX_EMISSIVE_TRIS 4096u

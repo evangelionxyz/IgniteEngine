@@ -221,7 +221,7 @@ namespace ignite
     // =====================================================================
     // 5D World-Space Patch Surface Cache GI (Unity URP SCGI Architecture)
     // =====================================================================
-    constexpr uint32_t kSCGIHashCapacity = 65536u;       // 64K hash slots (direct-indexed)
+    constexpr uint32_t kSCGIHashCapacity = 131072u;      // 128K hash slots (direct-indexed)
     constexpr uint32_t kSCGIMaxPatches = kSCGIHashCapacity; // patchIdx == slotIdx (zero freeStack race)
     constexpr uint32_t kSCGINumCascades = 4u;            // 4 nested camera-centered cascades
     constexpr uint32_t kSCGIMaxLightPool = 8192u;        // RIS local-light hit pool capacity

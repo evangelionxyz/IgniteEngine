@@ -45,6 +45,8 @@ static bool TryEvalPatchTrilinear(
     uint cascade,
     uint normalBin,
     float baseCellSize,
+    float minNDot,
+    float maxPlaneMult,
     out float3 outIrr)
 {
     float cellSize = max(baseCellSize, 0.05f) * float(1u << cascade);
@@ -83,11 +85,11 @@ static bool TryEvalPatchTrilinear(
 
                 SCGIPatchMeta m = t_PatchMeta[idx];
                 float3 mn = normalize(dot(m.worldNormal, m.worldNormal) > 1e-6f ? m.worldNormal : N);
-                if (dot(N, mn) < 0.72f)
+                if (dot(N, mn) < minNDot)
                     continue;
 
                 float planeDist = abs(dot(m.worldPos - queryPos, N));
-                if (planeDist > cellSize * 0.85f)
+                if (planeDist > cellSize * maxPlaneMult)
                     continue;
 
                 float w = trilinW * exp(-planeDist / max(cellSize * 0.45f, 1e-3f));
@@ -101,6 +103,37 @@ static bool TryEvalPatchTrilinear(
     {
         outIrr = accum / wSum;
         return true;
+    }
+    outIrr = float3(0.0f, 0.0f, 0.0f);
+    return false;
+}
+
+static bool TryLookupExactPatch(
+    float3 pos,
+    float3 N,
+    uint cascade,
+    uint normalBin,
+    float baseCellSize,
+    out float3 outIrr)
+{
+    float cellSize = max(baseCellSize, 0.05f) * float(1u << cascade);
+    float3 biasedPos = pos + N * (cellSize * 0.02f);
+    int3 cellCoord = int3(floor(biasedPos / cellSize));
+    uint key = SCGI_PackKeyFromCell(cellCoord, cascade, normalBin);
+    uint idx = SCGI_HashLookup(t_HashTable, key);
+    if (idx < SCGI_MAX_PATCHES)
+    {
+        SCGIPatchSHL1 sh = t_PatchSH[idx];
+        if (sh.meta.y > 0.5f)
+        {
+            SCGIPatchMeta m = t_PatchMeta[idx];
+            float3 mn = normalize(dot(m.worldNormal, m.worldNormal) > 1e-6f ? m.worldNormal : N);
+            if (dot(N, mn) >= 0.25f)
+            {
+                outIrr = SCGI_EvalSHL1Raw(sh, N);
+                return true;
+            }
+        }
     }
     outIrr = float3(0.0f, 0.0f, 0.0f);
     return false;
@@ -158,11 +191,22 @@ void main(uint3 DTid : SV_DispatchThreadID)
     }
 
     float3 irr = float3(0.0f, 0.0f, 0.0f);
-    bool found = TryEvalPatchTrilinear(queryPos, N, cascade, normalBin, baseCellSize, irr);
+    bool found = TryEvalPatchTrilinear(queryPos, N, cascade, normalBin, baseCellSize, 0.72f, 0.85f, irr);
+    if (!found && g_SkyParams.w != 0)
+    {
+        found = TryEvalPatchTrilinear(worldPos, N, cascade, normalBin, baseCellSize, 0.70f, 0.90f, irr);
+    }
+    if (!found)
+    {
+        found = TryLookupExactPatch(worldPos, N, cascade, normalBin, baseCellSize, irr);
+    }
+    if (!found)
+    {
+        found = TryEvalPatchTrilinear(worldPos, N, cascade, normalBin, baseCellSize, 0.35f, 1.50f, irr);
+    }
     if (!found && (cascade + 1u) < activeCascades)
     {
-        // Clean cascade fallback before falling back to Sky SH
-        found = TryEvalPatchTrilinear(worldPos, N, cascade + 1u, normalBin, baseCellSize, irr);
+        found = TryEvalPatchTrilinear(worldPos, N, cascade + 1u, normalBin, baseCellSize, 0.50f, 1.25f, irr);
     }
     if (!found && g_SkyParams.z != 0)
     {

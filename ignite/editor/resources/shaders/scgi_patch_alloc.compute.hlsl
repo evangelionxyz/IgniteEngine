@@ -24,10 +24,16 @@ RWStructuredBuffer<uint>                               u_ActiveList  : register(
 RWStructuredBuffer<uint>                               u_ActiveCount : register(u4, space0);
 RWStructuredBuffer<SCGIPatchSHL1>                      u_PatchSH0    : register(u5, space0);
 RWStructuredBuffer<SCGIPatchSHL1>                      u_PatchSH1    : register(u6, space0);
+RWStructuredBuffer<uint>                               u_FreeCounter : register(u7, space0);
 
 [numthreads(8, 8, 1)]
 void main(uint3 DTid : SV_DispatchThreadID)
 {
+    if (DTid.x == 0u && DTid.y == 0u)
+    {
+        u_FreeCounter[0] = 0u;
+    }
+
     uint hW = g_ResAndQuarter.z;
     uint hH = g_ResAndQuarter.w;
     if (DTid.x >= hW || DTid.y >= hH)
@@ -102,6 +108,9 @@ void main(uint3 DTid : SV_DispatchThreadID)
 
         if (prevStamp != stampVal)
         {
+            // Refresh representative position/normal once per frame so patches don't stay stuck on a crevice or leaf pixel.
+            u_PatchMeta[patchIdx].worldPos = worldPos;
+            u_PatchMeta[patchIdx].worldNormal = N;
             u_PatchMeta[patchIdx].lastFrameSeen = frameIdx;
             uint listIdx = 0u;
             InterlockedAdd(u_ActiveCount[0], 1u, listIdx);

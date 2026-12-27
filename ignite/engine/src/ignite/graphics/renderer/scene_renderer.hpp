@@ -448,6 +448,8 @@ namespace ignite
 
         // 5D World-Space Patch SCGI (scene-wide persistent hash cache; updated once per frame)
         Ref<SCGISystem> m_SCGISystem;
+        uint64_t m_SceneLightingHash = 0u;
+        float m_SceneTotalDirectPower = 0.0f;
 
         // Runtime Static (cached by hash) + Dynamic (movable casters) Point & Spot Light shadow cube arrays
         static constexpr uint32_t kMaxLocalShadowPointLights = 8;

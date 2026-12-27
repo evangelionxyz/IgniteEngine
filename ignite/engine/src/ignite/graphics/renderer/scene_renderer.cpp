@@ -502,6 +502,8 @@ namespace ignite
             auto lightView = registry->view<TransformComponent, DirectionalLightComponent>();
             for (entt::entity e : lightView)
             {
+                if (const auto *rc = registry->try_get<RenderingComponent>(e); rc && !rc->visible)
+                    continue;
                 const auto &light = registry->get<DirectionalLightComponent>(e);
                 if (light.cascadeShadow)
                 {
@@ -1187,7 +1189,9 @@ namespace ignite
             // 4b. 5D World-Space Patch SCGI acceleration structure update (once per frame)
             RGTextureHandle scgiDiffuseOutH{};
             const uint32_t scgiSlot = static_cast<uint32_t>(m_TAAFrameIndex % SCGISceneAccel::kFramesInFlight);
-            const SCGIRuntimeParams scgiParams = BuildSCGIRuntimeParams();
+            SCGIRuntimeParams scgiParams = BuildSCGIRuntimeParams();
+            scgiParams.lightingHash = m_SceneLightingHash;
+            scgiParams.totalDirectPower = m_SceneTotalDirectPower;
             if ((scgiActive || scgiDebugActive) && m_ViewsRenderedThisFrame <= 1 && m_Scene && m_Scene->registry)
             {
                 EnsureSCGIResources();
@@ -2144,6 +2148,19 @@ namespace ignite
         m_SceneGPUData.ambient = 0.03f;
         m_SceneGPUData.skyType = 0;
         m_SceneGPUData.enableIBL = 0;
+        auto fnvMixU32 = [](uint64_t &h, uint32_t v)
+        {
+            h ^= static_cast<uint64_t>(v);
+            h *= 1099511628211ull;
+        };
+        auto fnvMixF = [&](uint64_t &h, float v, float scale)
+        {
+            const int32_t q = static_cast<int32_t>(std::lround(v * scale));
+            fnvMixU32(h, static_cast<uint32_t>(q));
+        };
+        uint64_t lightingHash = 14695981039346656037ull;
+        float totalDirectPower = 0.0f;
+
         auto worldEnvView = m_Scene->registry->view<WorldEnvironment>();
         for (entt::entity e : worldEnvView)
         {
@@ -2153,6 +2170,11 @@ namespace ignite
             m_SceneGPUData.ambient = world.ambient;
             m_SceneGPUData.skyType = static_cast<int>(world.skyType);
             m_SceneGPUData.enableIBL = world.enableIBL ? 1 : 0;
+            fnvMixU32(lightingHash, world.enableIBL ? 1u : 0u);
+            fnvMixU32(lightingHash, static_cast<uint32_t>(world.skyType));
+            fnvMixF(lightingHash, world.exposure, 100.0f);
+            if (world.enableIBL)
+                totalDirectPower += 1.0f;
             break;
         }
 
@@ -2180,6 +2202,16 @@ namespace ignite
                 gpu.positionAndRange = glm::vec4(tr.world.translation, clampedRange);
                 gpu.color = glm::vec4(light.color.r, light.color.g, light.color.b, light.intensity);
                 gpu.attenuation = glm::vec4(std::max(light.constantAttenuation, 0.001f), light.linearAttenuation, light.quadraticAttenuation, 0.0f);
+                fnvMixU32(lightingHash, 1u);
+                fnvMixF(lightingHash, tr.world.translation.x, 50.0f);
+                fnvMixF(lightingHash, tr.world.translation.y, 50.0f);
+                fnvMixF(lightingHash, tr.world.translation.z, 50.0f);
+                fnvMixF(lightingHash, clampedRange, 10.0f);
+                fnvMixF(lightingHash, light.color.r, 100.0f);
+                fnvMixF(lightingHash, light.color.g, 100.0f);
+                fnvMixF(lightingHash, light.color.b, 100.0f);
+                fnvMixF(lightingHash, light.intensity, 100.0f);
+                totalDirectPower += std::max(light.intensity, 0.0f);
 
                 if (light.castShadow && nextPointShadowSlot < kMaxLocalShadowPointLights)
                 {
@@ -2235,6 +2267,19 @@ namespace ignite
                 gpu.color = glm::vec4(light.color.r, light.color.g, light.color.b, light.intensity);
                 gpu.attenuation = glm::vec4(std::max(light.constantAttenuation, 0.001f), light.linearAttenuation, light.quadraticAttenuation,
                     glm::cos(glm::radians(light.innerConeAngle)));
+                fnvMixU32(lightingHash, 2u);
+                fnvMixF(lightingHash, tr.world.translation.x, 50.0f);
+                fnvMixF(lightingHash, tr.world.translation.y, 50.0f);
+                fnvMixF(lightingHash, tr.world.translation.z, 50.0f);
+                fnvMixF(lightingHash, forward.x, 100.0f);
+                fnvMixF(lightingHash, forward.y, 100.0f);
+                fnvMixF(lightingHash, forward.z, 100.0f);
+                fnvMixF(lightingHash, clampedRange, 10.0f);
+                fnvMixF(lightingHash, light.color.r, 100.0f);
+                fnvMixF(lightingHash, light.color.g, 100.0f);
+                fnvMixF(lightingHash, light.color.b, 100.0f);
+                fnvMixF(lightingHash, light.intensity, 100.0f);
+                totalDirectPower += std::max(light.intensity, 0.0f);
 
                 if (light.castShadow && nextSpotShadowSlot < kMaxLocalShadowSpotLights)
                 {
@@ -2284,6 +2329,8 @@ namespace ignite
         auto lightView = m_Scene->registry->view<TransformComponent, DirectionalLightComponent>();
         for (entt::entity e : lightView)
         {
+            if (const auto *rc = m_Scene->registry->try_get<RenderingComponent>(e); rc && !rc->visible)
+                continue;
             const TransformComponent &tr = lightView.get<TransformComponent>(e);
             const DirectionalLightComponent &light = lightView.get<DirectionalLightComponent>(e);
 
@@ -2303,9 +2350,21 @@ namespace ignite
             m_SceneGPUData.sungAngles.y = std::asin(glm::clamp(sunDirection.y, -1.0f, 1.0f));
             m_SceneGPUData.sunAngularRadius = glm::radians(light.angularRadius);
             m_SceneGPUData.sunDirection = glm::vec4(sunDirection, 0.0f);
+            fnvMixU32(lightingHash, 3u);
+            fnvMixF(lightingHash, sunDirection.x, 100.0f);
+            fnvMixF(lightingHash, sunDirection.y, 100.0f);
+            fnvMixF(lightingHash, sunDirection.z, 100.0f);
+            fnvMixF(lightingHash, light.color.r, 100.0f);
+            fnvMixF(lightingHash, light.color.g, 100.0f);
+            fnvMixF(lightingHash, light.color.b, 100.0f);
+            fnvMixF(lightingHash, light.intensity, 100.0f);
+            totalDirectPower += std::max(light.intensity, 0.0f);
 
             break;
         }
+
+        m_SceneLightingHash = lightingHash;
+        m_SceneTotalDirectPower = totalDirectPower;
 
         m_FramePacket.sunDirection = sunDirection;
         m_FramePacket.shadowDistance = shadowDist;

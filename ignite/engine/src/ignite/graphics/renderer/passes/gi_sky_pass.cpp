@@ -580,8 +580,8 @@ namespace ignite
         p.activeCascades = std::clamp(sceneRenderSettings.scgiActiveCascades, 2u, kSCGINumCascades);
         p.raysPerPatch = std::clamp(sceneRenderSettings.scgiRaysPerPatch, 1u, 16u);
         p.warmUpMultiplier = std::clamp(sceneRenderSettings.scgiWarmUpMultiplier, 1u, 4u);
-        p.defragBudget = 2048u;
-        p.evictionFrames = 60u;
+        p.defragBudget = 4096u;
+        p.evictionFrames = 180u;
         p.traceBackend = std::clamp(sceneRenderSettings.scgiTraceBackend, 0, 2);
         p.enableRIS = sceneRenderSettings.scgiEnableRIS;
         p.enableEmissiveMIS = sceneRenderSettings.scgiEnableEmissiveMIS;

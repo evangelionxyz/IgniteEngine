@@ -147,6 +147,27 @@ static bool SCGI_RayTriangle(float3 ro, float3 rd, float3 v0, float3 v1, float3 
     return true;
 }
 
+static bool SCGI_AlphaTestCandidate(uint instIdx, uint primIdx, float2 bary)
+{
+    SCGIMeshInstanceGPU inst = t_Instances[instIdx];
+    if ((inst.materialFlags & SCGI_MAT_FLAG_ALPHA_CUTOUT) == 0u || inst.albedoTexIndex < 0)
+        return true;
+
+    uint i0 = t_Indices[inst.indexOffset + primIdx * 3u + 0u];
+    uint i1 = t_Indices[inst.indexOffset + primIdx * 3u + 1u];
+    uint i2 = t_Indices[inst.indexOffset + primIdx * 3u + 2u];
+    SCGIVertex v0 = t_Vertices[inst.vertexOffset + i0];
+    SCGIVertex v1 = t_Vertices[inst.vertexOffset + i1];
+    SCGIVertex v2 = t_Vertices[inst.vertexOffset + i2];
+    float w0 = 1.0f - bary.x - bary.y;
+    float2 uv = float2(v0.u, v0.v) * w0 + float2(v1.u, v1.v) * bary.x + float2(v2.u, v2.v) * bary.y;
+
+    Texture2D<float4> tex = ResourceDescriptorHeap[NonUniformResourceIndex(SafeBindlessIndex(inst.albedoTexIndex))];
+    float alpha = tex.SampleLevel(s_LinearClamp, frac(uv), 0.0f).a;
+    float cutoff = (inst.baseColorFactor.a > 0.0f) ? inst.baseColorFactor.a : 0.5f;
+    return alpha >= cutoff;
+}
+
 static void SCGI_ShadeHitSurface(
     uint instIdx,
     uint primIdx,
@@ -174,14 +195,17 @@ static void SCGI_ShadeHitSurface(
     float3 worldNRaw = mul((float3x3)transpose(inst.invWorldMatrix), localN);
     float worldNLenSq = dot(worldNRaw, worldNRaw);
     float3 worldN = (worldNLenSq > 1e-12f) ? (worldNRaw * rsqrt(worldNLenSq)) : float3(0.0f, 1.0f, 0.0f);
+    bool hitBackface = (dot(worldN, rd) > 0.0f)
+        && ((inst.materialFlags & (SCGI_MAT_FLAG_DOUBLE_SIDED | SCGI_MAT_FLAG_ALPHA_CUTOUT)) == 0u);
     if (dot(worldN, rd) > 0.0f)
         worldN = -worldN;
 
     float3 albedo = inst.baseColorFactor.rgb;
     if (inst.albedoTexIndex >= 0)
     {
-        Texture2D<float4> tex = ResourceDescriptorHeap[SafeBindlessIndex(inst.albedoTexIndex)];
-        albedo *= SRGBToLinear(tex.SampleLevel(s_LinearClamp, frac(uv), 3.0f).rgb);
+        Texture2D<float4> tex = ResourceDescriptorHeap[NonUniformResourceIndex(SafeBindlessIndex(inst.albedoTexIndex))];
+        float albedoMip = ((inst.materialFlags & SCGI_MAT_FLAG_ALPHA_CUTOUT) != 0u) ? 0.0f : 2.0f;
+        albedo *= SRGBToLinear(tex.SampleLevel(s_LinearClamp, frac(uv), albedoMip).rgb);
     }
 
     float3 emissive = float3(0.0f, 0.0f, 0.0f);
@@ -190,8 +214,8 @@ static void SCGI_ShadeHitSurface(
         emissive = inst.emissiveAndLum.rgb * inst.emissiveAndLum.w;
         if (inst.emissiveTexIndex >= 0)
         {
-            Texture2D<float4> etex = ResourceDescriptorHeap[SafeBindlessIndex(inst.emissiveTexIndex)];
-            emissive *= SRGBToLinear(etex.SampleLevel(s_LinearClamp, frac(uv), 3.0f).rgb);
+            Texture2D<float4> etex = ResourceDescriptorHeap[NonUniformResourceIndex(SafeBindlessIndex(inst.emissiveTexIndex))];
+            emissive *= SRGBToLinear(etex.SampleLevel(s_LinearClamp, frac(uv), 2.0f).rgb);
         }
     }
 
@@ -203,7 +227,7 @@ static void SCGI_ShadeHitSurface(
     hit.emission = max(emissive, 0.0f);
     hit.instanceIndex = instIdx;
     hit.isTerrain = false;
-    hit.isFrontFace = isFrontFace;
+    hit.isFrontFace = !hitBackface;
 }
 
 static SCGIRayHit SCGI_TraceScene(
@@ -235,10 +259,18 @@ static SCGIRayHit SCGI_TraceScene(
         ray.TMin = tMin;
         ray.TMax = tMax;
 
-        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
         q.TraceRayInline(t_TLAS, RAY_FLAG_NONE, 0xFFu, ray);
         while (q.Proceed())
         {
+            if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+            {
+                uint candInst = q.CandidateInstanceID();
+                if (candInst < instanceCount && SCGI_AlphaTestCandidate(candInst, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+                {
+                    q.CommitNonOpaqueTriangleHit();
+                }
+            }
         }
         if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
         {
@@ -314,10 +346,14 @@ static SCGIRayHit SCGI_TraceScene(
                             float2 bary;
                             if (SCGI_RayTriangle(roL, rdL, v0, v1, v2, tMin, best.t, hitT, bary))
                             {
-                                best.t = hitT;
-                                bestInst = instIdx;
-                                bestPrim = primIdx;
-                                bestBary = bary;
+                                if ((inst.materialFlags & SCGI_MAT_FLAG_ALPHA_CUTOUT) == 0u
+                                    || SCGI_AlphaTestCandidate(instIdx, primIdx, bary))
+                                {
+                                    best.t = hitT;
+                                    bestInst = instIdx;
+                                    bestPrim = primIdx;
+                                    bestBary = bary;
+                                }
                             }
                         }
                     }
@@ -370,10 +406,18 @@ static bool SCGI_TraceAnyHit(
         ray.TMin = tMin;
         ray.TMax = tMax;
 
-        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
         q.TraceRayInline(t_TLAS, RAY_FLAG_NONE, 0xFFu, ray);
         while (q.Proceed())
         {
+            if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+            {
+                uint candInst = q.CandidateInstanceID();
+                if (candInst < instanceCount && SCGI_AlphaTestCandidate(candInst, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+                {
+                    q.CommitNonOpaqueTriangleHit();
+                }
+            }
         }
         if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
             return true;

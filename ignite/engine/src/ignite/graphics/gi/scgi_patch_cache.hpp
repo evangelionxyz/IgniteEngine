@@ -32,7 +32,8 @@ namespace ignite
 
         void Initialize();
         void Shutdown();
-        void RequestClear() { m_NeedsClear = true; m_DefragCursor = 0u; }
+        void RequestClear() { m_NeedsClear = true; m_NeedsSHClear = false; m_DefragCursor = 0u; }
+        void RequestClearSH() { m_NeedsSHClear = true; }
 
         void ClearIfNeeded(nri::CommandBuffer *cmd);
 
@@ -55,8 +56,8 @@ namespace ignite
             uint32_t frameIndex,
             float baseHalfExtent,
             uint32_t activeCascades,
-            uint32_t defragBudget = 2048u,
-            uint32_t evictionFrames = 60u);
+            uint32_t defragBudget = 16384u,
+            uint32_t evictionFrames = 20u);
 
         void SwapSHPingPong() { m_CurrSHIndex ^= 1u; }
         uint32_t GetCurrSHIndex() const { return m_CurrSHIndex; }
@@ -129,10 +130,11 @@ namespace ignite
         void DestroyBuffer(GPUBuffer &b);
         void EnsurePipelines();
 
-        static constexpr uint32_t kCBSlots = 4u;
+        static constexpr uint32_t kCBSlots = 8u; // >= ISceneRenderer::m_CommandBufferSlots (6)
 
         bool m_Initialized = false;
         bool m_NeedsClear = true;
+        bool m_NeedsSHClear = false;
         uint32_t m_CurrSHIndex = 0u;
         uint32_t m_DefragCursor = 0u;
         uint32_t m_CBSlot = 0u;

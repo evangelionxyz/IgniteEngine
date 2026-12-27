@@ -5,7 +5,7 @@
 
 cbuffer PatchClearCB : register(b0, space0)
 {
-    uint4 g_Counts; // x = hashCap, y = maxPatches, z = fullClear (0 or 1), w = 0
+    uint4 g_Counts; // x = hashCap, y = maxPatches, z = clearMode (0 = activeCount, 1 = full, 2 = SH-only), w = 0
 };
 
 RWStructuredBuffer<SCGIPatchHashSlot> u_HashTable   : register(u0, space0);
@@ -22,7 +22,8 @@ RWStructuredBuffer<SCGIPatchSHL1>     u_PatchSHRaw  : register(u8, space0);
 void main(uint3 DTid : SV_DispatchThreadID)
 {
     uint idx = DTid.x;
-    if (g_Counts.z == 0u)
+    uint clearMode = g_Counts.z;
+    if (clearMode == 0u)
     {
         if (idx == 0u)
             u_ActiveCount[0] = 0u;
@@ -31,6 +32,29 @@ void main(uint3 DTid : SV_DispatchThreadID)
 
     uint hashCap = g_Counts.x;
     uint maxPatches = g_Counts.y;
+
+    if (clearMode == 2u)
+    {
+        // SH-only clear: keep HashTable, PatchMeta pos/normal/lastFrameSeen, and ActiveStamp intact
+        if (idx < maxPatches)
+        {
+            SCGIPatchSHL1 z;
+            z.cR = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            z.cG = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            z.cB = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            z.meta = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            u_PatchSH0[idx] = z;
+            u_PatchSH1[idx] = z;
+            u_PatchSHRaw[idx] = z;
+            u_PatchMeta[idx].sampleCount = 0u;
+        }
+        if (idx == 0u)
+        {
+            u_ActiveCount[0] = 0u;
+            u_FreeCounter[0] = 0u;
+        }
+        return;
+    }
 
     if (idx < hashCap)
     {
@@ -51,7 +75,7 @@ void main(uint3 DTid : SV_DispatchThreadID)
         m.sampleCount = 0u;
         u_PatchMeta[idx] = m;
         u_ActiveStamp[idx] = 0u;
-        u_FreeStack[idx] = maxPatches - 1u - idx;
+        u_FreeStack[idx] = 0u;
 
         SCGIPatchSHL1 z;
         z.cR = float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -65,7 +89,7 @@ void main(uint3 DTid : SV_DispatchThreadID)
 
     if (idx == 0u)
     {
-        u_FreeCounter[0] = maxPatches;
+        u_FreeCounter[0] = 0u;
         u_ActiveCount[0] = 0u;
     }
 }

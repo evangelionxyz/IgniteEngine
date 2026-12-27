@@ -58,6 +58,8 @@ void main(uint3 DTid : SV_DispatchThreadID)
     if (dot(N, camPos - worldPos) < 0.0f)
         N = -N;
     float linearDist = length(worldPos - camPos);
+    float grazing = saturate(abs(dot(N, normalize(camPos - worldPos))));
+    float depthScale = lerp(5.0f, 16.0f, grazing);
 
     float2 rCoord = uv * float2(rW, rH) - 0.5f;
     int2 base = int2(floor(rCoord));
@@ -81,7 +83,7 @@ void main(uint3 DTid : SV_DispatchThreadID)
             float bilW = ((dx == 0) ? (1.0f - f.x) : f.x) * ((dy == 0) ? (1.0f - f.y) : f.y);
             float nW = pow(saturate(dot(N, sN)), 12.0f);
             float dRel = abs(sDN.x - linearDist) / max(linearDist, 0.25f);
-            float dW = exp(-dRel * 16.0f);
+            float dW = exp(-dRel * depthScale);
             float w = bilW * nW * dW;
             accum += t_ResolveIrr.Load(int3(spx, 0)).rgb * w;
             wSum += w;

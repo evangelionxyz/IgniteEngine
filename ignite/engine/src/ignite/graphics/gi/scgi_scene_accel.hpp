@@ -27,7 +27,7 @@ namespace ignite
     class IGN_API SCGISceneAccel
     {
     public:
-        static constexpr uint32_t kFramesInFlight = 3u;
+        static constexpr uint32_t kFramesInFlight = 6u; // matches ISceneRenderer::m_CommandBufferSlots
 
         SCGISceneAccel() = default;
         ~SCGISceneAccel();

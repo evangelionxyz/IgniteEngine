@@ -82,6 +82,7 @@ namespace ignite
 
         m_Initialized = (m_HashTable.buf && m_PatchMeta.buf && m_PatchSH[0].buf && m_PatchSH[1].buf);
         m_NeedsClear = true;
+        m_NeedsSHClear = false;
         m_DefragCursor = 0u;
         m_CurrSHIndex = 0u;
     }
@@ -180,7 +181,8 @@ namespace ignite
                 .AddItem(BindingLayoutItem::StructuredBufferUAV(3)) // ActiveList
                 .AddItem(BindingLayoutItem::StructuredBufferUAV(4)) // ActiveCount
                 .AddItem(BindingLayoutItem::StructuredBufferUAV(5)) // PatchSH0
-                .AddItem(BindingLayoutItem::StructuredBufferUAV(6)); // PatchSH1
+                .AddItem(BindingLayoutItem::StructuredBufferUAV(6)) // PatchSH1
+                .AddItem(BindingLayoutItem::StructuredBufferUAV(7)); // FreeCounter (bounce queue reset)
             m_AllocPL = m_AllocLayout.CreatePipelineLayout(nri::StageBits::COMPUTE_SHADER, device);
         }
         if (!m_DefragPL)
@@ -194,7 +196,10 @@ namespace ignite
                 .AddItem(BindingLayoutItem::StructuredBufferUAV(2)) // FreeStack
                 .AddItem(BindingLayoutItem::StructuredBufferUAV(3)) // FreeCounter
                 .AddItem(BindingLayoutItem::StructuredBufferUAV(4)) // PatchSH0
-                .AddItem(BindingLayoutItem::StructuredBufferUAV(5)); // PatchSH1
+                .AddItem(BindingLayoutItem::StructuredBufferUAV(5)) // PatchSH1
+                .AddItem(BindingLayoutItem::StructuredBufferUAV(6)) // ActiveStamp
+                .AddItem(BindingLayoutItem::StructuredBufferUAV(7)) // ActiveList
+                .AddItem(BindingLayoutItem::StructuredBufferUAV(8)); // ActiveCount
             m_DefragPL = m_DefragLayout.CreatePipelineLayout(nri::StageBits::COMPUTE_SHADER, device);
         }
 
@@ -223,11 +228,12 @@ namespace ignite
 
         const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
         m_CBSlot = (m_CBSlot + 1u) % kCBSlots;
-        const bool fullClear = m_NeedsClear;
+        const uint32_t clearMode = m_NeedsClear ? 1u : (m_NeedsSHClear ? 2u : 0u);
+        const bool isBulkClear = (clearMode != 0u);
 
-        Ref<ConstantBuffer> &cbObj = fullClear ? m_ClearCBs[m_CBSlot] : m_ClearActiveOnlyCBs[m_CBSlot];
+        Ref<ConstantBuffer> &cbObj = isBulkClear ? m_ClearCBs[m_CBSlot] : m_ClearActiveOnlyCBs[m_CBSlot];
         ClearCB cb{};
-        cb.counts = glm::uvec4(kSCGIHashCapacity, kSCGIMaxPatches, fullClear ? 1u : 0u, 0u);
+        cb.counts = glm::uvec4(kSCGIHashCapacity, kSCGIMaxPatches, clearMode, 0u);
         cbObj->SetData(&cb, sizeof(cb));
 
         BindingSetDesc bsDesc;
@@ -242,7 +248,8 @@ namespace ignite
         bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(7, m_PatchSH[1].uav));
         bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(8, m_PatchSHRaw.uav));
 
-        Ref<BindingSet> bs = BindingCache::GetOrCreateBindingSet(bsDesc, m_ClearPL, 0, fullClear ? "SCGI PatchFullClear" : "SCGI PatchResetCount");
+        Ref<BindingSet> bs = BindingCache::GetOrCreateBindingSet(bsDesc, m_ClearPL, 0,
+            clearMode == 1u ? "SCGI PatchFullClear" : (clearMode == 2u ? "SCGI PatchSHClear" : "SCGI PatchResetCount"));
         if (bs && bs->GetHandle())
         {
             // Explicit barrier so Frame N+1 clears don't WAR-hazard against Frame N SRV reads (e.g., ScreenResolve / DebugView)
@@ -265,9 +272,9 @@ namespace ignite
             nri.CmdSetPipeline(*cmd, *m_ClearPipe);
             nri::SetDescriptorSetDesc s0 = { 0, bs->GetHandle(), nri::BindPoint::COMPUTE };
             nri.CmdSetDescriptorSet(*cmd, s0);
-            nri.CmdDispatch(*cmd, { fullClear ? ((kSCGIHashCapacity + 63u) / 64u) : 1u, 1u, 1u });
+            nri.CmdDispatch(*cmd, { isBulkClear ? ((kSCGIHashCapacity + 63u) / 64u) : 1u, 1u, 1u });
 
-            // Explicit UAV->UAV barrier before DispatchAlloc
+            // Explicit UAV->UAV barrier before DispatchDefrag / DispatchAlloc
             nri::BufferBarrierDesc bbs[9]{};
             nri::Buffer *bufs[9] = { m_HashTable.buf, m_PatchMeta.buf, m_ActiveStamp.buf, m_FreeStack.buf, m_FreeCounter.buf, m_ActiveCount.buf, m_PatchSH[0].buf, m_PatchSH[1].buf, m_PatchSHRaw.buf };
             for (int i = 0; i < 9; ++i)
@@ -283,6 +290,7 @@ namespace ignite
         }
 
         m_NeedsClear = false;
+        m_NeedsSHClear = false;
     }
 
     void SCGIPatchCache::DispatchAlloc(
@@ -331,6 +339,7 @@ namespace ignite
         bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(4, m_ActiveCount.uav));
         bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(5, m_PatchSH[0].uav));
         bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(6, m_PatchSH[1].uav));
+        bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(7, m_FreeCounter.uav));
 
         const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
         Ref<BindingSet> bs = BindingCache::GetOrCreateBindingSet(bsDesc, m_AllocPL, 0, "SCGI PatchAlloc");
@@ -342,18 +351,18 @@ namespace ignite
             nri.CmdSetDescriptorSet(*cmd, s0);
             nri.CmdDispatch(*cmd, { (qW + 7u) / 8u, (qH + 7u) / 8u, 1u });
 
-            // Barrier so Defrag / Trace see all allocated patches and active list
-            nri::BufferBarrierDesc bbs[5]{};
-            nri::Buffer *bufs[5] = { m_HashTable.buf, m_PatchMeta.buf, m_FreeStack.buf, m_FreeCounter.buf, m_ActiveCount.buf };
-            for (int i = 0; i < 5; ++i)
+            // Barrier so Trace sees all allocated patches, active list, and defragged table
+            nri::BufferBarrierDesc bbs[8]{};
+            nri::Buffer *bufs[8] = { m_HashTable.buf, m_PatchMeta.buf, m_ActiveList.buf, m_ActiveCount.buf, m_PatchSH[0].buf, m_PatchSH[1].buf, m_FreeStack.buf, m_FreeCounter.buf };
+            for (int i = 0; i < 8; ++i)
             {
                 bbs[i].buffer = bufs[i];
                 bbs[i].before = { nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
-                bbs[i].after = { nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
+                bbs[i].after = { nri::AccessBits::SHADER_RESOURCE | nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
             }
             nri::BarrierDesc bd{};
             bd.buffers = bbs;
-            bd.bufferNum = 5u;
+            bd.bufferNum = 8u;
             nri.CmdBarrier(*cmd, bd);
         }
     }
@@ -391,6 +400,9 @@ namespace ignite
         bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(3, m_FreeCounter.uav));
         bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(4, m_PatchSH[0].uav));
         bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(5, m_PatchSH[1].uav));
+        bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(6, m_ActiveStamp.uav));
+        bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(7, m_ActiveList.uav));
+        bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(8, m_ActiveCount.uav));
 
         const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
         Ref<BindingSet> bs = BindingCache::GetOrCreateBindingSet(bsDesc, m_DefragPL, 0, "SCGI PatchDefrag");
@@ -402,18 +414,21 @@ namespace ignite
             nri.CmdSetDescriptorSet(*cmd, s0);
             nri.CmdDispatch(*cmd, { (count + 63u) / 64u, 1u, 1u });
 
-            // Transition HashTable, ActiveList, ActiveCount, PatchMeta, PatchSH for Trace SRV reads
-            nri::BufferBarrierDesc bbs[7]{};
-            nri::Buffer *bufs[7] = { m_HashTable.buf, m_PatchMeta.buf, m_ActiveList.buf, m_ActiveCount.buf, m_PatchSH[0].buf, m_PatchSH[1].buf, m_FreeCounter.buf };
-            for (int i = 0; i < 7; ++i)
+            // UAV->UAV barrier so DispatchAlloc immediately sees reclaimed slots & drained bounce patches
+            nri::BufferBarrierDesc bbs[8]{};
+            nri::Buffer *bufs[8] = {
+                m_HashTable.buf, m_PatchMeta.buf, m_PatchSH[0].buf, m_PatchSH[1].buf,
+                m_ActiveStamp.buf, m_ActiveList.buf, m_ActiveCount.buf, m_FreeCounter.buf
+            };
+            for (int i = 0; i < 8; ++i)
             {
                 bbs[i].buffer = bufs[i];
                 bbs[i].before = { nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
-                bbs[i].after = { nri::AccessBits::SHADER_RESOURCE | nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
+                bbs[i].after = { nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
             }
             nri::BarrierDesc bd{};
             bd.buffers = bbs;
-            bd.bufferNum = 7u;
+            bd.bufferNum = 8u;
             nri.CmdBarrier(*cmd, bd);
         }
     }

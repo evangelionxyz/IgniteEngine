@@ -9,7 +9,7 @@
 #include "scgi_common.hlsli"
 
 #define SCGI_HASH_MASK      (SCGI_HASH_CAPACITY - 1u)
-#define SCGI_MAX_PROBES     32u
+#define SCGI_MAX_PROBES     64u
 #define SCGI_KEY_EMPTY      0u
 #define SCGI_KEY_TOMBSTONE  0xFFFFFFFFu
 
@@ -189,16 +189,32 @@ static uint SCGI_HashFindOrInsert(
 
     if (!done && firstTombstone != SCGI_INVALID_INDEX)
     {
-        uint prev = 0u;
-        InterlockedCompareExchange(table[firstTombstone].keyLo, SCGI_KEY_TOMBSTONE, key, prev);
-        if (prev == SCGI_KEY_TOMBSTONE)
+        [loop]
+        for (uint j = 0u; j < SCGI_MAX_PROBES && !done; ++j)
         {
-            outInserted = true;
-            result = firstTombstone;
-        }
-        else if (prev == key)
-        {
-            result = firstTombstone;
+            uint s = (firstTombstone + j) & SCGI_HASH_MASK;
+            uint cur = table[s].keyLo;
+            if (cur == key)
+            {
+                result = s;
+                done = true;
+            }
+            else if (cur == SCGI_KEY_TOMBSTONE || cur == SCGI_KEY_EMPTY)
+            {
+                uint prev = 0u;
+                InterlockedCompareExchange(table[s].keyLo, cur, key, prev);
+                if (prev == cur)
+                {
+                    outInserted = true;
+                    result = s;
+                    done = true;
+                }
+                else if (prev == key)
+                {
+                    result = s;
+                    done = true;
+                }
+            }
         }
     }
     return result;

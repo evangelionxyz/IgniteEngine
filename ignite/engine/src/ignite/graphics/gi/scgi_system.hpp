@@ -39,9 +39,11 @@ namespace ignite
         uint32_t activeCascades = 4u;     // 2..4
         uint32_t raysPerPatch = 4u;       // 1..16
         uint32_t warmUpMultiplier = 4u;   // 1..4
-        uint32_t defragBudget = 2048u;
-        uint32_t evictionFrames = 60u;
+        uint32_t defragBudget = 16384u;
+        uint32_t evictionFrames = 20u;
         int32_t traceBackend = 0;         // 0 = Auto, 1 = RayQuery, 2 = Compute HLBVH
+        uint64_t lightingHash = 0u;
+        float totalDirectPower = 0.0f;
         bool enableRIS = true;
         bool enableEmissiveMIS = true;
         bool bouncePatchAlloc = true;
@@ -80,6 +82,8 @@ namespace ignite
         float lastIntegrateScale = 1.0f;
         bool lastHalfRes = false;
         uint32_t historyPingPong = 0u;
+        uint32_t finalResolveSlot = 0u;
+        glm::vec3 prevCameraPos{ 0.0f };
         bool historyValid = false;
         bool layoutsInitialized = false;
         bool initialized = false;
@@ -241,6 +245,7 @@ namespace ignite
             glm::mat4 prevViewProj{ 1.0f };
             glm::mat4 viewInv{ 1.0f };
             glm::mat4 projInv{ 1.0f };
+            glm::vec4 prevCamPos{ 0.0f };
             glm::uvec4 resAndMode{ 1u }; // xy=resolveW/H, z=mode(0=temporal,1=atrous), w=stepSize
             glm::vec4 temporalParams{ 0.15f, 0.0f, 0.0f, 0.0f }; // x=alpha, y=historyValid, zw=invRes
         };
@@ -267,9 +272,15 @@ namespace ignite
         void EnsurePipelines();
         void DestroyPipelines();
         void EnsurePoolBuffers();
+        void UpdateLightingChangeState(const SCGIRuntimeParams &params);
 
         bool m_Initialized = false;
         bool m_LastUsedRayQuery = false;
+        uint64_t m_LastLightingHash = 0u;
+        float m_LastTotalDirectPower = -1.0f;
+        float m_LastTotalLightingPower = -1.0f;
+        uint32_t m_ZeroBounceFrames = 0u;
+        uint32_t m_LightingAdaptFrames = 0u;
 
         SCGISceneAccel m_SceneAccel;
         SCGIPatchCache m_PatchCache;
@@ -319,14 +330,14 @@ namespace ignite
         Ref<Shader> m_ScreenUpsampleShader;
         Ref<Shader> m_DebugViewRTShader, m_DebugViewBVHShader;
 
-        static constexpr uint32_t kCBSlots = 4u;
+        static constexpr uint32_t kCBSlots = 8u; // >= ISceneRenderer::m_CommandBufferSlots (6)
         uint32_t m_CBSlot = 0u;
 
         std::array<Ref<ConstantBuffer>, kCBSlots> m_LightPoolCBs{};
         std::array<std::array<Ref<ConstantBuffer>, kMaxBounceIters>, kCBSlots> m_PatchTraceCBs{};
-        std::array<std::array<Ref<ConstantBuffer>, kMaxBounceIters>, kCBSlots> m_PatchFilterCBs{};
+        std::array<std::array<Ref<ConstantBuffer>, kMaxBounceIters * 3u>, kCBSlots> m_PatchFilterCBs{};
         std::array<Ref<ConstantBuffer>, kCBSlots> m_ScreenResolveCBs{};
-        std::array<std::array<Ref<ConstantBuffer>, 4>, kCBSlots> m_ScreenDenoiseCBs{}; // temporal + atrous1 + atrous2 + atrous4
+        std::array<std::array<Ref<ConstantBuffer>, 5>, kCBSlots> m_ScreenDenoiseCBs{}; // temporal + atrous1 + atrous2 + atrous4 + atrous8
         std::array<Ref<ConstantBuffer>, kCBSlots> m_ScreenUpsampleCBs{};
         std::array<Ref<ConstantBuffer>, kCBSlots> m_DebugViewCBs{};
     };

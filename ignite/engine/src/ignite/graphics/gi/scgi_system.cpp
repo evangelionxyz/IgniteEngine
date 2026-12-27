@@ -160,6 +160,7 @@ namespace ignite
             BindlessSystem::FlushPendingWrites();
 
         historyPingPong = 0u;
+        finalResolveSlot = 0u;
         historyValid = false;
         layoutsInitialized = false;
         initialized = (diffuseOutput != nullptr && quarterIrradiance[0] != nullptr);
@@ -189,6 +190,37 @@ namespace ignite
     {
         m_PatchCache.RequestClear();
         m_SceneAccel.ClearMeshCache();
+        m_LastLightingHash = 0u;
+        m_LastTotalDirectPower = -1.0f;
+        m_LastTotalLightingPower = -1.0f;
+        m_ZeroBounceFrames = 0u;
+        m_LightingAdaptFrames = 0u;
+    }
+
+    void SCGISystem::UpdateLightingChangeState(const SCGIRuntimeParams &params)
+    {
+        const float emissivePower = m_SceneAccel.GetEmissiveTotalPower();
+        const float totalPower = params.totalDirectPower + emissivePower;
+        const uint64_t sig = params.lightingHash
+            ^ (static_cast<uint64_t>(std::round(emissivePower * 100.0f)) * 0x9E3779B97F4A7C15ull);
+        if (m_LastTotalLightingPower >= 0.0f)
+        {
+            const bool directTurnedOff = (params.totalDirectPower <= 1e-4f && m_LastTotalDirectPower > 1e-4f);
+            const bool majorDrop = (totalPower < m_LastTotalLightingPower * 0.35f);
+            if (directTurnedOff || majorDrop)
+            {
+                m_PatchCache.RequestClearSH();
+                m_ZeroBounceFrames = 2u;
+                m_LightingAdaptFrames = 6u;
+            }
+            else if (sig != m_LastLightingHash)
+            {
+                m_LightingAdaptFrames = 12u;
+            }
+        }
+        m_LastLightingHash = sig;
+        m_LastTotalDirectPower = params.totalDirectPower;
+        m_LastTotalLightingPower = totalPower;
     }
 
     bool SCGISystem::UseRayQuery(int32_t traceBackendPref) const
@@ -333,10 +365,13 @@ namespace ignite
             for (uint32_t i = 0; i < kMaxBounceIters; ++i)
             {
                 if (!m_PatchTraceCBs[s][i]) m_PatchTraceCBs[s][i] = ConstantBuffer::Create(sizeof(PatchTraceCB), true, 1, "[SCGI PatchTraceCB]");
+            }
+            for (uint32_t i = 0; i < kMaxBounceIters * 3u; ++i)
+            {
                 if (!m_PatchFilterCBs[s][i]) m_PatchFilterCBs[s][i] = ConstantBuffer::Create(sizeof(PatchFilterCB), true, 1, "[SCGI PatchFilterCB]");
             }
             if (!m_ScreenResolveCBs[s]) m_ScreenResolveCBs[s] = ConstantBuffer::Create(sizeof(ScreenResolveCB), true, 1, "[SCGI ScreenResolveCB]");
-            for (uint32_t i = 0; i < 4; ++i)
+            for (uint32_t i = 0; i < 5; ++i)
             {
                 if (!m_ScreenDenoiseCBs[s][i]) m_ScreenDenoiseCBs[s][i] = ConstantBuffer::Create(sizeof(ScreenDenoiseCB), true, 1, "[SCGI ScreenDenoiseCB]");
             }
@@ -563,11 +598,12 @@ namespace ignite
         IGN_PROFILE_FUNCTION();
         if (!cmd || !m_Initialized || !camera)
             return;
+        UpdateLightingChangeState(params);
         m_PatchCache.ClearIfNeeded(cmd);
-        m_PatchCache.DispatchAlloc(cmd, depthTex, normalTex, camera, projection, fullWidth, fullHeight,
-            static_cast<uint32_t>(frameIndex), params.baseHalfExtent, params.baseCellSize, params.activeCascades);
         m_PatchCache.DispatchDefrag(cmd, camera->position, static_cast<uint32_t>(frameIndex),
             params.baseHalfExtent, params.activeCascades, params.defragBudget, params.evictionFrames);
+        m_PatchCache.DispatchAlloc(cmd, depthTex, normalTex, camera, projection, fullWidth, fullHeight,
+            static_cast<uint32_t>(frameIndex), params.baseHalfExtent, params.baseCellSize, params.activeCascades);
     }
 
     void SCGISystem::DispatchLightHitPool(
@@ -683,8 +719,11 @@ namespace ignite
 
         for (uint32_t iter = 0u; iter < numIters; ++iter)
         {
-            const uint32_t prevSHIdx = m_PatchCache.GetPrevSHIndex();
-            const uint32_t currSHIdx = m_PatchCache.GetCurrSHIndex();
+            // Canonical non-ping-pong slots:
+            //   PatchSH[0] = persistent temporal EMA SH
+            //   PatchSH[1] = persistent filtered SH (read by PatchTrace prev-bounce, ScreenResolve, DebugView)
+            constexpr uint32_t kTemporalSHIdx = 0u;
+            constexpr uint32_t kFilteredSHIdx = 1u;
             const uint32_t raysThisIter = (iter == 0u) ? std::clamp(params.raysPerPatch, 1u, 16u) : std::max(2u, params.raysPerPatch / 2u);
             const uint32_t warmUpThisIter = (iter == 0u) ? std::clamp(params.warmUpMultiplier, 1u, 4u) : 1u;
 
@@ -733,11 +772,12 @@ namespace ignite
                     (sceneData.enableIBL != 0 && (giData.skyPrefilterCubeIndex >= 0 || giData.skySH[0].w > 0.5f)) ? 1 : 0,
                     hasCSM ? 1 : 0);
                 cb.camPosAndHalfExtent = glm::vec4(cameraPos, std::max(params.baseHalfExtent, 1.0f));
+                const float bounceScale = (m_ZeroBounceFrames > 0u) ? 0.0f : ((iter == 0u) ? 1.0f : 0.85f);
                 cb.cellAndPower = glm::vec4(
                     std::max(params.baseCellSize, 0.05f),
                     maxTraceDist,
                     m_SceneAccel.GetEmissiveTotalPower(),
-                    (iter == 0u) ? 1.0f : 0.85f);
+                    bounceScale);
                 cb.rayCounts = glm::uvec4(raysThisIter, warmUpThisIter, 8u, static_cast<uint32_t>(frameIndex) + iter * 997u);
                 cb.sceneCounts = glm::uvec4(
                     m_SceneAccel.GetInstanceCount(),
@@ -762,7 +802,7 @@ namespace ignite
                 bsDesc.AddItem(BindingSetItem::TextureSRV(6, csmSRV));
                 bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(7, m_PatchCache.GetActiveListSRV()));
                 bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(8, m_PatchCache.GetActiveCountSRV()));
-                bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(9, m_PatchCache.GetPatchSHSRV(prevSHIdx)));
+                bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(9, m_PatchCache.GetPatchSHSRV(kFilteredSHIdx)));
                 bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(10, m_LightHitPoolSRV));
                 bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(11, m_LightHitCountSRV));
                 bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(12, m_SceneAccel.GetEmissiveTriSRV(frameSlot)));
@@ -807,49 +847,106 @@ namespace ignite
                 nri.CmdBarrier(*cmd, bd);
             }
 
-            // 5. Patch Filter (Temporal EMA + 3x3x3 plane-weighted spatial + cosine convolution / PI) -> PatchSH_Curr
+            // 5. Canonical 3-stage Patch Filter (no ping-pong history loss):
+            //    5a (mode 0): Temporal EMA in-place on PatchSH[0] (reads PatchSHRaw)
+            //    5b (mode 1): 3x3x3 spatial step 1 (PatchSH[0] -> PatchSHRaw)
+            //    5c (mode 2): 3x3x3 adaptive spatial step 2 stride 2 (PatchSHRaw + PatchSH[0] -> PatchSH[1])
+            //    (or mode 3 copy PatchSH[0] -> PatchSH[1] when spatialFilter is off)
             {
-                BarrierBuf(nri, cmd, m_PatchCache.GetPatchSHBuffer(currSHIdx),
-                    nri::AccessBits::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE_STORAGE);
-
                 const float stability = std::clamp(params.temporalStability, 0.50f, 0.98f);
-                const float alphaMin = (iter == 0u) ? (1.0f - stability) : std::max(0.25f, 1.0f - stability);
+                float alphaMin = (iter == 0u) ? (1.0f - stability) : std::max(0.25f, 1.0f - stability);
+                if (m_ZeroBounceFrames > 0u)
+                    alphaMin = 1.0f;
+                else if (m_LightingAdaptFrames > 0u)
+                    alphaMin = std::max(alphaMin, 0.40f);
 
-                PatchFilterCB fcb{};
-                fcb.camPosAndHalfExtent = glm::vec4(cameraPos, std::max(params.baseHalfExtent, 1.0f));
-                fcb.cellAndStability = glm::vec4(std::max(params.baseCellSize, 0.05f), stability, alphaMin, 16.0f);
-                fcb.flags = glm::uvec4(activeCascades, params.spatialFilter ? 1u : 0u, iter, static_cast<uint32_t>(frameIndex));
-                Ref<ConstantBuffer> &filterCB = m_PatchFilterCBs[m_CBSlot][iter];
-                filterCB->SetData(&fcb, sizeof(fcb));
-
-                BindingSetDesc bsDesc;
-                bsDesc.AddItem(BindingSetItem::ConstantBuffer(0, filterCB->GetDescriptor()));
-                bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(0, m_PatchCache.GetHashTableSRV()));
-                bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(1, m_PatchCache.GetPatchMetaSRV()));
-                bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(2, m_PatchCache.GetActiveListSRV()));
-                bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(3, m_PatchCache.GetActiveCountSRV()));
-                bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(4, m_PatchCache.GetPatchSHRawSRV()));
-                bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(5, m_PatchCache.GetPatchSHSRV(prevSHIdx)));
-                bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(0, m_PatchCache.GetPatchSHUAV(currSHIdx)));
-
-                Ref<BindingSet> bs = BindingCache::GetOrCreateBindingSet(bsDesc, m_PatchFilterPL, 0, "SCGI PatchFilter");
-                if (bs && bs->GetHandle())
+                auto runFilterStage = [&](uint32_t cbOffset, uint32_t filterMode,
+                    nri::Descriptor *t4SRV, nri::Descriptor *t5SRV, nri::Descriptor *u0UAV, const char *label)
                 {
-                    nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::COMPUTE, *m_PatchFilterPL);
-                    nri.CmdSetPipeline(*cmd, *m_PatchFilterPipe);
-                    nri::SetDescriptorSetDesc s0 = { 0, bs->GetHandle(), nri::BindPoint::COMPUTE };
-                    nri.CmdSetDescriptorSet(*cmd, s0);
-                    nri.CmdDispatch(*cmd, { (kSCGIMaxPatches + 63u) / 64u, 1u, 1u });
+                    PatchFilterCB fcb{};
+                    fcb.camPosAndHalfExtent = glm::vec4(cameraPos, std::max(params.baseHalfExtent, 1.0f));
+                    fcb.cellAndStability = glm::vec4(std::max(params.baseCellSize, 0.05f), stability, alphaMin, 16.0f);
+                    fcb.flags = glm::uvec4(activeCascades, params.spatialFilter ? 1u : 0u, filterMode, static_cast<uint32_t>(frameIndex));
+                    Ref<ConstantBuffer> &filterCB = m_PatchFilterCBs[m_CBSlot][iter * 3u + cbOffset];
+                    filterCB->SetData(&fcb, sizeof(fcb));
+
+                    BindingSetDesc bsDesc;
+                    bsDesc.AddItem(BindingSetItem::ConstantBuffer(0, filterCB->GetDescriptor()));
+                    bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(0, m_PatchCache.GetHashTableSRV()));
+                    bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(1, m_PatchCache.GetPatchMetaSRV()));
+                    bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(2, m_PatchCache.GetActiveListSRV()));
+                    bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(3, m_PatchCache.GetActiveCountSRV()));
+                    bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(4, t4SRV));
+                    bsDesc.AddItem(BindingSetItem::StructuredBufferSRV(5, t5SRV));
+                    bsDesc.AddItem(BindingSetItem::StructuredBufferUAV(0, u0UAV));
+
+                    Ref<BindingSet> bs = BindingCache::GetOrCreateBindingSet(bsDesc, m_PatchFilterPL, 0, label);
+                    if (bs && bs->GetHandle())
+                    {
+                        nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::COMPUTE, *m_PatchFilterPL);
+                        nri.CmdSetPipeline(*cmd, *m_PatchFilterPipe);
+                        nri::SetDescriptorSetDesc s0 = { 0, bs->GetHandle(), nri::BindPoint::COMPUTE };
+                        nri.CmdSetDescriptorSet(*cmd, s0);
+                        nri.CmdDispatch(*cmd, { (kSCGIMaxPatches + 63u) / 64u, 1u, 1u });
+                    }
+                };
+
+                // Pass 5a: Temporal EMA in-place on PatchSH[0]
+                BarrierBuf(nri, cmd, m_PatchCache.GetPatchSHBuffer(kTemporalSHIdx),
+                    nri::AccessBits::SHADER_RESOURCE | nri::AccessBits::SHADER_RESOURCE_STORAGE,
+                    nri::AccessBits::SHADER_RESOURCE_STORAGE);
+                runFilterStage(0u, 0u,
+                    m_PatchCache.GetPatchSHRawSRV(),
+                    m_PatchCache.GetPatchSHSRV(kFilteredSHIdx),
+                    m_PatchCache.GetPatchSHUAV(kTemporalSHIdx),
+                    "SCGI PatchFilterTemporal");
+                BarrierBuf(nri, cmd, m_PatchCache.GetPatchSHBuffer(kTemporalSHIdx),
+                    nri::AccessBits::SHADER_RESOURCE_STORAGE,
+                    nri::AccessBits::SHADER_RESOURCE);
+
+                if (params.spatialFilter)
+                {
+                    // Pass 5b: Spatial step 1 (PatchSH[0] -> PatchSHRaw)
+                    BarrierBuf(nri, cmd, m_PatchCache.GetPatchSHRawBuffer(),
+                        nri::AccessBits::SHADER_RESOURCE,
+                        nri::AccessBits::SHADER_RESOURCE_STORAGE);
+                    runFilterStage(1u, 1u,
+                        m_PatchCache.GetPatchSHSRV(kTemporalSHIdx),
+                        m_PatchCache.GetPatchSHSRV(kFilteredSHIdx),
+                        m_PatchCache.GetPatchSHRawUAV(),
+                        "SCGI PatchFilterSpatial1");
+                    BarrierBuf(nri, cmd, m_PatchCache.GetPatchSHRawBuffer(),
+                        nri::AccessBits::SHADER_RESOURCE_STORAGE,
+                        nri::AccessBits::SHADER_RESOURCE);
+
+                    // Pass 5c: Spatial step 2 stride 2 (PatchSHRaw + PatchSH[0] -> PatchSH[1])
+                    BarrierBuf(nri, cmd, m_PatchCache.GetPatchSHBuffer(kFilteredSHIdx),
+                        nri::AccessBits::SHADER_RESOURCE | nri::AccessBits::SHADER_RESOURCE_STORAGE,
+                        nri::AccessBits::SHADER_RESOURCE_STORAGE);
+                    runFilterStage(2u, 2u,
+                        m_PatchCache.GetPatchSHRawSRV(),
+                        m_PatchCache.GetPatchSHSRV(kTemporalSHIdx),
+                        m_PatchCache.GetPatchSHUAV(kFilteredSHIdx),
+                        "SCGI PatchFilterSpatial2");
+                    BarrierBuf(nri, cmd, m_PatchCache.GetPatchSHBuffer(kFilteredSHIdx),
+                        nri::AccessBits::SHADER_RESOURCE_STORAGE,
+                        nri::AccessBits::SHADER_RESOURCE);
                 }
-
-                BarrierBuf(nri, cmd, m_PatchCache.GetPatchSHBuffer(currSHIdx),
-                    nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::AccessBits::SHADER_RESOURCE);
-            }
-
-            // For extra bounce iterations, ping-pong so the next iteration reads freshly filtered SH
-            if (iter + 1u < numIters)
-            {
-                m_PatchCache.SwapSHPingPong();
+                else
+                {
+                    // Direct copy PatchSH[0] -> PatchSH[1]
+                    BarrierBuf(nri, cmd, m_PatchCache.GetPatchSHBuffer(kFilteredSHIdx),
+                        nri::AccessBits::SHADER_RESOURCE | nri::AccessBits::SHADER_RESOURCE_STORAGE,
+                        nri::AccessBits::SHADER_RESOURCE_STORAGE);
+                    runFilterStage(2u, 3u,
+                        m_PatchCache.GetPatchSHRawSRV(),
+                        m_PatchCache.GetPatchSHSRV(kTemporalSHIdx),
+                        m_PatchCache.GetPatchSHUAV(kFilteredSHIdx),
+                        "SCGI PatchFilterCopy");
+                    BarrierBuf(nri, cmd, m_PatchCache.GetPatchSHBuffer(kFilteredSHIdx),
+                        nri::AccessBits::SHADER_RESOURCE_STORAGE,
+                        nri::AccessBits::SHADER_RESOURCE);
+                }
             }
         }
     }
@@ -872,7 +969,7 @@ namespace ignite
 
         const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
         const uint32_t curr = view.historyPingPong & 1u;
-        const uint32_t shIdx = m_PatchCache.GetCurrSHIndex();
+        constexpr uint32_t shIdx = 1u; // Canonical filtered SH (PatchSH[1])
 
         // Transition freshly created textures from UNDEFINED -> SHADER_RESOURCE once
         if (!view.layoutsInitialized)
@@ -971,7 +1068,17 @@ namespace ignite
         const glm::mat4 viewInv = glm::inverse(camera->GetView());
         const glm::mat4 projInv = glm::inverse(projection);
         const float stability = std::clamp(params.temporalStability, 0.50f, 0.98f);
-        const float alpha = std::clamp(1.0f - stability, 0.04f, 0.50f);
+        float alpha = std::clamp(1.0f - stability, 0.04f, 0.50f);
+        bool histValid = view.historyValid && prevViewProjValid;
+        if (m_ZeroBounceFrames > 0u)
+        {
+            alpha = 1.0f;
+            histValid = false;
+        }
+        else if (m_LightingAdaptFrames > 0u)
+        {
+            alpha = std::max(alpha, 0.40f);
+        }
 
         auto runDenoisePass = [&](uint32_t cbIdx, uint32_t mode, uint32_t stepSize,
             const Ref<Texture> &inIrr, const Ref<Texture> &outIrr,
@@ -986,8 +1093,9 @@ namespace ignite
             cb.prevViewProj = prevViewProj;
             cb.viewInv = viewInv;
             cb.projInv = projInv;
+            cb.prevCamPos = glm::vec4(view.historyValid ? view.prevCameraPos : camera->position, 1.0f);
             cb.resAndMode = glm::uvec4(view.resolveWidth, view.resolveHeight, mode, stepSize);
-            cb.temporalParams = glm::vec4(alpha, (view.historyValid && prevViewProjValid) ? 1.0f : 0.0f,
+            cb.temporalParams = glm::vec4(alpha, histValid ? 1.0f : 0.0f,
                 1.0f / static_cast<float>(view.resolveWidth), 1.0f / static_cast<float>(view.resolveHeight));
             Ref<ConstantBuffer> &denoiseCB = m_ScreenDenoiseCBs[m_CBSlot][cbIdx];
             denoiseCB->SetData(&cb, sizeof(cb));
@@ -1027,9 +1135,20 @@ namespace ignite
         // Pass 3: À-Trous step 2 -> quarterIrradiance[1]
         runDenoisePass(2u, 1u, 2u, view.quarterIrradiance[0], view.quarterIrradiance[1],
             view.quarterHistory[curr], view.quarterHistory[prev], "SCGI ATrous2");
-        // Pass 4: À-Trous step 4 -> quarterIrradiance[0] (final denoised quarter/half-res output)
+        // Pass 4: À-Trous step 4 -> quarterIrradiance[0]
         runDenoisePass(3u, 1u, 4u, view.quarterIrradiance[1], view.quarterIrradiance[0],
             view.quarterHistory[curr], view.quarterHistory[prev], "SCGI ATrous4");
+        if (params.resolveHalfRes)
+        {
+            // Pass 5 (half-res only): À-Trous step 8 -> quarterIrradiance[1] (±15 half-res = ±30 full-res px radius)
+            runDenoisePass(4u, 1u, 8u, view.quarterIrradiance[0], view.quarterIrradiance[1],
+                view.quarterHistory[curr], view.quarterHistory[prev], "SCGI ATrous8");
+            view.finalResolveSlot = 1u;
+        }
+        else
+        {
+            view.finalResolveSlot = 0u;
+        }
     }
 
     void SCGISystem::DispatchScreenUpsample(
@@ -1062,7 +1181,7 @@ namespace ignite
         bsDesc.AddItem(BindingSetItem::ConstantBuffer(0, upsampleCB->GetDescriptor()));
         bsDesc.AddItem(BindingSetItem::TextureSRV(0, depthTex->GetShaderResourceView()));
         bsDesc.AddItem(BindingSetItem::TextureSRV(1, normalTex->GetShaderResourceView()));
-        bsDesc.AddItem(BindingSetItem::TextureSRV(2, view.quarterIrradiance[0]->GetShaderResourceView()));
+        bsDesc.AddItem(BindingSetItem::TextureSRV(2, view.quarterIrradiance[view.finalResolveSlot & 1u]->GetShaderResourceView()));
         bsDesc.AddItem(BindingSetItem::TextureSRV(3, view.quarterDepthNormal[curr]->GetShaderResourceView()));
         bsDesc.AddItem(BindingSetItem::TextureUAV(0, view.diffuseOutput->GetStorageView(0)));
 
@@ -1079,10 +1198,12 @@ namespace ignite
         BarrierTex(nri, cmd, view.diffuseOutput, nri::Layout::SHADER_RESOURCE,
             nri::AccessBits::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER | nri::StageBits::COMPUTE_SHADER);
 
-        // Advance per-view history and world-space SH ping-pong for next frame
+        // Advance per-view history for next frame (PatchSH uses canonical non-ping-pong slots 0=temporal, 1=filtered)
+        if (m_ZeroBounceFrames > 0u) --m_ZeroBounceFrames;
+        if (m_LightingAdaptFrames > 0u) --m_LightingAdaptFrames;
+        view.prevCameraPos = camera->position;
         view.historyValid = true;
         view.historyPingPong ^= 1u;
-        m_PatchCache.SwapSHPingPong();
     }
 
     void SCGISystem::DispatchDebugView(
@@ -1124,9 +1245,7 @@ namespace ignite
         Ref<ConstantBuffer> &dbgCB = m_DebugViewCBs[m_CBSlot];
         dbgCB->SetData(&cb, sizeof(cb));
 
-        // Note: view->historyPingPong was already flipped at end of DispatchScreenUpsample,
-        // so m_PatchCache.GetPrevSHIndex() holds the just-computed SH if upsample ran.
-        const uint32_t shSlot = (view && view->historyValid) ? m_PatchCache.GetPrevSHIndex() : m_PatchCache.GetCurrSHIndex();
+        constexpr uint32_t shSlot = 1u; // Canonical filtered SH (PatchSH[1])
         nri::Descriptor *diffSRV = (view && view->diffuseOutput) ? view->diffuseOutput->GetShaderResourceView() : Renderer::GetBlackTexture()->GetShaderResourceView();
 
         BindingSetDesc bsDesc;

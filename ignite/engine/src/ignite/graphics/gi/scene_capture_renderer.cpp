@@ -673,6 +673,8 @@ namespace ignite
             auto dirLightView = scene->registry->view<TransformComponent, DirectionalLightComponent>();
             for (auto entity : dirLightView)
             {
+                if (const auto *rc = scene->registry->try_get<RenderingComponent>(entity); rc && !rc->visible)
+                    continue;
                 const auto &tr = dirLightView.get<TransformComponent>(entity);
                 const auto &light = dirLightView.get<DirectionalLightComponent>(entity);
                 if (!light.bakeIndirect)
