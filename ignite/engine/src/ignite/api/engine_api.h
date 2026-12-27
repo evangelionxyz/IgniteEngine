@@ -590,6 +590,31 @@ IGN_API bool        Ignite_AssetEditor_GetPreviewSurfaceInfo(uint64_t handle, Ig
 IGN_API void        Ignite_AssetEditor_PreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons);
 IGN_API int         Ignite_AssetEditor_GetTextureRGBA(uint64_t handle, uint8_t *outPixels, int maxBytes, int *outWidth, int *outHeight);
 
+typedef struct IgniteGizmoOverlayInfo
+{
+    uint8_t active;
+    uint8_t snapping;
+    uint8_t symmetric;
+    uint8_t aspectLocked;
+    int32_t operation;
+    int32_t mode;
+    float translationDelta[3];
+    float worldTranslationDelta[3];
+    float translationDistance;
+    float currentPosition[3];
+    float rotationAngleDeg;
+    float scaleFactors[3];
+    float currentScale[3];
+    float dimensions[3];
+    float dimensionDelta[3];
+    float accentColor[4];
+    float anchorScreen[2];
+    char titleText[64];
+    char primaryText[128];
+    char secondaryText[128];
+    char badgesText[128];
+} IgniteGizmoOverlayInfo;
+
 // ======================================
 // Engine Status, Dirty Assets & Prefab Isolation API
 // ======================================
@@ -603,6 +628,17 @@ IGN_API bool        Ignite_Prefab_EnterIsolation(uint64_t prefabHandle);
 IGN_API bool        Ignite_Prefab_ExitIsolation(bool save);
 IGN_API const char *Ignite_Prefab_GetIsolationJson();
 IGN_API bool        Ignite_Prefab_GetIsolation(IgnitePrefabIsolation *outInfo);
+
+// ======================================
+// Agent Controller & Extended Viewport Gizmo/Snap/Physics API
+// ======================================
+IGN_API void        Ignite_Agent_Configure(uint16_t preferredPort, bool disableServer, const char *watchCmdPath, const char *watchResPath, const char *scriptPath);
+IGN_API bool        Ignite_Viewport_GetGizmoOverlayInfo(IgniteGizmoOverlayInfo *outInfo);
+IGN_API void        Ignite_Viewport_SetVertexSnapEnabled(bool enabled);
+IGN_API bool        Ignite_Viewport_GetVertexSnapEnabled();
+IGN_API bool        Ignite_Viewport_IsPhysicsGrabActive();
+IGN_API void        Ignite_Viewport_SetShowWorldIcons(bool enabled);
+IGN_API bool        Ignite_Viewport_GetShowWorldIcons();
 
 #ifdef __cplusplus
 }

@@ -3,6 +3,7 @@
 #include "ignite_pch.hpp"
 #include "engine_api.h"
 #include "ignite/core/application.hpp"
+#include "ignite/core/agent_controller.hpp"
 #include "ignite/core/path_validator.hpp"
 #include "ignite/core/command.hpp"
 #include "ignite/core/layer.hpp"
@@ -4993,28 +4994,28 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::BoxColliderComponent>())
         {
             const auto &c = e.GetComponent<ignite::BoxColliderComponent>();
-            j = { { "center", Vec3Json(c.center) }, { "scale", Vec3Json(c.scale) } };
+            j = { { "center", Vec3Json(c.center) }, { "scale", Vec3Json(c.scale) }, { "editBounds", c.editBounds } };
         }
         break;
     case ignite::CompType_PlaneCollider:
         if (e.HasComponent<ignite::PlaneColliderComponent>())
         {
             const auto &c = e.GetComponent<ignite::PlaneColliderComponent>();
-            j = { { "center", Vec3Json(c.center) }, { "scale", Vec3Json(c.scale) } };
+            j = { { "center", Vec3Json(c.center) }, { "scale", Vec3Json(c.scale) }, { "editBounds", c.editBounds } };
         }
         break;
     case ignite::CompType_SphereCollider:
         if (e.HasComponent<ignite::SphereColliderComponent>())
         {
             const auto &c = e.GetComponent<ignite::SphereColliderComponent>();
-            j = { { "center", Vec3Json(c.center) }, { "radius", c.radius } };
+            j = { { "center", Vec3Json(c.center) }, { "radius", c.radius }, { "editBounds", c.editBounds } };
         }
         break;
     case ignite::CompType_CapsuleCollider:
         if (e.HasComponent<ignite::CapsuleColliderComponent>())
         {
             const auto &c = e.GetComponent<ignite::CapsuleColliderComponent>();
-            j = { { "center", Vec3Json(c.center) }, { "radius", c.radius }, { "height", c.height } };
+            j = { { "center", Vec3Json(c.center) }, { "radius", c.radius }, { "height", c.height }, { "editBounds", c.editBounds } };
         }
         break;
     case ignite::CompType_MeshCollider:
@@ -5035,7 +5036,7 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::CharacterControllerComponent>())
         {
             const auto &c = e.GetComponent<ignite::CharacterControllerComponent>();
-            j = { { "center", Vec3Json(c.center) }, { "radius", c.radius }, { "height", c.height }, { "maxStepHeight", c.maxStepHeight }, { "maxSlopeAngle", c.maxSlopeAngle }, { "mass", c.mass }, { "friction", c.friction }, { "gravityFactor", c.gravityFactor } };
+            j = { { "center", Vec3Json(c.center) }, { "radius", c.radius }, { "height", c.height }, { "maxStepHeight", c.maxStepHeight }, { "maxSlopeAngle", c.maxSlopeAngle }, { "mass", c.mass }, { "friction", c.friction }, { "gravityFactor", c.gravityFactor }, { "editBounds", c.editBounds } };
         }
         break;
     case ignite::CompType_PhysicsJoint:
@@ -5125,14 +5126,14 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::BoxCollider2DComponent>())
         {
             const auto &c = e.GetComponent<ignite::BoxCollider2DComponent>();
-            j = { { "offset", Vec2Json(c.offset) }, { "size", Vec2Json(c.size) }, { "density", c.density }, { "friction", c.friction }, { "restitution", c.restitution }, { "isSensor", c.isSensor } };
+            j = { { "offset", Vec2Json(c.offset) }, { "size", Vec2Json(c.size) }, { "density", c.density }, { "friction", c.friction }, { "restitution", c.restitution }, { "isSensor", c.isSensor }, { "editBounds", c.editBounds } };
         }
         break;
     case ignite::CompType_CircleCollider2D:
         if (e.HasComponent<ignite::CircleCollider2DComponent>())
         {
             const auto &c = e.GetComponent<ignite::CircleCollider2DComponent>();
-            j = { { "center", Vec2Json(c.center) }, { "radius", c.radius }, { "density", c.density }, { "friction", c.friction }, { "restitution", c.restitution }, { "isSensor", c.isSensor } };
+            j = { { "center", Vec2Json(c.center) }, { "radius", c.radius }, { "density", c.density }, { "friction", c.friction }, { "restitution", c.restitution }, { "isSensor", c.isSensor }, { "editBounds", c.editBounds } };
         }
         break;
     case ignite::CompType_Animator2D:
@@ -5831,6 +5832,8 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 auto &c = e.GetComponent<ignite::BoxColliderComponent>();
                 ReadVec3(j, "center", c.center);
                 ReadVec3(j, "scale", c.scale);
+                if (j.contains("editBounds")) c.editBounds = j["editBounds"].get<bool>();
+                c.dirty = true;
             }
             break;
         case ignite::CompType_PlaneCollider:
@@ -5839,6 +5842,8 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 auto &c = e.GetComponent<ignite::PlaneColliderComponent>();
                 ReadVec3(j, "center", c.center);
                 ReadVec3(j, "scale", c.scale);
+                if (j.contains("editBounds")) c.editBounds = j["editBounds"].get<bool>();
+                c.dirty = true;
             }
             break;
         case ignite::CompType_SphereCollider:
@@ -5847,6 +5852,8 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 auto &c = e.GetComponent<ignite::SphereColliderComponent>();
                 ReadVec3(j, "center", c.center);
                 if (j.contains("radius")) c.radius = j["radius"].get<float>();
+                if (j.contains("editBounds")) c.editBounds = j["editBounds"].get<bool>();
+                c.dirty = true;
             }
             break;
         case ignite::CompType_CapsuleCollider:
@@ -5856,6 +5863,8 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 ReadVec3(j, "center", c.center);
                 if (j.contains("radius")) c.radius = j["radius"].get<float>();
                 if (j.contains("height")) c.height = j["height"].get<float>();
+                if (j.contains("editBounds")) c.editBounds = j["editBounds"].get<bool>();
+                c.dirty = true;
             }
             break;
         case ignite::CompType_MeshCollider:
@@ -5886,6 +5895,8 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("mass")) c.mass = j["mass"].get<float>();
                 if (j.contains("friction")) c.friction = j["friction"].get<float>();
                 if (j.contains("gravityFactor")) c.gravityFactor = j["gravityFactor"].get<float>();
+                if (j.contains("editBounds")) c.editBounds = j["editBounds"].get<bool>();
+                c.dirty = true;
             }
             break;
         case ignite::CompType_PhysicsJoint:
@@ -5997,6 +6008,8 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("friction")) c.friction = j["friction"].get<float>();
                 if (j.contains("restitution")) c.restitution = j["restitution"].get<float>();
                 if (j.contains("isSensor")) c.isSensor = j["isSensor"].get<bool>();
+                if (j.contains("editBounds")) c.editBounds = j["editBounds"].get<bool>();
+                c.dirty = true;
             }
             break;
         case ignite::CompType_CircleCollider2D:
@@ -6009,6 +6022,8 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("friction")) c.friction = j["friction"].get<float>();
                 if (j.contains("restitution")) c.restitution = j["restitution"].get<float>();
                 if (j.contains("isSensor")) c.isSensor = j["isSensor"].get<bool>();
+                if (j.contains("editBounds")) c.editBounds = j["editBounds"].get<bool>();
+                c.dirty = true;
             }
             break;
         case ignite::CompType_Animator2D:
@@ -7174,6 +7189,96 @@ IGN_API bool Ignite_Script_ReloadLuaFile(const char *filePath)
         }
     }
     ignite::EditorHostLayer::BumpSceneRevision();
+    return true;
+}
+
+static_assert(sizeof(IgniteGizmoOverlayInfo) == 576, "IgniteGizmoOverlayInfo ABI mismatch with Rust");
+
+IGN_API void Ignite_Agent_Configure(uint16_t preferredPort, bool disableServer, const char *watchCmdPath, const char *watchResPath, const char *scriptPath)
+{
+    ignite::AgentController::Get().Configure(
+        preferredPort,
+        disableServer,
+        watchCmdPath ? watchCmdPath : "",
+        watchResPath ? watchResPath : "",
+        scriptPath ? scriptPath : "");
+}
+
+IGN_API bool Ignite_Viewport_GetGizmoOverlayInfo(IgniteGizmoOverlayInfo *outInfo)
+{
+    if (!outInfo)
+        return false;
+    std::memset(outInfo, 0, sizeof(IgniteGizmoOverlayInfo));
+    outInfo->operation = -1;
+    if (!s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+
+    const auto &o = s_EmbeddedApp->GetEditorHostLayer()->GetActiveGizmoOverlay();
+    outInfo->active = o.active ? 1 : 0;
+    outInfo->snapping = o.snapping ? 1 : 0;
+    outInfo->symmetric = o.symmetric ? 1 : 0;
+    outInfo->aspectLocked = o.aspectLocked ? 1 : 0;
+    outInfo->operation = static_cast<int32_t>(o.operation);
+    outInfo->mode = static_cast<int32_t>(o.mode);
+    std::memcpy(outInfo->translationDelta, &o.translationDelta.x, sizeof(float) * 3);
+    std::memcpy(outInfo->worldTranslationDelta, &o.worldTranslationDelta.x, sizeof(float) * 3);
+    outInfo->translationDistance = o.translationDistance;
+    std::memcpy(outInfo->currentPosition, &o.currentPosition.x, sizeof(float) * 3);
+    outInfo->rotationAngleDeg = o.rotationAngleDeg;
+    std::memcpy(outInfo->scaleFactors, &o.scaleFactors.x, sizeof(float) * 3);
+    std::memcpy(outInfo->currentScale, &o.currentScale.x, sizeof(float) * 3);
+    std::memcpy(outInfo->dimensions, &o.dimensions.x, sizeof(float) * 3);
+    std::memcpy(outInfo->dimensionDelta, &o.dimensionDelta.x, sizeof(float) * 3);
+    std::memcpy(outInfo->accentColor, &o.accentColor.x, sizeof(float) * 4);
+    outInfo->anchorScreen[0] = o.primaryAnchorScreen.x;
+    outInfo->anchorScreen[1] = o.primaryAnchorScreen.y;
+    CopyFixedString(outInfo->titleText, sizeof(outInfo->titleText), o.titleText);
+    CopyFixedString(outInfo->primaryText, sizeof(outInfo->primaryText), o.primaryText);
+    CopyFixedString(outInfo->secondaryText, sizeof(outInfo->secondaryText), o.secondaryText);
+    std::string badges;
+    for (size_t i = 0; i < o.badges.size(); ++i)
+    {
+        if (i > 0) badges += " | ";
+        badges += o.badges[i];
+    }
+    CopyFixedString(outInfo->badgesText, sizeof(outInfo->badgesText), badges);
+    return o.active;
+}
+
+IGN_API void Ignite_Viewport_SetVertexSnapEnabled(bool enabled)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->SetVertexSnapEnabled(enabled);
+}
+
+IGN_API bool Ignite_Viewport_GetVertexSnapEnabled()
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetVertexSnapEnabled() : false;
+}
+
+IGN_API bool Ignite_Viewport_IsPhysicsGrabActive()
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->IsPhysicsGrabActive() : false;
+}
+
+IGN_API void Ignite_Viewport_SetShowWorldIcons(bool enabled)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+    {
+        if (auto sr = s_EmbeddedApp->GetEditorHostLayer()->GetSceneRenderer())
+            sr->sceneRenderSettings.showWorldIcons = enabled;
+    }
+}
+
+IGN_API bool Ignite_Viewport_GetShowWorldIcons()
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+    {
+        if (auto sr = s_EmbeddedApp->GetEditorHostLayer()->GetSceneRenderer())
+            return sr->sceneRenderSettings.showWorldIcons;
+    }
     return true;
 }
 

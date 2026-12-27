@@ -161,6 +161,7 @@ namespace ignite
 
         const auto &cmdArgs = Application::GetInstance()->GetCreateInfo().cmdLineArgs;
         AgentController::Get().InitializeFromArgs(cmdArgs);
+        AgentController::Get().StartServer("editor");
         for (int i = 1; i < cmdArgs.count; ++i)
         {
             const std::string_view arg(cmdArgs[i]);
@@ -186,6 +187,7 @@ namespace ignite
     void EditorLayer::OnDetach()
     {
         Layer::OnDetach();
+        AgentController::Get().Shutdown();
         AssetWorker::SetStatusCallback(nullptr);
         SceneManager::SetStopCallback(nullptr);
 

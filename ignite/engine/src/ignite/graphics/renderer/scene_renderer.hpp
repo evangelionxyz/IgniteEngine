@@ -115,6 +115,31 @@ namespace ignite
         uint32_t compositePostProcessSlot = 0;
     };
 
+    enum class WorldIconKind : uint8_t
+    {
+        Camera = 0,
+        DirectionalLight,
+        PointLight,
+        SpotLight,
+        PointLight2D,
+        IrradianceVolume,
+        ReflectionProbe,
+        NavMesh,
+        WorldEnvironment,
+        AudioSource
+    };
+
+    struct WorldIconEntry
+    {
+        entt::entity entity = entt::null;
+        UUID uuid = UUID(0);
+        glm::vec3 worldPos = glm::vec3(0.0f);
+        float worldSize = 0.75f;
+        glm::vec4 tintColor = glm::vec4(1.0f);
+        WorldIconKind kind = WorldIconKind::Camera;
+        bool selected = false;
+    };
+
     class IGN_API SceneRenderer : public ISceneRenderer
     {
     public:
@@ -178,7 +203,12 @@ namespace ignite
         const std::unordered_map<std::string, double> &GetLastGPUTimingsMs() const { return m_LastGPUTimingsMs; }
         const RenderGraphStats &GetLastRenderGraphStats() const { return m_RenderGraph.GetStats(); }
 
+        static void CollectWorldIconEntries(Scene *scene, ICamera *camera, uint32_t viewportHeight, const std::vector<uint32_t> &selectedIDs, std::vector<WorldIconEntry> &outIcons);
+        static UUID PickWorldIcon(Scene *scene, ICamera *camera, float mouseX, float mouseY, uint32_t viewportWidth, uint32_t viewportHeight);
+
     private:
+        void EnsureWorldIconsLoaded(nri::CommandBuffer *cmd);
+        Ref<Texture> GetWorldIconTexture(WorldIconKind kind) const;
         void ClearResources();
         void CollectSceneLighting(FrameContext *frameContext);
 
@@ -499,6 +529,9 @@ namespace ignite
         std::unordered_map<FrameContext *, std::array<Ref<BindingSet>, kMaxLocalShadowLights * 6>> m_StaticLocalShadowAnimBindingSets;
         std::unordered_map<FrameContext *, std::array<Ref<BindingSet>, kMaxLocalShadowLights * 6>> m_DynamicLocalShadowStaticBindingSets;
         std::unordered_map<FrameContext *, std::array<Ref<BindingSet>, kMaxLocalShadowLights * 6>> m_DynamicLocalShadowAnimBindingSets;
+
+        std::array<Ref<Texture>, 10> m_WorldIconTextures;
+        bool m_WorldIconsInitialized = false;
 
         Ref<GraphicsPipeline> GetOrCreateLocalShadowPSO(bool animated);
         Ref<BindingSet> GetOrCreateLocalShadowBindingSet(

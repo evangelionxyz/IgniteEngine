@@ -6,6 +6,7 @@
 #include "ignite/core/input/key_event.hpp"
 #include "ignite/core/input/input_system.hpp"
 #include "ignite/core/device/device_manager.hpp"
+#include "ignite/core/agent_controller.hpp"
 #include "ignite/core/application.hpp"
 #include "ignite/graphics/window.hpp"
 #include "ignite/imgui/imgui_layer.hpp"
@@ -67,6 +68,7 @@
 #include <algorithm>
 #include <SDL3/SDL_keyboard.h>
 #include <nlohmann/json.hpp>
+#include <stb_image_write.h>
 
 namespace ignite
 {
@@ -299,10 +301,15 @@ namespace ignite
     void EditorHostLayer::OnAttach()
     {
         m_SceneRenderer = CreateRef<SceneRenderer>();
+        AgentController::Get().StartServer("editor_rs");
     }
 
     void EditorHostLayer::OnDetach()
     {
+        AgentController::Get().Shutdown();
+        m_PhysicsGrab = {};
+        m_ComponentGizmo.ResetInteraction();
+        m_MeshSnapTool.ResetInteraction();
         if (m_EditorScene && m_EditorScene->IsRunning())
             m_EditorScene->OnStop();
         if (m_ActiveScene && m_ActiveScene->IsRunning())
@@ -500,7 +507,227 @@ namespace ignite
 
             if (!imguiLayer)
             {
+                UpdatePhysicsGrab(deltaTime);
                 UpdateHostGizmo();
+            }
+
+            // Pump hardened auto-connect AgentController on the main thread
+            {
+                AgentExecutionContext actx;
+                actx.scene = activeScene.get();
+                actx.project = m_ActiveProject.get();
+                actx.sceneRenderer = m_SceneRenderer.get();
+                actx.giBaker = &m_GIBaker;
+                actx.camera = &m_EditorCamera;
+                actx.onSceneReplaced = [this](const Ref<Scene> &newScene) { SetActiveScene(newScene); };
+                actx.onPlay = [this]() { ScenePlay(); };
+                actx.onStop = [this]() { SceneStop(); };
+                actx.onSimulate = [this]() { SceneSimulate(); };
+                actx.onOpenProject = [this](const std::string &projPath) -> bool
+                {
+                    if (projPath.empty()) return false;
+                    return Ignite_Project_Open(projPath.c_str());
+                };
+                actx.onSelectEntities = [this](const std::vector<uint64_t> &ids, bool additive)
+                {
+                    if (ids.empty()) { SyncClearSelection(); return; }
+                    if (!additive)
+                    {
+                        SyncSelectedEntities(ids.data(), static_cast<uint32_t>(ids.size()));
+                    }
+                    else
+                    {
+                        for (uint64_t id : ids)
+                            AddEntityToSelectionFromViewport(UUID(id));
+                    }
+                };
+                actx.onGetSelection = [this]() -> std::vector<uint64_t>
+                {
+                    std::vector<uint64_t> out;
+                    out.reserve(m_SelectedEntities.size());
+                    for (const auto &[uuid, _] : m_SelectedEntities)
+                        out.push_back(static_cast<uint64_t>(uuid));
+                    return out;
+                };
+                actx.onPickEntity = [this](float x, float y, bool dbl, bool shift) -> uint64_t
+                {
+                    float px = x, py = y;
+                    if (x <= 0.0f && y <= 0.0f)
+                    {
+                        px = (-x) * static_cast<float>(std::max(1u, m_Width));
+                        py = (-y) * static_cast<float>(std::max(1u, m_Height));
+                    }
+                    return static_cast<uint64_t>(PickEntity(px, py, std::max(1u, m_Width), std::max(1u, m_Height), dbl, shift));
+                };
+                actx.onSetGizmo = [this](int op, int mode, int snap, int vsnap)
+                {
+                    if (op != -999) SetGizmoOperation(op);
+                    if (mode >= 0) SetGizmoMode(mode);
+                    if (snap >= 0) SetSnapEnabled(snap != 0);
+                    if (vsnap >= 0) SetVertexSnapEnabled(vsnap != 0);
+                };
+                actx.onGetGizmoOverlay = [this]() -> nlohmann::ordered_json
+                {
+                    const auto &o = m_ActiveOverlayInfo;
+                    return {
+                        { "active", o.active },
+                        { "operation", static_cast<int>(o.operation) },
+                        { "mode", static_cast<int>(o.mode) },
+                        { "snapping", o.snapping },
+                        { "title", o.titleText },
+                        { "primary", o.primaryText },
+                        { "secondary", o.secondaryText },
+                        { "translation_delta", { o.translationDelta[0], o.translationDelta[1], o.translationDelta[2] } },
+                        { "rotation_angle_deg", o.rotationAngleDeg },
+                        { "scale_factors", { o.scaleFactors[0], o.scaleFactors[1], o.scaleFactors[2] } }
+                    };
+                };
+                actx.onFocusSelected = [this]() { FocusSelectedEntity(); };
+                actx.onSetViewPreset = [this](int preset) { SetCameraViewPreset(preset); };
+                actx.onSimulateViewportInput = [this](const nlohmann::ordered_json &cmd) -> bool
+                {
+                    auto *sys = InputSystem::GetActiveSystem();
+                    if (!sys) return false;
+                    if (cmd.contains("x") && cmd.contains("y"))
+                    {
+                        float x = cmd.value("x", 0.0f);
+                        float y = cmd.value("y", 0.0f);
+                        if (cmd.value("normalized", false))
+                        {
+                            x *= static_cast<float>(std::max(1u, m_Width));
+                            y *= static_cast<float>(std::max(1u, m_Height));
+                        }
+                        sys->SetMousePosition(static_cast<int>(x), static_cast<int>(y));
+                    }
+                    if (cmd.contains("mouse_down"))
+                    {
+                        const std::string btn = cmd.value("button", "left");
+                        MouseCode mc = (btn == "right") ? Mouse::ButtonRight : (btn == "middle" ? Mouse::ButtonMiddle : Mouse::ButtonLeft);
+                        sys->SetMouseButton(mc, cmd["mouse_down"].get<bool>());
+                    }
+                    if (cmd.contains("wheel_y"))
+                    {
+                        m_EditorCamera.mouse.scroll.y += static_cast<int>(std::round(cmd["wheel_y"].get<float>()));
+                    }
+                    if (cmd.contains("vertex_snap_key"))
+                        SetVertexSnapTempKey(cmd["vertex_snap_key"].get<bool>());
+                    return true;
+                };
+                actx.onAssetPreviewCommand = [this](const nlohmann::ordered_json &cmd) -> nlohmann::ordered_json
+                {
+                    nlohmann::ordered_json r;
+                    const std::string a = cmd.value("command", "");
+                    r["command"] = a;
+                    r["ok"] = false;
+                    uint64_t handle = cmd.value("handle", uint64_t(0));
+                    if (handle == 0 && cmd.contains("path") && cmd["path"].is_string())
+                    {
+                        if (auto *am = AssetManager::GetInstance())
+                            handle = static_cast<uint64_t>(am->GetAssetHandle(std::filesystem::path(cmd["path"].get<std::string>())));
+                    }
+                    if (a == "open_asset_editor")
+                    {
+                        r["ok"] = OpenAssetEditor(handle);
+                        r["data"] = { { "handle", handle } };
+                        return r;
+                    }
+                    if (a == "close_asset_editor")
+                    {
+                        r["ok"] = CloseAssetEditor(handle, cmd.value("save", false));
+                        return r;
+                    }
+                    auto it = m_HostedAssetEditors.find(handle);
+                    if (it == m_HostedAssetEditors.end())
+                    {
+                        if (m_HostedAssetEditors.empty()) { r["error"] = "No asset editor open"; return r; }
+                        it = m_HostedAssetEditors.begin();
+                    }
+                    HostedAssetEditor &ed = it->second;
+                    if (a == "get_asset_preview_info")
+                    {
+                        const auto bounds = ed.previewRenderer ? ed.previewRenderer->ComputePreviewBounds(ed.previewCamera.fov) : ed.previewBounds;
+                        r["ok"] = true;
+                        r["data"] = {
+                            { "handle", static_cast<uint64_t>(ed.handle) },
+                            { "distance", ed.previewCamera.GetDistance() },
+                            { "near_plane", ed.previewCamera.nearPlane },
+                            { "far_plane", ed.previewCamera.farPlane },
+                            { "bounds_valid", bounds.valid },
+                            { "min_distance", bounds.minDistance },
+                            { "max_distance", bounds.maxDistance },
+                            { "default_distance", bounds.defaultDistance },
+                            { "radius", bounds.radius },
+                            { "size", { bounds.size.x, bounds.size.y, bounds.size.z } },
+                            { "center", { bounds.center.x, bounds.center.y, bounds.center.z } }
+                        };
+                        return r;
+                    }
+                    if (a == "set_asset_preview_camera")
+                    {
+                        const auto bounds = ed.previewRenderer ? ed.previewRenderer->ComputePreviewBounds(ed.previewCamera.fov) : ed.previewBounds;
+                        ed.previewBounds = bounds;
+                        if (cmd.contains("distance"))
+                        {
+                            const float d = glm::clamp(cmd["distance"].get<float>(), bounds.minDistance, bounds.maxDistance);
+                            ed.previewCamera.SetDistance(d);
+                            ed.previewCamera.nearPlane = glm::clamp(d * 0.05f, 0.0005f, 0.1f);
+                            ed.previewCamera.farPlane = glm::max(bounds.farPlane, d * 4.0f);
+                        }
+                        if (cmd.contains("yaw")) ed.previewCamera.yaw = glm::radians(cmd["yaw"].get<float>());
+                        if (cmd.contains("pitch")) ed.previewCamera.pitch = glm::radians(glm::clamp(cmd["pitch"].get<float>(), -85.0f, 85.0f));
+                        ed.previewCamera.UpdateSphericalPosition();
+                        ed.previewCamera.UpdateView();
+                        ed.previewCamera.UpdateProjection(std::max(64u, ed.previewWidth), std::max(64u, ed.previewHeight));
+                        r["ok"] = true;
+                        r["data"] = { { "distance", ed.previewCamera.GetDistance() }, { "near_plane", ed.previewCamera.nearPlane } };
+                        return r;
+                    }
+                    if (a == "capture_asset_preview_screenshot")
+                    {
+                        std::filesystem::path outPath = cmd.value("path", "asset_preview.png");
+                        auto *dm = DeviceManager::GetInstance();
+                        Ref<RenderTarget> compRT = (dm && ed.auxSurfaceId != 0) ? dm->GetAuxSharedSurfaceRenderTarget(ed.auxSurfaceId) : nullptr;
+                        Ref<Texture> tex = compRT ? compRT->GetColorAttachment(0) : nullptr;
+                        std::vector<uint8_t> bytes;
+                        uint32_t rowPitch = 0, slicePitch = 0;
+                        if (tex && Texture::ReadbackTextureSubresource(tex, 0, 0, bytes, rowPitch, slicePitch))
+                        {
+                            std::error_code ec;
+                            if (outPath.has_parent_path()) std::filesystem::create_directories(outPath.parent_path(), ec);
+                            const int w = tex->GetWidth(), h = tex->GetHeight();
+                            std::vector<uint8_t> tight(static_cast<size_t>(w) * h * 4u);
+                            for (int y = 0; y < h; ++y)
+                                std::memcpy(tight.data() + static_cast<size_t>(y) * w * 4u, bytes.data() + static_cast<size_t>(y) * rowPitch, static_cast<size_t>(w) * 4u);
+                            r["ok"] = stbi_write_png(outPath.string().c_str(), w, h, 4, tight.data(), w * 4) != 0;
+                            r["data"] = { { "path", outPath.generic_string() }, { "width", w }, { "height", h } };
+                        }
+                        else
+                        {
+                            r["error"] = "Failed to readback asset preview surface";
+                        }
+                        return r;
+                    }
+                    r["error"] = "Unsupported asset preview command";
+                    return r;
+                };
+                actx.onCaptureViewportScreenshot = [this](const std::filesystem::path &outPath) -> bool
+                {
+                    return CaptureEditorViewportScreenshot(outPath);
+                };
+                actx.onGetEditorStatus = [this]() -> nlohmann::ordered_json
+                {
+                    return {
+                        { "viewport_width", m_Width },
+                        { "viewport_height", m_Height },
+                        { "gizmo_operation", static_cast<int>(m_GizmoOperation) },
+                        { "gizmo_mode", static_cast<int>(m_Gizmo.GetMode()) },
+                        { "vertex_snap", m_MeshSnapTool.IsEnabled() },
+                        { "physics_grab_active", m_PhysicsGrab.active },
+                        { "show_world_icons", m_SceneRenderer ? m_SceneRenderer->sceneRenderSettings.showWorldIcons : false },
+                        { "selection_count", m_SelectedEntities.size() }
+                    };
+                };
+                AgentController::Get().Update(deltaTime, actx);
             }
 
             if (m_GIBaker.IsBaking())
@@ -600,49 +827,21 @@ namespace ignite
         m_SceneRenderer->SetActiveScene(activeScene);
         m_SceneRenderer->BeginFrame();
 
-        if (!activeScene->IsPlaying() && m_GizmoOperation != GizmoOperation::NONE && !m_SelectedEntities.empty())
+        if (!activeScene->IsPlaying() || activeScene->GetState() == ESceneState::Simulate)
         {
-            GizmoInfo gizmoInfo;
-            gizmoInfo.cameraView = m_EditorCamera.GetView();
-            gizmoInfo.cameraProjection = m_EditorCamera.GetProjection();
-            gizmoInfo.cameraPosition = m_EditorCamera.position;
-            gizmoInfo.cameraForward = m_EditorCamera.GetForwardDirection();
-            gizmoInfo.cameraType = m_EditorCamera.projectionType;
-            gizmoInfo.viewRect = Rect(glm::vec2(0.0f), glm::vec2(static_cast<float>(std::max(1u, m_Width)), static_cast<float>(std::max(1u, m_Height))));
-            gizmoInfo.isSnapping = m_SnapEnabled;
-            switch (m_GizmoOperation)
-            {
-            case GizmoOperation::ROTATE:    gizmoInfo.snapValue = m_SnapValues[1]; break;
-            case GizmoOperation::SCALE:
-            case GizmoOperation::BOUND_SIZING_2D:
-            case GizmoOperation::BOUND_SIZING_3D:
-                gizmoInfo.snapValue = m_SnapValues[2];
-                break;
-            default:                        gizmoInfo.snapValue = m_SnapValues[0]; break;
-            }
-            m_Gizmo.SetInfo(gizmoInfo);
-
-            if (m_SelectedEntities.size() > 1)
-            {
-                glm::vec3 pivot(0.0f);
-                AABB sharedBounds(glm::vec3(0.0f), glm::vec3(1.0f));
-                ComputeHostSharedGizmo(m_SelectedEntities, pivot, sharedBounds);
-                m_Gizmo.BuildDrawList(glm::translate(glm::mat4(1.0f), pivot), sharedBounds);
-                m_SceneRenderer->SetGizmoDrawList(m_Gizmo.GetDrawList());
-            }
-            else if (Entity entity = GetSelectedEntity(); entity.IsValid())
-            {
-                m_Gizmo.BuildDrawList(entity.GetTransform().world.GetMatrix(), ComputeHostEntityBounds(entity));
-                m_SceneRenderer->SetGizmoDrawList(m_Gizmo.GetDrawList());
-            }
+            if (!m_CombinedGizmoDrawList.Empty())
+                m_SceneRenderer->SetGizmoDrawList(m_CombinedGizmoDrawList);
             else
-            {
                 m_SceneRenderer->ClearGizmoDrawList();
-            }
+            if (m_ActiveOverlayInfo.active)
+                m_SceneRenderer->SetGizmoOverlayInfo(m_ActiveOverlayInfo);
+            else
+                m_SceneRenderer->ClearGizmoOverlayInfo();
         }
         else
         {
             m_SceneRenderer->ClearGizmoDrawList();
+            m_SceneRenderer->ClearGizmoOverlayInfo();
         }
 
         FrameContext *frameContext = Renderer::GetCurrentFrameContext();
@@ -1088,6 +1287,9 @@ namespace ignite
                     m_EditorScene->SetDirtyFlag(false);
 
                     SetActiveScene(m_EditorScene);
+                    AgentController::Get().UpdateSessionMetadata(
+                        m_CurrentProjectFilepath.generic_string(),
+                        filepath.generic_string());
 
                     m_CurrentSceneFilepath = filepath;
                     m_CurrentSceneHandle = sceneHandle;
@@ -1403,6 +1605,12 @@ namespace ignite
             if (imguiLayer && imguiLayer->WantCaptureMouse())
                 return false;
 
+            if (m_PhysicsGrab.active)
+            {
+                m_PhysicsGrab.grabDistance = glm::clamp(m_PhysicsGrab.grabDistance + event.GetYOffset() * std::max(m_PhysicsGrab.grabDistance * 0.15f, 0.25f), 0.5f, 100.0f);
+                return true;
+            }
+
             if (m_GizmoOperation != GizmoOperation::NONE && (m_Gizmo.IsManipulating() || m_IsGizmoManipulating))
                 return false;
 
@@ -1527,6 +1735,14 @@ namespace ignite
         auto target = m_SceneRenderer->GetRenderTarget(&m_EditorCamera);
         if (!target || !target->sceneRT)
             return UUID(0);
+
+        // Check world-space editor icons first (cameras, lights, volumes) so clicking them is always reliable
+        if (!scene->IsPlaying() && m_SceneRenderer && m_SceneRenderer->sceneRenderSettings.showWorldIcons)
+        {
+            const UUID iconHit = SceneRenderer::PickWorldIcon(scene.get(), &m_EditorCamera, mouseX, mouseY, viewportWidth, viewportHeight);
+            if (iconHit != UUID(0))
+                return iconHit;
+        }
 
         Ref<Texture> objectIdTexture = (target->msaaSampleCount > 1 && target->objectIdResolveRT)
             ? target->objectIdResolveRT->GetColorAttachment(0)
@@ -2091,7 +2307,7 @@ namespace ignite
 
         m_Gizmo.SetInfo(gizmoInfo);
 
-        const bool gizmoEnabled = m_GizmoOperation != GizmoOperation::NONE && !m_SelectedEntities.empty();
+        const bool gizmoEnabled = m_GizmoOperation != GizmoOperation::NONE && !m_SelectedEntities.empty() && !m_MeshSnapTool.IsEnabled();
 
         static std::unordered_map<UUID, TransformComponent> initialTransforms;
         static glm::vec3 initialPivot(0.0f);
@@ -2368,6 +2584,233 @@ namespace ignite
             m_IsGizmoManipulating = false;
             m_IsGizmoBeingUse = false;
         }
+
+        // Compose unified draw list & overlay across TRS Gizmo, ComponentGizmo (Camera/Lights/Colliders),
+        // MeshSnapTool (V-Snap), and Simulate-mode Physics Grab tether.
+        m_CombinedGizmoDrawList.Clear();
+        m_ActiveOverlayInfo.Clear();
+
+        if (!m_Gizmo.GetDrawList().Empty())
+        {
+            const auto &src = m_Gizmo.GetDrawList();
+            m_CombinedGizmoDrawList.opaqueInstances.insert(m_CombinedGizmoDrawList.opaqueInstances.end(), src.opaqueInstances.begin(), src.opaqueInstances.end());
+            m_CombinedGizmoDrawList.translucentInstances.insert(m_CombinedGizmoDrawList.translucentInstances.end(), src.translucentInstances.begin(), src.translucentInstances.end());
+            m_CombinedGizmoDrawList.dynamicOpaqueTriangles.insert(m_CombinedGizmoDrawList.dynamicOpaqueTriangles.end(), src.dynamicOpaqueTriangles.begin(), src.dynamicOpaqueTriangles.end());
+            m_CombinedGizmoDrawList.dynamicTranslucentTriangles.insert(m_CombinedGizmoDrawList.dynamicTranslucentTriangles.end(), src.dynamicTranslucentTriangles.begin(), src.dynamicTranslucentTriangles.end());
+        }
+        if (m_Gizmo.GetOverlayInfo().active)
+        {
+            m_ActiveOverlayInfo = m_Gizmo.GetOverlayInfo();
+        }
+
+        // Component gizmos (Camera frustum/FOV/ortho, toggleable Collider bounds, Spot/Point/Directional lights)
+        if (!isPlayOrSimulate && m_SelectedEntities.size() == 1 && !m_IsGizmoManipulating)
+        {
+            if (Entity sel = GetSelectedEntity(); sel.IsValid())
+            {
+                m_ComponentGizmo.SetInfo(gizmoInfo);
+                if (m_ComponentGizmo.Manipulate(m_ActiveScene.get(), sel, m_CombinedGizmoDrawList, m_ActiveOverlayInfo))
+                {
+                    m_IsGizmoManipulating = true;
+                    m_IsGizmoBeingUse = true;
+                }
+                else if (m_ComponentGizmo.IsHovered())
+                {
+                    m_IsGizmoBeingUse = true;
+                }
+            }
+        }
+
+        // Precision Mesh Vertex / Edge Snap (hold V or toggle V-Snap)
+        if (!isPlayOrSimulate && m_SelectedEntities.size() == 1 && !m_ComponentGizmo.IsManipulating() && !m_Gizmo.IsManipulating())
+        {
+            if (Entity sel = GetSelectedEntity(); sel.IsValid())
+            {
+                m_MeshSnapTool.SetInfo(gizmoInfo);
+                if (m_MeshSnapTool.Manipulate(m_ActiveScene.get(), sel, m_CombinedGizmoDrawList, m_ActiveOverlayInfo))
+                {
+                    m_IsGizmoManipulating = true;
+                    m_IsGizmoBeingUse = true;
+                }
+                else if (m_MeshSnapTool.IsHovered())
+                {
+                    m_IsGizmoBeingUse = true;
+                }
+            }
+        }
+
+        // Physics grab spring tether visual in Simulate mode (Editor Viewport only)
+        if (m_PhysicsGrab.active)
+        {
+            const glm::vec3 a = m_PhysicsGrab.currentGrabWorldPoint;
+            const glm::vec3 b = m_PhysicsGrab.targetWorldPoint;
+            const glm::vec3 delta = b - a;
+            const float len = glm::length(delta);
+            const glm::vec4 col(1.0f, 0.56f, 0.14f, 0.95f);
+
+            GizmoPrimitiveInstance s0;
+            s0.meshType = GizmoMeshType::Sphere;
+            s0.worldMatrix = glm::translate(glm::mat4(1.0f), a) * glm::scale(glm::mat4(1.0f), glm::vec3(0.08f));
+            s0.color = col;
+            s0.shadingMode = 1;
+            m_CombinedGizmoDrawList.opaqueInstances.push_back(s0);
+
+            GizmoPrimitiveInstance s1 = s0;
+            s1.worldMatrix = glm::translate(glm::mat4(1.0f), b) * glm::scale(glm::mat4(1.0f), glm::vec3(0.06f));
+            s1.color = glm::vec4(0.25f, 0.95f, 1.0f, 0.95f);
+            m_CombinedGizmoDrawList.opaqueInstances.push_back(s1);
+
+            if (len > 1e-4f)
+            {
+                const glm::vec3 y = delta / len;
+                const glm::vec3 ref = (std::abs(y.y) < 0.99f) ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0);
+                const glm::vec3 x = glm::normalize(glm::cross(ref, y));
+                const glm::vec3 z = glm::normalize(glm::cross(x, y));
+                glm::mat4 seg(1.0f);
+                seg[0] = glm::vec4(x * 0.025f, 0.0f);
+                seg[1] = glm::vec4(y * len, 0.0f);
+                seg[2] = glm::vec4(z * 0.025f, 0.0f);
+                seg[3] = glm::vec4(a, 1.0f);
+                GizmoPrimitiveInstance tether;
+                tether.meshType = GizmoMeshType::Cylinder;
+                tether.worldMatrix = seg;
+                tether.color = col;
+                tether.shadingMode = 1;
+                m_CombinedGizmoDrawList.opaqueInstances.push_back(tether);
+            }
+
+            m_ActiveOverlayInfo.Clear();
+            m_ActiveOverlayInfo.active = true;
+            m_ActiveOverlayInfo.accentColor = col;
+            m_ActiveOverlayInfo.primaryAnchorScreen = gizmoInfo.mousePos;
+            m_ActiveOverlayInfo.titleText = "Physics Grab";
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "Dist: %.2fm", m_PhysicsGrab.grabDistance);
+            m_ActiveOverlayInfo.primaryText = buf;
+            m_ActiveOverlayInfo.secondaryText = "Scroll: Push / Pull";
+        }
+    }
+
+    void EditorHostLayer::UpdatePhysicsGrab(float deltaTime)
+    {
+        Ref<Scene> scene = GetActiveScene();
+        const bool allowed = scene
+            && scene->GetState() == ESceneState::Simulate
+            && !InputSystem::IsGameplayInputEnabled()
+            && !m_IsCameraNavigating
+            && !m_Gizmo.IsManipulating()
+            && !m_Gizmo.IsHovered()
+            && !m_ComponentGizmo.IsManipulating()
+            && !m_ComponentGizmo.IsHovered();
+
+        const bool mouseDown = InputSystem::IsMouseButtonPressed(Mouse::ButtonLeft);
+        const bool mouseJustPressed = mouseDown && !m_PrevPhysicsGrabMouseDown;
+        m_PrevPhysicsGrabMouseDown = mouseDown;
+
+        if (!allowed || !mouseDown)
+        {
+            m_PhysicsGrab.active = false;
+            return;
+        }
+
+        const float vpW = static_cast<float>(std::max(1u, m_Width));
+        const float vpH = static_cast<float>(std::max(1u, m_Height));
+        const glm::ivec2 mp = InputSystem::GetMousePosition();
+        const float ndcX = (static_cast<float>(mp.x) / vpW) * 2.0f - 1.0f;
+        const float ndcY = 1.0f - (static_cast<float>(mp.y) / vpH) * 2.0f;
+        const glm::mat4 invVP = glm::inverse(m_EditorCamera.GetProjection() * m_EditorCamera.GetView());
+        glm::vec4 nearW = invVP * glm::vec4(ndcX, ndcY, 0.0f, 1.0f);
+        glm::vec4 farW = invVP * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
+        if (std::abs(nearW.w) > 1e-6f) nearW /= nearW.w;
+        if (std::abs(farW.w) > 1e-6f) farW /= farW.w;
+        Ray ray;
+        ray.origin = (m_EditorCamera.projectionType == ProjectionType::Orthographic) ? glm::vec3(nearW) : m_EditorCamera.position;
+        ray.direction = glm::normalize(glm::vec3(farW - nearW));
+
+        if (!m_PhysicsGrab.active)
+        {
+            if (!mouseJustPressed || !scene->GetPhysics3D())
+                return;
+            RaycastHit hit;
+            if (!scene->GetPhysics3D()->Raycast(ray, hit, 500.0f))
+                return;
+            Entity hitEnt = SceneManager::GetEntity(scene.get(), UUID(hit.userData));
+            if (!hitEnt.IsValid() || !hitEnt.HasComponent<RigidbodyComponent>())
+                return;
+            auto &rb = hitEnt.GetComponent<RigidbodyComponent>();
+            if (rb.bodyType != physics::BodyType::Dynamic)
+                return;
+            auto actor = rb.dynamicActor.lock();
+            if (!actor)
+                return;
+
+            const glm::vec3 bodyPos = actor->GetPosition();
+            const glm::quat bodyRot = actor->GetRotation();
+            m_PhysicsGrab.active = true;
+            m_PhysicsGrab.entityUUID = hitEnt.GetUUID();
+            m_PhysicsGrab.localGrabPoint = glm::inverse(bodyRot) * (hit.hitPoint - bodyPos);
+            m_PhysicsGrab.grabDistance = glm::clamp(hit.fraction * 500.0f, 0.5f, 100.0f);
+            m_PhysicsGrab.currentGrabWorldPoint = hit.hitPoint;
+            m_PhysicsGrab.targetWorldPoint = hit.hitPoint;
+            actor->ActivateBody();
+            return;
+        }
+
+        Entity ent = SceneManager::GetEntity(scene.get(), m_PhysicsGrab.entityUUID);
+        if (!ent.IsValid() || !ent.HasComponent<RigidbodyComponent>())
+        {
+            m_PhysicsGrab.active = false;
+            return;
+        }
+        auto actor = ent.GetComponent<RigidbodyComponent>().dynamicActor.lock();
+        if (!actor)
+        {
+            m_PhysicsGrab.active = false;
+            return;
+        }
+
+        const glm::vec3 bodyPos = actor->GetPosition();
+        const glm::quat bodyRot = actor->GetRotation();
+        const glm::vec3 worldGrab = bodyPos + bodyRot * m_PhysicsGrab.localGrabPoint;
+        const glm::vec3 target = ray.origin + ray.direction * m_PhysicsGrab.grabDistance;
+        const glm::vec3 err = target - worldGrab;
+
+        actor->ActivateBody();
+        const float dt = glm::clamp(deltaTime, 0.001f, 0.05f);
+        glm::vec3 desiredVel = err * 14.0f;
+        const float speed = glm::length(desiredVel);
+        if (speed > 25.0f)
+            desiredVel *= (25.0f / speed);
+        actor->SetLinearVelocity(glm::mix(actor->GetLinearVelocity(), desiredVel, glm::clamp(dt * 18.0f, 0.0f, 1.0f)));
+        actor->SetAngularVelocity(actor->GetAngularVelocity() * std::max(0.0f, 1.0f - dt * 6.0f));
+
+        m_PhysicsGrab.currentGrabWorldPoint = worldGrab;
+        m_PhysicsGrab.targetWorldPoint = target;
+    }
+
+    bool EditorHostLayer::CaptureEditorViewportScreenshot(const std::filesystem::path &outPath)
+    {
+        if (!m_SceneRenderer)
+            return false;
+        auto target = m_SceneRenderer->GetRenderTarget(&m_EditorCamera);
+        Ref<Texture> tex = (target && target->compositeRT) ? target->compositeRT->GetColorAttachment(0) : nullptr;
+        if (!tex || !tex->GetHandle())
+            return false;
+        std::vector<uint8_t> bytes;
+        uint32_t rowPitch = 0, slicePitch = 0;
+        if (!Texture::ReadbackTextureSubresource(tex, 0, 0, bytes, rowPitch, slicePitch))
+            return false;
+        const int w = tex->GetWidth();
+        const int h = tex->GetHeight();
+        if (w <= 0 || h <= 0)
+            return false;
+        std::vector<uint8_t> tight(static_cast<size_t>(w) * h * 4u);
+        for (int y = 0; y < h; ++y)
+            std::memcpy(tight.data() + static_cast<size_t>(y) * w * 4u, bytes.data() + static_cast<size_t>(y) * rowPitch, static_cast<size_t>(w) * 4u);
+        std::error_code ec;
+        if (outPath.has_parent_path())
+            std::filesystem::create_directories(outPath.parent_path(), ec);
+        return stbi_write_png(outPath.string().c_str(), w, h, 4, tight.data(), w * 4) != 0;
     }
 
     void EditorHostLayer::SetNavigationMode(int mode)
@@ -3671,11 +4114,35 @@ namespace ignite
                 fromAABB((glm::length(skm->localAABB.GetSize()) > 1e-4f) ? skm->localAABB : skm->CalculateLocalAABB());
         }
 
+        if (ed.previewRenderer)
+        {
+            const auto bounds = ed.previewRenderer->ComputePreviewBounds(ed.previewCamera.fov);
+            if (bounds.valid)
+            {
+                ed.previewBounds = bounds;
+                ed.previewCamera.nearPlane = bounds.nearPlane;
+                ed.previewCamera.farPlane = bounds.farPlane;
+                ed.previewCamera.controls.minDistance = bounds.minDistance;
+                ed.previewCamera.controls.maxDistance = bounds.maxDistance;
+                ed.previewCamera.SetTarget(bounds.center);
+                ed.previewCamera.SetDistance(bounds.defaultDistance);
+                if (resetAngles)
+                {
+                    ed.previewCamera.yaw = glm::radians(45.0f);
+                    ed.previewCamera.pitch = glm::radians(18.0f);
+                }
+                ed.previewCamera.UpdateSphericalPosition();
+                ed.previewCamera.UpdateView();
+                ed.previewCamera.UpdateProjection(std::max(64u, ed.previewWidth), std::max(64u, ed.previewHeight));
+                return;
+            }
+        }
+
         const float halfFov = glm::radians(glm::clamp(ed.previewCamera.fov, 10.0f, 140.0f)) * 0.5f;
         const float distance = haveBounds ? (radius / std::sin(halfFov)) * 1.15f : 3.6f;
 
         ed.previewCamera.SetTarget(center);
-        ed.previewCamera.SetDistance(glm::clamp(distance, 0.35f, 500.0f));
+        ed.previewCamera.SetDistance(glm::clamp(distance, 0.002f, 5000.0f));
         if (resetAngles)
         {
             ed.previewCamera.yaw = glm::radians(45.0f);
@@ -5584,7 +6051,8 @@ namespace ignite
             }
             else if (buttons & 4) // MMB pan
             {
-                const float scale = ed.previewCamera.GetDistance() * 0.002f;
+                const float minD = ed.previewBounds.valid ? ed.previewBounds.minDistance : 0.002f;
+                const float scale = glm::max(ed.previewCamera.GetDistance() * 0.002f, minD * 0.002f);
                 const glm::vec3 newTarget = ed.previewCamera.GetTarget()
                     - ed.previewCamera.GetRightDirection() * (dx * scale)
                     + ed.previewCamera.GetUpDirection() * (dy * scale);
@@ -5593,13 +6061,21 @@ namespace ignite
                 ed.previewCamera.UpdateView();
             }
         }
-        else if (eventType == 3) // Wheel zoom
+        else if (eventType == 3) // Wheel zoom (dynamic AABB-based limits + near-plane scaling)
         {
+            if (!ed.previewBounds.valid && ed.previewRenderer)
+                ed.previewBounds = ed.previewRenderer->ComputePreviewBounds(ed.previewCamera.fov);
+            const float minDist = ed.previewBounds.valid ? ed.previewBounds.minDistance : 0.002f;
+            const float maxDist = ed.previewBounds.valid ? ed.previewBounds.maxDistance : 500.0f;
             const float curDist = ed.previewCamera.GetDistance();
-            const float nextDist = glm::clamp(curDist - dy * glm::max(curDist * 0.1f, 0.05f), 0.35f, 500.0f);
+            const float step = glm::max(curDist * 0.12f, minDist * 0.15f);
+            const float nextDist = glm::clamp(curDist - dy * step, minDist, maxDist);
             ed.previewCamera.SetDistance(nextDist);
+            ed.previewCamera.nearPlane = glm::clamp(nextDist * 0.05f, 0.0005f, 0.1f);
+            ed.previewCamera.farPlane = glm::max(ed.previewBounds.valid ? ed.previewBounds.farPlane : 500.0f, nextDist * 4.0f);
             ed.previewCamera.UpdateSphericalPosition();
             ed.previewCamera.UpdateView();
+            ed.previewCamera.UpdateProjection(std::max(64u, ed.previewWidth), std::max(64u, ed.previewHeight));
         }
     }
 

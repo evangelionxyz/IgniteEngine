@@ -2672,6 +2672,10 @@ impl EditorWorkspace {
                     }
                     cx.notify();
                 }
+                "v" => {
+                    self.engine.borrow().set_vertex_snap_enabled(true);
+                    cx.notify();
+                }
                 "delete" => {
                     let selected = self.engine.borrow().selected_entities();
                     if self.engine.borrow_mut().delete_entities(&selected) {
@@ -2689,6 +2693,9 @@ impl EditorWorkspace {
         // Always forward key-up events to the native InputSystem even if focus moved
         // to a TextInput or modal while the key was held, preventing stuck WASD/modifier keys.
         let key = ev.keystroke.key.as_str();
+        if key.eq_ignore_ascii_case("v") {
+            self.engine.borrow().set_vertex_snap_enabled(false);
+        }
         if let Some(sdl_code) = gpui_key_to_sdl(key) {
             let mod_mask = gpui_mods_to_sdl(&ev.keystroke.modifiers);
             self.engine

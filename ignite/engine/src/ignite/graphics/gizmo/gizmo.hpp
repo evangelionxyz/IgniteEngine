@@ -273,6 +273,7 @@ namespace ignite
         };
 
         const GizmoOverlayInfo &GetOverlayInfo() const { return m_OverlayInfo; }
+        void AppendOverlayGuidesToDrawList(GizmoDrawList &drawList) const;
         void DrawOverlay(ImDrawList *drawList = nullptr) const;
 
         void ResetInteraction();
@@ -296,6 +297,7 @@ namespace ignite
         void BuildBounds2DDrawList(const glm::mat4 &matrix, const AABB &localBounds, const glm::vec3 &viewDir, float gizmoScale, float worldPerPixel);
         void BuildBounds3DDrawList(const glm::mat4 &matrix, const AABB &localBounds, const glm::vec3 &viewDir, float gizmoScale, float worldPerPixel);
         void UpdateOverlayInfo(const glm::mat4 &matrix, const AABB &localBounds, float gizmoScale, float worldPerPixel);
+        void BuildOverlayGuides(GizmoDrawList &drawList, const glm::vec3 &pivot, float gizmoScale, float worldPerPixel) const;
 
         void SetManipulatingState(bool manipulating);
 

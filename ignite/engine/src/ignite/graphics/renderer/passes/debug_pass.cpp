@@ -93,15 +93,16 @@ namespace ignite
         constexpr int kCircleDebugSegments = 24;
         constexpr float kTwoPi = 6.28318530718f;
 
-        if (m_FramePacket.drawDebug && sceneRenderSettings.showPhysicsCollider)
+        if (m_FramePacket.drawDebug)
         {
+            const glm::vec4 kEditBoundsColor(0.18f, 0.98f, 0.65f, 1.0f);
             auto boxCollider2DView = m_Scene->registry->view<TransformComponent, RenderingComponent, BoxCollider2DComponent>();
             for (entt::entity e : boxCollider2DView)
             {
                 const auto &[tr, rc, box] = m_Scene->registry->get<TransformComponent, RenderingComponent, BoxCollider2DComponent>(e);
-
-                if (!rc.visible)
+                if (!rc.visible || (!sceneRenderSettings.showPhysicsCollider && !box.editBounds))
                     continue;
+                const glm::vec4 col = box.editBounds ? kEditBoundsColor : kPhysicsDebugColor;
 
                 const glm::mat4 world = tr.world.GetMatrix();
 
@@ -113,19 +114,19 @@ namespace ignite
                 const glm::vec4 c2 = world * glm::vec4(offset.x + halfExtents.x, offset.y + halfExtents.y, 0.0f, 1.0f);
                 const glm::vec4 c3 = world * glm::vec4(offset.x - halfExtents.x, offset.y + halfExtents.y, 0.0f, 1.0f);
 
-                m_DebugRenderer2D->DrawLine(glm::vec3(c0), glm::vec3(c1), kPhysicsDebugColor);
-                m_DebugRenderer2D->DrawLine(glm::vec3(c1), glm::vec3(c2), kPhysicsDebugColor);
-                m_DebugRenderer2D->DrawLine(glm::vec3(c2), glm::vec3(c3), kPhysicsDebugColor);
-                m_DebugRenderer2D->DrawLine(glm::vec3(c3), glm::vec3(c0), kPhysicsDebugColor);
+                m_DebugRenderer2D->DrawLine(glm::vec3(c0), glm::vec3(c1), col);
+                m_DebugRenderer2D->DrawLine(glm::vec3(c1), glm::vec3(c2), col);
+                m_DebugRenderer2D->DrawLine(glm::vec3(c2), glm::vec3(c3), col);
+                m_DebugRenderer2D->DrawLine(glm::vec3(c3), glm::vec3(c0), col);
             }
 
             auto circleCollider2DView = m_Scene->registry->view<TransformComponent, RenderingComponent, CircleCollider2DComponent>();
             for (entt::entity e : circleCollider2DView)
             {
                 const auto &[tr, rc, circle] = m_Scene->registry->get<TransformComponent, RenderingComponent, CircleCollider2DComponent>(e);
-
-                if (!rc.visible)
+                if (!rc.visible || (!sceneRenderSettings.showPhysicsCollider && !circle.editBounds))
                     continue;
+                const glm::vec4 col = circle.editBounds ? kEditBoundsColor : kPhysicsDebugColor;
 
                 const glm::mat4 world = tr.world.GetMatrix();
                 const glm::vec3 centerWorld = glm::vec3(world * glm::vec4(circle.center, 0.0f, 1.0f));
@@ -142,7 +143,7 @@ namespace ignite
                     const glm::vec3 p0 = centerWorld + glm::vec3(std::cos(t0) * scaledRadius, std::sin(t0) * scaledRadius, 0.0f);
                     const glm::vec3 p1 = centerWorld + glm::vec3(std::cos(t1) * scaledRadius, std::sin(t1) * scaledRadius, 0.0f);
 
-                    m_DebugRenderer2D->DrawLine(p0, p1, kPhysicsDebugColor);
+                    m_DebugRenderer2D->DrawLine(p0, p1, col);
                 }
             }
         }
@@ -203,10 +204,30 @@ namespace ignite
         };
 
         const glm::vec4 colliderColor(0.2f, 0.9f, 0.2f, 1.0f);
+        const glm::vec4 editColliderColor(0.18f, 0.98f, 0.65f, 1.0f);
         const glm::vec4 boundsColor(0.7f, 0.2f, 0.8f, 1.0f);
 
+        bool anyEditableCollider = false;
+        if (allowEditorDebug)
+        {
+            for (entt::entity e : m_Scene->registry->view<BoxColliderComponent>())
+                if (m_Scene->registry->get<BoxColliderComponent>(e).editBounds) { anyEditableCollider = true; break; }
+            if (!anyEditableCollider)
+                for (entt::entity e : m_Scene->registry->view<PlaneColliderComponent>())
+                    if (m_Scene->registry->get<PlaneColliderComponent>(e).editBounds) { anyEditableCollider = true; break; }
+            if (!anyEditableCollider)
+                for (entt::entity e : m_Scene->registry->view<SphereColliderComponent>())
+                    if (m_Scene->registry->get<SphereColliderComponent>(e).editBounds) { anyEditableCollider = true; break; }
+            if (!anyEditableCollider)
+                for (entt::entity e : m_Scene->registry->view<CapsuleColliderComponent>())
+                    if (m_Scene->registry->get<CapsuleColliderComponent>(e).editBounds) { anyEditableCollider = true; break; }
+            if (!anyEditableCollider)
+                for (entt::entity e : m_Scene->registry->view<CharacterControllerComponent>())
+                    if (m_Scene->registry->get<CharacterControllerComponent>(e).editBounds) { anyEditableCollider = true; break; }
+        }
+
         const bool drawSelectedGI = allowEditorDebug && HasSelectedGIEntity();
-        const bool drawWireDebug = allowEditorDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider || sceneRenderSettings.showGIProbes || drawSelectedGI);
+        const bool drawWireDebug = allowEditorDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider || anyEditableCollider || sceneRenderSettings.showGIProbes || drawSelectedGI);
         const bool drawEntityNames = (allowEditorDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
         const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty()
             || m_DebugRenderer.GetLineCount() > 0 || m_DebugRenderer.GetTextCount() > 0;
@@ -316,7 +337,7 @@ namespace ignite
             }
         }
 
-        if (m_FramePacket.drawDebug && sceneRenderSettings.showPhysicsCollider)
+        if (m_FramePacket.drawDebug && (sceneRenderSettings.showPhysicsCollider || anyEditableCollider))
         {
             // Box Colliders
             for (entt::entity e : m_Scene->registry->view<TransformComponent, BoxColliderComponent>())
@@ -325,12 +346,15 @@ namespace ignite
                     continue;
 
                 const auto &[tr, box] = m_Scene->registry->get<TransformComponent, BoxColliderComponent>(e);
+                if (!sceneRenderSettings.showPhysicsCollider && !box.editBounds)
+                    continue;
+                const glm::vec4 col = box.editBounds ? editColliderColor : colliderColor;
                 const glm::vec3 centerWorld = tr.world.translation + tr.world.rotation * (box.center * tr.world.scale);
                 const glm::vec3 sizeWorld = glm::abs(box.scale * tr.world.scale) * 2.0f;
                 const glm::mat4 boxTransform = glm::translate(glm::mat4(1.0f), centerWorld)
                     * glm::toMat4(tr.world.rotation)
                     * glm::scale(glm::mat4(1.0f), sizeWorld);
-                m_DebugRenderer2D->DrawBox(boxTransform, colliderColor);
+                m_DebugRenderer2D->DrawBox(boxTransform, col);
             }
 
             // Sphere Colliders
@@ -340,6 +364,9 @@ namespace ignite
                     continue;
 
                 const auto &[tr, sphere] = m_Scene->registry->get<TransformComponent, SphereColliderComponent>(e);
+                if (!sceneRenderSettings.showPhysicsCollider && !sphere.editBounds)
+                    continue;
+                const glm::vec4 col = sphere.editBounds ? editColliderColor : colliderColor;
                 const glm::vec3 centerWorld = tr.world.translation + tr.world.rotation * (sphere.center * tr.world.scale);
                 const float maxScale = glm::compMax(glm::abs(tr.world.scale));
                 const float radiusWorld = sphere.radius * maxScale;
@@ -348,9 +375,9 @@ namespace ignite
                 const glm::vec3 axisY = (tr.world.rotation * glm::vec3(0.0f, 1.0f, 0.0f)) * radiusWorld;
                 const glm::vec3 axisZ = (tr.world.rotation * glm::vec3(0.0f, 0.0f, 1.0f)) * radiusWorld;
 
-                DrawCircleRing(centerWorld, axisX, axisY, kCircleSegments, colliderColor);
-                DrawCircleRing(centerWorld, axisX, axisZ, kCircleSegments, colliderColor);
-                DrawCircleRing(centerWorld, axisY, axisZ, kCircleSegments, colliderColor);
+                DrawCircleRing(centerWorld, axisX, axisY, kCircleSegments, col);
+                DrawCircleRing(centerWorld, axisX, axisZ, kCircleSegments, col);
+                DrawCircleRing(centerWorld, axisY, axisZ, kCircleSegments, col);
             }
 
             // Capsule Colliders
@@ -360,6 +387,9 @@ namespace ignite
                     continue;
 
                 const auto &[tr, capsule] = m_Scene->registry->get<TransformComponent, CapsuleColliderComponent>(e);
+                if (!sceneRenderSettings.showPhysicsCollider && !capsule.editBounds)
+                    continue;
+                const glm::vec4 col = capsule.editBounds ? editColliderColor : colliderColor;
                 const float maxAxis = glm::compMax(glm::abs(tr.world.scale));
                 const float scaledRadius = capsule.radius * maxAxis;
                 const float scaledHalfHeight = glm::max(capsule.height * 0.5f - capsule.radius, 0.0f) * maxAxis;
@@ -374,20 +404,20 @@ namespace ignite
                 const glm::vec3 bottomCenter = center - upHeight;
 
                 // Draw capsule as two circle rings and connecting lines
-                DrawCircleRing(topCenter, right, forward, kCircleSegments, colliderColor);
-                DrawCircleRing(bottomCenter, right, forward, kCircleSegments, colliderColor);
+                DrawCircleRing(topCenter, right, forward, kCircleSegments, col);
+                DrawCircleRing(bottomCenter, right, forward, kCircleSegments, col);
 
                 // Draw connecting lines between the top and bottom circles
-                m_DebugRenderer2D->DrawLine(topCenter + forward, bottomCenter + forward, colliderColor);
-                m_DebugRenderer2D->DrawLine(topCenter - forward, bottomCenter - forward, colliderColor);
-                m_DebugRenderer2D->DrawLine(topCenter + right, bottomCenter + right, colliderColor);
-                m_DebugRenderer2D->DrawLine(topCenter - right, bottomCenter - right, colliderColor);
+                m_DebugRenderer2D->DrawLine(topCenter + forward, bottomCenter + forward, col);
+                m_DebugRenderer2D->DrawLine(topCenter - forward, bottomCenter - forward, col);
+                m_DebugRenderer2D->DrawLine(topCenter + right, bottomCenter + right, col);
+                m_DebugRenderer2D->DrawLine(topCenter - right, bottomCenter - right, col);
 
                 // Draw arcs to represent the rounded ends of the capsule
-                DrawArc(topCenter, forward, upRadius, kCircleSegments / 2, colliderColor);
-                DrawArc(topCenter, right, upRadius, kCircleSegments / 2, colliderColor);
-                DrawArc(bottomCenter, forward, -upRadius, kCircleSegments / 2, colliderColor);
-                DrawArc(bottomCenter, right, -upRadius, kCircleSegments / 2, colliderColor);
+                DrawArc(topCenter, forward, upRadius, kCircleSegments / 2, col);
+                DrawArc(topCenter, right, upRadius, kCircleSegments / 2, col);
+                DrawArc(bottomCenter, forward, -upRadius, kCircleSegments / 2, col);
+                DrawArc(bottomCenter, right, -upRadius, kCircleSegments / 2, col);
             }
 
             // Character Controllers
@@ -397,6 +427,9 @@ namespace ignite
                     continue;
 
                 const auto &[tr, cc] = m_Scene->registry->get<TransformComponent, CharacterControllerComponent>(e);
+                if (!sceneRenderSettings.showPhysicsCollider && !cc.editBounds)
+                    continue;
+                const glm::vec4 col = cc.editBounds ? editColliderColor : colliderColor;
                 const float maxAxis = glm::compMax(glm::abs(tr.world.scale));
                 const float scaledRadius = cc.radius * maxAxis;
                 const float scaledHalfHeight = glm::max(cc.height * 0.5f - cc.radius, 0.0f) * maxAxis;
@@ -411,20 +444,20 @@ namespace ignite
                 const glm::vec3 bottomCenter = center - upHeight;
 
                 // Draw capsule as two circle rings and connecting lines
-                DrawCircleRing(topCenter, right, forward, kCircleSegments, colliderColor);
-                DrawCircleRing(bottomCenter, right, forward, kCircleSegments, colliderColor);
+                DrawCircleRing(topCenter, right, forward, kCircleSegments, col);
+                DrawCircleRing(bottomCenter, right, forward, kCircleSegments, col);
 
                 // Draw connecting lines between the top and bottom circles
-                m_DebugRenderer2D->DrawLine(topCenter + forward, bottomCenter + forward, colliderColor);
-                m_DebugRenderer2D->DrawLine(topCenter - forward, bottomCenter - forward, colliderColor);
-                m_DebugRenderer2D->DrawLine(topCenter + right, bottomCenter + right, colliderColor);
-                m_DebugRenderer2D->DrawLine(topCenter - right, bottomCenter - right, colliderColor);
+                m_DebugRenderer2D->DrawLine(topCenter + forward, bottomCenter + forward, col);
+                m_DebugRenderer2D->DrawLine(topCenter - forward, bottomCenter - forward, col);
+                m_DebugRenderer2D->DrawLine(topCenter + right, bottomCenter + right, col);
+                m_DebugRenderer2D->DrawLine(topCenter - right, bottomCenter - right, col);
 
                 // Draw arcs to represent the rounded ends of the capsule
-                DrawArc(topCenter, forward, upRadius, kCircleSegments / 2, colliderColor);
-                DrawArc(topCenter, right, upRadius, kCircleSegments / 2, colliderColor);
-                DrawArc(bottomCenter, forward, -upRadius, kCircleSegments / 2, colliderColor);
-                DrawArc(bottomCenter, right, -upRadius, kCircleSegments / 2, colliderColor);
+                DrawArc(topCenter, forward, upRadius, kCircleSegments / 2, col);
+                DrawArc(topCenter, right, upRadius, kCircleSegments / 2, col);
+                DrawArc(bottomCenter, forward, -upRadius, kCircleSegments / 2, col);
+                DrawArc(bottomCenter, right, -upRadius, kCircleSegments / 2, col);
             }
 
             // Plane Colliders
@@ -434,6 +467,9 @@ namespace ignite
                     continue;
 
                 const auto &[tr, plane] = m_Scene->registry->get<TransformComponent, PlaneColliderComponent>(e);
+                if (!sceneRenderSettings.showPhysicsCollider && !plane.editBounds)
+                    continue;
+                const glm::vec4 col = plane.editBounds ? editColliderColor : colliderColor;
                 const glm::vec3 centerWorld = tr.world.translation + tr.world.rotation * (plane.center * tr.world.scale);
                 const glm::vec3 scaleWorld = glm::abs(plane.scale * tr.world.scale);
                 const glm::mat4 planeMat = glm::translate(glm::mat4(1.0f), centerWorld) * glm::toMat4(tr.world.rotation);
@@ -443,10 +479,10 @@ namespace ignite
                 glm::vec3 p2 = glm::vec3(planeMat * glm::vec4(0.5f * scaleWorld.x, 0.0f, 0.5f * scaleWorld.z, 1.0f));
                 glm::vec3 p3 = glm::vec3(planeMat * glm::vec4(-0.5f * scaleWorld.x, 0.0f, 0.5f * scaleWorld.z, 1.0f));
 
-                m_DebugRenderer2D->DrawLine(p0, p1, colliderColor);
-                m_DebugRenderer2D->DrawLine(p1, p2, colliderColor);
-                m_DebugRenderer2D->DrawLine(p2, p3, colliderColor);
-                m_DebugRenderer2D->DrawLine(p3, p0, colliderColor);
+                m_DebugRenderer2D->DrawLine(p0, p1, col);
+                m_DebugRenderer2D->DrawLine(p1, p2, col);
+                m_DebugRenderer2D->DrawLine(p2, p3, col);
+                m_DebugRenderer2D->DrawLine(p3, p0, col);
 
                 glm::vec3 normStart = centerWorld;
                 glm::vec3 normEnd = centerWorld + (tr.world.rotation * glm::vec3(0.0f, 1.0f, 0.0f));
@@ -1038,6 +1074,70 @@ namespace ignite
         {
             m_DebugRenderer2D->Flush(framebuffer, frameContext->cameraBuffer, true);
             m_DebugRenderer2D->End();
+        }
+
+        // World-space gizmo delta overlay labels (works in both ImGui and GPUI editors & screenshots)
+        if (allowEditorDebug && m_GizmoOverlayInfo.active)
+        {
+            Ref<Font> overlayFont = Renderer::GetDefaultFont();
+            if (overlayFont && overlayFont->IsReady() && overlayFont->GetAtlasTexture() && overlayFont->GetAtlasTexture()->IsReady())
+            {
+                const glm::mat4 invView = glm::inverse(camera->GetView());
+                const glm::mat4 billboardRot(
+                    glm::vec4(glm::normalize(glm::vec3(invView[0])), 0.0f),
+                    glm::vec4(glm::normalize(glm::vec3(invView[1])), 0.0f),
+                    glm::vec4(glm::normalize(glm::vec3(invView[2])), 0.0f),
+                    glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+                const glm::vec3 camPos = glm::vec3(invView[3]);
+
+                m_DebugRenderer2D->Begin(cmd);
+                for (const auto &lbl : m_GizmoOverlayInfo.labels)
+                {
+                    if (lbl.text.empty())
+                        continue;
+                    const float dist = std::max(glm::distance(camPos, lbl.worldPos), 0.25f);
+                    const float textScale = glm::clamp(dist * 0.032f, 0.14f, 1.2f);
+                    const glm::mat4 mat = glm::translate(glm::mat4(1.0f), lbl.worldPos)
+                        * billboardRot
+                        * glm::scale(glm::mat4(1.0f), glm::vec3(textScale));
+                    const glm::vec4 col = lbl.emphasized ? glm::mix(lbl.accentColor, glm::vec4(1.0f), 0.35f) : glm::vec4(0.85f, 0.88f, 0.92f, 0.85f);
+                    m_DebugRenderer2D->DrawString(lbl.text, overlayFont, col, mat, 0.0f, 0.0f, 0xFFFFFFFFu, false, true);
+                }
+                m_DebugRenderer2D->Flush(framebuffer, frameContext->cameraBuffer, false);
+                m_DebugRenderer2D->End();
+
+                if (m_ScreenTextRenderer2D && !m_GizmoOverlayInfo.primaryText.empty())
+                {
+                    const uint32_t vpW = std::max(1u, framebuffer->GetWidth());
+                    const uint32_t vpH = std::max(1u, framebuffer->GetHeight());
+                    if (!m_ScreenCameraBuffer)
+                        m_ScreenCameraBuffer = ConstantBuffer::Create(sizeof(CameraBufferData), false, 1, "[SceneRenderer] Screen Text Camera");
+                    CameraBufferData screenCamData;
+                    screenCamData.viewProjection = glm::ortho(0.0f, static_cast<float>(vpW), static_cast<float>(vpH), 0.0f, -1.0f, 1.0f);
+                    screenCamData.view = glm::mat4(1.0f);
+                    screenCamData.position = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+                    m_ScreenCameraBuffer->SetData(&screenCamData, sizeof(screenCamData));
+
+                    const std::string line1 = m_GizmoOverlayInfo.titleText + "  " + m_GizmoOverlayInfo.primaryText;
+                    const std::string &line2 = m_GizmoOverlayInfo.secondaryText;
+                    const float fontSize = 15.0f;
+                    const float estW = std::max(line1.size(), line2.size()) * (fontSize * 0.56f) + 24.0f;
+                    const float cardH = line2.empty() ? 32.0f : 52.0f;
+                    float cx = glm::clamp(m_GizmoOverlayInfo.primaryAnchorScreen.x + 20.0f, 12.0f, std::max(12.0f, static_cast<float>(vpW) - estW - 12.0f));
+                    float cy = glm::clamp(m_GizmoOverlayInfo.primaryAnchorScreen.y - cardH - 16.0f, 12.0f, std::max(12.0f, static_cast<float>(vpH) - cardH - 12.0f));
+
+                    m_ScreenTextRenderer2D->Begin(cmd);
+                    const glm::mat4 t1 = glm::translate(glm::mat4(1.0f), glm::vec3(cx + 10.0f, cy + 19.0f, 0.0f)) * glm::scale(glm::mat4(1.0f), glm::vec3(fontSize, fontSize, 1.0f));
+                    m_ScreenTextRenderer2D->DrawString(line1, overlayFont, glm::vec4(0.96f, 0.97f, 0.99f, 1.0f), t1, 0.0f, 0.0f, 0xFFFFFFFFu, true, false);
+                    if (!line2.empty())
+                    {
+                        const glm::mat4 t2 = glm::translate(glm::mat4(1.0f), glm::vec3(cx + 10.0f, cy + 38.0f, 0.0f)) * glm::scale(glm::mat4(1.0f), glm::vec3(fontSize - 1.5f, fontSize - 1.5f, 1.0f));
+                        m_ScreenTextRenderer2D->DrawString(line2, overlayFont, glm::mix(m_GizmoOverlayInfo.accentColor, glm::vec4(1.0f), 0.3f), t2, 0.0f, 0.0f, 0xFFFFFFFFu, true, false);
+                    }
+                    m_ScreenTextRenderer2D->Flush(framebuffer, m_ScreenCameraBuffer->GetDescriptor(), false);
+                    m_ScreenTextRenderer2D->End();
+                }
+            }
         }
     }
 

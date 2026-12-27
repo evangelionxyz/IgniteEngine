@@ -344,6 +344,9 @@ namespace ignite
 
         m_ResolvedAssetsCache.clear();
         ClearRetainedCommandBufferAssets();
+        for (auto &icon : m_WorldIconTextures)
+            icon.reset();
+        m_WorldIconsInitialized = false;
         m_FramePacket.Clear();
         m_RenderGraph.Reset();
         m_RenderGraphPool.Clear();
@@ -539,11 +542,20 @@ namespace ignite
             }
         }
 
-        // 7. Check for Selection / Object ID
-        plan.requiresObjectId = (plan.HasRenderables() && !isGameCamera) || !m_SelectedEntities.empty();
+        // 7. Check for Selection / Object ID + World Icons
+        bool hasWorldIcons = false;
+        const bool isPlayMode = isGameCamera || (m_Scene && m_Scene->IsPlaying());
+        if (drawDebug && !isPlayMode && sceneRenderSettings.showWorldIcons)
+        {
+            std::vector<WorldIconEntry> iconEntries;
+            CollectWorldIconEntries(m_Scene.get(), camera, std::max(1u, m_ViewportHeight), m_SelectedEntities, iconEntries);
+            hasWorldIcons = !iconEntries.empty();
+            if (hasWorldIcons)
+                plan.has2D = true;
+        }
+        plan.requiresObjectId = (plan.HasRenderables() && !isGameCamera) || !m_SelectedEntities.empty() || hasWorldIcons;
 
         // 8. Check for Debug Overlays (editor overlays disabled in Play mode; AI/Anim/Ragdoll overlays allowed in Play mode)
-        const bool isPlayMode = isGameCamera || (m_Scene && m_Scene->IsPlaying());
         const bool hasAIDebug = sceneRenderSettings.showNavMesh
             || sceneRenderSettings.showCrowdVelocities
             || sceneRenderSettings.showBTLabels
@@ -554,6 +566,24 @@ namespace ignite
         {
             plan.requiresDebugOverlay = true;
         }
+        auto hasEditableCollider = [&]() -> bool
+        {
+            for (entt::entity e : registry->view<BoxColliderComponent>())
+                if (registry->get<BoxColliderComponent>(e).editBounds) return true;
+            for (entt::entity e : registry->view<PlaneColliderComponent>())
+                if (registry->get<PlaneColliderComponent>(e).editBounds) return true;
+            for (entt::entity e : registry->view<SphereColliderComponent>())
+                if (registry->get<SphereColliderComponent>(e).editBounds) return true;
+            for (entt::entity e : registry->view<CapsuleColliderComponent>())
+                if (registry->get<CapsuleColliderComponent>(e).editBounds) return true;
+            for (entt::entity e : registry->view<CharacterControllerComponent>())
+                if (registry->get<CharacterControllerComponent>(e).editBounds) return true;
+            for (entt::entity e : registry->view<BoxCollider2DComponent>())
+                if (registry->get<BoxCollider2DComponent>(e).editBounds) return true;
+            for (entt::entity e : registry->view<CircleCollider2DComponent>())
+                if (registry->get<CircleCollider2DComponent>(e).editBounds) return true;
+            return false;
+        };
         if (!isPlayMode)
         {
             const bool wantsEntityNames = (drawDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
@@ -562,7 +592,8 @@ namespace ignite
             const bool hasArrowsOrDecals = drawDebug
                 && (!registry->view<ArrowComponent>().empty() || !registry->view<DecalComponent>().empty());
             if ((drawDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider
-                || sceneRenderSettings.showGIProbes || HasSelectedGIEntity())) || wantsEntityNames || hasQueuedDebug || hasArrowsOrDecals)
+                || sceneRenderSettings.showGIProbes || HasSelectedGIEntity() || m_GizmoOverlayInfo.active || hasEditableCollider()))
+                || wantsEntityNames || hasQueuedDebug || hasArrowsOrDecals)
             {
                 plan.requiresDebugOverlay = true;
             }
@@ -3116,5 +3147,326 @@ namespace ignite
         }
 
         return frameContext->objectAllocator.Allocate(cmd, gpuData);
+    }
+
+    namespace
+    {
+        std::vector<uint8_t> BuildProceduralWorldIconRGBA(WorldIconKind kind, uint32_t size = 64)
+        {
+            std::vector<uint8_t> pixels(static_cast<size_t>(size) * size * 4u, 0u);
+            auto setPx = [&](int x, int y, float r, float g, float b, float a)
+            {
+                if (x < 0 || y < 0 || x >= static_cast<int>(size) || y >= static_cast<int>(size))
+                    return;
+                const size_t idx = (static_cast<size_t>(y) * size + static_cast<size_t>(x)) * 4u;
+                const float dstA = pixels[idx + 3] / 255.0f;
+                const float outA = a + dstA * (1.0f - a);
+                if (outA <= 1e-4f)
+                    return;
+                const float outR = (r * a + (pixels[idx + 0] / 255.0f) * dstA * (1.0f - a)) / outA;
+                const float outG = (g * a + (pixels[idx + 1] / 255.0f) * dstA * (1.0f - a)) / outA;
+                const float outB = (b * a + (pixels[idx + 2] / 255.0f) * dstA * (1.0f - a)) / outA;
+                pixels[idx + 0] = static_cast<uint8_t>(std::clamp(outR * 255.0f, 0.0f, 255.0f));
+                pixels[idx + 1] = static_cast<uint8_t>(std::clamp(outG * 255.0f, 0.0f, 255.0f));
+                pixels[idx + 2] = static_cast<uint8_t>(std::clamp(outB * 255.0f, 0.0f, 255.0f));
+                pixels[idx + 3] = static_cast<uint8_t>(std::clamp(outA * 255.0f, 0.0f, 255.0f));
+            };
+
+            auto distSeg = [](glm::vec2 p, glm::vec2 a, glm::vec2 b) -> float
+            {
+                const glm::vec2 ab = b - a;
+                const float h = std::clamp(glm::dot(p - a, ab) / std::max(glm::dot(ab, ab), 1e-6f), 0.0f, 1.0f);
+                return glm::length(p - (a + ab * h));
+            };
+
+            auto smoothAlpha = [](float d, float width) -> float
+            {
+                return std::clamp(1.0f - (d - width) / 0.035f, 0.0f, 1.0f);
+            };
+
+            const float badgeRadius = 0.44f;
+            for (uint32_t py = 0; py < size; ++py)
+            {
+                for (uint32_t px = 0; px < size; ++px)
+                {
+                    const glm::vec2 uv((px + 0.5f) / size - 0.5f, (py + 0.5f) / size - 0.5f);
+                    const float r = glm::length(uv);
+                    // Crisp dark rounded circular badge backing for readability over bright sky or dark geometry
+                    const float bgA = smoothAlpha(r, badgeRadius) * 0.78f;
+                    if (bgA > 0.01f)
+                        setPx(px, py, 0.08f, 0.09f, 0.12f, bgA);
+                    const float rimDist = std::abs(r - badgeRadius);
+                    const float rimA = smoothAlpha(rimDist, 0.014f) * 0.85f;
+                    if (rimA > 0.01f)
+                        setPx(px, py, 0.92f, 0.94f, 0.98f, rimA);
+
+                    float glyphA = 0.0f;
+                    switch (kind)
+                    {
+                    case WorldIconKind::Camera:
+                    {
+                        const float body = std::max(std::abs(uv.x + 0.06f) - 0.16f, std::abs(uv.y) - 0.11f);
+                        const float lens = distSeg(uv, { 0.10f, 0.0f }, { 0.24f, -0.09f });
+                        const float lens2 = distSeg(uv, { 0.10f, 0.0f }, { 0.24f, 0.09f });
+                        const float lens3 = distSeg(uv, { 0.24f, -0.09f }, { 0.24f, 0.09f });
+                        glyphA = std::max({ smoothAlpha(body, 0.0f), smoothAlpha(std::min({ lens, lens2, lens3 }), 0.024f) });
+                        break;
+                    }
+                    case WorldIconKind::DirectionalLight:
+                    {
+                        glyphA = smoothAlpha(r, 0.13f);
+                        for (int i = 0; i < 8; ++i)
+                        {
+                            const float ang = i * (6.2831853f / 8.0f);
+                            const glm::vec2 dir(std::cos(ang), std::sin(ang));
+                            glyphA = std::max(glyphA, smoothAlpha(distSeg(uv, dir * 0.19f, dir * 0.30f), 0.022f));
+                        }
+                        break;
+                    }
+                    case WorldIconKind::PointLight:
+                    {
+                        const float bulb = glm::length(uv - glm::vec2(0.0f, -0.04f)) - 0.15f;
+                        const float base = std::max(std::abs(uv.x) - 0.08f, std::abs(uv.y - 0.17f) - 0.06f);
+                        glyphA = std::max(smoothAlpha(bulb, 0.0f), smoothAlpha(base, 0.0f));
+                        for (int i = 0; i < 6; ++i)
+                        {
+                            const float ang = -3.14159f + i * (3.14159f / 5.0f);
+                            const glm::vec2 dir(std::cos(ang), std::sin(ang));
+                            glyphA = std::max(glyphA, smoothAlpha(distSeg(uv, glm::vec2(0.0f, -0.04f) + dir * 0.21f, glm::vec2(0.0f, -0.04f) + dir * 0.29f), 0.018f));
+                        }
+                        break;
+                    }
+                    case WorldIconKind::SpotLight:
+                    {
+                        const float head = glm::length(uv - glm::vec2(-0.14f, -0.10f)) - 0.09f;
+                        const float d1 = distSeg(uv, { -0.08f, -0.05f }, { 0.24f, 0.02f });
+                        const float d2 = distSeg(uv, { -0.10f, -0.01f }, { 0.10f, 0.26f });
+                        const float d3 = distSeg(uv, { 0.24f, 0.02f }, { 0.10f, 0.26f });
+                        glyphA = std::max({ smoothAlpha(head, 0.0f), smoothAlpha(std::min({ d1, d2, d3 }), 0.022f) });
+                        break;
+                    }
+                    case WorldIconKind::PointLight2D:
+                    {
+                        const float core = smoothAlpha(r, 0.11f);
+                        const float ring = smoothAlpha(std::abs(r - 0.23f), 0.022f);
+                        glyphA = std::max(core, ring);
+                        break;
+                    }
+                    case WorldIconKind::IrradianceVolume:
+                    case WorldIconKind::NavMesh:
+                    {
+                        const glm::vec2 v0(0.0f, -0.26f), v1(0.24f, -0.12f), v2(0.24f, 0.14f), v3(0.0f, 0.28f), v4(-0.24f, 0.14f), v5(-0.24f, -0.12f), vc(0.0f, 0.01f);
+                        const float d = std::min({
+                            distSeg(uv, v0, v1), distSeg(uv, v1, v2), distSeg(uv, v2, v3),
+                            distSeg(uv, v3, v4), distSeg(uv, v4, v5), distSeg(uv, v5, v0),
+                            distSeg(uv, v0, vc), distSeg(uv, v1, vc), distSeg(uv, v5, vc), distSeg(uv, vc, v3)
+                        });
+                        glyphA = smoothAlpha(d, 0.022f);
+                        break;
+                    }
+                    case WorldIconKind::ReflectionProbe:
+                    {
+                        const float ring = smoothAlpha(std::abs(r - 0.24f), 0.024f);
+                        const float core = smoothAlpha(r, 0.19f) * (0.45f + 0.55f * std::clamp(1.0f - (uv.y + 0.15f) * 3.0f, 0.0f, 1.0f));
+                        const float glint = smoothAlpha(glm::length(uv - glm::vec2(-0.08f, -0.09f)), 0.05f);
+                        glyphA = std::max({ ring, core * 0.72f, glint });
+                        break;
+                    }
+                    case WorldIconKind::WorldEnvironment:
+                    {
+                        const float globe = smoothAlpha(std::abs(r - 0.24f), 0.022f);
+                        const float eq = smoothAlpha(std::max(std::abs(uv.y) - 0.018f, std::abs(uv.x) - 0.23f), 0.0f);
+                        const float mer = smoothAlpha(std::abs(glm::length(glm::vec2(uv.x * 2.1f, uv.y)) - 0.23f), 0.024f);
+                        glyphA = std::max({ globe, eq, mer });
+                        break;
+                    }
+                    case WorldIconKind::AudioSource:
+                    {
+                        const float box = std::max(std::abs(uv.x + 0.14f) - 0.07f, std::abs(uv.y) - 0.10f);
+                        const float c1 = distSeg(uv, { -0.08f, -0.08f }, { 0.06f, -0.20f });
+                        const float c2 = distSeg(uv, { -0.08f, 0.08f }, { 0.06f, 0.20f });
+                        const float c3 = distSeg(uv, { 0.06f, -0.20f }, { 0.06f, 0.20f });
+                        const float wave = (uv.x > 0.10f) ? smoothAlpha(std::abs(glm::length(uv - glm::vec2(0.02f, 0.0f)) - 0.16f), 0.020f) : 0.0f;
+                        glyphA = std::max({ smoothAlpha(box, 0.0f), smoothAlpha(std::min({ c1, c2, c3 }), 0.022f), wave });
+                        break;
+                    }
+                    }
+
+                    if (glyphA > 0.01f)
+                        setPx(px, py, 1.0f, 1.0f, 1.0f, glyphA);
+                }
+            }
+            return pixels;
+        }
+    }
+
+    void SceneRenderer::EnsureWorldIconsLoaded(nri::CommandBuffer *cmd)
+    {
+        if (m_WorldIconsInitialized)
+            return;
+        m_WorldIconsInitialized = true;
+
+        auto loadOrProcedural = [&](WorldIconKind kind, const char *path) -> Ref<Texture>
+        {
+            if (path && std::filesystem::exists(path))
+            {
+                TextureCreateInfo ci{};
+                ci.format = nri::Format::RGBA8_UNORM;
+                ci.mipLevels = 1;
+                ci.samplerAddressU = nri::AddressMode::CLAMP_TO_EDGE;
+                ci.samplerAddressV = nri::AddressMode::CLAMP_TO_EDGE;
+                if (Ref<Texture> loaded = Texture::Create(std::filesystem::path(path), ci, cmd, std::string("[WorldIcon] ") + path); loaded && loaded->GetHandle())
+                    return loaded;
+            }
+            const std::vector<uint8_t> pixels = BuildProceduralWorldIconRGBA(kind, 64);
+            TextureCreateInfo ci{};
+            ci.width = 64;
+            ci.height = 64;
+            ci.format = nri::Format::RGBA8_UNORM;
+            ci.mipLevels = 1;
+            ci.samplerAddressU = nri::AddressMode::CLAMP_TO_EDGE;
+            ci.samplerAddressV = nri::AddressMode::CLAMP_TO_EDGE;
+            return Texture::Create(pixels, ci, cmd, "[WorldIcon Procedural]");
+        };
+
+        m_WorldIconTextures[static_cast<size_t>(WorldIconKind::Camera)] = loadOrProcedural(WorldIconKind::Camera, "resources/ui/world/ic_world_camera.png");
+        m_WorldIconTextures[static_cast<size_t>(WorldIconKind::DirectionalLight)] = loadOrProcedural(WorldIconKind::DirectionalLight, "resources/ui/world/ic_world_lighting.png");
+        m_WorldIconTextures[static_cast<size_t>(WorldIconKind::PointLight)] = loadOrProcedural(WorldIconKind::PointLight, nullptr);
+        m_WorldIconTextures[static_cast<size_t>(WorldIconKind::SpotLight)] = loadOrProcedural(WorldIconKind::SpotLight, nullptr);
+        m_WorldIconTextures[static_cast<size_t>(WorldIconKind::PointLight2D)] = loadOrProcedural(WorldIconKind::PointLight2D, nullptr);
+        m_WorldIconTextures[static_cast<size_t>(WorldIconKind::IrradianceVolume)] = loadOrProcedural(WorldIconKind::IrradianceVolume, nullptr);
+        m_WorldIconTextures[static_cast<size_t>(WorldIconKind::ReflectionProbe)] = loadOrProcedural(WorldIconKind::ReflectionProbe, nullptr);
+        m_WorldIconTextures[static_cast<size_t>(WorldIconKind::NavMesh)] = loadOrProcedural(WorldIconKind::NavMesh, nullptr);
+        m_WorldIconTextures[static_cast<size_t>(WorldIconKind::WorldEnvironment)] = loadOrProcedural(WorldIconKind::WorldEnvironment, nullptr);
+        m_WorldIconTextures[static_cast<size_t>(WorldIconKind::AudioSource)] = loadOrProcedural(WorldIconKind::AudioSource, "resources/ui/editor/ic_editor_audio.png");
+    }
+
+    Ref<Texture> SceneRenderer::GetWorldIconTexture(WorldIconKind kind) const
+    {
+        const size_t idx = static_cast<size_t>(kind);
+        return idx < m_WorldIconTextures.size() ? m_WorldIconTextures[idx] : nullptr;
+    }
+
+    void SceneRenderer::CollectWorldIconEntries(Scene *scene, ICamera *camera, uint32_t viewportHeight, const std::vector<uint32_t> &selectedIDs, std::vector<WorldIconEntry> &outIcons)
+    {
+        outIcons.clear();
+        if (!scene || !scene->registry || !camera)
+            return;
+
+        const glm::mat4 invView = glm::inverse(camera->GetView());
+        const glm::vec3 camPos = glm::vec3(invView[3]);
+        const float vpH = static_cast<float>(std::max(1u, viewportHeight));
+        const float tanHalfFov = std::tan(glm::radians(glm::clamp(camera->fov, 10.0f, 160.0f)) * 0.5f);
+        const bool isOrtho = (camera->projectionType == ProjectionType::Orthographic);
+
+        auto isSelected = [&](uint32_t objId) -> bool
+        {
+            return std::find(selectedIDs.begin(), selectedIDs.end(), objId) != selectedIDs.end();
+        };
+
+        auto computeSize = [&](const glm::vec3 &worldPos) -> float
+        {
+            constexpr float kIconPx = 34.0f;
+            if (isOrtho)
+                return std::clamp(camera->orthoSize * (kIconPx / vpH), 0.15f, 8.0f);
+            const float dist = std::max(glm::distance(camPos, worldPos), 0.2f);
+            return std::clamp(dist * 2.0f * tanHalfFov * (kIconPx / vpH), 0.16f, 6.0f);
+        };
+
+        std::unordered_set<entt::entity> emitted;
+        auto pushIcon = [&](entt::entity e, WorldIconKind kind, const glm::vec4 &tint)
+        {
+            if (emitted.contains(e))
+                return;
+            if (const auto *rc = scene->registry->try_get<RenderingComponent>(e); rc && !rc->visible)
+                return;
+            const auto *tr = scene->registry->try_get<TransformComponent>(e);
+            const auto *id = scene->registry->try_get<IDComponent>(e);
+            if (!tr || !id || id->IsInType(EntityType_Folder))
+                return;
+
+            emitted.insert(e);
+            WorldIconEntry entry;
+            entry.entity = e;
+            entry.uuid = id->uuid;
+            entry.worldPos = tr->world.translation;
+            entry.worldSize = computeSize(entry.worldPos);
+            entry.tintColor = tint;
+            entry.kind = kind;
+            entry.selected = isSelected(static_cast<uint32_t>(static_cast<uint64_t>(id->uuid)));
+            outIcons.push_back(entry);
+        };
+
+        for (entt::entity e : scene->registry->view<TransformComponent, CameraComponent>())
+            pushIcon(e, WorldIconKind::Camera, glm::vec4(0.88f, 0.92f, 0.98f, 1.0f));
+        for (entt::entity e : scene->registry->view<TransformComponent, DirectionalLightComponent>())
+        {
+            const auto &lc = scene->registry->get<DirectionalLightComponent>(e);
+            pushIcon(e, WorldIconKind::DirectionalLight, glm::vec4(glm::clamp(glm::vec3(lc.color), 0.25f, 1.0f), 1.0f));
+        }
+        for (entt::entity e : scene->registry->view<TransformComponent, SpotLightComponent>())
+        {
+            const auto &lc = scene->registry->get<SpotLightComponent>(e);
+            pushIcon(e, WorldIconKind::SpotLight, glm::vec4(glm::clamp(glm::vec3(lc.color), 0.25f, 1.0f), 1.0f));
+        }
+        for (entt::entity e : scene->registry->view<TransformComponent, PointLightComponent>())
+        {
+            const auto &lc = scene->registry->get<PointLightComponent>(e);
+            pushIcon(e, WorldIconKind::PointLight, glm::vec4(glm::clamp(glm::vec3(lc.color), 0.25f, 1.0f), 1.0f));
+        }
+        for (entt::entity e : scene->registry->view<TransformComponent, PointLight2DComponent>())
+        {
+            const auto &lc = scene->registry->get<PointLight2DComponent>(e);
+            pushIcon(e, WorldIconKind::PointLight2D, glm::vec4(glm::clamp(glm::vec3(lc.color), 0.25f, 1.0f), 1.0f));
+        }
+        for (entt::entity e : scene->registry->view<TransformComponent, IrradianceVolumeComponent>())
+            pushIcon(e, WorldIconKind::IrradianceVolume, glm::vec4(0.28f, 0.88f, 1.0f, 1.0f));
+        for (entt::entity e : scene->registry->view<TransformComponent, ReflectionProbeComponent>())
+            pushIcon(e, WorldIconKind::ReflectionProbe, glm::vec4(0.95f, 0.78f, 0.28f, 1.0f));
+        for (entt::entity e : scene->registry->view<TransformComponent, NavMeshComponent>())
+            pushIcon(e, WorldIconKind::NavMesh, glm::vec4(0.22f, 0.92f, 0.56f, 1.0f));
+        for (entt::entity e : scene->registry->view<TransformComponent, WorldEnvironment>())
+            pushIcon(e, WorldIconKind::WorldEnvironment, glm::vec4(0.58f, 0.78f, 1.0f, 1.0f));
+        for (entt::entity e : scene->registry->view<TransformComponent, AudioSourceComponent>())
+            pushIcon(e, WorldIconKind::AudioSource, glm::vec4(0.96f, 0.62f, 0.26f, 1.0f));
+    }
+
+    UUID SceneRenderer::PickWorldIcon(Scene *scene, ICamera *camera, float mouseX, float mouseY, uint32_t viewportWidth, uint32_t viewportHeight)
+    {
+        if (!scene || !camera || viewportWidth == 0 || viewportHeight == 0)
+            return UUID(0);
+
+        std::vector<uint32_t> emptySel;
+        std::vector<WorldIconEntry> icons;
+        CollectWorldIconEntries(scene, camera, viewportHeight, emptySel, icons);
+        if (icons.empty())
+            return UUID(0);
+
+        const glm::mat4 vp = camera->GetProjection() * camera->GetView();
+        float bestDistSq = 20.0f * 20.0f;
+        float bestDepth = std::numeric_limits<float>::max();
+        UUID bestUuid(0);
+
+        for (const WorldIconEntry &icon : icons)
+        {
+            const glm::vec4 clip = vp * glm::vec4(icon.worldPos, 1.0f);
+            if (clip.w <= 1e-4f)
+                continue;
+            const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+            if (ndc.z < 0.0f || ndc.z > 1.0f)
+                continue;
+            const float sx = (ndc.x * 0.5f + 0.5f) * static_cast<float>(viewportWidth);
+            const float sy = (1.0f - (ndc.y * 0.5f + 0.5f)) * static_cast<float>(viewportHeight);
+            const float dx = mouseX - sx;
+            const float dy = mouseY - sy;
+            const float dSq = dx * dx + dy * dy;
+            if (dSq <= bestDistSq && (dSq < bestDistSq - 4.0f || clip.w < bestDepth))
+            {
+                bestDistSq = dSq;
+                bestDepth = clip.w;
+                bestUuid = icon.uuid;
+            }
+        }
+        return bestUuid;
     }
 }

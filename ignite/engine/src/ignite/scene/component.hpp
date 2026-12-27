@@ -912,11 +912,13 @@ namespace ignite
     {
     public:
 		glm::vec3 center = { 0.0f, 0.0f, 0.0f };
+        bool editBounds = false; // Transient editor toggle to enable interactive collider bound sizing
         WeakRef<physics::PhysicsCollider> collider;
 
         PhysicsColliderComponent() = default;
         PhysicsColliderComponent(const PhysicsColliderComponent &other)
             : center(other.center)
+            , editBounds(other.editBounds)
             , collider(other.collider)
         {
         }
@@ -926,6 +928,7 @@ namespace ignite
             if (this != &other)
             {
                 center = other.center;
+                editBounds = other.editBounds;
                 collider = other.collider;
             }
             return *this;

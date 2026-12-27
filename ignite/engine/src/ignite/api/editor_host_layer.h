@@ -9,7 +9,10 @@
 #include "ignite/scene/entity.hpp"
 
 #include "ignite/graphics/gizmo/gizmo.hpp"
+#include "ignite/graphics/gizmo/component_gizmo.hpp"
+#include "ignite/graphics/gizmo/mesh_snap.hpp"
 #include "ignite/graphics/gi/gi_baker.hpp"
+#include "ignite/graphics/renderer/asset_scene_renderer.hpp"
 #include "ignite/graphics/texture.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "engine_api.h"
@@ -54,6 +57,17 @@ namespace ignite
         bool widgetDebugger = false;
         bool previewRightDown = false;
         bool previewMiddleDown = false;
+        AssetSceneRenderer::PreviewBoundsInfo previewBounds{};
+    };
+
+    struct PhysicsGrabState
+    {
+        bool active = false;
+        UUID entityUUID = UUID(0);
+        glm::vec3 localGrabPoint = glm::vec3(0.0f);
+        float grabDistance = 3.0f;
+        glm::vec3 targetWorldPoint = glm::vec3(0.0f);
+        glm::vec3 currentGrabWorldPoint = glm::vec3(0.0f);
     };
 
     class EditorHostLayer : public Layer
@@ -97,7 +111,13 @@ namespace ignite
         void SetNavigationMode(int mode);
         int GetNavigationMode() const;
         EditorCamera &GetEditorCamera() { return m_EditorCamera; }
-        bool IsGizmoBeingUsed() const { return m_IsGizmoManipulating || m_IsGizmoBeingUse || m_Gizmo.IsManipulating() || m_Gizmo.IsHovered(); }
+        bool IsGizmoBeingUsed() const { return m_IsGizmoManipulating || m_IsGizmoBeingUse || m_Gizmo.IsManipulating() || m_Gizmo.IsHovered() || m_ComponentGizmo.IsManipulating() || m_ComponentGizmo.IsHovered() || m_MeshSnapTool.IsManipulating() || m_MeshSnapTool.IsHovered() || m_PhysicsGrab.active; }
+        const Gizmo::GizmoOverlayInfo &GetActiveGizmoOverlay() const { return m_ActiveOverlayInfo; }
+        void SetVertexSnapEnabled(bool enabled) { m_MeshSnapTool.SetEnabled(enabled); }
+        bool GetVertexSnapEnabled() const { return m_MeshSnapTool.IsEnabled(); }
+        void SetVertexSnapTempKey(bool held) { m_MeshSnapTool.SetTempKeyHeld(held); }
+        bool IsPhysicsGrabActive() const { return m_PhysicsGrab.active; }
+        bool CaptureEditorViewportScreenshot(const std::filesystem::path &outPath);
 
         static uint64_t GetSceneRevision();
         static void BumpSceneRevision();
@@ -233,6 +253,7 @@ namespace ignite
         std::string SerializeHostedAssetJson(HostedAssetEditor &ed) const;
         bool ApplyHostedAssetJson(HostedAssetEditor &ed, const std::string &jsonStr, bool pushUndo = true);
         void UpdateHostGizmo();
+        void UpdatePhysicsGrab(float deltaTime);
         void ApplyGizmoOperation();
         Entity ApplySingleSelection(Entity entity);
 
@@ -282,6 +303,12 @@ namespace ignite
         int m_ResizeStableFrames = 0;
 
         Gizmo m_Gizmo;
+        ComponentGizmo m_ComponentGizmo;
+        MeshSnapTool m_MeshSnapTool;
+        GizmoDrawList m_CombinedGizmoDrawList;
+        Gizmo::GizmoOverlayInfo m_ActiveOverlayInfo;
+        PhysicsGrabState m_PhysicsGrab;
+        bool m_PrevPhysicsGrabMouseDown = false;
         GizmoOperation m_GizmoOperation = GizmoOperation::NONE;
         bool m_SnapEnabled = true;
         bool m_IsGizmoManipulating = false;

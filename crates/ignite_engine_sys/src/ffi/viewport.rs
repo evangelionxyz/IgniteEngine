@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
 use crate::types::{
-    IgniteEntitySelectedCallback, IgniteGizmoOperationChangedCallback, IgniteSharedSurfaceInfo,
+    IgniteEntitySelectedCallback, IgniteGizmoOperationChangedCallback, IgniteGizmoOverlayInfo,
+    IgniteSharedSurfaceInfo,
 };
 use std::ffi::{c_char, c_int};
 
@@ -99,6 +100,24 @@ unsafe extern "C" {
 
     /// Reports whether the editor gizmo is currently in use.
     pub fn Ignite_Viewport_IsGizmoBeingUsed() -> bool;
+
+    /// Copies the active gizmo delta overlay readout into `out_info`.
+    pub fn Ignite_Viewport_GetGizmoOverlayInfo(out_info: *mut IgniteGizmoOverlayInfo) -> bool;
+
+    /// Toggles precision mesh vertex/edge snap mode.
+    pub fn Ignite_Viewport_SetVertexSnapEnabled(enabled: bool);
+
+    /// Reports whether precision mesh vertex/edge snap mode is enabled.
+    pub fn Ignite_Viewport_GetVertexSnapEnabled() -> bool;
+
+    /// Reports whether a dynamic physics body is currently grabbed in Simulate mode.
+    pub fn Ignite_Viewport_IsPhysicsGrabActive() -> bool;
+
+    /// Shows or hides clickable camera/light/volume icons in the editor viewport.
+    pub fn Ignite_Viewport_SetShowWorldIcons(enabled: bool);
+
+    /// Reports whether clickable camera/light/volume icons are shown in the editor viewport.
+    pub fn Ignite_Viewport_GetShowWorldIcons() -> bool;
 
     /// Drops an asset into the viewport at screen coordinates and returns the created entity UUID.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.

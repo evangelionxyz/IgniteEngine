@@ -40,6 +40,29 @@ namespace ignite
         void SetPreviewPrefabMeshes(std::vector<PreviewMeshItem> items);
         const Ref<SkeletalMesh> &GetPreviewSkeletalMesh() const { return m_PreviewSkeletalMesh; }
         const Ref<StaticMesh> &GetPreviewStaticMesh() const { return m_PreviewStaticMesh; }
+
+        struct PreviewBoundsInfo
+        {
+            bool valid = false;
+            AABB aabb = AABB(glm::vec3(0.0f), glm::vec3(1.0f));
+            glm::vec3 center = glm::vec3(0.0f);
+            glm::vec3 size = glm::vec3(1.0f);
+            float radius = 0.5f;
+            float minDistance = 0.04f;
+            float maxDistance = 12.5f;
+            float defaultDistance = 2.5f;
+            float nearPlane = 0.006f;
+            float farPlane = 500.0f;
+        };
+
+        /// Calculates the exact world-space AABB across all preview meshes (falling back to vertex positions
+        /// if a submesh's localAABB is uninitialized/degenerate).
+        bool ComputePreviewAABB(AABB &outAABB) const;
+
+        /// Derives dynamic zoom distances and near/far clip planes from the actual preview AABB
+        /// so even millimeter/centimeter meshes can be inspected up close without clipping.
+        PreviewBoundsInfo ComputePreviewBounds(float fovDeg = 45.0f) const;
+
         void SetEnvironmentTexture(AssetHandle textureHandle);
 
         void SetBoneTransforms(const std::vector<glm::mat4> &boneTransforms);

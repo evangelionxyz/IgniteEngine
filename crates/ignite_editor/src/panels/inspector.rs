@@ -2596,11 +2596,28 @@ impl InspectorPanel {
             "BoxCollider" => {
                 let center = json_vec3(comp, "center", [0.0, 0.0, 0.0]);
                 let size = json_vec3(comp, "size", [1.0, 1.0, 1.0]);
+                let edit_bounds = self
+                    .engine
+                    .borrow()
+                    .component_get_json(uuid, 19)
+                    .get("editBounds")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let eng = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(self.bool_row("Edit Bounds", "bc_edit", edit_bounds, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().component_set_json(
+                                uuid,
+                                19,
+                                &serde_json::json!({ "editBounds": b }),
+                            );
+                        }
+                    }))
                     .child(self.vec3_scrub(
                         uuid,
                         "Center",
@@ -2636,11 +2653,28 @@ impl InspectorPanel {
             "SphereCollider" => {
                 let center = json_vec3(comp, "center", [0.0, 0.0, 0.0]);
                 let radius = json_f32(comp, "radius", 0.5);
+                let edit_bounds = self
+                    .engine
+                    .borrow()
+                    .component_get_json(uuid, 20)
+                    .get("editBounds")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let eng = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(self.bool_row("Edit Bounds", "sc_edit", edit_bounds, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().component_set_json(
+                                uuid,
+                                20,
+                                &serde_json::json!({ "editBounds": b }),
+                            );
+                        }
+                    }))
                     .child(self.vec3_scrub(
                         uuid,
                         "Center",
@@ -2668,11 +2702,28 @@ impl InspectorPanel {
                 let center = json_vec3(comp, "center", [0.0, 0.0, 0.0]);
                 let radius = json_f32(comp, "radius", 0.5);
                 let height = json_f32(comp, "height", 1.0);
+                let edit_bounds = self
+                    .engine
+                    .borrow()
+                    .component_get_json(uuid, 21)
+                    .get("editBounds")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let eng = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(self.bool_row("Edit Bounds", "cc_edit", edit_bounds, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().component_set_json(
+                                uuid,
+                                21,
+                                &serde_json::json!({ "editBounds": b }),
+                            );
+                        }
+                    }))
                     .child(self.vec3_scrub(
                         uuid,
                         "Center",
@@ -2711,11 +2762,28 @@ impl InspectorPanel {
                 let friction = json_f32(comp, "friction", 0.5);
                 let restitution = json_f32(comp, "restitution", 0.0);
                 let is_sensor = json_bool(comp, "isSensor", false);
+                let edit_bounds = self
+                    .engine
+                    .borrow()
+                    .component_get_json(uuid, 14)
+                    .get("editBounds")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let eng = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(self.bool_row("Edit Bounds", "bc2_edit", edit_bounds, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().component_set_json(
+                                uuid,
+                                14,
+                                &serde_json::json!({ "editBounds": b }),
+                            );
+                        }
+                    }))
                     .child(self.vec2_scrub(
                         uuid,
                         "Offset",
@@ -2778,11 +2846,28 @@ impl InspectorPanel {
                 let friction = json_f32(comp, "friction", 0.5);
                 let restitution = json_f32(comp, "restitution", 0.0);
                 let is_sensor = json_bool(comp, "isSensor", false);
+                let edit_bounds = self
+                    .engine
+                    .borrow()
+                    .component_get_json(uuid, 15)
+                    .get("editBounds")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let eng = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(self.bool_row("Edit Bounds", "cc2_edit", edit_bounds, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().component_set_json(
+                                uuid,
+                                15,
+                                &serde_json::json!({ "editBounds": b }),
+                            );
+                        }
+                    }))
                     .child(self.vec2_scrub(
                         uuid,
                         "Center",
@@ -2829,11 +2914,28 @@ impl InspectorPanel {
                 let slope = json_f32(comp, "maxSlopeAngle", 45.0);
                 let mass = json_f32(comp, "mass", 70.0);
                 let friction = json_f32(comp, "friction", 0.5);
+                let edit_bounds = self
+                    .engine
+                    .borrow()
+                    .component_get_json(uuid, 29)
+                    .get("editBounds")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let eng = self.engine.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .child(self.bool_row("Edit Bounds", "ch_edit", edit_bounds, {
+                        let eng = eng.clone();
+                        move |b| {
+                            eng.borrow().component_set_json(
+                                uuid,
+                                29,
+                                &serde_json::json!({ "editBounds": b }),
+                            );
+                        }
+                    }))
                     .child(self.float_row(uuid, "Radius", "ch_r", radius, 0.01, cx, {
                         let eng = eng.clone();
                         move |v| {

@@ -449,3 +449,58 @@ pub type IgniteEntitySelectedCallback =
     Option<unsafe extern "C" fn(uuid: u64, is_multi_select: bool)>;
 /// Optional callback invoked when the viewport gizmo operation changes; `op` is its native enum value.
 pub type IgniteGizmoOperationChangedCallback = Option<unsafe extern "C" fn(op: c_int)>;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+/// Flat live gizmo overlay readout matching C++ `IgniteGizmoOverlayInfo`.
+pub struct IgniteGizmoOverlayInfo {
+    pub active: u8,
+    pub snapping: u8,
+    pub symmetric: u8,
+    pub aspectLocked: u8,
+    pub operation: i32,
+    pub mode: i32,
+    pub translationDelta: [f32; 3],
+    pub worldTranslationDelta: [f32; 3],
+    pub translationDistance: f32,
+    pub currentPosition: [f32; 3],
+    pub rotationAngleDeg: f32,
+    pub scaleFactors: [f32; 3],
+    pub currentScale: [f32; 3],
+    pub dimensions: [f32; 3],
+    pub dimensionDelta: [f32; 3],
+    pub accentColor: [f32; 4],
+    pub anchorScreen: [f32; 2],
+    pub titleText: [c_char; 64],
+    pub primaryText: [c_char; 128],
+    pub secondaryText: [c_char; 128],
+    pub badgesText: [c_char; 128],
+}
+
+impl Default for IgniteGizmoOverlayInfo {
+    fn default() -> Self {
+        Self {
+            active: 0,
+            snapping: 0,
+            symmetric: 0,
+            aspectLocked: 0,
+            operation: -1,
+            mode: 0,
+            translationDelta: [0.0; 3],
+            worldTranslationDelta: [0.0; 3],
+            translationDistance: 0.0,
+            currentPosition: [0.0; 3],
+            rotationAngleDeg: 0.0,
+            scaleFactors: [1.0; 3],
+            currentScale: [1.0; 3],
+            dimensions: [0.0; 3],
+            dimensionDelta: [0.0; 3],
+            accentColor: [1.0, 0.84, 0.12, 1.0],
+            anchorScreen: [0.0; 2],
+            titleText: [0; 64],
+            primaryText: [0; 128],
+            secondaryText: [0; 128],
+            badgesText: [0; 128],
+        }
+    }
+}

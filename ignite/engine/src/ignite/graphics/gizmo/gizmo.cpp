@@ -1372,9 +1372,13 @@ namespace ignite
         m_PrevMouseDown = m_GizmoInfo.mouseDown;
         BuildDrawList(inOutMatrix, localBounds);
         UpdateOverlayInfo(inOutMatrix, localBounds, gizmoScale, worldPerPixel);
-        if (m_OverlayInfo.active && !m_GizmoInfo.hasExplicitInput && ImGui::GetCurrentContext() != nullptr)
+        if (m_OverlayInfo.active)
         {
-            DrawOverlay(nullptr);
+            AppendOverlayGuidesToDrawList(m_DrawList);
+            if (!m_GizmoInfo.hasExplicitInput && ImGui::GetCurrentContext() != nullptr)
+            {
+                DrawOverlay(nullptr);
+            }
         }
         return m_IsManipulating;
     }
@@ -2229,6 +2233,142 @@ namespace ignite
 
                 pushGuideLine(startW, endW, col, false, false, true);
                 pushLabel(std::string(kDimNames[k]) + ": " + FormatFloat(dims[k], 2) + "m", edgeMid, col, s[k] != 0);
+            }
+        }
+    }
+
+    void Gizmo::AppendOverlayGuidesToDrawList(GizmoDrawList &drawList) const
+    {
+        if (!m_OverlayInfo.active)
+            return;
+
+        float worldPerPixel = 0.01f;
+        const float gizmoScale = ComputeGizmoScale(m_OverlayInfo.currentPosition, &worldPerPixel);
+        BuildOverlayGuides(drawList, m_OverlayInfo.currentPosition, gizmoScale, worldPerPixel);
+    }
+
+    void Gizmo::BuildOverlayGuides(GizmoDrawList &drawList, const glm::vec3 &pivot, float gizmoScale, float worldPerPixel) const
+    {
+        const float lineRadius = std::max(worldPerPixel * 1.35f, 0.002f);
+        const float dotRadius = std::max(worldPerPixel * 3.8f, 0.006f);
+        const float tickHalf = std::max(worldPerPixel * 6.5f, 0.01f);
+
+        auto addSeg = [&](const glm::vec3 &a, const glm::vec3 &b, const glm::vec4 &col, float rad)
+        {
+            if (glm::distance2(a, b) <= 1e-8f)
+                return;
+            GizmoPrimitiveInstance seg;
+            seg.meshType = GizmoMeshType::Cylinder;
+            seg.worldMatrix = MakeSegmentTransform(a, b, rad);
+            seg.color = col;
+            seg.hoverFactor = 0.2f;
+            seg.shadingMode = 1;
+            seg.translucent = (col.a < 0.99f);
+            if (seg.translucent)
+                drawList.translucentInstances.push_back(seg);
+            else
+                drawList.opaqueInstances.push_back(seg);
+        };
+
+        auto addDot = [&](const glm::vec3 &pos, const glm::vec4 &col, float rad)
+        {
+            GizmoPrimitiveInstance dot;
+            dot.meshType = GizmoMeshType::Sphere;
+            dot.worldMatrix = glm::translate(glm::mat4(1.0f), pos) * glm::scale(glm::mat4(1.0f), glm::vec3(rad));
+            dot.color = col;
+            dot.hoverFactor = 0.25f;
+            dot.shadingMode = 1;
+            dot.translucent = false;
+            drawList.opaqueInstances.push_back(dot);
+        };
+
+        for (const GizmoOverlayGuideLine &line : m_OverlayInfo.guideLines)
+        {
+            const float len = glm::distance(line.worldStart, line.worldEnd);
+            if (len <= 1e-5f)
+                continue;
+
+            glm::vec4 col = line.color;
+            col.a = 0.92f;
+            const glm::vec3 dir = (line.worldEnd - line.worldStart) / len;
+
+            if (line.dashed)
+            {
+                const float dashLen = std::max(worldPerPixel * 8.0f, len * 0.04f);
+                const float gapLen = dashLen * 0.65f;
+                float d = 0.0f;
+                while (d < len)
+                {
+                    const float dEnd = std::min(d + dashLen, len);
+                    addSeg(line.worldStart + dir * d, line.worldStart + dir * dEnd, col, lineRadius);
+                    d += dashLen + gapLen;
+                }
+            }
+            else
+            {
+                addSeg(line.worldStart, line.worldEnd, col, lineRadius);
+            }
+
+            if (line.showOriginDot)
+            {
+                addDot(line.worldStart, col, dotRadius);
+                addDot(line.worldEnd, kColorHover, dotRadius * 0.85f);
+            }
+
+            if (line.showEndTicks)
+            {
+                glm::vec3 tx, ty, tz;
+                BuildOrthonormalFrame(dir, tx, ty, tz);
+                addSeg(line.worldStart - tx * tickHalf, line.worldStart + tx * tickHalf, col, lineRadius * 0.9f);
+                addSeg(line.worldEnd - tx * tickHalf, line.worldEnd + tx * tickHalf, col, lineRadius * 0.9f);
+            }
+        }
+
+        // Rotation sweep arc visualization
+        if (m_Operation == GizmoOperation::ROTATE && std::abs(m_DragAppliedAngle) > 1e-3f)
+        {
+            const int axisIdx = (m_ActiveHandle == GizmoHandle::RotateX) ? 0
+                : (m_ActiveHandle == GizmoHandle::RotateY) ? 1
+                : (m_ActiveHandle == GizmoHandle::RotateZ) ? 2 : -1;
+            const glm::vec3 rotAxis = (axisIdx >= 0) ? m_DragStartAxes[axisIdx] : ComputeViewDirAtPivot(m_GizmoInfo, pivot);
+            const glm::vec3 refU = SafeNormalize(m_DragStartVec - rotAxis * glm::dot(m_DragStartVec, rotAxis), m_DragStartAxes[(axisIdx == 0) ? 1 : 0]);
+            const glm::vec3 refV = SafeNormalize(glm::cross(rotAxis, refU), glm::vec3(0.0f, 1.0f, 0.0f));
+            const float arcRadius = gizmoScale * 0.92f;
+            const float clampedSweep = glm::clamp(m_DragAppliedAngle, -6.2831853f, 6.2831853f);
+            const int segs = std::max(8, static_cast<int>(std::ceil(std::abs(clampedSweep) / 0.12f)));
+            glm::vec4 arcCol = m_OverlayInfo.accentColor;
+            arcCol.a = 0.42f;
+            for (int i = 0; i < segs; ++i)
+            {
+                const float a0 = (static_cast<float>(i) / static_cast<float>(segs)) * clampedSweep;
+                const float a1 = (static_cast<float>(i + 1) / static_cast<float>(segs)) * clampedSweep;
+                const glm::vec3 p0 = pivot + (refU * std::cos(a0) + refV * std::sin(a0)) * arcRadius;
+                const glm::vec3 p1 = pivot + (refU * std::cos(a1) + refV * std::sin(a1)) * arcRadius;
+                AppendDynamicQuad(drawList.dynamicTranslucentTriangles, pivot, p0, p1, pivot, rotAxis, arcCol, 0.5f, 1);
+                addSeg(p0, p1, glm::vec4(arcCol.r, arcCol.g, arcCol.b, 0.95f), lineRadius * 1.1f);
+            }
+            addSeg(pivot, pivot + refU * arcRadius, glm::vec4(1.0f, 1.0f, 1.0f, 0.72f), lineRadius * 0.9f);
+            addSeg(pivot, pivot + (refU * std::cos(clampedSweep) + refV * std::sin(clampedSweep)) * arcRadius, glm::vec4(arcCol.r, arcCol.g, arcCol.b, 0.95f), lineRadius * 1.1f);
+        }
+
+        // Scale reference unit ghost marker
+        if (m_Operation == GizmoOperation::SCALE)
+        {
+            const float refLen = gizmoScale * 0.92f;
+            for (int i = 0; i < 3; ++i)
+            {
+                const bool activeAxis = (m_ActiveHandle == GizmoHandle::ScaleXYZ)
+                    || (i == 0 && (m_ActiveHandle == GizmoHandle::ScaleX || m_ActiveHandle == GizmoHandle::ScaleXY || m_ActiveHandle == GizmoHandle::ScaleXZ))
+                    || (i == 1 && (m_ActiveHandle == GizmoHandle::ScaleY || m_ActiveHandle == GizmoHandle::ScaleXY || m_ActiveHandle == GizmoHandle::ScaleYZ))
+                    || (i == 2 && (m_ActiveHandle == GizmoHandle::ScaleZ || m_ActiveHandle == GizmoHandle::ScaleXZ || m_ActiveHandle == GizmoHandle::ScaleYZ));
+                if (!activeAxis)
+                    continue;
+                const glm::vec3 refTip = pivot + m_DragStartAxes[i] * refLen;
+                const glm::vec3 scaledTip = pivot + m_DragStartAxes[i] * (refLen * glm::clamp(m_DragVisualScaleFactors[i], -4.0f, 4.0f));
+                glm::vec4 col = GetAxisColor(i, false);
+                col.a = 0.85f;
+                addDot(refTip, glm::vec4(1.0f, 1.0f, 1.0f, 0.9f), dotRadius * 0.8f);
+                addSeg(refTip, scaledTip, col, lineRadius * 1.15f);
             }
         }
     }

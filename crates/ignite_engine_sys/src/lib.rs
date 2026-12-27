@@ -99,5 +99,7 @@ mod tests {
         assert_eq!(size_of::<IgniteGIStatus>(), 20);
         assert_eq!(size_of::<IgnitePrefabIsolation>(), 132);
         assert_eq!(size_of::<IgniteAIDebugFlags>(), 8);
+        assert_eq!(size_of::<IgniteGizmoOverlayInfo>(), 576);
+        assert_eq!(align_of::<IgniteGizmoOverlayInfo>(), 4);
     }
 }

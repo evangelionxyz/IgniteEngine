@@ -631,6 +631,54 @@ namespace ignite
                 }
             }
 
+            // Clickable editor viewport billboard icons for cameras, lights, and volumes
+            if (drawDebug && !m_FramePacket.isGameCamera && sceneRenderSettings.showWorldIcons && (!m_Scene || !m_Scene->IsPlaying()))
+            {
+                IGN_PROFILE_SCOPE("SceneRenderer::2DPass::WorldIcons");
+                EnsureWorldIconsLoaded(cmd);
+
+                std::vector<WorldIconEntry> icons;
+                CollectWorldIconEntries(m_Scene.get(), camera, std::max(1u, framebuffer->GetHeight()), m_SelectedEntities, icons);
+                if (!icons.empty() && camera)
+                {
+                    const glm::mat4 invView = glm::inverse(camera->GetView());
+                    const glm::vec3 camPos = glm::vec3(invView[3]);
+                    const glm::vec3 camRight = glm::normalize(glm::vec3(invView[0]));
+                    const glm::vec3 camUp = glm::normalize(glm::vec3(invView[1]));
+                    const glm::vec3 camFwd = glm::normalize(glm::vec3(invView[2]));
+
+                    std::sort(icons.begin(), icons.end(), [&](const WorldIconEntry &a, const WorldIconEntry &b)
+                    {
+                        return glm::distance2(camPos, a.worldPos) > glm::distance2(camPos, b.worldPos);
+                    });
+
+                    glm::mat4 billboardRot(1.0f);
+                    billboardRot[0] = glm::vec4(camRight, 0.0f);
+                    billboardRot[1] = glm::vec4(camUp, 0.0f);
+                    billboardRot[2] = glm::vec4(camFwd, 0.0f);
+
+                    for (const WorldIconEntry &icon : icons)
+                    {
+                        Ref<Texture> tex = GetWorldIconTexture(icon.kind);
+                        if (!tex || !tex->GetHandle())
+                            continue;
+                        const uint32_t objId = static_cast<uint32_t>(static_cast<uint64_t>(icon.uuid));
+                        const float sz = icon.selected ? icon.worldSize * 1.18f : icon.worldSize;
+                        const glm::mat4 worldMat = glm::translate(glm::mat4(1.0f), icon.worldPos)
+                            * billboardRot
+                            * glm::scale(glm::mat4(1.0f), glm::vec3(sz, sz, 1.0f));
+                        glm::vec4 tint = icon.tintColor;
+                        if (icon.selected)
+                            tint = glm::vec4(glm::mix(glm::vec3(tint), glm::vec3(1.0f, 0.78f, 0.2f), 0.55f), 1.0f);
+                        // Keep RGB <= 0.95 so HDR bloom never blows out editor icons
+                        tint.r = std::min(tint.r, 0.95f);
+                        tint.g = std::min(tint.g, 0.95f);
+                        tint.b = std::min(tint.b, 0.95f);
+                        m_Renderer2D->DrawQuad(worldMat, tint, tex, glm::vec2(0.0f), glm::vec2(1.0f), glm::vec2(1.0f), objId);
+                    }
+                }
+            }
+
             m_Renderer2D->Flush(framebuffer, frameContext->cameraBuffer);
             // m_Renderer2D->BuildPreRenderCache();
             m_Has2DPreRenderCache = true;

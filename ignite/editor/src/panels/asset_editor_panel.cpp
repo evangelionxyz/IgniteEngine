@@ -4416,6 +4416,9 @@ namespace ignite
         assetData.sceneData.camera = EditorCamera(std::format("AssetEditorCamera-{}", static_cast<uint64_t>(assetData.handle)));
         assetData.sceneData.camera.SetTarget(glm::vec3(0.0f, 0.0f, 0.0f));
         assetData.sceneData.camera.SetDistance(5.5f);
+        assetData.sceneData.camera.controls.minDistance = 0.002f;
+        assetData.sceneData.camera.controls.maxDistance = 500.0f;
+        assetData.sceneData.camera.nearPlane = 0.01f;
         assetData.sceneData.camera.yaw = glm::radians(90.0f);
         assetData.sceneData.camera.pitch = 0.0f;
         assetData.sceneData.camera.UpdateSphericalPosition();

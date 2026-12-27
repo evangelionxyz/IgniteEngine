@@ -39,4 +39,13 @@ unsafe extern "C" {
 
     /// Returns the most recent thread-local backend validation or error message.
     pub fn Ignite_GetLastError() -> *const std::ffi::c_char;
+
+    /// Configures AgentController startup options before/after initialization.
+    pub fn Ignite_Agent_Configure(
+        preferred_port: u16,
+        disable_server: bool,
+        watch_cmd_path: *const std::ffi::c_char,
+        watch_res_path: *const std::ffi::c_char,
+        script_path: *const std::ffi::c_char,
+    );
 }

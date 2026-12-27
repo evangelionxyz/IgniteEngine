@@ -1098,4 +1098,114 @@ namespace ignite
         if (startedRendering)
             rt->EndRendering(cmd);
     }
+
+    namespace
+    {
+        template<typename MeshT>
+        void AccumulatePreviewMeshAABB(const Ref<MeshT> &mesh, const glm::mat4 &rootTransform, glm::vec3 &outMin, glm::vec3 &outMax, bool &outValid)
+        {
+            if (!mesh)
+                return;
+
+            auto expandPoint = [&](const glm::vec3 &p)
+            {
+                if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+                    return;
+                outMin = glm::min(outMin, p);
+                outMax = glm::max(outMax, p);
+                outValid = true;
+            };
+
+            auto expandBox = [&](const AABB &local, const glm::mat4 &world)
+            {
+                for (int c = 0; c < 8; ++c)
+                {
+                    const glm::vec3 corner(
+                        (c & 1) ? local.max.x : local.min.x,
+                        (c & 2) ? local.max.y : local.min.y,
+                        (c & 4) ? local.max.z : local.min.z);
+                    expandPoint(glm::vec3(world * glm::vec4(corner, 1.0f)));
+                }
+            };
+
+            bool anySubmesh = false;
+            for (const auto &mi : mesh->GetMeshInstances())
+            {
+                if (!mi)
+                    continue;
+                const glm::mat4 world = rootTransform * mi->global;
+                if (mi->GetPrimitive() && !mi->GetPrimitive()->vertices.empty())
+                {
+                    for (const auto &v : mi->GetPrimitive()->vertices)
+                        expandPoint(glm::vec3(world * glm::vec4(v.position, 1.0f)));
+                    anySubmesh = true;
+                }
+                else
+                {
+                    const glm::vec3 sz = mi->localAABB.GetSize();
+                    if (mi->localAABB.min.x <= mi->localAABB.max.x && std::isfinite(sz.x) && glm::length(sz) > 1e-6f)
+                    {
+                        expandBox(mi->localAABB, world);
+                        anySubmesh = true;
+                    }
+                }
+            }
+
+            if (!anySubmesh)
+            {
+                const AABB &local = (glm::length(mesh->localAABB.GetSize()) > 1e-6f)
+                    ? mesh->localAABB
+                    : mesh->CalculateLocalAABB();
+                const glm::vec3 sz = local.GetSize();
+                if (local.min.x <= local.max.x && std::isfinite(sz.x) && glm::length(sz) > 1e-6f)
+                    expandBox(local, rootTransform);
+            }
+        }
+    }
+
+    bool AssetSceneRenderer::ComputePreviewAABB(AABB &outAABB) const
+    {
+        glm::vec3 mn(std::numeric_limits<float>::max());
+        glm::vec3 mx(std::numeric_limits<float>::lowest());
+        bool valid = false;
+
+        if (m_PreviewStaticMesh)
+            AccumulatePreviewMeshAABB(m_PreviewStaticMesh, glm::mat4(1.0f), mn, mx, valid);
+        if (m_PreviewSkeletalMesh)
+            AccumulatePreviewMeshAABB(m_PreviewSkeletalMesh, glm::mat4(1.0f), mn, mx, valid);
+        for (const auto &item : m_PreviewPrefabMeshes)
+        {
+            if (item.staticMesh)
+                AccumulatePreviewMeshAABB(item.staticMesh, item.worldTransform, mn, mx, valid);
+            if (item.skeletalMesh)
+                AccumulatePreviewMeshAABB(item.skeletalMesh, item.worldTransform, mn, mx, valid);
+        }
+
+        if (!valid)
+            return false;
+
+        outAABB = AABB::FromMinMax(mn, mx);
+        return true;
+    }
+
+    AssetSceneRenderer::PreviewBoundsInfo AssetSceneRenderer::ComputePreviewBounds(float fovDeg) const
+    {
+        PreviewBoundsInfo info;
+        AABB aabb;
+        if (!ComputePreviewAABB(aabb))
+            return info;
+
+        info.valid = true;
+        info.aabb = aabb;
+        info.center = aabb.GetCenter();
+        info.size = glm::max(aabb.GetSize(), glm::vec3(1e-4f));
+        info.radius = glm::max(glm::length(info.size) * 0.5f, 1e-4f);
+        info.minDistance = glm::max(info.radius * 0.08f, 0.002f);
+        info.maxDistance = glm::max(info.radius * 25.0f, 10.0f);
+        const float halfTan = glm::max(std::tan(glm::radians(glm::clamp(fovDeg, 10.0f, 120.0f)) * 0.5f), 0.1f);
+        info.defaultDistance = glm::clamp((info.radius / halfTan) * 1.35f, info.minDistance * 2.0f, info.maxDistance);
+        info.nearPlane = glm::clamp(info.minDistance * 0.15f, 0.0005f, 0.1f);
+        info.farPlane = glm::max(info.maxDistance * 4.0f, 500.0f);
+        return info;
+    }
 }

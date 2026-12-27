@@ -1652,8 +1652,8 @@ namespace ignite
                 }
 
                 Entity clickedIconEntity = {};
-                // Draw editor icons (cameras, directional lights, etc.)
-                if (!m_Scene->IsPlaying())
+                // Draw legacy ImGui editor icons only if engine-side world icons are disabled
+                if (!m_Scene->IsPlaying() && !(activeSceneRenderer && activeSceneRenderer->sceneRenderSettings.showWorldIcons))
                 {
                     glm::mat4 viewProjection = editorViewCamera->GetProjection() * editorViewCamera->GetView();
                     Rect viewportRect = { globals::GEditor::EditorViewport.min, globals::GEditor::EditorViewport.min + globals::GEditor::EditorViewport.max };

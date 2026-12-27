@@ -111,6 +111,7 @@ namespace ignite
         bool showBoundingBox = false;
         bool showPhysicsCollider = false;
         bool showEntityNames = false;
+        bool showWorldIcons = true;
         bool showGIProbes = false;
         bool showNavMesh = false;
         bool showCrowdVelocities = false;
@@ -295,6 +296,10 @@ namespace ignite
         void ClearGizmoDrawList() { m_GizmoDrawList.Clear(); }
         const GizmoDrawList &GetGizmoDrawList() const { return m_GizmoDrawList; }
 
+        void SetGizmoOverlayInfo(const Gizmo::GizmoOverlayInfo &overlayInfo) { m_GizmoOverlayInfo = overlayInfo; }
+        void ClearGizmoOverlayInfo() { m_GizmoOverlayInfo.Clear(); }
+        const Gizmo::GizmoOverlayInfo &GetGizmoOverlayInfo() const { return m_GizmoOverlayInfo; }
+
         virtual Ref<Texture> GetEnvironmentMapColorTexture();
         virtual Ref<Texture> GetCascadedShadowMapDepthTexture();
         virtual Ref<CascadedShadowMap> GetCascadedShadowMap();
@@ -394,6 +399,7 @@ namespace ignite
         Ref<OutlineJFA> m_OutlineJFA;
         Ref<GizmoRenderer> m_GizmoRenderer;
         GizmoDrawList m_GizmoDrawList;
+        Gizmo::GizmoOverlayInfo m_GizmoOverlayInfo;
 
         ConstantBuffer m_CompositePostProcessBuffer;
         ConstantBuffer m_FXAABuffer;

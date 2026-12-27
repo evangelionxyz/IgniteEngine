@@ -40,11 +40,62 @@
 #include <stb_image_write.h>
 
 #include <chrono>
+#include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <sstream>
 
+#ifdef PLATFORM_WINDOWS
+// <Windows.h> from ignite_pch.hpp already includes <winsock.h>.
+using AgentSocketHandle = SOCKET;
+static constexpr AgentSocketHandle kInvalidAgentSocket = INVALID_SOCKET;
+static inline void CloseAgentSocket(AgentSocketHandle s) { closesocket(s); }
+static inline uint32_t GetAgentProcessId() { return static_cast<uint32_t>(::GetCurrentProcessId()); }
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using AgentSocketHandle = int;
+static constexpr AgentSocketHandle kInvalidAgentSocket = -1;
+static inline void CloseAgentSocket(AgentSocketHandle s) { ::close(s); }
+static inline uint32_t GetAgentProcessId() { return static_cast<uint32_t>(::getpid()); }
+#endif
+
 namespace ignite
 {
+    namespace
+    {
+        std::string FormatCurrentIsoUtc()
+        {
+            const auto now = std::chrono::system_clock::now();
+            const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+            std::tm tmBuf{};
+#ifdef PLATFORM_WINDOWS
+            gmtime_s(&tmBuf, &tt);
+#else
+            gmtime_r(&tt, &tmBuf);
+#endif
+            char buf[64]{};
+            std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tmBuf);
+            return std::string(buf);
+        }
+
+        bool SendAllBytes(AgentSocketHandle sock, const char *data, size_t len)
+        {
+            size_t sent = 0;
+            while (sent < len)
+            {
+                const int chunk = static_cast<int>(std::min<size_t>(len - sent, 65536));
+                const int n = ::send(sock, data + sent, chunk, 0);
+                if (n <= 0)
+                    return false;
+                sent += static_cast<size_t>(n);
+            }
+            return true;
+        }
+    }
     std::atomic<bool> AgentController::s_AutomationActive{ false };
 
     namespace
@@ -1004,6 +1055,28 @@ namespace ignite
             {
                 quitAfterScript = true;
             }
+            else if (arg.starts_with("--agent-port="))
+            {
+                try { m_PreferredPort = static_cast<uint16_t>(std::clamp(std::stoi(std::string(arg.substr(13))), 1024, 65535)); } catch (...) {}
+            }
+            else if (arg == "--agent-port" && i + 1 < args.count)
+            {
+                try { m_PreferredPort = static_cast<uint16_t>(std::clamp(std::stoi(args[++i]), 1024, 65535)); } catch (...) {}
+            }
+            else if (arg == "--no-agent-server")
+            {
+                m_ServerDisabled = true;
+            }
+        }
+
+        if (const char *envNo = std::getenv("IGNITE_NO_AGENT_SERVER"))
+        {
+            if (std::string_view(envNo) == "1" || std::string_view(envNo) == "true")
+                m_ServerDisabled = true;
+        }
+        if (const char *envPort = std::getenv("IGNITE_AGENT_PORT"))
+        {
+            try { m_PreferredPort = static_cast<uint16_t>(std::clamp(std::stoi(envPort), 1024, 65535)); } catch (...) {}
         }
 
         if (!reportPath.empty())
@@ -1016,6 +1089,348 @@ namespace ignite
 
         if (!watchPath.empty())
             SetWatchCommandFile(watchPath, responsePath);
+    }
+
+    AgentController::~AgentController()
+    {
+        Shutdown();
+    }
+
+    void AgentController::Configure(uint16_t preferredPort, bool disableServer, const std::string &watchCmdPath, const std::string &watchResPath, const std::string &scriptPath)
+    {
+        if (preferredPort >= 1024)
+            m_PreferredPort = preferredPort;
+        m_ServerDisabled = disableServer;
+        if (!watchCmdPath.empty())
+            SetWatchCommandFile(watchCmdPath, watchResPath);
+        if (!scriptPath.empty())
+            LoadCommandScript(scriptPath);
+    }
+
+    std::filesystem::path AgentController::GetSessionDirectory()
+    {
+        std::error_code ec;
+        std::filesystem::path dir = std::filesystem::temp_directory_path(ec) / "ignite_agent";
+        if (ec)
+            dir = std::filesystem::path("ignite_agent");
+        return dir;
+    }
+
+    void AgentController::WriteSessionManifest()
+    {
+        if (!m_ServerRunning.load(std::memory_order_relaxed))
+            return;
+
+        const std::filesystem::path dir = GetSessionDirectory();
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+
+        const uint32_t pid = GetAgentProcessId();
+        const uint16_t port = m_ServerPort.load(std::memory_order_relaxed);
+
+        nlohmann::ordered_json j;
+        {
+            std::lock_guard<std::mutex> lock(m_MetadataMutex);
+            j["pid"] = pid;
+            j["target"] = m_TargetRole;
+            j["host"] = "127.0.0.1";
+            j["port"] = port;
+            j["project"] = m_SessionProjectPath;
+            j["scene"] = m_SessionScenePath;
+            j["started_at"] = m_StartedAtIso;
+            if (!m_WatchCommandPath.empty())
+                j["watch_cmd_file"] = m_WatchCommandPath.generic_string();
+            if (!m_WatchResponsePath.empty())
+                j["watch_res_file"] = m_WatchResponsePath.generic_string();
+        }
+
+        const std::filesystem::path sessionPath = dir / ("session_" + std::to_string(pid) + ".json");
+        m_SessionManifestPath = sessionPath;
+
+        const std::string dumped = j.dump(2);
+        auto writeAtomic = [&](const std::filesystem::path &dst)
+        {
+            const std::filesystem::path tmp = dst.string() + ".tmp";
+            {
+                std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+                if (!ofs.is_open())
+                    return;
+                ofs.write(dumped.data(), static_cast<std::streamsize>(dumped.size()));
+            }
+            std::error_code rec;
+            std::filesystem::rename(tmp, dst, rec);
+            if (rec)
+            {
+                std::filesystem::copy_file(tmp, dst, std::filesystem::copy_options::overwrite_existing, rec);
+                std::filesystem::remove(tmp, rec);
+            }
+        };
+
+        writeAtomic(sessionPath);
+        writeAtomic(dir / "latest.json");
+    }
+
+    void AgentController::RemoveSessionManifest()
+    {
+        std::error_code ec;
+        if (!m_SessionManifestPath.empty() && std::filesystem::exists(m_SessionManifestPath, ec))
+        {
+            std::filesystem::remove(m_SessionManifestPath, ec);
+        }
+        m_SessionManifestPath.clear();
+    }
+
+    void AgentController::UpdateSessionMetadata(const std::string &projectPath, const std::string &scenePath)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_MetadataMutex);
+            if (!projectPath.empty())
+                m_SessionProjectPath = projectPath;
+            m_SessionScenePath = scenePath;
+        }
+        WriteSessionManifest();
+    }
+
+    bool AgentController::StartServer(const std::string &targetRole, uint16_t preferredPort)
+    {
+        if (m_ServerDisabled)
+            return false;
+
+        if (m_ServerRunning.load(std::memory_order_relaxed))
+            return true;
+
+        if (!targetRole.empty())
+            m_TargetRole = targetRole;
+
+        const uint16_t basePort = (m_PreferredPort != 19470) ? m_PreferredPort : preferredPort;
+
+#ifdef PLATFORM_WINDOWS
+        WSADATA wsaData{};
+        if (::WSAStartup(MAKEWORD(1, 1), &wsaData) != 0)
+        {
+            LOG_WARN("[AgentController] WSAStartup failed; TCP auto-connect server unavailable");
+            return false;
+        }
+#endif
+
+        AgentSocketHandle listenSock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (listenSock == kInvalidAgentSocket)
+        {
+            LOG_WARN("[AgentController] Failed to create TCP socket");
+#ifdef PLATFORM_WINDOWS
+            ::WSACleanup();
+#endif
+            return false;
+        }
+
+        int reuse = 1;
+        ::setsockopt(listenSock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&reuse), sizeof(reuse));
+
+        uint16_t boundPort = 0;
+        for (uint16_t offset = 0; offset <= 20; ++offset)
+        {
+            const uint16_t candidate = static_cast<uint16_t>(basePort + offset);
+            sockaddr_in addr{};
+            addr.sin_family = AF_INET;
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            addr.sin_port = htons(candidate);
+            if (::bind(listenSock, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0)
+            {
+                boundPort = candidate;
+                break;
+            }
+        }
+
+        if (boundPort == 0 || ::listen(listenSock, 8) != 0)
+        {
+            LOG_WARN("[AgentController] Failed to bind/listen on 127.0.0.1:{}..{}", basePort, basePort + 20);
+            CloseAgentSocket(listenSock);
+#ifdef PLATFORM_WINDOWS
+            ::WSACleanup();
+#endif
+            return false;
+        }
+
+        m_ListenSocket = static_cast<uintptr_t>(listenSock);
+        m_ServerPort.store(boundPort, std::memory_order_relaxed);
+        m_ServerStopRequested.store(false, std::memory_order_relaxed);
+        m_ServerRunning.store(true, std::memory_order_relaxed);
+        m_StartedAtIso = FormatCurrentIsoUtc();
+
+        WriteSessionManifest();
+        LOG_INFO("[AgentController] Auto-connect TCP server listening on 127.0.0.1:{} (role='{}')", boundPort, m_TargetRole);
+
+        m_ServerThread = std::thread([this]() { ServerThreadProc(); });
+        return true;
+    }
+
+    void AgentController::StopServer()
+    {
+        if (!m_ServerRunning.load(std::memory_order_relaxed) && !m_ServerThread.joinable())
+            return;
+
+        m_ServerStopRequested.store(true, std::memory_order_relaxed);
+
+        // Cancel any pending remote requests so server thread never blocks waiting on futures.
+        {
+            std::lock_guard<std::mutex> lock(m_RemoteQueueMutex);
+            if (m_ActiveRemoteRequest && !m_ActiveRemoteRequest->cancelled.exchange(true))
+            {
+                try { m_ActiveRemoteRequest->promise->set_value({ { "ok", false }, { "error", "Agent server shutting down" } }); } catch (...) {}
+                m_ActiveRemoteRequest.reset();
+            }
+            while (!m_RemoteQueue.empty())
+            {
+                auto req = std::move(m_RemoteQueue.front());
+                m_RemoteQueue.pop();
+                if (req && !req->cancelled.exchange(true))
+                {
+                    try { req->promise->set_value({ { "ok", false }, { "error", "Agent server shutting down" } }); } catch (...) {}
+                }
+            }
+        }
+
+        if (m_ListenSocket != ~uintptr_t(0))
+        {
+            CloseAgentSocket(static_cast<AgentSocketHandle>(m_ListenSocket));
+            m_ListenSocket = ~uintptr_t(0);
+        }
+
+        if (m_ServerThread.joinable())
+            m_ServerThread.join();
+
+        m_ServerRunning.store(false, std::memory_order_relaxed);
+        m_ServerPort.store(0, std::memory_order_relaxed);
+        RemoveSessionManifest();
+
+#ifdef PLATFORM_WINDOWS
+        ::WSACleanup();
+#endif
+    }
+
+    void AgentController::Shutdown()
+    {
+        StopServer();
+    }
+
+    void AgentController::ServerThreadProc()
+    {
+        while (!m_ServerStopRequested.load(std::memory_order_relaxed))
+        {
+            const AgentSocketHandle listenSock = static_cast<AgentSocketHandle>(m_ListenSocket);
+            if (listenSock == kInvalidAgentSocket || m_ListenSocket == ~uintptr_t(0))
+                break;
+
+            fd_set readSet;
+            FD_ZERO(&readSet);
+            FD_SET(listenSock, &readSet);
+            timeval tv{};
+            tv.tv_sec = 0;
+            tv.tv_usec = 100000; // 100 ms
+
+            const int sel = ::select(static_cast<int>(listenSock) + 1, &readSet, nullptr, nullptr, &tv);
+            if (sel <= 0)
+                continue;
+
+            sockaddr_in clientAddr{};
+#ifdef PLATFORM_WINDOWS
+            int clientLen = sizeof(clientAddr);
+#else
+            socklen_t clientLen = sizeof(clientAddr);
+#endif
+            AgentSocketHandle clientSock = ::accept(listenSock, reinterpret_cast<sockaddr *>(&clientAddr), &clientLen);
+            if (clientSock == kInvalidAgentSocket)
+                continue;
+
+            // Keep automation active whenever a client connects.
+            s_AutomationActive.store(true, std::memory_order_relaxed);
+
+            std::string recvBuf;
+            char temp[4096];
+            while (!m_ServerStopRequested.load(std::memory_order_relaxed))
+            {
+                fd_set cset;
+                FD_ZERO(&cset);
+                FD_SET(clientSock, &cset);
+                timeval ctv{};
+                ctv.tv_sec = 0;
+                ctv.tv_usec = 100000;
+                const int csel = ::select(static_cast<int>(clientSock) + 1, &cset, nullptr, nullptr, &ctv);
+                if (csel < 0)
+                    break;
+                if (csel == 0)
+                    continue;
+
+                const int bytes = ::recv(clientSock, temp, sizeof(temp), 0);
+                if (bytes <= 0)
+                    break;
+
+                recvBuf.append(temp, static_cast<size_t>(bytes));
+                size_t nl = recvBuf.find('\n');
+                while (nl != std::string::npos)
+                {
+                    std::string line = recvBuf.substr(0, nl);
+                    recvBuf.erase(0, nl + 1);
+                    if (!line.empty() && line.back() == '\r')
+                        line.pop_back();
+                    if (line.empty())
+                    {
+                        nl = recvBuf.find('\n');
+                        continue;
+                    }
+
+                    nlohmann::ordered_json response;
+                    try
+                    {
+                        nlohmann::ordered_json reqJson = nlohmann::ordered_json::parse(line);
+                        auto req = std::make_shared<PendingRemoteRequest>();
+                        req->command = std::move(reqJson);
+                        req->promise = std::make_shared<std::promise<nlohmann::ordered_json>>();
+                        std::future<nlohmann::ordered_json> fut = req->promise->get_future();
+
+                        {
+                            std::lock_guard<std::mutex> lock(m_RemoteQueueMutex);
+                            m_RemoteQueue.push(req);
+                        }
+
+                        // Wait up to 30s for main thread execution, checking shutdown frequently.
+                        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                        bool gotResponse = false;
+                        while (!m_ServerStopRequested.load(std::memory_order_relaxed))
+                        {
+                            if (fut.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready)
+                            {
+                                response = fut.get();
+                                gotResponse = true;
+                                break;
+                            }
+                            if (std::chrono::steady_clock::now() >= deadline)
+                            {
+                                req->cancelled.store(true);
+                                response = { { "ok", false }, { "error", "Command execution timed out on main thread" } };
+                                gotResponse = true;
+                                break;
+                            }
+                        }
+                        if (!gotResponse)
+                            response = { { "ok", false }, { "error", "Agent server shutting down" } };
+                    }
+                    catch (const std::exception &e)
+                    {
+                        response = { { "ok", false }, { "error", std::string("Invalid JSON: ") + e.what() } };
+                    }
+
+                    std::string out = response.dump();
+                    out.push_back('\n');
+                    if (!SendAllBytes(clientSock, out.data(), out.size()))
+                        break;
+
+                    nl = recvBuf.find('\n');
+                }
+            }
+
+            CloseAgentSocket(clientSock);
+        }
     }
 
     void AgentController::LoadCommandScript(const std::filesystem::path &scriptPath)
@@ -1089,7 +1504,7 @@ namespace ignite
 
     bool AgentController::HasPendingWork() const
     {
-        return (m_ScriptLoaded && m_ScriptIndex < m_ScriptCommands.size()) || !m_WatchCommandPath.empty();
+        return (m_ScriptLoaded && m_ScriptIndex < m_ScriptCommands.size()) || !m_WatchCommandPath.empty() || m_ServerRunning.load(std::memory_order_relaxed);
     }
 
     void AgentController::WriteReportIfConfigured()
@@ -1177,10 +1592,18 @@ namespace ignite
             }
         }
 
-        // 1. Handle wait barriers for command scripts
+        // 1. Handle wait barriers for command scripts / remote requests
         if (m_WaitFrames > 0)
         {
             --m_WaitFrames;
+            if (m_WaitFrames == 0 && m_ActiveRemoteRequest)
+            {
+                auto req = std::move(m_ActiveRemoteRequest);
+                if (!req->cancelled.exchange(true))
+                {
+                    try { req->promise->set_value({ { "command", "wait_frames" }, { "ok", true } }); } catch (...) {}
+                }
+            }
             return;
         }
         if (m_WaitSeconds > 0.0f)
@@ -1189,6 +1612,14 @@ namespace ignite
             if (m_WaitSeconds > 0.0f)
                 return;
             m_WaitSeconds = 0.0f;
+            if (m_ActiveRemoteRequest)
+            {
+                auto req = std::move(m_ActiveRemoteRequest);
+                if (!req->cancelled.exchange(true))
+                {
+                    try { req->promise->set_value({ { "command", "wait_seconds" }, { "ok", true } }); } catch (...) {}
+                }
+            }
         }
 
         // 2. Drain queued ad-hoc commands
@@ -1204,6 +1635,63 @@ namespace ignite
         for (const auto &cmd : adhoc)
         {
             m_Results.push_back(ExecuteCommand(cmd, ctx));
+        }
+
+        // 2b. Drain TCP auto-connect remote commands (respecting wait_frames / wait_seconds)
+        while (true)
+        {
+            std::shared_ptr<PendingRemoteRequest> req;
+            {
+                std::lock_guard<std::mutex> lock(m_RemoteQueueMutex);
+                if (m_RemoteQueue.empty())
+                    break;
+                req = std::move(m_RemoteQueue.front());
+                m_RemoteQueue.pop();
+            }
+            if (!req || req->cancelled.load())
+                continue;
+
+            const std::string action = req->command.value("command", req->command.value("action", ""));
+            if (action == "wait_frames")
+            {
+                const int count = std::max(0, req->command.value("count", req->command.value("frames", 1)));
+                if (count > 0)
+                {
+                    m_WaitFrames = count;
+                    std::lock_guard<std::mutex> lock(m_RemoteQueueMutex);
+                    m_ActiveRemoteRequest = req;
+                    return;
+                }
+                if (!req->cancelled.exchange(true))
+                {
+                    try { req->promise->set_value({ { "command", "wait_frames" }, { "ok", true }, { "frames", 0 } }); } catch (...) {}
+                }
+                continue;
+            }
+            if (action == "wait_seconds")
+            {
+                const float secs = std::max(0.0f, req->command.value("seconds", 0.5f));
+                if (secs > 0.0f)
+                {
+                    m_WaitSeconds = secs;
+                    std::lock_guard<std::mutex> lock(m_RemoteQueueMutex);
+                    m_ActiveRemoteRequest = req;
+                    return;
+                }
+                if (!req->cancelled.exchange(true))
+                {
+                    try { req->promise->set_value({ { "command", "wait_seconds" }, { "ok", true }, { "seconds", 0.0f } }); } catch (...) {}
+                }
+                continue;
+            }
+
+            nlohmann::ordered_json res = ExecuteCommand(req->command, ctx);
+            if (req->command.contains("request_id"))
+                res["request_id"] = req->command["request_id"];
+            if (!req->cancelled.exchange(true))
+            {
+                try { req->promise->set_value(std::move(res)); } catch (...) {}
+            }
         }
 
         // 3. Poll file-watched command channel for Python MCP bridge
@@ -1389,8 +1877,265 @@ namespace ignite
                 data["net_client_count"] = stats.clientCount;
                 data["net_rtt_ms"] = stats.rttMs;
             }
+            data["agent_pid"] = GetAgentProcessId();
+            data["agent_target"] = AgentController::Get().GetTargetRole();
+            data["agent_port"] = AgentController::Get().GetServerPort();
+            data["agent_server_running"] = AgentController::Get().IsServerRunning();
+            if (ctx.onGetEditorStatus)
+            {
+                const nlohmann::ordered_json edStatus = ctx.onGetEditorStatus();
+                if (edStatus.is_object())
+                    data["editor"] = edStatus;
+            }
             res["data"] = data;
             return res;
+        }
+
+        if (action == "open_project")
+        {
+            const std::string path = cmd.value("path", "");
+            if (path.empty()) { res["error"] = "Missing 'path'"; return res; }
+            if (!ctx.onOpenProject) { res["error"] = "open_project callback unavailable"; return res; }
+            res["ok"] = ctx.onOpenProject(path);
+            if (!res["ok"].get<bool>())
+                res["error"] = "Failed to open project: " + path;
+            return res;
+        }
+
+        if (action == "select_entity")
+        {
+            if (!ctx.onSelectEntities) { res["error"] = "select_entity callback unavailable"; return res; }
+            const bool additive = cmd.value("additive", false);
+            std::vector<uint64_t> ids;
+            if (cmd.contains("entities") && cmd["entities"].is_array() && ctx.scene)
+            {
+                for (const auto &v : cmd["entities"])
+                {
+                    nlohmann::ordered_json tmp = { { "target", v } };
+                    if (Entity e = ResolveTargetEntity(ctx.scene, tmp))
+                        ids.push_back(static_cast<uint64_t>(e.GetUUID()));
+                }
+            }
+            else if (ctx.scene)
+            {
+                if (Entity e = ResolveTargetEntity(ctx.scene, cmd))
+                    ids.push_back(static_cast<uint64_t>(e.GetUUID()));
+                else
+                {
+                    res["error"] = "Target entity not found";
+                    return res;
+                }
+            }
+            ctx.onSelectEntities(ids, additive);
+            res["ok"] = true;
+            res["data"] = { { "selected", ids } };
+            return res;
+        }
+
+        if (action == "clear_selection")
+        {
+            if (!ctx.onSelectEntities) { res["error"] = "clear_selection callback unavailable"; return res; }
+            ctx.onSelectEntities({}, false);
+            res["ok"] = true;
+            return res;
+        }
+
+        if (action == "get_selection")
+        {
+            if (!ctx.onGetSelection) { res["error"] = "get_selection callback unavailable"; return res; }
+            const auto ids = ctx.onGetSelection();
+            nlohmann::ordered_json arr = nlohmann::ordered_json::array();
+            for (uint64_t id : ids)
+            {
+                nlohmann::ordered_json item = { { "id", id } };
+                if (ctx.scene)
+                {
+                    if (Entity e = SceneManager::GetEntity(ctx.scene, UUID(id)))
+                        item["name"] = e.GetName();
+                }
+                arr.push_back(std::move(item));
+            }
+            res["ok"] = true;
+            res["data"] = { { "selected", arr } };
+            return res;
+        }
+
+        if (action == "pick_entity")
+        {
+            if (!ctx.onPickEntity) { res["error"] = "pick_entity callback unavailable"; return res; }
+            const float x = cmd.value("x", -1.0f);
+            const float y = cmd.value("y", -1.0f);
+            const float u = cmd.value("u", -1.0f);
+            const float v = cmd.value("v", -1.0f);
+            const bool shift = cmd.value("shift", false);
+            const bool doubleClick = cmd.value("double_click", false);
+            const uint64_t picked = (u >= 0.0f && v >= 0.0f && x < 0.0f)
+                ? ctx.onPickEntity(-u, -v, doubleClick, shift) // negative signals normalized [0..1]
+                : ctx.onPickEntity(x, y, doubleClick, shift);
+            nlohmann::ordered_json data = { { "entity_id", picked } };
+            if (picked != 0 && ctx.scene)
+            {
+                if (Entity e = SceneManager::GetEntity(ctx.scene, UUID(picked)))
+                    data["entity_name"] = e.GetName();
+            }
+            res["ok"] = true;
+            res["data"] = data;
+            return res;
+        }
+
+        if (action == "set_gizmo")
+        {
+            if (!ctx.onSetGizmo) { res["error"] = "set_gizmo callback unavailable"; return res; }
+            int op = -999;
+            if (cmd.contains("operation"))
+            {
+                const auto &o = cmd["operation"];
+                if (o.is_number_integer()) op = o.get<int>();
+                else if (o.is_string())
+                {
+                    const std::string s = o.get<std::string>();
+                    if (s == "none") op = -1;
+                    else if (s == "translate" || s == "move") op = 0;
+                    else if (s == "rotate") op = 1;
+                    else if (s == "scale") op = 2;
+                    else if (s == "bounds_2d") op = 3;
+                    else if (s == "bounds_3d" || s == "bounds") op = 4;
+                }
+            }
+            int mode = -1;
+            if (cmd.contains("mode"))
+            {
+                const auto &m = cmd["mode"];
+                if (m.is_number_integer()) mode = m.get<int>();
+                else if (m.is_string())
+                {
+                    const std::string s = m.get<std::string>();
+                    if (s == "local") mode = 0;
+                    else if (s == "world") mode = 1;
+                }
+            }
+            int snap = cmd.contains("snap_enabled") ? (cmd["snap_enabled"].get<bool>() ? 1 : 0) : -1;
+            int vsnap = cmd.contains("vertex_snap") ? (cmd["vertex_snap"].get<bool>() ? 1 : 0) : -1;
+            ctx.onSetGizmo(op, mode, snap, vsnap);
+            res["ok"] = true;
+            return res;
+        }
+
+        if (action == "get_gizmo_overlay")
+        {
+            if (!ctx.onGetGizmoOverlay) { res["error"] = "get_gizmo_overlay callback unavailable"; return res; }
+            res["ok"] = true;
+            res["data"] = ctx.onGetGizmoOverlay();
+            return res;
+        }
+
+        if (action == "set_debug_flags")
+        {
+            if (!ctx.sceneRenderer) { res["error"] = "SceneRenderer unavailable"; return res; }
+            auto &rs = ctx.sceneRenderer->sceneRenderSettings;
+            if (cmd.contains("show_bounding_box")) rs.showBoundingBox = cmd["show_bounding_box"].get<bool>();
+            if (cmd.contains("show_physics_collider")) rs.showPhysicsCollider = cmd["show_physics_collider"].get<bool>();
+            if (cmd.contains("show_entity_names")) rs.showEntityNames = cmd["show_entity_names"].get<bool>();
+            if (cmd.contains("show_world_icons")) rs.showWorldIcons = cmd["show_world_icons"].get<bool>();
+            if (cmd.contains("show_grid")) rs.worldGrid3D.enabled = cmd["show_grid"].get<bool>();
+            res["ok"] = true;
+            return res;
+        }
+
+        if (action == "set_collider_edit_bounds")
+        {
+            if (!ctx.scene) { res["error"] = "No active scene"; return res; }
+            Entity e = ResolveTargetEntity(ctx.scene, cmd);
+            if (!e.IsValid()) { res["error"] = "Target entity not found"; return res; }
+            const std::string comp = cmd.value("component", "box");
+            const bool enabled = cmd.value("enabled", true);
+            bool applied = false;
+            if ((comp == "box" || comp == "BoxCollider") && e.HasComponent<BoxColliderComponent>())
+            {
+                e.GetComponent<BoxColliderComponent>().editBounds = enabled;
+                applied = true;
+            }
+            else if ((comp == "plane" || comp == "PlaneCollider") && e.HasComponent<PlaneColliderComponent>())
+            {
+                e.GetComponent<PlaneColliderComponent>().editBounds = enabled;
+                applied = true;
+            }
+            else if ((comp == "sphere" || comp == "SphereCollider") && e.HasComponent<SphereColliderComponent>())
+            {
+                e.GetComponent<SphereColliderComponent>().editBounds = enabled;
+                applied = true;
+            }
+            else if ((comp == "capsule" || comp == "CapsuleCollider") && e.HasComponent<CapsuleColliderComponent>())
+            {
+                e.GetComponent<CapsuleColliderComponent>().editBounds = enabled;
+                applied = true;
+            }
+            else if ((comp == "character" || comp == "CharacterController") && e.HasComponent<CharacterControllerComponent>())
+            {
+                e.GetComponent<CharacterControllerComponent>().editBounds = enabled;
+                applied = true;
+            }
+            else if ((comp == "box2d" || comp == "BoxCollider2D") && e.HasComponent<BoxCollider2DComponent>())
+            {
+                e.GetComponent<BoxCollider2DComponent>().editBounds = enabled;
+                applied = true;
+            }
+            else if ((comp == "circle2d" || comp == "CircleCollider2D") && e.HasComponent<CircleCollider2DComponent>())
+            {
+                e.GetComponent<CircleCollider2DComponent>().editBounds = enabled;
+                applied = true;
+            }
+            if (!applied) { res["error"] = "Collider component not found on entity: " + comp; return res; }
+            res["ok"] = true;
+            res["data"] = { { "entity_id", static_cast<uint64_t>(e.GetUUID()) }, { "component", comp }, { "enabled", enabled } };
+            return res;
+        }
+
+        if (action == "focus_selected")
+        {
+            if (!ctx.onFocusSelected) { res["error"] = "focus_selected callback unavailable"; return res; }
+            ctx.onFocusSelected();
+            res["ok"] = true;
+            return res;
+        }
+
+        if (action == "set_view_preset")
+        {
+            if (!ctx.onSetViewPreset) { res["error"] = "set_view_preset callback unavailable"; return res; }
+            int preset = 0;
+            if (cmd.contains("preset"))
+            {
+                if (cmd["preset"].is_number_integer()) preset = cmd["preset"].get<int>();
+                else if (cmd["preset"].is_string())
+                {
+                    const std::string p = cmd["preset"].get<std::string>();
+                    if (p == "front") preset = 0;
+                    else if (p == "back") preset = 1;
+                    else if (p == "left") preset = 2;
+                    else if (p == "right") preset = 3;
+                    else if (p == "top") preset = 4;
+                    else if (p == "bottom") preset = 5;
+                }
+            }
+            ctx.onSetViewPreset(preset);
+            res["ok"] = true;
+            return res;
+        }
+
+        if (action == "viewport_input")
+        {
+            if (!ctx.onSimulateViewportInput) { res["error"] = "viewport_input callback unavailable"; return res; }
+            res["ok"] = ctx.onSimulateViewportInput(cmd);
+            return res;
+        }
+
+        if (action == "open_asset_editor" || action == "close_asset_editor" || action == "get_asset_preview_info"
+            || action == "set_asset_preview_camera" || action == "capture_asset_preview_screenshot")
+        {
+            if (!ctx.onAssetPreviewCommand) { res["error"] = "Asset preview command callback unavailable"; return res; }
+            nlohmann::ordered_json fwd = cmd;
+            fwd["command"] = action;
+            return ctx.onAssetPreviewCommand(fwd);
         }
 
         if (action == "play")
@@ -2477,6 +3222,24 @@ namespace ignite
 
         if (action == "capture_screenshot")
         {
+            std::filesystem::path outPath = cmd.value("path", "screenshot.png");
+            if (outPath.extension() != ".png")
+                outPath += ".png";
+            std::error_code ec;
+            if (outPath.has_parent_path())
+                std::filesystem::create_directories(outPath.parent_path(), ec);
+
+            if (ctx.onCaptureViewportScreenshot)
+            {
+                const bool ok = ctx.onCaptureViewportScreenshot(outPath);
+                if (ok)
+                {
+                    res["ok"] = true;
+                    res["data"] = { { "path", outPath.generic_string() } };
+                    return res;
+                }
+            }
+
             if (!ctx.sceneRenderer) { res["error"] = "SceneRenderer unavailable"; return res; }
             ICamera *cam = ctx.camera;
             if (!cam && ctx.scene)
@@ -2511,13 +3274,6 @@ namespace ignite
                 res["error"] = "ReadPixelData failed on composite texture";
                 return res;
             }
-
-            std::filesystem::path outPath = cmd.value("path", "screenshot.png");
-            if (outPath.extension() != ".png")
-                outPath += ".png";
-            std::error_code ec;
-            if (outPath.has_parent_path())
-                std::filesystem::create_directories(outPath.parent_path(), ec);
 
             const int wrote = stbi_write_png(outPath.string().c_str(), static_cast<int>(w), static_cast<int>(h), 4, pixels.data(), static_cast<int>(w * 4u));
             res["ok"] = (wrote != 0);

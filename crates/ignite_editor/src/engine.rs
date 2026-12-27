@@ -582,6 +582,45 @@ impl EngineBridge {
         self.initialized && unsafe { Ignite_Viewport_IsGizmoBeingUsed() }
     }
 
+    /// Reads the live gizmo delta overlay state from the native engine.
+    pub fn gizmo_overlay_info(&self) -> Option<IgniteGizmoOverlayInfo> {
+        if !self.initialized {
+            return None;
+        }
+        let mut info = IgniteGizmoOverlayInfo::default();
+        let active = unsafe { Ignite_Viewport_GetGizmoOverlayInfo(&mut info) };
+        (active && info.active != 0).then_some(info)
+    }
+
+    /// Sets precision mesh vertex/edge snap mode.
+    pub fn set_vertex_snap_enabled(&self, enabled: bool) {
+        if self.initialized {
+            unsafe { Ignite_Viewport_SetVertexSnapEnabled(enabled) };
+        }
+    }
+
+    /// Reports whether precision mesh vertex/edge snap mode is enabled.
+    pub fn vertex_snap_enabled(&self) -> bool {
+        self.initialized && unsafe { Ignite_Viewport_GetVertexSnapEnabled() }
+    }
+
+    /// Reports whether a dynamic physics body is currently grabbed in Simulate mode.
+    pub fn is_physics_grab_active(&self) -> bool {
+        self.initialized && unsafe { Ignite_Viewport_IsPhysicsGrabActive() }
+    }
+
+    /// Shows or hides clickable camera/light/volume icons in the editor viewport.
+    pub fn set_show_world_icons(&self, enabled: bool) {
+        if self.initialized {
+            unsafe { Ignite_Viewport_SetShowWorldIcons(enabled) };
+        }
+    }
+
+    /// Reports whether clickable camera/light/volume icons are shown in the editor viewport.
+    pub fn show_world_icons(&self) -> bool {
+        !self.initialized || unsafe { Ignite_Viewport_GetShowWorldIcons() }
+    }
+
     /// Returns the active scene's change revision, or zero when unavailable.
     pub fn scene_revision(&self) -> u64 {
         if let Some(m) = &self.mock {

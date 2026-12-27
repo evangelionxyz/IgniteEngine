@@ -45,6 +45,7 @@ namespace ignite
 		float friction = 0.5f;
 		float density = 1.0f;
         bool isSensor = false;
+        bool editBounds = false;
 
         b2ShapeId shapeId{};
 
@@ -60,6 +61,7 @@ namespace ignite
         float friction          = 0.5f;
         float density           = 1.0f;
         bool isSensor         = false;
+        bool editBounds       = false;
 
         b2ShapeId shapeId{};
 

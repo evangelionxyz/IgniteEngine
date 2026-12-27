@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -90,7 +91,28 @@ class IgniteMcpServer:
                         "Microsoft.Component.MSBuild",
                         "-find",
                         r"MSBuild\**\Bin\MSBuild.exe",
-                    ],
+                        {
+                "name": "ignite_discover_sessions",
+                "description": "Discover already-running Ignite Editor/Runtime instances exposing the auto-connect AgentController TCP server.",
+                "inputSchema": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "ignite_send_to_session",
+                "description": "Send a command directly to an already-running Ignite Editor/Runtime instance over its auto-connect loopback TCP server.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "params": {"type": "object"},
+                        "port": {"type": "integer"},
+                        "pid": {"type": "integer"},
+                        "target": {"type": "string"},
+                        "timeout_sec": {"type": "number", "default": 20.0},
+                    },
+                    "required": ["command"],
+                },
+            },
+        ],
                     text=True,
                     stderr=subprocess.DEVNULL,
                 )
@@ -252,6 +274,27 @@ class IgniteMcpServer:
             f"/p:Platform={platform}",
             "/m",
             "/v:minimal",
+            {
+                "name": "ignite_discover_sessions",
+                "description": "Discover already-running Ignite Editor/Runtime instances exposing the auto-connect AgentController TCP server.",
+                "inputSchema": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "ignite_send_to_session",
+                "description": "Send a command directly to an already-running Ignite Editor/Runtime instance over its auto-connect loopback TCP server.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "params": {"type": "object"},
+                        "port": {"type": "integer"},
+                        "pid": {"type": "integer"},
+                        "target": {"type": "string"},
+                        "timeout_sec": {"type": "number", "default": 20.0},
+                    },
+                    "required": ["command"],
+                },
+            },
         ]
         if targets:
             if isinstance(targets, list):
@@ -345,6 +388,27 @@ class IgniteMcpServer:
             str(cmd_file),
             "--response-file",
             str(res_file),
+            {
+                "name": "ignite_discover_sessions",
+                "description": "Discover already-running Ignite Editor/Runtime instances exposing the auto-connect AgentController TCP server.",
+                "inputSchema": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "ignite_send_to_session",
+                "description": "Send a command directly to an already-running Ignite Editor/Runtime instance over its auto-connect loopback TCP server.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "params": {"type": "object"},
+                        "port": {"type": "integer"},
+                        "pid": {"type": "integer"},
+                        "target": {"type": "string"},
+                        "timeout_sec": {"type": "number", "default": 20.0},
+                    },
+                    "required": ["command"],
+                },
+            },
         ]
         if project := args.get("project_path"):
             p = Path(str(project))
@@ -538,6 +602,27 @@ class IgniteMcpServer:
             str(script_path),
             "--command-report",
             str(report_path),
+            {
+                "name": "ignite_discover_sessions",
+                "description": "Discover already-running Ignite Editor/Runtime instances exposing the auto-connect AgentController TCP server.",
+                "inputSchema": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "ignite_send_to_session",
+                "description": "Send a command directly to an already-running Ignite Editor/Runtime instance over its auto-connect loopback TCP server.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "params": {"type": "object"},
+                        "port": {"type": "integer"},
+                        "pid": {"type": "integer"},
+                        "target": {"type": "string"},
+                        "timeout_sec": {"type": "number", "default": 20.0},
+                    },
+                    "required": ["command"],
+                },
+            },
         ]
         if bool(args.get("quit_after_script", True)):
             cli.append("--quit-after-script")
@@ -688,6 +773,84 @@ class IgniteMcpServer:
         with self.lock:
             items = [s.to_dict() for s in self.sessions.values()]
         return {"sessions": items}
+
+    def tool_discover_sessions(self, args: dict[str, Any]) -> dict[str, Any]:
+        del args
+        session_dir = Path(tempfile.gettempdir()) / "ignite_agent"
+        sessions: list[dict[str, Any]] = []
+        if session_dir.exists():
+            for p in sorted(session_dir.glob("session_*.json")):
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    data["manifest_path"] = str(p)
+                    host = data.get("host", "127.0.0.1")
+                    port = int(data.get("port", 0))
+                    alive = False
+                    if port > 0:
+                        try:
+                            with socket.create_connection((host, port), timeout=0.35) as sock:
+                                sock.settimeout(0.5)
+                                sock.sendall(b'{"command":"ping"}\n')
+                                line = sock.recv(4096).decode("utf-8", errors="replace").strip()
+                                alive = bool(line)
+                        except OSError:
+                            alive = False
+                    data["reachable"] = alive
+                    sessions.append(data)
+                except Exception:
+                    continue
+        return {"ok": True, "session_dir": str(session_dir), "sessions": sessions}
+
+    def tool_send_to_session(self, args: dict[str, Any]) -> dict[str, Any]:
+        command = args.get("command")
+        if not command:
+            return {"ok": False, "error": "Missing 'command'"}
+        params = dict(args.get("params") or {})
+        params["command"] = command
+        host = args.get("host", "127.0.0.1")
+        port = args.get("port")
+        timeout_sec = float(args.get("timeout_sec", 20.0))
+
+        if port is None:
+            session_dir = Path(tempfile.gettempdir()) / "ignite_agent"
+            target_pid = args.get("pid")
+            target_role = args.get("target")
+            latest_file = session_dir / (f"session_{target_pid}.json" if target_pid else "latest.json")
+            if latest_file.exists():
+                meta = json.loads(latest_file.read_text(encoding="utf-8"))
+                if target_role and meta.get("target") != target_role:
+                    found = self.tool_discover_sessions({})
+                    for s in found.get("sessions", []):
+                        if s.get("reachable") and s.get("target") == target_role:
+                            port = int(s["port"])
+                            host = s.get("host", "127.0.0.1")
+                            break
+                else:
+                    port = int(meta.get("port", 0))
+                    host = meta.get("host", "127.0.0.1")
+            if not port:
+                found = self.tool_discover_sessions({})
+                for s in found.get("sessions", []):
+                    if s.get("reachable") and (not target_role or s.get("target") == target_role):
+                        port = int(s["port"])
+                        host = s.get("host", "127.0.0.1")
+                        break
+        if not port:
+            return {"ok": False, "error": "No reachable Ignite auto-connect agent session found"}
+
+        payload = (json.dumps(params) + "\n").encode("utf-8")
+        with socket.create_connection((host, int(port)), timeout=min(5.0, timeout_sec)) as sock:
+            sock.settimeout(timeout_sec)
+            sock.sendall(payload)
+            buf = b""
+            while b"\n" not in buf:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+        if not buf:
+            return {"ok": False, "error": "Empty response from Ignite agent server"}
+        return json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
 
     # ------------------------------------------------------------------
     # Tool Registry & MCP JSON-RPC Dispatch
@@ -898,6 +1061,27 @@ class IgniteMcpServer:
                 "description": "List active and exited Ignite sessions launched by this MCP server.",
                 "inputSchema": {"type": "object", "properties": {}},
             },
+            {
+                "name": "ignite_discover_sessions",
+                "description": "Discover already-running Ignite Editor/Runtime instances exposing the auto-connect AgentController TCP server.",
+                "inputSchema": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "ignite_send_to_session",
+                "description": "Send a command directly to an already-running Ignite Editor/Runtime instance over its auto-connect loopback TCP server.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "params": {"type": "object"},
+                        "port": {"type": "integer"},
+                        "pid": {"type": "integer"},
+                        "target": {"type": "string"},
+                        "timeout_sec": {"type": "number", "default": 20.0},
+                    },
+                    "required": ["command"],
+                },
+            },
         ]
 
     def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
@@ -941,6 +1125,8 @@ class IgniteMcpServer:
                     "ignite_package_game": self.tool_package_game,
                     "ignite_start_server": self.tool_start_server,
                     "ignite_list_sessions": self.tool_list_sessions,
+                    "ignite_discover_sessions": self.tool_discover_sessions,
+                    "ignite_send_to_session": self.tool_send_to_session,
                 }
                 handler = dispatch.get(tool_name)
                 if not handler:

@@ -3,7 +3,12 @@
 #include "ignite/asset/asset_manager.hpp"
 #include "ignite/core/application.hpp"
 #include "ignite/core/device/device_manager.hpp"
+#include "ignite/core/agent_controller.hpp"
 #include "ignite/graphics/gizmo/gizmo.hpp"
+#include "ignite/graphics/gizmo/component_gizmo.hpp"
+#include "ignite/graphics/gizmo/mesh_snap.hpp"
+#include "ignite/graphics/renderer/asset_scene_renderer.hpp"
+#include "ignite/graphics/objects/mesh.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/graphics/objects/material.hpp"
 #include "ignite/graphics/renderer.hpp"
@@ -22,9 +27,20 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <thread>
 #include <vector>
+#ifdef _WIN32
+#include <Windows.h>
+#include <winsock.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "ws2_32.lib")
+#endif
+#endif
 
 namespace ignite::tests
 {
@@ -1102,6 +1118,265 @@ namespace ignite::tests
             EXPECT_FALSE(ov.labels[2].emphasized);
             releaseDrag(gizmo, info, mat, unitBounds, endPx);
         }
+    }
+
+    TEST(ViewportTools, GizmoOverlayGuidesEmittedForTranslateRotateScale)
+    {
+        EditorCamera cam("GuideCam");
+        const Rect rect(glm::vec2(0.0f), glm::vec2(1280.0f, 720.0f));
+        cam.UpdateProjection(1280, 720);
+        cam.SetTarget(glm::vec3(0.0f));
+        cam.SetDistance(6.0f);
+        cam.yaw = glm::radians(35.0f);
+        cam.pitch = glm::radians(20.0f);
+        cam.UpdateSphericalPosition();
+        cam.UpdateView();
+
+        Gizmo gizmo;
+        gizmo.SetOperation(GizmoOperation::TRANSLATE);
+        GizmoInfo info = MakeGizmoInfoFromCamera(cam, rect);
+        const glm::mat4 vp = info.cameraProjection * info.cameraView;
+        const float gScale = ComputeExpectedGizmoScale(info, glm::vec3(0.0f));
+        glm::vec2 startPx, endPx;
+        ASSERT_TRUE(ProjectWorldToScreenRect(vp, rect, glm::vec3(0.83f * gScale, 0.0f, 0.0f), startPx));
+        ASSERT_TRUE(ProjectWorldToScreenRect(vp, rect, glm::vec3(0.83f * gScale + 2.0f, 0.0f, 0.0f), endPx));
+
+        glm::mat4 mat(1.0f);
+        info.mousePos = startPx;
+        info.mouseDown = false;
+        info.mouseClicked = false;
+        gizmo.SetInfo(info);
+        gizmo.Manipulate(mat);
+
+        info.mouseDown = true;
+        info.mouseClicked = true;
+        gizmo.SetInfo(info);
+        gizmo.Manipulate(mat);
+
+        info.mousePos = endPx;
+        info.mouseClicked = false;
+        gizmo.SetInfo(info);
+        ASSERT_TRUE(gizmo.Manipulate(mat));
+        EXPECT_TRUE(gizmo.GetOverlayInfo().active);
+        EXPECT_FALSE(gizmo.GetDrawList().opaqueInstances.empty());
+
+        GizmoDrawList extra;
+        gizmo.AppendOverlayGuidesToDrawList(extra);
+        EXPECT_FALSE(extra.opaqueInstances.empty());
+    }
+
+    TEST(ViewportTools, ComponentGizmoCameraLightAndToggledCollider)
+    {
+        Ref<Scene> scene = CreateRef<Scene>();
+        EditorCamera cam("CompGizmoCam");
+        const Rect rect(glm::vec2(0.0f), glm::vec2(1280.0f, 720.0f));
+        cam.UpdateProjection(1280, 720);
+        cam.SetTarget(glm::vec3(0.0f));
+        cam.SetDistance(8.0f);
+        cam.yaw = glm::radians(45.0f);
+        cam.pitch = glm::radians(15.0f);
+        cam.UpdateSphericalPosition();
+        cam.UpdateView();
+
+        GizmoInfo info = MakeGizmoInfoFromCamera(cam, rect);
+        const glm::mat4 vp = info.cameraProjection * info.cameraView;
+
+        // 1. BoxCollider handles disabled when editBounds == false, enabled when editBounds == true
+        Entity boxEnt = SceneManager::CreateEntity(scene.get(), "Box", EntityType_Node);
+        auto &bc = boxEnt.AddComponent<BoxColliderComponent>();
+        bc.scale = glm::vec3(1.0f);
+        bc.editBounds = false;
+        scene->UpdateTransforms(0.016f);
+
+        ComponentGizmo cg;
+        GizmoDrawList dl;
+        Gizmo::GizmoOverlayInfo ov;
+        cg.SetInfo(info);
+        EXPECT_FALSE(cg.Manipulate(scene.get(), boxEnt, dl, ov));
+        EXPECT_TRUE(dl.opaqueInstances.empty());
+
+        bc.editBounds = true;
+        dl.Clear();
+        cg.Manipulate(scene.get(), boxEnt, dl, ov);
+        EXPECT_EQ(dl.opaqueInstances.size(), 6u);
+
+        glm::vec2 hStart, hEnd;
+        ASSERT_TRUE(ProjectWorldToScreenRect(vp, rect, glm::vec3(1.0f, 0.0f, 0.0f), hStart));
+        ASSERT_TRUE(ProjectWorldToScreenRect(vp, rect, glm::vec3(2.0f, 0.0f, 0.0f), hEnd));
+        info.mousePos = hStart;
+        info.mouseDown = false;
+        cg.SetInfo(info);
+        cg.Manipulate(scene.get(), boxEnt, dl, ov);
+        info.mouseDown = true;
+        info.mouseClicked = true;
+        cg.SetInfo(info);
+        cg.Manipulate(scene.get(), boxEnt, dl, ov);
+        info.mousePos = hEnd;
+        info.mouseClicked = false;
+        cg.SetInfo(info);
+        EXPECT_TRUE(cg.Manipulate(scene.get(), boxEnt, dl, ov));
+        EXPECT_GT(bc.scale.x, 1.05f);
+        EXPECT_TRUE(ov.active);
+        cg.ResetInteraction();
+
+        // 2. Camera frustum emits Blender prism + UP triangle & handles
+        Entity camEnt = SceneManager::CreateEntity(scene.get(), "SceneCam", EntityType_Node);
+        auto &cc = camEnt.AddComponent<CameraComponent>();
+        cc.primary = true;
+        cc.camera.projectionType = ProjectionType::Perspective;
+        cc.camera.fov = 60.0f;
+        scene->UpdateTransforms(0.016f);
+        dl.Clear();
+        info.mouseDown = false;
+        info.mouseClicked = false;
+        cg.SetInfo(info);
+        cg.Manipulate(scene.get(), camEnt, dl, ov);
+        EXPECT_EQ(dl.opaqueInstances.size(), 5u);
+        EXPECT_GT(dl.translucentInstances.size(), 10u);
+        EXPECT_FALSE(dl.dynamicTranslucentTriangles.empty());
+
+        // 3. SpotLight emits cone wireframe + range & inner/outer handles
+        Entity spotEnt = SceneManager::CreateEntity(scene.get(), "Spot", EntityType_Node);
+        auto &sl = spotEnt.AddComponent<SpotLightComponent>();
+        sl.range = 6.0f;
+        sl.outerConeAngle = 35.0f;
+        sl.innerConeAngle = 15.0f;
+        scene->UpdateTransforms(0.016f);
+        dl.Clear();
+        cg.SetInfo(info);
+        cg.Manipulate(scene.get(), spotEnt, dl, ov);
+        EXPECT_EQ(dl.opaqueInstances.size(), 9u);
+        EXPECT_GT(dl.translucentInstances.size(), 20u);
+    }
+
+    TEST(ViewportTools, MeshSnapToolSnapsVertexToOtherMeshCorner)
+    {
+        Ref<Scene> scene = CreateRef<Scene>();
+        Entity a = SceneManager::CreateEntity(scene.get(), "CubeA", EntityType_Node);
+        auto &sa = a.AddComponent<StaticMeshComponent>();
+        sa.worldAABB = AABB::FromMinMax(glm::vec3(-0.5f), glm::vec3(0.5f));
+
+        Entity b = SceneManager::CreateEntity(scene.get(), "CubeB", EntityType_Node);
+        b.GetComponent<TransformComponent>().local.translation = glm::vec3(2.0f, 0.0f, 0.0f);
+        auto &sb = b.AddComponent<StaticMeshComponent>();
+        sb.worldAABB = AABB::FromMinMax(glm::vec3(1.5f, -0.5f, -0.5f), glm::vec3(2.5f, 0.5f, 0.5f));
+        scene->UpdateTransforms(0.016f);
+
+        EditorCamera cam("SnapCam");
+        const Rect rect(glm::vec2(0.0f), glm::vec2(1280.0f, 720.0f));
+        cam.UpdateProjection(1280, 720);
+        cam.SetTarget(glm::vec3(1.0f, 0.0f, 0.0f));
+        cam.SetDistance(6.0f);
+        cam.yaw = 0.0f;
+        cam.pitch = 0.0f;
+        cam.UpdateSphericalPosition();
+        cam.UpdateView();
+
+        GizmoInfo info = MakeGizmoInfoFromCamera(cam, rect);
+        const glm::mat4 vp = info.cameraProjection * info.cameraView;
+        glm::vec2 srcPx, dstPx;
+        ASSERT_TRUE(ProjectWorldToScreenRect(vp, rect, glm::vec3(0.5f, 0.5f, 0.5f), srcPx));
+        ASSERT_TRUE(ProjectWorldToScreenRect(vp, rect, glm::vec3(1.5f, 0.5f, 0.5f), dstPx));
+
+        MeshSnapTool snap;
+        snap.SetEnabled(true);
+        GizmoDrawList dl;
+        Gizmo::GizmoOverlayInfo ov;
+
+        info.mousePos = srcPx;
+        info.mouseDown = false;
+        snap.SetInfo(info);
+        snap.Manipulate(scene.get(), a, dl, ov);
+        EXPECT_TRUE(snap.IsHovered());
+
+        info.mouseDown = true;
+        info.mouseClicked = true;
+        snap.SetInfo(info);
+        ASSERT_TRUE(snap.Manipulate(scene.get(), a, dl, ov));
+
+        info.mousePos = dstPx;
+        info.mouseClicked = false;
+        snap.SetInfo(info);
+        ASSERT_TRUE(snap.Manipulate(scene.get(), a, dl, ov));
+        EXPECT_TRUE(ov.active);
+        EXPECT_NEAR(a.GetComponent<TransformComponent>().local.translation.x, 1.0f, 0.02f);
+    }
+
+    TEST(ViewportTools, AssetSceneRendererDynamicAABBBounds)
+    {
+        AssetSceneRenderer renderer;
+
+        // Tiny 2cm mesh (previously unzoomable due to hardcoded 0.35m minDistance & 0.1m nearPlane)
+        {
+            Ref<StaticMesh> tiny = StaticMesh::Create();
+            tiny->localAABB = AABB::FromMinMax(glm::vec3(-0.01f), glm::vec3(0.01f));
+            renderer.SetPreviewStaticMesh(tiny);
+            const auto bounds = renderer.ComputePreviewBounds(45.0f);
+            EXPECT_TRUE(bounds.valid);
+            EXPECT_LT(bounds.minDistance, 0.01f);
+            EXPECT_LT(bounds.nearPlane, 0.005f);
+            EXPECT_LT(bounds.defaultDistance, 0.25f);
+        }
+
+        // Large 200m mesh
+        {
+            Ref<StaticMesh> huge = StaticMesh::Create();
+            huge->localAABB = AABB::FromMinMax(glm::vec3(-100.0f), glm::vec3(100.0f));
+            renderer.SetPreviewStaticMesh(huge);
+            const auto bounds = renderer.ComputePreviewBounds(45.0f);
+            EXPECT_TRUE(bounds.valid);
+            EXPECT_GT(bounds.maxDistance, 1000.0f);
+            EXPECT_GT(bounds.defaultDistance, 200.0f);
+        }
+    }
+
+    TEST(AgentControllerTests, AutoConnectLoopbackServerRoundTrip)
+    {
+        auto &ac = AgentController::Get();
+        ac.Shutdown();
+        ASSERT_TRUE(ac.StartServer("unit_test_editor", 19485));
+        const uint16_t port = ac.GetServerPort();
+        ASSERT_GE(port, 19485);
+
+        std::atomic<bool> clientOk{ false };
+#ifdef _WIN32
+        auto runClient = [port, &clientOk]()
+        {
+            SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (s == INVALID_SOCKET)
+                return;
+            sockaddr_in addr{};
+            addr.sin_family = AF_INET;
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            addr.sin_port = htons(port);
+            if (::connect(s, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0)
+            {
+                const char *msg = "{\"command\":\"ping\"}\n";
+                ::send(s, msg, static_cast<int>(std::strlen(msg)), 0);
+                char buf[4096]{};
+                const int n = ::recv(s, buf, sizeof(buf) - 1, 0);
+                if (n > 0 && std::string(buf, n).find("\"ok\":true") != std::string::npos)
+                    clientOk.store(true);
+            }
+            ::closesocket(s);
+        };
+        std::thread worker{ runClient };
+
+        AgentExecutionContext ctx;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!clientOk.load() && std::chrono::steady_clock::now() < deadline)
+        {
+            ac.Update(0.016f, ctx);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        worker.join();
+        EXPECT_TRUE(clientOk.load());
+#else
+        (void)clientOk;
+#endif
+        ac.StopServer();
+        EXPECT_FALSE(ac.IsServerRunning());
     }
 }
 
