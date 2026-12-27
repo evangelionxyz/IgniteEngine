@@ -140,6 +140,11 @@ namespace ignite
             m_Scene->SetSceneRenderer(nullptr);
         }
 
+        if (m_SCGISystem)
+        {
+            m_SCGISystem->ResetWorldCache();
+        }
+
         if (m_WorldEnvironment)
         {
             if (scene == nullptr && m_WorldEnvironment->environment)

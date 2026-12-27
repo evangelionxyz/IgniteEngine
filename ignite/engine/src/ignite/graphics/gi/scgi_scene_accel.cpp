@@ -93,10 +93,10 @@ namespace ignite
             ? nri::BufferUsageBits::ACCELERATION_STRUCTURE_BUILD_INPUT
             : nri::BufferUsageBits::NONE;
 
-        EnsurePoolBuffer(m_VertexPool, 131072ull * sizeof(SCGIVertex), sizeof(SCGIVertex), asInputFlag, "[SCGI Vertices]");
-        EnsurePoolBuffer(m_IndexPool, 393216ull * sizeof(uint32_t), sizeof(uint32_t), asInputFlag, "[SCGI Indices]");
-        EnsurePoolBuffer(m_BLASNodePool, 262144ull * sizeof(SCGIBVHNode), sizeof(SCGIBVHNode), nri::BufferUsageBits::NONE, "[SCGI BLAS Nodes]");
-        EnsurePoolBuffer(m_BLASTriPool, 131072ull * sizeof(uint32_t), sizeof(uint32_t), nri::BufferUsageBits::NONE, "[SCGI BLAS Tris]");
+        EnsurePoolBuffer(m_VertexPool, 524288ull * sizeof(SCGIVertex), sizeof(SCGIVertex), asInputFlag, "[SCGI Vertices]");
+        EnsurePoolBuffer(m_IndexPool, 1572864ull * sizeof(uint32_t), sizeof(uint32_t), asInputFlag, "[SCGI Indices]");
+        EnsurePoolBuffer(m_BLASNodePool, 524288ull * sizeof(SCGIBVHNode), sizeof(SCGIBVHNode), nri::BufferUsageBits::NONE, "[SCGI BLAS Nodes]");
+        EnsurePoolBuffer(m_BLASTriPool, 524288ull * sizeof(uint32_t), sizeof(uint32_t), nri::BufferUsageBits::NONE, "[SCGI BLAS Tris]");
 
         m_Initialized = true;
     }
@@ -416,14 +416,15 @@ namespace ignite
             ? nri::BufferUsageBits::ACCELERATION_STRUCTURE_BUILD_INPUT
             : nri::BufferUsageBits::NONE;
 
-        if (!EnsurePoolBuffer(m_VertexPool, static_cast<uint64_t>(m_VertexPool.elementCount + entry.cpuVerts.size()) * sizeof(SCGIVertex),
-                sizeof(SCGIVertex), asInputFlag, "[SCGI Vertices]", true)
-            || !EnsurePoolBuffer(m_IndexPool, static_cast<uint64_t>(m_IndexPool.elementCount + entry.cpuIndices.size()) * sizeof(uint32_t),
-                sizeof(uint32_t), asInputFlag, "[SCGI Indices]", true)
-            || !EnsurePoolBuffer(m_BLASNodePool, static_cast<uint64_t>(m_BLASNodePool.elementCount + blasNodes.size()) * sizeof(SCGIBVHNode),
-                sizeof(SCGIBVHNode), nri::BufferUsageBits::NONE, "[SCGI BLAS Nodes]", true)
-            || !EnsurePoolBuffer(m_BLASTriPool, static_cast<uint64_t>(m_BLASTriPool.elementCount + blasTris.size()) * sizeof(uint32_t),
-                sizeof(uint32_t), nri::BufferUsageBits::NONE, "[SCGI BLAS Tris]", true))
+        const bool preserveExisting = !outPoolReset;
+        if (!EnsurePoolBuffer(m_VertexPool, needVertBytes,
+                sizeof(SCGIVertex), asInputFlag, "[SCGI Vertices]", preserveExisting)
+            || !EnsurePoolBuffer(m_IndexPool, needIdxBytes,
+                sizeof(uint32_t), asInputFlag, "[SCGI Indices]", preserveExisting)
+            || !EnsurePoolBuffer(m_BLASNodePool, needNodeBytes,
+                sizeof(SCGIBVHNode), nri::BufferUsageBits::NONE, "[SCGI BLAS Nodes]", preserveExisting)
+            || !EnsurePoolBuffer(m_BLASTriPool, needTriBytes,
+                sizeof(uint32_t), nri::BufferUsageBits::NONE, "[SCGI BLAS Tris]", preserveExisting))
         {
             return nullptr;
         }
@@ -521,154 +522,167 @@ namespace ignite
 
         if (scene && scene->registry)
         {
-            auto view = scene->registry->view<TransformComponent, RenderingComponent, StaticMeshComponent>();
-            for (entt::entity e : view)
+            for (int attempt = 0; attempt < 4; ++attempt)
             {
-                if (m_Instances.size() >= kSCGIMaxPatchInstances)
-                    break;
-
-                const auto &[tr, rc, smc] = view.get<TransformComponent, RenderingComponent, StaticMeshComponent>(e);
-                if (!rc.visible || !rc.contributeGI || smc.handle == AssetHandle(0))
-                    continue;
-
-                Ref<StaticMesh> mesh;
-                if (Renderer::IsDefaultMeshHandle(smc.handle))
-                    mesh = Renderer::GetDefaultMeshByHandle(smc.handle);
-                else if (assetManager)
-                    mesh = assetManager->GetAsset<StaticMesh>(smc.handle);
-                if (!mesh)
-                    continue;
-
-                const glm::mat4 entityWorld = tr.world.GetMatrix();
-                const auto &submeshes = mesh->GetMeshInstances();
-                for (uint32_t sIdx = 0u; sIdx < static_cast<uint32_t>(submeshes.size()); ++sIdx)
+                bool needsRetry = false;
+                auto view = scene->registry->view<TransformComponent, RenderingComponent, StaticMeshComponent>();
+                for (entt::entity e : view)
                 {
                     if (m_Instances.size() >= kSCGIMaxPatchInstances)
                         break;
-                    const auto &sub = submeshes[sIdx];
-                    if (!sub || !sub->GetPrimitive())
+
+                    const auto &[tr, rc, smc] = view.get<TransformComponent, RenderingComponent, StaticMeshComponent>(e);
+                    if (!rc.visible || !rc.contributeGI || smc.handle == AssetHandle(0))
                         continue;
 
-                    bool poolReset = false;
-                    CachedSubmesh *cached = GetOrUploadSubmesh(mesh.get(), sIdx, 1u, poolReset);
-                    if (!cached)
+                    Ref<StaticMesh> mesh;
+                    if (Renderer::IsDefaultMeshHandle(smc.handle))
+                        mesh = Renderer::GetDefaultMeshByHandle(smc.handle);
+                    else if (assetManager)
+                        mesh = assetManager->GetAsset<StaticMesh>(smc.handle);
+                    if (!mesh)
                         continue;
-                    if (poolReset)
+
+                    const glm::mat4 entityWorld = tr.world.GetMatrix();
+                    const auto &submeshes = mesh->GetMeshInstances();
+                    for (uint32_t sIdx = 0u; sIdx < static_cast<uint32_t>(submeshes.size()); ++sIdx)
                     {
-                        // Pool grew and cleared earlier cache entries; restart next frame cleanly.
-                        m_Instances.clear();
-                        m_InstanceAABBs.clear();
-                        m_EmissiveTris.clear();
-                        m_TLASInstances.clear();
+                        if (m_Instances.size() >= kSCGIMaxPatchInstances)
+                            break;
+                        const auto &sub = submeshes[sIdx];
+                        if (!sub || !sub->GetPrimitive())
+                            continue;
+
+                        bool poolReset = false;
+                        CachedSubmesh *cached = GetOrUploadSubmesh(mesh.get(), sIdx, 1u, poolReset);
+                        if (!cached)
+                            continue;
+                        if (poolReset)
+                        {
+                            // Pool grew and cleared earlier cache entries; retry immediately on this frame.
+                            m_Instances.clear();
+                            m_InstanceAABBs.clear();
+                            m_EmissiveTris.clear();
+                            m_TLASInstances.clear();
+                            sceneMin = glm::vec3(1e30f);
+                            sceneMax = glm::vec3(-1e30f);
+                            needsRetry = true;
+                            break;
+                        }
+
+                        const glm::mat4 worldMat = entityWorld * sub->global;
+                        const float det = glm::determinant(glm::mat3(worldMat));
+                        if (std::abs(det) <= 1e-8f || !std::isfinite(det))
+                            continue;
+                        const glm::mat4 invWorldMat = glm::inverse(worldMat);
+
+                        AssetHandle matHandle = smc.ResolveMaterialHandle(sIdx, sub->GetMaterialAssetHandle());
+                        Ref<Material> mat = (matHandle != AssetHandle(0) && assetManager) ? assetManager->GetAsset<Material>(matHandle) : nullptr;
+                        if (!mat)
+                            mat = Renderer::GetDefaultMaterial();
+
+                        SCGIMeshInstanceGPU gpuInst{};
+                        gpuInst.worldMatrix = worldMat;
+                        gpuInst.invWorldMatrix = invWorldMat;
+                        gpuInst.vertexOffset = cached->vertexOffset;
+                        gpuInst.indexOffset = cached->indexOffset;
+                        gpuInst.blasNodeOffset = cached->blasNodeOffset;
+                        gpuInst.blasTriOffset = cached->blasTriOffset;
+                        gpuInst.entityId = static_cast<uint32_t>(e);
+
+                        bool isEmissive = false;
+                        glm::vec3 emRad(0.0f);
+                        if (mat)
+                        {
+                            const auto &g = mat->gpuData;
+                            gpuInst.baseColorFactor = glm::vec4(
+                                glm::clamp(glm::vec3(g.baseColorFactor) * g.baseWeight, glm::vec3(0.0f), glm::vec3(1.0f)),
+                                g.baseColorFactor.a);
+                            const float lum = (g.emissiveFactor.a > 0.0f && g.emissionLuminance > 0.0f)
+                                ? (g.emissiveFactor.a * g.emissionLuminance) : 0.0f;
+                            emRad = glm::max(glm::vec3(g.emissiveFactor), glm::vec3(0.0f)) * lum;
+                            gpuInst.emissiveAndLum = glm::vec4(glm::vec3(g.emissiveFactor), lum);
+                            isEmissive = (emRad.r + emRad.g + emRad.b) > 0.02f;
+
+                            if (mat->baseColorTextureHandle != AssetHandle(0) && assetManager)
+                            {
+                                if (Ref<Texture> tex = assetManager->GetAsset<Texture>(mat->baseColorTextureHandle))
+                                {
+                                    const uint32_t idx = tex->GetBindlessIndex();
+                                    gpuInst.albedoTexIndex = (idx != kSCGIInvalidIndex) ? static_cast<int32_t>(idx) : -1;
+                                }
+                            }
+                            if (mat->emissiveTextureHandle != AssetHandle(0) && assetManager)
+                            {
+                                if (Ref<Texture> tex = assetManager->GetAsset<Texture>(mat->emissiveTextureHandle))
+                                {
+                                    const uint32_t idx = tex->GetBindlessIndex();
+                                    gpuInst.emissiveTexIndex = (idx != kSCGIInvalidIndex) ? static_cast<int32_t>(idx) : -1;
+                                }
+                            }
+                            if (mat->GetCullMode() == nri::CullMode::NONE)
+                                gpuInst.materialFlags |= kSCGIMatFlagDoubleSided;
+                            if (mat->GetType() == MaterialType::Masked)
+                                gpuInst.materialFlags |= kSCGIMatFlagAlphaCutout;
+                            if (isEmissive)
+                                gpuInst.materialFlags |= kSCGIMatFlagEmissive;
+                        }
+
+                        const uint32_t instIdx = static_cast<uint32_t>(m_Instances.size());
+                        m_Instances.push_back(gpuInst);
+
+                        const AABB localBox = IsAABBValid(sub->localAABB) ? sub->localAABB : mesh->localAABB;
+                        const AABB worldBox = TransformLocalAABB(localBox, worldMat);
+                        SCGIInstanceAABB iaabb{};
+                        iaabb.boundsMin = worldBox.min;
+                        iaabb.boundsMax = worldBox.max;
+                        iaabb.instanceIndex = instIdx;
+                        m_InstanceAABBs.push_back(iaabb);
+                        sceneMin = glm::min(sceneMin, worldBox.min);
+                        sceneMax = glm::max(sceneMax, worldBox.max);
+
+                        if (m_RayQueryCapable && cached->blas && cached->blasHandle != 0u)
+                        {
+                            nri::TopLevelInstance tli{};
+                            Mat4ToRowMajor3x4(worldMat, tli.transform);
+                            tli.instanceId = instIdx & 0xFFFFFFu;
+                            tli.mask = 0xFFu;
+                            tli.shaderBindingTableRecordOffset = 0u;
+                            tli.flags = (gpuInst.materialFlags & kSCGIMatFlagDoubleSided)
+                                ? (nri::TopLevelInstanceBits::FORCE_OPAQUE | nri::TopLevelInstanceBits::TRIANGLE_CULL_DISABLE)
+                                : nri::TopLevelInstanceBits::FORCE_OPAQUE;
+                            tli.accelerationStructureHandle = cached->blasHandle;
+                            m_TLASInstances.push_back(tli);
+                        }
+
+                        if (isEmissive && m_EmissiveTris.size() < kSCGIMaxEmissiveTris)
+                        {
+                            const uint32_t triCount = static_cast<uint32_t>(cached->cpuIndices.size() / 3u);
+                            for (uint32_t t = 0u; t < triCount && m_EmissiveTris.size() < kSCGIMaxEmissiveTris; ++t)
+                            {
+                                const glm::vec3 p0 = glm::vec3(worldMat * glm::vec4(cached->cpuVerts[cached->cpuIndices[t * 3u + 0u]].pos, 1.0f));
+                                const glm::vec3 p1 = glm::vec3(worldMat * glm::vec4(cached->cpuVerts[cached->cpuIndices[t * 3u + 1u]].pos, 1.0f));
+                                const glm::vec3 p2 = glm::vec3(worldMat * glm::vec4(cached->cpuVerts[cached->cpuIndices[t * 3u + 2u]].pos, 1.0f));
+                                const float area = 0.5f * glm::length(glm::cross(p1 - p0, p2 - p0));
+                                if (area <= 1e-6f)
+                                    continue;
+                                SCGIEmissiveTriGPU et{};
+                                et.v0 = p0; et.area = area;
+                                et.v1 = p1; et.cdf = 0.0f;
+                                et.v2 = p2; et.pdf = 0.0f;
+                                et.radiance = emRad;
+                                et.instanceIndex = instIdx;
+                                m_EmissiveTris.push_back(et);
+                            }
+                        }
+                    }
+
+                    if (needsRetry)
                         break;
-                    }
-
-                    const glm::mat4 worldMat = entityWorld * sub->global;
-                    const float det = glm::determinant(glm::mat3(worldMat));
-                    if (std::abs(det) <= 1e-8f || !std::isfinite(det))
-                        continue;
-                    const glm::mat4 invWorldMat = glm::inverse(worldMat);
-
-                    AssetHandle matHandle = smc.ResolveMaterialHandle(sIdx, sub->GetMaterialAssetHandle());
-                    Ref<Material> mat = (matHandle != AssetHandle(0) && assetManager) ? assetManager->GetAsset<Material>(matHandle) : nullptr;
-                    if (!mat)
-                        mat = Renderer::GetDefaultMaterial();
-
-                    SCGIMeshInstanceGPU gpuInst{};
-                    gpuInst.worldMatrix = worldMat;
-                    gpuInst.invWorldMatrix = invWorldMat;
-                    gpuInst.vertexOffset = cached->vertexOffset;
-                    gpuInst.indexOffset = cached->indexOffset;
-                    gpuInst.blasNodeOffset = cached->blasNodeOffset;
-                    gpuInst.blasTriOffset = cached->blasTriOffset;
-                    gpuInst.entityId = static_cast<uint32_t>(e);
-
-                    bool isEmissive = false;
-                    glm::vec3 emRad(0.0f);
-                    if (mat)
-                    {
-                        const auto &g = mat->gpuData;
-                        gpuInst.baseColorFactor = glm::vec4(
-                            glm::clamp(glm::vec3(g.baseColorFactor) * g.baseWeight, glm::vec3(0.0f), glm::vec3(1.0f)),
-                            g.baseColorFactor.a);
-                        const float lum = (g.emissiveFactor.a > 0.0f && g.emissionLuminance > 0.0f)
-                            ? (g.emissiveFactor.a * g.emissionLuminance) : 0.0f;
-                        emRad = glm::max(glm::vec3(g.emissiveFactor), glm::vec3(0.0f)) * lum;
-                        gpuInst.emissiveAndLum = glm::vec4(glm::vec3(g.emissiveFactor), lum);
-                        isEmissive = (emRad.r + emRad.g + emRad.b) > 0.02f;
-
-                        if (mat->baseColorTextureHandle != AssetHandle(0) && assetManager)
-                        {
-                            if (Ref<Texture> tex = assetManager->GetAsset<Texture>(mat->baseColorTextureHandle))
-                            {
-                                const uint32_t idx = tex->GetBindlessIndex();
-                                gpuInst.albedoTexIndex = (idx != kSCGIInvalidIndex) ? static_cast<int32_t>(idx) : -1;
-                            }
-                        }
-                        if (mat->emissiveTextureHandle != AssetHandle(0) && assetManager)
-                        {
-                            if (Ref<Texture> tex = assetManager->GetAsset<Texture>(mat->emissiveTextureHandle))
-                            {
-                                const uint32_t idx = tex->GetBindlessIndex();
-                                gpuInst.emissiveTexIndex = (idx != kSCGIInvalidIndex) ? static_cast<int32_t>(idx) : -1;
-                            }
-                        }
-                        if (mat->GetCullMode() == nri::CullMode::NONE)
-                            gpuInst.materialFlags |= kSCGIMatFlagDoubleSided;
-                        if (mat->GetType() == MaterialType::Masked)
-                            gpuInst.materialFlags |= kSCGIMatFlagAlphaCutout;
-                        if (isEmissive)
-                            gpuInst.materialFlags |= kSCGIMatFlagEmissive;
-                    }
-
-                    const uint32_t instIdx = static_cast<uint32_t>(m_Instances.size());
-                    m_Instances.push_back(gpuInst);
-
-                    const AABB localBox = IsAABBValid(sub->localAABB) ? sub->localAABB : mesh->localAABB;
-                    const AABB worldBox = TransformLocalAABB(localBox, worldMat);
-                    SCGIInstanceAABB iaabb{};
-                    iaabb.boundsMin = worldBox.min;
-                    iaabb.boundsMax = worldBox.max;
-                    iaabb.instanceIndex = instIdx;
-                    m_InstanceAABBs.push_back(iaabb);
-                    sceneMin = glm::min(sceneMin, worldBox.min);
-                    sceneMax = glm::max(sceneMax, worldBox.max);
-
-                    if (m_RayQueryCapable && cached->blas && cached->blasHandle != 0u)
-                    {
-                        nri::TopLevelInstance tli{};
-                        Mat4ToRowMajor3x4(worldMat, tli.transform);
-                        tli.instanceId = instIdx & 0xFFFFFFu;
-                        tli.mask = 0xFFu;
-                        tli.shaderBindingTableRecordOffset = 0u;
-                        tli.flags = (gpuInst.materialFlags & kSCGIMatFlagDoubleSided)
-                            ? (nri::TopLevelInstanceBits::FORCE_OPAQUE | nri::TopLevelInstanceBits::TRIANGLE_CULL_DISABLE)
-                            : nri::TopLevelInstanceBits::FORCE_OPAQUE;
-                        tli.accelerationStructureHandle = cached->blasHandle;
-                        m_TLASInstances.push_back(tli);
-                    }
-
-                    if (isEmissive && m_EmissiveTris.size() < kSCGIMaxEmissiveTris)
-                    {
-                        const uint32_t triCount = static_cast<uint32_t>(cached->cpuIndices.size() / 3u);
-                        for (uint32_t t = 0u; t < triCount && m_EmissiveTris.size() < kSCGIMaxEmissiveTris; ++t)
-                        {
-                            const glm::vec3 p0 = glm::vec3(worldMat * glm::vec4(cached->cpuVerts[cached->cpuIndices[t * 3u + 0u]].pos, 1.0f));
-                            const glm::vec3 p1 = glm::vec3(worldMat * glm::vec4(cached->cpuVerts[cached->cpuIndices[t * 3u + 1u]].pos, 1.0f));
-                            const glm::vec3 p2 = glm::vec3(worldMat * glm::vec4(cached->cpuVerts[cached->cpuIndices[t * 3u + 2u]].pos, 1.0f));
-                            const float area = 0.5f * glm::length(glm::cross(p1 - p0, p2 - p0));
-                            if (area <= 1e-6f)
-                                continue;
-                            SCGIEmissiveTriGPU et{};
-                            et.v0 = p0; et.area = area;
-                            et.v1 = p1; et.cdf = 0.0f;
-                            et.v2 = p2; et.pdf = 0.0f;
-                            et.radiance = emRad;
-                            et.instanceIndex = instIdx;
-                            m_EmissiveTris.push_back(et);
-                        }
-                    }
                 }
+
+                if (!needsRetry)
+                    break;
             }
 
             // Terrain heightfield descriptor

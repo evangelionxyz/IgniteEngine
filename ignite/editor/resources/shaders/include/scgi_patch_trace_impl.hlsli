@@ -92,7 +92,7 @@ static float3 EvalDirectSunAtHit(float3 hitPos, float3 hitN, uint instCount, uin
     float ndl = saturate(dot(hitN, L));
     if (ndl <= 0.001f)
         return float3(0.0f, 0.0f, 0.0f);
-    bool occluded = SCGI_TraceAnyHit(hitPos + hitN * 0.03f, L, 0.02f, maxDist, instCount, tlasRoot, g_Terrain);
+    bool occluded = SCGI_TraceAnyHit(hitPos + hitN * 0.05f, L, 0.02f, maxDist, instCount, tlasRoot, g_Terrain);
     if (occluded)
         return float3(0.0f, 0.0f, 0.0f);
     return (g_SunColor.rgb * sunIntensity) * (ndl / SCGI_PI);
@@ -325,7 +325,8 @@ void main(uint3 DTid : SV_DispatchThreadID)
             radiance = SCGI_SampleSkyRadiance(g_SkyParams.x, g_SkyParams.y, g_SkySH, g_SkyParams.z, rd, s_LinearClamp);
         }
 
-        radiance = SCGI_ClampFirefly(radiance, 12.0f);
+        float maxRayLum = max(12.0f, g_SunColor.w * 0.5f);
+        radiance = SCGI_ClampFirefly(radiance, maxRayLum);
         float rl = SCGI_Luminance(radiance);
         lumSum += rl;
         lumSqSum += rl * rl;

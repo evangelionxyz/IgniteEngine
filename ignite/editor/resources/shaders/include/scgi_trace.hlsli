@@ -181,7 +181,7 @@ static void SCGI_ShadeHitSurface(
     if (inst.albedoTexIndex >= 0)
     {
         Texture2D<float4> tex = ResourceDescriptorHeap[SafeBindlessIndex(inst.albedoTexIndex)];
-        albedo *= tex.SampleLevel(s_LinearClamp, uv, 3.0f).rgb;
+        albedo *= SRGBToLinear(tex.SampleLevel(s_LinearClamp, frac(uv), 3.0f).rgb);
     }
 
     float3 emissive = float3(0.0f, 0.0f, 0.0f);
@@ -191,7 +191,7 @@ static void SCGI_ShadeHitSurface(
         if (inst.emissiveTexIndex >= 0)
         {
             Texture2D<float4> etex = ResourceDescriptorHeap[SafeBindlessIndex(inst.emissiveTexIndex)];
-            emissive *= etex.SampleLevel(s_LinearClamp, uv, 3.0f).rgb;
+            emissive *= SRGBToLinear(etex.SampleLevel(s_LinearClamp, frac(uv), 3.0f).rgb);
         }
     }
 
@@ -259,7 +259,7 @@ static SCGIRayHit SCGI_TraceScene(
 #else
         // 2-level Compute HLBVH TLAS -> SAH BLAS traversal
         float3 invDWorld = 1.0f / select(abs(rd) > 1e-7f, rd, select(rd >= 0.0f, float3(1e-7f, 1e-7f, 1e-7f), float3(-1e-7f, -1e-7f, -1e-7f)));
-        int tlasStack[24];
+        int tlasStack[32];
         int tlasSP = 0;
         tlasStack[tlasSP++] = int(tlasRootNode);
 
@@ -288,7 +288,7 @@ static SCGIRayHit SCGI_TraceScene(
                     continue;
                 float3 invDL = 1.0f / select(abs(rdL) > 1e-7f, rdL, select(rdL >= 0.0f, float3(1e-7f, 1e-7f, 1e-7f), float3(-1e-7f, -1e-7f, -1e-7f)));
 
-                int blasStack[24];
+                int blasStack[32];
                 int blasSP = 0;
                 blasStack[blasSP++] = int(inst.blasNodeOffset);
 
@@ -323,7 +323,7 @@ static SCGIRayHit SCGI_TraceScene(
                     }
                     else
                     {
-                        if (blasSP + 2 <= 24)
+                        if (blasSP + 2 <= 32)
                         {
                             blasStack[blasSP++] = int(inst.blasNodeOffset + bnode.leftFirst);
                             blasStack[blasSP++] = int(inst.blasNodeOffset + bnode.leftFirst + 1u);
@@ -333,7 +333,7 @@ static SCGIRayHit SCGI_TraceScene(
             }
             else
             {
-                if (tlasSP + 2 <= 24)
+                if (tlasSP + 2 <= 32)
                 {
                     if (tnode.leftChild >= 0) tlasStack[tlasSP++] = tnode.leftChild;
                     if (tnode.rightChild >= 0) tlasStack[tlasSP++] = tnode.rightChild;

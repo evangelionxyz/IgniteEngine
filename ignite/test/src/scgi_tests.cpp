@@ -1607,3 +1607,468 @@ TEST(SCGIGPUPipelineTests, RealSCGITestSceneAndDebugReadback)
     project.reset();
     ignite::Project::CloseActive();
 }
+
+TEST(SCGIGPUPipelineTests, RealSponzaDefaultSceneReadback)
+{
+    auto *dm = ignite::DeviceManager::GetInstance();
+    if (!dm || !dm->GetDevice())
+    {
+        GTEST_SKIP() << "No active GPU device available";
+    }
+
+    const std::filesystem::path projPath = "D:/Dev/IgniteProjects/Hello/Hello.ixproj";
+    const std::filesystem::path scenePath = "D:/Dev/IgniteProjects/Hello/Assets/Scenes/Default.ixscene";
+    std::error_code ec;
+    if (!std::filesystem::exists(projPath, ec) || !std::filesystem::exists(scenePath, ec))
+    {
+        GTEST_SKIP() << "Real Hello project / Default.ixscene (Sponza) not found";
+    }
+
+    Ref<ignite::Project> project = ignite::Project::Deserialize(projPath);
+    ASSERT_NE(project, nullptr);
+
+    ignite::AssetManager *assetManager = ignite::AssetManager::GetInstance();
+    ASSERT_NE(assetManager, nullptr);
+    assetManager->SetActiveProject(project);
+
+    Ref<ignite::Scene> scene = ignite::SceneSerializer::Deserialize(scenePath, project.get());
+    ASSERT_NE(scene, nullptr);
+    project->SetActiveScene(scene);
+
+    if (scene->registry)
+    {
+        auto smView = scene->registry->view<ignite::StaticMeshComponent>();
+        for (entt::entity e : smView)
+        {
+            const auto &smc = smView.get<ignite::StaticMeshComponent>(e);
+            if (smc.handle != ignite::AssetHandle(0) && !ignite::Renderer::IsDefaultMeshHandle(smc.handle))
+                assetManager->LoadAssetImmediate(smc.handle);
+            for (const auto &mh : smc.materialOverrides)
+            {
+                if (mh != ignite::AssetHandle(0))
+                    assetManager->LoadAssetImmediate(mh);
+            }
+        }
+    }
+    scene->UpdateTransforms(0.016f);
+
+    constexpr uint32_t kWidth = 640u;
+    constexpr uint32_t kHeight = 360u;
+
+    ignite::ICamera camera;
+    camera.fov = 60.0f;
+    camera.nearPlane = 0.1f;
+    camera.farPlane = 500.0f;
+    camera.position = glm::vec3(31.37f, 10.90f, 8.85f);
+    glm::vec3 camTarget = glm::vec3(4.5f, 8.0f, 9.75f);
+    if (scene->registry)
+    {
+        auto camView = scene->registry->view<ignite::TransformComponent, ignite::CameraComponent>();
+        for (entt::entity e : camView)
+        {
+            const auto &[tr, cc] = camView.get<ignite::TransformComponent, ignite::CameraComponent>(e);
+            if (cc.primary)
+            {
+                camera.fov = cc.camera.fov;
+                camera.nearPlane = cc.camera.nearPlane;
+                camera.farPlane = cc.camera.farPlane;
+                camera.position = tr.world.translation;
+                const glm::vec3 fwd = glm::normalize(tr.world.rotation * glm::vec3(0.0f, 0.0f, -1.0f));
+                camTarget = camera.position + fwd * 10.0f;
+                break;
+            }
+        }
+    }
+    camera.SetView(glm::lookAt(camera.position, camTarget, glm::vec3(0.0f, 1.0f, 0.0f)));
+    camera.UpdateProjection(kWidth, kHeight);
+
+    Ref<ignite::SceneRenderer> sceneRenderer = CreateRef<ignite::SceneRenderer>();
+    sceneRenderer->SetActiveScene(scene);
+    auto &rs = sceneRenderer->sceneRenderSettings;
+    rs.giBackend = ignite::GIBackend::SurfaceCacheGI;
+    rs.sampleMethod = ignite::SampleMethod::TAA;
+    rs.enableDepthPrepass = true;
+    rs.enableGPUCulling = true;
+    rs.enableSSR = true;
+    rs.enableAsyncCompute = true;
+    rs.aoModeOverride = 2; // GTAO
+    rs.scgiIntensity = 1.0f;
+    rs.scgiBounceCount = 2;
+    rs.scgiTemporalStability = 0.96f;
+    rs.scgiRaysPerPatch = 8u;
+    rs.scgiBaseCellSize = 0.25f;
+    rs.scgiBaseHalfExtent = 10.0f;
+    rs.scgiEnableRIS = true;
+    rs.scgiEnableEmissiveMIS = true;
+    rs.scgiBouncePatchAlloc = true;
+    rs.scgiSpatialFilter = true;
+    rs.scgiPatchWarping = true;
+    rs.scgiResolveHalfRes = true;
+    sceneRenderer->ResizeFramebuffer(&camera, kWidth, kHeight);
+
+    ignite::Renderer *renderer = ignite::Application::GetInstance()->GetRenderer();
+    ASSERT_NE(renderer, nullptr);
+
+    const auto &nri = dm->GetCoreInterface();
+    nri::Device *device = dm->GetDevice();
+
+    auto readbackBuffer = [&](nri::Buffer *src, uint64_t bytes, std::vector<uint8_t> &out) -> bool
+    {
+        if (!src || bytes == 0)
+            return false;
+        nri::BufferDesc rbDesc{};
+        rbDesc.size = bytes;
+        rbDesc.usage = nri::BufferUsageBits::NONE;
+        nri::Buffer *rb = nullptr;
+        if (nri.CreateCommittedBuffer(*device, nri::MemoryLocation::HOST_READBACK, 1.0f, rbDesc, rb) != nri::Result::SUCCESS)
+            return false;
+
+        nri::CommandAllocator *alloc = nullptr;
+        nri::CommandBuffer *cmd = nullptr;
+        nri::Fence *fence = nullptr;
+        bool ok = false;
+        if (nri.CreateCommandAllocator(*dm->GetGraphicsQueue(), alloc) == nri::Result::SUCCESS
+            && nri.CreateCommandBuffer(*alloc, cmd) == nri::Result::SUCCESS
+            && nri.CreateFence(*device, {}, fence) == nri::Result::SUCCESS)
+        {
+            nri.BeginCommandBuffer(*cmd, nullptr);
+            nri::BufferBarrierDesc pre{};
+            pre.buffer = src;
+            pre.before = { nri::AccessBits::SHADER_RESOURCE | nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
+            pre.after = { nri::AccessBits::COPY_SOURCE, nri::StageBits::COPY };
+            nri::BarrierDesc bd{};
+            bd.buffers = &pre;
+            bd.bufferNum = 1;
+            nri.CmdBarrier(*cmd, bd);
+
+            nri.CmdCopyBuffer(*cmd, *rb, 0, *src, 0, bytes);
+
+            nri::BufferBarrierDesc post{};
+            post.buffer = src;
+            post.before = { nri::AccessBits::COPY_SOURCE, nri::StageBits::COPY };
+            post.after = { nri::AccessBits::SHADER_RESOURCE | nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER };
+            bd.buffers = &post;
+            nri.CmdBarrier(*cmd, bd);
+            nri.EndCommandBuffer(*cmd);
+
+            {
+                std::lock_guard<std::mutex> lock(ignite::GPUUploadSync::GetQueueMutex());
+                nri::FenceSubmitDesc signal = { fence, 1 };
+                nri::QueueSubmitDesc submit{};
+                submit.commandBuffers = &cmd;
+                submit.commandBufferNum = 1;
+                submit.signalFences = &signal;
+                submit.signalFenceNum = 1;
+                nri.QueueSubmit(*dm->GetGraphicsQueue(), submit);
+                nri.Wait(*fence, 1);
+            }
+
+            if (const void *mapped = nri.MapBuffer(*rb, 0, bytes))
+            {
+                out.resize(bytes);
+                std::memcpy(out.data(), mapped, bytes);
+                nri.UnmapBuffer(*rb);
+                ok = true;
+            }
+        }
+        if (fence) nri.DestroyFence(fence);
+        if (cmd) nri.DestroyCommandBuffer(cmd);
+        if (alloc) nri.DestroyCommandAllocator(alloc);
+        nri.DestroyBuffer(rb);
+        return ok;
+    };
+
+    auto readbackTexture = [&](const Ref<ignite::Texture> &tex, uint32_t &outW, uint32_t &outH, uint32_t &outRowPitch, nri::Format &outFmt, std::vector<uint8_t> &out) -> bool
+    {
+        if (!tex || !tex->GetHandle())
+            return false;
+        outW = static_cast<uint32_t>(std::max(tex->GetWidth(), 1));
+        outH = static_cast<uint32_t>(std::max(tex->GetHeight(), 1));
+        outFmt = tex->GetFormat();
+        uint32_t bpp = 4u;
+        if (outFmt == nri::Format::RGBA16_SFLOAT) bpp = 8u;
+        else if (outFmt == nri::Format::R11_G11_B10_UFLOAT || outFmt == nri::Format::RGBA8_UNORM || outFmt == nri::Format::RGBA8_SRGB) bpp = 4u;
+        else return false;
+
+        outRowPitch = ((outW * bpp) + 255u) & ~255u;
+        const uint64_t totalBytes = static_cast<uint64_t>(outRowPitch) * outH;
+
+        nri::BufferDesc rbDesc{};
+        rbDesc.size = totalBytes;
+        rbDesc.usage = nri::BufferUsageBits::NONE;
+        nri::Buffer *rb = nullptr;
+        if (nri.CreateCommittedBuffer(*device, nri::MemoryLocation::HOST_READBACK, 1.0f, rbDesc, rb) != nri::Result::SUCCESS)
+            return false;
+
+        nri::CommandAllocator *alloc = nullptr;
+        nri::CommandBuffer *cmd = nullptr;
+        nri::Fence *fence = nullptr;
+        bool ok = false;
+        if (nri.CreateCommandAllocator(*dm->GetGraphicsQueue(), alloc) == nri::Result::SUCCESS
+            && nri.CreateCommandBuffer(*alloc, cmd) == nri::Result::SUCCESS
+            && nri.CreateFence(*device, {}, fence) == nri::Result::SUCCESS)
+        {
+            const nri::Layout curLayout = tex->GetCurrentLayout();
+            const nri::AccessBits curAccess = tex->GetCurrentAccess();
+            const nri::StageBits curStages = tex->GetCurrentStages();
+
+            nri.BeginCommandBuffer(*cmd, nullptr);
+            nri::TextureBarrierDesc pre{};
+            pre.texture = tex->GetHandle();
+            pre.before = { curAccess, curLayout, curStages };
+            pre.after = { nri::AccessBits::COPY_SOURCE, nri::Layout::COPY_SOURCE, nri::StageBits::COPY };
+            pre.mipOffset = 0; pre.mipNum = 1; pre.layerOffset = 0; pre.layerNum = 1; pre.planes = nri::PlaneBits::ALL;
+            nri::BarrierDesc bd{};
+            bd.textures = &pre; bd.textureNum = 1;
+            nri.CmdBarrier(*cmd, bd);
+
+            nri::TextureDataLayoutDesc dstLayout{};
+            dstLayout.offset = 0;
+            dstLayout.rowPitch = outRowPitch;
+            dstLayout.slicePitch = static_cast<uint32_t>(totalBytes);
+            nri::TextureRegionDesc srcRegion{};
+            srcRegion.width = static_cast<nri::Dim_t>(outW);
+            srcRegion.height = static_cast<nri::Dim_t>(outH);
+            srcRegion.depth = 1;
+            nri.CmdReadbackTextureToBuffer(*cmd, *rb, dstLayout, *tex->GetHandle(), srcRegion);
+
+            nri::TextureBarrierDesc post = pre;
+            post.before = pre.after;
+            post.after = { curAccess, curLayout, curStages };
+            bd.textures = &post;
+            nri.CmdBarrier(*cmd, bd);
+            nri.EndCommandBuffer(*cmd);
+
+            {
+                std::lock_guard<std::mutex> lock(ignite::GPUUploadSync::GetQueueMutex());
+                nri::FenceSubmitDesc signal = { fence, 1 };
+                nri::QueueSubmitDesc submit{};
+                submit.commandBuffers = &cmd;
+                submit.commandBufferNum = 1;
+                submit.signalFences = &signal;
+                submit.signalFenceNum = 1;
+                nri.QueueSubmit(*dm->GetGraphicsQueue(), submit);
+                nri.Wait(*fence, 1);
+            }
+
+            if (const void *mapped = nri.MapBuffer(*rb, 0, totalBytes))
+            {
+                out.resize(totalBytes);
+                std::memcpy(out.data(), mapped, totalBytes);
+                nri.UnmapBuffer(*rb);
+                ok = true;
+            }
+        }
+        if (fence) nri.DestroyFence(fence);
+        if (cmd) nri.DestroyCommandBuffer(cmd);
+        if (alloc) nri.DestroyCommandAllocator(alloc);
+        nri.DestroyBuffer(rb);
+        return ok;
+    };
+
+    auto decodeUFloat = [](uint32_t bits, uint32_t mantissaBits) -> float
+    {
+        const uint32_t exp = bits >> mantissaBits;
+        const uint32_t mant = bits & ((1u << mantissaBits) - 1u);
+        if (exp == 0u)
+            return std::ldexp(static_cast<float>(mant), -14 - static_cast<int>(mantissaBits));
+        if (exp == 31u)
+            return (mant == 0u) ? std::numeric_limits<float>::infinity() : std::numeric_limits<float>::quiet_NaN();
+        return std::ldexp(1.0f + static_cast<float>(mant) / static_cast<float>(1u << mantissaBits), static_cast<int>(exp) - 15);
+    };
+
+    auto decodeR11G11B10 = [&](uint32_t packed) -> glm::vec3
+    {
+        return glm::vec3(
+            decodeUFloat(packed & 0x7FFu, 6u),
+            decodeUFloat((packed >> 11u) & 0x7FFu, 6u),
+            decodeUFloat((packed >> 22u) & 0x3FFu, 5u));
+    };
+
+    auto sampleRGBStats = [&](const std::vector<uint8_t> &bytes, uint32_t w, uint32_t h, uint32_t rowPitch, nri::Format fmt,
+        bool centerOnly, uint32_t &outNonZero, uint32_t &outNanInf, glm::vec3 &outMaxRGB, glm::vec3 &outAvgRGB)
+    {
+        outNonZero = 0u;
+        outNanInf = 0u;
+        outMaxRGB = glm::vec3(0.0f);
+        glm::dvec3 sum(0.0);
+        uint32_t total = 0u;
+        const uint32_t x0 = centerOnly ? (w / 4u) : 0u;
+        const uint32_t x1 = centerOnly ? ((w * 3u) / 4u) : w;
+        const uint32_t y0 = centerOnly ? (h / 4u) : 0u;
+        const uint32_t y1 = centerOnly ? ((h * 3u) / 4u) : h;
+
+        for (uint32_t y = y0; y < y1; ++y)
+        {
+            const uint8_t *row = bytes.data() + static_cast<size_t>(y) * rowPitch;
+            for (uint32_t x = x0; x < x1; ++x)
+            {
+                glm::vec3 rgb(0.0f);
+                if (fmt == nri::Format::R11_G11_B10_UFLOAT)
+                {
+                    uint32_t p = 0u;
+                    std::memcpy(&p, row + x * 4u, 4u);
+                    rgb = decodeR11G11B10(p);
+                }
+                else if (fmt == nri::Format::RGBA16_SFLOAT)
+                {
+                    uint16_t h4[4]{};
+                    std::memcpy(h4, row + x * 8u, 8u);
+                    rgb = glm::vec3(glm::unpackHalf1x16(h4[0]), glm::unpackHalf1x16(h4[1]), glm::unpackHalf1x16(h4[2]));
+                }
+                else
+                {
+                    rgb = glm::vec3(row[x * 4u + 0u] / 255.0f, row[x * 4u + 1u] / 255.0f, row[x * 4u + 2u] / 255.0f);
+                }
+                ++total;
+                if (!std::isfinite(rgb.r) || !std::isfinite(rgb.g) || !std::isfinite(rgb.b))
+                {
+                    ++outNanInf;
+                    continue;
+                }
+                if (rgb.r > 0.005f || rgb.g > 0.005f || rgb.b > 0.005f)
+                    ++outNonZero;
+                outMaxRGB = glm::max(outMaxRGB, rgb);
+                sum += glm::dvec3(rgb);
+            }
+        }
+        outAvgRGB = (total > 0u) ? glm::vec3(sum / static_cast<double>(total)) : glm::vec3(0.0f);
+    };
+
+    uint64_t frameIdx = 1;
+    auto inspectSponza = [&](int32_t backendPref, int32_t bounceCount, const char *label)
+    {
+        rs.scgiTraceBackend = backendPref;
+        rs.scgiBounceCount = bounceCount;
+        if (auto *sys = sceneRenderer->GetSCGISystem())
+            sys->ResetWorldCache();
+
+        for (int f = 0; f < 40; ++f)
+        {
+            sceneRenderer->SetRenderMode(RENDER_MODE_COLOR);
+            renderer->BeginFrame(frameIdx++);
+            sceneRenderer->BeginFrame();
+            sceneRenderer->Render(&camera, ignite::Renderer::GetCurrentFrameContext(), false);
+        }
+        ignite::GPUUploadSync::DeviceWaitIdle(device);
+
+        const auto *sys = sceneRenderer->GetSCGISystem();
+        ASSERT_NE(sys, nullptr);
+        const auto &cache = sys->GetPatchCache();
+        const auto &accel = sys->GetSceneAccel();
+
+        std::vector<uint8_t> cntBytes, listBytes, rawBytes, sh0Bytes, sh1Bytes;
+        ASSERT_TRUE(readbackBuffer(cache.GetActiveCountBuffer(), 16, cntBytes));
+        uint32_t activeCount = 0;
+        std::memcpy(&activeCount, cntBytes.data(), sizeof(uint32_t));
+        ASSERT_TRUE(readbackBuffer(cache.GetActiveListBuffer(), uint64_t(ignite::kSCGIMaxPatches) * sizeof(uint32_t), listBytes));
+        ASSERT_TRUE(readbackBuffer(cache.GetPatchSHRawBuffer(), uint64_t(ignite::kSCGIMaxPatches) * sizeof(ignite::SCGIPatchSHL1), rawBytes));
+        ASSERT_TRUE(readbackBuffer(cache.GetPatchSHBuffer(0), uint64_t(ignite::kSCGIMaxPatches) * sizeof(ignite::SCGIPatchSHL1), sh0Bytes));
+        ASSERT_TRUE(readbackBuffer(cache.GetPatchSHBuffer(1), uint64_t(ignite::kSCGIMaxPatches) * sizeof(ignite::SCGIPatchSHL1), sh1Bytes));
+
+        const auto *activeList = reinterpret_cast<const uint32_t *>(listBytes.data());
+        const auto *raws = reinterpret_cast<const ignite::SCGIPatchSHL1 *>(rawBytes.data());
+        const auto *sh0 = reinterpret_cast<const ignite::SCGIPatchSHL1 *>(sh0Bytes.data());
+        const auto *sh1 = reinterpret_cast<const ignite::SCGIPatchSHL1 *>(sh1Bytes.data());
+
+        uint32_t rawNanInf = 0, sh0NanInf = 0, sh1NanInf = 0;
+        uint32_t rawPosCount = 0, sh0PosCount = 0, sh1PosCount = 0;
+        float maxRaw = 0.0f, maxSH0 = 0.0f, maxSH1 = 0.0f;
+        const uint32_t sampleCount = std::min(activeCount, ignite::kSCGIMaxPatches);
+
+        auto checkSH = [](const ignite::SCGIPatchSHL1 &sh, uint32_t &nanInf, uint32_t &posCount, float &maxVal)
+        {
+            const float vals[16] = {
+                sh.cR.x, sh.cR.y, sh.cR.z, sh.cR.w,
+                sh.cG.x, sh.cG.y, sh.cG.z, sh.cG.w,
+                sh.cB.x, sh.cB.y, sh.cB.z, sh.cB.w,
+                sh.meta.x, sh.meta.y, sh.meta.z, sh.meta.w
+            };
+            for (float v : vals)
+            {
+                if (!std::isfinite(v)) { ++nanInf; return; }
+            }
+            const float dc = sh.cR.x + sh.cG.x + sh.cB.x;
+            if (dc > 1e-3f) ++posCount;
+            maxVal = std::max(maxVal, dc);
+        };
+
+        for (uint32_t i = 0; i < sampleCount; ++i)
+        {
+            uint32_t idx = activeList[i];
+            if (idx >= ignite::kSCGIMaxPatches) continue;
+            checkSH(raws[idx], rawNanInf, rawPosCount, maxRaw);
+            checkSH(sh0[idx], sh0NanInf, sh0PosCount, maxSH0);
+            checkSH(sh1[idx], sh1NanInf, sh1PosCount, maxSH1);
+        }
+
+        auto rt = sceneRenderer->GetRenderTarget(&camera);
+        ASSERT_NE(rt, nullptr);
+        ASSERT_NE(rt->scgiViewState, nullptr);
+        ASSERT_NE(rt->scgiViewState->diffuseOutput, nullptr);
+
+        uint32_t dw = 0, dh = 0, dPitch = 0, dNonZero = 0, dNanInf = 0;
+        nri::Format dFmt = nri::Format::UNKNOWN;
+        glm::vec3 dMax(0.0f), dAvg(0.0f);
+        std::vector<uint8_t> dBytes;
+        ASSERT_TRUE(readbackTexture(rt->scgiViewState->diffuseOutput, dw, dh, dPitch, dFmt, dBytes));
+        sampleRGBStats(dBytes, dw, dh, dPitch, dFmt, false, dNonZero, dNanInf, dMax, dAvg);
+
+        std::printf("\n[REAL SPONZA %s b=%d] inst=%u lastRQ=%d active=%u\n",
+            label, bounceCount, accel.GetInstanceCount(), sys->IsLastFrameRayQuery() ? 1 : 0, activeCount);
+        std::printf("  RawSH: pos=%u maxDC=%.5f nanInf=%u\n", rawPosCount, maxRaw, rawNanInf);
+        std::printf("  SH[0]: pos=%u maxDC=%.5f nanInf=%u\n", sh0PosCount, maxSH0, sh0NanInf);
+        std::printf("  SH[1]: pos=%u maxDC=%.5f nanInf=%u\n", sh1PosCount, maxSH1, sh1NanInf);
+        std::printf("  DiffuseOutput(%ux%u fmt=%u): nonZero=%u nanInf=%u max=(%.4f,%.4f,%.4f) avg=(%.4f,%.4f,%.4f)\n",
+            dw, dh, static_cast<unsigned>(dFmt), dNonZero, dNanInf, dMax.r, dMax.g, dMax.b, dAvg.r, dAvg.g, dAvg.b);
+
+        auto checkDebugComposite = [&](int mode, const char *modeName)
+        {
+            for (int f = 0; f < 2; ++f)
+            {
+                sceneRenderer->SetRenderMode(mode);
+                renderer->BeginFrame(frameIdx++);
+                sceneRenderer->BeginFrame();
+                sceneRenderer->Render(&camera, ignite::Renderer::GetCurrentFrameContext(), false);
+            }
+            ignite::GPUUploadSync::DeviceWaitIdle(device);
+
+            uint32_t cw = 0, ch = 0, cPitch = 0, cNonZero = 0, cNanInf = 0;
+            nri::Format cFmt = nri::Format::UNKNOWN;
+            glm::vec3 cMax(0.0f), cAvg(0.0f);
+            std::vector<uint8_t> cBytes;
+            ASSERT_TRUE(readbackTexture(rt->compositeRT->GetColorAttachment(0), cw, ch, cPitch, cFmt, cBytes));
+            sampleRGBStats(cBytes, cw, ch, cPitch, cFmt, true, cNonZero, cNanInf, cMax, cAvg);
+            std::printf("  Composite[%s](%ux%u fmt=%u): nonBlackCenter=%u nanInf=%u max=(%.4f,%.4f,%.4f) avgCenter=(%.4f,%.4f,%.4f)\n",
+                modeName, cw, ch, static_cast<unsigned>(cFmt), cNonZero, cNanInf, cMax.r, cMax.g, cMax.b, cAvg.r, cAvg.g, cAvg.b);
+            std::fflush(stdout);
+            EXPECT_GT(cNonZero, 1000u) << label << " b=" << bounceCount << " " << modeName;
+            EXPECT_EQ(cNanInf, 0u) << label << " b=" << bounceCount << " " << modeName;
+        };
+
+        std::fflush(stdout);
+        EXPECT_GT(accel.GetInstanceCount(), 50u) << label << " b=" << bounceCount;
+        EXPECT_GT(activeCount, 100u) << label << " b=" << bounceCount;
+        EXPECT_GT(std::max(sh0PosCount, sh1PosCount), 50u) << label << " b=" << bounceCount;
+        EXPECT_GT(std::max(maxSH0, maxSH1), 0.05f) << label << " b=" << bounceCount;
+        EXPECT_EQ(rawNanInf, 0u) << label << " b=" << bounceCount;
+        EXPECT_EQ(sh0NanInf, 0u) << label << " b=" << bounceCount;
+        EXPECT_EQ(sh1NanInf, 0u) << label << " b=" << bounceCount;
+        EXPECT_GT(dNonZero, 1000u) << label << " b=" << bounceCount;
+        EXPECT_EQ(dNanInf, 0u) << label << " b=" << bounceCount;
+
+        checkDebugComposite(RENDER_MODE_SCGI_IRRADIANCE, "SCGI_IRRAD");
+        checkDebugComposite(RENDER_MODE_SCGI_DIFFUSE, "SCGI_DIFF");
+    };
+
+    inspectSponza(0, 1, "Auto/RayQuery");
+    inspectSponza(0, 2, "Auto/RayQuery");
+    inspectSponza(2, 2, "ComputeHLBVH");
+
+    sceneRenderer->SetActiveScene(nullptr);
+    sceneRenderer.reset();
+    scene.reset();
+    project->SetActiveScene(nullptr);
+    project.reset();
+    ignite::Project::CloseActive();
+}
