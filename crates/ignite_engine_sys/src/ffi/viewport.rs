@@ -119,6 +119,9 @@ unsafe extern "C" {
     /// Reports whether clickable camera/light/volume icons are shown in the editor viewport.
     pub fn Ignite_Viewport_GetShowWorldIcons() -> bool;
 
+    /// Sets the physical DPI scale factor (window.scale_factor()) for the editor viewport.
+    pub fn Ignite_Viewport_SetDpiScale(dpi_scale: f32);
+
     /// Drops an asset into the viewport at screen coordinates and returns the created entity UUID.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_Viewport_DropAsset(
@@ -148,6 +151,9 @@ unsafe extern "C" {
 
     /// Updates only the game viewport camera projection aspect ratio without reallocating GPU textures.
     pub fn Ignite_GameViewport_ResizeCamera(width: u32, height: u32);
+
+    /// Sets the physical DPI scale factor (window.scale_factor()) for the game viewport.
+    pub fn Ignite_GameViewport_SetDpiScale(dpi_scale: f32);
 
     /// Writes game viewport shared-surface metadata to `out_info`.
     /// `out_info` must point to writable `IgniteSharedSurfaceInfo` storage.

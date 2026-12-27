@@ -9,11 +9,19 @@
 #include "ignite/core/time.hpp"
 #include "ignite/asset/asset_worker.hpp"
 #include "ignite/core/device/device_manager.hpp"
+#include "ignite/graphics/bindless_system.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
 
 #include "GlyphGeometry.h"
 #include "FontGeometry.h"
 #include "BitmapAtlasStorage.h"
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
 
 namespace ignite
 {
@@ -139,6 +147,381 @@ namespace ignite
     Font::~Font()
     {
         m_Glyphs.clear();
+        std::lock_guard<std::mutex> lock(m_RasterMutex);
+        m_RasterAtlases.clear();
+    }
+
+    bool Font::HasFontData() const
+    {
+        std::lock_guard<std::mutex> lock(m_RasterMutex);
+        return !m_FontFileBytes.empty() || !m_ResolvedFilepath.empty();
+    }
+
+    const RasterFontAtlas *Font::GetOrCreateRasterAtlas(uint32_t pixelSize, nri::CommandBuffer *cmd, uint64_t frameIndex)
+    {
+        const uint32_t clampedSize = std::clamp(pixelSize, 8u, 128u);
+
+        std::lock_guard<std::mutex> lock(m_RasterMutex);
+        if (auto it = m_RasterAtlases.find(clampedSize); it != m_RasterAtlases.end())
+        {
+            RasterFontAtlas *existing = it->second.get();
+            if (frameIndex != 0)
+                existing->lastUsedFrame = frameIndex;
+            if (existing->atlasTexture && !existing->atlasTexture->IsReady() && cmd)
+            {
+                existing->atlasTexture->SetData(cmd, 1);
+                BindlessSystem::FlushPendingWrites();
+            }
+            return existing;
+        }
+
+        if (m_FontFileBytes.empty() && !m_ResolvedFilepath.empty())
+        {
+            std::ifstream ifs(m_ResolvedFilepath, std::ios::binary | std::ios::ate);
+            if (ifs.is_open())
+            {
+                const std::streamsize size = ifs.tellg();
+                if (size > 0)
+                {
+                    ifs.seekg(0, std::ios::beg);
+                    m_FontFileBytes.resize(static_cast<size_t>(size));
+                    if (!ifs.read(reinterpret_cast<char *>(m_FontFileBytes.data()), size))
+                    {
+                        m_FontFileBytes.clear();
+                    }
+                }
+            }
+        }
+
+        if (m_FontFileBytes.empty())
+        {
+            return nullptr;
+        }
+
+        static std::mutex s_FreeTypeMutex;
+        static FT_Library s_FTLibrary = nullptr;
+
+        struct PackedGlyphBitmap
+        {
+            uint32_t codepoint = 0;
+            uint32_t ftIndex = 0;
+            int32_t bearingX = 0;
+            int32_t bearingY = 0;
+            int32_t width = 0;
+            int32_t height = 0;
+            float advanceX = 0.0f;
+            std::vector<uint8_t> pixels;
+        };
+
+        std::vector<PackedGlyphBitmap> glyphBitmaps;
+        glyphBitmaps.reserve(0x00FF - 0x0020 + 1);
+        Scope<RasterFontAtlas> atlas = CreateScope<RasterFontAtlas>();
+        atlas->pixelSize = clampedSize;
+        atlas->lastUsedFrame = frameIndex;
+
+        {
+            std::lock_guard<std::mutex> ftLock(s_FreeTypeMutex);
+            if (!s_FTLibrary)
+            {
+                if (FT_Init_FreeType(&s_FTLibrary) != 0)
+                {
+                    LOG_ERROR("[Font] FT_Init_FreeType failed");
+                    return nullptr;
+                }
+            }
+
+            FT_Face face = nullptr;
+            if (FT_New_Memory_Face(
+                    s_FTLibrary,
+                    m_FontFileBytes.data(),
+                    static_cast<FT_Long>(m_FontFileBytes.size()),
+                    0,
+                    &face) != 0 || !face)
+            {
+                LOG_ERROR("[Font] FT_New_Memory_Face failed for raster atlas {}px", clampedSize);
+                return nullptr;
+            }
+
+            FT_Set_Pixel_Sizes(face, 0, clampedSize);
+
+            atlas->ascender = std::round(static_cast<float>(face->size->metrics.ascender) / 64.0f);
+            atlas->descender = std::round(static_cast<float>(face->size->metrics.descender) / 64.0f);
+            atlas->lineHeight = std::max(
+                static_cast<float>(clampedSize),
+                std::round(static_cast<float>(face->size->metrics.height) / 64.0f));
+
+            constexpr uint32_t kFirstCodepoint = 0x0020;
+            constexpr uint32_t kLastCodepoint = 0x00FF;
+
+            std::unordered_map<uint32_t, FT_UInt> asciiIndices;
+            for (uint32_t cp = kFirstCodepoint; cp <= kLastCodepoint; ++cp)
+            {
+                const FT_UInt glyphIndex = FT_Get_Char_Index(face, cp);
+                if (glyphIndex == 0 && cp != '?')
+                    continue;
+
+                if (FT_Load_Glyph(face, glyphIndex, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT) != 0)
+                    continue;
+
+                FT_GlyphSlot slot = face->glyph;
+                const FT_Bitmap &bm = slot->bitmap;
+
+                PackedGlyphBitmap entry;
+                entry.codepoint = cp;
+                entry.ftIndex = glyphIndex;
+                entry.bearingX = static_cast<int32_t>(slot->bitmap_left);
+                entry.bearingY = static_cast<int32_t>(slot->bitmap_top);
+                entry.width = static_cast<int32_t>(bm.width);
+                entry.height = static_cast<int32_t>(bm.rows);
+                entry.advanceX = std::round(static_cast<float>(slot->advance.x) / 64.0f);
+
+                if (entry.width > 0 && entry.height > 0 && bm.buffer)
+                {
+                    entry.pixels.resize(static_cast<size_t>(entry.width) * static_cast<size_t>(entry.height), 0u);
+                    const int srcPitchAbs = std::abs(bm.pitch);
+                    for (int32_t row = 0; row < entry.height; ++row)
+                    {
+                        const uint8_t *srcRow = (bm.pitch >= 0)
+                            ? (bm.buffer + static_cast<size_t>(row) * static_cast<size_t>(srcPitchAbs))
+                            : (bm.buffer + static_cast<size_t>(entry.height - 1 - row) * static_cast<size_t>(srcPitchAbs));
+                        uint8_t *dstRow = entry.pixels.data() + static_cast<size_t>(row) * static_cast<size_t>(entry.width);
+                        std::memcpy(dstRow, srcRow, static_cast<size_t>(entry.width));
+                    }
+                }
+
+                if (cp >= 0x20 && cp <= 0x7E)
+                    asciiIndices.emplace(cp, glyphIndex);
+
+                glyphBitmaps.push_back(std::move(entry));
+            }
+
+            if (FT_HAS_KERNING(face))
+            {
+                for (const auto &[cpL, idxL] : asciiIndices)
+                {
+                    for (const auto &[cpR, idxR] : asciiIndices)
+                    {
+                        FT_Vector kern = {};
+                        if (FT_Get_Kerning(face, idxL, idxR, FT_KERNING_DEFAULT, &kern) == 0 && kern.x != 0)
+                        {
+                            const float kx = std::round(static_cast<float>(kern.x) / 64.0f);
+                            if (std::abs(kx) >= 0.5f)
+                            {
+                                const uint64_t key = (static_cast<uint64_t>(cpL) << 32) | static_cast<uint64_t>(cpR);
+                                atlas->kerningPairs.emplace(key, kx);
+                            }
+                        }
+                    }
+                }
+            }
+
+            FT_Done_Face(face);
+        }
+
+        // Shelf-pack glyphs with 1px zero padding on all sides into a power-of-two R8 atlas.
+        constexpr uint32_t kPadding = 1u;
+        uint32_t atlasW = (clampedSize <= 24u) ? 256u : ((clampedSize <= 56u) ? 512u : 1024u);
+        uint32_t atlasH = atlasW;
+
+        struct PackedPos
+        {
+            uint32_t x = 0;
+            uint32_t y = 0;
+        };
+        std::vector<PackedPos> positions(glyphBitmaps.size());
+
+        bool packed = false;
+        while (!packed && atlasW <= 2048u && atlasH <= 2048u)
+        {
+            uint32_t penX = kPadding;
+            uint32_t penY = kPadding;
+            uint32_t shelfH = 0;
+            packed = true;
+
+            for (size_t i = 0; i < glyphBitmaps.size(); ++i)
+            {
+                const uint32_t gw = static_cast<uint32_t>(std::max(0, glyphBitmaps[i].width));
+                const uint32_t gh = static_cast<uint32_t>(std::max(0, glyphBitmaps[i].height));
+                if (gw == 0 || gh == 0)
+                {
+                    positions[i] = { 0, 0 };
+                    continue;
+                }
+
+                if (penX + gw + kPadding > atlasW)
+                {
+                    penX = kPadding;
+                    penY += shelfH + kPadding;
+                    shelfH = 0;
+                }
+                if (penY + gh + kPadding > atlasH || penX + gw + kPadding > atlasW)
+                {
+                    packed = false;
+                    break;
+                }
+
+                positions[i] = { penX, penY };
+                penX += gw + kPadding;
+                shelfH = std::max(shelfH, gh);
+            }
+
+            if (!packed)
+            {
+                if (atlasH < atlasW)
+                    atlasH *= 2u;
+                else
+                    atlasW *= 2u;
+            }
+        }
+
+        if (!packed)
+        {
+            LOG_ERROR("[Font] Raster atlas {}px exceeded 2048x2048 max dimensions", clampedSize);
+            return nullptr;
+        }
+
+        atlas->atlasWidth = atlasW;
+        atlas->atlasHeight = atlasH;
+
+        std::vector<uint8_t> r8Pixels(static_cast<size_t>(atlasW) * static_cast<size_t>(atlasH), 0u);
+        const float invW = 1.0f / static_cast<float>(atlasW);
+        const float invH = 1.0f / static_cast<float>(atlasH);
+
+        for (size_t i = 0; i < glyphBitmaps.size(); ++i)
+        {
+            const auto &src = glyphBitmaps[i];
+            const auto &pos = positions[i];
+
+            RasterGlyphMetrics m;
+            m.bearingX = src.bearingX;
+            m.bearingY = src.bearingY;
+            m.width = src.width;
+            m.height = src.height;
+            m.advanceX = src.advanceX;
+
+            if (src.width > 0 && src.height > 0 && !src.pixels.empty())
+            {
+                for (int32_t row = 0; row < src.height; ++row)
+                {
+                    uint8_t *dstRow = r8Pixels.data() + (static_cast<size_t>(pos.y + static_cast<uint32_t>(row)) * atlasW) + pos.x;
+                    const uint8_t *srcRow = src.pixels.data() + static_cast<size_t>(row) * static_cast<size_t>(src.width);
+                    std::memcpy(dstRow, srcRow, static_cast<size_t>(src.width));
+                }
+                m.uvMin = glm::vec2(static_cast<float>(pos.x) * invW, static_cast<float>(pos.y) * invH);
+                m.uvMax = glm::vec2(static_cast<float>(pos.x + static_cast<uint32_t>(src.width)) * invW,
+                                    static_cast<float>(pos.y + static_cast<uint32_t>(src.height)) * invH);
+            }
+
+            atlas->glyphs.emplace(src.codepoint, m);
+        }
+
+        if (DeviceManager::GetInstance() && DeviceManager::GetInstance()->GetDevice())
+        {
+            TextureCreateInfo info;
+            info.width = atlasW;
+            info.height = atlasH;
+            info.mipLevels = 1;
+            info.format = nri::Format::R8_UNORM;
+            info.initialLayout = nri::Layout::SHADER_RESOURCE;
+            info.samplerLinearFiltering = false;
+            info.bindless = true;
+            info.keepInitialState = true;
+            info.keepCpuData = false;
+            info.deferGpuCreate = true;
+
+            Ref<Texture> tex = Texture::Create(r8Pixels, info, nullptr, std::format("Raster Font Atlas {}px", clampedSize));
+            tex->SetData(cmd, 1);
+            BindlessSystem::FlushPendingWrites();
+            atlas->atlasTexture = std::move(tex);
+        }
+
+        // Safe LRU eviction: only evict when cache grows beyond 16 sizes and the entry is old enough
+        // to no longer be referenced by any in-flight GPU frame.
+        constexpr size_t kMaxRasterSizes = 16;
+        if (m_RasterAtlases.size() >= kMaxRasterSizes)
+        {
+            auto victim = m_RasterAtlases.end();
+            uint64_t oldestFrame = std::numeric_limits<uint64_t>::max();
+            for (auto it = m_RasterAtlases.begin(); it != m_RasterAtlases.end(); ++it)
+            {
+                const uint64_t used = it->second ? it->second->lastUsedFrame : 0;
+                const bool safeToEvict = (frameIndex == 0) || (used + 8u < frameIndex);
+                if (safeToEvict && used < oldestFrame)
+                {
+                    oldestFrame = used;
+                    victim = it;
+                }
+            }
+            if (victim != m_RasterAtlases.end())
+            {
+                m_RasterAtlases.erase(victim);
+            }
+        }
+
+        RasterFontAtlas *rawPtr = atlas.get();
+        m_RasterAtlases.emplace(clampedSize, std::move(atlas));
+        return rawPtr;
+    }
+
+    glm::vec2 Font::MeasureString2D(const std::string &str, float physicalPxSize, float kerning, float lineSpacing, nri::CommandBuffer *cmd)
+    {
+        if (str.empty())
+            return glm::vec2(0.0f);
+
+        const uint32_t pxSize = std::clamp(static_cast<uint32_t>(std::lround(physicalPxSize)), 8u, 128u);
+        const RasterFontAtlas *atlas = GetOrCreateRasterAtlas(pxSize, cmd, 0);
+        if (!atlas)
+            return glm::vec2(0.0f);
+
+        float lineW = 0.0f;
+        float maxW = 0.0f;
+        float totalH = atlas->lineHeight;
+
+        const auto spaceIt = atlas->glyphs.find(' ');
+        const float spaceAdv = (spaceIt != atlas->glyphs.end()) ? spaceIt->second.advanceX : std::round(static_cast<float>(pxSize) * 0.25f);
+        const auto fallbackIt = atlas->glyphs.find('?');
+
+        for (size_t i = 0; i < str.size(); ++i)
+        {
+            const unsigned char ch = static_cast<unsigned char>(str[i]);
+            if (ch == '\r')
+                continue;
+            if (ch == '\n')
+            {
+                maxW = std::max(maxW, lineW);
+                lineW = 0.0f;
+                totalH += atlas->lineHeight + lineSpacing;
+                continue;
+            }
+            if (ch == '\t')
+            {
+                lineW += 4.0f * (spaceAdv + kerning);
+                continue;
+            }
+
+            float adv = spaceAdv;
+            if (ch != ' ')
+            {
+                auto it = atlas->glyphs.find(ch);
+                if (it == atlas->glyphs.end())
+                    it = fallbackIt;
+                if (it == atlas->glyphs.end())
+                    continue;
+                adv = it->second.advanceX;
+            }
+
+            if (i + 1 < str.size())
+            {
+                const unsigned char nextCh = static_cast<unsigned char>(str[i + 1]);
+                const uint64_t kernKey = (static_cast<uint64_t>(ch) << 32) | static_cast<uint64_t>(nextCh);
+                if (auto kit = atlas->kerningPairs.find(kernKey); kit != atlas->kerningPairs.end())
+                    adv += kit->second;
+            }
+            lineW += adv + kerning;
+        }
+
+        maxW = std::max(maxW, lineW);
+        return glm::vec2(maxW, totalH);
     }
 
 	Ref<Font> Font::Create(const std::filesystem::path &filepath, bool async)
@@ -276,6 +659,29 @@ namespace ignite
         }
 
         std::string filepathStr = resolvedPath.generic_string();
+        {
+            std::ifstream ifs(resolvedPath, std::ios::binary | std::ios::ate);
+            if (ifs.is_open())
+            {
+                const std::streamsize size = ifs.tellg();
+                if (size > 0)
+                {
+                    ifs.seekg(0, std::ios::beg);
+                    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+                    if (ifs.read(reinterpret_cast<char *>(bytes.data()), size))
+                    {
+                        std::lock_guard<std::mutex> lock(m_RasterMutex);
+                        m_ResolvedFilepath = resolvedPath;
+                        m_FontFileBytes = std::move(bytes);
+                    }
+                }
+            }
+            else
+            {
+                std::lock_guard<std::mutex> lock(m_RasterMutex);
+                m_ResolvedFilepath = resolvedPath;
+            }
+        }
         msdfgen::FontHandle *font = msdfgen::loadFont(ft, filepathStr.c_str());
         if (!font)
         {

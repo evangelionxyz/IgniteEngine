@@ -552,5 +552,201 @@ namespace ignite
         return bindingSet;
     }
 
+    Ref<GraphicsPipeline> SceneRenderer::GetOverlayCompositePSO(RenderTarget *framebuffer)
+    {
+        auto key = MakeFramebufferKey(framebuffer, nri::FillMode::SOLID, nri::CullMode::NONE);
+        auto it = m_OverlayCompositePSOCache.find(key);
+        if (it != m_OverlayCompositePSOCache.end())
+            return it->second;
+
+        BindingLayoutDesc layoutDesc = {};
+        layoutDesc.SetRegisterSpace(0);
+        layoutDesc.SetVisibility(nri::StageBits::ALL);
+        layoutDesc.AddItem(BindingLayoutItem::TextureSRV(0)); // baseTexture (FXAA'd LDR scene)
+        layoutDesc.AddItem(BindingLayoutItem::TextureSRV(1)); // uiTexture (widgetRT)
+        layoutDesc.AddItem(BindingLayoutItem::TextureSRV(2)); // edgeDetection (selection outline)
+        layoutDesc.AddItem(BindingLayoutItem::TextureSRV(3)); // debugTexture (debugRT)
+        layoutDesc.AddItem(BindingLayoutItem::TextureSRV(4)); // gizmoTexture (gizmoRT)
+        layoutDesc.AddItem(BindingLayoutItem::VolatileConstantBuffer(0)); // OverlayCompositeParams
+        layoutDesc.AddItem(BindingLayoutItem::Sampler(0)); // linearSampler
+
+        GraphicsPipelineParams params;
+        params.enableBlend = false;
+        params.enableDepthWrite = false;
+        params.enableDepthTest = false;
+        params.enableDepthStencil = false;
+        params.fillMode = nri::FillMode::SOLID;
+        params.cullMode = nri::CullMode::NONE;
+
+        Ref<Shader> vertexShader = Shader::Create("resources/shaders/composite.vertex.hlsl", UMBRA_SHADER_TYPE_VERTEX, false);
+        Ref<Shader> pixelShader = Shader::Create("resources/shaders/overlay_composite.pixel.hlsl", UMBRA_SHADER_TYPE_PIXEL, false);
+
+        Ref<GraphicsPipeline> gp = GraphicsPipeline::Create("Overlay Composite Pipeline");
+        gp->SetShaders({ vertexShader, pixelShader })
+            .AddBindingLayout(layoutDesc)
+            .Build(framebuffer, params);
+
+        m_OverlayCompositePSOCache.emplace(key, gp);
+        return gp;
+    }
+
+    void SceneRenderer::OverlayCompositePass(
+        nri::CommandBuffer *cmd,
+        Ref<CameraRenderTarget> target,
+        RenderTarget *targetFramebuffer,
+        Ref<Texture> baseTexture,
+        Ref<Texture> uiTexture,
+        Ref<Texture> edgeTexture,
+        Ref<Texture> debugTexture,
+        Ref<Texture> gizmoTexture,
+        bool hasDebug,
+        bool hasUI,
+        bool enableOutline,
+        bool hasGizmo)
+    {
+        IGN_PROFILE_FUNCTION();
+
+        if (!cmd || !target || !targetFramebuffer || !baseTexture)
+            return;
+
+        Ref<GraphicsPipeline> pso = GetOverlayCompositePSO(targetFramebuffer);
+        if (!pso || !pso->GetHandle())
+            return;
+
+        auto isTextureReady = [](const Ref<Texture> &tex) -> bool
+        {
+            return tex && tex->GetHandle() && tex->GetShaderResourceView() && tex->GetCurrentLayout() != nri::Layout::UNDEFINED;
+        };
+
+        std::array<nri::TextureBarrierDesc, 5> barriers{};
+        std::array<Ref<Texture>, 5> barrierTexs{};
+        uint32_t barrierCount = 0;
+        auto queueToSRV = [&](Ref<Texture> tex)
+        {
+            if (tex && tex->GetHandle()
+                && tex->GetCurrentLayout() != nri::Layout::UNDEFINED
+                && tex->GetCurrentLayout() != nri::Layout::SHADER_RESOURCE
+                && barrierCount < barriers.size())
+            {
+                for (uint32_t i = 0; i < barrierCount; ++i)
+                {
+                    if (barriers[i].texture == tex->GetHandle())
+                        return;
+                }
+                nri::TextureBarrierDesc &b = barriers[barrierCount];
+                b = {};
+                b.texture = tex->GetHandle();
+                b.before = { tex->GetCurrentAccess(), tex->GetCurrentLayout(), tex->GetCurrentStages() };
+                b.after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER };
+                b.mipOffset = 0;
+                b.mipNum = nri::REMAINING;
+                b.layerOffset = 0;
+                b.layerNum = nri::REMAINING;
+                b.planes = nri::PlaneBits::ALL;
+                barrierTexs[barrierCount] = std::move(tex);
+                ++barrierCount;
+            }
+        };
+
+        queueToSRV(baseTexture);
+        queueToSRV(uiTexture);
+        queueToSRV(edgeTexture);
+        queueToSRV(debugTexture);
+        queueToSRV(gizmoTexture);
+
+        if (barrierCount > 0)
+        {
+            nri::BarrierDesc bd = {};
+            bd.textures = barriers.data();
+            bd.textureNum = barrierCount;
+            DeviceManager::GetInstance()->GetCoreInterface().CmdBarrier(*cmd, bd);
+            for (uint32_t i = 0; i < barrierCount; ++i)
+            {
+                barrierTexs[i]->SetCurrentState(barriers[i].after.layout, barriers[i].after.access, barriers[i].after.stages);
+            }
+        }
+
+        const uint32_t cbSlot = target->overlayCompositeSlot;
+        target->overlayCompositeSlot = (target->overlayCompositeSlot + 1u) % static_cast<uint32_t>(target->overlayCompositeBuffers.size());
+        if (!target->overlayCompositeBuffers[cbSlot])
+        {
+            target->overlayCompositeBuffers[cbSlot] = ConstantBuffer::Create(sizeof(glm::vec4), true, 1, "Overlay Composite Params");
+        }
+        ConstantBuffer &paramsCB = *target->overlayCompositeBuffers[cbSlot];
+        const glm::vec4 flags(
+            (hasDebug && isTextureReady(debugTexture)) ? 1.0f : 0.0f,
+            (hasUI && isTextureReady(uiTexture)) ? 1.0f : 0.0f,
+            (enableOutline && isTextureReady(edgeTexture)) ? 1.0f : 0.0f,
+            (hasGizmo && isTextureReady(gizmoTexture)) ? 1.0f : 0.0f);
+        paramsCB.SetData(&flags, sizeof(flags));
+
+        Ref<Texture> base = isTextureReady(baseTexture) ? baseTexture : Renderer::GetBlackTexture();
+        Ref<Texture> ui = isTextureReady(uiTexture) ? uiTexture : Renderer::GetBlackTexture();
+        Ref<Texture> edge = isTextureReady(edgeTexture) ? edgeTexture : Renderer::GetBlackTexture();
+        Ref<Texture> dbg = isTextureReady(debugTexture) ? debugTexture : Renderer::GetBlackTexture();
+        Ref<Texture> gz = isTextureReady(gizmoTexture) ? gizmoTexture : Renderer::GetBlackTexture();
+
+        nri::PipelineLayout *layout = pso->GetPipelineLayout();
+        OverlayCompositeBindingKey key{
+            layout,
+            base->GetShaderResourceView(),
+            ui->GetShaderResourceView(),
+            edge->GetShaderResourceView(),
+            dbg->GetShaderResourceView(),
+            gz->GetShaderResourceView(),
+            paramsCB.GetDescriptor(),
+            m_CompositeSampler
+        };
+
+        Ref<BindingSet> bindingSet;
+        if (auto it = m_OverlayCompositeBindingSetCache.find(key); it != m_OverlayCompositeBindingSetCache.end())
+        {
+            bindingSet = it->second;
+        }
+        else
+        {
+            BindingSetDesc desc;
+            desc.AddItem(BindingSetItem::TextureSRV(0, base->GetShaderResourceView()));
+            desc.AddItem(BindingSetItem::TextureSRV(1, ui->GetShaderResourceView()));
+            desc.AddItem(BindingSetItem::TextureSRV(2, edge->GetShaderResourceView()));
+            desc.AddItem(BindingSetItem::TextureSRV(3, dbg->GetShaderResourceView()));
+            desc.AddItem(BindingSetItem::TextureSRV(4, gz->GetShaderResourceView()));
+            desc.AddItem(BindingSetItem::ConstantBuffer(0, paramsCB.GetDescriptor()));
+            desc.AddItem(BindingSetItem::Sampler(0, m_CompositeSampler));
+
+            bindingSet = BindingSet::Create("Overlay Composite Binding Set", BindingSet::AllocateAndUpdate(layout, 0, desc));
+            LOG_ASSERT(bindingSet && bindingSet->GetHandle(), "[OverlayComposite] Failed to create Binding Set");
+            m_OverlayCompositeBindingSetCache.emplace(key, bindingSet);
+        }
+
+        if (!bindingSet || !bindingSet->GetHandle())
+            return;
+
+        const bool startedRendering = !targetFramebuffer->IsRendering();
+        if (startedRendering)
+            targetFramebuffer->BeginRendering(cmd, false, false, true);
+
+        const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
+        nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::GRAPHICS, *layout);
+        nri.CmdSetPipeline(*cmd, *pso->GetHandle());
+
+        nri::SetDescriptorSetDesc setDesc = { 0, bindingSet->GetHandle(), nri::BindPoint::GRAPHICS };
+        nri.CmdSetDescriptorSet(*cmd, setDesc);
+
+        nri::VertexBufferDesc vbDesc = {};
+        vbDesc.buffer = m_CompositeVertexBuffer->GetHandle();
+        vbDesc.offset = 0;
+        vbDesc.stride = sizeof(VertexScreen);
+        nri.CmdSetVertexBuffers(*cmd, 0, &vbDesc, 1);
+
+        nri::DrawDesc drawDesc = {};
+        drawDesc.instanceNum = 1;
+        drawDesc.vertexNum = 6;
+        nri.CmdDraw(*cmd, drawDesc);
+
+        if (startedRendering)
+            targetFramebuffer->EndRendering(cmd);
+    }
+
 
 }

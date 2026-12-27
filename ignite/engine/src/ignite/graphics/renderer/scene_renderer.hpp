@@ -113,6 +113,11 @@ namespace ignite
         RenderPlan previousPlan;
         std::array<Ref<ConstantBuffer>, 4> compositePostProcessBuffers;
         uint32_t compositePostProcessSlot = 0;
+        std::array<Ref<ConstantBuffer>, 4> overlayCompositeBuffers;
+        uint32_t overlayCompositeSlot = 0;
+        Ref<ConstantBuffer> screenCameraBuffer;
+        float dpiScale = 1.0f;
+        bool hasDpiScaleOverride = false;
     };
 
     enum class WorldIconKind : uint8_t
@@ -153,6 +158,8 @@ namespace ignite
         void Render(ICamera *camera, FrameContext *frameContext, bool drawDebug, RenderTarget *targetFramebuffer = nullptr);
 
         void SetCameraWidgetMousePosition(ICamera *camera, uint32_t mouseX, uint32_t mouseY, bool hovered);
+        void SetCameraDpiScale(ICamera *camera, float dpiScale);
+        float GetCameraDpiScale(ICamera *camera) const;
         void SetEditorWidgetMousePosition(uint32_t mouseX, uint32_t mouseY, bool hovered);
         void SetGameplayWidgetMousePosition(uint32_t mouseX, uint32_t mouseY, bool hovered);
 
@@ -229,7 +236,9 @@ namespace ignite
         void ColorPass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *framebuffer, RenderTarget *selectionFramebuffer, bool drawDebug, bool has2D, bool drawSky, bool &sceneColorCleared, bool &sceneDepthCleared);
         void UIPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext);
         void DebugPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext);
+        void RenderGizmoOverlayText(nri::CommandBuffer *cmd, ICamera *camera, Ref<CameraRenderTarget> target, RenderTarget *nativeFramebuffer, FrameContext *frameContext);
         void CompositePass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, Ref<CameraRenderTarget> target, const CameraLens &lens, const PostProcessing &postProcessing, Ref<Texture> edgeTexture = nullptr, Ref<Texture> bloomTexture = nullptr, Ref<Texture> ssaoTexture = nullptr, Ref<Texture> gizmoTexture = nullptr, bool msaaResolved = false, RenderTarget *targetFramebuffer = nullptr, bool enableOutline = true, bool hasUI = false, bool hasDebug = false, Ref<Texture> sceneColorOverride = nullptr, Ref<Texture> autoExposureTexture = nullptr, Ref<Texture> volumetricFogTexture = nullptr, Ref<Texture> volumetricCloudTexture = nullptr);
+        void OverlayCompositePass(nri::CommandBuffer *cmd, Ref<CameraRenderTarget> target, RenderTarget *targetFramebuffer, Ref<Texture> baseTexture, Ref<Texture> uiTexture, Ref<Texture> edgeTexture, Ref<Texture> debugTexture, Ref<Texture> gizmoTexture, bool hasDebug, bool hasUI, bool enableOutline, bool hasGizmo);
         void TAAResolvePass(nri::CommandBuffer *cmd, Ref<CameraRenderTarget> target, RenderTarget *destHistoryRT, Ref<Texture> sceneColorTex, Ref<Texture> depthTex, Ref<Texture> prevHistoryTex, float blendFactor, bool historyValid);
         void FXAAPass(nri::CommandBuffer *cmd, RenderTarget *framebuffer, Ref<Texture> inputTexture, bool bypass = false);
         void ObjectIdResolvePass(nri::CommandBuffer *cmd, Ref<CameraRenderTarget> target);
@@ -320,6 +329,7 @@ namespace ignite
 
         Ref<GraphicsPipeline> GetEnvironmentPSO(RenderTarget *framebuffer, nri::FillMode fillMode);
         Ref<GraphicsPipeline> GetCompositePSO(RenderTarget *framebuffer, nri::FillMode fillMode);
+        Ref<GraphicsPipeline> GetOverlayCompositePSO(RenderTarget *framebuffer);
         Ref<GraphicsPipeline> GetTAAResolvePSO(RenderTarget *framebuffer);
         Ref<GraphicsPipeline> GetFXAAPSO(RenderTarget *framebuffer);
         Ref<GraphicsPipeline> GetObjectIdResolvePSO(RenderTarget *framebuffer);
@@ -381,12 +391,14 @@ namespace ignite
 
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_EnvironmentPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_CompositePSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_OverlayCompositePSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_TAAResolvePSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_FXAAPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_ObjectIdResolvePSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_DebugGridPSOCache;
 
         std::unordered_map<CompositeBindingKey, Ref<BindingSet>, CompositeBindingKeyHash> m_CompositeBindingSetCache;
+        std::unordered_map<OverlayCompositeBindingKey, Ref<BindingSet>, OverlayCompositeBindingKeyHash> m_OverlayCompositeBindingSetCache;
         std::unordered_map<DebugGridBindingKey, Ref<BindingSet>, DebugGridBindingKeyHash> m_DebugGridBindingSetCache;
         std::unordered_map<FXAABindingKey, Ref<BindingSet>, FXAABindingKeyHash> m_FXAABindingSetCache;
 

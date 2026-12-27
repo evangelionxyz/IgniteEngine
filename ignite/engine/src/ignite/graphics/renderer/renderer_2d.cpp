@@ -250,6 +250,16 @@ namespace ignite
     Renderer2D::Renderer2D()
         : m_Material2DLightingBuffer(sizeof(Material2DLighting_GPUData), false, 1, "Material2D Lighting Buffer")
     {
+        if (auto *dm = DeviceManager::GetInstance(); dm && dm->GetDevice())
+        {
+            const auto &nri = dm->GetCoreInterface();
+            nri::SamplerDesc pointDesc = {};
+            pointDesc.filters = { nri::Filter::NEAREST, nri::Filter::NEAREST, nri::Filter::NEAREST };
+            pointDesc.addressModes = { nri::AddressMode::CLAMP_TO_EDGE, nri::AddressMode::CLAMP_TO_EDGE, nri::AddressMode::CLAMP_TO_EDGE };
+            pointDesc.mipMax = 1.0f;
+            nri.CreateSampler(*dm->GetDevice(), pointDesc, m_PointSampler);
+        }
+
         InitQuadData();
         InitLineData();
         InitCircleData();
@@ -264,6 +274,17 @@ namespace ignite
     Renderer2D::~Renderer2D()
     {
         ClearPipelineCache();
+        if (m_PointSampler)
+        {
+            if (auto *dm = DeviceManager::GetInstance(); dm && dm->GetDevice())
+            {
+                dm->GetCoreInterface().DestroyDescriptor(m_PointSampler);
+            }
+            m_PointSampler = nullptr;
+        }
+        delete[] m_RasterTextBatch.vertexBufferBase;
+        m_RasterTextBatch.vertexBufferBase = nullptr;
+        m_RasterTextBatch.vertexBufferPtr = nullptr;
     }
 
     void Renderer2D::BuildPreRenderCache()
@@ -572,6 +593,19 @@ namespace ignite
         }
 
         m_TextBatch.indexBuffer->SetData(Buffer(indices.data(), indices.size() * sizeof(uint32_t)));
+
+        m_RasterTextBatch.minCount = 512;
+        m_RasterTextBatch.maxCount = m_RasterTextBatch.minCount;
+        m_RasterTextBatch.verticesPerObject = 4;
+        m_RasterTextBatch.indicesPerObject = 6;
+        m_RasterTextBatch.maxVertices = m_RasterTextBatch.maxCount * m_RasterTextBatch.verticesPerObject;
+        m_RasterTextBatch.maxIndices = m_RasterTextBatch.maxCount * m_RasterTextBatch.indicesPerObject;
+        m_RasterTextBatch.vertexBufferBase = new VertexText[m_RasterTextBatch.maxVertices];
+        m_RasterTextBatch.vertexBuffer = VertexBuffer::Create(m_RasterTextBatch.maxVertices * sizeof(VertexText));
+        m_RasterTextBatch.indexBuffer = IndexBuffer::Create(m_RasterTextBatch.maxIndices * sizeof(uint32_t));
+        m_RasterTextBatch.indexBuffer->SetData(Buffer(indices.data(), indices.size() * sizeof(uint32_t)));
+        m_RasterTextBatch.textureSlots.resize(MAX_TEXTURE_BATCH_COUNT);
+        m_RasterTextBatch.textureSlots[0] = Renderer::GetWhiteTexture();
     }
 
     void Renderer2D::ClearPipelineCache()
@@ -585,6 +619,7 @@ namespace ignite
         m_CirclePSOCache.clear();
         m_TextPSOCache.clear();
         m_TextOverlayPSOCache.clear();
+        m_RasterTextPSOCache.clear();
 
         m_QuadSelectPSOCache.clear();
         m_CircleSelectPSOCache.clear();
@@ -594,6 +629,7 @@ namespace ignite
         m_LineBindingSetCache.clear();
         m_CircleBindingSetCache.clear();
         m_TextBindingSetCache.clear();
+        m_RasterTextBindingSetCache.clear();
     }
 
     void Renderer2D::Begin(nri::CommandBuffer *cmd)
@@ -622,6 +658,12 @@ namespace ignite
         m_TextBatch.textureSlotIndex = 1;
         m_TextBatch.vertexBufferPtr = m_TextBatch.vertexBufferBase;
 
+        // Raster 2D text data
+        m_RasterTextBatch.indexCount = 0;
+        m_RasterTextBatch.count = 0;
+        m_RasterTextBatch.textureSlotIndex = 1;
+        m_RasterTextBatch.vertexBufferPtr = m_RasterTextBatch.vertexBufferBase;
+
         if (m_Material2DLightingDirty)
         {
             m_Material2DLightingBuffer.SetData(Buffer(&m_Material2DLightingData, sizeof(m_Material2DLightingData)));
@@ -638,8 +680,14 @@ namespace ignite
         if (!m_Cmd || !framebuffer)
             return;
 
-        if (m_LineBatch.indexCount == 0 && m_CircleBatch.indexCount == 0 && m_QuadBatch.indexCount == 0 && m_TextBatch.indexCount == 0)
+        if (m_LineBatch.indexCount == 0 && m_CircleBatch.indexCount == 0 && m_QuadBatch.indexCount == 0 && m_TextBatch.indexCount == 0 && m_RasterTextBatch.indexCount == 0)
             return;
+
+        // Ensure newly created raster font atlas textures are written into the bindless descriptor set before drawing.
+        if (m_RasterTextBatch.indexCount > 0)
+        {
+            BindlessSystem::FlushPendingWrites();
+        }
 
         auto &nri = DeviceManager::GetInstance()->GetNRI();
 
@@ -778,6 +826,45 @@ namespace ignite
             drawDesc.indexNum = m_TextBatch.indexCount;
             drawDesc.instanceNum = 1;
             nri.CmdDrawIndexed(*m_Cmd, drawDesc);
+        }
+
+        if (m_RasterTextBatch.indexCount > 0)
+        {
+            const size_t bufferSize = reinterpret_cast<uint8_t *>(m_RasterTextBatch.vertexBufferPtr) - reinterpret_cast<uint8_t *>(m_RasterTextBatch.vertexBufferBase);
+            m_RasterTextBatch.vertexBuffer->SetData(Buffer(m_RasterTextBatch.vertexBufferBase, bufferSize));
+
+            Ref<GraphicsPipeline> gp = GetRasterTextPipelineForFB(framebuffer, m_FillMode);
+            Ref<BindingSet> bindingSet = GetRasterTextBindingSet(gp->GetPipelineLayout(), cameraBuffer, m_Material2DLightingBuffer.GetDescriptor());
+
+            if (gp && gp->GetHandle() && bindingSet && bindingSet->GetHandle())
+            {
+                nri.CmdSetPipelineLayout(*m_Cmd, nri::BindPoint::GRAPHICS, *gp->GetPipelineLayout());
+                nri.CmdSetPipeline(*m_Cmd, *gp->GetHandle());
+
+                nri::SetDescriptorSetDesc set0Desc = {};
+                set0Desc.setIndex = 0;
+                set0Desc.descriptorSet = bindingSet->GetHandle();
+                set0Desc.bindPoint = nri::BindPoint::GRAPHICS;
+                nri.CmdSetDescriptorSet(*m_Cmd, set0Desc);
+
+                nri::SetDescriptorSetDesc set1Desc = {};
+                set1Desc.setIndex = 1;
+                set1Desc.descriptorSet = BindlessSystem::GetDescriptorSet();
+                set1Desc.bindPoint = nri::BindPoint::GRAPHICS;
+                nri.CmdSetDescriptorSet(*m_Cmd, set1Desc);
+
+                nri::VertexBufferDesc vbDesc = {};
+                vbDesc.buffer = m_RasterTextBatch.vertexBuffer->GetHandle();
+                vbDesc.offset = 0;
+                vbDesc.stride = sizeof(VertexText);
+                nri.CmdSetVertexBuffers(*m_Cmd, 0, &vbDesc, 1);
+                nri.CmdSetIndexBuffer(*m_Cmd, *m_RasterTextBatch.indexBuffer->GetHandle(), 0, nri::IndexType::UINT32);
+
+                nri::DrawIndexedDesc drawDesc = {};
+                drawDesc.indexNum = m_RasterTextBatch.indexCount;
+                drawDesc.instanceNum = 1;
+                nri.CmdDrawIndexed(*m_Cmd, drawDesc);
+            }
         }
 
         if (startedRendering)
@@ -1378,6 +1465,183 @@ namespace ignite
         }
     }
 
+    void Renderer2D::DrawString2D(
+        const std::string &str,
+        const Ref<Font> &font,
+        float physicalPxSize,
+        const glm::vec4 &color,
+        const glm::vec2 &screenPos,
+        float kerning,
+        float lineSpacing,
+        uint32_t objectID,
+        bool centerAlign,
+        float rotationRadians,
+        uint64_t frameIndex)
+    {
+        IGN_PROFILE_FUNCTION();
+
+        if (!font || str.empty())
+            return;
+
+        const uint32_t pxSize = std::clamp(static_cast<uint32_t>(std::lround(physicalPxSize)), 8u, 128u);
+        const RasterFontAtlas *atlas = font->GetOrCreateRasterAtlas(pxSize, m_Cmd, frameIndex);
+        if (!atlas || !atlas->atlasTexture || !atlas->atlasTexture->GetHandle())
+            return;
+
+        const uint32_t texIndex = GetOrInsertFontTexture(atlas->atlasTexture);
+        const auto spaceIt = atlas->glyphs.find(' ');
+        const float spaceAdv = (spaceIt != atlas->glyphs.end()) ? spaceIt->second.advanceX : std::round(static_cast<float>(pxSize) * 0.25f);
+        const auto fallbackIt = atlas->glyphs.find('?');
+
+        auto measureLineWidth = [&](size_t startIdx) -> float
+        {
+            float w = 0.0f;
+            for (size_t i = startIdx; i < str.size(); ++i)
+            {
+                const unsigned char ch = static_cast<unsigned char>(str[i]);
+                if (ch == '\r')
+                    continue;
+                if (ch == '\n')
+                    break;
+                if (ch == '\t')
+                {
+                    w += 4.0f * (spaceAdv + kerning);
+                    continue;
+                }
+                float adv = spaceAdv;
+                if (ch != ' ')
+                {
+                    auto it = atlas->glyphs.find(ch);
+                    if (it == atlas->glyphs.end())
+                        it = fallbackIt;
+                    if (it == atlas->glyphs.end())
+                        continue;
+                    adv = it->second.advanceX;
+                }
+                if (i + 1 < str.size() && str[i + 1] != '\n' && str[i + 1] != '\r')
+                {
+                    const unsigned char nextCh = static_cast<unsigned char>(str[i + 1]);
+                    const uint64_t kernKey = (static_cast<uint64_t>(ch) << 32) | static_cast<uint64_t>(nextCh);
+                    if (auto kit = atlas->kerningPairs.find(kernKey); kit != atlas->kerningPairs.end())
+                        adv += kit->second;
+                }
+                w += adv + kerning;
+            }
+            return w;
+        };
+
+        const bool hasRotation = std::abs(rotationRadians) > 1e-4f;
+        const float cosR = hasRotation ? std::cos(rotationRadians) : 1.0f;
+        const float sinR = hasRotation ? std::sin(rotationRadians) : 0.0f;
+        const glm::vec2 pivot(std::round(screenPos.x), std::round(screenPos.y));
+
+        auto emitPos = [&](float px, float py) -> glm::vec3
+        {
+            if (!hasRotation)
+                return glm::vec3(px, py, 0.0f);
+            const float dx = px - pivot.x;
+            const float dy = py - pivot.y;
+            return glm::vec3(pivot.x + dx * cosR - dy * sinR, pivot.y + dx * sinR + dy * cosR, 0.0f);
+        };
+
+        float penX = centerAlign ? std::round(screenPos.x - measureLineWidth(0) * 0.5f) : std::round(screenPos.x);
+        float baselineY = std::round(screenPos.y + atlas->ascender);
+
+        for (size_t i = 0; i < str.size(); ++i)
+        {
+            const unsigned char ch = static_cast<unsigned char>(str[i]);
+            if (ch == '\r')
+                continue;
+
+            if (ch == '\n')
+            {
+                penX = centerAlign ? std::round(screenPos.x - measureLineWidth(i + 1) * 0.5f) : std::round(screenPos.x);
+                baselineY = std::round(baselineY + atlas->lineHeight + lineSpacing);
+                continue;
+            }
+
+            if (ch == ' ')
+            {
+                float adv = spaceAdv;
+                if (i + 1 < str.size())
+                {
+                    const unsigned char nextCh = static_cast<unsigned char>(str[i + 1]);
+                    const uint64_t kernKey = (static_cast<uint64_t>(ch) << 32) | static_cast<uint64_t>(nextCh);
+                    if (auto kit = atlas->kerningPairs.find(kernKey); kit != atlas->kerningPairs.end())
+                        adv += kit->second;
+                }
+                penX += adv + kerning;
+                continue;
+            }
+
+            if (ch == '\t')
+            {
+                penX += 4.0f * (spaceAdv + kerning);
+                continue;
+            }
+
+            auto it = atlas->glyphs.find(ch);
+            if (it == atlas->glyphs.end())
+                it = fallbackIt;
+            if (it == atlas->glyphs.end())
+                continue;
+
+            const RasterGlyphMetrics &g = it->second;
+            if (g.width > 0 && g.height > 0)
+            {
+                const float x0 = std::round(penX) + static_cast<float>(g.bearingX);
+                const float y0 = std::round(baselineY) - static_cast<float>(g.bearingY);
+                const float x1 = x0 + static_cast<float>(g.width);
+                const float y1 = y0 + static_cast<float>(g.height);
+
+                EnsureBatchCapacity(m_RasterTextBatch, 4, 6, true, m_Cmd);
+
+                // Match InitTextData indices: (0,1,2) and (0,3,1)
+                m_RasterTextBatch.vertexBufferPtr->position = emitPos(x0, y0);
+                m_RasterTextBatch.vertexBufferPtr->color = color;
+                m_RasterTextBatch.vertexBufferPtr->texCoord = { g.uvMin.x, g.uvMin.y };
+                m_RasterTextBatch.vertexBufferPtr->texIndex = texIndex;
+                m_RasterTextBatch.vertexBufferPtr->objectID = objectID;
+                m_RasterTextBatch.vertexBufferPtr++;
+
+                m_RasterTextBatch.vertexBufferPtr->position = emitPos(x1, y1);
+                m_RasterTextBatch.vertexBufferPtr->color = color;
+                m_RasterTextBatch.vertexBufferPtr->texCoord = { g.uvMax.x, g.uvMax.y };
+                m_RasterTextBatch.vertexBufferPtr->texIndex = texIndex;
+                m_RasterTextBatch.vertexBufferPtr->objectID = objectID;
+                m_RasterTextBatch.vertexBufferPtr++;
+
+                m_RasterTextBatch.vertexBufferPtr->position = emitPos(x0, y1);
+                m_RasterTextBatch.vertexBufferPtr->color = color;
+                m_RasterTextBatch.vertexBufferPtr->texCoord = { g.uvMin.x, g.uvMax.y };
+                m_RasterTextBatch.vertexBufferPtr->texIndex = texIndex;
+                m_RasterTextBatch.vertexBufferPtr->objectID = objectID;
+                m_RasterTextBatch.vertexBufferPtr++;
+
+                m_RasterTextBatch.vertexBufferPtr->position = emitPos(x1, y0);
+                m_RasterTextBatch.vertexBufferPtr->color = color;
+                m_RasterTextBatch.vertexBufferPtr->texCoord = { g.uvMax.x, g.uvMin.y };
+                m_RasterTextBatch.vertexBufferPtr->texIndex = texIndex;
+                m_RasterTextBatch.vertexBufferPtr->objectID = objectID;
+                m_RasterTextBatch.vertexBufferPtr++;
+
+                m_RasterTextBatch.indexCount += 6;
+                m_RasterTextBatch.count++;
+                Renderer::Stats.textCount++;
+            }
+
+            float adv = g.advanceX;
+            if (i + 1 < str.size())
+            {
+                const unsigned char nextCh = static_cast<unsigned char>(str[i + 1]);
+                const uint64_t kernKey = (static_cast<uint64_t>(ch) << 32) | static_cast<uint64_t>(nextCh);
+                if (auto kit = atlas->kerningPairs.find(kernKey); kit != atlas->kerningPairs.end())
+                    adv += kit->second;
+            }
+            penX += adv + kerning;
+        }
+    }
+
     uint32_t Renderer2D::GetOrInsertQuadTexture(const Ref<Texture> &texture)
     {
         IGN_PROFILE_FUNCTION();
@@ -1454,6 +1718,10 @@ namespace ignite
 
         GraphicsPipelineParams params;
         params.enableBlend = true;
+        params.srcBlend = nri::BlendFactor::SRC_ALPHA;
+        params.destBlend = nri::BlendFactor::ONE_MINUS_SRC_ALPHA;
+        params.srcBlendAlpha = nri::BlendFactor::ONE;
+        params.destBlendAlpha = nri::BlendFactor::ONE_MINUS_SRC_ALPHA;
         params.enableDepthWrite = false;
         params.enableDepthTest = useDepth;
         params.enableDepthStencil = false;
@@ -1483,6 +1751,51 @@ namespace ignite
 
         cache.emplace(key, gp);
 
+        return gp;
+    }
+
+    Ref<GraphicsPipeline> Renderer2D::GetRasterTextPipelineForFB(RenderTarget *framebuffer, nri::FillMode fillMode)
+    {
+        IGN_PROFILE_FUNCTION();
+
+        auto key = MakeFramebufferKey(framebuffer, fillMode);
+        auto it = m_RasterTextPSOCache.find(key);
+        if (it != m_RasterTextPSOCache.end())
+            return it->second;
+
+        GraphicsPipelineParams params;
+        params.enableBlend = true;
+        params.srcBlend = nri::BlendFactor::ONE;
+        params.destBlend = nri::BlendFactor::ONE_MINUS_SRC_ALPHA;
+        params.srcBlendAlpha = nri::BlendFactor::ONE;
+        params.destBlendAlpha = nri::BlendFactor::ONE_MINUS_SRC_ALPHA;
+        params.enableDepthWrite = false;
+        params.enableDepthTest = false;
+        params.enableDepthStencil = false;
+        params.fillMode = fillMode;
+        params.cullMode = nri::CullMode::NONE;
+        params.depthFunc = nri::CompareOp::ALWAYS;
+
+        BindingLayoutDesc bindingLayoutDesc;
+        bindingLayoutDesc.SetVisibility(nri::StageBits::ALL);
+        bindingLayoutDesc.AddItem(BindingLayoutItem::VolatileConstantBuffer(0)); // camera buffer
+        bindingLayoutDesc.AddItem(BindingLayoutItem::VolatileConstantBuffer(1)); // lighting buffer
+        bindingLayoutDesc.AddItem(BindingLayoutItem::Sampler(0)); // point sampler
+
+        const char *pixelShaderPath = framebuffer->GetColorAttachmentCount() > 1
+            ? "resources/shaders/raster_font.pixel.hlsl"
+            : "resources/shaders/raster_font_color_only.pixel.hlsl";
+
+        Ref<Shader> vertexShader = Shader::Create("resources/shaders/msdf_font.vertex.hlsl", UMBRA_SHADER_TYPE_VERTEX, false);
+        Ref<Shader> pixelShader = Shader::Create(pixelShaderPath, UMBRA_SHADER_TYPE_PIXEL, false);
+
+        Ref<GraphicsPipeline> gp = GraphicsPipeline::Create("2D Raster Text Pipeline");
+        gp->SetShaders({ vertexShader, pixelShader })
+            .AddBindingLayout(bindingLayoutDesc)
+            .AddBindingLayout(BindlessSystem::GetBindingLayout())
+            .Build(framebuffer, params);
+
+        m_RasterTextPSOCache.emplace(key, gp);
         return gp;
     }
 
@@ -1765,6 +2078,35 @@ namespace ignite
 
         m_TextBindingSetCache.emplace(key, bindingSet);
 
+        return bindingSet;
+    }
+
+    Ref<BindingSet> Renderer2D::GetRasterTextBindingSet(nri::PipelineLayout *pipelineLayout,
+        nri::Descriptor *cameraBuffer, nri::Descriptor *lightingBuffer)
+    {
+        IGN_PROFILE_FUNCTION();
+
+        CameraLightingBindingKey key{ pipelineLayout, cameraBuffer, lightingBuffer };
+        auto it = m_RasterTextBindingSetCache.find(key);
+        if (it != m_RasterTextBindingSetCache.end())
+            return it->second;
+
+        nri::Descriptor *sampler = m_PointSampler;
+        if (!sampler)
+        {
+            Ref<Texture> fallback = Renderer::GetWhiteTexture();
+            sampler = fallback ? fallback->GetSampler() : nullptr;
+        }
+
+        BindingSetDesc bindingSetDesc;
+        bindingSetDesc.addItem(BindingSetItem::ConstantBuffer(0, cameraBuffer));
+        bindingSetDesc.addItem(BindingSetItem::ConstantBuffer(1, lightingBuffer));
+        bindingSetDesc.addItem(BindingSetItem::Sampler(0, sampler));
+
+        Ref<BindingSet> bindingSet = BindingSet::Create("[Renderer2D] RasterText BindingSet", pipelineLayout, 0, bindingSetDesc);
+        LOG_ASSERT(bindingSet, "[Renderer 2D] Failed to create raster text binding");
+
+        m_RasterTextBindingSetCache.emplace(key, bindingSet);
         return bindingSet;
     }
 

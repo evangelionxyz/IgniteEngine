@@ -249,6 +249,11 @@ td { box-sizing: border-box; display: table-cell; }
         }
     }
 
+    void WidgetRenderer::SetDpiScale(float dpiScale)
+    {
+        m_DpiScale = glm::clamp(dpiScale, 0.5f, 4.0f);
+    }
+
     void WidgetRenderer::Resize(uint32_t width, uint32_t height)
     {
         m_Width = std::max(1u, width);
@@ -394,6 +399,7 @@ td { box-sizing: border-box; display: table-cell; }
             default:
                 rmlCtxW = vpW;
                 rmlCtxH = vpH;
+                dpRatio = m_DpiScale;
                 m_RmlProjection = m_Projection;
                 break;
             }

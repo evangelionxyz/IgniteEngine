@@ -782,7 +782,7 @@ namespace ignite
             m_DebugRenderer.Flush(*m_DebugRenderer2D, Renderer::GetDefaultFont(), camPosForFlush);
         }
 
-        if (drawEntityNames || sceneRenderSettings.showBTLabels || !m_Scene->GetDebugWorldTexts().empty())
+        if (!m_Scene->GetDebugWorldTexts().empty())
         {
             Ref<Font> debugFont = Renderer::GetDefaultFont();
             if (debugFont && debugFont->IsReady() && debugFont->GetAtlasTexture() && debugFont->GetAtlasTexture()->IsReady())
@@ -795,86 +795,6 @@ namespace ignite
                 billboardRot[0] = glm::vec4(camRight, 0.0f);
                 billboardRot[1] = glm::vec4(camUp, 0.0f);
                 billboardRot[2] = glm::vec4(camFwd, 0.0f);
-                const glm::vec3 camPos = camera ? camera->position : glm::vec3(0.0f);
-
-                if (drawEntityNames)
-                {
-                    for (entt::entity e : m_Scene->registry->view<IDComponent, TransformComponent>())
-                    {
-                        if (const auto *rc = m_Scene->registry->try_get<RenderingComponent>(e); rc && !rc->visible)
-                            continue;
-                        if (const auto *cam = m_Scene->registry->try_get<CameraComponent>(e); cam && cam->primary)
-                            continue;
-                        if (m_Scene->registry->any_of<TextComponent>(e))
-                            continue;
-
-                        const auto &[id, tr] = m_Scene->registry->get<IDComponent, TransformComponent>(e);
-                        if (id.name.empty())
-                            continue;
-
-                        glm::vec3 labelPos = tr.world.translation + glm::vec3(0.0f, 0.5f, 0.0f);
-                        glm::vec4 labelColor(0.92f, 0.94f, 0.98f, 0.95f);
-
-                        if (const auto *smc = m_Scene->registry->try_get<StaticMeshComponent>(e); smc && smc->handle != AssetHandle(0))
-                        {
-                            labelPos = glm::vec3((smc->worldAABB.min.x + smc->worldAABB.max.x) * 0.5f, smc->worldAABB.max.y + 0.3f, (smc->worldAABB.min.z + smc->worldAABB.max.z) * 0.5f);
-                        }
-                        if (const auto *skc = m_Scene->registry->try_get<SkeletalMeshComponent>(e); skc && skc->handle != AssetHandle(0))
-                        {
-                            labelPos = glm::vec3((skc->worldAABB.min.x + skc->worldAABB.max.x) * 0.5f, skc->worldAABB.max.y + 0.35f, (skc->worldAABB.min.z + skc->worldAABB.max.z) * 0.5f);
-                            labelColor = glm::vec4(1.0f, 0.86f, 0.35f, 1.0f);
-                        }
-                        if (const auto *cc = m_Scene->registry->try_get<CharacterControllerComponent>(e))
-                        {
-                            labelPos = tr.world.translation + glm::vec3(0.0f, cc->height * 0.5f + 0.55f, 0.0f);
-                            labelColor = glm::vec4(0.35f, 0.95f, 1.0f, 1.0f);
-                        }
-                        else if (const auto *rb = m_Scene->registry->try_get<RigidbodyComponent>(e); rb && rb->bodyType == physics::BodyType::Dynamic)
-                        {
-                            labelColor = glm::vec4(0.45f, 1.0f, 0.55f, 1.0f);
-                        }
-
-                        const float dist = glm::distance(camPos, labelPos);
-                        if (dist > 60.0f)
-                            continue;
-
-                        const float textScale = glm::clamp(dist * 0.03f, 0.24f, 0.85f);
-                        const glm::mat4 mat = glm::translate(glm::mat4(1.0f), labelPos)
-                            * billboardRot
-                            * glm::scale(glm::mat4(1.0f), glm::vec3(textScale));
-
-                        m_DebugRenderer2D->DrawString(id.name, debugFont, labelColor, mat, 0.0f, 0.0f, 0xFFFFFFFFu, false, true);
-                    }
-                }
-
-                if (sceneRenderSettings.showBTLabels)
-                {
-                    for (entt::entity e : m_Scene->registry->view<TransformComponent, BehaviorTreeComponent>())
-                    {
-                        const auto &[tr, btc] = m_Scene->registry->get<TransformComponent, BehaviorTreeComponent>(e);
-                        std::string nodeLabel = (btc.runner && !btc.runner->GetActiveNodeName().empty())
-                            ? btc.runner->GetActiveNodeName()
-                            : btc.treeName;
-                        if (nodeLabel.empty())
-                            continue;
-                        const glm::vec3 labelPos = tr.world.translation + glm::vec3(0.0f, 2.25f, 0.0f);
-                        const float dist = glm::distance(camPos, labelPos);
-                        if (dist > 65.0f)
-                            continue;
-                        glm::vec4 btCol(0.35f, 1.0f, 0.45f, 1.0f);
-                        if (nodeLabel.find("Combat") != std::string::npos || nodeLabel.find("Shoot") != std::string::npos || nodeLabel.find("Cover") != std::string::npos)
-                            btCol = glm::vec4(1.0f, 0.32f, 0.25f, 1.0f);
-                        else if (nodeLabel.find("Investigate") != std::string::npos || nodeLabel.find("Search") != std::string::npos)
-                            btCol = glm::vec4(1.0f, 0.85f, 0.2f, 1.0f);
-                        else if (nodeLabel.find("Ragdoll") != std::string::npos || nodeLabel.find("Recover") != std::string::npos)
-                            btCol = glm::vec4(1.0f, 0.55f, 0.15f, 1.0f);
-                        const float textScale = glm::clamp(dist * 0.028f, 0.22f, 0.72f);
-                        const glm::mat4 mat = glm::translate(glm::mat4(1.0f), labelPos)
-                            * billboardRot
-                            * glm::scale(glm::mat4(1.0f), glm::vec3(textScale));
-                        m_DebugRenderer2D->DrawString("[" + nodeLabel + "]", debugFont, btCol, mat, 0.0f, 0.0f, 0xFFFFFFFFu, false, true);
-                    }
-                }
 
                 for (const auto &item : m_Scene->GetDebugWorldTexts())
                 {
@@ -1070,75 +990,193 @@ namespace ignite
             }
         }
 
-        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavMesh || drawCrowdVelocities || hasArrowsOrDecals || hasAIDebug)
+        if (drawWireDebug || hasQueuedDebug || drawNavMesh || drawCrowdVelocities || hasArrowsOrDecals || hasAIDebug)
         {
             m_DebugRenderer2D->Flush(framebuffer, frameContext->cameraBuffer, true);
             m_DebugRenderer2D->End();
         }
+    }
 
-        // World-space gizmo delta overlay labels (works in both ImGui and GPUI editors & screenshots)
-        if (allowEditorDebug && m_GizmoOverlayInfo.active)
+    void SceneRenderer::RenderGizmoOverlayText(nri::CommandBuffer *cmd, ICamera *camera, Ref<CameraRenderTarget> target, RenderTarget *nativeFramebuffer, FrameContext *frameContext)
+    {
+        IGN_PROFILE_FUNCTION();
+        (void)frameContext;
+
+        if (!cmd || !camera || !target || !nativeFramebuffer || !m_ScreenTextRenderer2D || !m_Scene || !m_Scene->registry)
+            return;
+
+        const bool isPlayMode = m_FramePacket.isGameCamera || m_Scene->IsPlaying();
+        const bool allowEditorDebug = m_FramePacket.drawDebug && !isPlayMode;
+        const bool drawEntityNames = !m_FramePacket.isGameCamera && ((allowEditorDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames);
+        const bool drawBTLabels = !m_FramePacket.isGameCamera && sceneRenderSettings.showBTLabels;
+        const bool drawGizmoOverlay = allowEditorDebug && m_GizmoOverlayInfo.active;
+
+        if (!drawGizmoOverlay && !drawEntityNames && !drawBTLabels)
+            return;
+
+        Ref<Font> overlayFont = Renderer::GetDefaultFont();
+        if (!overlayFont || (!overlayFont->HasFontData() && !overlayFont->IsReady()))
+            return;
+
+        const uint32_t vpW = std::max(1u, nativeFramebuffer->GetWidth());
+        const uint32_t vpH = std::max(1u, nativeFramebuffer->GetHeight());
+        const float dpiScale = GetCameraDpiScale(camera);
+
+        if (!target->screenCameraBuffer)
+            target->screenCameraBuffer = ConstantBuffer::Create(sizeof(CameraBufferData), false, 1, "[SceneRenderer] Per-Viewport Screen Text Camera");
+
+        CameraBufferData screenCamData;
+        screenCamData.viewProjection = glm::ortho(0.0f, static_cast<float>(vpW), static_cast<float>(vpH), 0.0f, -1.0f, 1.0f);
+        screenCamData.view = glm::mat4(1.0f);
+        screenCamData.position = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        target->screenCameraBuffer->SetData(&screenCamData, sizeof(screenCamData));
+
+        const glm::mat4 viewProj = camera->GetProjection() * camera->GetView();
+        const glm::vec3 camPos = camera->position;
+        auto projectToNative = [&](const glm::vec3 &worldPos, glm::vec2 &outScreen) -> bool
         {
-            Ref<Font> overlayFont = Renderer::GetDefaultFont();
-            if (overlayFont && overlayFont->IsReady() && overlayFont->GetAtlasTexture() && overlayFont->GetAtlasTexture()->IsReady())
+            const glm::vec4 clip = viewProj * glm::vec4(worldPos, 1.0f);
+            if (clip.w <= 1e-4f)
+                return false;
+            const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+            if (ndc.z < 0.0f || ndc.z > 1.0f)
+                return false;
+            outScreen.x = (ndc.x * 0.5f + 0.5f) * static_cast<float>(vpW);
+            outScreen.y = (0.5f - ndc.y * 0.5f) * static_cast<float>(vpH);
+            return outScreen.x >= -200.0f && outScreen.x <= static_cast<float>(vpW) + 200.0f
+                && outScreen.y >= -100.0f && outScreen.y <= static_cast<float>(vpH) + 100.0f;
+        };
+
+        auto drawShadowed2D = [&](const std::string &str, float pxSize, const glm::vec4 &col, const glm::vec2 &pos, bool centerAlign)
+        {
+            if (str.empty())
+                return;
+            const glm::vec4 shadowCol(0.0f, 0.0f, 0.0f, col.a * 0.78f);
+            m_ScreenTextRenderer2D->DrawString2D(str, overlayFont, pxSize, shadowCol, pos + glm::vec2(1.0f, 1.0f), 0.0f, 0.0f, 0xFFFFFFFFu, centerAlign, 0.0f, m_TAAFrameIndex);
+            m_ScreenTextRenderer2D->DrawString2D(str, overlayFont, pxSize, col, pos, 0.0f, 0.0f, 0xFFFFFFFFu, centerAlign, 0.0f, m_TAAFrameIndex);
+        };
+
+        m_ScreenTextRenderer2D->Begin(cmd);
+
+        if (drawEntityNames)
+        {
+            const float labelPx = std::max(13.0f * dpiScale, 8.0f);
+            for (entt::entity e : m_Scene->registry->view<IDComponent, TransformComponent>())
             {
-                const glm::mat4 invView = glm::inverse(camera->GetView());
-                const glm::mat4 billboardRot(
-                    glm::vec4(glm::normalize(glm::vec3(invView[0])), 0.0f),
-                    glm::vec4(glm::normalize(glm::vec3(invView[1])), 0.0f),
-                    glm::vec4(glm::normalize(glm::vec3(invView[2])), 0.0f),
-                    glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-                const glm::vec3 camPos = glm::vec3(invView[3]);
+                if (const auto *rc = m_Scene->registry->try_get<RenderingComponent>(e); rc && !rc->visible)
+                    continue;
+                if (const auto *cam = m_Scene->registry->try_get<CameraComponent>(e); cam && cam->primary)
+                    continue;
+                if (m_Scene->registry->any_of<TextComponent>(e))
+                    continue;
 
-                m_DebugRenderer2D->Begin(cmd);
-                for (const auto &lbl : m_GizmoOverlayInfo.labels)
+                const auto &[id, tr] = m_Scene->registry->get<IDComponent, TransformComponent>(e);
+                if (id.name.empty())
+                    continue;
+
+                glm::vec3 labelPos = tr.world.translation + glm::vec3(0.0f, 0.5f, 0.0f);
+                glm::vec4 labelColor(0.92f, 0.94f, 0.98f, 0.95f);
+
+                if (const auto *smc = m_Scene->registry->try_get<StaticMeshComponent>(e); smc && smc->handle != AssetHandle(0))
                 {
-                    if (lbl.text.empty())
-                        continue;
-                    const float dist = std::max(glm::distance(camPos, lbl.worldPos), 0.25f);
-                    const float textScale = glm::clamp(dist * 0.032f, 0.14f, 1.2f);
-                    const glm::mat4 mat = glm::translate(glm::mat4(1.0f), lbl.worldPos)
-                        * billboardRot
-                        * glm::scale(glm::mat4(1.0f), glm::vec3(textScale));
-                    const glm::vec4 col = lbl.emphasized ? glm::mix(lbl.accentColor, glm::vec4(1.0f), 0.35f) : glm::vec4(0.85f, 0.88f, 0.92f, 0.85f);
-                    m_DebugRenderer2D->DrawString(lbl.text, overlayFont, col, mat, 0.0f, 0.0f, 0xFFFFFFFFu, false, true);
+                    labelPos = glm::vec3((smc->worldAABB.min.x + smc->worldAABB.max.x) * 0.5f, smc->worldAABB.max.y + 0.3f, (smc->worldAABB.min.z + smc->worldAABB.max.z) * 0.5f);
                 }
-                m_DebugRenderer2D->Flush(framebuffer, frameContext->cameraBuffer, false);
-                m_DebugRenderer2D->End();
-
-                if (m_ScreenTextRenderer2D && !m_GizmoOverlayInfo.primaryText.empty())
+                if (const auto *skc = m_Scene->registry->try_get<SkeletalMeshComponent>(e); skc && skc->handle != AssetHandle(0))
                 {
-                    const uint32_t vpW = std::max(1u, framebuffer->GetWidth());
-                    const uint32_t vpH = std::max(1u, framebuffer->GetHeight());
-                    if (!m_ScreenCameraBuffer)
-                        m_ScreenCameraBuffer = ConstantBuffer::Create(sizeof(CameraBufferData), false, 1, "[SceneRenderer] Screen Text Camera");
-                    CameraBufferData screenCamData;
-                    screenCamData.viewProjection = glm::ortho(0.0f, static_cast<float>(vpW), static_cast<float>(vpH), 0.0f, -1.0f, 1.0f);
-                    screenCamData.view = glm::mat4(1.0f);
-                    screenCamData.position = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
-                    m_ScreenCameraBuffer->SetData(&screenCamData, sizeof(screenCamData));
+                    labelPos = glm::vec3((skc->worldAABB.min.x + skc->worldAABB.max.x) * 0.5f, skc->worldAABB.max.y + 0.35f, (skc->worldAABB.min.z + skc->worldAABB.max.z) * 0.5f);
+                    labelColor = glm::vec4(1.0f, 0.86f, 0.35f, 1.0f);
+                }
+                if (const auto *cc = m_Scene->registry->try_get<CharacterControllerComponent>(e))
+                {
+                    labelPos = tr.world.translation + glm::vec3(0.0f, cc->height * 0.5f + 0.55f, 0.0f);
+                    labelColor = glm::vec4(0.35f, 0.95f, 1.0f, 1.0f);
+                }
+                else if (const auto *rb = m_Scene->registry->try_get<RigidbodyComponent>(e); rb && rb->bodyType == physics::BodyType::Dynamic)
+                {
+                    labelColor = glm::vec4(0.45f, 1.0f, 0.55f, 1.0f);
+                }
 
-                    const std::string line1 = m_GizmoOverlayInfo.titleText + "  " + m_GizmoOverlayInfo.primaryText;
-                    const std::string &line2 = m_GizmoOverlayInfo.secondaryText;
-                    const float fontSize = 15.0f;
-                    const float estW = std::max(line1.size(), line2.size()) * (fontSize * 0.56f) + 24.0f;
-                    const float cardH = line2.empty() ? 32.0f : 52.0f;
-                    float cx = glm::clamp(m_GizmoOverlayInfo.primaryAnchorScreen.x + 20.0f, 12.0f, std::max(12.0f, static_cast<float>(vpW) - estW - 12.0f));
-                    float cy = glm::clamp(m_GizmoOverlayInfo.primaryAnchorScreen.y - cardH - 16.0f, 12.0f, std::max(12.0f, static_cast<float>(vpH) - cardH - 12.0f));
+                if (glm::distance(camPos, labelPos) > 60.0f)
+                    continue;
 
-                    m_ScreenTextRenderer2D->Begin(cmd);
-                    const glm::mat4 t1 = glm::translate(glm::mat4(1.0f), glm::vec3(cx + 10.0f, cy + 19.0f, 0.0f)) * glm::scale(glm::mat4(1.0f), glm::vec3(fontSize, fontSize, 1.0f));
-                    m_ScreenTextRenderer2D->DrawString(line1, overlayFont, glm::vec4(0.96f, 0.97f, 0.99f, 1.0f), t1, 0.0f, 0.0f, 0xFFFFFFFFu, true, false);
-                    if (!line2.empty())
-                    {
-                        const glm::mat4 t2 = glm::translate(glm::mat4(1.0f), glm::vec3(cx + 10.0f, cy + 38.0f, 0.0f)) * glm::scale(glm::mat4(1.0f), glm::vec3(fontSize - 1.5f, fontSize - 1.5f, 1.0f));
-                        m_ScreenTextRenderer2D->DrawString(line2, overlayFont, glm::mix(m_GizmoOverlayInfo.accentColor, glm::vec4(1.0f), 0.3f), t2, 0.0f, 0.0f, 0xFFFFFFFFu, true, false);
-                    }
-                    m_ScreenTextRenderer2D->Flush(framebuffer, m_ScreenCameraBuffer->GetDescriptor(), false);
-                    m_ScreenTextRenderer2D->End();
+                glm::vec2 screenPos(0.0f);
+                if (projectToNative(labelPos, screenPos))
+                    drawShadowed2D(id.name, labelPx, labelColor, screenPos, true);
+            }
+        }
+
+        if (drawBTLabels)
+        {
+            const float btPx = std::max(12.5f * dpiScale, 8.0f);
+            for (entt::entity e : m_Scene->registry->view<TransformComponent, BehaviorTreeComponent>())
+            {
+                const auto &[tr, btc] = m_Scene->registry->get<TransformComponent, BehaviorTreeComponent>(e);
+                std::string nodeLabel = (btc.runner && !btc.runner->GetActiveNodeName().empty())
+                    ? btc.runner->GetActiveNodeName()
+                    : btc.treeName;
+                if (nodeLabel.empty())
+                    continue;
+
+                const glm::vec3 labelPos = tr.world.translation + glm::vec3(0.0f, 2.25f, 0.0f);
+                if (glm::distance(camPos, labelPos) > 65.0f)
+                    continue;
+
+                glm::vec4 btCol(0.35f, 1.0f, 0.45f, 1.0f);
+                if (nodeLabel.find("Combat") != std::string::npos || nodeLabel.find("Shoot") != std::string::npos || nodeLabel.find("Cover") != std::string::npos)
+                    btCol = glm::vec4(1.0f, 0.32f, 0.25f, 1.0f);
+                else if (nodeLabel.find("Investigate") != std::string::npos || nodeLabel.find("Search") != std::string::npos)
+                    btCol = glm::vec4(1.0f, 0.85f, 0.2f, 1.0f);
+                else if (nodeLabel.find("Ragdoll") != std::string::npos || nodeLabel.find("Recover") != std::string::npos)
+                    btCol = glm::vec4(1.0f, 0.55f, 0.15f, 1.0f);
+
+                glm::vec2 screenPos(0.0f);
+                if (projectToNative(labelPos, screenPos))
+                    drawShadowed2D("[" + nodeLabel + "]", btPx, btCol, screenPos, true);
+            }
+        }
+
+        if (drawGizmoOverlay)
+        {
+            const float worldLblPx = std::max(13.0f * dpiScale, 8.0f);
+            for (const auto &lbl : m_GizmoOverlayInfo.labels)
+            {
+                if (lbl.text.empty())
+                    continue;
+                glm::vec2 screenPos(0.0f);
+                if (!projectToNative(lbl.worldPos, screenPos))
+                    continue;
+                const glm::vec4 col = lbl.emphasized
+                    ? glm::mix(lbl.accentColor, glm::vec4(1.0f), 0.35f)
+                    : glm::vec4(0.88f, 0.90f, 0.94f, 0.92f);
+                drawShadowed2D(lbl.text, worldLblPx, col, screenPos, true);
+            }
+
+            if (!m_GizmoOverlayInfo.primaryText.empty())
+            {
+                const std::string line1 = m_GizmoOverlayInfo.titleText.empty()
+                    ? m_GizmoOverlayInfo.primaryText
+                    : (m_GizmoOverlayInfo.titleText + "  " + m_GizmoOverlayInfo.primaryText);
+                const std::string &line2 = m_GizmoOverlayInfo.secondaryText;
+                const float line1Px = std::max(14.0f * dpiScale, 8.0f);
+                const float line2Px = std::max(12.5f * dpiScale, 8.0f);
+                const glm::vec2 m1 = overlayFont->MeasureString2D(line1, line1Px, 0.0f, 0.0f, cmd);
+                const glm::vec2 m2 = line2.empty() ? glm::vec2(0.0f) : overlayFont->MeasureString2D(line2, line2Px, 0.0f, 0.0f, cmd);
+                const float estW = std::max(m1.x, m2.x) + 20.0f * dpiScale;
+                const float cardH = (line2.empty() ? (m1.y + 12.0f * dpiScale) : (m1.y + m2.y + 16.0f * dpiScale));
+                const float margin = 12.0f * dpiScale;
+                const float cx = glm::clamp(m_GizmoOverlayInfo.primaryAnchorScreen.x + 20.0f * dpiScale, margin, std::max(margin, static_cast<float>(vpW) - estW - margin));
+                const float cy = glm::clamp(m_GizmoOverlayInfo.primaryAnchorScreen.y - cardH - 16.0f * dpiScale, margin, std::max(margin, static_cast<float>(vpH) - cardH - margin));
+
+                drawShadowed2D(line1, line1Px, glm::vec4(0.97f, 0.98f, 1.0f, 1.0f), glm::vec2(cx + 8.0f * dpiScale, cy + 4.0f * dpiScale), false);
+                if (!line2.empty())
+                {
+                    drawShadowed2D(line2, line2Px, glm::mix(m_GizmoOverlayInfo.accentColor, glm::vec4(1.0f), 0.3f), glm::vec2(cx + 8.0f * dpiScale, cy + m1.y + 8.0f * dpiScale), false);
                 }
             }
         }
+
+        m_ScreenTextRenderer2D->Flush(nativeFramebuffer, target->screenCameraBuffer->GetDescriptor(), false);
+        m_ScreenTextRenderer2D->End();
     }
 
 

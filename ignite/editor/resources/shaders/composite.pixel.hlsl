@@ -341,12 +341,16 @@ float4 main(VSOutput input) : SV_Target
     if (sampleDebug)
     {
         float4 debugColor = debugTexture.SampleLevel(linearSampler, input.uv, 0.0f);
-        finalColor = lerp(finalColor, debugColor.rgb, debugColor.a);
+        finalColor = lerp(finalColor, debugColor.rgb, saturate(debugColor.a));
     }
     if (sampleUI)
     {
-        float4 uiColor = uiTexture.SampleLevel(linearSampler, input.uv, 0.0f);
-        // RmlUi renders premultiplied alpha into widgetRT.
+        uint2 uiDims;
+        uiTexture.GetDimensions(uiDims.x, uiDims.y);
+        float4 uiColor = (uiDims.x > 1u || uiDims.y > 1u)
+            ? uiTexture.Load(int3(clamp(int2(input.position.xy), int2(0, 0), int2(uiDims) - 1), 0))
+            : float4(0.0f, 0.0f, 0.0f, 0.0f);
+        // RmlUi and FreeType 2D raster text render premultiplied alpha into widgetRT.
         finalColor = finalColor * (1.0f - saturate(uiColor.a)) + uiColor.rgb;
     }
     if (taaParams.w > 0.5f)
@@ -356,7 +360,11 @@ float4 main(VSOutput input) : SV_Target
     }
     if (sampleGizmo)
     {
-        float4 gizmoColor = gizmoTexture.SampleLevel(linearSampler, input.uv, 0.0f);
+        uint2 gzDims;
+        gizmoTexture.GetDimensions(gzDims.x, gzDims.y);
+        float4 gizmoColor = (gzDims.x > 1u || gzDims.y > 1u)
+            ? gizmoTexture.Load(int3(clamp(int2(input.position.xy), int2(0, 0), int2(gzDims) - 1), 0))
+            : float4(0.0f, 0.0f, 0.0f, 0.0f);
         finalColor = finalColor * (1.0f - saturate(gizmoColor.a)) + gizmoColor.rgb;
     }
     return float4(finalColor, 1.0f);

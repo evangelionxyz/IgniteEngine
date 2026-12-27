@@ -86,6 +86,18 @@ namespace ignite
         void SetPointLights2D(const std::vector<PointLight2D_GPUData> &pointLights);
 
         void DrawString(const std::string &str, const Ref<Font> &font, const glm::vec4 &color, const glm::mat4 &transform, float kerning, float linespacing, uint32_t objectID = 0xFFFFFFFFu, bool flipY = false, bool centerAlign = false);
+        void DrawString2D(
+            const std::string &str,
+            const Ref<Font> &font,
+            float physicalPxSize,
+            const glm::vec4 &color,
+            const glm::vec2 &screenPos,
+            float kerning = 0.0f,
+            float lineSpacing = 0.0f,
+            uint32_t objectID = 0xFFFFFFFFu,
+            bool centerAlign = false,
+            float rotationRadians = 0.0f,
+            uint64_t frameIndex = 0);
 
         void BuildPreRenderCache();
         bool ReplayPreRenderCache(nri::CommandBuffer *cmd, RenderTarget *framebuffer, nri::Descriptor *cameraBuffer);
@@ -115,6 +127,7 @@ namespace ignite
     private:
         Ref<GraphicsPipeline> GetQuadPipelineForFB(RenderTarget *framebuffer, nri::FillMode fillMode);
         Ref<GraphicsPipeline> GetTextPipelineForFB(RenderTarget *framebuffer, nri::FillMode fillMode, bool depthTest = true);
+        Ref<GraphicsPipeline> GetRasterTextPipelineForFB(RenderTarget *framebuffer, nri::FillMode fillMode);
         Ref<GraphicsPipeline> GetCirclePipelineForFB(RenderTarget *framebuffer, nri::FillMode fillMode);
         Ref<GraphicsPipeline> GetLinePipelineForFB(RenderTarget *framebuffer);
 
@@ -124,15 +137,18 @@ namespace ignite
 
         Ref<BindingSet> GetQuadBindingSet(nri::PipelineLayout *pipelineLayout, const std::vector<Ref<Texture>> &textures, nri::Descriptor *cameraBuffer, nri::Descriptor *lightingBuffer);
         Ref<BindingSet> GetTextBindingSet(nri::PipelineLayout *pipelineLayout, const std::vector<Ref<Texture>> &textures, nri::Descriptor *cameraBuffer, nri::Descriptor *lightingBuffer);
+        Ref<BindingSet> GetRasterTextBindingSet(nri::PipelineLayout *pipelineLayout, nri::Descriptor *cameraBuffer, nri::Descriptor *lightingBuffer);
         Ref<BindingSet> GetLineBindingSet(nri::PipelineLayout *pipelineLayout, nri::Descriptor *cameraBuffer);
         Ref<BindingSet> GetCircleBindingSet(nri::PipelineLayout *pipelineLayout, nri::Descriptor *cameraBuffer);
 
     private:
         nri::CommandBuffer *m_Cmd = nullptr;
+        nri::Descriptor *m_PointSampler = nullptr;
         BatchRender<Vertex2DQuad> m_QuadBatch;
         BatchRender<Vertex2DLine> m_LineBatch;
         BatchRender<Vertex2DCircle> m_CircleBatch;
         BatchRender<VertexText> m_TextBatch;
+        BatchRender<VertexText> m_RasterTextBatch;
 
         ConstantBuffer m_Material2DLightingBuffer;
         Material2DLighting_GPUData m_Material2DLightingData;
@@ -142,6 +158,7 @@ namespace ignite
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_CirclePSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_TextPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_TextOverlayPSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_RasterTextPSOCache;
 
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_QuadSelectPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_CircleSelectPSOCache;
@@ -149,6 +166,7 @@ namespace ignite
 
         std::unordered_map<CameraLightingBindingKey, Ref<BindingSet>, CameraLightingBindingKeyHash> m_QuadBindingSetCache;
         std::unordered_map<CameraLightingBindingKey, Ref<BindingSet>, CameraLightingBindingKeyHash> m_TextBindingSetCache;
+        std::unordered_map<CameraLightingBindingKey, Ref<BindingSet>, CameraLightingBindingKeyHash> m_RasterTextBindingSetCache;
         std::unordered_map<CameraBindingKey, Ref<BindingSet>, CameraBindingKeyHash> m_LineBindingSetCache;
         std::unordered_map<CameraBindingKey, Ref<BindingSet>, CameraBindingKeyHash> m_CircleBindingSetCache;
 

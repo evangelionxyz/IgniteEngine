@@ -10,7 +10,9 @@
 #include "texture.hpp"
 
 #include <atomic>
+#include <filesystem>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include <msdf-atlas-gen.h>
@@ -18,6 +20,31 @@
 
 namespace ignite
 {
+    struct RasterGlyphMetrics
+    {
+        glm::vec2 uvMin = glm::vec2(0.0f);
+        glm::vec2 uvMax = glm::vec2(0.0f);
+        int32_t bearingX = 0; // FT_GlyphSlot->bitmap_left (px)
+        int32_t bearingY = 0; // FT_GlyphSlot->bitmap_top  (px)
+        int32_t width = 0;    // bitmap.width (px)
+        int32_t height = 0;   // bitmap.rows  (px)
+        float advanceX = 0.0f; // integer-rounded pixel advance
+    };
+
+    struct RasterFontAtlas
+    {
+        uint32_t pixelSize = 0;
+        uint32_t atlasWidth = 0;
+        uint32_t atlasHeight = 0;
+        float ascender = 0.0f;
+        float descender = 0.0f;
+        float lineHeight = 0.0f;
+        uint64_t lastUsedFrame = 0;
+        Ref<Texture> atlasTexture; // R8_UNORM, mipLevels=1, samplerLinearFiltering=false
+        std::unordered_map<uint32_t, RasterGlyphMetrics> glyphs;
+        std::unordered_map<uint64_t, float> kerningPairs; // key: (uint64_t(left) << 32) | right
+    };
+
     class IGN_API Font : public Asset
     {
     public:
@@ -44,6 +71,10 @@ namespace ignite
             m_AtlasTexture = atlas;
         }
 
+        const RasterFontAtlas *GetOrCreateRasterAtlas(uint32_t pixelSize, nri::CommandBuffer *cmd = nullptr, uint64_t frameIndex = 0);
+        glm::vec2 MeasureString2D(const std::string &str, float physicalPxSize, float kerning = 0.0f, float lineSpacing = 0.0f, nri::CommandBuffer *cmd = nullptr);
+        bool HasFontData() const;
+
         glm::vec2 MeasureString(const std::string &str, float kerning = 0.0f, float linespacing = 0.0f) const;
 
         static AssetType GetStaticType() { return AssetType::Font; }
@@ -58,6 +89,11 @@ namespace ignite
         Ref<Texture> m_AtlasTexture;
         mutable std::mutex m_AtlasMutex;
         std::atomic<bool> m_Loading{ false };
+
+        std::filesystem::path m_ResolvedFilepath;
+        std::vector<uint8_t> m_FontFileBytes;
+        mutable std::mutex m_RasterMutex;
+        std::unordered_map<uint32_t, Scope<RasterFontAtlas>> m_RasterAtlases;
     };
 
 }

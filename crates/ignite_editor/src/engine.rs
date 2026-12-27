@@ -441,6 +441,8 @@ pub struct EngineBridge {
     component_cache_epoch: Cell<u64>,
     asset_editor_state_epoch: Cell<u64>,
     hierarchy_dirty: Cell<bool>,
+    last_viewport_dpi_scale: Cell<f32>,
+    last_game_viewport_dpi_scale: Cell<f32>,
     mock: Option<RefCell<MockEngineState>>,
 }
 
@@ -522,6 +524,8 @@ impl EngineBridge {
             component_cache_epoch: Cell::new(0),
             asset_editor_state_epoch: Cell::new(0),
             hierarchy_dirty: Cell::new(false),
+            last_viewport_dpi_scale: Cell::new(-1.0),
+            last_game_viewport_dpi_scale: Cell::new(-1.0),
             mock: None,
         }
     }
@@ -558,6 +562,8 @@ impl EngineBridge {
             component_cache_epoch: Cell::new(0),
             asset_editor_state_epoch: Cell::new(0),
             hierarchy_dirty: Cell::new(false),
+            last_viewport_dpi_scale: Cell::new(-1.0),
+            last_game_viewport_dpi_scale: Cell::new(-1.0),
             mock: Some(RefCell::new(state)),
         }
     }
@@ -619,6 +625,30 @@ impl EngineBridge {
     /// Reports whether clickable camera/light/volume icons are shown in the editor viewport.
     pub fn show_world_icons(&self) -> bool {
         !self.initialized || unsafe { Ignite_Viewport_GetShowWorldIcons() }
+    }
+
+    /// Propagates the window DPI scale factor to the editor viewport renderer.
+    pub fn set_viewport_dpi_scale(&self, dpi_scale: f32) {
+        if !self.initialized {
+            return;
+        }
+        let clamped = dpi_scale.clamp(0.5, 4.0);
+        if (self.last_viewport_dpi_scale.get() - clamped).abs() > 1e-4 {
+            self.last_viewport_dpi_scale.set(clamped);
+            unsafe { Ignite_Viewport_SetDpiScale(clamped) };
+        }
+    }
+
+    /// Propagates the window DPI scale factor to the game viewport renderer.
+    pub fn set_game_viewport_dpi_scale(&self, dpi_scale: f32) {
+        if !self.initialized {
+            return;
+        }
+        let clamped = dpi_scale.clamp(0.5, 4.0);
+        if (self.last_game_viewport_dpi_scale.get() - clamped).abs() > 1e-4 {
+            self.last_game_viewport_dpi_scale.set(clamped);
+            unsafe { Ignite_GameViewport_SetDpiScale(clamped) };
+        }
     }
 
     /// Returns the active scene's change revision, or zero when unavailable.

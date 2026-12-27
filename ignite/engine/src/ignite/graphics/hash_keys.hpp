@@ -182,6 +182,35 @@ namespace ignite
             return Hashing::HashCombineAll(k.layout, k.inputTexture);
         }
     };
+
+    struct OverlayCompositeBindingKey
+    {
+        nri::PipelineLayout *layout = nullptr;
+        nri::Descriptor *baseTex = nullptr;
+        nri::Descriptor *uiTex = nullptr;
+        nri::Descriptor *edgeTex = nullptr;
+        nri::Descriptor *debugTex = nullptr;
+        nri::Descriptor *gizmoTex = nullptr;
+        nri::Descriptor *paramsBuffer = nullptr;
+        nri::Descriptor *sampler = nullptr;
+
+        bool operator==(const OverlayCompositeBindingKey &other) const noexcept
+        {
+            return layout == other.layout && baseTex == other.baseTex
+                && uiTex == other.uiTex && edgeTex == other.edgeTex
+                && debugTex == other.debugTex && gizmoTex == other.gizmoTex
+                && paramsBuffer == other.paramsBuffer && sampler == other.sampler;
+        }
+    };
+
+    struct OverlayCompositeBindingKeyHash
+    {
+        size_t operator()(const OverlayCompositeBindingKey &k) const noexcept
+        {
+            return Hashing::HashCombineAll(k.layout, k.baseTex, k.uiTex, k.edgeTex,
+                k.debugTex, k.gizmoTex, k.paramsBuffer, k.sampler);
+        }
+    };
 }
 
 #endif

@@ -293,8 +293,8 @@ namespace ignite
         {
             CreateTextureHandle();
 
-            const uint32_t channels = 4;
-            const uint32_t rowPitch = m_CreateInfo.width * channels;
+            const uint32_t bpp = static_cast<uint32_t>(std::max<size_t>(1, texture_utils::GetBytesPerPixel(m_CreateInfo.format)));
+            const uint32_t rowPitch = m_CreateInfo.width * bpp;
             uint32_t depthPitch = rowPitch * m_CreateInfo.height;
 
             SetData(cmd, rowPitch, depthPitch);

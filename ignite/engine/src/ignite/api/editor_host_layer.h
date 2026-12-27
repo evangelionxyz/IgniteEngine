@@ -168,6 +168,10 @@ namespace ignite
         bool GetSnapEnabled() const;
         void SetSnapValue(int op, float value);
         float GetSnapValue(int op) const;
+        void SetViewportDpiScale(float dpiScale);
+        float GetViewportDpiScale() const { return m_ViewportDpiScale; }
+        void SetGameViewportDpiScale(float dpiScale);
+        float GetGameViewportDpiScale() const { return m_GameViewportDpiScale; }
 
         using GizmoOperationChangedCallback = void (*)(int op);
         void SetGizmoOperationChangedCallback(GizmoOperationChangedCallback callback) { m_GizmoOperationChangedCallback = callback; }
@@ -299,6 +303,8 @@ namespace ignite
         uint32_t m_LastAppliedRTWidth = 0;
         uint32_t m_LastAppliedRTHeight = 0;
         float m_LastAppliedRenderScale = -1.0f;
+        float m_ViewportDpiScale = 1.0f;
+        float m_GameViewportDpiScale = 1.0f;
         bool m_ResizePending = false;
         int m_ResizeStableFrames = 0;
 

@@ -300,6 +300,9 @@ namespace ignite
         void ClearGizmoOverlayInfo() { m_GizmoOverlayInfo.Clear(); }
         const Gizmo::GizmoOverlayInfo &GetGizmoOverlayInfo() const { return m_GizmoOverlayInfo; }
 
+        void SetViewportDpiScale(float dpiScale) { m_ViewportDpiScale = glm::clamp(dpiScale, 0.5f, 4.0f); }
+        float GetViewportDpiScale() const { return m_ViewportDpiScale; }
+
         virtual Ref<Texture> GetEnvironmentMapColorTexture();
         virtual Ref<Texture> GetCascadedShadowMapDepthTexture();
         virtual Ref<CascadedShadowMap> GetCascadedShadowMap();
@@ -436,6 +439,7 @@ namespace ignite
         // Not the scaled one
         uint32_t m_ViewportWidth = 0;
         uint32_t m_ViewportHeight = 0;
+        float m_ViewportDpiScale = 1.0f;
 
         bool m_Has2DPreRenderCache = false;
         bool m_CompositeVertexBufferUploadPending = true;

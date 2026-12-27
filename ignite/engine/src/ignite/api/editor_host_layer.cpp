@@ -825,6 +825,8 @@ namespace ignite
             m_ResizeStableFrames = 0;
         }
         m_SceneRenderer->SetActiveScene(activeScene);
+        m_SceneRenderer->SetViewportDpiScale(m_ViewportDpiScale);
+        m_SceneRenderer->SetCameraDpiScale(cameraToUse, m_ViewportDpiScale);
         m_SceneRenderer->BeginFrame();
 
         if (!activeScene->IsPlaying() || activeScene->GetState() == ESceneState::Simulate)
@@ -874,6 +876,7 @@ namespace ignite
                                 m_LastAppliedGameRTWidth = m_GameWidth;
                                 m_LastAppliedGameRTHeight = m_GameHeight;
                             }
+                            m_SceneRenderer->SetCameraDpiScale(&m_EditorPlayCamera, m_GameViewportDpiScale);
                             m_SceneRenderer->ClearGizmoDrawList();
                             m_SceneRenderer->Render(&m_EditorPlayCamera, frameContext, false, gameRT.get());
                         }
@@ -2904,6 +2907,25 @@ namespace ignite
     bool EditorHostLayer::GetSnapEnabled() const
     {
         return m_SnapEnabled;
+    }
+
+    void EditorHostLayer::SetViewportDpiScale(float dpiScale)
+    {
+        m_ViewportDpiScale = glm::clamp(dpiScale, 0.5f, 4.0f);
+        if (m_SceneRenderer)
+        {
+            m_SceneRenderer->SetViewportDpiScale(m_ViewportDpiScale);
+            m_SceneRenderer->SetCameraDpiScale(&m_EditorCamera, m_ViewportDpiScale);
+        }
+    }
+
+    void EditorHostLayer::SetGameViewportDpiScale(float dpiScale)
+    {
+        m_GameViewportDpiScale = glm::clamp(dpiScale, 0.5f, 4.0f);
+        if (m_SceneRenderer)
+        {
+            m_SceneRenderer->SetCameraDpiScale(&m_EditorPlayCamera, m_GameViewportDpiScale);
+        }
     }
 
     void EditorHostLayer::SetSnapValue(int op, float value)

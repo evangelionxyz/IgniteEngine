@@ -212,6 +212,7 @@ impl GameViewportPanel {
         let pending_texture_resize = self.pending_texture_resize.clone();
         let applied_size = self.applied_size.clone();
         let scale_factor = window.scale_factor();
+        self.engine.borrow().set_game_viewport_dpi_scale(scale_factor);
 
         let (avail_w, avail_h) = *self.last_size.borrow();
         let (target_w, target_h) = match self.aspect.ratio() {

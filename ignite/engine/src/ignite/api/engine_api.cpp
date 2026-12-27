@@ -7282,5 +7282,17 @@ IGN_API bool Ignite_Viewport_GetShowWorldIcons()
     return true;
 }
 
+IGN_API void Ignite_Viewport_SetDpiScale(float dpiScale)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->SetViewportDpiScale(dpiScale);
+}
+
+IGN_API void Ignite_GameViewport_SetDpiScale(float dpiScale)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->SetGameViewportDpiScale(dpiScale);
+}
+
 }
 

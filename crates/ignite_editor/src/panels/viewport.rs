@@ -646,6 +646,7 @@ impl ViewportPanel {
         let eng_focus = self.engine.clone();
 
         let scale_factor = window.scale_factor();
+        self.engine.borrow().set_viewport_dpi_scale(scale_factor);
         let (vp_w, vp_h) = if let Some(s) = shared_surface {
             (s.width.max(1), s.height.max(1))
         } else {

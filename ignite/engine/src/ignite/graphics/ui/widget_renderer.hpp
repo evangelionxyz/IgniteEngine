@@ -37,6 +37,8 @@ namespace ignite
         bool IsPreviewInteractionEnabled() const { return m_PreviewInteractionEnabled; }
         void ProcessMouseWheel(float wheelX, float wheelY);
         void SetCanvasSize(uint32_t width, uint32_t height);
+        void SetDpiScale(float dpiScale);
+        float GetDpiScale() const { return m_DpiScale; }
         void SetViewMatrix(const glm::mat4 &view) { m_View = view; }
 
         Rml::Context *GetRmlContext() const { return m_RmlContext; }
@@ -76,6 +78,7 @@ namespace ignite
         uint32_t m_Height = 1;
         uint32_t m_CanvasWidth = 0;
         uint32_t m_CanvasHeight = 0;
+        float m_DpiScale = 1.0f;
 
         uint32_t m_MouseX = 0;
         uint32_t m_MouseY = 0;

@@ -16,6 +16,8 @@ namespace ignite
 
         const uint32_t width = std::max(1u, framebuffer->GetWidth());
         const uint32_t height = std::max(1u, framebuffer->GetHeight());
+        const float dpiScale = GetCameraDpiScale(camera);
+        Ref<CameraRenderTarget> target = GetRenderTarget(camera);
 
         // Clear widgetRT inside the RenderGraph-tracked UIPass so barriers precede clear and composite.
         framebuffer->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
@@ -98,6 +100,7 @@ namespace ignite
                 m_WidgetRenderer->SetMousePosition(mousePos.x, mousePos.y);
             }
 
+            m_WidgetRenderer->SetDpiScale(dpiScale);
             m_WidgetRenderer->Update(Application::GetDeltaTime());
             m_WidgetRenderer->Render(cmd, framebuffer);
         }
@@ -122,16 +125,17 @@ namespace ignite
 
             if (hasScreenItems)
             {
-                if (!m_ScreenCameraBuffer)
+                Ref<ConstantBuffer> &camBuf = target ? target->screenCameraBuffer : m_ScreenCameraBuffer;
+                if (!camBuf)
                 {
-                    m_ScreenCameraBuffer = ConstantBuffer::Create(sizeof(CameraBufferData), false, 1, "[SceneRenderer] Screen Text Camera");
+                    camBuf = ConstantBuffer::Create(sizeof(CameraBufferData), false, 1, "[SceneRenderer] Per-Viewport Screen Text Camera");
                 }
 
                 CameraBufferData screenCamData;
                 screenCamData.viewProjection = glm::ortho(0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, -1.0f, 1.0f);
                 screenCamData.view = glm::mat4(1.0f);
                 screenCamData.position = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
-                m_ScreenCameraBuffer->SetData(&screenCamData, sizeof(screenCamData));
+                camBuf->SetData(&screenCamData, sizeof(screenCamData));
 
                 m_ScreenTextRenderer2D->Begin(cmd);
 
@@ -145,7 +149,7 @@ namespace ignite
                     Ref<Font> font = text.fontHandle != AssetHandle(0) ? ResolveAsset<Font>(text.fontHandle) : nullptr;
                     if (!font)
                         font = Renderer::GetDefaultFont();
-                    if (!font || !font->IsReady() || !font->GetAtlasTexture() || !font->GetAtlasTexture()->IsReady())
+                    if (!font || (!font->HasFontData() && !font->IsReady()))
                         continue;
 
                     glm::vec4 textColor = text.color;
@@ -158,30 +162,48 @@ namespace ignite
                     }
 
                     const uint32_t objectID = static_cast<uint32_t>(static_cast<uint64_t>(m_Scene->registry->get<IDComponent>(e).uuid));
-                    const float pxSize = std::max(text.fontSize, 1.0f);
-                    const glm::mat4 screenTransform = glm::translate(glm::mat4(1.0f), glm::vec3(tr.world.translation.x, tr.world.translation.y, 0.0f))
-                        * glm::toMat4(tr.world.rotation)
-                        * glm::scale(glm::mat4(1.0f), glm::vec3(pxSize * tr.world.scale.x, pxSize * tr.world.scale.y, 1.0f));
+                    const float scaleFactor = std::max(std::abs(tr.world.scale.x), 0.01f);
+                    const float physPxSize = std::max(text.fontSize * scaleFactor * dpiScale, 8.0f);
+                    const float rotZ = glm::eulerAngles(tr.world.rotation).z;
 
-                    m_ScreenTextRenderer2D->DrawString(text.text, font, textColor, screenTransform, text.kerning, text.lineSpacing, objectID, true, text.centerAlign);
+                    m_ScreenTextRenderer2D->DrawString2D(
+                        text.text,
+                        font,
+                        physPxSize,
+                        textColor,
+                        glm::vec2(tr.world.translation.x, tr.world.translation.y),
+                        text.kerning * dpiScale,
+                        text.lineSpacing * dpiScale,
+                        objectID,
+                        text.centerAlign,
+                        rotZ,
+                        m_TAAFrameIndex);
                 }
 
-                if (Ref<Font> debugFont = Renderer::GetDefaultFont(); debugFont && debugFont->IsReady() && debugFont->GetAtlasTexture() && debugFont->GetAtlasTexture()->IsReady())
+                if (Ref<Font> debugFont = Renderer::GetDefaultFont(); debugFont && (debugFont->HasFontData() || debugFont->IsReady()))
                 {
                     for (const auto &item : m_Scene->GetDebugScreenTexts())
                     {
                         if (item.text.empty())
                             continue;
 
-                        const float pxSize = std::max(item.fontSize, 4.0f);
-                        const glm::mat4 screenTransform = glm::translate(glm::mat4(1.0f), glm::vec3(item.position.x, item.position.y, 0.0f))
-                            * glm::scale(glm::mat4(1.0f), glm::vec3(pxSize, pxSize, 1.0f));
-
-                        m_ScreenTextRenderer2D->DrawString(item.text, debugFont, item.color, screenTransform, 0.0f, 0.0f, 0xFFFFFFFFu, true, item.center);
+                        const float physPxSize = std::max(item.fontSize * dpiScale, 8.0f);
+                        m_ScreenTextRenderer2D->DrawString2D(
+                            item.text,
+                            debugFont,
+                            physPxSize,
+                            item.color,
+                            item.position * dpiScale,
+                            0.0f,
+                            0.0f,
+                            0xFFFFFFFFu,
+                            item.center,
+                            0.0f,
+                            m_TAAFrameIndex);
                     }
                 }
 
-                m_ScreenTextRenderer2D->Flush(framebuffer, m_ScreenCameraBuffer->GetDescriptor(), false);
+                m_ScreenTextRenderer2D->Flush(framebuffer, camBuf->GetDescriptor(), false);
                 m_ScreenTextRenderer2D->End();
             }
         }

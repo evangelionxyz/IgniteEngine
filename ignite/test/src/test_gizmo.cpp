@@ -9,6 +9,7 @@
 #include "ignite/graphics/gizmo/mesh_snap.hpp"
 #include "ignite/graphics/renderer/asset_scene_renderer.hpp"
 #include "ignite/graphics/objects/mesh.hpp"
+#include "ignite/graphics/font.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/graphics/objects/material.hpp"
 #include "ignite/graphics/renderer.hpp"
@@ -1377,6 +1378,73 @@ namespace ignite::tests
 #endif
         ac.StopServer();
         EXPECT_FALSE(ac.IsServerRunning());
+    }
+
+    TEST(RasterFontAtlasTests, FreeTypeRasterizeMeasureAndLRUEviction)
+    {
+        const std::filesystem::path candidates[] = {
+            "C:/Windows/Fonts/segoeui.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+            "resources/fonts/segoeui.ttf",
+        };
+        std::filesystem::path fontPath;
+        for (const auto &c : candidates)
+        {
+            if (std::filesystem::exists(c))
+            {
+                fontPath = c;
+                break;
+            }
+        }
+        if (fontPath.empty())
+            GTEST_SKIP() << "No system TrueType font found for FreeType raster test";
+
+        Ref<Font> font = Font::Create(fontPath, false);
+        ASSERT_NE(font, nullptr);
+        ASSERT_TRUE(font->HasFontData());
+
+        const RasterFontAtlas *a12 = font->GetOrCreateRasterAtlas(12, nullptr, 10);
+        const RasterFontAtlas *a15 = font->GetOrCreateRasterAtlas(15, nullptr, 11);
+        const RasterFontAtlas *a24 = font->GetOrCreateRasterAtlas(24, nullptr, 12);
+        ASSERT_NE(a12, nullptr);
+        ASSERT_NE(a15, nullptr);
+        ASSERT_NE(a24, nullptr);
+
+        EXPECT_EQ(a12->pixelSize, 12u);
+        EXPECT_EQ(a15->pixelSize, 15u);
+        EXPECT_EQ(a24->pixelSize, 24u);
+        EXPECT_GT(a12->glyphs.size(), 90u);
+        EXPECT_GT(a15->ascender, a12->ascender * 0.9f);
+        EXPECT_GT(a24->lineHeight, a15->lineHeight);
+
+        for (const auto &[cp, g] : a15->glyphs)
+        {
+            EXPECT_GE(g.advanceX, 0.0f);
+            EXPECT_FLOAT_EQ(g.advanceX, std::round(g.advanceX));
+            if (g.width > 0 && g.height > 0)
+            {
+                EXPECT_GE(g.uvMin.x, 0.0f);
+                EXPECT_GE(g.uvMin.y, 0.0f);
+                EXPECT_LE(g.uvMax.x, 1.0f);
+                EXPECT_LE(g.uvMax.y, 1.0f);
+                EXPECT_GT(g.uvMax.x, g.uvMin.x);
+                EXPECT_GT(g.uvMax.y, g.uvMin.y);
+            }
+        }
+
+        const glm::vec2 m12 = font->MeasureString2D("Directional Light Aim", 12.0f);
+        const glm::vec2 m24 = font->MeasureString2D("Directional Light Aim", 24.0f);
+        EXPECT_GT(m12.x, 20.0f);
+        EXPECT_GT(m24.x, m12.x * 1.5f);
+        EXPECT_GT(m24.y, m12.y * 1.5f);
+
+        // Request 20 distinct sizes with advancing frame indices to verify safe LRU eviction does not crash.
+        for (uint32_t sz = 20; sz < 40; ++sz)
+        {
+            const RasterFontAtlas *atlas = font->GetOrCreateRasterAtlas(sz, nullptr, 100 + sz);
+            ASSERT_NE(atlas, nullptr);
+            EXPECT_EQ(atlas->pixelSize, sz);
+        }
     }
 }
 

@@ -70,6 +70,7 @@ namespace ignite
         ISceneRenderer::ResizeFramebuffer(camera, width, height);
 
         m_CompositeBindingSetCache.clear();
+        m_OverlayCompositeBindingSetCache.clear();
         m_DebugGridBindingSetCache.clear();
         m_FXAABindingSetCache.clear();
 

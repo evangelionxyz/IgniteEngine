@@ -639,6 +639,8 @@ IGN_API bool        Ignite_Viewport_GetVertexSnapEnabled();
 IGN_API bool        Ignite_Viewport_IsPhysicsGrabActive();
 IGN_API void        Ignite_Viewport_SetShowWorldIcons(bool enabled);
 IGN_API bool        Ignite_Viewport_GetShowWorldIcons();
+IGN_API void        Ignite_Viewport_SetDpiScale(float dpiScale);
+IGN_API void        Ignite_GameViewport_SetDpiScale(float dpiScale);
 
 #ifdef __cplusplus
 }

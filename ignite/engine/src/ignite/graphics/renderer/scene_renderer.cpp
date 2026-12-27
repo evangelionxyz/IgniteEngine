@@ -255,6 +255,7 @@ namespace ignite
         if (m_RenderGraphPool.BeginFrame())
         {
             m_CompositeBindingSetCache.clear();
+            m_OverlayCompositeBindingSetCache.clear();
             m_FXAABindingSetCache.clear();
             BindingCache::Clear();
         }
@@ -290,11 +291,13 @@ namespace ignite
         m_SelectAnimatedPSOCache.clear();
         m_EnvironmentPSOCache.clear();
         m_CompositePSOCache.clear();
+        m_OverlayCompositePSOCache.clear();
         m_TAAResolvePSOCache.clear();
         m_FXAAPSOCache.clear();
         m_ObjectIdResolvePSOCache.clear();
         m_DebugGridPSOCache.clear();
         m_CompositeBindingSetCache.clear();
+        m_OverlayCompositeBindingSetCache.clear();
         m_DebugGridBindingSetCache.clear();
         m_FXAABindingSetCache.clear();
         if (m_GizmoRenderer)
@@ -584,16 +587,18 @@ namespace ignite
                 if (registry->get<CircleCollider2DComponent>(e).editBounds) return true;
             return false;
         };
+        const bool wantsEntityNames = !isGameCamera && ((drawDebug && !isPlayMode && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames);
+        const bool wantsBTLabels = !isGameCamera && sceneRenderSettings.showBTLabels;
+        const bool wantsGizmoOverlayText = drawDebug && !isPlayMode && m_GizmoOverlayInfo.active;
         if (!isPlayMode)
         {
-            const bool wantsEntityNames = (drawDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
             const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty()
                 || m_DebugRenderer.GetLineCount() > 0 || m_DebugRenderer.GetTextCount() > 0;
             const bool hasArrowsOrDecals = drawDebug
                 && (!registry->view<ArrowComponent>().empty() || !registry->view<DecalComponent>().empty());
             if ((drawDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider
-                || sceneRenderSettings.showGIProbes || HasSelectedGIEntity() || m_GizmoOverlayInfo.active || hasEditableCollider()))
-                || wantsEntityNames || hasQueuedDebug || hasArrowsOrDecals)
+                || sceneRenderSettings.showGIProbes || HasSelectedGIEntity() || hasEditableCollider()))
+                || hasQueuedDebug || hasArrowsOrDecals)
             {
                 plan.requiresDebugOverlay = true;
             }
@@ -620,8 +625,8 @@ namespace ignite
             }
         }
 
-        // 10. Gizmo & Post processing requirements
-        plan.requiresGizmo = !isGameCamera && !m_GizmoDrawList.Empty();
+        // 10. Gizmo & Post processing requirements (native-res gizmoRT hosts 3D gizmos + projected overlay/entity/BT text)
+        plan.requiresGizmo = !isGameCamera && (!m_GizmoDrawList.Empty() || wantsGizmoOverlayText || wantsEntityNames || wantsBTLabels);
         plan.requiresBloom = postProcessing.enableBloom && sceneRenderSettings.enableBloom;
         plan.requiresSSAO = postProcessing.enableSSAO;
 
@@ -802,7 +807,13 @@ namespace ignite
             }
             if (plan.requiresGizmo)
             {
+                const bool hadGizmoRT = target->gizmoRT != nullptr;
                 EnsureGizmoRT(target, baseWidth, baseHeight);
+                if (!hadGizmoRT && target->gizmoRT)
+                {
+                    m_CompositeBindingSetCache.clear();
+                    m_OverlayCompositeBindingSetCache.clear();
+                }
             }
             if (desiredSampleCount > 1 && plan.requiresObjectId)
             {
@@ -1157,7 +1168,7 @@ namespace ignite
                     {
                         target->gizmoRT->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
                         target->gizmoRT->SetClearDepthAttachment(1.0f, 0);
-                        if (plan.requiresGizmo || target->previousPlan.requiresGizmo)
+                        if (!plan.requiresGizmo && target->previousPlan.requiresGizmo)
                         {
                             target->gizmoRT->BeginRendering(c, true, target->gizmoRT->HasDepthAttachment());
                             target->gizmoRT->EndRendering(c);
@@ -1926,8 +1937,8 @@ namespace ignite
                 }
             }
 
-            // 15. Gizmo Pass
-            if (plan.requiresGizmo && m_GizmoRenderer && target->gizmoRT)
+            // 15. Gizmo Pass (3D gizmos + native-resolution FreeType overlay text)
+            if (plan.requiresGizmo && target->gizmoRT)
             {
                 m_RenderGraph.AddPass("GizmoPass", RGPassType::Graphics,
                     [&](RGPassBuilder &b)
@@ -1938,48 +1949,53 @@ namespace ignite
                         if (gizmoDepthH.IsValid())
                             b.WriteDepth(gizmoDepthH);
                     },
-                    [&](nri::CommandBuffer *c, const RGPassResources &)
+                    [&, camera, target, frameContext](nri::CommandBuffer *c, const RGPassResources &)
                     {
                         IGN_PROFILE_SCOPE("SceneRenderer::GizmoPass");
-                        Ref<Texture> gizmoSceneDepth = (target->sceneRT && target->sceneRT->GetDepthAttachment() && target->msaaSampleCount == 1)
-                            ? target->sceneRT->GetDepthAttachment()
-                            : Renderer::GetWhiteTexture();
+                        RenderTarget *gizmoFb = target->gizmoRT->GetFramebuffer();
+                        if (gizmoFb)
+                        {
+                            gizmoFb->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
+                            gizmoFb->SetClearDepthAttachment(1.0f, 0);
+                            gizmoFb->BeginRendering(c, true, gizmoFb->HasDepthAttachment());
+                            gizmoFb->EndRendering(c);
+                        }
 
-                        m_GizmoRenderer->Render(
-                            c,
-                            target->gizmoRT->GetFramebuffer(),
-                            camera,
-                            m_GizmoDrawList,
-                            gizmoSceneDepth,
-                            &m_SceneGPUData,
-                            &m_FramePacket.pointLights,
-                            &m_FramePacket.spotLights,
-                            &m_GIGPUData);
+                        if (m_GizmoRenderer && !m_GizmoDrawList.Empty())
+                        {
+                            Ref<Texture> gizmoSceneDepth = (target->sceneRT && target->sceneRT->GetDepthAttachment() && target->msaaSampleCount == 1)
+                                ? target->sceneRT->GetDepthAttachment()
+                                : Renderer::GetWhiteTexture();
 
+                            m_GizmoRenderer->Render(
+                                c,
+                                gizmoFb,
+                                camera,
+                                m_GizmoDrawList,
+                                gizmoSceneDepth,
+                                &m_SceneGPUData,
+                                &m_FramePacket.pointLights,
+                                &m_FramePacket.spotLights,
+                                &m_GIGPUData);
+                        }
+
+                        RenderGizmoOverlayText(c, camera, target, gizmoFb, frameContext);
                         rgState.gizmoTexture = target->gizmoRT->GetColorAttachment(0);
                     });
             }
 
             // 16. Composite + AA Present
-            auto addCompositeInputReads = [&](RGPassBuilder &b)
+            auto addSceneOnlyCompositeReads = [&](RGPassBuilder &b)
             {
                 b.ReadTexture(resolvedSceneColorH, nri::StageBits::FRAGMENT_SHADER);
-                if (widgetColorH.IsValid())
-                    b.ReadTexture(widgetColorH, nri::StageBits::FRAGMENT_SHADER);
-                if (edgeOutH.IsValid())
-                    b.ReadTexture(edgeOutH, nri::StageBits::FRAGMENT_SHADER);
                 if (bloomOutH.IsValid())
                     b.ReadTexture(bloomOutH, nri::StageBits::FRAGMENT_SHADER);
                 if (ssaoOutH.IsValid())
                     b.ReadTexture(ssaoOutH, nri::StageBits::FRAGMENT_SHADER);
                 if (!msaaActive && sceneDepthH.IsValid())
                     b.ReadDepthTexture(sceneDepthH, nri::StageBits::FRAGMENT_SHADER);
-                if (debugColorH.IsValid())
-                    b.ReadTexture(debugColorH, nri::StageBits::FRAGMENT_SHADER);
                 if (resolvedOrSceneObjectIdH.IsValid())
                     b.ReadTexture(resolvedOrSceneObjectIdH, nri::StageBits::FRAGMENT_SHADER);
-                if (plan.requiresGizmo && gizmoColorH.IsValid())
-                    b.ReadTexture(gizmoColorH, nri::StageBits::FRAGMENT_SHADER);
                 if (autoExpOutH.IsValid())
                     b.ReadTexture(autoExpOutH, nri::StageBits::FRAGMENT_SHADER);
                 if (vfogOutH.IsValid())
@@ -1988,7 +2004,27 @@ namespace ignite
                     b.ReadTexture(vcloudOutH, nri::StageBits::FRAGMENT_SHADER);
             };
 
+            auto addOverlayReads = [&](RGPassBuilder &b)
+            {
+                if (widgetColorH.IsValid())
+                    b.ReadTexture(widgetColorH, nri::StageBits::FRAGMENT_SHADER);
+                if (edgeOutH.IsValid())
+                    b.ReadTexture(edgeOutH, nri::StageBits::FRAGMENT_SHADER);
+                if (debugColorH.IsValid())
+                    b.ReadTexture(debugColorH, nri::StageBits::FRAGMENT_SHADER);
+                if (plan.requiresGizmo && gizmoColorH.IsValid())
+                    b.ReadTexture(gizmoColorH, nri::StageBits::FRAGMENT_SHADER);
+            };
+
+            auto addCompositeInputReads = [&](RGPassBuilder &b)
+            {
+                addSceneOnlyCompositeReads(b);
+                addOverlayReads(b);
+            };
+
             const bool enableOutline = !isGameCamera && edgeOutH.IsValid();
+            const bool hasGizmoOverlay = plan.requiresGizmo && gizmoColorH.IsValid();
+            const bool hasAnyOverlays = hasUI || hasDebug || enableOutline || hasGizmoOverlay;
 
             if (sceneRenderSettings.sampleMethod == SampleMethod::FXAA && !fsr3Active)
             {
@@ -2004,37 +2040,84 @@ namespace ignite
                     [&](RGPassBuilder &b)
                     {
                         b.SetGPUTimerZone("CompositePass");
-                        addCompositeInputReads(b);
+                        addSceneOnlyCompositeReads(b);
                         b.WriteColor(fxaaLdrH);
                     },
-                    [&, cameraLens, postProcessing, msaaActive, enableOutline, hasUI, hasDebug, sceneColorOverridden, resolvedSceneColorH](nri::CommandBuffer *c, const RGPassResources &res)
+                    [&, cameraLens, postProcessing, msaaActive, sceneColorOverridden, resolvedSceneColorH](nri::CommandBuffer *c, const RGPassResources &res)
                     {
                         IGN_PROFILE_SCOPE("SceneRenderer::CompositePass");
                         Ref<RenderTarget> transientLdrRT = m_RenderGraphPool.AcquireTransientRenderTarget(res.GetTexture(fxaaLdrH), nullptr, "[RG] FXAA PostProcess RT");
                         Ref<Texture> sceneOverride = sceneColorOverridden ? res.GetTexture(resolvedSceneColorH) : nullptr;
-                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, transientLdrRT.get(), enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture, rgState.volumetricFogTexture, rgState.volumetricCloudTexture);
+                        // Output ONLY the tonemapped 3D scene before FXAA so UI, debug, outlines, and gizmo text are never blurred.
+                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, nullptr, rgState.bloomTexture, rgState.ssaoTexture, nullptr, msaaActive, transientLdrRT.get(), false, false, false, sceneOverride, rgState.autoExposureTexture, rgState.volumetricFogTexture, rgState.volumetricCloudTexture);
                     });
 
-                m_RenderGraph.AddPass("FXAAPass", RGPassType::Graphics,
-                    [&](RGPassBuilder &b)
-                    {
-                        b.ReadTexture(fxaaLdrH, nri::StageBits::FRAGMENT_SHADER);
-                        if (finalOutH.IsValid())
-                            b.WriteColor(finalOutH);
-                        if (mirrorOutH.IsValid())
-                            b.WriteColor(mirrorOutH);
-                        b.HasSideEffects();
-                    },
-                    [&, finalCompositeFB, mirrorOutH](nri::CommandBuffer *c, const RGPassResources &res)
-                    {
-                        IGN_PROFILE_SCOPE("SceneRenderer::FXAAPass");
-                        Ref<Texture> ldrInput = res.GetTexture(fxaaLdrH);
-                        FXAAPass(c, finalCompositeFB, ldrInput);
-                        if (mirrorOutH.IsValid())
+                if (!hasAnyOverlays)
+                {
+                    m_RenderGraph.AddPass("FXAAPass", RGPassType::Graphics,
+                        [&](RGPassBuilder &b)
                         {
-                            FXAAPass(c, target->compositeRT->GetFramebuffer(), ldrInput);
-                        }
-                    });
+                            b.ReadTexture(fxaaLdrH, nri::StageBits::FRAGMENT_SHADER);
+                            if (finalOutH.IsValid())
+                                b.WriteColor(finalOutH);
+                            if (mirrorOutH.IsValid())
+                                b.WriteColor(mirrorOutH);
+                            b.HasSideEffects();
+                        },
+                        [&, finalCompositeFB, mirrorOutH](nri::CommandBuffer *c, const RGPassResources &res)
+                        {
+                            IGN_PROFILE_SCOPE("SceneRenderer::FXAAPass");
+                            Ref<Texture> ldrInput = res.GetTexture(fxaaLdrH);
+                            FXAAPass(c, finalCompositeFB, ldrInput);
+                            if (mirrorOutH.IsValid())
+                            {
+                                FXAAPass(c, target->compositeRT->GetFramebuffer(), ldrInput);
+                            }
+                        });
+                }
+                else
+                {
+                    RGTextureHandle fxaaOutH = m_RenderGraph.CreateTexture("FXAA.LDROutput", fxaaLdrDesc);
+
+                    m_RenderGraph.AddPass("FXAAPass", RGPassType::Graphics,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.ReadTexture(fxaaLdrH, nri::StageBits::FRAGMENT_SHADER);
+                            b.WriteColor(fxaaOutH);
+                        },
+                        [&, fxaaLdrH, fxaaOutH](nri::CommandBuffer *c, const RGPassResources &res)
+                        {
+                            IGN_PROFILE_SCOPE("SceneRenderer::FXAAPass");
+                            Ref<Texture> ldrInput = res.GetTexture(fxaaLdrH);
+                            Ref<RenderTarget> transientFxaaOutRT = m_RenderGraphPool.AcquireTransientRenderTarget(res.GetTexture(fxaaOutH), nullptr, "[RG] FXAA Output RT");
+                            FXAAPass(c, transientFxaaOutRT.get(), ldrInput);
+                        });
+
+                    m_RenderGraph.AddPass("OverlayCompositePass", RGPassType::Graphics,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.SetGPUTimerZone("OverlayCompositePass");
+                            b.ReadTexture(fxaaOutH, nri::StageBits::FRAGMENT_SHADER);
+                            addOverlayReads(b);
+                            if (finalOutH.IsValid())
+                                b.WriteColor(finalOutH);
+                            if (mirrorOutH.IsValid())
+                                b.WriteColor(mirrorOutH);
+                            b.HasSideEffects();
+                        },
+                        [&, target, finalCompositeFB, mirrorOutH, fxaaOutH, hasDebug, hasUI, enableOutline, hasGizmoOverlay](nri::CommandBuffer *c, const RGPassResources &res)
+                        {
+                            IGN_PROFILE_SCOPE("SceneRenderer::OverlayCompositePass");
+                            Ref<Texture> baseTex = res.GetTexture(fxaaOutH);
+                            Ref<Texture> uiTex = target->widgetRT ? target->widgetRT->GetColorAttachment(0) : nullptr;
+                            Ref<Texture> dbgTex = target->debugRT ? target->debugRT->GetColorAttachment(0) : nullptr;
+                            OverlayCompositePass(c, target, finalCompositeFB, baseTex, uiTex, rgState.edgeTexture, dbgTex, rgState.gizmoTexture, hasDebug, hasUI, enableOutline, hasGizmoOverlay);
+                            if (mirrorOutH.IsValid())
+                            {
+                                OverlayCompositePass(c, target, target->compositeRT->GetFramebuffer(), baseTex, uiTex, rgState.edgeTexture, dbgTex, rgState.gizmoTexture, hasDebug, hasUI, enableOutline, hasGizmoOverlay);
+                            }
+                        });
+                }
             }
             else
             {
@@ -3004,6 +3087,35 @@ namespace ignite
         state.mouseY = mouseY;
         state.hovered = hovered;
         state.useOverride = true;
+    }
+
+    void SceneRenderer::SetCameraDpiScale(ICamera *camera, float dpiScale)
+    {
+        const float clamped = glm::clamp(dpiScale, 0.5f, 4.0f);
+        if (!camera)
+        {
+            SetViewportDpiScale(clamped);
+            return;
+        }
+        auto it = m_RenderTargets.find(camera);
+        if (it != m_RenderTargets.end() && it->second)
+        {
+            it->second->dpiScale = clamped;
+            it->second->hasDpiScaleOverride = true;
+        }
+    }
+
+    float SceneRenderer::GetCameraDpiScale(ICamera *camera) const
+    {
+        if (camera)
+        {
+            auto it = m_RenderTargets.find(camera);
+            if (it != m_RenderTargets.end() && it->second && it->second->hasDpiScaleOverride)
+            {
+                return glm::clamp(it->second->dpiScale, 0.5f, 4.0f);
+            }
+        }
+        return glm::clamp(m_ViewportDpiScale, 0.5f, 4.0f);
     }
 
     void SceneRenderer::SetEditorWidgetMousePosition(uint32_t mouseX, uint32_t mouseY, bool hovered)
