@@ -6,7 +6,7 @@
 
 namespace ignite
 {
-    void SceneRenderer::UIPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext)
+    void SceneRenderer::UIPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext, bool drawDebug)
     {
         IGN_PROFILE_FUNCTION();
         (void)frameContext;
@@ -57,20 +57,9 @@ namespace ignite
             }
             else
             {
-                // Fallback to legacy Editor/Gameplay mouse state
-                bool isGameCamera = false;
-                if (m_Scene)
-                {
-                    if (Entity primaryCamera = m_Scene->GetPrimaryCamera())
-                    {
-                        const auto &cc = primaryCamera.GetComponent<CameraComponent>();
-                        if (camera == &cc.camera)
-                        {
-                            isGameCamera = true;
-                        }
-                    }
-                }
-
+                // Non-debug views (including EditorHostLayer's m_EditorPlayCamera) are gameplay views
+                // and must always consume gameplay widget pointer state rather than editor viewport mouse.
+                const bool isGameCamera = !drawDebug;
                 useOverride = isGameCamera ? m_UseGameplayWidgetMouseOverride : m_UseEditorWidgetMouseOverride;
                 if (useOverride)
                 {

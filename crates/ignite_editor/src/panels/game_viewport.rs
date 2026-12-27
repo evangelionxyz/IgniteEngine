@@ -16,6 +16,7 @@ use crate::engine::EngineBridge;
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{segmented_pill, ui_badge};
 use crate::ui::icons::Icon;
+use crate::ui::mouse_capture::{self, CursorCaptureState};
 use crate::ui::overlay::OverlayState;
 use crate::ui::popover::{
     PopoverPlacement, TriggerBoundsMap, get_trigger_bounds, new_trigger_bounds_map, ui_combo_box,
@@ -90,6 +91,9 @@ pub struct GameViewportPanel {
     shared_surface: Option<WindowsSharedSurface>,
     on_focus_game: Option<Rc<dyn Fn(&mut Window, &mut gpui::App)>>,
     pub is_gameplay_focused: bool,
+    capture: RefCell<CursorCaptureState>,
+    rmb_held: Cell<bool>,
+    is_cursor_captured: Cell<bool>,
 }
 
 impl GameViewportPanel {
@@ -112,6 +116,44 @@ impl GameViewportPanel {
             shared_surface: None,
             on_focus_game: None,
             is_gameplay_focused: false,
+            capture: RefCell::new(CursorCaptureState::default()),
+            rmb_held: Cell::new(false),
+            is_cursor_captured: Cell::new(false),
+        }
+    }
+
+    /// Releases any active OS cursor clip/hide capture and RMB look state.
+    pub fn release_capture(&self) {
+        self.rmb_held.set(false);
+        self.capture.borrow_mut().end();
+        self.is_cursor_captured.set(false);
+    }
+
+    /// Polls relative mouse deltas while cursor capture is active (RMB orbit or Disabled/Captured mode).
+    pub fn poll_game_capture(&self, window_focused: bool, gameplay_focused: bool) {
+        if self.rmb_held.get() && mouse_capture::is_vk_down(0x02) == Some(false) {
+            self.rmb_held.set(false);
+            let _ = self.engine.borrow().game_viewport_inject_mouse_button(3, false, 0.0, 0.0);
+        }
+
+        let effective_mode = self.engine.borrow().input_get_cursor_mode();
+        let wants_capture = window_focused
+            && gameplay_focused
+            && (effective_mode == 2 || effective_mode == 3 || self.rmb_held.get());
+
+        if wants_capture {
+            let mut cap = self.capture.borrow_mut();
+            if !cap.is_active() {
+                if let Some((sx, sy)) = mouse_capture::get_cursor_pos() {
+                    cap.begin(sx, sy);
+                }
+            } else if let Some((dx, dy)) = cap.poll_delta() {
+                self.engine.borrow().game_viewport_inject_mouse_delta(dx, dy);
+            }
+            self.is_cursor_captured.set(cap.is_active());
+        } else {
+            self.capture.borrow_mut().end();
+            self.is_cursor_captured.set(false);
         }
     }
 
@@ -329,7 +371,12 @@ impl GameViewportPanel {
                                     .child(camera_label),
                             )
                             .when(gameplay_focused, |d| {
-                                d.child(ui_badge("Input Focused (ESC to release)", Some(STATUS_SUCCESS)))
+                                let label = if self.is_cursor_captured.get() {
+                                    "Cursor Captured (ESC / Shift+F1)"
+                                } else {
+                                    "Input Focused (ESC / Shift+F1)"
+                                };
+                                d.child(ui_badge(label, Some(STATUS_SUCCESS)))
                             }),
                     )
                     .child(
@@ -421,11 +468,15 @@ impl GameViewportPanel {
                         cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             window.focus(&this.focus_handle, cx);
-                            if let Some(cb) = &this.on_focus_game {
-                                cb(window, cx);
-                            }
                             let b = *this.surface_bounds.borrow();
                             let (px_x, px_y) = Self::local_coords(&b, ev.position, window.scale_factor());
+                            let over_ui = !this.is_cursor_captured.get()
+                                && this.engine.borrow().game_viewport_is_mouse_over_ui(px_x, px_y);
+                            if !over_ui {
+                                if let Some(cb) = &this.on_focus_game {
+                                    cb(window, cx);
+                                }
+                            }
                             this.engine.borrow().game_viewport_inject_mouse_move(px_x, px_y, true);
                             let _ = this.engine.borrow().game_viewport_inject_mouse_button(1, true, px_x, px_y);
                             cx.notify();
@@ -448,19 +499,32 @@ impl GameViewportPanel {
                             if let Some(cb) = &this.on_focus_game {
                                 cb(window, cx);
                             }
+                            this.rmb_held.set(true);
                             let b = *this.surface_bounds.borrow();
                             let (px_x, px_y) = Self::local_coords(&b, ev.position, window.scale_factor());
                             this.engine.borrow().game_viewport_inject_mouse_move(px_x, px_y, true);
                             let _ = this.engine.borrow().game_viewport_inject_mouse_button(3, true, px_x, px_y);
+                            if this.engine.borrow().scene_state() != crate::engine::SceneState::Edit {
+                                if let Some((sx, sy)) = mouse_capture::get_cursor_pos() {
+                                    this.capture.borrow_mut().begin(sx, sy);
+                                    this.is_cursor_captured.set(true);
+                                }
+                            }
                             cx.notify();
                         }),
                     )
                     .on_mouse_up(
                         MouseButton::Right,
                         cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                            this.rmb_held.set(false);
                             let b = *this.surface_bounds.borrow();
                             let (px_x, px_y) = Self::local_coords(&b, ev.position, window.scale_factor());
                             let _ = this.engine.borrow().game_viewport_inject_mouse_button(3, false, px_x, px_y);
+                            let mode = this.engine.borrow().input_get_cursor_mode();
+                            if mode == 0 || mode == 1 {
+                                this.capture.borrow_mut().end();
+                                this.is_cursor_captured.set(false);
+                            }
                             cx.notify();
                         }),
                     )

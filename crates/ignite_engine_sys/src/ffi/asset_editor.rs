@@ -70,4 +70,56 @@ unsafe extern "C" {
         out_width: *mut c_int,
         out_height: *mut c_int,
     ) -> c_int;
+
+    /// Sets whether a hosted asset editor preview is currently visible and should render.
+    pub fn Ignite_AssetEditor_SetActive(handle: u64, active: bool);
+
+    /// Opens the isolated RmlUi Live Studio preview session.
+    pub fn Ignite_UIStudio_Open() -> bool;
+
+    /// Closes the isolated RmlUi Live Studio preview session.
+    pub fn Ignite_UIStudio_Close();
+
+    /// Sets whether the RmlUi Live Studio preview is visible and should render.
+    pub fn Ignite_UIStudio_SetActive(active: bool);
+
+    /// Updates in-memory HTML/RML and CSS/RCSS sources for the live studio preview.
+    pub fn Ignite_UIStudio_SetSources(
+        rml: *const c_char,
+        rcss: *const c_char,
+        base_dir: *const c_char,
+        doc_path: *const c_char,
+    );
+
+    /// Applies resolution/DPI/scale/backdrop/debugger settings JSON to the studio preview.
+    pub fn Ignite_UIStudio_SetSettingsJson(json_str: *const c_char);
+
+    /// Retrieves the shared surface info for the studio preview (aux surface id = 2).
+    pub fn Ignite_UIStudio_GetSharedSurfaceInfo(out_info: *mut IgniteSharedSurfaceInfo) -> bool;
+
+    /// Forwards hover/move pointer coordinates into the studio preview.
+    pub fn Ignite_UIStudio_InjectMouseMove(x: f32, y: f32, hovered: bool);
+
+    /// Forwards a mouse button event into the studio preview.
+    pub fn Ignite_UIStudio_InjectMouseButton(
+        rml_btn: c_int,
+        is_down: bool,
+        x: f32,
+        y: f32,
+    ) -> bool;
+
+    /// Forwards mouse wheel deltas into the studio preview.
+    pub fn Ignite_UIStudio_InjectMouseWheel(dx: f32, dy: f32) -> bool;
+
+    /// Picks the RmlUi element under `(x, y)` in preview pixels and returns JSON details.
+    pub fn Ignite_UIStudio_PickElementJson(x: f32, y: f32) -> *const c_char;
+
+    /// Returns the studio preview DOM tree as JSON.
+    pub fn Ignite_UIStudio_GetDomTreeJson() -> *const c_char;
+
+    /// Returns reload diagnostics from the studio preview as JSON.
+    pub fn Ignite_UIStudio_GetDiagnosticsJson() -> *const c_char;
+
+    /// Clears captured studio diagnostics.
+    pub fn Ignite_UIStudio_ClearDiagnostics();
 }

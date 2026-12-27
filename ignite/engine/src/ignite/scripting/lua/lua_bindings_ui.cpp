@@ -5,6 +5,12 @@
 
 #include "ignite/core/input/input_system.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
+#include "ignite/scripting/lua/lua_engine.hpp"
+
+#include <RmlUi/Core/Variant.h>
+
+#include <unordered_map>
+#include <vector>
 
 extern "C"
 {
@@ -16,6 +22,26 @@ namespace ignite::lua
 {
     namespace
     {
+        struct LuaUiEventRef
+        {
+            lua_State *state = nullptr;
+            int ref = LUA_NOREF;
+        };
+
+        std::unordered_map<std::string, LuaUiEventRef> s_LuaUiEventRefs;
+
+        void ReleaseUiEventRef(const std::string &key)
+        {
+            auto it = s_LuaUiEventRefs.find(key);
+            if (it == s_LuaUiEventRefs.end())
+                return;
+            if (it->second.state && LuaEngine::IsInitialized() && LuaEngine::GetState() == it->second.state && it->second.ref != LUA_NOREF)
+            {
+                luaL_unref(it->second.state, LUA_REGISTRYINDEX, it->second.ref);
+            }
+            s_LuaUiEventRefs.erase(it);
+        }
+
         int LuaUIIsMouseOverUI(lua_State *state)
         {
             const glm::vec2 pos = InputSystem::GetGameplayMousePosition();
@@ -63,6 +89,173 @@ namespace ignite::lua
             GameUISystem::SetHotReloadEnabled(lua_toboolean(state, 1) != 0);
             return 0;
         }
+
+        int LuaUIIsTextInputFocused(lua_State *state)
+        {
+            lua_pushboolean(state, GameUISystem::IsTextInputFocused());
+            return 1;
+        }
+
+        int LuaUICreateModel(lua_State *state)
+        {
+            const char *name = luaL_checkstring(state, 1);
+            lua_pushboolean(state, GameUISystem::CreateDataModel(name));
+            return 1;
+        }
+
+        int LuaUIRemoveModel(lua_State *state)
+        {
+            const char *name = luaL_checkstring(state, 1);
+            const std::string prefix = std::string(name) + "::";
+            std::vector<std::string> toErase;
+            for (const auto &[k, _] : s_LuaUiEventRefs)
+            {
+                if (k.rfind(prefix, 0) == 0)
+                    toErase.push_back(k);
+            }
+            for (const std::string &k : toErase)
+                ReleaseUiEventRef(k);
+            GameUISystem::RemoveDataModel(name);
+            return 0;
+        }
+
+        int LuaUISetValue(lua_State *state)
+        {
+            const char *model = luaL_checkstring(state, 1);
+            const char *key = luaL_checkstring(state, 2);
+            const int t = lua_type(state, 3);
+            if (t == LUA_TBOOLEAN)
+            {
+                GameUISystem::SetDataModelBool(model, key, lua_toboolean(state, 3) != 0);
+            }
+            else if (t == LUA_TNUMBER)
+            {
+                if (lua_isinteger(state, 3))
+                    GameUISystem::SetDataModelInt(model, key, static_cast<int64_t>(lua_tointeger(state, 3)));
+                else
+                    GameUISystem::SetDataModelFloat(model, key, static_cast<double>(lua_tonumber(state, 3)));
+            }
+            else if (t == LUA_TSTRING)
+            {
+                size_t len = 0;
+                const char *str = lua_tolstring(state, 3, &len);
+                GameUISystem::SetDataModelString(model, key, std::string(str, len));
+            }
+            return 0;
+        }
+
+        int LuaUIGetValue(lua_State *state)
+        {
+            const char *model = luaL_checkstring(state, 1);
+            const char *key = luaL_checkstring(state, 2);
+            Rml::Variant val;
+            if (!GameUISystem::GetDataModelVariant(model, key, val))
+            {
+                lua_pushnil(state);
+                return 1;
+            }
+            switch (val.GetType())
+            {
+            case Rml::Variant::BOOL:
+                lua_pushboolean(state, val.Get<bool>() ? 1 : 0);
+                return 1;
+            case Rml::Variant::INT:
+                lua_pushinteger(state, val.Get<int>());
+                return 1;
+            case Rml::Variant::INT64:
+                lua_pushinteger(state, static_cast<lua_Integer>(val.Get<int64_t>()));
+                return 1;
+            case Rml::Variant::FLOAT:
+            case Rml::Variant::DOUBLE:
+                lua_pushnumber(state, val.Get<double>());
+                return 1;
+            case Rml::Variant::STRING:
+            {
+                const Rml::String s = val.Get<Rml::String>();
+                lua_pushlstring(state, s.data(), s.size());
+                return 1;
+            }
+            default:
+                lua_pushnil(state);
+                return 1;
+            }
+        }
+
+        int LuaUISetList(lua_State *state)
+        {
+            const char *model = luaL_checkstring(state, 1);
+            const char *key = luaL_checkstring(state, 2);
+            luaL_checktype(state, 3, LUA_TTABLE);
+            std::vector<std::string> items;
+            const lua_Integer n = luaL_len(state, 3);
+            items.reserve(static_cast<size_t>(std::max<lua_Integer>(0, n)));
+            for (lua_Integer i = 1; i <= n; ++i)
+            {
+                lua_geti(state, 3, i);
+                if (lua_isstring(state, -1))
+                {
+                    size_t len = 0;
+                    const char *s = lua_tolstring(state, -1, &len);
+                    items.emplace_back(s, len);
+                }
+                lua_pop(state, 1);
+            }
+            GameUISystem::SetDataModelStringList(model, key, items);
+            return 0;
+        }
+
+        int LuaUIOnEvent(lua_State *state)
+        {
+            const char *model = luaL_checkstring(state, 1);
+            const char *eventName = luaL_checkstring(state, 2);
+            luaL_checktype(state, 3, LUA_TFUNCTION);
+
+            const std::string refKey = std::string(model) + "::" + std::string(eventName);
+            ReleaseUiEventRef(refKey);
+
+            lua_pushvalue(state, 3);
+            const int ref = luaL_ref(state, LUA_REGISTRYINDEX);
+            s_LuaUiEventRefs[refKey] = LuaUiEventRef{ state, ref };
+
+            GameUISystem::SetDataModelEventCallback(
+                model,
+                eventName,
+                [refKey](const std::vector<std::string> &args)
+                {
+                    auto it = s_LuaUiEventRefs.find(refKey);
+                    if (it == s_LuaUiEventRefs.end() || !it->second.state || !LuaEngine::IsInitialized() || LuaEngine::GetState() != it->second.state)
+                        return;
+                    lua_State *L = it->second.state;
+                    lua_rawgeti(L, LUA_REGISTRYINDEX, it->second.ref);
+                    if (!lua_isfunction(L, -1))
+                    {
+                        lua_pop(L, 1);
+                        return;
+                    }
+                    lua_createtable(L, static_cast<int>(args.size()), 0);
+                    for (size_t i = 0; i < args.size(); ++i)
+                    {
+                        lua_pushlstring(L, args[i].data(), args[i].size());
+                        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+                    }
+                    if (lua_pcall(L, 1, 0, 0) != LUA_OK)
+                    {
+                        LOG_ERROR("[Lua UI Event] Error in '{}': {}", refKey, lua_tostring(L, -1));
+                        lua_pop(L, 1);
+                    }
+                });
+            return 0;
+        }
+    }
+
+    void ClearUIEventRefs()
+    {
+        std::vector<std::string> keys;
+        keys.reserve(s_LuaUiEventRefs.size());
+        for (const auto &[k, _] : s_LuaUiEventRefs)
+            keys.push_back(k);
+        for (const std::string &k : keys)
+            ReleaseUiEventRef(k);
     }
 
     void RegisterUIBindings(lua_State *state, Scene *scene)
@@ -80,6 +273,13 @@ namespace ignite::lua
         lua_pushcfunction(state, LuaUIToggleDebugger); lua_setfield(state, -2, "ToggleDebugger");
         lua_pushcfunction(state, LuaUITriggerHotReload); lua_setfield(state, -2, "TriggerHotReload");
         lua_pushcfunction(state, LuaUISetHotReloadEnabled); lua_setfield(state, -2, "SetHotReloadEnabled");
+        lua_pushcfunction(state, LuaUIIsTextInputFocused); lua_setfield(state, -2, "IsTextInputFocused");
+        lua_pushcfunction(state, LuaUICreateModel); lua_setfield(state, -2, "CreateModel");
+        lua_pushcfunction(state, LuaUIRemoveModel); lua_setfield(state, -2, "RemoveModel");
+        lua_pushcfunction(state, LuaUISetValue); lua_setfield(state, -2, "SetValue");
+        lua_pushcfunction(state, LuaUIGetValue); lua_setfield(state, -2, "GetValue");
+        lua_pushcfunction(state, LuaUISetList); lua_setfield(state, -2, "SetList");
+        lua_pushcfunction(state, LuaUIOnEvent); lua_setfield(state, -2, "OnEvent");
         lua_setfield(state, -2, "UI");
     }
 }

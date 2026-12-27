@@ -4,6 +4,7 @@
 
 #include "game_ui_system.hpp"
 #include "rmlui_nri_backend.hpp"
+#include "ui_data_model.hpp"
 
 #include "ignite/asset/asset_manager.hpp"
 #include "ignite/core/application.hpp"
@@ -19,12 +20,17 @@
 #include <RmlUi/Core/Context.h>
 #include <RmlUi/Core/Core.h>
 #include <RmlUi/Core/Element.h>
+#include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/Input.h>
+#include <RmlUi/Core/StyleTypes.h>
+#include <RmlUi/Core/Variant.h>
 #include <RmlUi/Debugger.h>
 #include <RmlUi/Lua/Lua.h>
 #include <RmlUi_Platform_SDL.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <memory>
 #include <unordered_set>
 #include <vector>
@@ -79,16 +85,71 @@ namespace ignite
 
     namespace
     {
+        static UIDataModelManager s_DataModels;
+
         static bool IsRmlElementInteractive(Rml::Element *el)
         {
             if (!el)
                 return false;
 
-            const Rml::String &tag = el->GetTagName();
-            if (tag == "body" || tag == "#root")
+            if (const Rml::Property *pe = el->GetProperty(Rml::PropertyId::PointerEvents);
+                pe && pe->ToString() == "none")
+            {
                 return false;
+            }
 
-            return true;
+            for (Rml::Element *cur = el; cur != nullptr; cur = cur->GetParentNode())
+            {
+                const Rml::String &tag = cur->GetTagName();
+                if (tag == "body" || tag == "html" || tag == "rml" || tag == "#root" || tag == "#document")
+                    break;
+
+                if (const Rml::Property *pe = cur->GetProperty(Rml::PropertyId::PointerEvents);
+                    pe && pe->ToString() == "none")
+                {
+                    return false;
+                }
+
+                if (tag == "button" || tag == "input" || tag == "select" || tag == "textarea" ||
+                    tag == "a" || tag == "option" || tag == "tab" || tag == "scrollbar" ||
+                    tag == "slider" || tag == "progress" || tag == "dataselect" || tag == "handle")
+                {
+                    return true;
+                }
+
+                if (const Rml::Property *curProp = cur->GetProperty(Rml::PropertyId::Cursor))
+                {
+                    const Rml::String cursor = curProp->ToString();
+                    if (cursor == "pointer" || cursor == "text")
+                        return true;
+                }
+
+                if (cur->HasAttribute("onclick") || cur->HasAttribute("data-event-click") || cur->HasAttribute("data-event-mousedown"))
+                    return true;
+
+                if (cur->GetId().find("rml-debugger") != Rml::String::npos)
+                    return true;
+
+                if (Rml::ElementDocument *doc = cur->GetOwnerDocument())
+                {
+                    if (doc->GetTitle().find("Debugger") != Rml::String::npos)
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        static int ConvertSdlModToRml(uint16_t sdlMod)
+        {
+            int mods = 0;
+            if (sdlMod & SDL_KMOD_CTRL)  mods |= Rml::Input::KM_CTRL;
+            if (sdlMod & SDL_KMOD_SHIFT) mods |= Rml::Input::KM_SHIFT;
+            if (sdlMod & SDL_KMOD_ALT)   mods |= Rml::Input::KM_ALT;
+            if (sdlMod & SDL_KMOD_GUI)   mods |= Rml::Input::KM_META;
+            if (sdlMod & SDL_KMOD_CAPS)  mods |= Rml::Input::KM_CAPSLOCK;
+            if (sdlMod & SDL_KMOD_NUM)   mods |= Rml::Input::KM_NUMLOCK;
+            return mods;
         }
 
         static int GetCurrentRmlKeyModifiers()
@@ -205,6 +266,7 @@ namespace ignite
             std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
             s_GameUIData.primaryContext = nullptr;
             s_GameUIData.rmlLuaInitialized = false;
+            s_DataModels.ClearAll();
 
             if (s_GameUIData.rmlInitialized)
             {
@@ -336,6 +398,7 @@ namespace ignite
     {
         std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
         s_GameUIData.primaryContext = context;
+        s_DataModels.BindToContext(context);
     }
 
     void GameUISystem::OnContextDestroyed(Rml::Context *context)
@@ -349,6 +412,7 @@ namespace ignite
         }
         if (s_GameUIData.primaryContext == context)
         {
+            s_DataModels.UnbindContext(context);
             s_GameUIData.primaryContext = nullptr;
         }
     }
@@ -422,11 +486,182 @@ namespace ignite
             static_cast<int>(s_GameUIData.primaryMappedMouseY),
             mods);
 
-        if (down)
+        const bool overInteractive = IsRmlElementInteractive(s_GameUIData.primaryContext->GetHoverElement());
+        const bool propagated = down
+            ? s_GameUIData.primaryContext->ProcessMouseButtonDown(rmlButtonIndex, mods)
+            : s_GameUIData.primaryContext->ProcessMouseButtonUp(rmlButtonIndex, mods);
+        s_GameUIData.primaryContext->Update();
+        return (!propagated) || (overInteractive && rmlButtonIndex == 0);
+    }
+
+    bool GameUISystem::ProcessViewportMouseButton(int rmlButtonIndex, bool down, float viewportX, float viewportY)
+    {
+        if (!s_GameUIData.rmlInitialized || !s_GameUIData.primaryContext)
+            return false;
+
+        if (InputSystem::GetCursorMode() == CursorMode::Disabled)
+            return false;
+
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        if (!s_GameUIData.primaryContext)
+            return false;
+
+        float ctxX = viewportX;
+        float ctxY = viewportY;
+        MapViewportCoordsToPrimaryContext(viewportX, viewportY, ctxX, ctxY);
+        s_GameUIData.primaryPointerHovered = true;
+        s_GameUIData.primaryMappedMouseX = ctxX;
+        s_GameUIData.primaryMappedMouseY = ctxY;
+
+        const int mods = GetCurrentRmlKeyModifiers();
+        s_GameUIData.primaryContext->ProcessMouseMove(static_cast<int>(ctxX), static_cast<int>(ctxY), mods);
+        const bool overInteractive = IsRmlElementInteractive(s_GameUIData.primaryContext->GetHoverElement());
+        const bool propagated = down
+            ? s_GameUIData.primaryContext->ProcessMouseButtonDown(rmlButtonIndex, mods)
+            : s_GameUIData.primaryContext->ProcessMouseButtonUp(rmlButtonIndex, mods);
+        s_GameUIData.primaryContext->Update();
+        return (!propagated) || (overInteractive && rmlButtonIndex == 0);
+    }
+
+    bool GameUISystem::ProcessKeyEvent(int sdlKeycode, bool isDown, uint16_t sdlMod)
+    {
+        if (!s_GameUIData.rmlInitialized || !s_GameUIData.primaryContext)
+            return false;
+
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        if (!s_GameUIData.primaryContext)
+            return false;
+
+        const bool isNavKey = (sdlKeycode == SDLK_TAB || sdlKeycode == SDLK_UP || sdlKeycode == SDLK_DOWN ||
+            sdlKeycode == SDLK_LEFT || sdlKeycode == SDLK_RIGHT || sdlKeycode == SDLK_RETURN ||
+            sdlKeycode == SDLK_KP_ENTER || sdlKeycode == SDLK_ESCAPE || sdlKeycode == SDLK_BACKSPACE ||
+            sdlKeycode == SDLK_DELETE || sdlKeycode == SDLK_HOME || sdlKeycode == SDLK_END);
+
+        const bool textFocused = IsTextInputFocused();
+        if (!isNavKey && !textFocused)
+            return false;
+
+        const Rml::Input::KeyIdentifier rmlKey = RmlSDL::ConvertKey(sdlKeycode);
+        const int rmlMods = ConvertSdlModToRml(sdlMod);
+        bool consumed = false;
+        if (rmlKey != Rml::Input::KI_UNKNOWN)
         {
-            return !s_GameUIData.primaryContext->ProcessMouseButtonDown(rmlButtonIndex, mods);
+            const bool propagated = isDown
+                ? s_GameUIData.primaryContext->ProcessKeyDown(rmlKey, rmlMods)
+                : s_GameUIData.primaryContext->ProcessKeyUp(rmlKey, rmlMods);
+            consumed = !propagated;
         }
-        return !s_GameUIData.primaryContext->ProcessMouseButtonUp(rmlButtonIndex, mods);
+
+        if (isDown && textFocused && (sdlMod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0 &&
+            sdlKeycode >= 32 && sdlKeycode < 127)
+        {
+            char ch = static_cast<char>(sdlKeycode);
+            if ((sdlMod & SDL_KMOD_SHIFT) != 0 && ch >= 'a' && ch <= 'z')
+                ch = static_cast<char>(ch - 'a' + 'A');
+            s_GameUIData.primaryContext->ProcessTextInput(Rml::String(1, ch));
+            consumed = true;
+        }
+        return consumed;
+    }
+
+    bool GameUISystem::ProcessGamepadNav(int navAction)
+    {
+        if (!s_GameUIData.rmlInitialized || !s_GameUIData.primaryContext)
+            return false;
+
+        Rml::Input::KeyIdentifier key = Rml::Input::KI_UNKNOWN;
+        switch (navAction)
+        {
+        case 0: key = Rml::Input::KI_UP; break;
+        case 1: key = Rml::Input::KI_DOWN; break;
+        case 2: key = Rml::Input::KI_LEFT; break;
+        case 3: key = Rml::Input::KI_RIGHT; break;
+        case 4: key = Rml::Input::KI_RETURN; break;
+        case 5: key = Rml::Input::KI_ESCAPE; break;
+        default: return false;
+        }
+
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        if (!s_GameUIData.primaryContext)
+            return false;
+
+        const bool propagated = s_GameUIData.primaryContext->ProcessKeyDown(key, 0);
+        s_GameUIData.primaryContext->ProcessKeyUp(key, 0);
+        return !propagated;
+    }
+
+    bool GameUISystem::IsTextInputFocused()
+    {
+        if (!s_GameUIData.rmlInitialized || !s_GameUIData.primaryContext)
+            return false;
+
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        Rml::Element *focus = s_GameUIData.primaryContext ? s_GameUIData.primaryContext->GetFocusElement() : nullptr;
+        if (!focus)
+            return false;
+
+        const Rml::String &tag = focus->GetTagName();
+        return tag == "input" || tag == "textarea";
+    }
+
+    bool GameUISystem::CreateDataModel(const std::string &modelName)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        return s_DataModels.CreateModel(modelName, s_GameUIData.primaryContext);
+    }
+
+    void GameUISystem::RemoveDataModel(const std::string &modelName)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        s_DataModels.RemoveModel(modelName);
+    }
+
+    void GameUISystem::ClearAllDataModels()
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        s_DataModels.ClearAll();
+    }
+
+    void GameUISystem::SetDataModelString(const std::string &modelName, const std::string &key, const std::string &value)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        s_DataModels.SetString(modelName, key, value);
+    }
+
+    void GameUISystem::SetDataModelInt(const std::string &modelName, const std::string &key, int64_t value)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        s_DataModels.SetInt(modelName, key, value);
+    }
+
+    void GameUISystem::SetDataModelFloat(const std::string &modelName, const std::string &key, double value)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        s_DataModels.SetFloat(modelName, key, value);
+    }
+
+    void GameUISystem::SetDataModelBool(const std::string &modelName, const std::string &key, bool value)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        s_DataModels.SetBool(modelName, key, value);
+    }
+
+    void GameUISystem::SetDataModelStringList(const std::string &modelName, const std::string &key, const std::vector<std::string> &items)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        s_DataModels.SetStringList(modelName, key, items);
+    }
+
+    bool GameUISystem::GetDataModelVariant(const std::string &modelName, const std::string &key, Rml::Variant &outValue)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        return s_DataModels.GetVariant(modelName, key, outValue);
+    }
+
+    void GameUISystem::SetDataModelEventCallback(const std::string &modelName, const std::string &eventName, std::function<void(const std::vector<std::string> &)> callback)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        s_DataModels.SetEventCallback(modelName, eventName, std::move(callback));
     }
 
     bool GameUISystem::ProcessViewportMouseWheel(float wheelX, float wheelY)

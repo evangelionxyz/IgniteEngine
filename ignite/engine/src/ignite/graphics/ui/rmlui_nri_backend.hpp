@@ -159,6 +159,7 @@ namespace ignite
             uint32_t drawUniformIndex = 0;
             uint32_t texIndex = 0;
             uint32_t maskTexIndex = 0;
+            uint32_t flags = 0;
 
             // ClearLayer options
             bool clearColor = false;
@@ -207,7 +208,8 @@ namespace ignite
             uint32_t texIndex,
             uint32_t maskTexIndex = 0,
             bool scissorEnabled = false,
-            const Rml::Rectanglei &scissorRect = {});
+            const Rml::Rectanglei &scissorRect = {},
+            uint32_t flags = 0);
 
         void RenderBlurPass(
             float sigma,
@@ -251,6 +253,15 @@ namespace ignite
         std::unordered_map<Rml::TextureHandle, Ref<Texture>> m_Textures;
     };
 
+    struct RmlUiDiagnostic
+    {
+        uint64_t id = 0;
+        std::string level;
+        std::string message;
+        std::string file;
+        int line = 0;
+    };
+
     class IGN_API RmlUiSystemInterface final : public Rml::SystemInterface
     {
     public:
@@ -266,6 +277,10 @@ namespace ignite
         void ActivateKeyboard(Rml::Vector2f caret_position, float line_height) override;
         void DeactivateKeyboard() override;
         bool LogMessage(Rml::Log::Type type, const Rml::String &message) override;
+
+        static std::vector<RmlUiDiagnostic> GetDiagnostics(uint64_t sinceId = 0);
+        static uint64_t GetLatestDiagnosticId();
+        static void ClearDiagnostics();
 
     private:
         std::unique_ptr<SystemInterface_SDL> m_SdlSystem;

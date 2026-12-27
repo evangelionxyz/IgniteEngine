@@ -22,6 +22,7 @@ namespace ignite
 {
     class WidgetCanvas;
     class RenderTarget;
+    enum class WidgetScaleMode : uint8_t;
 
     class IGN_API WidgetRenderer
     {
@@ -51,6 +52,20 @@ namespace ignite
 
         static Ref<WidgetRenderer> Create(uint32_t width, uint32_t height);
         static void ClearCache();
+
+        static float ComputeEffectiveDpRatio(
+            WidgetScaleMode mode,
+            uint32_t viewportWidth,
+            uint32_t viewportHeight,
+            uint32_t refWidth,
+            uint32_t refHeight,
+            float dpiScale,
+            float matchWidthOrHeight,
+            float minUiScale,
+            float maxUiScale);
+
+        static std::string NormalizeHtmlToRml(const std::string &src);
+        static std::string ConvertCssPxToDp(const std::string &rcss, bool preserveOnePxBorders = true);
 
         const uint32_t &GetWidth() const { return m_Width; }
         const uint32_t &GetHeight() const { return m_Height; }

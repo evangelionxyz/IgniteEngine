@@ -33,6 +33,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <regex>
 
 namespace ignite
 {
@@ -114,6 +117,65 @@ namespace ignite
 
         static std::unordered_map<RmlPipelineKey, Ref<GraphicsPipeline>, RmlPipelineKeyHash> s_RmlUiPSOCache;
         static std::unordered_map<CameraBindingKey, Ref<BindingSet>, CameraBindingKeyHash> s_RmlUiBindingSetCache;
+        static nri::Descriptor *s_RmlUiPointSampler = nullptr;
+
+        static nri::Descriptor *GetOrCreateRmlUiPointSampler()
+        {
+            if (s_RmlUiPointSampler)
+                return s_RmlUiPointSampler;
+
+            auto *dm = DeviceManager::GetInstance();
+            if (!dm || !dm->GetDevice())
+                return nullptr;
+
+            nri::SamplerDesc desc = {};
+            desc.filters = { nri::Filter::NEAREST, nri::Filter::NEAREST, nri::Filter::NEAREST };
+            desc.addressModes = { nri::AddressMode::CLAMP_TO_EDGE, nri::AddressMode::CLAMP_TO_EDGE, nri::AddressMode::CLAMP_TO_EDGE };
+            desc.mipMax = 16.0f;
+            if (dm->GetCoreInterface().CreateSampler(*dm->GetDevice(), desc, s_RmlUiPointSampler) != nri::Result::SUCCESS)
+                s_RmlUiPointSampler = nullptr;
+            return s_RmlUiPointSampler;
+        }
+
+        static std::mutex s_DiagnosticsMutex;
+        static std::deque<RmlUiDiagnostic> s_DiagnosticsRing;
+        static uint64_t s_NextDiagnosticId = 1;
+        static constexpr size_t kMaxDiagnosticsCount = 256;
+
+        static void ParseDiagnosticLocation(const std::string &msg, std::string &outFile, int &outLine)
+        {
+            outFile.clear();
+            outLine = 0;
+
+            static const std::regex kColonPattern(R"(([^\s:'"]+\.(?:rml|rcss|html|htm|css)):(\d+))", std::regex::icase);
+            std::smatch m;
+            if (std::regex_search(msg, m, kColonPattern))
+            {
+                outFile = m[1].str();
+                outLine = std::atoi(m[2].str().c_str());
+                return;
+            }
+
+            static const std::regex kLinePattern(R"((?:in|at)\s+([^\s:'"]+\.(?:rml|rcss|html|htm|css))[^\d]{0,16}line\s+(\d+))", std::regex::icase);
+            if (std::regex_search(msg, m, kLinePattern))
+            {
+                outFile = m[1].str();
+                outLine = std::atoi(m[2].str().c_str());
+                return;
+            }
+
+            static const std::regex kFileOnly(R"(([^\s:'"]+\.(?:rml|rcss|html|htm|css)))", std::regex::icase);
+            if (std::regex_search(msg, m, kFileOnly))
+            {
+                outFile = m[1].str();
+            }
+
+            static const std::regex kLineOnly(R"(line\s+(\d+))", std::regex::icase);
+            if (std::regex_search(msg, m, kLineOnly))
+            {
+                outLine = std::atoi(m[1].str().c_str());
+            }
+        }
 
         static const char *GetPixelShaderPath(RmlShaderProgram program)
         {
@@ -228,6 +290,7 @@ namespace ignite
             bindingLayoutDesc.AddItem(BindingLayoutItem::PushConstants(0, sizeof(RmlPushConstants)));
             bindingLayoutDesc.AddItem(BindingLayoutItem::StructuredBufferSRV(0));
             bindingLayoutDesc.AddItem(BindingLayoutItem::Sampler(0));
+            bindingLayoutDesc.AddItem(BindingLayoutItem::Sampler(1));
 
             const char *vsPath = (program == RmlShaderProgram::Blur)
                 ? "resources/shaders/rmlui_blur.vertex.hlsl"
@@ -256,11 +319,15 @@ namespace ignite
             }
 
             Ref<Texture> whiteTexture = Renderer::GetWhiteTexture();
-            nri::Descriptor *sampler = whiteTexture ? whiteTexture->GetSampler() : nullptr;
+            nri::Descriptor *linearSampler = whiteTexture ? whiteTexture->GetSampler() : nullptr;
+            nri::Descriptor *pointSampler = GetOrCreateRmlUiPointSampler();
+            if (!pointSampler)
+                pointSampler = linearSampler;
 
             BindingSetDesc bindingSetDesc;
             bindingSetDesc.AddItem(BindingSetItem::StructuredBufferSRV(0, uniformSRV));
-            bindingSetDesc.AddItem(BindingSetItem::Sampler(0, sampler));
+            bindingSetDesc.AddItem(BindingSetItem::Sampler(0, linearSampler));
+            bindingSetDesc.AddItem(BindingSetItem::Sampler(1, pointSampler));
 
             Ref<BindingSet> bindingSet = BindingSet::Create("[RmlUiRenderInterface] BindingSet", pipelineLayout, 0, bindingSetDesc);
             s_RmlUiBindingSetCache.emplace(key, bindingSet);
@@ -355,6 +422,12 @@ namespace ignite
     {
         s_RmlUiPSOCache.clear();
         s_RmlUiBindingSetCache.clear();
+        if (s_RmlUiPointSampler)
+        {
+            if (auto *dm = DeviceManager::GetInstance())
+                dm->GetCoreInterface().DestroyDescriptor(s_RmlUiPointSampler);
+            s_RmlUiPointSampler = nullptr;
+        }
     }
 
     void RmlUiRenderInterface::DestroyUniformBuffer(FrameBufferSlot &slot)
@@ -577,7 +650,8 @@ namespace ignite
         uint32_t texIndex,
         uint32_t maskTexIndex,
         bool scissorEnabled,
-        const Rml::Rectanglei &scissorRect)
+        const Rml::Rectanglei &scissorRect,
+        uint32_t flags)
     {
         RmlCommand cmd;
         cmd.type = RmlCommandType::DrawGeometry;
@@ -593,6 +667,7 @@ namespace ignite
         cmd.maskTexIndex = maskTexIndex;
         cmd.scissorEnabled = scissorEnabled;
         cmd.scissorRect = scissorRect;
+        cmd.flags = flags;
         m_FrameCommands.push_back(std::move(cmd));
     }
 
@@ -902,6 +977,7 @@ namespace ignite
             pc.drawIndex = cmd.drawUniformIndex;
             pc.texIndex = cmd.texIndex;
             pc.maskTexIndex = cmd.maskTexIndex;
+            pc.flags = cmd.flags;
             nri::SetRootConstantsDesc rcDesc = {};
             rcDesc.rootConstantIndex = 0;
             rcDesc.data = &pc;
@@ -974,7 +1050,10 @@ namespace ignite
 
         RmlDrawUniform uniform;
         uniform.transform = m_HasTransform ? (m_Projection * m_View * m_Transform) : (m_Projection * m_View);
-        uniform.translateAndParams = glm::vec4(translation.x, translation.y, 0.0f, 0.0f);
+        const float tx = m_HasTransform ? translation.x : std::round(translation.x);
+        const float ty = m_HasTransform ? translation.y : std::round(translation.y);
+        const uint32_t drawFlags = m_HasTransform ? 0u : 1u;
+        uniform.translateAndParams = glm::vec4(tx, ty, 0.0f, 0.0f);
 
         uint32_t indexOffset = 0;
         const uint32_t indexCount = AppendGeometry(geom, uniform, indexOffset);
@@ -993,7 +1072,8 @@ namespace ignite
             texIndex,
             0,
             m_ScissorEnabled,
-            m_ScissorRect);
+            m_ScissorRect,
+            drawFlags);
     }
 
     void RmlUiRenderInterface::ReleaseGeometry(Rml::CompiledGeometryHandle geometry)
@@ -1902,6 +1982,32 @@ namespace ignite
 
     bool RmlUiSystemInterface::LogMessage(Rml::Log::Type type, const Rml::String &message)
     {
+        if (type == Rml::Log::LT_ERROR || type == Rml::Log::LT_ASSERT || type == Rml::Log::LT_WARNING || type == Rml::Log::LT_INFO || type == Rml::Log::LT_ALWAYS)
+        {
+            RmlUiDiagnostic diag;
+            switch (type)
+            {
+            case Rml::Log::LT_ERROR:
+            case Rml::Log::LT_ASSERT:
+                diag.level = "error";
+                break;
+            case Rml::Log::LT_WARNING:
+                diag.level = "warning";
+                break;
+            default:
+                diag.level = "info";
+                break;
+            }
+            diag.message = message;
+            ParseDiagnosticLocation(message, diag.file, diag.line);
+
+            std::lock_guard<std::mutex> lock(s_DiagnosticsMutex);
+            diag.id = s_NextDiagnosticId++;
+            s_DiagnosticsRing.push_back(std::move(diag));
+            while (s_DiagnosticsRing.size() > kMaxDiagnosticsCount)
+                s_DiagnosticsRing.pop_front();
+        }
+
         // Guard against RmlUi logging during late shutdown after Logger::Shutdown().
         if (!Logger::GetLogger())
             return true;
@@ -1924,6 +2030,30 @@ namespace ignite
             break;
         }
         return true;
+    }
+
+    std::vector<RmlUiDiagnostic> RmlUiSystemInterface::GetDiagnostics(uint64_t sinceId)
+    {
+        std::lock_guard<std::mutex> lock(s_DiagnosticsMutex);
+        std::vector<RmlUiDiagnostic> out;
+        for (const auto &d : s_DiagnosticsRing)
+        {
+            if (d.id > sinceId)
+                out.push_back(d);
+        }
+        return out;
+    }
+
+    uint64_t RmlUiSystemInterface::GetLatestDiagnosticId()
+    {
+        std::lock_guard<std::mutex> lock(s_DiagnosticsMutex);
+        return s_NextDiagnosticId > 0 ? (s_NextDiagnosticId - 1) : 0;
+    }
+
+    void RmlUiSystemInterface::ClearDiagnostics()
+    {
+        std::lock_guard<std::mutex> lock(s_DiagnosticsMutex);
+        s_DiagnosticsRing.clear();
     }
 
     // -------------------------------------------------------------------------

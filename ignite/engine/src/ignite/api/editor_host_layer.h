@@ -25,6 +25,7 @@ namespace ignite
     class SceneRenderer;
     class AssetSceneRenderer;
     class RenderTarget;
+    class RmlUiPreviewSession;
 
     struct HostedAssetEditor
     {
@@ -32,6 +33,7 @@ namespace ignite
         AssetType type = AssetType::Invalid;
         Ref<Asset> asset;
         AssetMetaData metadata;
+        bool active = true;
 
         Ref<AssetSceneRenderer> previewRenderer;
         EditorCamera previewCamera{ "AssetPreviewCamera" };
@@ -239,6 +241,8 @@ namespace ignite
         bool OpenAssetEditor(uint64_t handle);
         bool CloseAssetEditor(uint64_t handle, bool save);
         bool SaveAssetEditor(uint64_t handle);
+        void SetAssetEditorActive(uint64_t handle, bool active);
+        void SetEditorViewportActive(bool active);
         std::string GetAssetEditorStateJson(uint64_t handle);
         bool SetAssetEditorStateJson(uint64_t handle, const char *jsonStr);
         bool AssetEditorAction(uint64_t handle, const char *action, const char *payloadJson);
@@ -248,6 +252,21 @@ namespace ignite
         void ResizeAssetEditorPreview(uint64_t handle, uint32_t width, uint32_t height);
         bool GetAssetEditorPreviewSurfaceInfo(uint64_t handle, DeviceManager::SharedSurfaceInfo &outInfo) const;
         void HandleAssetEditorPreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons);
+
+        // RmlUi Live Studio Session (aux surface id = 2)
+        bool UIStudioOpen();
+        void UIStudioClose();
+        void UIStudioSetActive(bool active);
+        void UIStudioSetSources(const char *rml, const char *rcss, const char *baseDir, const char *docPath);
+        void UIStudioSetSettingsJson(const char *jsonStr);
+        bool UIStudioGetSharedSurfaceInfo(DeviceManager::SharedSurfaceInfo &outInfo) const;
+        void UIStudioInjectMouseMove(float x, float y, bool hovered);
+        bool UIStudioInjectMouseButton(int rmlBtn, bool isDown, float x, float y);
+        bool UIStudioInjectMouseWheel(float dx, float dy);
+        std::string UIStudioPickElementJson(float x, float y);
+        std::string UIStudioGetDomTreeJson() const;
+        std::string UIStudioGetDiagnosticsJson() const;
+        void UIStudioClearDiagnostics();
 
     private:
 
@@ -289,6 +308,7 @@ namespace ignite
         EditorCamera m_EditorCamera;
         EditorCamera m_EditorPlayCamera;
         bool m_UseGameCamera = true;
+        bool m_EditorViewportActive = true;
         bool m_GameViewportActive = false;
         uint32_t m_GameWidth = 640;
         uint32_t m_GameHeight = 360;
@@ -339,6 +359,10 @@ namespace ignite
         // M8/M9 Hosted Asset Editors
         std::unordered_map<uint64_t, HostedAssetEditor> m_HostedAssetEditors;
         uint32_t m_NextAssetAuxSurfaceId = 100;
+
+        // RmlUi Live Studio
+        std::unique_ptr<RmlUiPreviewSession> m_UiStudioSession;
+        bool m_UiStudioActive = false;
     };
 }
 

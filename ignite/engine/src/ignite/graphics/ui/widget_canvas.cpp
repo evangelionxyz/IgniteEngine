@@ -40,6 +40,9 @@ namespace ignite
             const std::string &rmlStyleSheet,
             WidgetScaleMode scaleMode,
             const glm::uvec2 &referenceResolution,
+            float matchWidthOrHeight,
+            float minUiScale,
+            float maxUiScale,
             const std::vector<WidgetChildEntry> &childWidgets,
             Serializer &sr)
         {
@@ -51,6 +54,9 @@ namespace ignite
             sr.AddKeyValue("BlocksWidgetsBelow", blocksWidgetsBelow);
             sr.AddKeyValue("ScaleMode", static_cast<int>(scaleMode));
             sr.AddKeyValue("ReferenceResolution", glm::vec2(static_cast<float>(referenceResolution.x), static_cast<float>(referenceResolution.y)));
+            sr.AddKeyValue("MatchWidthOrHeight", matchWidthOrHeight);
+            sr.AddKeyValue("MinUiScale", minUiScale);
+            sr.AddKeyValue("MaxUiScale", maxUiScale);
             if (!rmlDocumentPath.empty())
                 sr.AddKeyValue("RmlDocumentPath", rmlDocumentPath);
             if (!rmlSource.empty())
@@ -83,6 +89,9 @@ namespace ignite
             std::string &outRmlStyleSheet,
             WidgetScaleMode &outScaleMode,
             glm::uvec2 &outReferenceResolution,
+            float &outMatchWidthOrHeight,
+            float &outMinUiScale,
+            float &outMaxUiScale,
             std::vector<WidgetChildEntry> &outChildWidgets)
         {
             outChildWidgets.clear();
@@ -91,6 +100,9 @@ namespace ignite
             outRmlStyleSheet.clear();
             outScaleMode = WidgetScaleMode::ScaleToReferenceResolution;
             outReferenceResolution = { 1920, 1080 };
+            outMatchWidthOrHeight = 0.5f;
+            outMinUiScale = 0.85f;
+            outMaxUiScale = 2.0f;
 
             if (widgetNode["Name"]) outName = widgetNode["Name"].as<std::string>();
             if (widgetNode["Enabled"]) outEnabled = widgetNode["Enabled"].as<bool>();
@@ -104,6 +116,12 @@ namespace ignite
                     static_cast<uint32_t>(std::max(1.0f, refRes.y))
                 };
             }
+            if (widgetNode["MatchWidthOrHeight"])
+                outMatchWidthOrHeight = std::clamp(widgetNode["MatchWidthOrHeight"].as<float>(), 0.0f, 1.0f);
+            if (widgetNode["MinUiScale"])
+                outMinUiScale = std::clamp(widgetNode["MinUiScale"].as<float>(), 0.25f, 4.0f);
+            if (widgetNode["MaxUiScale"])
+                outMaxUiScale = std::clamp(widgetNode["MaxUiScale"].as<float>(), outMinUiScale, 4.0f);
             if (widgetNode["RmlDocumentPath"]) outRmlDocumentPath = widgetNode["RmlDocumentPath"].as<std::string>();
             if (widgetNode["RmlSource"]) outRmlSource = widgetNode["RmlSource"].as<std::string>();
             if (widgetNode["RmlStyleSheet"]) outRmlStyleSheet = widgetNode["RmlStyleSheet"].as<std::string>();
@@ -377,7 +395,9 @@ namespace ignite
         SerializeWidgetCanvasToSerializer(
             name, m_Enabled, m_BlocksWidgetsBelow,
             m_RmlDocumentPath, m_RmlSource, m_RmlStyleSheet,
-            m_ScaleMode, m_ReferenceResolution, m_ChildWidgets, sr);
+            m_ScaleMode, m_ReferenceResolution,
+            m_MatchWidthOrHeight, m_MinUiScale, m_MaxUiScale,
+            m_ChildWidgets, sr);
         sr.Serialize();
         SetDirtyFlag(false);
         return true;
@@ -389,7 +409,9 @@ namespace ignite
         SerializeWidgetCanvasToSerializer(
             name, m_Enabled, m_BlocksWidgetsBelow,
             m_RmlDocumentPath, m_RmlSource, m_RmlStyleSheet,
-            m_ScaleMode, m_ReferenceResolution, m_ChildWidgets, sr);
+            m_ScaleMode, m_ReferenceResolution,
+            m_MatchWidthOrHeight, m_MinUiScale, m_MaxUiScale,
+            m_ChildWidgets, sr);
         return sr.GetRoot().dump();
     }
 
@@ -413,6 +435,9 @@ namespace ignite
             m_RmlStyleSheet,
             m_ScaleMode,
             m_ReferenceResolution,
+            m_MatchWidthOrHeight,
+            m_MinUiScale,
+            m_MaxUiScale,
             m_ChildWidgets);
 
         MarkRmlDirty();
@@ -440,6 +465,9 @@ namespace ignite
             widget->m_RmlStyleSheet,
             widget->m_ScaleMode,
             widget->m_ReferenceResolution,
+            widget->m_MatchWidthOrHeight,
+            widget->m_MinUiScale,
+            widget->m_MaxUiScale,
             widget->m_ChildWidgets);
 
         widget->MarkRmlDirty();

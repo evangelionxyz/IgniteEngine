@@ -26,6 +26,7 @@ pub enum PanelId {
     Export,
     ProjectHub,
     CodeEditor,
+    RmlUiStudio,
     AssetEditor(u64),
 }
 
@@ -48,6 +49,7 @@ impl PanelId {
             PanelId::Export => "Game Export".to_string(),
             PanelId::ProjectHub => "Projects".to_string(),
             PanelId::CodeEditor => "Code Editor".to_string(),
+            PanelId::RmlUiStudio => "UI Studio".to_string(),
             PanelId::AssetEditor(h) => format!("Asset {h:x}"),
         }
     }
@@ -68,6 +70,7 @@ impl PanelId {
             PanelId::Export => Icon::Package,
             PanelId::ProjectHub => Icon::FolderPlus,
             PanelId::CodeEditor => Icon::Code,
+            PanelId::RmlUiStudio => Icon::LayoutGrid,
             PanelId::AssetEditor(_) => Icon::SquarePen,
         }
     }
@@ -486,6 +489,23 @@ impl DockNode {
             DockNode::Tabs { tabs, .. } => tabs.contains(&panel),
             DockNode::Split { children, .. } => {
                 children.iter().any(|c| c.node.contains_panel(panel))
+            }
+        }
+    }
+
+    /// Reports whether `panel` is actively rendered (visible tab in its group or in any split child).
+    pub fn is_panel_visible(&self, panel: PanelId) -> bool {
+        match self {
+            DockNode::Tabs { tabs, active, .. } => {
+                if tabs.is_empty() {
+                    false
+                } else {
+                    let idx = (*active).min(tabs.len() - 1);
+                    tabs[idx] == panel
+                }
+            }
+            DockNode::Split { children, .. } => {
+                children.iter().any(|c| c.node.is_panel_visible(panel))
             }
         }
     }
@@ -1410,5 +1430,42 @@ mod tests {
         legacy.ensure_dock(42);
         assert!(legacy.dock.is_some());
         assert_eq!(legacy.active_panel(), Some(PanelId::Console));
+    }
+
+    #[test]
+    fn dock_node_is_panel_visible_respects_active_tabs_and_splits() {
+        let tabbed = DockNode::Tabs {
+            id: 1,
+            tabs: vec![PanelId::Viewport, PanelId::GameViewport],
+            active: 1,
+        };
+        assert!(!tabbed.is_panel_visible(PanelId::Viewport));
+        assert!(tabbed.is_panel_visible(PanelId::GameViewport));
+        assert!(!tabbed.is_panel_visible(PanelId::RmlUiStudio));
+
+        let split = DockNode::Split {
+            axis: SplitAxis::Horizontal,
+            children: vec![
+                DockChild {
+                    weight: 0.5,
+                    node: DockNode::Tabs {
+                        id: 2,
+                        tabs: vec![PanelId::CodeEditor],
+                        active: 0,
+                    },
+                },
+                DockChild {
+                    weight: 0.5,
+                    node: DockNode::Tabs {
+                        id: 3,
+                        tabs: vec![PanelId::RmlUiStudio, PanelId::GameViewport],
+                        active: 0,
+                    },
+                },
+            ],
+        };
+        assert!(split.is_panel_visible(PanelId::CodeEditor));
+        assert!(split.is_panel_visible(PanelId::RmlUiStudio));
+        assert!(!split.is_panel_visible(PanelId::GameViewport));
     }
 }

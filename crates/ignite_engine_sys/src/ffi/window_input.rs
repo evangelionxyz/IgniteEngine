@@ -41,6 +41,15 @@ unsafe extern "C" {
     /// Reports whether gameplay input is currently enabled.
     pub fn Ignite_Input_IsGameplayInputEnabled() -> bool;
 
+    /// Returns the effective cursor mode (0=Normal, 1=Hidden, 2=Disabled, 3=Captured).
+    pub fn Ignite_Input_GetCursorMode() -> c_int;
+
+    /// Returns the script-requested cursor mode ignoring editor force-unlock.
+    pub fn Ignite_Input_GetRequestedCursorMode() -> c_int;
+
+    /// Forces the cursor unlocked (e.g. when ESC / Shift+F1 releases game focus).
+    pub fn Ignite_Input_SetCursorForceUnlocked(unlocked: bool);
+
     /// Triggers an immediate RmlUI hot-reload across active documents.
     pub fn Ignite_UI_TriggerHotReload();
 

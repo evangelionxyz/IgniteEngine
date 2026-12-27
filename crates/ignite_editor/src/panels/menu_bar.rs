@@ -290,6 +290,11 @@ pub fn build_top_menu_items(
                     cb(MenuCommand::TogglePanel(PanelId::CodeEditor)),
                 ),
                 MenuItem::toggle(
+                    "UI Studio",
+                    has(PanelId::RmlUiStudio),
+                    cb(MenuCommand::TogglePanel(PanelId::RmlUiStudio)),
+                ),
+                MenuItem::toggle(
                     "Scene Renderer",
                     has(PanelId::SceneRenderer),
                     cb(MenuCommand::TogglePanel(PanelId::SceneRenderer)),

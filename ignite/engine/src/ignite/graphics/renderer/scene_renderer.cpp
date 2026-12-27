@@ -1531,9 +1531,9 @@ namespace ignite
                         if (widgetDepthH.IsValid())
                             b.WriteDepth(widgetDepthH);
                     },
-                    [&](nri::CommandBuffer *c, const RGPassResources &)
+                    [&, drawDebug](nri::CommandBuffer *c, const RGPassResources &)
                     {
-                        UIPass(c, camera, target->widgetRT->GetFramebuffer(), frameContext);
+                        UIPass(c, camera, target->widgetRT->GetFramebuffer(), frameContext, drawDebug);
                     });
             }
 

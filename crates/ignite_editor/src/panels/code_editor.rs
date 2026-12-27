@@ -69,6 +69,18 @@ pub struct CodeEditorPanel {
     measured_char_w: f32,
     char_w_measured: bool,
     is_mouse_selecting: bool,
+    on_open_ui_studio: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+/// Snapshot of active in-memory RML/HTML + CSS/RCSS sources for `RmlUiStudioPanel`.
+#[derive(Clone, Debug)]
+pub struct UiStudioSources {
+    pub rml: String,
+    pub rcss: String,
+    pub rml_path: PathBuf,
+    pub rcss_path: Option<PathBuf>,
+    pub base_dir: PathBuf,
+    pub content_hash: u64,
 }
 
 impl CodeEditorPanel {
@@ -100,7 +112,122 @@ impl CodeEditorPanel {
             measured_char_w: 6.6,
             char_w_measured: false,
             is_mouse_selecting: false,
+            on_open_ui_studio: None,
         }
+    }
+
+    /// Registers a callback invoked when the user clicks `"Live Preview"` on an RML/HTML/RCSS tab.
+    pub fn set_on_open_ui_studio(&mut self, cb: Rc<dyn Fn(&mut Window, &mut App)>) {
+        self.on_open_ui_studio = Some(cb);
+    }
+
+    /// Opens `path` and moves the cursor + scroll view to `line_1based`.
+    pub fn open_file_at_line(&mut self, path: PathBuf, line_1based: usize, cx: &mut Context<Self>) {
+        self.open_file(path, cx);
+        if let Some(doc) = self.tabs.get_mut(self.active_tab) {
+            let idx = doc.goto_line(line_1based.max(1));
+            self.scroll_handle.scroll_to_item(idx, ScrollStrategy::Center);
+            self.ensure_cursor_horizontal_visible();
+        }
+        cx.notify();
+    }
+
+    /// Returns the active paired RML/HTML + CSS/RCSS sources (preferring unsaved open buffers).
+    pub fn active_ui_studio_sources(&self) -> Option<UiStudioSources> {
+        use std::hash::{Hash, Hasher};
+        let doc = self.tabs.get(self.active_tab)?;
+        let (rml_path, rml, rcss_path, rcss) = match doc.language {
+            CodeLanguage::Markup => {
+                let rml_text = doc.text();
+                let rcss_p = crate::panels::rmlui_studio::resolve_paired_rcss_path(
+                    &doc.file_path,
+                    &rml_text,
+                );
+                let rcss_text = if let Some(ref rp) = rcss_p {
+                    let norm = rp.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                    self.tabs
+                        .iter()
+                        .find(|t| {
+                            t.file_path
+                                .to_string_lossy()
+                                .replace('\\', "/")
+                                .to_ascii_lowercase()
+                                == norm
+                        })
+                        .map(|t| t.text())
+                        .or_else(|| std::fs::read_to_string(rp).ok())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                (doc.file_path.clone(), rml_text, rcss_p, rcss_text)
+            }
+            CodeLanguage::StyleSheet => {
+                let rcss_text = doc.text();
+                let parent = doc.file_path.parent()?;
+                let rcss_name = doc
+                    .file_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let open_markup = self.tabs.iter().find(|t| {
+                    t.language == CodeLanguage::Markup
+                        && (t.file_path.parent() == Some(parent)
+                            || t.text().to_ascii_lowercase().contains(&rcss_name))
+                });
+                let (mp, mt) = if let Some(mtab) = open_markup {
+                    (mtab.file_path.clone(), mtab.text())
+                } else {
+                    let rml_sib = doc.file_path.with_extension("rml");
+                    let html_sib = doc.file_path.with_extension("html");
+                    let chosen = if rml_sib.exists() {
+                        Some(rml_sib)
+                    } else if html_sib.exists() {
+                        Some(html_sib)
+                    } else {
+                        std::fs::read_dir(parent).ok().and_then(|rd| {
+                            rd.flatten()
+                                .map(|e| e.path())
+                                .find(|p| {
+                                    let ext = p
+                                        .extension()
+                                        .and_then(|e| e.to_str())
+                                        .unwrap_or("")
+                                        .to_ascii_lowercase();
+                                    (ext == "rml" || ext == "html" || ext == "htm")
+                                        && std::fs::read_to_string(p)
+                                            .ok()
+                                            .is_some_and(|s| {
+                                                s.to_ascii_lowercase().contains(&rcss_name)
+                                            })
+                                })
+                        })
+                    }?;
+                    let txt = std::fs::read_to_string(&chosen).unwrap_or_default();
+                    (chosen, txt)
+                };
+                (mp, mt, Some(doc.file_path.clone()), rcss_text)
+            }
+            _ => return None,
+        };
+        let base_dir = rml_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        rml_path.hash(&mut hasher);
+        rml.hash(&mut hasher);
+        rcss_path.hash(&mut hasher);
+        rcss.hash(&mut hasher);
+        Some(UiStudioSources {
+            rml,
+            rcss,
+            rml_path,
+            rcss_path,
+            base_dir,
+            content_hash: hasher.finish(),
+        })
     }
 
     /// Returns focus handles so `EditorWorkspace` suppresses viewport shortcuts while typing.
@@ -1062,6 +1189,46 @@ impl Render for CodeEditorPanel {
                 }))
                 .with_tooltip("ce-save-tip", "Save Script (Ctrl+S)"),
             );
+
+        if lang == CodeLanguage::Markup || lang == CodeLanguage::StyleSheet {
+            let open_studio_cb = self.on_open_ui_studio.clone();
+            toolbar_right = toolbar_right.child(
+                ui_button(
+                    "ce-open-ui-studio",
+                    "Live Preview",
+                    ButtonVariant::Primary,
+                    ButtonSize::Xs,
+                    Some(Icon::LayoutGrid),
+                )
+                .on_click(move |_, win, cx| {
+                    if let Some(cb) = &open_studio_cb {
+                        cb(win, cx);
+                    }
+                })
+                .with_tooltip("ce-ui-studio-tip", "Open side-by-side RmlUi Live Preview Studio"),
+            );
+            if lang == CodeLanguage::StyleSheet {
+                toolbar_right = toolbar_right.child(
+                    ui_button(
+                        "ce-px-to-dp",
+                        "px → dp",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Xs,
+                        None,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(doc) = this.tabs.get_mut(this.active_tab) {
+                            let converted =
+                                crate::panels::rmlui_studio::convert_css_px_to_dp(&doc.text(), true);
+                            doc.select_all();
+                            doc.insert_str(&converted);
+                        }
+                        cx.notify();
+                    }))
+                    .with_tooltip("ce-px-dp-tip", "Convert numeric px lengths to dp (keeps 1px borders)"),
+                );
+            }
+        }
 
         if lang == CodeLanguage::CSharp {
             toolbar_right = toolbar_right

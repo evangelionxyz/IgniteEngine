@@ -47,8 +47,11 @@
 #include "ignite/animation/skeletal_animation.hpp"
 #include "ignite/animation/animation_montage.hpp"
 #include "ignite/animation/blend_space.hpp"
+#include "ignite/graphics/ui/game_ui_system.hpp"
+#include "ignite/graphics/ui/rmlui_preview_session.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
 #include "ignite/graphics/ui/widget_renderer.hpp"
+#include "ignite/scripting/lua/lua.hpp"
 
 #include <RmlUi/Core/Context.h>
 #include <RmlUi/Core/Element.h>
@@ -328,6 +331,10 @@ namespace ignite
             }
         }
         m_HostedAssetEditors.clear();
+        m_UiStudioSession.reset();
+        m_UiStudioActive = false;
+        if (auto *dm = DeviceManager::GetInstance())
+            dm->DestroyAuxSharedSurface(2);
         m_EditingPrefab.reset();
         m_MainSceneBeforeIsolation.reset();
         m_ActiveScene.reset();
@@ -379,18 +386,24 @@ namespace ignite
         m_EditorCamera.UpdateProjection(m_CameraWidth, m_CameraHeight);
     }
 
+    void EditorHostLayer::SetEditorViewportActive(bool active)
+    {
+        m_EditorViewportActive = active;
+    }
+
+    void EditorHostLayer::SetAssetEditorActive(uint64_t handle, bool active)
+    {
+        if (auto it = m_HostedAssetEditors.find(handle); it != m_HostedAssetEditors.end())
+        {
+            it->second.active = active;
+        }
+    }
+
     void EditorHostLayer::SetGameViewportActive(bool active)
     {
-        if (m_GameViewportActive == active)
-            return;
+        // Keep aux surface 1 alive across dock tab switches so toggling between
+        // Viewport and Game avoids GPU surface destroy/recreate churn and flicker.
         m_GameViewportActive = active;
-        if (!active)
-        {
-            if (auto *dm = DeviceManager::GetInstance())
-                dm->DestroyAuxSharedSurface(1);
-            m_LastAppliedGameRTWidth = 0;
-            m_LastAppliedGameRTHeight = 0;
-        }
     }
 
     void EditorHostLayer::ResizeGameViewport(uint32_t width, uint32_t height)
@@ -810,47 +823,58 @@ namespace ignite
 
         ICamera *cameraToUse = &m_EditorCamera;
         const bool drawDebug = true;
-        const float currentRenderScale = glm::clamp(m_SceneRenderer->sceneRenderSettings.renderScale, 0.25f, 1.0f);
-        const bool needsInitialRT = (m_LastAppliedRTWidth == 0 || m_LastAppliedRTHeight == 0 || !m_SceneRenderer->GetRenderTarget(cameraToUse));
-        const bool sizeChanged = (m_LastAppliedRTWidth != m_Width || m_LastAppliedRTHeight != m_Height || m_LastAppliedRenderScale != currentRenderScale);
-        // NativeEmbeddedApp::ResizeEmbedded resizes Application's shared backbuffer synchronously,
-        // so resize SceneRenderer's framebuffer on the exact same frame to avoid black-bar mismatches.
-        if (needsInitialRT || sizeChanged || m_ResizePending)
-        {
-            m_SceneRenderer->ResizeFramebuffer(cameraToUse, m_Width, m_Height);
-            m_LastAppliedRTWidth = m_Width;
-            m_LastAppliedRTHeight = m_Height;
-            m_LastAppliedRenderScale = currentRenderScale;
-            m_ResizePending = false;
-            m_ResizeStableFrames = 0;
-        }
-        m_SceneRenderer->SetActiveScene(activeScene);
-        m_SceneRenderer->SetViewportDpiScale(m_ViewportDpiScale);
-        m_SceneRenderer->SetCameraDpiScale(cameraToUse, m_ViewportDpiScale);
-        m_SceneRenderer->BeginFrame();
-
-        if (!activeScene->IsPlaying() || activeScene->GetState() == ESceneState::Simulate)
-        {
-            if (!m_CombinedGizmoDrawList.Empty())
-                m_SceneRenderer->SetGizmoDrawList(m_CombinedGizmoDrawList);
-            else
-                m_SceneRenderer->ClearGizmoDrawList();
-            if (m_ActiveOverlayInfo.active)
-                m_SceneRenderer->SetGizmoOverlayInfo(m_ActiveOverlayInfo);
-            else
-                m_SceneRenderer->ClearGizmoOverlayInfo();
-        }
-        else
-        {
-            m_SceneRenderer->ClearGizmoDrawList();
-            m_SceneRenderer->ClearGizmoOverlayInfo();
-        }
-
+        const bool renderEditorVP = m_EditorViewportActive;
+        const bool renderGameVP = m_GameViewportActive && m_UseGameCamera;
         FrameContext *frameContext = Renderer::GetCurrentFrameContext();
-        m_SceneRenderer->Render(cameraToUse, frameContext, drawDebug, mainFramebuffer);
+
+        if (renderEditorVP || renderGameVP)
+        {
+            m_SceneRenderer->SetActiveScene(activeScene);
+            m_SceneRenderer->BeginFrame();
+        }
+
+        if (renderEditorVP)
+        {
+            const float currentRenderScale = glm::clamp(m_SceneRenderer->sceneRenderSettings.renderScale, 0.25f, 1.0f);
+            const bool needsInitialRT = (m_LastAppliedRTWidth == 0 || m_LastAppliedRTHeight == 0 || !m_SceneRenderer->GetRenderTarget(cameraToUse));
+            const bool sizeChanged = (m_LastAppliedRTWidth != m_Width || m_LastAppliedRTHeight != m_Height || m_LastAppliedRenderScale != currentRenderScale);
+            // NativeEmbeddedApp::ResizeEmbedded resizes Application's shared backbuffer synchronously,
+            // so resize SceneRenderer's framebuffer on the exact same frame to avoid black-bar mismatches.
+            if (needsInitialRT || sizeChanged || m_ResizePending)
+            {
+                m_SceneRenderer->ResizeFramebuffer(cameraToUse, m_Width, m_Height);
+                m_LastAppliedRTWidth = m_Width;
+                m_LastAppliedRTHeight = m_Height;
+                m_LastAppliedRenderScale = currentRenderScale;
+                m_ResizePending = false;
+                m_ResizeStableFrames = 0;
+            }
+            m_SceneRenderer->SetViewportDpiScale(m_ViewportDpiScale);
+            m_SceneRenderer->SetCameraDpiScale(cameraToUse, m_ViewportDpiScale);
+
+            if (!activeScene->IsPlaying() || activeScene->GetState() == ESceneState::Simulate)
+            {
+                if (!m_CombinedGizmoDrawList.Empty())
+                    m_SceneRenderer->SetGizmoDrawList(m_CombinedGizmoDrawList);
+                else
+                    m_SceneRenderer->ClearGizmoDrawList();
+                if (m_ActiveOverlayInfo.active)
+                    m_SceneRenderer->SetGizmoOverlayInfo(m_ActiveOverlayInfo);
+                else
+                    m_SceneRenderer->ClearGizmoOverlayInfo();
+            }
+            else
+            {
+                m_SceneRenderer->ClearGizmoDrawList();
+                m_SceneRenderer->ClearGizmoOverlayInfo();
+            }
+
+            m_SceneRenderer->Render(cameraToUse, frameContext, drawDebug, mainFramebuffer);
+            m_RenderedToBackBuffer = (mainFramebuffer != nullptr);
+        }
 
         // Render independent Game Viewport offscreen target (aux surface id = 1) using Scene Primary Camera
-        if (m_GameViewportActive && m_UseGameCamera)
+        if (renderGameVP)
         {
             if (Entity primaryCam = activeScene->GetPrimaryCamera(); primaryCam.IsValid() && primaryCam.HasComponent<CameraComponent>())
             {
@@ -892,7 +916,7 @@ namespace ignite
             {
                 for (auto &[_, ed] : m_HostedAssetEditors)
                 {
-                    if (!ed.previewRenderer || ed.auxSurfaceId == 0)
+                    if (!ed.active || !ed.previewRenderer || ed.auxSurfaceId == 0)
                         continue;
 
                     const uint32_t pw = std::max(64u, ed.previewWidth);
@@ -921,11 +945,28 @@ namespace ignite
                     }
                 }
             }
+            // Render isolated RmlUi Live Studio preview into aux shared surface id = 2
+            if (m_UiStudioActive && m_UiStudioSession)
+            {
+                if (auto *dm = DeviceManager::GetInstance())
+                {
+                    const auto &st = m_UiStudioSession->GetSettings();
+                    const uint32_t sw = std::max(64u, st.width);
+                    const uint32_t sh = std::max(64u, st.height);
+                    if (dm->CreateOrResizeAuxSharedSurface(2, sw, sh))
+                    {
+                        if (Ref<RenderTarget> studioRT = dm->GetAuxSharedSurfaceRenderTarget(2))
+                        {
+                            m_UiStudioSession->Render(studioRT.get());
+                        }
+                    }
+                }
+            }
             ThumbnailGenerator::Get().ProcessFrame(frameContext);
         }
 
         // Capture a Scene asset thumbnail from the editor viewport after opening/saving a scene
-        if (m_PendingSceneThumbnailCapture
+        if (renderEditorVP && m_PendingSceneThumbnailCapture
             && m_ActiveProject && activeScene
             && !activeScene->IsPlaying()
             && !m_IsInPrefabIsolationMode
@@ -1139,7 +1180,6 @@ namespace ignite
                 }
             }
         }
-        m_RenderedToBackBuffer = (mainFramebuffer != nullptr);
     }
 
     void EditorHostLayer::OnGuiRender()
@@ -1493,6 +1533,10 @@ namespace ignite
 
     void EditorHostLayer::SceneStop()
     {
+        lua::ClearUIEventRefs();
+        GameUISystem::ClearAllDataModels();
+        InputSystem::ResetCursorState();
+
         if (m_EditorScene)
             m_EditorScene->OnStop();
 
@@ -2119,6 +2163,10 @@ namespace ignite
             }
         }
         m_HostedAssetEditors.clear();
+        m_UiStudioSession.reset();
+        m_UiStudioActive = false;
+        if (auto *dm = DeviceManager::GetInstance())
+            dm->DestroyAuxSharedSurface(2);
         m_EditingPrefab.reset();
         m_MainSceneBeforeIsolation.reset();
 
@@ -5111,6 +5159,9 @@ namespace ignite
                 out["rcss"] = wc->GetRmlStyleSheet();
                 out["scaleMode"] = static_cast<int>(wc->GetScaleMode());
                 out["refResolution"] = { wc->GetReferenceResolution().x, wc->GetReferenceResolution().y };
+                out["matchWidthOrHeight"] = wc->GetMatchWidthOrHeight();
+                out["minUiScale"] = wc->GetMinUiScale();
+                out["maxUiScale"] = wc->GetMaxUiScale();
                 out["viewportSize"] = { wc->GetViewportSize().x, wc->GetViewportSize().y };
                 json children = json::array();
                 for (const auto &cw : wc->GetChildWidgets())
@@ -5728,6 +5779,9 @@ namespace ignite
                         wc->SetReferenceResolution({ j["refResolution"][0].get<uint32_t>(), j["refResolution"][1].get<uint32_t>() });
                         mutatedAsset = true;
                     }
+                    if (j.contains("matchWidthOrHeight")) { wc->SetMatchWidthOrHeight(j["matchWidthOrHeight"].get<float>()); mutatedAsset = true; }
+                    if (j.contains("minUiScale")) { wc->SetMinUiScale(j["minUiScale"].get<float>()); mutatedAsset = true; }
+                    if (j.contains("maxUiScale")) { wc->SetMaxUiScale(j["maxUiScale"].get<float>()); mutatedAsset = true; }
                 }
                 break;
             }
@@ -6040,6 +6094,90 @@ namespace ignite
             return false;
         auto *dm = DeviceManager::GetInstance();
         return dm && dm->GetAuxSharedSurfaceInfo(it->second.auxSurfaceId, outInfo);
+    }
+
+    bool EditorHostLayer::UIStudioOpen()
+    {
+        if (!m_UiStudioSession)
+            m_UiStudioSession = std::make_unique<RmlUiPreviewSession>();
+        m_UiStudioActive = true;
+        return true;
+    }
+
+    void EditorHostLayer::UIStudioClose()
+    {
+        m_UiStudioActive = false;
+        m_UiStudioSession.reset();
+        if (auto *dm = DeviceManager::GetInstance())
+            dm->DestroyAuxSharedSurface(2);
+    }
+
+    void EditorHostLayer::UIStudioSetActive(bool active)
+    {
+        m_UiStudioActive = active && (m_UiStudioSession != nullptr);
+    }
+
+    void EditorHostLayer::UIStudioSetSources(const char *rml, const char *rcss, const char *baseDir, const char *docPath)
+    {
+        if (!m_UiStudioSession)
+            m_UiStudioSession = std::make_unique<RmlUiPreviewSession>();
+        m_UiStudioSession->SetSources(
+            rml ? rml : "",
+            rcss ? rcss : "",
+            baseDir ? baseDir : "",
+            docPath ? docPath : "");
+    }
+
+    void EditorHostLayer::UIStudioSetSettingsJson(const char *jsonStr)
+    {
+        if (!m_UiStudioSession)
+            m_UiStudioSession = std::make_unique<RmlUiPreviewSession>();
+        m_UiStudioSession->ApplySettingsJson(jsonStr ? jsonStr : "");
+    }
+
+    bool EditorHostLayer::UIStudioGetSharedSurfaceInfo(DeviceManager::SharedSurfaceInfo &outInfo) const
+    {
+        if (!m_UiStudioSession)
+            return false;
+        auto *dm = DeviceManager::GetInstance();
+        return dm && dm->GetAuxSharedSurfaceInfo(2, outInfo);
+    }
+
+    void EditorHostLayer::UIStudioInjectMouseMove(float x, float y, bool hovered)
+    {
+        if (m_UiStudioSession)
+            m_UiStudioSession->InjectMouseMove(x, y, hovered);
+    }
+
+    bool EditorHostLayer::UIStudioInjectMouseButton(int rmlBtn, bool isDown, float x, float y)
+    {
+        return m_UiStudioSession ? m_UiStudioSession->InjectMouseButton(rmlBtn, isDown, x, y) : false;
+    }
+
+    bool EditorHostLayer::UIStudioInjectMouseWheel(float dx, float dy)
+    {
+        return m_UiStudioSession ? m_UiStudioSession->InjectMouseWheel(dx, dy) : false;
+    }
+
+    std::string EditorHostLayer::UIStudioPickElementJson(float x, float y)
+    {
+        return m_UiStudioSession ? m_UiStudioSession->PickElementJson(x, y) : R"({"found":false})";
+    }
+
+    std::string EditorHostLayer::UIStudioGetDomTreeJson() const
+    {
+        return m_UiStudioSession ? m_UiStudioSession->GetDomTreeJson() : "[]";
+    }
+
+    std::string EditorHostLayer::UIStudioGetDiagnosticsJson() const
+    {
+        return m_UiStudioSession ? m_UiStudioSession->GetDiagnosticsJson() : "[]";
+    }
+
+    void EditorHostLayer::UIStudioClearDiagnostics()
+    {
+        if (m_UiStudioSession)
+            m_UiStudioSession->ClearDiagnostics();
     }
 
     void EditorHostLayer::HandleAssetEditorPreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons)

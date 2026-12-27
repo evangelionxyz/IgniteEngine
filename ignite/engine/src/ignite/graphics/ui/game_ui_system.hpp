@@ -8,12 +8,15 @@
 #include <SDL3/SDL_events.h>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace Rml
 {
     class Context;
+    class Variant;
 }
 
 namespace ignite
@@ -41,7 +44,7 @@ namespace ignite
         static Rml::Context *GetPrimaryContext();
         static void OnContextDestroyed(Rml::Context *context);
 
-        // Viewport-mapped pointer & SDL input
+        // Viewport-mapped pointer, keyboard, gamepad & SDL input
         static void UpdatePrimaryPointerTransform(
             uint32_t viewportWidth,
             uint32_t viewportHeight,
@@ -52,8 +55,24 @@ namespace ignite
             float mappedY);
         static void ProcessViewportMouseMove(float viewportX, float viewportY, bool hovered);
         static bool ProcessViewportMouseButton(int rmlButtonIndex, bool down);
+        static bool ProcessViewportMouseButton(int rmlButtonIndex, bool down, float viewportX, float viewportY);
         static bool ProcessViewportMouseWheel(float wheelX, float wheelY);
+        static bool ProcessKeyEvent(int sdlKeycode, bool isDown, uint16_t sdlMod);
+        static bool ProcessGamepadNav(int navAction);
+        static bool IsTextInputFocused();
         static bool ProcessSDLEvent(SDL_Event &event);
+
+        // RmlUi declarative data binding models
+        static bool CreateDataModel(const std::string &modelName);
+        static void RemoveDataModel(const std::string &modelName);
+        static void ClearAllDataModels();
+        static void SetDataModelString(const std::string &modelName, const std::string &key, const std::string &value);
+        static void SetDataModelInt(const std::string &modelName, const std::string &key, int64_t value);
+        static void SetDataModelFloat(const std::string &modelName, const std::string &key, double value);
+        static void SetDataModelBool(const std::string &modelName, const std::string &key, bool value);
+        static void SetDataModelStringList(const std::string &modelName, const std::string &key, const std::vector<std::string> &items);
+        static bool GetDataModelVariant(const std::string &modelName, const std::string &key, Rml::Variant &outValue);
+        static void SetDataModelEventCallback(const std::string &modelName, const std::string &eventName, std::function<void(const std::vector<std::string> &)> callback);
 
         // RmlUi Debugger
         static void SetDebuggerContext(Rml::Context *context);

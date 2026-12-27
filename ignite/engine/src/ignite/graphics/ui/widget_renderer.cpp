@@ -31,7 +31,7 @@ namespace ignite
 {
     namespace
     {
-        static std::string NormalizeHtmlToRml(const std::string &src)
+        static std::string NormalizeHtmlToRmlImpl(const std::string &src)
         {
             std::string out = src;
             auto replaceInsensitive = [](std::string &s, const std::string &from, const std::string &to)
@@ -161,6 +161,126 @@ td { box-sizing: border-box; display: table-cell; }
     void WidgetRenderer::ClearCache()
     {
         RmlUiRenderInterface::ClearCache();
+    }
+
+    float WidgetRenderer::ComputeEffectiveDpRatio(
+        WidgetScaleMode mode,
+        uint32_t viewportWidth,
+        uint32_t viewportHeight,
+        uint32_t refWidth,
+        uint32_t refHeight,
+        float dpiScale,
+        float matchWidthOrHeight,
+        float minUiScale,
+        float maxUiScale)
+    {
+        const float dpi = glm::clamp(dpiScale, 0.5f, 4.0f);
+        if (mode == WidgetScaleMode::ConstantPixelSize)
+            return dpi;
+
+        const float logW = std::max(1.0f, static_cast<float>(std::max(1u, viewportWidth)) / dpi);
+        const float logH = std::max(1.0f, static_cast<float>(std::max(1u, viewportHeight)) / dpi);
+        const float sx = logW / static_cast<float>(std::max(1u, refWidth));
+        const float sy = logH / static_cast<float>(std::max(1u, refHeight));
+        const float m = glm::clamp(matchWidthOrHeight, 0.0f, 1.0f);
+        const float rawScale = std::pow(sx, 1.0f - m) * std::pow(sy, m);
+        const float clampedMin = glm::clamp(minUiScale, 0.25f, 4.0f);
+        const float clampedMax = glm::clamp(maxUiScale, clampedMin, 4.0f);
+        const float refScale = glm::clamp(rawScale, clampedMin, clampedMax);
+        return glm::clamp(refScale * dpi, 0.5f, 4.0f);
+    }
+
+    std::string WidgetRenderer::NormalizeHtmlToRml(const std::string &src)
+    {
+        return NormalizeHtmlToRmlImpl(src);
+    }
+
+    std::string WidgetRenderer::ConvertCssPxToDp(const std::string &rcss, bool preserveOnePxBorders)
+    {
+        std::string out;
+        out.reserve(rcss.size());
+        const size_t n = rcss.size();
+        bool inBlockComment = false;
+        char inQuote = 0;
+
+        for (size_t i = 0; i < n;)
+        {
+            if (inBlockComment)
+            {
+                if (i + 1 < n && rcss[i] == '*' && rcss[i + 1] == '/')
+                {
+                    out.append("*/", 2);
+                    i += 2;
+                    inBlockComment = false;
+                }
+                else
+                {
+                    out.push_back(rcss[i++]);
+                }
+                continue;
+            }
+            if (inQuote != 0)
+            {
+                const char ch = rcss[i++];
+                out.push_back(ch);
+                if (ch == '\\' && i < n)
+                    out.push_back(rcss[i++]);
+                else if (ch == inQuote)
+                    inQuote = 0;
+                continue;
+            }
+            if (i + 1 < n && rcss[i] == '/' && rcss[i + 1] == '*')
+            {
+                out.append("/*", 2);
+                i += 2;
+                inBlockComment = true;
+                continue;
+            }
+            if (rcss[i] == '"' || rcss[i] == '\'')
+            {
+                inQuote = rcss[i];
+                out.push_back(rcss[i++]);
+                continue;
+            }
+
+            if (std::isdigit(static_cast<unsigned char>(rcss[i])) ||
+                (rcss[i] == '.' && i + 1 < n && std::isdigit(static_cast<unsigned char>(rcss[i + 1]))))
+            {
+                const bool prevIsIdent = !out.empty() &&
+                    (std::isalnum(static_cast<unsigned char>(out.back())) || out.back() == '_' || out.back() == '-');
+                size_t j = i;
+                bool sawDot = false;
+                while (j < n && (std::isdigit(static_cast<unsigned char>(rcss[j])) || (!sawDot && rcss[j] == '.')))
+                {
+                    if (rcss[j] == '.') sawDot = true;
+                    ++j;
+                }
+                const bool isPx = !prevIsIdent && (j + 1 < n) &&
+                    std::tolower(static_cast<unsigned char>(rcss[j])) == 'p' &&
+                    std::tolower(static_cast<unsigned char>(rcss[j + 1])) == 'x' &&
+                    (j + 2 >= n || (!std::isalnum(static_cast<unsigned char>(rcss[j + 2])) && rcss[j + 2] != '_' && rcss[j + 2] != '-'));
+
+                if (isPx)
+                {
+                    const std::string numStr = rcss.substr(i, j - i);
+                    const double val = std::strtod(numStr.c_str(), nullptr);
+                    out.append(numStr);
+                    if (preserveOnePxBorders && std::abs(val - 1.0) < 1e-6)
+                    {
+                        out.append(rcss, j, 2);
+                    }
+                    else
+                    {
+                        out.append("dp", 2);
+                    }
+                    i = j + 2;
+                    continue;
+                }
+            }
+
+            out.push_back(rcss[i++]);
+        }
+        return out;
     }
 
     void WidgetRenderer::CloseLoadedLayers()
@@ -359,50 +479,36 @@ td { box-sizing: border-box; display: table-cell; }
 
         uint32_t rmlCtxW = canvasW;
         uint32_t rmlCtxH = canvasH;
-        float dpRatio = 1.0f;
-        float rmlMouseX = static_cast<float>(m_MouseX);
-        float rmlMouseY = static_cast<float>(m_MouseY);
+        float dpRatio = m_DpiScale;
+        const float rmlMouseX = static_cast<float>(m_MouseX);
+        const float rmlMouseY = static_cast<float>(m_MouseY);
 
         if (m_CanvasWidth > 0 && m_CanvasHeight > 0)
         {
             m_RmlProjection = m_Projection;
+            dpRatio = m_DpiScale;
         }
         else
         {
             const glm::uvec2 &refRes = rootCanvas->GetReferenceResolution();
-            const uint32_t refW = std::max(1u, refRes.x);
-            const uint32_t refH = std::max(1u, refRes.y);
             const uint32_t vpW = std::max(1u, m_Width);
             const uint32_t vpH = std::max(1u, m_Height);
 
-            const float sx = static_cast<float>(vpW) / static_cast<float>(refW);
-            const float sy = static_cast<float>(vpH) / static_cast<float>(refH);
-            const float uniformScale = std::clamp(std::sqrt(sx * sy), 0.45f, 2.5f);
-
-            switch (rootCanvas->GetScaleMode())
-            {
-            case WidgetScaleMode::ScaleToReferenceResolution:
-                // Preserve exact viewport aspect ratio so UI never squashes on 4:3, 1:1, 21:9, or narrow panes.
-                rmlCtxW = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(vpW) / uniformScale)));
-                rmlCtxH = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(vpH) / uniformScale)));
-                m_RmlProjection = glm::ortho(0.0f, static_cast<float>(rmlCtxW), static_cast<float>(rmlCtxH), 0.0f);
-                rmlMouseX = static_cast<float>(m_MouseX) * static_cast<float>(rmlCtxW) / static_cast<float>(vpW);
-                rmlMouseY = static_cast<float>(m_MouseY) * static_cast<float>(rmlCtxH) / static_cast<float>(vpH);
-                break;
-            case WidgetScaleMode::ScaleDpWithViewport:
-                rmlCtxW = vpW;
-                rmlCtxH = vpH;
-                dpRatio = std::clamp(std::sqrt(sx * sy), 0.5f, 2.5f);
-                m_RmlProjection = m_Projection;
-                break;
-            case WidgetScaleMode::ConstantPixelSize:
-            default:
-                rmlCtxW = vpW;
-                rmlCtxH = vpH;
-                dpRatio = m_DpiScale;
-                m_RmlProjection = m_Projection;
-                break;
-            }
+            // Always render RmlUi at 1:1 physical viewport resolution and scale layout via dpRatio
+            // so text glyphs and borders remain razor sharp at any dock size or monitor DPI.
+            rmlCtxW = vpW;
+            rmlCtxH = vpH;
+            m_RmlProjection = m_Projection;
+            dpRatio = ComputeEffectiveDpRatio(
+                rootCanvas->GetScaleMode(),
+                vpW,
+                vpH,
+                refRes.x,
+                refRes.y,
+                m_DpiScale,
+                rootCanvas->GetMatchWidthOrHeight(),
+                rootCanvas->GetMinUiScale(),
+                rootCanvas->GetMaxUiScale());
         }
 
         const Rml::Vector2i targetDims(static_cast<int>(rmlCtxW), static_cast<int>(rmlCtxH));
@@ -486,7 +592,7 @@ td { box-sizing: border-box; display: table-cell; }
                         {
                             std::ostringstream oss;
                             oss << ifs.rdbuf();
-                            const std::string normalized = NormalizeHtmlToRml(oss.str());
+                            const std::string normalized = NormalizeHtmlToRmlImpl(oss.str());
                             doc = m_RmlContext->LoadDocumentFromMemory(normalized, resolved.generic_string());
                         }
                     }

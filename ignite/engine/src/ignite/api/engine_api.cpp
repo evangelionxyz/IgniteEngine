@@ -2366,6 +2366,14 @@ IGN_API void Ignite_Window_UnregisterExternalWindowID(uint32_t sdlWindowId)
 
 IGN_API void Ignite_Input_InjectKeyEvent(int sdlKeycode, bool isDown, uint16_t mod, bool repeat)
 {
+    const bool gameplayEnabled = ignite::InputSystem::IsGameplayInputEnabled();
+    bool uiTextFocused = false;
+    if (gameplayEnabled)
+    {
+        (void)ignite::GameUISystem::ProcessKeyEvent(sdlKeycode, isDown, mod);
+        uiTextFocused = ignite::GameUISystem::IsTextInputFocused();
+    }
+
     if (auto *activeInput = ignite::InputSystem::GetActiveSystem())
     {
         activeInput->SetModifier(ignite::KeyMod::Shift, (mod & SDL_KMOD_SHIFT) != 0);
@@ -2376,7 +2384,10 @@ IGN_API void Ignite_Input_InjectKeyEvent(int sdlKeycode, bool isDown, uint16_t m
         activeInput->SetModifier(ignite::KeyMod::RightShift, (mod & SDL_KMOD_RSHIFT) != 0);
         activeInput->SetModifier(ignite::KeyMod::LeftControl, (mod & SDL_KMOD_LCTRL) != 0);
         activeInput->SetModifier(ignite::KeyMod::RightControl, (mod & SDL_KMOD_RCTRL) != 0);
-        activeInput->SetKey(static_cast<SDL_Keycode>(sdlKeycode), isDown);
+        // Never latch new gameplay keys while typing into an in-game RmlUi input,
+        // but always allow key-up events through so held keys never get stuck.
+        if (!isDown || !uiTextFocused || sdlKeycode == SDLK_ESCAPE)
+            activeInput->SetKey(static_cast<SDL_Keycode>(sdlKeycode), isDown);
     }
 
     if (auto *app = ignite::Application::GetInstance())
@@ -3465,11 +3476,14 @@ IGN_API bool Ignite_GameViewport_InjectMouseButton(int button, bool isDown, floa
     if (button == 1) rmlBtn = 0;      // Left
     else if (button == 2) rmlBtn = 2; // Middle
     else if (button == 3) rmlBtn = 1; // Right
-    const bool uiConsumed = ignite::GameUISystem::ProcessViewportMouseButton(rmlBtn, isDown);
-    if (!uiConsumed && ignite::InputSystem::IsGameplayInputEnabled())
+    const bool uiConsumed = ignite::GameUISystem::ProcessViewportMouseButton(rmlBtn, isDown, x, y);
+    if (auto *activeInput = ignite::InputSystem::GetActiveSystem())
     {
-        if (auto *activeInput = ignite::InputSystem::GetActiveSystem())
-            activeInput->SetMouseButton(static_cast<MouseCode>(button), isDown);
+        // Always forward button-up releases to prevent stuck firing/aiming when sliding over UI.
+        if (!isDown)
+            activeInput->SetMouseButton(static_cast<MouseCode>(button), false);
+        else if (!uiConsumed && ignite::InputSystem::IsGameplayInputEnabled())
+            activeInput->SetMouseButton(static_cast<MouseCode>(button), true);
     }
     return uiConsumed;
 }
@@ -7292,6 +7306,152 @@ IGN_API void Ignite_GameViewport_SetDpiScale(float dpiScale)
 {
     if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
         s_EmbeddedApp->GetEditorHostLayer()->SetGameViewportDpiScale(dpiScale);
+}
+
+IGN_API void Ignite_EditorViewport_SetActive(bool active)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->SetEditorViewportActive(active);
+}
+
+IGN_API void Ignite_AssetEditor_SetActive(uint64_t handle, bool active)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->SetAssetEditorActive(handle, active);
+}
+
+IGN_API void Ignite_GameViewport_InjectMouseDelta(float dx, float dy)
+{
+    if (!ignite::validation::IsFiniteFloat(dx) || !ignite::validation::IsFiniteFloat(dy))
+        return;
+
+    if (ignite::InputSystem::IsGameplayInputEnabled())
+    {
+        if (auto *activeInput = ignite::InputSystem::GetActiveSystem())
+            activeInput->AddMouseDelta(dx, dy);
+
+        // Advance virtual unclamped gameplay mouse position so scripts that diff GetMousePosition()
+        // receive infinite smooth 360-degree camera rotation during cursor capture.
+        const glm::vec2 cur = ignite::InputSystem::GetGameplayMousePosition();
+        ignite::InputSystem::SetGameplayMousePosition(cur.x + dx, cur.y + dy, true);
+    }
+}
+
+IGN_API bool Ignite_GameViewport_IsMouseOverUI(float x, float y)
+{
+    return ignite::GameUISystem::IsMouseOverUI(x, y);
+}
+
+IGN_API int Ignite_Input_GetCursorMode()
+{
+    return static_cast<int>(ignite::InputSystem::GetCursorMode());
+}
+
+IGN_API int Ignite_Input_GetRequestedCursorMode()
+{
+    return static_cast<int>(ignite::InputSystem::GetRequestedCursorMode());
+}
+
+IGN_API void Ignite_Input_SetCursorForceUnlocked(bool unlocked)
+{
+    ignite::InputSystem::SetCursorForceUnlocked(unlocked);
+}
+
+// ======================================
+// RmlUi Live Studio API
+// ======================================
+IGN_API bool Ignite_UIStudio_Open()
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->UIStudioOpen() : false;
+}
+
+IGN_API void Ignite_UIStudio_Close()
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->UIStudioClose();
+}
+
+IGN_API void Ignite_UIStudio_SetActive(bool active)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->UIStudioSetActive(active);
+}
+
+IGN_API void Ignite_UIStudio_SetSources(const char *rml, const char *rcss, const char *baseDir, const char *docPath)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->UIStudioSetSources(rml, rcss, baseDir, docPath);
+}
+
+IGN_API void Ignite_UIStudio_SetSettingsJson(const char *jsonStr)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->UIStudioSetSettingsJson(jsonStr);
+}
+
+IGN_API bool Ignite_UIStudio_GetSharedSurfaceInfo(IgniteSharedSurfaceInfo *outInfo)
+{
+    if (!outInfo || !s_EmbeddedApp || !s_EmbeddedApp->GetEditorHostLayer())
+        return false;
+    ignite::DeviceManager::SharedSurfaceInfo info{};
+    if (!s_EmbeddedApp->GetEditorHostLayer()->UIStudioGetSharedSurfaceInfo(info))
+        return false;
+
+    outInfo->sharedTextureHandle = info.sharedTextureHandle;
+    outInfo->sharedFenceHandle = info.sharedFenceHandle;
+    outInfo->fenceValue = info.fenceValue;
+    outInfo->surfaceGeneration = info.surfaceGeneration;
+    outInfo->width = info.width;
+    outInfo->height = info.height;
+    outInfo->dxgiFormat = info.dxgiFormat;
+    outInfo->bufferIndex = info.bufferIndex;
+    return true;
+}
+
+IGN_API void Ignite_UIStudio_InjectMouseMove(float x, float y, bool hovered)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->UIStudioInjectMouseMove(x, y, hovered);
+}
+
+IGN_API bool Ignite_UIStudio_InjectMouseButton(int rmlBtn, bool isDown, float x, float y)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->UIStudioInjectMouseButton(rmlBtn, isDown, x, y) : false;
+}
+
+IGN_API bool Ignite_UIStudio_InjectMouseWheel(float dx, float dy)
+{
+    return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->UIStudioInjectMouseWheel(dx, dy) : false;
+}
+
+IGN_API const char *Ignite_UIStudio_PickElementJson(float x, float y)
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->UIStudioPickElementJson(x, y) : R"({"found":false})";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API const char *Ignite_UIStudio_GetDomTreeJson()
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->UIStudioGetDomTreeJson() : "[]";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API const char *Ignite_UIStudio_GetDiagnosticsJson()
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->UIStudioGetDiagnosticsJson() : "[]";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API void Ignite_UIStudio_ClearDiagnostics()
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->UIStudioClearDiagnostics();
 }
 
 }

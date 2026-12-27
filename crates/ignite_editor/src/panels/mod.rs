@@ -15,6 +15,7 @@ pub mod menu_bar;
 pub mod network_panel;
 pub mod project_hub;
 pub mod project_settings;
+pub mod rmlui_studio;
 pub mod scene_renderer;
 pub mod status_bar;
 pub mod viewport;

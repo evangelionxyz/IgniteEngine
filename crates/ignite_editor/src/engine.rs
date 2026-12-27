@@ -2334,6 +2334,36 @@ impl EngineBridge {
         }
     }
 
+    /// Returns the effective cursor mode (0=Normal, 1=Hidden, 2=Disabled, 3=Captured).
+    pub fn input_get_cursor_mode(&self) -> i32 {
+        if self.initialized { unsafe { Ignite_Input_GetCursorMode() } } else { 0 }
+    }
+
+    /// Returns the script-requested cursor mode (ignoring editor force-unlock).
+    pub fn input_get_requested_cursor_mode(&self) -> i32 {
+        if self.initialized { unsafe { Ignite_Input_GetRequestedCursorMode() } } else { 0 }
+    }
+
+    /// Forces the OS cursor unlocked (e.g. ESC / Shift+F1 releasing game viewport focus).
+    pub fn input_set_cursor_force_unlocked(&self, unlocked: bool) {
+        if self.initialized { unsafe { Ignite_Input_SetCursorForceUnlocked(unlocked) }; }
+    }
+
+    /// Forwards raw relative mouse delta to gameplay input and virtual unclamped mouse position.
+    pub fn game_viewport_inject_mouse_delta(&self, dx: f32, dy: f32) {
+        if self.initialized { unsafe { Ignite_GameViewport_InjectMouseDelta(dx, dy) }; }
+    }
+
+    /// Reports whether `(x, y)` in game viewport pixels is over an interactive RmlUi element.
+    pub fn game_viewport_is_mouse_over_ui(&self, x: f32, y: f32) -> bool {
+        self.initialized && unsafe { Ignite_GameViewport_IsMouseOverUI(x, y) }
+    }
+
+    /// Sets whether the main editor scene viewport is visible and should render.
+    pub fn editor_viewport_set_active(&self, active: bool) {
+        if self.initialized { unsafe { Ignite_EditorViewport_SetActive(active) }; }
+    }
+
     /// Triggers an immediate RmlUI hot-reload pass across active documents.
     pub fn trigger_ui_hot_reload(&self) {
         if self.initialized {
@@ -3512,6 +3542,104 @@ impl EngineBridge {
         } else {
             None
         }
+    }
+
+    /// Sets whether a hosted asset editor preview is visible and should render.
+    pub fn asset_editor_set_active(&self, handle: u64, active: bool) {
+        if self.initialized { unsafe { Ignite_AssetEditor_SetActive(handle, active) }; }
+    }
+
+    /// Opens the isolated RmlUi Live Studio preview session.
+    pub fn ui_studio_open(&self) -> bool {
+        self.initialized && unsafe { Ignite_UIStudio_Open() }
+    }
+
+    /// Closes the isolated RmlUi Live Studio preview session.
+    pub fn ui_studio_close(&self) {
+        if self.initialized { unsafe { Ignite_UIStudio_Close() }; }
+    }
+
+    /// Sets whether the RmlUi Live Studio preview is visible and should render.
+    pub fn ui_studio_set_active(&self, active: bool) {
+        if self.initialized { unsafe { Ignite_UIStudio_SetActive(active) }; }
+    }
+
+    /// Pushes in-memory HTML/RML and CSS/RCSS sources to the live studio preview.
+    pub fn ui_studio_set_sources(&self, rml: &str, rcss: &str, base_dir: &str, doc_path: &str) {
+        if !self.initialized { return; }
+        let c_rml = CString::new(rml).unwrap_or_default();
+        let c_rcss = CString::new(rcss).unwrap_or_default();
+        let c_base = CString::new(base_dir).unwrap_or_default();
+        let c_doc = CString::new(doc_path).unwrap_or_default();
+        unsafe { Ignite_UIStudio_SetSources(c_rml.as_ptr(), c_rcss.as_ptr(), c_base.as_ptr(), c_doc.as_ptr()); }
+    }
+
+    /// Applies resolution/DPI/scale/backdrop/debugger settings to the live studio preview.
+    pub fn ui_studio_set_settings_json(&self, json: &serde_json::Value) {
+        if !self.initialized { return; }
+        if let Ok(c_json) = CString::new(json.to_string()) {
+            unsafe { Ignite_UIStudio_SetSettingsJson(c_json.as_ptr()) };
+        }
+    }
+
+    /// Returns the live studio shared surface (aux surface id = 2).
+    pub fn ui_studio_shared_surface(&self) -> Option<WindowsSharedSurface> {
+        if !self.initialized { return None; }
+        let mut info = IgniteSharedSurfaceInfo::default();
+        if unsafe { Ignite_UIStudio_GetSharedSurfaceInfo(&mut info) } && !info.sharedTextureHandle.is_null() {
+            Some(WindowsSharedSurface {
+                texture_handle: info.sharedTextureHandle as usize,
+                fence_handle: info.sharedFenceHandle as usize,
+                fence_value: info.fenceValue,
+                generation: info.surfaceGeneration,
+                width: info.width,
+                height: info.height,
+            })
+        } else { None }
+    }
+
+    /// Forwards hover/move pointer coordinates into the live studio preview.
+    pub fn ui_studio_inject_mouse_move(&self, x: f32, y: f32, hovered: bool) {
+        if self.initialized { unsafe { Ignite_UIStudio_InjectMouseMove(x, y, hovered) }; }
+    }
+
+    /// Forwards a mouse button event into the live studio preview.
+    pub fn ui_studio_inject_mouse_button(&self, rml_btn: i32, down: bool, x: f32, y: f32) -> bool {
+        self.initialized && unsafe { Ignite_UIStudio_InjectMouseButton(rml_btn, down, x, y) }
+    }
+
+    /// Forwards mouse wheel deltas into the live studio preview.
+    pub fn ui_studio_inject_mouse_wheel(&self, dx: f32, dy: f32) -> bool {
+        self.initialized && unsafe { Ignite_UIStudio_InjectMouseWheel(dx, dy) }
+    }
+
+    /// Picks the RmlUi element under `(x, y)` in preview pixels.
+    pub fn ui_studio_pick_element_json(&self, x: f32, y: f32) -> serde_json::Value {
+        if !self.initialized { return serde_json::json!({ "found": false }); }
+        cstr_to_string(unsafe { Ignite_UIStudio_PickElementJson(x, y) })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({ "found": false }))
+    }
+
+    /// Returns the live studio DOM tree JSON.
+    pub fn ui_studio_dom_tree_json(&self) -> serde_json::Value {
+        if !self.initialized { return serde_json::json!([]); }
+        cstr_to_string(unsafe { Ignite_UIStudio_GetDomTreeJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!([]))
+    }
+
+    /// Returns the live studio reload diagnostics JSON.
+    pub fn ui_studio_diagnostics_json(&self) -> serde_json::Value {
+        if !self.initialized { return serde_json::json!([]); }
+        cstr_to_string(unsafe { Ignite_UIStudio_GetDiagnosticsJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!([]))
+    }
+
+    /// Clears captured studio diagnostics.
+    pub fn ui_studio_clear_diagnostics(&self) {
+        if self.initialized { unsafe { Ignite_UIStudio_ClearDiagnostics() }; }
     }
 
     /// Forwards pointer and button input to an asset's native preview viewport.

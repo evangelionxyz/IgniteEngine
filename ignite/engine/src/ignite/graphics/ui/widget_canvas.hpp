@@ -179,6 +179,44 @@ namespace ignite
         }
         const glm::uvec2 &GetReferenceResolution() const { return m_ReferenceResolution; }
 
+        void SetMatchWidthOrHeight(float match)
+        {
+            const float clamped = std::clamp(match, 0.0f, 1.0f);
+            if (m_MatchWidthOrHeight != clamped)
+            {
+                m_MatchWidthOrHeight = clamped;
+                MarkRmlDirty();
+                SetDirtyFlag(true);
+            }
+        }
+        float GetMatchWidthOrHeight() const { return m_MatchWidthOrHeight; }
+
+        void SetMinUiScale(float minScale)
+        {
+            const float clamped = std::clamp(minScale, 0.25f, 4.0f);
+            if (m_MinUiScale != clamped)
+            {
+                m_MinUiScale = clamped;
+                if (m_MaxUiScale < m_MinUiScale)
+                    m_MaxUiScale = m_MinUiScale;
+                MarkRmlDirty();
+                SetDirtyFlag(true);
+            }
+        }
+        float GetMinUiScale() const { return m_MinUiScale; }
+
+        void SetMaxUiScale(float maxScale)
+        {
+            const float clamped = std::clamp(maxScale, m_MinUiScale, 4.0f);
+            if (m_MaxUiScale != clamped)
+            {
+                m_MaxUiScale = clamped;
+                MarkRmlDirty();
+                SetDirtyFlag(true);
+            }
+        }
+        float GetMaxUiScale() const { return m_MaxUiScale; }
+
         static AssetType GetStaticAssetType() { return AssetType::Widget; }
         virtual AssetType GetAssetType() override { return GetStaticAssetType(); }
 
@@ -202,6 +240,9 @@ namespace ignite
 
         WidgetScaleMode m_ScaleMode = WidgetScaleMode::ScaleToReferenceResolution;
         glm::uvec2 m_ReferenceResolution = { 1920, 1080 };
+        float m_MatchWidthOrHeight = 0.5f;
+        float m_MinUiScale = 0.85f;
+        float m_MaxUiScale = 2.0f;
 
         struct RmlDomBridgeState;
         Rml::ElementDocument *m_AttachedRmlDoc = nullptr;

@@ -122,6 +122,9 @@ unsafe extern "C" {
     /// Sets the physical DPI scale factor (window.scale_factor()) for the editor viewport.
     pub fn Ignite_Viewport_SetDpiScale(dpi_scale: f32);
 
+    /// Sets whether the editor viewport is visible and should render this frame.
+    pub fn Ignite_EditorViewport_SetActive(active: bool);
+
     /// Drops an asset into the viewport at screen coordinates and returns the created entity UUID.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_Viewport_DropAsset(
@@ -174,4 +177,10 @@ unsafe extern "C" {
 
     /// Injects a game-viewport mouse wheel event; returns true if RmlUI consumed it.
     pub fn Ignite_GameViewport_InjectMouseWheel(dx: f32, dy: f32) -> bool;
+
+    /// Injects relative cursor delta into gameplay input (and virtual unclamped mouse position).
+    pub fn Ignite_GameViewport_InjectMouseDelta(dx: f32, dy: f32);
+
+    /// Reports whether the game viewport pointer is over an interactive RmlUi element.
+    pub fn Ignite_GameViewport_IsMouseOverUI(x: f32, y: f32) -> bool;
 }

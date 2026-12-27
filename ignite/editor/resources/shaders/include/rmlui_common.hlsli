@@ -32,6 +32,7 @@ struct RmlDrawUniform
 DECLARE_PUSH_CONSTANTS(RmlPushConstants, g_Push, 0, 0);
 StructuredBuffer<RmlDrawUniform> g_DrawData : register(t0, space0);
 SamplerState g_LinearSampler : register(s0, space0);
+SamplerState g_PointSampler : register(s1, space0);
 
 struct RmlVSInput
 {

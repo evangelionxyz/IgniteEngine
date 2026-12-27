@@ -779,6 +779,44 @@ Ignite.Key = {}
 ---@field Middle integer
 Ignite.Mouse = {}
 
+---@class IgniteUI
+Ignite.UI = {}
+---@return boolean
+function Ignite.UI.IsMouseOverUI() end
+---@return string|nil
+function Ignite.UI.GetHoveredElement() end
+---@param visible boolean
+function Ignite.UI.SetDebuggerVisible(visible) end
+---@return boolean
+function Ignite.UI.IsDebuggerVisible() end
+function Ignite.UI.ToggleDebugger() end
+function Ignite.UI.TriggerHotReload() end
+---@param enabled boolean
+function Ignite.UI.SetHotReloadEnabled(enabled) end
+---@return boolean
+function Ignite.UI.IsTextInputFocused() end
+---@param name string
+---@return boolean
+function Ignite.UI.CreateModel(name) end
+---@param name string
+function Ignite.UI.RemoveModel(name) end
+---@param model string
+---@param key string
+---@param value string|number|boolean
+function Ignite.UI.SetValue(model, key, value) end
+---@param model string
+---@param key string
+---@return string|number|boolean|nil
+function Ignite.UI.GetValue(model, key) end
+---@param model string
+---@param key string
+---@param items string[]
+function Ignite.UI.SetList(model, key, items) end
+---@param model string
+---@param eventName string
+---@param callback fun(args: string[])
+function Ignite.UI.OnEvent(model, eventName, callback) end
+
 ---Callback table a gameplay script returns.
 ---@class ScriptCallbacks
 ---@field on_create? fun(entity: Entity)

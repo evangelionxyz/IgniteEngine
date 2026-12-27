@@ -640,7 +640,31 @@ IGN_API bool        Ignite_Viewport_IsPhysicsGrabActive();
 IGN_API void        Ignite_Viewport_SetShowWorldIcons(bool enabled);
 IGN_API bool        Ignite_Viewport_GetShowWorldIcons();
 IGN_API void        Ignite_Viewport_SetDpiScale(float dpiScale);
+IGN_API void        Ignite_EditorViewport_SetActive(bool active);
 IGN_API void        Ignite_GameViewport_SetDpiScale(float dpiScale);
+IGN_API void        Ignite_GameViewport_InjectMouseDelta(float dx, float dy);
+IGN_API bool        Ignite_GameViewport_IsMouseOverUI(float x, float y);
+IGN_API int         Ignite_Input_GetCursorMode();
+IGN_API int         Ignite_Input_GetRequestedCursorMode();
+IGN_API void        Ignite_Input_SetCursorForceUnlocked(bool unlocked);
+IGN_API void        Ignite_AssetEditor_SetActive(uint64_t handle, bool active);
+
+// ======================================
+// RmlUi Live Studio API
+// ======================================
+IGN_API bool        Ignite_UIStudio_Open();
+IGN_API void        Ignite_UIStudio_Close();
+IGN_API void        Ignite_UIStudio_SetActive(bool active);
+IGN_API void        Ignite_UIStudio_SetSources(const char *rml, const char *rcss, const char *baseDir, const char *docPath);
+IGN_API void        Ignite_UIStudio_SetSettingsJson(const char *jsonStr);
+IGN_API bool        Ignite_UIStudio_GetSharedSurfaceInfo(IgniteSharedSurfaceInfo *outInfo);
+IGN_API void        Ignite_UIStudio_InjectMouseMove(float x, float y, bool hovered);
+IGN_API bool        Ignite_UIStudio_InjectMouseButton(int rmlBtn, bool isDown, float x, float y);
+IGN_API bool        Ignite_UIStudio_InjectMouseWheel(float dx, float dy);
+IGN_API const char *Ignite_UIStudio_PickElementJson(float x, float y);
+IGN_API const char *Ignite_UIStudio_GetDomTreeJson();
+IGN_API const char *Ignite_UIStudio_GetDiagnosticsJson();
+IGN_API void        Ignite_UIStudio_ClearDiagnostics();
 
 #ifdef __cplusplus
 }

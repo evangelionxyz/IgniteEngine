@@ -11,6 +11,7 @@ pub mod drag_number;
 pub mod icons;
 pub mod modal;
 pub mod motion;
+pub mod mouse_capture;
 pub mod numeric_input;
 pub mod overlay;
 pub mod panel_layout;

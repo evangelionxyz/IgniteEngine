@@ -119,6 +119,7 @@ namespace ignite::lua
 
     void RegisterBindings(lua_State *state, Scene *scene);
     void RegisterUIBindings(lua_State *state, Scene *scene);
+    void ClearUIEventRefs();
 }
 
 #endif

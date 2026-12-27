@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::engine::EngineBridge;
 use crate::panels::asset_editors::AssetEditorPart;
 use crate::panels::asset_editors::helpers::{
-    ae_card, ae_int_step_row, ae_kv_row, ae_pill_choice_row, ae_switch_row, apply_asset_patch,
-    json_bool, json_i64, json_str, json_u64, json_vec2,
+    ae_card, ae_float_step_row, ae_int_step_row, ae_kv_row, ae_pill_choice_row, ae_switch_row,
+    apply_asset_patch, json_bool, json_f32, json_i64, json_str, json_u64, json_vec2,
 };
 use crate::panels::asset_editors::preview_3d::{AssetPreviewState, render_asset_preview_3d};
 use crate::ui::controls::{ButtonSize, ButtonVariant, ui_badge, ui_button};
@@ -86,6 +86,7 @@ pub fn render_widget_editor(
     preview_state: &Rc<RefCell<AssetPreviewState>>,
     ui_state: &Rc<RefCell<WidgetUiState>>,
     on_open_script: Option<&Rc<dyn Fn(std::path::PathBuf, &mut Window, &mut gpui::App)>>,
+    on_open_ui_studio: Option<&Rc<dyn Fn(std::path::PathBuf, &mut Window, &mut gpui::App)>>,
     scroll_handle: &ScrollHandle,
     window: &Window,
     part: AssetEditorPart,
@@ -99,6 +100,9 @@ pub fn render_widget_editor(
     let rcss = json_str(data, "rcss", "");
     let scale_mode = json_i64(data, "scaleMode", 0);
     let ref_res = json_vec2(data, "refResolution", [1920.0, 1080.0]);
+    let match_wh = json_f32(data, "matchWidthOrHeight", 0.5);
+    let min_ui_scale = json_f32(data, "minUiScale", 0.85);
+    let max_ui_scale = json_f32(data, "maxUiScale", 2.0);
     let children: Vec<Value> = data
         .get("childWidgets")
         .and_then(|v| v.as_array())
@@ -116,6 +120,7 @@ pub fn render_widget_editor(
     let rml_path_edit = rml_path.clone();
     let open_rml_cb = on_open_script.cloned();
     let open_rcss_cb = on_open_script.cloned();
+    let open_studio_cb = on_open_ui_studio.cloned();
     let rcss_candidate = if !rml_path.is_empty() {
         let p = std::path::PathBuf::from(&rml_path);
         let rcss_p = p.with_extension("rcss");
@@ -162,6 +167,24 @@ pub fn render_widget_editor(
                         .flex()
                         .items_center()
                         .gap_1()
+                        .when_some(
+                            open_studio_cb.filter(|_| !rml_path_edit.is_empty()),
+                            |row, cb| {
+                                let p = std::path::PathBuf::from(rml_path_edit.clone());
+                                row.child(
+                                    ui_button(
+                                        "wdg-open-studio",
+                                        "Open in UI Studio",
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Xs,
+                                        Some(Icon::LayoutGrid),
+                                    )
+                                    .on_click(move |_, win, cx| {
+                                        cb(p.clone(), win, cx);
+                                    }),
+                                )
+                            },
+                        )
                         .when_some(
                             open_rml_cb.filter(|_| !rml_path_edit.is_empty()),
                             |row, cb| {
@@ -280,13 +303,54 @@ pub fn render_widget_editor(
                 .child(ae_pill_choice_row(
                     "wdg-scale",
                     "Scale Mode",
-                    &[("Constant", 0), ("ScaleWidth", 1), ("Fit", 2)],
+                    &[("Constant", 0), ("Scale Ref", 1), ("Scale DP", 2)],
                     scale_mode,
                     {
                         let eng = engine.clone();
                         move |v, cx| apply_asset_patch(&eng, handle, json!({ "scaleMode": v }), cx)
                     },
                 ))
+                .when(scale_mode != 0, |col| {
+                    let eng_m = engine.clone();
+                    let eng_min = engine.clone();
+                    let eng_max = engine.clone();
+                    col.child(ae_float_step_row(
+                        "wdg-match-wh",
+                        "Match W/H",
+                        match_wh,
+                        0.05,
+                        0.0,
+                        1.0,
+                        "",
+                        Rc::new(move |v, cx| {
+                            apply_asset_patch(&eng_m, handle, json!({ "matchWidthOrHeight": v }), cx);
+                        }),
+                    ))
+                    .child(ae_float_step_row(
+                        "wdg-min-scale",
+                        "Min Scale",
+                        min_ui_scale,
+                        0.05,
+                        0.25,
+                        4.0,
+                        "x",
+                        Rc::new(move |v, cx| {
+                            apply_asset_patch(&eng_min, handle, json!({ "minUiScale": v }), cx);
+                        }),
+                    ))
+                    .child(ae_float_step_row(
+                        "wdg-max-scale",
+                        "Max Scale",
+                        max_ui_scale,
+                        0.05,
+                        0.25,
+                        4.0,
+                        "x",
+                        Rc::new(move |v, cx| {
+                            apply_asset_patch(&eng_max, handle, json!({ "maxUiScale": v }), cx);
+                        }),
+                    ))
+                })
                 .child(ae_int_step_row(
                     "wdg-rw",
                     "Ref Width",
