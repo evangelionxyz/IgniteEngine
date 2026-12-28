@@ -33,6 +33,16 @@ namespace ignite
 
         static AssetType GetStaticType() { return AssetType::LocomotionController; }
         virtual AssetType GetAssetType() override { return GetStaticType(); }
+        virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override
+        {
+            if (skeletonHandle != AssetHandle(0))
+                outDeps.push_back(skeletonHandle);
+            for (const auto &state : states)
+            {
+                if (state.assetHandle != AssetHandle(0))
+                    outDeps.push_back(state.assetHandle);
+            }
+        }
     };
 }
 

@@ -21,6 +21,16 @@ namespace ignite
 
     AnimState2D::~AnimState2D() = default;
 
+    void AnimatorController2D::CollectDependencies(std::vector<AssetHandle> &outDeps) const
+    {
+        for (const auto &state : states)
+        {
+            const AssetHandle animHandle = state.GetAnimationAssetHandle();
+            if (animHandle != AssetHandle(0))
+                outDeps.push_back(animHandle);
+        }
+    }
+
     std::string AnimatorController2D::EvaluateTransitions(const std::string &currentState, float normalizedTime) const
     {
         for (const auto &tr : transitions)

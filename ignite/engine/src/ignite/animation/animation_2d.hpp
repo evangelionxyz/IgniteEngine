@@ -52,6 +52,11 @@ namespace ignite
         static Ref<Animation2D> Create(const std::string &name);
 
         virtual AssetType GetAssetType() override { return AssetType::Animation2D; }
+        virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override
+        {
+            if (textureHandle != AssetHandle(0))
+                outDeps.push_back(textureHandle);
+        }
     };
 }
 

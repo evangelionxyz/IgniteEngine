@@ -38,6 +38,11 @@ namespace ignite
 
 		static AssetType GetStaticAssetType() { return AssetType::Material2D; }
 		virtual AssetType GetAssetType() override { return GetStaticAssetType(); }
+		virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override
+		{
+			if (textureHandle != AssetHandle(0))
+				outDeps.push_back(textureHandle);
+		}
 	};
 }
 

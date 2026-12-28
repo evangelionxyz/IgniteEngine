@@ -64,6 +64,7 @@ namespace ignite
 
         static AssetType GetStaticType() { return AssetType::Material; }
         virtual AssetType GetAssetType() override { return GetStaticType(); }
+        virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override;
 
         virtual bool Serialize(const std::filesystem::path &filepath) override;
         static Ref<Material> Deserialize(const std::filesystem::path &filepath);

@@ -305,6 +305,33 @@ namespace ignite
     {
         m_SceneRenderer = CreateRef<SceneRenderer>();
         AgentController::Get().StartServer("editor_rs");
+
+        if (auto *am = AssetManager::GetInstance())
+        {
+            m_GCRootProviderToken = am->RegisterGCRootProvider([this](std::unordered_set<AssetHandle> &outRoots)
+            {
+                if (m_CurrentSceneHandle != AssetHandle(0))
+                    outRoots.insert(m_CurrentSceneHandle);
+                if (m_EditingPrefabHandle != AssetHandle(0))
+                    outRoots.insert(m_EditingPrefabHandle);
+                if (m_MainSceneBeforeIsolation)
+                {
+                    if (m_MainSceneBeforeIsolation->handle != AssetHandle(0))
+                        outRoots.insert(m_MainSceneBeforeIsolation->handle);
+                    const auto mainHandles = m_MainSceneBeforeIsolation->CollectReferencedAssetHandles();
+                    outRoots.insert(mainHandles.begin(), mainHandles.end());
+                }
+                for (const auto &[_, ed] : m_HostedAssetEditors)
+                {
+                    if (ed.handle != AssetHandle(0))
+                        outRoots.insert(ed.handle);
+                    if (ed.previewLastAnimatorHandle != AssetHandle(0))
+                        outRoots.insert(ed.previewLastAnimatorHandle);
+                    if (ed.previewSkeletalMeshHandle != AssetHandle(0))
+                        outRoots.insert(ed.previewSkeletalMeshHandle);
+                }
+            });
+        }
     }
 
     void EditorHostLayer::OnDetach()
@@ -342,7 +369,14 @@ namespace ignite
         m_SceneRenderer.reset();
 
         if (auto *am = AssetManager::GetInstance())
+        {
+            if (m_GCRootProviderToken != 0)
+            {
+                am->UnregisterGCRootProvider(m_GCRootProviderToken);
+                m_GCRootProviderToken = 0;
+            }
             am->Reset();
+        }
 
         m_ActiveProject.reset();
         Project::CloseActive();
@@ -430,6 +464,11 @@ namespace ignite
 
     void EditorHostLayer::OnUpdate(float deltaTime)
     {
+        if (auto *am = AssetManager::GetInstance())
+        {
+            am->OnUpdate(deltaTime);
+        }
+
         // Update Scene
         if (Ref<Scene> activeScene = GetActiveScene())
         {
@@ -1496,8 +1535,21 @@ namespace ignite
 
     void EditorHostLayer::SetActiveScene(const Ref<Scene> &scene)
     {
-        if (!scene || m_ActiveScene == scene)
+        if (m_ActiveScene == scene)
             return;
+
+        if (!scene)
+        {
+            if (m_SceneRenderer)
+                m_SceneRenderer->SetActiveScene(nullptr);
+            if (auto project = Project::GetActive())
+                project->SetActiveScene(nullptr);
+            GameUISystem::SetSceneContext(nullptr);
+            m_ActiveScene.reset();
+            BumpSceneRevision();
+            SanitizeSelection();
+            return;
+        }
 
         // Update active scene
         if (auto project = Project::GetActive())
@@ -1542,10 +1594,11 @@ namespace ignite
         m_EditorScene.reset();
         m_ActiveScene.reset();
 
-        // Unload unused assets (assets not referenced by anything else)
+        // Hard purge unused assets (assets not referenced by anything else)
         if (m_ActiveProject)
         {
-            AssetManager::GetInstance()->UnloadUnusedAssets();
+            Texture::ProcessAsyncUploads(0, 0);
+            AssetManager::GetInstance()->CollectGarbage(AssetGCMode::HardPurge);
 
             // Create new editor scene
             m_EditorScene = Scene::Create(m_ActiveProject.get());
@@ -1634,24 +1687,27 @@ namespace ignite
                     m_EditorScene.reset();
                     m_ActiveScene.reset();
 
-                    // Unload unused assets
-                    if (m_ActiveProject)
-                    {
-                        AssetManager::GetInstance()->UnloadUnusedAssets();
-                    }
-
-                    // Copy and activate new scene
+                    // Copy and activate new scene BEFORE HardPurge so shared assets stay resident
                     m_EditorScene = SceneManager::Copy(loadedScene);
                     m_EditorScene->handle = sceneHandle;
                     m_EditorScene->SetDirtyFlag(false);
 
                     SetActiveScene(m_EditorScene);
+
+                    loadedScene.reset();
+
+                    m_CurrentSceneFilepath = filepath;
+                    m_CurrentSceneHandle = sceneHandle;
+
+                    if (m_ActiveProject)
+                    {
+                        Texture::ProcessAsyncUploads(0, 0);
+                        AssetManager::GetInstance()->CollectGarbage(AssetGCMode::HardPurge);
+                    }
                     AgentController::Get().UpdateSessionMetadata(
                         m_CurrentProjectFilepath.generic_string(),
                         filepath.generic_string());
 
-                    m_CurrentSceneFilepath = filepath;
-                    m_CurrentSceneHandle = sceneHandle;
                     m_PendingSceneThumbnailCapture = true;
                     m_SceneThumbnailWaitFrames = 0;
 

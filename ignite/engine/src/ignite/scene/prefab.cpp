@@ -1,4 +1,4 @@
-﻿// Copyright (c) 2026 Evangelion Manuhutu
+// Copyright (c) 2026 Evangelion Manuhutu
 
 #include "ignite_pch.hpp"
 
@@ -13,6 +13,12 @@ namespace ignite
     Prefab::Prefab(Project *project)
     {
         m_PrefabScene = Scene::Create(project);
+    }
+
+    void Prefab::CollectDependencies(std::vector<AssetHandle> &outDeps) const
+    {
+        if (m_PrefabScene)
+            m_PrefabScene->CollectDependencies(outDeps);
     }
 
     bool Prefab::Serialize(const std::filesystem::path &filepath)

@@ -185,6 +185,7 @@ namespace ignite
         void DestroyPhysics2DBody(Entity entity) const;
 
         std::unordered_set<AssetHandle> CollectReferencedAssetHandles() const;
+        void CollectDependencies(std::vector<AssetHandle> &outDeps) const override;
         void PreloadReferencedAssets();
         SceneAssetLoadProgress GetAssetLoadProgress() const;
         bool IsReadyToPlay() const;

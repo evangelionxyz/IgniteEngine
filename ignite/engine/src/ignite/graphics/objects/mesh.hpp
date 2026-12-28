@@ -392,6 +392,9 @@ namespace ignite
         static Ref<StaticMesh> Create();
         static AssetType GetStaticType() { return AssetType::StaticMesh; }
         virtual AssetType GetAssetType() override { return GetStaticType(); }
+        virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override;
+        virtual uint64_t GetEstimatedCpuBytes() const override;
+        virtual uint64_t GetEstimatedGpuBytes() const override;
 
         const std::vector<Ref<StaticMeshInstance>> &GetMeshInstances() const { return m_MeshInstances; }
         void SetMeshInstances(const std::vector<Ref<StaticMeshInstance>> &meshInstances) { m_MeshInstances = meshInstances; }
@@ -435,6 +438,9 @@ namespace ignite
         static Ref<SkeletalMesh> Create();
         static AssetType GetStaticType() { return AssetType::SkeletalMesh; }
         virtual AssetType GetAssetType() override { return GetStaticType(); }
+        virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override;
+        virtual uint64_t GetEstimatedCpuBytes() const override;
+        virtual uint64_t GetEstimatedGpuBytes() const override;
 
         const std::vector<Ref<SkeletalMeshInstance>> &GetMeshInstances() const { return m_MeshInstances; }
         void SetMeshInstances(const std::vector<Ref<SkeletalMeshInstance>> &meshInstances) { m_MeshInstances = meshInstances; }

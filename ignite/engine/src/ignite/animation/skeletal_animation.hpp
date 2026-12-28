@@ -99,6 +99,18 @@ namespace ignite
 
         static AssetType GetStaticType() { return AssetType::SkeletalAnimation; }
         virtual AssetType GetAssetType() override { return GetStaticType(); }
+        virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override
+        {
+            if (m_SkeletonHandle != AssetHandle(0))
+                outDeps.push_back(m_SkeletonHandle);
+            for (const auto &ev : timelineEvents)
+            {
+                if (ev.GetAudioHandle() != AssetHandle(0))
+                    outDeps.push_back(ev.GetAudioHandle());
+                if (ev.GetCallbackAsset() != AssetHandle(0))
+                    outDeps.push_back(ev.GetCallbackAsset());
+            }
+        }
     
     private:
         AssetHandle m_SkeletonHandle = AssetHandle(0);

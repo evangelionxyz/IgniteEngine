@@ -2824,6 +2824,7 @@ namespace ignite
         {
             addHandle(mesh.handle);
             addHandle(mesh.runtimeAnimatorHandle);
+            addHandle(mesh.activeMontageHandle);
             for (AssetHandle matOverride : mesh.materialOverrides)
             {
                 addHandle(matOverride);
@@ -2879,97 +2880,24 @@ namespace ignite
             addHandle(animator.controllerHandle);
         });
 
+        registry->view<DecalComponent>().each([&](entt::entity, const DecalComponent &decal)
+        {
+            addHandle(decal.albedoTexture);
+            addHandle(decal.normalTexture);
+            addHandle(decal.roughnessTexture);
+        });
+
         return handles;
     }
 
-    namespace
+    void Scene::CollectDependencies(std::vector<AssetHandle> &outDeps) const
     {
-        void CollectTransitiveAssetHandles(const Ref<Asset> &asset, const std::function<void(AssetHandle)> &enqueue)
+        const auto handles = CollectReferencedAssetHandles();
+        outDeps.reserve(outDeps.size() + handles.size());
+        for (AssetHandle handle : handles)
         {
-            if (!asset)
-            {
-                return;
-            }
-
-            switch (asset->GetAssetType())
-            {
-            case AssetType::Material:
-            {
-                const auto mat = std::static_pointer_cast<Material>(asset);
-                enqueue(mat->baseColorTextureHandle);
-                enqueue(mat->emissiveTextureHandle);
-                enqueue(mat->metallicTextureHandle);
-                enqueue(mat->roughnessTextureHandle);
-                enqueue(mat->normalTextureHandle);
-                enqueue(mat->occlusionTextureHandle);
-                break;
-            }
-            case AssetType::StaticMesh:
-            {
-                const auto mesh = std::static_pointer_cast<StaticMesh>(asset);
-                for (const auto &instance : mesh->GetMeshInstances())
-                {
-                    if (instance)
-                    {
-                        enqueue(instance->GetMaterialAssetHandle());
-                    }
-                }
-                break;
-            }
-            case AssetType::SkeletalMesh:
-            {
-                const auto mesh = std::static_pointer_cast<SkeletalMesh>(asset);
-                enqueue(mesh->GetSkeletonHandle());
-                enqueue(mesh->GetAnimatorHandle());
-                for (const auto &instance : mesh->GetMeshInstances())
-                {
-                    if (instance)
-                    {
-                        enqueue(instance->GetMaterialAssetHandle());
-                    }
-                }
-                break;
-            }
-            case AssetType::Widget:
-            {
-                const auto canvas = std::static_pointer_cast<WidgetCanvas>(asset);
-                for (const auto &child : canvas->GetChildWidgets())
-                {
-                    if (child.enabled)
-                    {
-                        enqueue(child.handle);
-                    }
-                }
-                break;
-            }
-            case AssetType::SpriteSheet:
-            {
-                const auto sheet = std::static_pointer_cast<SpriteSheet>(asset);
-                enqueue(sheet->GetTextureHandle());
-                break;
-            }
-            case AssetType::AnimatorController:
-            {
-                const auto ctrl = std::static_pointer_cast<AnimatorController>(asset);
-                enqueue(ctrl->GetSkeletonHandle());
-                for (const auto &[_, state] : ctrl->states)
-                {
-                    enqueue(state.GetMotionHandle());
-                }
-                break;
-            }
-            case AssetType::AnimatorController2D:
-            {
-                const auto ctrl = std::static_pointer_cast<AnimatorController2D>(asset);
-                for (const auto &state : ctrl->states)
-                {
-                    enqueue(state.GetAnimationAssetHandle());
-                }
-                break;
-            }
-            default:
-                break;
-            }
+            if (handle != AssetHandle(0))
+                outDeps.push_back(handle);
         }
     }
 
@@ -3008,14 +2936,19 @@ namespace ignite
             enqueue(handle);
         }
 
+        std::vector<AssetHandle> deps;
         for (size_t i = 0; i < queue.size(); ++i)
         {
             const AssetHandle handle = queue[i];
             Ref<Asset> asset = m_AssetManager->GetAsset<Asset>(handle);
             if (asset)
             {
-                m_LoadedAssets[handle] = asset;
-                CollectTransitiveAssetHandles(asset, enqueue);
+                deps.clear();
+                asset->CollectDependencies(deps);
+                for (AssetHandle dep : deps)
+                {
+                    enqueue(dep);
+                }
             }
         }
     }
@@ -3084,7 +3017,12 @@ namespace ignite
                 Ref<Asset> asset = assetManager->TryGetAsset(handle);
                 if (asset)
                 {
-                    CollectTransitiveAssetHandles(asset, enqueue);
+                    std::vector<AssetHandle> deps;
+                    asset->CollectDependencies(deps);
+                    for (AssetHandle dep : deps)
+                    {
+                        enqueue(dep);
+                    }
                     if (asset->IsReady())
                     {
                         ++result.readyAssets;

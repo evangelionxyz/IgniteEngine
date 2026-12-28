@@ -104,6 +104,18 @@ namespace ignite
 
         static AssetType GetStaticType() { return AssetType::AnimationMontage; }
         virtual AssetType GetAssetType() override { return GetStaticType(); }
+        virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override
+        {
+            if (m_AnimationHandle != AssetHandle(0))
+                outDeps.push_back(m_AnimationHandle);
+            if (m_SkeletonHandle != AssetHandle(0))
+                outDeps.push_back(m_SkeletonHandle);
+            for (const auto &cb : m_NotifyCallbacks)
+            {
+                if (cb.audioHandle != AssetHandle(0))
+                    outDeps.push_back(cb.audioHandle);
+            }
+        }
 
     private:
         std::unordered_map<std::string, AnimNotif> m_Notifies;

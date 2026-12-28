@@ -259,6 +259,8 @@ namespace ignite
         const std::vector<uint8_t> &GetBuffer() { return m_Buffer; }
         static AssetType GetStaticType() { return AssetType::Texture; }
         virtual AssetType GetAssetType() override { return GetStaticType(); }
+        virtual uint64_t GetEstimatedCpuBytes() const override { return static_cast<uint64_t>(m_Buffer.size()); }
+        virtual uint64_t GetEstimatedGpuBytes() const override { return m_EstimatedGPUBytes > 0 ? m_EstimatedGPUBytes : (m_Handle ? static_cast<uint64_t>(GetApproxSizeBytes()) : 0); }
 
         bool operator ==(const Texture &other) const { return m_Handle == other.m_Handle; }
 

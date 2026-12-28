@@ -42,6 +42,7 @@ namespace ignite
 
         static AssetType GetStaticType() { return AssetType::Prefab; }
         AssetType GetAssetType() override { return GetStaticType(); }
+        void CollectDependencies(std::vector<AssetHandle> &outDeps) const override;
 
     private:
         Ref<Scene> m_PrefabScene;

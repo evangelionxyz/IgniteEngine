@@ -2378,18 +2378,24 @@ namespace ignite
                     m_EditorScene.reset();
                     m_ActiveScene.reset();
 
-                    // Unload unused assets
-                    if (m_ActiveProject)
-                        AssetManager::GetInstance()->UnloadUnusedAssets();
-
-                    // Copy and activate new scene
+                    // Copy and activate new scene BEFORE HardPurge so shared assets stay resident
                     m_EditorScene = SceneManager::Copy(loadedScene);
+                    m_EditorScene->handle = sceneHandle;
                     m_EditorScene->SetDirtyFlag(false);
 
                     SetActiveScene(m_EditorScene);
 
+                    loadedScene.reset();
+
                     m_CurrentSceneFilePath = filepath;
                     m_CurrentSceneHandle = sceneHandle;
+
+                    if (m_ActiveProject)
+                    {
+                        Texture::ProcessAsyncUploads(0, 0);
+                        AssetManager::GetInstance()->CollectGarbage(AssetGCMode::HardPurge);
+                    }
+
                     m_PendingSceneThumbnailCapture = true;
                     m_SceneThumbnailWaitFrames = 0;
 

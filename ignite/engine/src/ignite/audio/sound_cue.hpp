@@ -67,6 +67,14 @@ namespace ignite
         static Ref<SoundCue> Create();
         static AssetType GetStaticType() { return AssetType::Audio; }
         AssetType GetAssetType() override { return GetStaticType(); }
+        void CollectDependencies(std::vector<AssetHandle> &outDeps) const override
+        {
+            for (const auto &entry : entries)
+            {
+                if (entry.audioHandle != AssetHandle(0))
+                    outDeps.push_back(entry.audioHandle);
+            }
+        }
 
         SoundCuePlayMode playMode = SoundCuePlayMode::Random;
         std::string mixerBus = "SFX";

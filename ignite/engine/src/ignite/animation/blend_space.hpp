@@ -112,6 +112,17 @@ namespace ignite
 
         static AssetType GetStaticType() { return AssetType::BlendSpace; }
         virtual AssetType GetAssetType() override { return GetStaticType(); }
+        virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override
+        {
+            if (m_SkeletonHandle != AssetHandle(0))
+                outDeps.push_back(m_SkeletonHandle);
+            for (const auto &sample : samples)
+            {
+                const AssetHandle animHandle = sample.GetAnimationAssetHandle();
+                if (animHandle != AssetHandle(0))
+                    outDeps.push_back(animHandle);
+            }
+        }
 
     private:
         AssetHandle m_SkeletonHandle = AssetHandle(0);

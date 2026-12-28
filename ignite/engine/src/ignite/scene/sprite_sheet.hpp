@@ -55,6 +55,11 @@ namespace ignite
 
 		static AssetType GetStaticType() { return AssetType::SpriteSheet; }
 		virtual AssetType GetAssetType() override { return GetStaticType(); }
+		virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override
+		{
+			if (m_TextureHandle != AssetHandle(0))
+				outDeps.push_back(m_TextureHandle);
+		}
 
 	private:
 		glm::vec2 m_AtlasSize = { 32.0f, 32.0f };

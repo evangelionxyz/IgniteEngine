@@ -48,6 +48,7 @@ namespace ignite
 
         static AssetType GetStaticAssetType() { return AssetType::AnimatorController2D; }
         virtual AssetType GetAssetType() override { return GetStaticAssetType(); }
+        virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override;
     };
 }
 

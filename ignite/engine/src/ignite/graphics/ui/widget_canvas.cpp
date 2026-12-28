@@ -389,6 +389,15 @@ namespace ignite
         ClearAllRmlEventCallbacks();
     }
 
+    void WidgetCanvas::CollectDependencies(std::vector<AssetHandle> &outDeps) const
+    {
+        for (const auto &child : m_ChildWidgets)
+        {
+            if (child.enabled && child.handle != AssetHandle(0))
+                outDeps.push_back(child.handle);
+        }
+    }
+
     bool WidgetCanvas::Serialize(const std::filesystem::path &filepath)
     {
         Serializer sr(filepath);

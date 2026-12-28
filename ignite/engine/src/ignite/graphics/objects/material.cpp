@@ -28,6 +28,21 @@ namespace ignite
     {
     }
 
+    void Material::CollectDependencies(std::vector<AssetHandle> &outDeps) const
+    {
+        auto addIfValid = [&outDeps](AssetHandle h)
+        {
+            if (h != AssetHandle(0))
+                outDeps.push_back(h);
+        };
+        addIfValid(baseColorTextureHandle);
+        addIfValid(emissiveTextureHandle);
+        addIfValid(metallicTextureHandle);
+        addIfValid(roughnessTextureHandle);
+        addIfValid(normalTextureHandle);
+        addIfValid(occlusionTextureHandle);
+    }
+
     Material::~Material()
     {
         // Clear binding set first (references other resources)

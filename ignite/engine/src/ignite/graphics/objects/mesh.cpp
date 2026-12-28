@@ -777,6 +777,65 @@ namespace ignite
         m_MeshInstances.clear();
     }
 
+    void StaticMesh::CollectDependencies(std::vector<AssetHandle> &outDeps) const
+    {
+        for (const auto &instance : m_MeshInstances)
+        {
+            if (instance)
+            {
+                const AssetHandle matHandle = instance->GetMaterialAssetHandle();
+                if (matHandle != AssetHandle(0))
+                    outDeps.push_back(matHandle);
+            }
+        }
+    }
+
+    uint64_t StaticMesh::GetEstimatedCpuBytes() const
+    {
+        uint64_t total = static_cast<uint64_t>(m_SurfaceCacheCards.size() * sizeof(MeshCardLocalDesc));
+        total += static_cast<uint64_t>(m_MeshSDF.voxels.size() * sizeof(int8_t));
+        for (const auto &instance : m_MeshInstances)
+        {
+            if (!instance)
+                continue;
+            const auto &prim = instance->GetPrimitive();
+            if (!prim)
+                continue;
+            total += static_cast<uint64_t>(prim->vertices.size() * sizeof(VertexMeshStatic));
+            total += static_cast<uint64_t>(prim->indices.size() * sizeof(uint32_t));
+            for (const auto &lod : prim->lods)
+            {
+                total += static_cast<uint64_t>(lod.indices.size() * sizeof(uint32_t));
+            }
+        }
+        return total;
+    }
+
+    uint64_t StaticMesh::GetEstimatedGpuBytes() const
+    {
+        uint64_t total = 0;
+        if (m_MeshSDF.gpuTexture)
+            total += m_MeshSDF.gpuTexture->GetEstimatedGpuBytes();
+        for (const auto &instance : m_MeshInstances)
+        {
+            if (!instance)
+                continue;
+            const auto &prim = instance->GetPrimitive();
+            if (!prim)
+                continue;
+            if (prim->vertexBuffer)
+                total += static_cast<uint64_t>(prim->vertexBuffer->GetByteSize());
+            if (prim->indexBuffer)
+                total += static_cast<uint64_t>(prim->indexBuffer->GetByteSize());
+            for (const auto &lod : prim->lods)
+            {
+                if (lod.indexBuffer)
+                    total += static_cast<uint64_t>(lod.indexBuffer->GetByteSize());
+            }
+        }
+        return total;
+    }
+
     bool StaticMesh::Serialize(const std::filesystem::path &filepath)
     {
         BinarySerializer::SerializeMesh<StaticMesh, VertexMeshStatic>(this, filepath);
@@ -1366,6 +1425,66 @@ namespace ignite
     SkeletalMesh::~SkeletalMesh()
     {
         m_MeshInstances.clear();
+    }
+
+    void SkeletalMesh::CollectDependencies(std::vector<AssetHandle> &outDeps) const
+    {
+        if (m_SkeletonHandle != AssetHandle(0))
+            outDeps.push_back(m_SkeletonHandle);
+        if (m_AnimatorHandle != AssetHandle(0))
+            outDeps.push_back(m_AnimatorHandle);
+        for (const auto &instance : m_MeshInstances)
+        {
+            if (instance)
+            {
+                const AssetHandle matHandle = instance->GetMaterialAssetHandle();
+                if (matHandle != AssetHandle(0))
+                    outDeps.push_back(matHandle);
+            }
+        }
+    }
+
+    uint64_t SkeletalMesh::GetEstimatedCpuBytes() const
+    {
+        uint64_t total = 0;
+        for (const auto &instance : m_MeshInstances)
+        {
+            if (!instance)
+                continue;
+            const auto &prim = instance->GetPrimitive();
+            if (!prim)
+                continue;
+            total += static_cast<uint64_t>(prim->vertices.size() * sizeof(VertexMeshAnim));
+            total += static_cast<uint64_t>(prim->indices.size() * sizeof(uint32_t));
+            for (const auto &lod : prim->lods)
+            {
+                total += static_cast<uint64_t>(lod.indices.size() * sizeof(uint32_t));
+            }
+        }
+        return total;
+    }
+
+    uint64_t SkeletalMesh::GetEstimatedGpuBytes() const
+    {
+        uint64_t total = 0;
+        for (const auto &instance : m_MeshInstances)
+        {
+            if (!instance)
+                continue;
+            const auto &prim = instance->GetPrimitive();
+            if (!prim)
+                continue;
+            if (prim->vertexBuffer)
+                total += static_cast<uint64_t>(prim->vertexBuffer->GetByteSize());
+            if (prim->indexBuffer)
+                total += static_cast<uint64_t>(prim->indexBuffer->GetByteSize());
+            for (const auto &lod : prim->lods)
+            {
+                if (lod.indexBuffer)
+                    total += static_cast<uint64_t>(lod.indexBuffer->GetByteSize());
+            }
+        }
+        return total;
     }
 
     // ===================================

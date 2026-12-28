@@ -47,6 +47,23 @@ namespace ignite
         states.clear();
 	}
 
+    void AnimatorController::CollectDependencies(std::vector<AssetHandle> &outDeps) const
+    {
+        if (m_SkeletonHandle != AssetHandle(0))
+            outDeps.push_back(m_SkeletonHandle);
+        for (const auto &[_, state] : states)
+        {
+            const AssetHandle motionHandle = state.GetMotionHandle();
+            if (motionHandle != AssetHandle(0))
+                outDeps.push_back(motionHandle);
+        }
+        for (const auto &layer : layers)
+        {
+            if (layer.clipHandle != AssetHandle(0))
+                outDeps.push_back(layer.clipHandle);
+        }
+    }
+
 	Ref<AnimatorController> AnimatorController::Clone(const Ref<AnimatorController> &other)
 	{
         Ref<AnimatorController> cloneAnim = CreateRef<AnimatorController>(*other);

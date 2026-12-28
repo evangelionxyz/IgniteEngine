@@ -1052,7 +1052,6 @@ namespace ignite
 
         // copy scene extra data
         newScene->handle = other->handle;
-        newScene->m_LoadedAssets = other->m_LoadedAssets;
         newScene->rootEntityOrder = other->rootEntityOrder;
         SyncHierarchyOrder(newScene.get());
 

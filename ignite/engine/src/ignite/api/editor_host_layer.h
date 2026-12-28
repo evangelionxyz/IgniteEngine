@@ -371,6 +371,7 @@ namespace ignite
         // M8/M9 Hosted Asset Editors
         std::unordered_map<uint64_t, HostedAssetEditor> m_HostedAssetEditors;
         uint32_t m_NextAssetAuxSurfaceId = 100;
+        uint64_t m_GCRootProviderToken = 0;
 
         // RmlUi Live Studio
         std::unique_ptr<RmlUiPreviewSession> m_UiStudioSession;

@@ -48,6 +48,8 @@ namespace ignite
         float gracePeriodSeconds = 20.0f;
         uint32_t gpuFramesToWait = 4;
         uint32_t maxReleasesPerFrame = 8;
+        uint64_t softMemoryBudgetBytes = 1024ull * 1024ull * 1024ull; // 1 GiB
+        uint64_t hardMemoryBudgetBytes = 1536ull * 1024ull * 1024ull; // 1.5 GiB
     };
 
     struct AssetGCStats
@@ -56,6 +58,8 @@ namespace ignite
         size_t markedLiveCount = 0;
         size_t evictedCount = 0;
         size_t deferredPendingCount = 0;
+        uint64_t residentCpuBytes = 0;
+        uint64_t residentGpuBytes = 0;
     };
 
     struct AssetRegistrySnapshotEntry
@@ -245,12 +249,14 @@ namespace ignite
         void UnpinAsset(AssetHandle handle);
 
         AssetGCStats CollectGarbage(AssetGCMode mode = AssetGCMode::Soft);
+        AssetGCStats GetLastGCStats() const;
         void SetGCConfig(const AssetGCConfig &config) { m_GCConfig = config; }
+        const AssetGCConfig &GetGCConfig() const { return m_GCConfig; }
         void FlushDeferredReleases(); // Only for Shutdown() or explicit loading screens
 
     private:
 
-        void CollectGCRoots(std::unordered_set<AssetHandle> &outRoots);
+        void CollectGCRoots(std::unordered_set<AssetHandle> &outRoots) const;
 
         static void VerifyNotRenderThread();
 
@@ -277,8 +283,9 @@ namespace ignite
         void DrainDeferredReleases(uint32_t maxToRelease);
 
         AssetGCConfig m_GCConfig;
+        AssetGCStats m_LastGCStats{};
         uint64_t m_GCEpoch = 0;
-        std::mutex m_RootProvidersMutex;
+        mutable std::mutex m_RootProvidersMutex;
         GCRootProviderToken m_NextRootProviderToken = 1;
         std::unordered_map<GCRootProviderToken, GCRootProvider> m_RootProviders;
 

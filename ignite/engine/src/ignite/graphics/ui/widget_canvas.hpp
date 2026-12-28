@@ -219,6 +219,7 @@ namespace ignite
 
         static AssetType GetStaticAssetType() { return AssetType::Widget; }
         virtual AssetType GetAssetType() override { return GetStaticAssetType(); }
+        virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const override;
 
         std::vector<WidgetChildEntry> &GetChildWidgets() { return m_ChildWidgets; }
         const std::vector<WidgetChildEntry> &GetChildWidgets() const { return m_ChildWidgets; }
