@@ -299,7 +299,8 @@ pub struct IgniteAIDebugFlags {
     pub showPerceptionCones: u8,
     pub showIKTargets: u8,
     pub showRagdollColliders: u8,
-    pub _pad: [u8; 2],
+    pub showSkeletons: u8,
+    pub _pad: u8,
 }
 
 /// Asset type values shared with the native engine's `ignite::AssetType` enum.

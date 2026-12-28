@@ -22,7 +22,7 @@ namespace ignite {
     struct IGN_API TransformKeyFrameBase
     {
     protected:
-        float GetScaleFactor(float last_time_stamp, float next_time_stamp, float time)
+        float GetScaleFactor(float last_time_stamp, float next_time_stamp, float time) const
         {
             float midWayLength = time - last_time_stamp;
             float framesDiff = next_time_stamp - last_time_stamp;
@@ -45,9 +45,9 @@ namespace ignite {
             frames.push_back(key_frame);
         }
 
-        int32_t GetIndex(float anim_time)
+        int32_t GetIndex(float anim_time) const
         {
-            for (int32_t i = 0; i < frames.size() - 1; ++i)
+            for (int32_t i = 0; i < static_cast<int32_t>(frames.size()) - 1; ++i)
             {
                 if (anim_time < frames[i + 1].Timestamp)
                 {
@@ -58,7 +58,7 @@ namespace ignite {
             return static_cast<int32_t>(frames.size()) - 2;
         }
 
-        glm::vec3 InterpolateTranslation(float time)
+        glm::vec3 InterpolateTranslation(float time) const
         {
             if (frames.size() == 1)
             {
@@ -71,7 +71,7 @@ namespace ignite {
             return glm::mix(frames[p0Index].Value, frames[p1Index].Value, scale_factor);
         }
 
-        glm::vec3 InterpolateScaling(float time)
+        glm::vec3 InterpolateScaling(float time) const
         {
             if (frames.size() == 1)
                 return frames[0].Value;
@@ -81,12 +81,12 @@ namespace ignite {
             return glm::mix(frames[p0Index].Value, frames[p1Index].Value, scale_factor);
         }
 
-        glm::mat4 InterpolateTranslateMatrix(float time)
+        glm::mat4 InterpolateTranslateMatrix(float time) const
         {
             return glm::translate(glm::mat4(1.0f), InterpolateTranslation(time));
         }
 
-        glm::mat4 InterpolateScaleMatrix(float time)
+        glm::mat4 InterpolateScaleMatrix(float time) const
         {
             return glm::scale(glm::mat4(1.0f), InterpolateScaling(time));
         }
@@ -101,9 +101,9 @@ namespace ignite {
             frames.push_back(keyFrame);
         }
 
-        int32_t GetIndex(float time)
+        int32_t GetIndex(float time) const
         {
-            for (int32_t i = 0; i < frames.size() - 1; ++i)
+            for (int32_t i = 0; i < static_cast<int32_t>(frames.size()) - 1; ++i)
             {
                 if (time < frames[i + 1].Timestamp)
                 {
@@ -113,7 +113,7 @@ namespace ignite {
             return static_cast<int32_t>(frames.size()) - 2;
         }
 
-        glm::quat InterpolateRotation(float time)
+        glm::quat InterpolateRotation(float time) const
         {
             if (frames.size() == 1)
                 return glm::normalize(frames[0].Value);
@@ -125,7 +125,7 @@ namespace ignite {
             return glm::normalize(final_rotation);
         }
 
-        glm::mat4 InterpolateRotationMatrix(float time)
+        glm::mat4 InterpolateRotationMatrix(float time) const
         {
             return glm::toMat4(InterpolateRotation(time));
         }

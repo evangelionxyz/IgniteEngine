@@ -164,7 +164,8 @@ namespace ignite
             || sceneRenderSettings.showBTLabels
             || sceneRenderSettings.showPerceptionCones
             || sceneRenderSettings.showIKTargets
-            || sceneRenderSettings.showRagdollColliders;
+            || sceneRenderSettings.showRagdollColliders
+            || sceneRenderSettings.showSkeletons;
         const bool hasPlayQueuedDebug = !m_Scene->GetDebugLines().empty() || !m_Scene->GetDebugWorldTexts().empty();
 
         if (!hasAIDebug && !hasPlayQueuedDebug && (!m_FramePacket.drawDebug || isPlaying))
@@ -994,6 +995,124 @@ namespace ignite
         {
             m_DebugRenderer2D->Flush(framebuffer, frameContext->cameraBuffer, true);
             m_DebugRenderer2D->End();
+        }
+
+        // X-Ray Skeleton Debug Overlay (depth-disabled so bones are visible on top of Skeletal Mesh).
+        if (sceneRenderSettings.showSkeletons)
+        {
+            DebugRenderer skelDebug;
+            bool drewAnyBone = false;
+            const glm::vec4 kBoneColor(0.22f, 0.90f, 1.0f, 0.95f);
+            const glm::vec4 kJointColor(0.45f, 1.0f, 0.95f, 1.0f);
+            const glm::vec4 kBoneColorSel(1.0f, 0.85f, 0.20f, 1.0f);
+            const glm::vec4 kJointColorSel(0.55f, 1.0f, 0.35f, 1.0f);
+
+            for (entt::entity e : m_Scene->registry->view<TransformComponent, SkeletalMeshComponent>())
+            {
+                if (const auto *rc = m_Scene->registry->try_get<RenderingComponent>(e); rc && !rc->visible)
+                    continue;
+
+                const auto &[tr, smc] = m_Scene->registry->get<TransformComponent, SkeletalMeshComponent>(e);
+                if (smc.handle == AssetHandle(0))
+                    continue;
+
+                Ref<SkeletalMesh> skelMesh = ResolveAsset<SkeletalMesh>(smc.handle);
+                if (!skelMesh || skelMesh->GetSkeletonHandle() == AssetHandle(0))
+                    continue;
+
+                Ref<Skeleton> skeleton = ResolveAsset<Skeleton>(skelMesh->GetSkeletonHandle());
+                if (!skeleton || skeleton->joints.empty())
+                    continue;
+
+                const uint32_t entityId = static_cast<uint32_t>(e);
+                const bool isSelected = std::find(m_SelectedEntities.begin(), m_SelectedEntities.end(), entityId) != m_SelectedEntities.end();
+                const glm::vec4 boneCol = isSelected ? kBoneColorSel : kBoneColor;
+                const glm::vec4 jointCol = isSelected ? kJointColorSel : kJointColor;
+
+                const glm::mat4 entityWorld = tr.world.GetMatrix();
+                const size_t jointCount = skeleton->joints.size();
+                const bool useRuntimePose = (smc.globalJointTransforms.size() == jointCount);
+
+                std::vector<glm::mat4> worldJoints(jointCount, glm::mat4(1.0f));
+                for (size_t i = 0; i < jointCount; ++i)
+                {
+                    const glm::mat4 &modelJoint = useRuntimePose
+                        ? smc.globalJointTransforms[i]
+                        : skeleton->joints[i].globalTransform;
+                    worldJoints[i] = entityWorld * modelJoint;
+                }
+
+                for (size_t i = 0; i < jointCount; ++i)
+                {
+                    const Joint &joint = skeleton->joints[i];
+                    const glm::vec3 jPos(worldJoints[i][3]);
+                    if (!std::isfinite(jPos.x) || !std::isfinite(jPos.y) || !std::isfinite(jPos.z))
+                        continue;
+
+                    skelDebug.DrawWireSphere(jPos, isSelected ? 0.024f : 0.018f, jointCol, 8);
+                    drewAnyBone = true;
+
+                    if (isSelected)
+                    {
+                        constexpr float kAxisLen = 0.06f;
+                        const glm::vec3 axX = glm::normalize(glm::vec3(worldJoints[i][0]));
+                        const glm::vec3 axY = glm::normalize(glm::vec3(worldJoints[i][1]));
+                        const glm::vec3 axZ = glm::normalize(glm::vec3(worldJoints[i][2]));
+                        if (std::isfinite(axX.x)) skelDebug.DrawLine(jPos, jPos + axX * kAxisLen, glm::vec4(1.0f, 0.25f, 0.25f, 0.9f));
+                        if (std::isfinite(axY.x)) skelDebug.DrawLine(jPos, jPos + axY * kAxisLen, glm::vec4(0.25f, 1.0f, 0.35f, 0.9f));
+                        if (std::isfinite(axZ.x)) skelDebug.DrawLine(jPos, jPos + axZ * kAxisLen, glm::vec4(0.30f, 0.60f, 1.0f, 0.9f));
+                    }
+
+                    const int32_t parentId = joint.parentJointId;
+                    if (parentId >= 0 && static_cast<size_t>(parentId) < jointCount && parentId != static_cast<int32_t>(i))
+                    {
+                        const glm::vec3 pPos(worldJoints[static_cast<size_t>(parentId)][3]);
+                        if (!std::isfinite(pPos.x) || !std::isfinite(pPos.y) || !std::isfinite(pPos.z))
+                            continue;
+
+                        const glm::vec3 dir = jPos - pPos;
+                        const float len = glm::length(dir);
+                        if (len > 1e-4f)
+                        {
+                            const glm::vec3 fwd = dir / len;
+                            const glm::vec3 ref = std::abs(fwd.y) < 0.92f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+                            const glm::vec3 side = glm::normalize(glm::cross(fwd, ref));
+                            const glm::vec3 up = glm::normalize(glm::cross(side, fwd));
+                            const float bulge = std::clamp(len * 0.11f, 0.01f, 0.055f);
+                            const glm::vec3 mid = pPos + fwd * (len * 0.18f);
+
+                            const glm::vec3 r0 = mid + side * bulge;
+                            const glm::vec3 r1 = mid + up * bulge;
+                            const glm::vec3 r2 = mid - side * bulge;
+                            const glm::vec3 r3 = mid - up * bulge;
+
+                            // Tapered octahedral bone prism
+                            skelDebug.DrawLine(pPos, r0, boneCol);
+                            skelDebug.DrawLine(pPos, r1, boneCol);
+                            skelDebug.DrawLine(pPos, r2, boneCol);
+                            skelDebug.DrawLine(pPos, r3, boneCol);
+
+                            skelDebug.DrawLine(r0, jPos, boneCol);
+                            skelDebug.DrawLine(r1, jPos, boneCol);
+                            skelDebug.DrawLine(r2, jPos, boneCol);
+                            skelDebug.DrawLine(r3, jPos, boneCol);
+
+                            skelDebug.DrawLine(r0, r1, boneCol);
+                            skelDebug.DrawLine(r1, r2, boneCol);
+                            skelDebug.DrawLine(r2, r3, boneCol);
+                            skelDebug.DrawLine(r3, r0, boneCol);
+                        }
+                    }
+                }
+            }
+
+            if (drewAnyBone)
+            {
+                m_DebugRenderer2D->Begin(cmd);
+                skelDebug.Flush(*m_DebugRenderer2D, Renderer::GetDefaultFont(), camPosForFlush);
+                m_DebugRenderer2D->Flush(framebuffer, frameContext->cameraBuffer, false);
+                m_DebugRenderer2D->End();
+            }
         }
     }
 

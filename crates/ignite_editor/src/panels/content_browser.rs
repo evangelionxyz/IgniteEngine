@@ -216,6 +216,7 @@ pub struct ContentBrowserPanel {
     pending_thumb_poll: bool,
     toolbar_scroll_handle: ScrollHandle,
     allow_thumb_poll: bool,
+    panel_focus_handle: Option<FocusHandle>,
 }
 
 impl ContentBrowserPanel {
@@ -268,6 +269,7 @@ impl ContentBrowserPanel {
             pending_thumb_poll: false,
             toolbar_scroll_handle: ScrollHandle::new(),
             allow_thumb_poll: true,
+            panel_focus_handle: None,
         };
         panel.sync_project_root();
         panel
@@ -393,10 +395,14 @@ impl ContentBrowserPanel {
 
     /// Returns focus targets exposed by this panel.
     pub fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
-        self.search_input
-            .as_ref()
-            .map(|e| vec![e.read(cx).focus_handle.clone()])
-            .unwrap_or_default()
+        let mut out = Vec::with_capacity(2);
+        if let Some(fh) = &self.panel_focus_handle {
+            out.push(fh.clone());
+        }
+        if let Some(e) = &self.search_input {
+            out.push(e.read(cx).focus_handle.clone());
+        }
+        out
     }
 
     fn ensure_search(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
@@ -732,33 +738,99 @@ impl ContentBrowserPanel {
         notify_overlay_views(cx);
     }
 
-    /// Opens a confirmation prompt before deleting the selected item.
+    /// Opens a confirmation prompt before deleting a single item.
     pub fn open_delete_asset_modal(
         path: PathBuf,
-        is_dir: bool,
+        _is_dir: bool,
         engine: Rc<RefCell<EngineBridge>>,
         overlay: Rc<RefCell<OverlayState>>,
         needs_rescan: Rc<RefCell<bool>>,
         cx: &mut App,
     ) {
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        Self::open_delete_assets_modal(vec![path], engine, overlay, needs_rescan, None, cx);
+    }
+
+    /// Opens a confirmation prompt before deleting one or more selected items.
+    pub fn open_delete_assets_modal(
+        paths: Vec<PathBuf>,
+        engine: Rc<RefCell<EngineBridge>>,
+        overlay: Rc<RefCell<OverlayState>>,
+        needs_rescan: Rc<RefCell<bool>>,
+        on_done: Option<Rc<dyn Fn(&mut App)>>,
+        cx: &mut App,
+    ) {
+        let targets = normalize_selected_paths(paths);
+        if targets.is_empty() {
+            return;
+        }
+        let (title, body) = if targets.len() == 1 {
+            let name = targets[0]
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (
+                "Delete Asset".to_string(),
+                format!("Permanently delete '{name}' from disk?"),
+            )
+        } else {
+            let preview: Vec<String> = targets
+                .iter()
+                .take(5)
+                .filter_map(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+                .collect();
+            let extra = if targets.len() > 5 {
+                format!("\n...and {} more", targets.len() - 5)
+            } else {
+                String::new()
+            };
+            (
+                format!("Delete {} Items", targets.len()),
+                format!(
+                    "Permanently delete {} selected items from disk?\n{}{}",
+                    targets.len(),
+                    preview.join(", "),
+                    extra
+                ),
+            )
+        };
         let modal = ModalState::confirm(
-            "Delete Asset",
-            format!("Permanently delete '{name}' from disk?"),
-            "Delete",
+            title,
+            body,
+            if targets.len() == 1 { "Delete" } else { "Delete All" },
             true,
             move |_, cx| {
-                let ok = if is_dir {
-                    std::fs::remove_dir_all(&path).is_ok()
-                } else {
-                    std::fs::remove_file(&path).is_ok()
-                };
-                if ok {
+                let mut deleted_any = false;
+                for path in &targets {
+                    let ok = if path.is_dir() {
+                        engine
+                            .borrow()
+                            .delete_asset_folder(&path.to_string_lossy())
+                    } else {
+                        let handle_opt = engine
+                            .borrow()
+                            .asset_handle_by_path(&path.to_string_lossy())
+                            .map(|(h, _)| h);
+                        if let Some(h) = handle_opt.filter(|&h| h != 0) {
+                            engine.borrow().delete_asset(h)
+                        } else {
+                            let file_ok = std::fs::remove_file(path).is_ok();
+                            let meta_path = PathBuf::from(format!("{}.meta", path.display()));
+                            if meta_path.exists() {
+                                let _ = std::fs::remove_file(meta_path);
+                            }
+                            file_ok
+                        }
+                    };
+                    if ok {
+                        deleted_any = true;
+                    }
+                }
+                if deleted_any {
                     engine.borrow().asset_manager_refresh();
                     *needs_rescan.borrow_mut() = true;
+                    if let Some(cb) = &on_done {
+                        cb(cx);
+                    }
                     notify_editor_views(EditorViewKind::ContentBrowser, cx);
                     notify_editor_views(EditorViewKind::AssetRegistry, cx);
                 }
@@ -1387,7 +1459,60 @@ impl ContentBrowserPanel {
                 )
         });
 
+        let panel_focus = self
+            .panel_focus_handle
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let panel_focus_key = panel_focus.clone();
+        let view_focus_down = cx.entity().clone();
+        let eng_del_key = self.engine.clone();
+        let ov_del_key = self.overlay.clone();
+        let res_del_key = self.needs_rescan.clone();
+
         div()
+            .id("cb-panel-root")
+            .track_focus(&panel_focus)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&panel_focus_key, cx);
+            })
+            .on_key_down(move |ev: &gpui::KeyDownEvent, window, cx| {
+                let key = ev.keystroke.key.as_str();
+                if key.eq_ignore_ascii_case("delete") {
+                    let is_search_focused = view_focus_down
+                        .read(cx)
+                        .search_input
+                        .as_ref()
+                        .is_some_and(|inp| inp.read(cx).focus_handle.is_focused(window));
+                    if is_search_focused {
+                        return;
+                    }
+                    let selected_paths = view_focus_down.read(cx).selection.selected().to_vec();
+                    if selected_paths.is_empty() {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let view_clr = view_focus_down.downgrade();
+                    let on_done: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                        if let Some(v) = view_clr.upgrade() {
+                            v.update(cx, |cb, cx| {
+                                cb.selection.clear();
+                                cb.selected_path = None;
+                                *cb.asset_details_path.borrow_mut() = None;
+                                cb.rescan();
+                                cx.notify();
+                            });
+                        }
+                    });
+                    ContentBrowserPanel::open_delete_assets_modal(
+                        selected_paths,
+                        eng_del_key.clone(),
+                        ov_del_key.clone(),
+                        res_del_key.clone(),
+                        Some(on_done),
+                        cx,
+                    );
+                }
+            })
             .size_full()
             .flex()
             .flex_col()
@@ -1918,7 +2043,6 @@ impl ContentBrowserPanel {
                                                                                     .is_some_and(|e| e.eq_ignore_ascii_case("ixscene"));
                                                                                 let p_open = path_ctx.clone();
                                                                                 let p_ren = path_ctx.clone();
-                                                                                let p_del = path_ctx.clone();
                                                                                 let p_copy = path_ctx.clone();
                                                                                 let p_exp = path_ctx.clone();
 
@@ -2033,15 +2157,42 @@ impl ContentBrowserPanel {
                                                                                     )
                                                                                     .with_icon(Icon::ExternalLink, None),
                                                                                 );
+                                                                                let p_del = path_ctx.clone();
+                                                                                let del_batch: Vec<PathBuf> = view_context
+                                                                                    .read(cx)
+                                                                                    .selection
+                                                                                    .contains(&path_ctx)
+                                                                                    .then(|| view_context.read(cx).selection.selected().to_vec())
+                                                                                    .filter(|v| !v.is_empty())
+                                                                                    .unwrap_or_else(|| vec![p_del.clone()]);
+                                                                                let del_batch_len = del_batch.len();
+                                                                                let del_label = if del_batch_len > 1 {
+                                                                                    format!("Delete {del_batch_len} Items...")
+                                                                                } else {
+                                                                                    "Delete...".to_string()
+                                                                                };
+                                                                                let view_del_done = view_item.downgrade();
                                                                                 items.push(MenuItem::Separator);
                                                                                 items.push(
-                                                                                    MenuItem::action("Delete...", move |_, cx| {
-                                                                                        ContentBrowserPanel::open_delete_asset_modal(
-                                                                                            p_del.clone(),
-                                                                                            is_dir,
+                                                                                    MenuItem::action(del_label, move |_, cx| {
+                                                                                        let vd = view_del_done.clone();
+                                                                                        let on_done: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                                                                                            if let Some(v) = vd.upgrade() {
+                                                                                                v.update(cx, |cb, cx| {
+                                                                                                    cb.selection.clear();
+                                                                                                    cb.selected_path = None;
+                                                                                                    *cb.asset_details_path.borrow_mut() = None;
+                                                                                                    cb.rescan();
+                                                                                                    cx.notify();
+                                                                                                });
+                                                                                            }
+                                                                                        });
+                                                                                        ContentBrowserPanel::open_delete_assets_modal(
+                                                                                            del_batch.clone(),
                                                                                             eng_del.clone(),
                                                                                             ov_del.clone(),
                                                                                             res_del.clone(),
+                                                                                            Some(on_done),
                                                                                             cx,
                                                                                         );
                                                                                     })
@@ -3173,5 +3324,24 @@ mod tests {
         assert_eq!(files.len(), 2);
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn normalize_selected_paths_deduplicates_and_drops_descendants() {
+        let paths = vec![
+            PathBuf::from("Assets/Dungeon"),
+            PathBuf::from("Assets/Dungeon/Barbarian.skmesh"),
+            PathBuf::from("Assets/Dungeon/Animations/Idle_A.ixanim"),
+            PathBuf::from("Assets/Dungeon"),
+            PathBuf::from("Assets/Materials/foo.ixmat"),
+        ];
+        let normalized = normalize_selected_paths(paths);
+        assert_eq!(
+            normalized,
+            vec![
+                PathBuf::from("Assets/Dungeon"),
+                PathBuf::from("Assets/Materials/foo.ixmat"),
+            ]
+        );
     }
 }

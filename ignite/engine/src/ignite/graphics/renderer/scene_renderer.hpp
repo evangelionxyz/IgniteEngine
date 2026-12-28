@@ -199,6 +199,7 @@ namespace ignite
         Ref<Renderer2D> &GetRenderer2D() { return m_Renderer2D; }
         Ref<TerrainRenderer> &GetTerrainRenderer() { return m_TerrainRenderer; }
         void SetTerrainBrushPreview(const TerrainBrushPreview &preview) { m_TerrainBrushPreview = preview; }
+        virtual void SetPrefabIsolationMode(bool enabled) override { m_IsPrefabIsolationMode = enabled; }
 
         Ref<CameraRenderTarget> GetRenderTarget(ICamera *camera);
 
@@ -544,6 +545,7 @@ namespace ignite
 
         std::array<Ref<Texture>, 10> m_WorldIconTextures;
         bool m_WorldIconsInitialized = false;
+        bool m_IsPrefabIsolationMode = false;
 
         Ref<GraphicsPipeline> GetOrCreateLocalShadowPSO(bool animated);
         Ref<BindingSet> GetOrCreateLocalShadowBindingSet(

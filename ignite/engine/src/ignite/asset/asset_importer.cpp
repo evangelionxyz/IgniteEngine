@@ -829,6 +829,7 @@ namespace ignite
         importOpts.combineMeshes = payload.combineMeshes;
         importOpts.generatePrefab = payload.generatePrefab;
 
+        AssetWorker::ReportStatus("Parsing skeletal mesh...", 0.15f);
         MeshScene<VertexMeshAnim> meshScene;
         MeshLoader::LoadSceneGraph(metadata.filepath.generic_string(), meshScene, assetManager, importOpts);
 
@@ -840,6 +841,7 @@ namespace ignite
         // so bone IDs and skeleton mapping stay consistent.
         if (payload.importMaterials)
         {
+            AssetWorker::ReportStatus("Importing materials and textures...", 0.45f);
             LOG_INFO("[Asset Importer] Importing materials and textures for SkeletalMesh: {} materials to process", meshScene.materials.size());
             ImportMeshMaterialsAndTextures(meshScene, outputRootDirectory, materialBinExt, allowOverwrite, payload, assetManager, project.get(), reservedPaths);
         }
@@ -896,9 +898,14 @@ namespace ignite
         // Animations
         if (payload.importAnimations)
         {
-            const AssetHandle targetSkeletonHandle = (payload.useExistingSkeletonForAnimations && payload.existingSkeletonHandle != AssetHandle(0))
+            AssetWorker::ReportStatus("Importing animations...", 0.72f);
+            const bool remapToExistingSkeleton = (payload.useExistingSkeletonForAnimations && payload.existingSkeletonHandle != AssetHandle(0));
+            const AssetHandle targetSkeletonHandle = remapToExistingSkeleton
                 ? payload.existingSkeletonHandle
                 : (meshScene.skeleton ? meshScene.skeleton->handle : AssetHandle(0));
+            Ref<Skeleton> targetSkeleton = remapToExistingSkeleton
+                ? assetManager->GetAsset<Skeleton>(targetSkeletonHandle)
+                : nullptr;
 
             for (size_t i = 0; i < meshScene.animations.size(); ++i)
             {
@@ -906,6 +913,41 @@ namespace ignite
                 if (!animation)
                 {
                     continue;
+                }
+
+                // Remap channel joint IDs by bone name when targeting an existing skeleton.
+                if (targetSkeleton && !targetSkeleton->joints.empty())
+                {
+                    std::unordered_map<int, AnimationChannel> remappedChannels;
+                    remappedChannels.reserve(animation->channels.size());
+                    for (auto &[srcIdx, ch] : animation->channels)
+                    {
+                        std::string jName = ch.jointName;
+                        if (jName.empty() && meshScene.skeleton && srcIdx >= 0 && static_cast<size_t>(srcIdx) < meshScene.skeleton->joints.size())
+                        {
+                            jName = meshScene.skeleton->joints[static_cast<size_t>(srcIdx)].name;
+                            ch.jointName = jName;
+                        }
+                        if (auto it = targetSkeleton->nameToJointMap.find(jName); it != targetSkeleton->nameToJointMap.end())
+                        {
+                            remappedChannels[it->second] = std::move(ch);
+                        }
+                    }
+                    if (!remappedChannels.empty())
+                    {
+                        animation->channels = std::move(remappedChannels);
+                    }
+                }
+                else if (meshScene.skeleton)
+                {
+                    // Ensure jointName is always populated on every channel before serializing.
+                    for (auto &[srcIdx, ch] : animation->channels)
+                    {
+                        if (ch.jointName.empty() && srcIdx >= 0 && static_cast<size_t>(srcIdx) < meshScene.skeleton->joints.size())
+                        {
+                            ch.jointName = meshScene.skeleton->joints[static_cast<size_t>(srcIdx)].name;
+                        }
+                    }
                 }
 
                 animation->SetSkeletonHandle(targetSkeletonHandle);
@@ -1257,6 +1299,7 @@ namespace ignite
         importOpts.combineMeshes = payload.combineMeshes;
         importOpts.generatePrefab = payload.generatePrefab;
 
+        AssetWorker::ReportStatus("Parsing static mesh...", 0.18f);
         MeshScene<VertexMeshStatic> meshScene;
         MeshLoader::LoadSceneGraph(metadata.filepath.generic_string(), meshScene, assetManager, importOpts);
 
@@ -1268,9 +1311,12 @@ namespace ignite
         // so material handles and mesh references stay consistent.
         if (payload.importMaterials)
         {
+            AssetWorker::ReportStatus("Importing materials and textures...", 0.50f);
             LOG_INFO("[Asset Importer] Importing materials and textures for StaticMesh: {} materials to process", meshScene.materials.size());
             ImportMeshMaterialsAndTextures(meshScene, outputRootDirectory, materialBinExt, allowOverwrite, payload, assetManager, project.get(), reservedPaths);
         }
+
+        AssetWorker::ReportStatus("Serializing static mesh...", 0.85f);
 
         asset = StaticMesh::Create();
         std::unordered_map<const StaticMeshInstance *, int> instanceToFlatIndex;

@@ -17,6 +17,9 @@ unsafe extern "C" {
     /// The returned string is borrowed engine-owned storage; do not free it, and copy it before a later call can replace its backing buffer.
     pub fn Ignite_AssetEditor_GetStateJson(handle: u64) -> *const c_char;
 
+    /// Returns per-bone animation keyframe/curve tracks JSON on demand.
+    pub fn Ignite_AssetEditor_GetAnimationTracksJson(handle: u64) -> *const c_char;
+
     /// Applies asset-editor state from JSON.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_AssetEditor_SetStateJson(handle: u64, json: *const c_char) -> bool;

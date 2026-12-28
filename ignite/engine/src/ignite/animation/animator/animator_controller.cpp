@@ -213,6 +213,27 @@ namespace ignite
         }
         out << YAML::EndSeq;
 
+        out << YAML::Key << "Layers" << YAML::Value << YAML::BeginSeq;
+        for (const auto &layer : layers)
+        {
+            out << YAML::BeginMap;
+            out << YAML::Key << "Name" << YAML::Value << layer.name;
+            out << YAML::Key << "ClipHandle" << YAML::Value << static_cast<uint64_t>(layer.clipHandle);
+            out << YAML::Key << "Weight" << YAML::Value << layer.weight;
+            out << YAML::Key << "BlendMode" << YAML::Value << static_cast<int>(layer.blendMode);
+            out << YAML::Key << "Loop" << YAML::Value << layer.loop;
+            out << YAML::Key << "Enabled" << YAML::Value << layer.enabled;
+            if (!layer.maskedJoints.empty())
+            {
+                out << YAML::Key << "MaskedJoints" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+                for (int32_t j : layer.maskedJoints)
+                    out << j;
+                out << YAML::EndSeq;
+            }
+            out << YAML::EndMap;
+        }
+        out << YAML::EndSeq;
+
         out << YAML::EndMap;
         out << YAML::EndMap;
 
@@ -350,6 +371,27 @@ namespace ignite
             }
         }
 
+        if (YAML::Node layersNode = node["Layers"]; layersNode && layersNode.IsSequence())
+        {
+            ctrl->layers.reserve(layersNode.size());
+            for (const auto &ln : layersNode)
+            {
+                AnimLayer layer;
+                if (auto n = ln["Name"]) layer.name = n.as<std::string>();
+                if (auto n = ln["ClipHandle"]) layer.clipHandle = AssetHandle(n.as<uint64_t>());
+                if (auto n = ln["Weight"]) layer.weight = n.as<float>();
+                if (auto n = ln["BlendMode"]) layer.blendMode = static_cast<AnimLayerBlendMode>(n.as<int>());
+                if (auto n = ln["Loop"]) layer.loop = n.as<bool>();
+                if (auto n = ln["Enabled"]) layer.enabled = n.as<bool>();
+                if (YAML::Node maskNode = ln["MaskedJoints"]; maskNode && maskNode.IsSequence())
+                {
+                    for (const auto &jn : maskNode)
+                        layer.maskedJoints.push_back(jn.as<int32_t>());
+                }
+                ctrl->layers.push_back(std::move(layer));
+            }
+        }
+
         ctrl->SetDirtyFlag(false);
         return ctrl;
     }
@@ -422,7 +464,7 @@ namespace ignite
                 for (const BlendSpaceWeight &weight : blendSpace->Evaluate(smoothedInput))
                 {
                     Ref<SkeletalAnimation> animation = assetManager->GetAsset<SkeletalAnimation>(weight.GetAnimationAssetHandle());
-                    if (animation && animation->duration > 0.0f)
+                    if (animation && animation->duration >= 0.0f)
                         outContrib.emplace_back(animation, weight.weight);
                 }
             }
@@ -443,7 +485,7 @@ namespace ignite
 
 			for (const auto &[anim, weight] : sourceContribs)
 			{
-				const float durSec = anim->ticksPerSeconds > 0.0f ? (anim->duration / anim->ticksPerSeconds) : 0.0f;
+				const float durSec = anim->GetDurationSeconds();
 				effectiveDuration += durSec * weight;
 			}
 
@@ -588,6 +630,23 @@ namespace ignite
             ? std::clamp(runtime.transitionElapsed / runtime.transitionDuration, 0.0f, 1.0f)
             : 0.0f;
 
+        // Precompute name-based joint channel maps per animation clip (handles differing skeleton joint orders cleanly).
+        using ChannelMap = std::vector<const AnimationChannel *>;
+        std::unordered_map<const SkeletalAnimation *, ChannelMap> clipChannelMaps;
+        auto getChannelMap = [&](const Ref<SkeletalAnimation> &anim) -> const ChannelMap &
+        {
+            auto it = clipChannelMaps.find(anim.get());
+            if (it != clipChannelMaps.end())
+                return it->second;
+            Ref<Skeleton> srcSkel;
+            if (assetManager && anim->GetSkeletonHandle() != AssetHandle(0) && anim->GetSkeletonHandle() != skeleton->handle)
+            {
+                srcSkel = assetManager->GetAsset<Skeleton>(anim->GetSkeletonHandle());
+            }
+            auto [insIt, _] = clipChannelMaps.emplace(anim.get(), anim->BuildJointChannelMap(*skeleton, srcSkel.get()));
+            return insIt->second;
+        };
+
         auto evaluatePoseForJointFromContribs = [&](size_t jointIndex, const std::vector<std::pair<Ref<SkeletalAnimation>, float>> &contribs, float normTime) -> Transform
         {
             IGN_PROFILE_SCOPE_COLOR("Animator - Evaluate", tracy::Color::Red);
@@ -600,12 +659,19 @@ namespace ignite
 
             for (const auto &[sampleAnimation, weight] : contribs)
             {
-                const float sampleTime = (normTime >= 1.0f)
-                    ? sampleAnimation->duration
-                    : std::fmod(std::max(0.0f, normTime) * sampleAnimation->duration, sampleAnimation->duration);
+                float sampleTime = 0.0f;
+                if (sampleAnimation->duration > 1e-6f)
+                {
+                    sampleTime = (normTime >= 1.0f)
+                        ? sampleAnimation->duration
+                        : std::fmod(std::max(0.0f, normTime) * sampleAnimation->duration, sampleAnimation->duration);
+                }
                 Transform pose = joint.defaultTransform;
-                if (const auto channel = sampleAnimation->channels.find(static_cast<int>(jointIndex)); channel != sampleAnimation->channels.end())
-                    pose = channel->second.Calculate(sampleTime, joint.defaultTransform);
+                const ChannelMap &chMap = getChannelMap(sampleAnimation);
+                if (jointIndex < chMap.size() && chMap[jointIndex] != nullptr)
+                {
+                    pose = chMap[jointIndex]->Calculate(sampleTime, joint.defaultTransform);
+                }
 
                 glm::quat rotation = pose.rotation;
                 if (hasReference && glm::dot(referenceRotation, rotation) < 0.0f)
@@ -703,8 +769,8 @@ namespace ignite
             for (const auto &[anim, w] : sourceContribs)
             {
                 if (!anim) continue;
-                auto it = anim->channels.find(static_cast<int>(jIdx));
-                if (it != anim->channels.end() && it->second.translationKeys.frames.size() > 1)
+                const ChannelMap &chMap = getChannelMap(anim);
+                if (jIdx < chMap.size() && chMap[jIdx] != nullptr && chMap[jIdx]->translationKeys.frames.size() > 1)
                     return true;
             }
             return false;
@@ -852,7 +918,7 @@ namespace ignite
                 if (!layerAnim || layerAnim->duration <= 0.0f)
                     continue;
 
-                const float ticksPerSec = layerAnim->ticksPerSeconds > 0.0f ? layerAnim->ticksPerSeconds : 25.0f;
+                const float ticksPerSec = layerAnim->GetTicksPerSecond();
                 const float durSec = layerAnim->duration / ticksPerSec;
                 runtime.layerElapsedTimes[li] += deltaTime;
                 if (layer.loop && durSec > 0.0f)
@@ -862,6 +928,7 @@ namespace ignite
 
                 const float animTimeTicks = runtime.layerElapsedTimes[li] * ticksPerSec;
                 const float w = glm::clamp(layer.weight, 0.0f, 1.0f);
+                const ChannelMap &layerChMap = getChannelMap(layerAnim);
 
                 for (size_t j = 0; j < jointCount; ++j)
                 {
@@ -871,12 +938,11 @@ namespace ignite
                         continue;
                     }
 
-                    auto chIt = layerAnim->channels.find(static_cast<int>(j));
-                    if (chIt == layerAnim->channels.end())
+                    if (j >= layerChMap.size() || layerChMap[j] == nullptr)
                         continue;
 
                     const Transform &bindPose = skeleton->joints[j].defaultTransform;
-                    const Transform sampled = chIt->second.Calculate(animTimeTicks, bindPose);
+                    const Transform sampled = layerChMap[j]->Calculate(animTimeTicks, bindPose);
 
                     if (layer.blendMode == AnimLayerBlendMode::Additive)
                     {
@@ -943,15 +1009,15 @@ namespace ignite
 
                             const float mTicks = runtime.montageElapsed * tps;
                             const auto &masked = montage->GetMaskedJoints();
+                            const ChannelMap &mChMap = getChannelMap(mAnim);
                             for (size_t j = 0; j < jointCount; ++j)
                             {
                                 if (!masked.empty() && std::find(masked.begin(), masked.end(), static_cast<int32_t>(j)) == masked.end())
                                     continue;
-                                auto chIt = mAnim->channels.find(static_cast<int>(j));
-                                if (chIt == mAnim->channels.end())
+                                if (j >= mChMap.size() || mChMap[j] == nullptr)
                                     continue;
                                 const Transform &bindPose = skeleton->joints[j].defaultTransform;
-                                const Transform sampled = chIt->second.Calculate(mTicks, bindPose);
+                                const Transform sampled = mChMap[j]->Calculate(mTicks, bindPose);
                                 glm::quat targetRot = glm::normalize(sampled.rotation);
                                 if (glm::dot(runtime.localPoses[j].rotation, targetRot) < 0.0f)
                                     targetRot = -targetRot;
@@ -965,25 +1031,35 @@ namespace ignite
             }
         }
 
+        std::vector<glm::mat4> globalMats(jointCount, glm::mat4(1.0f));
         {
 			IGN_PROFILE_SCOPE_COLOR("Animator - Compute Global Pose", tracy::Color::Orange);
 
-			// Compute global poses
-			for (size_t i = 0; i < jointCount; ++i)
+			// Memoized parent-first mat4 FK handles arbitrary joint ordering and non-uniform ancestor scale.
+			std::vector<uint8_t> fkState(jointCount, 0); // 0 = unvisited, 1 = visiting, 2 = done
+			std::function<void(size_t)> computeGlobalMat = [&](size_t i)
 			{
-				const Joint &joint = skeleton->joints[i];
-				if (joint.parentJointId == -1)
+				if (fkState[i] != 0)
+					return;
+				fkState[i] = 1;
+				const glm::mat4 localMat = runtime.localPoses[i].GetMatrix();
+				const int32_t parentId = skeleton->joints[i].parentJointId;
+				if (parentId >= 0 && static_cast<size_t>(parentId) < jointCount && parentId != static_cast<int32_t>(i))
 				{
-					runtime.globalPoses[i] = runtime.localPoses[i];
+					computeGlobalMat(static_cast<size_t>(parentId));
+					globalMats[i] = globalMats[static_cast<size_t>(parentId)] * localMat;
 				}
 				else
 				{
-					const Transform &parent = runtime.globalPoses[joint.parentJointId];
-					Transform &global = runtime.globalPoses[i];
-					global.translation = parent.translation + parent.rotation * (parent.scale * runtime.localPoses[i].translation);
-					global.rotation = parent.rotation * runtime.localPoses[i].rotation;
-					global.scale = parent.scale * runtime.localPoses[i].scale;
+					globalMats[i] = localMat;
 				}
+				Transform::Decompose(globalMats[i], runtime.globalPoses[i]);
+				fkState[i] = 2;
+			};
+
+			for (size_t i = 0; i < jointCount; ++i)
+			{
+				computeGlobalMat(i);
 			}
         }
 
@@ -993,7 +1069,7 @@ namespace ignite
 			// Compute GPU-ready final transforms
 			for (size_t i = 0; i < jointCount; ++i)
 			{
-				runtime.finalTransforms[i] = runtime.globalPoses[i].GetMatrix() * skeleton->joints[i].inverseBindPose;
+				runtime.finalTransforms[i] = globalMats[i] * skeleton->joints[i].inverseBindPose;
 			}
         }
 

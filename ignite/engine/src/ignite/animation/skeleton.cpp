@@ -24,21 +24,34 @@ namespace ignite
 
     void Skeleton::UpdateGlobalTransforms()
     {
-        // Important optimization: Calculate global transforms in hierarchy order
-        for (size_t i = 0; i < joints.size(); ++i)
-        {
-            Joint &joint = joints[i];
+        const size_t jointCount = joints.size();
+        if (jointCount == 0)
+            return;
 
-            if (joint.parentJointId == -1)
+        // Memoized parent-first recursion handles arbitrary (non-topological) joint orders safely.
+        std::vector<uint8_t> state(jointCount, 0); // 0 = unvisited, 1 = visiting, 2 = done
+        std::function<void(size_t)> computeGlobal = [&](size_t i)
+        {
+            if (state[i] != 0)
+                return;
+            state[i] = 1;
+            Joint &joint = joints[i];
+            const int32_t parentId = joint.parentJointId;
+            if (parentId >= 0 && static_cast<size_t>(parentId) < jointCount && parentId != static_cast<int32_t>(i))
             {
-                // Root joint
-                joint.globalTransform = joint.localTransform;
+                computeGlobal(static_cast<size_t>(parentId));
+                joint.globalTransform = joints[static_cast<size_t>(parentId)].globalTransform * joint.localTransform;
             }
             else
             {
-                // Child joint
-                joint.globalTransform = joints[joint.parentJointId].globalTransform * joint.localTransform;
+                joint.globalTransform = joint.localTransform;
             }
+            state[i] = 2;
+        };
+
+        for (size_t i = 0; i < jointCount; ++i)
+        {
+            computeGlobal(i);
         }
     }
 

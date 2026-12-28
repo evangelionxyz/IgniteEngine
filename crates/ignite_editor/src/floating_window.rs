@@ -143,6 +143,7 @@ impl Render for FloatingPanelWindow {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                let _ = crate::ui::canvases::anim_timeline::handle_global_timeline_mouse_move(ev, cx);
                 let _ = handle_global_numeric_mouse_move(ev, cx);
                 let _ = handle_global_scrollbar_mouse_move(ev.position, cx);
                 this.workspace
@@ -151,6 +152,7 @@ impl Render for FloatingPanelWindow {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    let _ = crate::ui::canvases::anim_timeline::handle_global_timeline_mouse_up(cx);
                     let _ = handle_global_numeric_mouse_up(window, cx);
                     let _ = handle_global_scrollbar_mouse_up(cx);
                     this.workspace

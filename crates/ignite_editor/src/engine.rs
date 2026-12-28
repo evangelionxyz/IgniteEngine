@@ -2543,10 +2543,18 @@ impl EngineBridge {
         unsafe { Ignite_Camera_FocusSelected() }
     }
 
-    /// Applies a predefined editor camera view.
-    pub fn set_camera_view_preset(&self, preset: i32) {
+    /// Synchronizes the cached camera navigation mode from the native engine.
+    pub fn sync_nav_mode(&mut self) {
+        if self.initialized {
+            self.nav_mode = unsafe { Ignite_Camera_GetNavigationMode() };
+        }
+    }
+
+    /// Applies a predefined editor camera view and refreshes `nav_mode`.
+    pub fn set_camera_view_preset(&mut self, preset: i32) {
         if self.initialized {
             unsafe { Ignite_Camera_SetViewPreset(preset) };
+            self.nav_mode = unsafe { Ignite_Camera_GetNavigationMode() };
         }
     }
 
@@ -3256,6 +3264,43 @@ impl EngineBridge {
         ok
     }
 
+    /// Thread-safe mesh inspection safe to call from a background worker without borrowing `EngineBridge`.
+    pub fn inspect_mesh_file_owned(filepath: &str) -> serde_json::Value {
+        let Ok(c_path) = CString::new(filepath) else {
+            return serde_json::json!({});
+        };
+        let raw = unsafe { Ignite_Importer_InspectFileOwned(c_path.as_ptr()) };
+        if raw.is_null() {
+            return serde_json::json!({});
+        }
+        let parsed = unsafe { CStr::from_ptr(raw) }
+            .to_str()
+            .ok()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        unsafe { Ignite_FreeString(raw) };
+        parsed
+    }
+
+    /// Asynchronously imports a texture file into `dest_dir` on `AssetWorker`.
+    pub fn import_texture_file_async(&self, source_path: &str, dest_dir: &str) -> bool {
+        if self.mock.is_some() {
+            return true;
+        }
+        let Ok(c_src) = CString::new(source_path) else {
+            return false;
+        };
+        let Ok(c_dst) = CString::new(dest_dir) else {
+            return false;
+        };
+        let ok = self.initialized
+            && unsafe { Ignite_Importer_ImportTextureAsync(c_src.as_ptr(), c_dst.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
+    }
+
     /// Reads import metadata for an external mesh file.
     pub fn inspect_mesh_file(&self, filepath: &str) -> serde_json::Value {
         let Ok(c_path) = CString::new(filepath) else {
@@ -3468,6 +3513,16 @@ impl EngineBridge {
     /// Reads an asset editor's state and metadata as JSON.
     pub fn asset_editor_state_json(&self, handle: u64) -> serde_json::Value {
         cstr_to_string(unsafe { Ignite_AssetEditor_GetStateJson(handle) })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    /// Fetches per-bone animation keyframe/curve tracks JSON on demand.
+    pub fn asset_editor_animation_tracks_json(&self, handle: u64) -> serde_json::Value {
+        if !self.initialized {
+            return serde_json::json!({});
+        }
+        cstr_to_string(unsafe { Ignite_AssetEditor_GetAnimationTracksJson(handle) })
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}))
     }

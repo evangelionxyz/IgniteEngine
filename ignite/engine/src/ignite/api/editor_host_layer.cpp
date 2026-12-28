@@ -759,46 +759,350 @@ namespace ignite
         }
 
         // Advance hosted asset editor animation previews & bone transforms
+        auto evaluateClipLocalPose = [&](const Ref<SkeletalAnimation> &anim, const Ref<Skeleton> &skel, float ticks, AssetManager *assetMgr, std::vector<Transform> &outLocal)
+        {
+            const size_t n = skel->joints.size();
+            outLocal.resize(n);
+            for (size_t i = 0; i < n; ++i)
+                outLocal[i] = skel->joints[i].defaultTransform;
+            if (!anim)
+                return;
+
+            Ref<Skeleton> srcSkel;
+            if (assetMgr && anim->GetSkeletonHandle() != AssetHandle(0) && anim->GetSkeletonHandle() != skel->handle)
+                srcSkel = assetMgr->GetAsset<Skeleton>(anim->GetSkeletonHandle());
+
+            const auto chMap = anim->BuildJointChannelMap(*skel, srcSkel.get());
+            for (size_t i = 0; i < n; ++i)
+            {
+                if (chMap[i] != nullptr)
+                {
+                    outLocal[i] = chMap[i]->Calculate(ticks, skel->joints[i].defaultTransform);
+                }
+            }
+        };
+
+        auto computeFinalTransformsLocal = [&](const Ref<Skeleton> &skel, const std::vector<Transform> &localPoses, std::vector<glm::mat4> &outFinal)
+        {
+            const size_t n = skel->joints.size();
+            outFinal.assign(n, glm::mat4(1.0f));
+            if (n == 0)
+                return;
+            std::vector<glm::mat4> globalMats(n, glm::mat4(1.0f));
+            std::vector<uint8_t> fkState(n, 0);
+            std::function<void(size_t)> calc = [&](size_t i)
+            {
+                if (fkState[i] != 0)
+                    return;
+                fkState[i] = 1;
+                const glm::mat4 lMat = localPoses[i].GetMatrix();
+                const int32_t pId = skel->joints[i].parentJointId;
+                if (pId >= 0 && static_cast<size_t>(pId) < n && pId != static_cast<int32_t>(i))
+                {
+                    calc(static_cast<size_t>(pId));
+                    globalMats[i] = globalMats[static_cast<size_t>(pId)] * lMat;
+                }
+                else
+                {
+                    globalMats[i] = lMat;
+                }
+                fkState[i] = 2;
+            };
+            for (size_t i = 0; i < n; ++i)
+                calc(i);
+            for (size_t i = 0; i < n; ++i)
+                outFinal[i] = globalMats[i] * skel->joints[i].inverseBindPose;
+        };
+
+        auto blendLocalPoses = [](const std::vector<Transform> &a, const std::vector<Transform> &b, float alpha, std::vector<Transform> &out)
+        {
+            const size_t n = std::min(a.size(), b.size());
+            out.resize(n);
+            const float w = std::clamp(alpha, 0.0f, 1.0f);
+            for (size_t i = 0; i < n; ++i)
+            {
+                glm::quat qB = b[i].rotation;
+                if (glm::dot(a[i].rotation, qB) < 0.0f)
+                    qB = -qB;
+                out[i].translation = glm::mix(a[i].translation, b[i].translation, w);
+                out[i].rotation = glm::normalize(glm::slerp(a[i].rotation, qB, w));
+                out[i].scale = glm::mix(a[i].scale, b[i].scale, w);
+            }
+        };
+
+        auto resolvePreviewSkeleton = [&](const HostedAssetEditor &editor, const Ref<SkeletalAnimation> &anim, AssetManager *assetMgr) -> Ref<Skeleton>
+        {
+            if (!assetMgr)
+                return nullptr;
+            if (editor.previewRenderer && editor.previewRenderer->GetPreviewSkeletalMesh())
+            {
+                const AssetHandle meshSkelH = editor.previewRenderer->GetPreviewSkeletalMesh()->GetSkeletonHandle();
+                if (meshSkelH != AssetHandle(0))
+                {
+                    if (auto sk = assetMgr->GetAsset<Skeleton>(meshSkelH))
+                        return sk;
+                }
+            }
+            if (anim && anim->GetSkeletonHandle() != AssetHandle(0))
+                return assetMgr->GetAsset<Skeleton>(anim->GetSkeletonHandle());
+            return nullptr;
+        };
+
+        auto evaluateStateClip = [&](const Ref<AnimatorController> &ac, const std::string &stateName, const Ref<Skeleton> &skel, float timeSec, AssetManager *assetMgr, std::vector<Transform> &outLocal) -> float
+        {
+            const size_t n = skel->joints.size();
+            outLocal.resize(n);
+            for (size_t i = 0; i < n; ++i)
+                outLocal[i] = skel->joints[i].defaultTransform;
+            const AnimState *st = ac ? ac->FindState(stateName) : nullptr;
+            if (!st || st->GetMotionHandle() == AssetHandle(0) || !assetMgr)
+                return 0.0f;
+
+            if (st->GetMotionType() == AnimState::MotionType::SkeletalAnimation)
+            {
+                if (auto anim = assetMgr->GetAsset<SkeletalAnimation>(st->GetMotionHandle()))
+                {
+                    const float tps = anim->GetTicksPerSecond();
+                    const float durSec = anim->GetDurationSeconds();
+                    const float localSec = (durSec > 1e-5f) ? std::fmod(std::max(0.0f, timeSec), durSec) : 0.0f;
+                    evaluateClipLocalPose(anim, skel, localSec * tps, assetMgr, outLocal);
+                    return durSec;
+                }
+            }
+            else if (auto bs = assetMgr->GetAsset<BlendSpace>(st->GetMotionHandle()))
+            {
+                const AnimParam *px = ac->GetParam(bs->axisXName);
+                const AnimParam *py = ac->GetParam(bs->axisYName);
+                const glm::vec2 raw(
+                    px && px->type == AnimParam::Type::Float ? px->floatVal : 0.0f,
+                    py && py->type == AnimParam::Type::Float ? py->floatVal : 0.0f);
+                const auto weights = bs->Evaluate(raw);
+                std::vector<Transform> accum(n);
+                std::vector<glm::vec3> tSum(n, glm::vec3(0.0f)), sSum(n, glm::vec3(0.0f));
+                std::vector<glm::quat> qSum(n, glm::quat(0.0f, 0.0f, 0.0f, 0.0f));
+                std::vector<glm::quat> qRef(n);
+                std::vector<bool> hasRef(n, false);
+                float totalW = 0.0f;
+                float weightedDur = 0.0f;
+                for (const auto &bw : weights)
+                {
+                    if (bw.weight <= 1e-5f) continue;
+                    auto anim = assetMgr->GetAsset<SkeletalAnimation>(bw.GetAnimationAssetHandle());
+                    if (!anim) continue;
+                    const float tps = anim->GetTicksPerSecond();
+                    const float durSec = anim->GetDurationSeconds();
+                    weightedDur += durSec * bw.weight;
+                    const float localSec = (durSec > 1e-5f) ? std::fmod(std::max(0.0f, timeSec), durSec) : 0.0f;
+                    std::vector<Transform> tmp;
+                    evaluateClipLocalPose(anim, skel, localSec * tps, assetMgr, tmp);
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        glm::quat q = tmp[i].rotation;
+                        if (hasRef[i] && glm::dot(qRef[i], q) < 0.0f) q = -q;
+                        else if (!hasRef[i]) { qRef[i] = q; hasRef[i] = true; }
+                        tSum[i] += tmp[i].translation * bw.weight;
+                        sSum[i] += tmp[i].scale * bw.weight;
+                        qSum[i].w += q.w * bw.weight;
+                        qSum[i].x += q.x * bw.weight;
+                        qSum[i].y += q.y * bw.weight;
+                        qSum[i].z += q.z * bw.weight;
+                    }
+                    totalW += bw.weight;
+                }
+                if (totalW > 1e-5f)
+                {
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        outLocal[i].translation = tSum[i] / totalW;
+                        outLocal[i].scale = sSum[i] / totalW;
+                        outLocal[i].rotation = (glm::length(qSum[i]) > 1e-6f) ? glm::normalize(qSum[i]) : skel->joints[i].defaultTransform.rotation;
+                    }
+                    return weightedDur / totalW;
+                }
+            }
+            return 0.0f;
+        };
+
         AssetManager *am = AssetManager::GetInstance();
         for (auto &[_, ed] : m_HostedAssetEditors)
         {
             if (ed.type == AssetType::SkeletalAnimation && ed.asset)
             {
                 auto anim = ed.asset->As<SkeletalAnimation>();
-                if (anim && anim->duration > 0.0f)
+                if (anim && anim->duration >= 0.0f)
                 {
-                    if (ed.animPlaying)
+                    const float tps = anim->GetTicksPerSecond();
+                    const float durSec = anim->GetDurationSeconds();
+                    if (ed.animPlaying && durSec > 0.0f)
                     {
-                        const float tps = anim->ticksPerSeconds > 0.0f ? anim->ticksPerSeconds : 30.0f;
-                        const float durSec = anim->duration / tps;
                         ed.animTime += deltaTime * ed.animSpeed;
-                        if (durSec > 0.0f && ed.animTime > durSec)
+                        if (ed.animTime > durSec)
                         {
                             ed.animTime = ed.animLoop ? std::fmod(ed.animTime, durSec) : durSec;
                             if (!ed.animLoop) ed.animPlaying = false;
                         }
                     }
-                    if (am && anim->GetSkeletonHandle() != AssetHandle(0) && ed.previewRenderer)
+                    if (ed.previewRenderer)
                     {
-                        if (auto skel = am->GetAsset<Skeleton>(anim->GetSkeletonHandle()))
+                        if (auto skel = resolvePreviewSkeleton(ed, anim, am))
                         {
-                            const float tps = anim->ticksPerSeconds > 0.0f ? anim->ticksPerSeconds : 30.0f;
-                            const float ticks = ed.animTime * tps;
-                            const size_t n = skel->joints.size();
-                            for (size_t i = 0; i < n; ++i)
-                            {
-                                Joint &j = skel->joints[i];
-                                auto chIt = anim->channels.find(static_cast<int>(i));
-                                j.localTransform = (chIt != anim->channels.end())
-                                    ? const_cast<AnimationChannel &>(chIt->second).Calculate(ticks, j.defaultTransform).GetMatrix()
-                                    : j.defaultTransform.GetMatrix();
-                                if (j.parentJointId >= 0 && j.parentJointId < static_cast<int32_t>(n))
-                                    j.globalTransform = skel->joints[j.parentJointId].globalTransform * j.localTransform;
-                                else
-                                    j.globalTransform = j.localTransform;
-                            }
-                            ed.previewRenderer->SetBoneTransforms(skel->GetFinalJointTransforms());
+                            const float ticks = durSec > 0.0f ? (std::clamp(ed.animTime, 0.0f, durSec) * tps) : 0.0f;
+                            std::vector<Transform> localPoses;
+                            std::vector<glm::mat4> finalMats;
+                            evaluateClipLocalPose(anim, skel, ticks, am, localPoses);
+                            computeFinalTransformsLocal(skel, localPoses, finalMats);
+                            ed.previewRenderer->SetBoneTransforms(finalMats);
                         }
+                    }
+                }
+            }
+            else if (ed.type == AssetType::AnimationMontage && ed.asset)
+            {
+                auto mnt = ed.asset->As<AnimationMontage>();
+                if (mnt && am && mnt->GetAnimationHandle() != AssetHandle(0))
+                {
+                    if (auto anim = am->GetAsset<SkeletalAnimation>(mnt->GetAnimationHandle()))
+                    {
+                        const float tps = anim->GetTicksPerSecond();
+                        const float durSec = anim->GetDurationSeconds();
+                        if (ed.animPlaying && durSec > 0.0f)
+                        {
+                            ed.animTime += deltaTime * ed.animSpeed;
+                            if (ed.animTime > durSec)
+                            {
+                                ed.animTime = ed.animLoop ? std::fmod(ed.animTime, durSec) : durSec;
+                                if (!ed.animLoop) ed.animPlaying = false;
+                            }
+                        }
+                        if (ed.previewRenderer)
+                        {
+                            if (auto skel = resolvePreviewSkeleton(ed, anim, am))
+                            {
+                                const float ticks = durSec > 0.0f ? (std::clamp(ed.animTime, 0.0f, durSec) * tps) : 0.0f;
+                                std::vector<Transform> localPoses;
+                                std::vector<glm::mat4> finalMats;
+                                evaluateClipLocalPose(anim, skel, ticks, am, localPoses);
+                                computeFinalTransformsLocal(skel, localPoses, finalMats);
+                                ed.previewRenderer->SetBoneTransforms(finalMats);
+                            }
+                        }
+                    }
+                }
+            }
+            else if (ed.type == AssetType::SkeletalMesh && ed.asset && ed.previewRenderer)
+            {
+                auto skm = ed.asset->As<SkeletalMesh>();
+                const AssetHandle animH = skm ? skm->GetAnimatorHandle() : AssetHandle(0);
+                if (animH != ed.previewLastAnimatorHandle)
+                {
+                    ed.previewAnimRuntime = {};
+                    ed.previewLastAnimatorHandle = animH;
+                }
+                if (ed.animPlaying && animH != AssetHandle(0) && am)
+                {
+                    if (auto ac = am->GetAsset<AnimatorController>(animH))
+                    {
+                        const AssetHandle savedSkel = ac->GetSkeletonHandle();
+                        const bool tempBindSkel = (savedSkel == AssetHandle(0) && skm->GetSkeletonHandle() != AssetHandle(0));
+                        if (tempBindSkel)
+                            ac->SetSkeletonHandle(skm->GetSkeletonHandle());
+                        const bool ok = ac->UpdateSkeleton(deltaTime * ed.animSpeed, ed.previewAnimRuntime, am);
+                        if (tempBindSkel)
+                            ac->SetSkeletonHandle(savedSkel);
+                        if (ok)
+                            ed.previewRenderer->SetBoneTransforms(ed.previewAnimRuntime.finalTransforms);
+                    }
+                }
+                else
+                {
+                    ed.previewRenderer->SetBoneTransforms({});
+                }
+            }
+            else if (ed.type == AssetType::AnimatorController && ed.asset && ed.previewRenderer && am)
+            {
+                auto ac = ed.asset->As<AnimatorController>();
+                if (ac)
+                {
+                    auto previewMesh = ed.previewRenderer->GetPreviewSkeletalMesh();
+                    const AssetHandle meshSkelH = previewMesh ? previewMesh->GetSkeletonHandle() : AssetHandle(0);
+                    const AssetHandle savedSkelH = ac->GetSkeletonHandle();
+                    const AssetHandle effectiveSkelH = (savedSkelH != AssetHandle(0)) ? savedSkelH : meshSkelH;
+                    Ref<Skeleton> skel = (effectiveSkelH != AssetHandle(0)) ? am->GetAsset<Skeleton>(effectiveSkelH) : nullptr;
+
+                    // Temporarily apply non-dirtying preview parameter overrides.
+                    std::unordered_map<std::string, AnimParam> savedParams;
+                    for (const auto &[pname, pval] : ed.previewParamOverrides)
+                    {
+                        if (auto it = ac->params.find(pname); it != ac->params.end())
+                        {
+                            savedParams.emplace(pname, it->second);
+                            it->second.floatVal = pval.floatVal;
+                            it->second.intVal = pval.intVal;
+                            it->second.boolVal = pval.boolVal;
+                            it->second.strVal = pval.strVal;
+                        }
+                    }
+
+                    const float stepDt = ed.animPlaying ? (deltaTime * ed.animSpeed) : 0.0f;
+
+                    if (!ed.previewOverrideState.empty() && skel)
+                    {
+                        // Ctrl+Hover State preview
+                        ed.animTime += stepDt;
+                        std::vector<Transform> localPoses;
+                        std::vector<glm::mat4> finalMats;
+                        const float dur = evaluateStateClip(ac, ed.previewOverrideState, skel, ed.animTime, am, localPoses);
+                        computeFinalTransformsLocal(skel, localPoses, finalMats);
+                        ed.previewRenderer->SetBoneTransforms(finalMats);
+                        ed.previewAnimRuntime.currentStateName = ed.previewOverrideState;
+                        ed.previewAnimRuntime.isTransitioning = false;
+                        ed.previewAnimRuntime.stateNormalized = (dur > 1e-5f) ? std::fmod(std::max(0.0f, ed.animTime), dur) / dur : 0.0f;
+                    }
+                    else if (ed.previewOverrideTransitionIdx >= 0 && ed.previewOverrideTransitionIdx < static_cast<int>(ac->transitions.size()) && skel)
+                    {
+                        // Ctrl+Hover Transition cross-fade demo
+                        const AnimTransition &tr = ac->transitions[static_cast<size_t>(ed.previewOverrideTransitionIdx)];
+                        const float holdPre = 0.55f;
+                        const float blendDur = std::max(tr.transitionDuration, 0.08f);
+                        const float holdPost = 0.75f;
+                        const float cycle = holdPre + blendDur + holdPost;
+                        ed.previewTransitionTimer = std::fmod(ed.previewTransitionTimer + stepDt, cycle);
+                        if (ed.previewTransitionTimer < 0.0f) ed.previewTransitionTimer += cycle;
+
+                        const std::string fromName = tr.fromState.empty() ? ac->defaultState : tr.fromState;
+                        std::vector<Transform> poseA, poseB, blended;
+                        std::vector<glm::mat4> finalMats;
+                        evaluateStateClip(ac, fromName, skel, ed.previewTransitionTimer, am, poseA);
+                        evaluateStateClip(ac, tr.toState, skel, std::max(0.0f, ed.previewTransitionTimer - holdPre), am, poseB);
+                        const float alpha = std::clamp((ed.previewTransitionTimer - holdPre) / blendDur, 0.0f, 1.0f);
+                        blendLocalPoses(poseA, poseB, alpha, blended);
+                        computeFinalTransformsLocal(skel, blended, finalMats);
+                        ed.previewRenderer->SetBoneTransforms(finalMats);
+                        ed.previewAnimRuntime.currentStateName = fromName;
+                        ed.previewAnimRuntime.isTransitioning = (alpha > 0.0f && alpha < 1.0f);
+                        ed.previewAnimRuntime.transitionTargetState = tr.toState;
+                        ed.previewAnimRuntime.transitionElapsed = std::clamp(ed.previewTransitionTimer - holdPre, 0.0f, blendDur);
+                        ed.previewAnimRuntime.transitionDuration = blendDur;
+                    }
+                    else if (effectiveSkelH != AssetHandle(0))
+                    {
+                        // Live logic evaluation from defaultState
+                        const bool tempBindSkel = (savedSkelH == AssetHandle(0) && effectiveSkelH != AssetHandle(0));
+                        if (tempBindSkel)
+                            ac->SetSkeletonHandle(effectiveSkelH);
+                        const bool ok = ac->UpdateSkeleton(stepDt, ed.previewAnimRuntime, am);
+                        if (tempBindSkel)
+                            ac->SetSkeletonHandle(savedSkelH);
+                        if (ok)
+                            ed.previewRenderer->SetBoneTransforms(ed.previewAnimRuntime.finalTransforms);
+                        else
+                            ed.previewRenderer->SetBoneTransforms({});
+                    }
+
+                    // Restore original controller param defaults so asset stays clean.
+                    for (auto &[pname, orig] : savedParams)
+                    {
+                        ac->params[pname] = orig;
                     }
                 }
             }
@@ -1932,6 +2236,19 @@ namespace ignite
                     m_SceneRenderer->SetSelectedEntity(ent);
             }
         }
+
+        if (changed && m_SelectedEntities.empty())
+        {
+            m_IsGizmoManipulating = false;
+            m_IsGizmoBeingUse = false;
+            m_Gizmo.ClearDrawList();
+            m_Gizmo.ResetInteraction();
+            m_Gizmo.SetOperation(GizmoOperation::NONE);
+            m_ComponentGizmo.ResetInteraction();
+            m_MeshSnapTool.ResetInteraction();
+            m_CombinedGizmoDrawList.Clear();
+            m_ActiveOverlayInfo.Clear();
+        }
     }
 
     Entity EditorHostLayer::ApplySingleSelection(Entity entity)
@@ -2056,9 +2373,16 @@ namespace ignite
         m_IsGizmoManipulating = false;
         m_IsGizmoBeingUse = false;
 
-        // Managed synchronization must not change the user's active tool.
-        // The stored operation is restored by ApplyGizmoOperation when the
-        // next entity is selected.
+        // Managed synchronization must not change the user's active tool (m_GizmoOperation).
+        // Clear the active gizmo draw list and interaction so nothing renders when empty.
+        m_Gizmo.ClearDrawList();
+        m_Gizmo.ResetInteraction();
+        m_Gizmo.SetOperation(GizmoOperation::NONE);
+        m_ComponentGizmo.ResetInteraction();
+        m_MeshSnapTool.ResetInteraction();
+        m_CombinedGizmoDrawList.Clear();
+        m_ActiveOverlayInfo.Clear();
+
         if (m_SceneRenderer)
             m_SceneRenderer->ClearSelectedEntities();
     }
@@ -2187,6 +2511,8 @@ namespace ignite
         m_MainSceneBeforeIsolation.reset();
         m_EditingPrefab.reset();
         m_IsInPrefabIsolationMode = false;
+        if (m_SceneRenderer)
+            m_SceneRenderer->SetPrefabIsolationMode(false);
         m_CurrentSceneFilepath.clear();
 
         m_EditingPrefabHandle = AssetHandle(0);
@@ -2635,6 +2961,8 @@ namespace ignite
         {
             m_IsGizmoManipulating = false;
             m_IsGizmoBeingUse = false;
+            m_Gizmo.ClearDrawList();
+            m_Gizmo.ResetInteraction();
         }
 
         // Compose unified draw list & overlay across TRS Gizmo, ComponentGizmo (Camera/Lights/Colliders),
@@ -2642,7 +2970,7 @@ namespace ignite
         m_CombinedGizmoDrawList.Clear();
         m_ActiveOverlayInfo.Clear();
 
-        if (!m_Gizmo.GetDrawList().Empty())
+        if (gizmoEnabled && !m_Gizmo.GetDrawList().Empty())
         {
             const auto &src = m_Gizmo.GetDrawList();
             m_CombinedGizmoDrawList.opaqueInstances.insert(m_CombinedGizmoDrawList.opaqueInstances.end(), src.opaqueInstances.begin(), src.opaqueInstances.end());
@@ -2650,7 +2978,7 @@ namespace ignite
             m_CombinedGizmoDrawList.dynamicOpaqueTriangles.insert(m_CombinedGizmoDrawList.dynamicOpaqueTriangles.end(), src.dynamicOpaqueTriangles.begin(), src.dynamicOpaqueTriangles.end());
             m_CombinedGizmoDrawList.dynamicTranslucentTriangles.insert(m_CombinedGizmoDrawList.dynamicTranslucentTriangles.end(), src.dynamicTranslucentTriangles.begin(), src.dynamicTranslucentTriangles.end());
         }
-        if (m_Gizmo.GetOverlayInfo().active)
+        if (gizmoEnabled && m_Gizmo.GetOverlayInfo().active)
         {
             m_ActiveOverlayInfo = m_Gizmo.GetOverlayInfo();
         }
@@ -3881,6 +4209,8 @@ namespace ignite
         if (auto *cmdMgr = CommandManager::GetInstance())
             cmdMgr->ClearSceneHistory();
 
+        if (m_SceneRenderer)
+            m_SceneRenderer->SetPrefabIsolationMode(true);
         SetActiveScene(prefab->GetPrefabScene());
         return true;
     }
@@ -3922,6 +4252,8 @@ namespace ignite
         m_EditingPrefab.reset();
         m_EditingPrefabHandle = AssetHandle(0);
         m_MainSceneBeforeIsolation.reset();
+        if (m_SceneRenderer)
+            m_SceneRenderer->SetPrefabIsolationMode(false);
 
         if (auto *cmdMgr = CommandManager::GetInstance())
             cmdMgr->ClearSceneHistory();
@@ -4005,6 +4337,7 @@ namespace ignite
             ed.type == AssetType::Skeleton ||
             ed.type == AssetType::SkeletalAnimation ||
             ed.type == AssetType::AnimationMontage ||
+            ed.type == AssetType::AnimatorController ||
             ed.type == AssetType::Widget;
 
         if (!wants3D)
@@ -4044,24 +4377,59 @@ namespace ignite
         else if (ed.type == AssetType::SkeletalAnimation && am)
         {
             auto anim = ed.asset->As<SkeletalAnimation>();
-            if (anim && anim->GetSkeletonHandle() != AssetHandle(0))
+            if (anim)
             {
-                // Find first skeletal mesh using this skeleton if any
+                Ref<SkeletalMesh> bestMesh;
                 for (const auto &[h, meta] : am->GetAssetAssetRegistry())
                 {
-                    if (meta.type == AssetType::SkeletalMesh)
+                    if (meta.type != AssetType::SkeletalMesh) continue;
+                    auto sm = am->GetAsset<SkeletalMesh>(h);
+                    if (!sm) continue;
+                    if (anim->GetSkeletonHandle() != AssetHandle(0) && sm->GetSkeletonHandle() == anim->GetSkeletonHandle())
                     {
-                        if (auto sm = am->GetAsset<SkeletalMesh>(h))
+                        bestMesh = sm;
+                        break;
+                    }
+                    if (!bestMesh && sm->GetSkeletonHandle() != AssetHandle(0))
+                    {
+                        if (auto sk = am->GetAsset<Skeleton>(sm->GetSkeletonHandle()))
                         {
-                            if (sm->GetSkeletonHandle() == anim->GetSkeletonHandle())
-                            {
-                                ed.previewRenderer->SetPreviewSkeletalMesh(sm);
-                                break;
-                            }
+                            const auto chMap = anim->BuildJointChannelMap(*sk, nullptr);
+                            const bool anyMatch = std::any_of(chMap.begin(), chMap.end(), [](const AnimationChannel *c) { return c != nullptr; });
+                            if (anyMatch)
+                                bestMesh = sm;
+                        }
+                    }
+                }
+                if (bestMesh)
+                    ed.previewRenderer->SetPreviewSkeletalMesh(bestMesh);
+            }
+        }
+        else if (ed.type == AssetType::AnimatorController && am)
+        {
+            auto ac = ed.asset->As<AnimatorController>();
+            Ref<SkeletalMesh> meshToUse;
+            if (ed.previewSkeletalMeshHandle != AssetHandle(0))
+            {
+                meshToUse = am->GetAsset<SkeletalMesh>(ed.previewSkeletalMeshHandle);
+            }
+            if (!meshToUse && ac)
+            {
+                for (const auto &[h, meta] : am->GetAssetAssetRegistry())
+                {
+                    if (meta.type != AssetType::SkeletalMesh) continue;
+                    if (auto sm = am->GetAsset<SkeletalMesh>(h))
+                    {
+                        if (ac->GetSkeletonHandle() != AssetHandle(0) && sm->GetSkeletonHandle() == ac->GetSkeletonHandle())
+                        {
+                            meshToUse = sm;
+                            ed.previewSkeletalMeshHandle = h;
+                            break;
                         }
                     }
                 }
             }
+            ed.previewRenderer->SetPreviewSkeletalMesh(meshToUse);
         }
         else if (ed.type == AssetType::AnimationMontage && am)
         {
@@ -4270,6 +4638,19 @@ namespace ignite
         ed.type = (ed.metadata.type != AssetType::Invalid) ? ed.metadata.type : loaded->GetAssetType();
         ed.asset = loaded;
         ed.auxSurfaceId = m_NextAssetAuxSurfaceId++;
+        if (ed.type == AssetType::SkeletalMesh)
+        {
+            if (auto skm = loaded->As<SkeletalMesh>())
+            {
+                ed.animPlaying = (skm->GetAnimatorHandle() != AssetHandle(0));
+                ed.previewLastAnimatorHandle = skm->GetAnimatorHandle();
+            }
+        }
+        else if (ed.type == AssetType::AnimatorController)
+        {
+            ed.animPlaying = true;
+            ed.animLoop = true;
+        }
         InitHostedPreview(ed);
         m_HostedAssetEditors[handle] = std::move(ed);
 
@@ -4967,9 +5348,12 @@ namespace ignite
             auto anim = ed.asset->As<SkeletalAnimation>();
             if (anim)
             {
+                const float tps = anim->GetTicksPerSecond();
+                const float durSec = anim->GetDurationSeconds();
                 out["name"] = anim->name;
-                out["duration"] = anim->duration;
-                out["ticksPerSeconds"] = anim->ticksPerSeconds;
+                out["duration"] = durSec;
+                out["durationTicks"] = anim->duration;
+                out["ticksPerSeconds"] = tps;
                 out["rootMotion"] = anim->rootMotion;
                 out["inPlace"] = anim->inPlace;
                 out["skeletonHandle"] = static_cast<uint64_t>(anim->GetSkeletonHandle());
@@ -5017,7 +5401,22 @@ namespace ignite
             auto mnt = ed.asset->As<AnimationMontage>();
             if (mnt)
             {
+                float durSec = 1.0f;
+                float tps = 30.0f;
+                float durTicks = 30.0f;
+                if (am && mnt->GetAnimationHandle() != AssetHandle(0))
+                {
+                    if (auto anim = am->GetAsset<SkeletalAnimation>(mnt->GetAnimationHandle()))
+                    {
+                        tps = anim->GetTicksPerSecond();
+                        durSec = anim->GetDurationSeconds();
+                        durTicks = anim->duration;
+                    }
+                }
                 out["name"] = mnt->name;
+                out["duration"] = durSec;
+                out["durationTicks"] = durTicks;
+                out["ticksPerSeconds"] = tps;
                 out["animationHandle"] = static_cast<uint64_t>(mnt->GetAnimationHandle());
                 out["skeletonHandle"] = static_cast<uint64_t>(mnt->GetSkeletonHandle());
                 out["maskedJoints"] = mnt->GetMaskedJoints();
@@ -5116,6 +5515,30 @@ namespace ignite
                 out["params"] = params;
                 out["transitions"] = transitions;
                 out["layers"] = layers;
+                out["previewSkeletalMeshHandle"] = static_cast<uint64_t>(ed.previewSkeletalMeshHandle);
+                out["previewCurrentState"] = ed.previewAnimRuntime.currentStateName;
+                out["previewStateNormalized"] = ed.previewAnimRuntime.stateNormalized;
+                out["previewIsTransitioning"] = ed.previewAnimRuntime.isTransitioning;
+                out["previewTransitionTarget"] = ed.previewAnimRuntime.transitionTargetState;
+                out["previewTransitionProgress"] = (ed.previewAnimRuntime.isTransitioning && ed.previewAnimRuntime.transitionDuration > 1e-4f)
+                    ? std::clamp(ed.previewAnimRuntime.transitionElapsed / ed.previewAnimRuntime.transitionDuration, 0.0f, 1.0f)
+                    : 0.0f;
+                out["previewOverrideState"] = ed.previewOverrideState;
+                out["previewOverrideTransitionIdx"] = ed.previewOverrideTransitionIdx;
+                json previewParams = json::object();
+                for (const auto &[pname, p] : ac->params)
+                {
+                    const auto ovIt = ed.previewParamOverrides.find(pname);
+                    const AnimParam &eff = (ovIt != ed.previewParamOverrides.end()) ? ovIt->second : p;
+                    previewParams[pname] = {
+                        { "type", anim_utils::ParamTypeToStr(p.type) },
+                        { "floatVal", eff.floatVal },
+                        { "intVal", eff.intVal },
+                        { "boolVal", eff.boolVal },
+                        { "strVal", eff.strVal }
+                    };
+                }
+                out["previewParams"] = previewParams;
             }
             break;
         }
@@ -5540,7 +5963,15 @@ namespace ignite
                 if (auto skm = ed.asset->As<SkeletalMesh>())
                 {
                     if (j.contains("skeletonHandle")) { skm->SetSkeleton(AssetHandle(j["skeletonHandle"].get<uint64_t>())); mutatedAsset = true; }
-                    if (j.contains("animatorHandle")) { skm->SetAnimator(AssetHandle(j["animatorHandle"].get<uint64_t>())); mutatedAsset = true; }
+                    if (j.contains("animatorHandle"))
+                    {
+                        const AssetHandle prevAnim = skm->GetAnimatorHandle();
+                        const AssetHandle nextAnim = AssetHandle(j["animatorHandle"].get<uint64_t>());
+                        skm->SetAnimator(nextAnim);
+                        if (prevAnim == AssetHandle(0) && nextAnim != AssetHandle(0))
+                            ed.animPlaying = true;
+                        mutatedAsset = true;
+                    }
                     if (j.contains("lodSettings"))
                     {
                         const auto &ls = j["lodSettings"];
@@ -5649,6 +6080,17 @@ namespace ignite
             {
                 if (auto ac = ed.asset->As<AnimatorController>())
                 {
+                    if (j.contains("previewSkeletalMeshHandle"))
+                    {
+                        const AssetHandle newMeshH = AssetHandle(j["previewSkeletalMeshHandle"].get<uint64_t>());
+                        if (newMeshH != ed.previewSkeletalMeshHandle)
+                        {
+                            ed.previewSkeletalMeshHandle = newMeshH;
+                            ed.previewAnimRuntime = {};
+                            ConfigureHostedPreviewRenderer(ed, AssetManager::GetInstance());
+                            FocusHostedPreviewCamera(ed);
+                        }
+                    }
                     if (j.contains("defaultState")) { ac->defaultState = j["defaultState"].get<std::string>(); mutatedAsset = true; }
                     if (j.contains("skeletonHandle")) { ac->SetSkeletonHandle(AssetHandle(j["skeletonHandle"].get<uint64_t>())); mutatedAsset = true; }
                     if (j.contains("states") && j["states"].is_array())
@@ -6025,7 +6467,135 @@ namespace ignite
             FocusHostedPreviewCamera(ed, false);
             return true;
         }
+        if (act == "set_preview_override" && ed.type == AssetType::AnimatorController)
+        {
+            const std::string nextState = payload.value("state", std::string{});
+            const int nextTrIdx = payload.value("transitionIndex", -1);
+            if (nextState != ed.previewOverrideState || nextTrIdx != ed.previewOverrideTransitionIdx)
+            {
+                ed.previewOverrideState = nextState;
+                ed.previewOverrideTransitionIdx = nextTrIdx;
+                ed.previewTransitionTimer = 0.0f;
+            }
+            return true;
+        }
+        if (act == "set_preview_param" && ed.type == AssetType::AnimatorController)
+        {
+            const std::string pname = payload.value("name", std::string{});
+            if (!pname.empty())
+            {
+                AnimParam &p = ed.previewParamOverrides[pname];
+                p.name = pname;
+                if (payload.contains("floatVal")) p.floatVal = payload["floatVal"].get<float>();
+                if (payload.contains("intVal")) p.intVal = payload["intVal"].get<int>();
+                if (payload.contains("boolVal")) p.boolVal = payload["boolVal"].get<bool>();
+                if (payload.contains("strVal")) p.strVal = payload["strVal"].get<std::string>();
+            }
+            return true;
+        }
+        if (act == "reset_preview_runtime" && ed.type == AssetType::AnimatorController)
+        {
+            ed.previewAnimRuntime = {};
+            ed.previewParamOverrides.clear();
+            ed.previewOverrideState.clear();
+            ed.previewOverrideTransitionIdx = -1;
+            ed.previewTransitionTimer = 0.0f;
+            return true;
+        }
         return false;
+    }
+
+    std::string EditorHostLayer::GetAssetEditorAnimationTracksJson(uint64_t handle)
+    {
+        using json = nlohmann::json;
+        auto it = m_HostedAssetEditors.find(handle);
+        if (it == m_HostedAssetEditors.end() || !it->second.asset)
+            return "{}";
+
+        HostedAssetEditor &ed = it->second;
+        AssetManager *am = AssetManager::GetInstance();
+        Ref<SkeletalAnimation> anim;
+        Ref<Skeleton> skel;
+
+        if (ed.type == AssetType::SkeletalAnimation)
+        {
+            anim = ed.asset->As<SkeletalAnimation>();
+        }
+        else if (ed.type == AssetType::AnimationMontage && am)
+        {
+            if (auto mnt = ed.asset->As<AnimationMontage>(); mnt && mnt->GetAnimationHandle() != AssetHandle(0))
+                anim = am->GetAsset<SkeletalAnimation>(mnt->GetAnimationHandle());
+        }
+        if (!anim)
+            return "{}";
+
+        if (ed.previewRenderer && ed.previewRenderer->GetPreviewSkeletalMesh() && am)
+        {
+            const AssetHandle mh = ed.previewRenderer->GetPreviewSkeletalMesh()->GetSkeletonHandle();
+            if (mh != AssetHandle(0))
+                skel = am->GetAsset<Skeleton>(mh);
+        }
+        if (!skel && am && anim->GetSkeletonHandle() != AssetHandle(0))
+            skel = am->GetAsset<Skeleton>(anim->GetSkeletonHandle());
+
+        const float tps = anim->GetTicksPerSecond();
+        const float durSec = anim->GetDurationSeconds();
+        json tracks = json::array();
+
+        auto appendChannelJson = [&](int jointId, int parentId, const std::string &jName, const AnimationChannel *ch)
+        {
+            json posArr = json::array();
+            json rotArr = json::array();
+            json sclArr = json::array();
+            if (ch)
+            {
+                for (const auto &kf : ch->translationKeys.frames)
+                    posArr.push_back({ kf.Timestamp / tps, kf.Value.x, kf.Value.y, kf.Value.z });
+                for (const auto &kf : ch->rotationKeys.frames)
+                {
+                    const glm::vec3 deg = glm::degrees(glm::eulerAngles(glm::normalize(kf.Value)));
+                    rotArr.push_back({ kf.Timestamp / tps, deg.x, deg.y, deg.z });
+                }
+                for (const auto &kf : ch->scaleKeys.frames)
+                    sclArr.push_back({ kf.Timestamp / tps, kf.Value.x, kf.Value.y, kf.Value.z });
+            }
+            tracks.push_back({
+                { "jointId", jointId },
+                { "parentId", parentId },
+                { "name", jName },
+                { "pos", std::move(posArr) },
+                { "rot", std::move(rotArr) },
+                { "scale", std::move(sclArr) }
+            });
+        };
+
+        if (skel && !skel->joints.empty())
+        {
+            Ref<Skeleton> srcSkel;
+            if (am && anim->GetSkeletonHandle() != AssetHandle(0) && anim->GetSkeletonHandle() != skel->handle)
+                srcSkel = am->GetAsset<Skeleton>(anim->GetSkeletonHandle());
+            const auto chMap = anim->BuildJointChannelMap(*skel, srcSkel.get());
+            for (size_t i = 0; i < skel->joints.size(); ++i)
+            {
+                if (!chMap[i]) continue;
+                const Joint &j = skel->joints[i];
+                appendChannelJson(j.id, j.parentJointId, j.name, chMap[i]);
+            }
+        }
+        else
+        {
+            for (const auto &[jid, ch] : anim->channels)
+            {
+                const std::string jName = ch.jointName.empty() ? ("Joint_" + std::to_string(jid)) : ch.jointName;
+                appendChannelJson(jid, -1, jName, &ch);
+            }
+        }
+
+        return json({
+            { "duration", durSec },
+            { "ticksPerSeconds", tps },
+            { "tracks", std::move(tracks) }
+        }).dump();
     }
 
     bool EditorHostLayer::UndoAssetEditor(uint64_t handle)

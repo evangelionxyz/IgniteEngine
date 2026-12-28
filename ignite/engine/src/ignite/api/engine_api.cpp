@@ -943,8 +943,8 @@ IGN_API bool Ignite_AIDebug_GetFlags(IgniteAIDebugFlags *outFlags)
     outFlags->showPerceptionCones = sr->sceneRenderSettings.showPerceptionCones ? 1 : 0;
     outFlags->showIKTargets = sr->sceneRenderSettings.showIKTargets ? 1 : 0;
     outFlags->showRagdollColliders = sr->sceneRenderSettings.showRagdollColliders ? 1 : 0;
-    outFlags->_pad[0] = 0;
-    outFlags->_pad[1] = 0;
+    outFlags->showSkeletons = sr->sceneRenderSettings.showSkeletons ? 1 : 0;
+    outFlags->_pad = 0;
     return true;
 }
 
@@ -961,6 +961,7 @@ IGN_API bool Ignite_AIDebug_SetFlags(const IgniteAIDebugFlags *flags)
     sr->sceneRenderSettings.showPerceptionCones = (flags->showPerceptionCones != 0);
     sr->sceneRenderSettings.showIKTargets = (flags->showIKTargets != 0);
     sr->sceneRenderSettings.showRagdollColliders = (flags->showRagdollColliders != 0);
+    sr->sceneRenderSettings.showSkeletons = (flags->showSkeletons != 0);
     return true;
 }
 
@@ -4421,23 +4422,29 @@ IGN_API bool Ignite_Asset_DeleteFolder(const char *folderPath)
     return std::filesystem::remove_all(target, ec) > 0 && !ec;
 }
 
-IGN_API const char *Ignite_Importer_InspectFile(const char *filepath)
+static std::string InspectMeshFileInternal(const char *filepath)
 {
-    s_JsonResultBuffer = "{}";
     if (!filepath || !*filepath)
-        return s_JsonResultBuffer.c_str();
+        return "{}";
 
     const std::filesystem::path p(filepath);
     std::string ext = p.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
+    static std::mutex s_InspectMutex;
     ignite::MeshAssetInspection insp{};
     if (ext == ".gltf" || ext == ".glb")
         insp = ignite::GLTFMeshLoader::InspectFile(filepath);
     else if (ext == ".fbx")
+    {
+        std::lock_guard<std::mutex> lock(s_InspectMutex);
         insp = ignite::FBXMeshLoader::InspectFile(filepath, ignite::AssetManager::GetInstance());
+    }
     else
+    {
+        std::lock_guard<std::mutex> lock(s_InspectMutex);
         insp = ignite::MeshLoader::InspectFile(filepath, ignite::AssetManager::GetInstance());
+    }
 
     Json animArr = Json::array();
     for (const auto &a : insp.animations)
@@ -4448,7 +4455,7 @@ IGN_API const char *Ignite_Importer_InspectFile(const char *filepath)
     for (const auto &m : insp.materialNames)
         matArr.push_back(m);
 
-    s_JsonResultBuffer = Json({
+    return Json({
         { "valid", insp.valid },
         { "error", insp.errorMessage },
         { "sourceFormat", insp.sourceFormat },
@@ -4463,7 +4470,28 @@ IGN_API const char *Ignite_Importer_InspectFile(const char *filepath)
         { "materials", matArr },
         { "animations", animArr }
     }).dump();
+}
+
+IGN_API const char *Ignite_Importer_InspectFile(const char *filepath)
+{
+    s_JsonResultBuffer = InspectMeshFileInternal(filepath);
     return s_JsonResultBuffer.c_str();
+}
+
+IGN_API char *Ignite_Importer_InspectFileOwned(const char *filepath)
+{
+    const std::string json = InspectMeshFileInternal(filepath);
+    char *out = static_cast<char *>(std::malloc(json.size() + 1));
+    if (!out)
+        return nullptr;
+    std::memcpy(out, json.data(), json.size());
+    out[json.size()] = '\0';
+    return out;
+}
+
+IGN_API void Ignite_FreeString(char *ptr)
+{
+    std::free(ptr);
 }
 
 IGN_API bool Ignite_Importer_ImportMesh(const char *sourcePath, const char *destDir, const char *optionsJson)
@@ -4686,10 +4714,84 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
             ok = ignite::AssetImporter::ImportStaticMesh(ignite::AssetHandle(), sourceMeta, workerAm, payload) != nullptr;
         }
 
-        ignite::Application::SubmitToMainThread([ok]()
+        ignite::Application::SubmitToMainThread([project, ok]()
         {
-            if (ok)
+            if (ok && ignite::Project::GetActive() == project)
+            {
+                project->ValidateAssetRegistry();
+                project->SerializeAssetRegistry();
                 ignite::EditorHostLayer::BumpSceneRevision();
+            }
+            ignite::AssetWorker::ReportStatus("Ready", 1.0f);
+        });
+    });
+    return true;
+}
+
+IGN_API bool Ignite_Importer_ImportTextureAsync(const char *sourcePath, const char *destDir)
+{
+    ClearLastError();
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || !sourcePath || !*sourcePath)
+    {
+        SetLastError("No active project or empty source texture path.");
+        return false;
+    }
+
+    const std::filesystem::path src(sourcePath);
+    std::error_code ec;
+    if (!std::filesystem::exists(src, ec) || !std::filesystem::is_regular_file(src, ec))
+    {
+        SetLastError("Source texture file does not exist.");
+        return false;
+    }
+
+    std::string extLower = src.extension().string();
+    std::transform(extLower.begin(), extLower.end(), extLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (extLower != ".png" && extLower != ".jpg" && extLower != ".jpeg" && extLower != ".hdr" && extLower != ".exr" && extLower != ".tga")
+    {
+        SetLastError("Unsupported texture extension.");
+        return false;
+    }
+
+    const std::filesystem::path dstDir = (destDir && *destDir) ? std::filesystem::path(destDir) : project->GetAssetDirectory();
+    if (!ignite::validation::IsPathContainedIn(dstDir, project->GetDirectory()))
+    {
+        SetLastError("Texture import destination must be inside the active project directory.");
+        return false;
+    }
+    std::filesystem::create_directories(dstDir, ec);
+
+    const std::string jobLabel = std::string("Importing ") + src.filename().string() + "...";
+    ignite::AssetWorker::SubmitJob(jobLabel, [project, src, dstDir, extLower, jobLabel]()
+    {
+        auto *workerAm = ignite::AssetManager::GetInstance();
+        if (!workerAm || ignite::Project::GetActive() != project)
+            return;
+
+        ignite::AssetWorker::ReportStatus(jobLabel, 0.25f);
+        std::error_code copyEc;
+        std::filesystem::create_directories(dstDir, copyEc);
+        const std::string stem = ignite::AssetImporter::SanitizeAssetName(src.stem().string(), "Texture");
+        const std::filesystem::path dstPath = ignite::AssetImporter::BuildUniqueAssetPath(
+            dstDir, stem, extLower, workerAm, nullptr, true);
+
+        const bool ok = std::filesystem::copy_file(src, dstPath, std::filesystem::copy_options::overwrite_existing, copyEc) && !copyEc;
+        if (!ok)
+        {
+            ignite::Logger::GetLogger()->error("[Asset Importer] Failed to copy texture '{}' -> '{}': {}", src.string(), dstPath.string(), copyEc.message());
+        }
+        ignite::AssetWorker::ReportStatus(jobLabel, 0.85f);
+
+        ignite::Application::SubmitToMainThread([project, ok]()
+        {
+            if (ok && ignite::Project::GetActive() == project)
+            {
+                project->ValidateAssetRegistry();
+                project->SerializeAssetRegistry();
+                ignite::EditorHostLayer::BumpSceneRevision();
+            }
             ignite::AssetWorker::ReportStatus("Ready", 1.0f);
         });
     });
@@ -6666,6 +6768,13 @@ IGN_API const char *Ignite_AssetEditor_GetStateJson(uint64_t handle)
 {
     s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
         ? s_EmbeddedApp->GetEditorHostLayer()->GetAssetEditorStateJson(handle) : "{}";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API const char *Ignite_AssetEditor_GetAnimationTracksJson(uint64_t handle)
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetAssetEditorAnimationTracksJson(handle) : "{}";
     return s_JsonResultBuffer.c_str();
 }
 

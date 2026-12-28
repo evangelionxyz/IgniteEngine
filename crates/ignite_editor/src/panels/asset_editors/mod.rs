@@ -165,6 +165,7 @@ impl AssetEditorPanel {
                     | "Skeleton"
                     | "SkeletalAnimation"
                     | "AnimationMontage"
+                    | "AnimatorController"
                     | "BlendSpace"
                     | "Widget"
                     | "Prefab"
@@ -639,8 +640,11 @@ impl AssetEditorPanel {
                 data,
                 &self.engine,
                 &self.overlay,
+                &self.preview_state,
                 &self.animator_state,
                 scroll,
+                window,
+                cx,
                 part,
             ),
             "BlendSpace" => render_blend_space_editor(

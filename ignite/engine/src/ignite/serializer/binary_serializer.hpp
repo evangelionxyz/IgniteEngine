@@ -1764,6 +1764,18 @@ namespace ignite
             AppendRaw(buffer, anim->rootMotion);
             AppendRaw(buffer, anim->inPlace);
 
+            // Optional trailing joint-name chunk (v2): enables index-independent retargeting across rigs.
+            constexpr uint32_t kJointNamesMagic = 0x4D544E4A; // "JNTM"
+            AppendRaw(buffer, kJointNamesMagic);
+            const uint32_t jointNameCount = static_cast<uint32_t>(anim->channels.size());
+            AppendRaw(buffer, jointNameCount);
+            for (const auto &[jointIndex, channel] : anim->channels)
+            {
+                AppendRaw(buffer, jointIndex);
+                uint32_t nameSize = 0;
+                AppendString(buffer, channel.jointName, nameSize);
+            }
+
             // Write to file
             std::ofstream of(filepath, std::ios::binary);
             of.write(reinterpret_cast<const char *>(buffer.data()), buffer.size());
@@ -1913,6 +1925,29 @@ namespace ignite
             if (ReadRaw(inFile, &inPlace, sizeof(inPlace)))
             {
                 anim->inPlace = inPlace;
+            }
+
+            // Optional trailing joint-name chunk (v2).
+            constexpr uint32_t kJointNamesMagic = 0x4D544E4A; // "JNTM"
+            uint32_t jointNamesMagic = 0;
+            if (ReadRaw(inFile, &jointNamesMagic) && jointNamesMagic == kJointNamesMagic)
+            {
+                uint32_t jointNameCount = 0;
+                if (ReadRaw(inFile, &jointNameCount) && jointNameCount <= 65536)
+                {
+                    for (uint32_t i = 0; i < jointNameCount; ++i)
+                    {
+                        int chJointIndex = -1;
+                        uint32_t nameSize = 0;
+                        if (!ReadRaw(inFile, &chJointIndex) || !ReadRaw(inFile, &nameSize) || nameSize > 4096)
+                            break;
+                        std::string jName = ReadString(inFile, nameSize);
+                        if (auto it = anim->channels.find(chJointIndex); it != anim->channels.end())
+                        {
+                            it->second.jointName = std::move(jName);
+                        }
+                    }
+                }
             }
 
             inFile.close();

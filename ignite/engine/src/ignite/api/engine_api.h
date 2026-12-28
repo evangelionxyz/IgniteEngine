@@ -292,7 +292,8 @@ struct IgniteAIDebugFlags
     uint8_t showPerceptionCones;
     uint8_t showIKTargets;
     uint8_t showRagdollColliders;
-    uint8_t _pad[2];
+    uint8_t showSkeletons;
+    uint8_t _pad;
 };
 static_assert(sizeof(IgniteAIDebugFlags) == 8, "Unexpected IgniteAIDebugFlags ABI layout");
 
@@ -553,8 +554,11 @@ IGN_API bool        Ignite_Asset_Reimport(uint64_t handle);
 IGN_API bool        Ignite_Asset_CreateFolder(const char *parentDir, const char *name);
 IGN_API bool        Ignite_Asset_DeleteFolder(const char *folderPath);
 IGN_API const char *Ignite_Importer_InspectFile(const char *filepath);
+IGN_API char       *Ignite_Importer_InspectFileOwned(const char *filepath);
+IGN_API void        Ignite_FreeString(char *ptr);
 IGN_API bool        Ignite_Importer_ImportMesh(const char *sourcePath, const char *destDir, const char *optionsJson);
 IGN_API bool        Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char *destDir, const char *optionsJson);
+IGN_API bool        Ignite_Importer_ImportTextureAsync(const char *sourcePath, const char *destDir);
 
 // ======================================
 // M7 Generic Component JSON Inspector Extensions
@@ -582,6 +586,7 @@ IGN_API bool        Ignite_AssetEditor_Open(uint64_t handle);
 IGN_API bool        Ignite_AssetEditor_Close(uint64_t handle, bool save);
 IGN_API bool        Ignite_AssetEditor_Save(uint64_t handle);
 IGN_API const char *Ignite_AssetEditor_GetStateJson(uint64_t handle);
+IGN_API const char *Ignite_AssetEditor_GetAnimationTracksJson(uint64_t handle);
 IGN_API bool        Ignite_AssetEditor_SetStateJson(uint64_t handle, const char *json);
 IGN_API bool        Ignite_AssetEditor_Action(uint64_t handle, const char *action, const char *payloadJson);
 IGN_API bool        Ignite_AssetEditor_Undo(uint64_t handle);

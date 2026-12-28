@@ -25,6 +25,11 @@
 #include "ignite/graphics/objects/mesh.hpp"
 #include "ignite/physics/3d/physics_3d.hpp"
 #include "ignite/core/input/input_system.hpp"
+#include "ignite/scene/editor_camera.hpp"
+#include "ignite/asset/asset_worker.hpp"
+#include "ignite/serializer/binary_serializer.hpp"
+#include <future>
+#include <filesystem>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -1087,5 +1092,158 @@ TEST(InputGameplayGateTests, DisablingGameplayInputGatesStateWithoutClearing)
     EXPECT_FALSE(InputSystem::IsGameplayInputEnabled());
     InputSystem::SetGameplayInputEnabled(true);
     EXPECT_TRUE(InputSystem::IsGameplayInputEnabled());
+}
+
+TEST(SkeletalAnimPipeline, V2JointNameSerializationAndPermutedChannelMap)
+{
+    // Target skeleton has joints in a deliberately non-topological order:
+    // index 0 = hand (parent = 2 spine), index 1 = upperleg.l (parent = 2 spine), index 2 = spine (parent = -1).
+    Skeleton target;
+    Joint hand{};
+    hand.name = "hand";
+    hand.id = 0;
+    hand.parentJointId = 2;
+    hand.defaultTransform.translation = { 0.0f, 1.0f, 0.0f };
+    hand.inverseBindPose = glm::mat4(1.0f);
+
+    Joint leg{};
+    leg.name = "upperleg.l";
+    leg.id = 1;
+    leg.parentJointId = 2;
+    leg.defaultTransform.translation = { -0.2f, 0.0f, 0.0f };
+    leg.inverseBindPose = glm::mat4(1.0f);
+
+    Joint spine{};
+    spine.name = "spine";
+    spine.id = 2;
+    spine.parentJointId = -1;
+    spine.defaultTransform.translation = { 0.0f, 2.0f, 0.0f };
+    spine.inverseBindPose = glm::mat4(1.0f);
+
+    target.joints = { hand, leg, spine };
+    target.nameToJointMap = { { "hand", 0 }, { "upperleg.l", 1 }, { "spine", 2 } };
+    for (auto &j : target.joints)
+        j.localTransform = j.defaultTransform.GetMatrix();
+
+    // Non-topological UpdateGlobalTransforms must resolve parent spine (idx 2) before hand (idx 0) and leg (idx 1).
+    target.UpdateGlobalTransforms();
+    EXPECT_NEAR(target.joints[0].globalTransform[3].y, 3.0f, 1e-4f);
+    EXPECT_NEAR(target.joints[1].globalTransform[3].x, -0.2f, 1e-4f);
+    EXPECT_NEAR(target.joints[1].globalTransform[3].y, 2.0f, 1e-4f);
+
+    // Build an animation whose raw channel indices are permuted vs targetSkeleton (e.g. spine is at channel 0).
+    SkeletalAnimation srcAnim;
+    srcAnim.name = "PermutedIdle";
+    srcAnim.duration = 24.0f;
+    srcAnim.ticksPerSeconds = 24.0f;
+
+    AnimationChannel chSpine;
+    chSpine.jointName = "spine";
+    chSpine.translationKeys.frames.push_back({ { 0.0f, 5.0f, 0.0f }, 0.0f });
+    chSpine.rotationKeys.frames.push_back({ glm::quat(1.0f, 0.0f, 0.0f, 0.0f), 0.0f });
+    chSpine.scaleKeys.frames.push_back({ { 1.0f, 1.0f, 1.0f }, 0.0f });
+
+    AnimationChannel chLeg;
+    chLeg.jointName = "rig:upperleg.l"; // Also verifies namespace-stripped matching
+    chLeg.translationKeys.frames.push_back({ { -0.5f, -1.0f, 0.0f }, 0.0f });
+    chLeg.rotationKeys.frames.push_back({ glm::quat(1.0f, 0.0f, 0.0f, 0.0f), 0.0f });
+    chLeg.scaleKeys.frames.push_back({ { 1.0f, 1.0f, 1.0f }, 0.0f });
+
+    srcAnim.channels[0] = chSpine;
+    srcAnim.channels[1] = chLeg;
+
+    const std::filesystem::path tmpAnim = std::filesystem::temp_directory_path() / "ignite_v2_jntm_test.ixanim";
+    std::error_code ec;
+    std::filesystem::remove(tmpAnim, ec);
+
+    BinarySerializer::SerializeSkeletalAnimation(&srcAnim, tmpAnim);
+    ASSERT_TRUE(std::filesystem::exists(tmpAnim));
+
+    Ref<SkeletalAnimation> loaded = BinarySerializer::DeserializeSkeletalAnimation(tmpAnim);
+    std::filesystem::remove(tmpAnim, ec);
+
+    ASSERT_NE(loaded, nullptr);
+    EXPECT_FLOAT_EQ(loaded->GetTicksPerSecond(), 24.0f);
+    EXPECT_FLOAT_EQ(loaded->GetDurationSeconds(), 1.0f);
+    ASSERT_EQ(loaded->channels.size(), 2u);
+    EXPECT_EQ(loaded->channels.at(0).jointName, "spine");
+    EXPECT_EQ(loaded->channels.at(1).jointName, "rig:upperleg.l");
+
+    auto map = loaded->BuildJointChannelMap(target, nullptr);
+    ASSERT_EQ(map.size(), 3u);
+    EXPECT_EQ(map[0], nullptr); // hand has no channel
+    ASSERT_NE(map[1], nullptr); // upperleg.l matched via namespace strip
+    EXPECT_EQ(map[1]->jointName, "rig:upperleg.l");
+    ASSERT_NE(map[2], nullptr); // spine matched by exact name despite index 0 vs 2
+    EXPECT_EQ(map[2]->jointName, "spine");
+
+    // Zero-duration pose clip must evaluate finite (non-NaN) transforms without fmod(0,0) NaN.
+    SkeletalAnimation poseAnim;
+    poseAnim.name = "ZeroPose";
+    poseAnim.duration = 0.0f;
+    poseAnim.ticksPerSeconds = 30.0f;
+    poseAnim.channels[0] = chSpine;
+    const Transform t = poseAnim.channels[0].Calculate(0.0f, spine.defaultTransform);
+    EXPECT_TRUE(std::isfinite(t.translation.x));
+    EXPECT_TRUE(std::isfinite(t.translation.y));
+    EXPECT_TRUE(std::isfinite(t.translation.z));
+    EXPECT_FLOAT_EQ(t.translation.y, 5.0f);
+    EXPECT_FLOAT_EQ(poseAnim.GetDurationSeconds(), 0.0f);
+}
+
+TEST(EditorCameraPresetTests, RestoresPreviousNavigationMode)
+{
+    EditorCamera cam("TestCam");
+
+    // Fly -> Front -> Perspective restores Fly
+    cam.SetNavigationMode(EditorCamera::NavigationMode::Fly);
+    cam.SetViewPreset(EditorCamera::EditorViewPreset::Front);
+    cam.SetViewPreset(EditorCamera::EditorViewPreset::Perspective);
+    EXPECT_EQ(cam.GetNavigationMode(), EditorCamera::NavigationMode::Fly);
+
+    // Orbit -> Top -> Perspective restores Orbit
+    cam.SetNavigationMode(EditorCamera::NavigationMode::Orbit);
+    cam.SetViewPreset(EditorCamera::EditorViewPreset::Top);
+    cam.SetViewPreset(EditorCamera::EditorViewPreset::Perspective);
+    EXPECT_EQ(cam.GetNavigationMode(), EditorCamera::NavigationMode::Orbit);
+
+    // Fly -> Mode2D -> Perspective restores Fly
+    cam.SetNavigationMode(EditorCamera::NavigationMode::Fly);
+    cam.SetViewPreset(EditorCamera::EditorViewPreset::Mode2D);
+    cam.SetViewPreset(EditorCamera::EditorViewPreset::Perspective);
+    EXPECT_EQ(cam.GetNavigationMode(), EditorCamera::NavigationMode::Fly);
+}
+
+TEST(AssetWorkerProgressTests, PreservesFractionalReportStatusProgress)
+{
+    AssetWorker worker;
+    worker.Init();
+    // Wait for any background job from an earlier test suite to drain so this batch has total == 1.
+    const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (AssetWorker::IsBusy() && std::chrono::steady_clock::now() < drainDeadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_FALSE(AssetWorker::IsBusy());
+
+    std::promise<float> midProgressPromise;
+    auto midProgressFuture = midProgressPromise.get_future();
+    std::promise<void> releasePromise;
+    auto releaseFuture = releasePromise.get_future();
+    std::promise<void> donePromise;
+    auto doneFuture = donePromise.get_future();
+
+    AssetWorker::SubmitJob("UnitTestJob", [&]() {
+        AssetWorker::ReportStatus("UnitTestJob", 0.42f);
+        midProgressPromise.set_value(AssetWorker::GetProgress());
+        releaseFuture.wait();
+        donePromise.set_value();
+    });
+
+    const float observed = midProgressFuture.get();
+    releasePromise.set_value();
+    doneFuture.wait();
+
+    EXPECT_NEAR(observed, 0.42f, 0.05f);
 }
 

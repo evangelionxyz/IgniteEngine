@@ -782,6 +782,12 @@ impl SceneRendererPanel {
                         ai_flags.showRagdollColliders != 0,
                         |f, v| f.showRagdollColliders = u8::from(v),
                     ))
+                    .child(make_ai_toggle(
+                        "sr-ai-skel",
+                        "Show Skeletons",
+                        ai_flags.showSkeletons != 0,
+                        |f, v| f.showSkeletons = u8::from(v),
+                    ))
                     .into_any_element(),
             ))
             .into_any_element()

@@ -564,7 +564,8 @@ namespace ignite
             || sceneRenderSettings.showBTLabels
             || sceneRenderSettings.showPerceptionCones
             || sceneRenderSettings.showIKTargets
-            || sceneRenderSettings.showRagdollColliders;
+            || sceneRenderSettings.showRagdollColliders
+            || sceneRenderSettings.showSkeletons;
         if (hasAIDebug)
         {
             plan.requiresDebugOverlay = true;
@@ -2439,6 +2440,7 @@ namespace ignite
         };
 
         bool cascadeShadow = false;
+        bool hasDirectionalLight = false;
         float shadowDist = 200.0f;
         auto lightView = m_Scene->registry->view<TransformComponent, DirectionalLightComponent>();
         for (entt::entity e : lightView)
@@ -2450,6 +2452,7 @@ namespace ignite
 
             sunDirection = glm::normalize(tr.world.rotation * glm::vec3(0.0f, 0.0f, 1.0f));
             cascadeShadow = light.cascadeShadow;
+            hasDirectionalLight = true;
 
             auto &csmData = m_CascadedShadowMap->GetGPUData();
             csmData.shadowStrength = light.cascadeShadow ? light.shadowStrength : 0.0f;
@@ -2477,6 +2480,33 @@ namespace ignite
             break;
         }
 
+        // Prefab Isolation Studio Fallback Lighting:
+        // Keep prefab scenes free of injected light/environment entities while ensuring models are clearly lit.
+        const bool usePrefabStudioLight = m_IsPrefabIsolationMode
+            && !hasDirectionalLight
+            && m_SceneGPUData.numPointLights == 0
+            && m_SceneGPUData.numSpotLights == 0;
+        if (usePrefabStudioLight)
+        {
+            sunDirection = glm::normalize(glm::vec3(0.55f, 0.72f, 0.42f));
+            cascadeShadow = false;
+            if (m_CascadedShadowMap)
+                m_CascadedShadowMap->GetGPUData().shadowStrength = 0.0f;
+            m_SceneGPUData.sunDirection = glm::vec4(sunDirection, 0.0f);
+            m_SceneGPUData.sunColor = glm::vec4(1.0f, 0.98f, 0.94f, 2.8f);
+            m_SceneGPUData.sungAngles.x = std::atan2(sunDirection.x, sunDirection.z);
+            m_SceneGPUData.sungAngles.y = std::asin(glm::clamp(sunDirection.y, -1.0f, 1.0f));
+            m_SceneGPUData.sunAngularRadius = glm::radians(1.0f);
+            totalDirectPower += 2.8f;
+        }
+
+        const bool usePrefabStudioIBL = m_IsPrefabIsolationMode && m_WorldEnvironment == nullptr;
+        if (usePrefabStudioIBL)
+        {
+            m_SceneGPUData.enableIBL = 1;
+            m_SceneGPUData.skyType = 1;
+        }
+
         m_SceneLightingHash = lightingHash;
         m_SceneTotalDirectPower = totalDirectPower;
 
@@ -2500,6 +2530,12 @@ namespace ignite
                 {
                     m_GIGPUData.skySH[i] = glm::vec4(m_CachedSkySH.c[i], i == 0 ? 1.0f : 0.0f);
                 }
+            }
+            else if (usePrefabStudioIBL)
+            {
+                // Soft neutral hemisphere fill for Prefab Isolation shadows & SCGI sky rays.
+                m_GIGPUData.skySH[0] = glm::vec4(0.42f, 0.44f, 0.48f, 1.0f);
+                m_GIGPUData.skySH[1] = glm::vec4(0.10f, 0.12f, 0.16f, 0.0f);
             }
             else
             {

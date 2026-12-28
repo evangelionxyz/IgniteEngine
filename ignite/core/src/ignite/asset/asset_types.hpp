@@ -169,6 +169,7 @@ namespace ignite
         { ".jpeg", AssetType::Texture },
         { ".exr", AssetType::Texture },
         { ".hdr", AssetType::Texture },
+        { ".tga", AssetType::Texture },
 
         { ".ixsp", AssetType::SpriteSheet },
 

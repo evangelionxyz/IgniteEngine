@@ -101,6 +101,7 @@ namespace ignite
         static const char *ConfigurationToString(ProjectConfiguration config);
 
         std::vector<std::pair<AssetHandle, AssetMetaData>> ValidateAssetRegistry();
+        void SerializeAssetRegistry() const;
 
         std::filesystem::path GetFilepath() const { return m_Info.rootDirectory / m_Info.filepath; }
 
@@ -181,7 +182,6 @@ namespace ignite
 
         void CreateDirectories() const;
         void GenerateProject();
-        void SerializeAssetRegistry() const;
 
         Ref<Scene> m_ActiveScene;
         ProjectInfo m_Info;

@@ -20,8 +20,8 @@ use crate::panels::asset_editors::helpers::{
 };
 use crate::panels::asset_editors::preview_3d::{AssetPreviewState, render_asset_preview_3d};
 use crate::ui::canvases::anim_timeline::{
-    AnimTimelineCallbacks, AnimTimelineState, TimelineMarker, TimelineMarkerKind,
-    render_anim_timeline,
+    AnimTimelineCallbacks, AnimTimelineState, TimelineBoneTrack, TimelineMarker,
+    TimelineMarkerKind, render_anim_timeline,
 };
 use crate::ui::context_menu::MenuItem;
 use crate::ui::controls::{ButtonSize, ButtonVariant, segmented_pill, ui_button};
@@ -44,6 +44,9 @@ pub struct SkeletalUiState {
     pub body_parts_mask: HashSet<i64>,
     pub montage_tab: usize,
     pub timeline: Rc<RefCell<AnimTimelineState>>,
+    pub cached_tracks_handle: u64,
+    pub cached_tracks_epoch: u64,
+    pub cached_bone_tracks: Vec<TimelineBoneTrack>,
 }
 
 impl Default for SkeletalUiState {
@@ -58,8 +61,68 @@ impl Default for SkeletalUiState {
             body_parts_mask: HashSet::new(),
             montage_tab: 0,
             timeline: Rc::new(RefCell::new(AnimTimelineState::default())),
+            cached_tracks_handle: 0,
+            cached_tracks_epoch: u64::MAX,
+            cached_bone_tracks: Vec::new(),
         }
     }
+}
+
+fn parse_vec4_keyframes(v: Option<&Value>) -> Vec<[f32; 4]> {
+    v.and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let a = item.as_array()?;
+                    if a.len() < 4 {
+                        return None;
+                    }
+                    Some([
+                        a[0].as_f64()? as f32,
+                        a[1].as_f64()? as f32,
+                        a[2].as_f64()? as f32,
+                        a[3].as_f64()? as f32,
+                    ])
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn ensure_bone_tracks_cached(
+    handle: u64,
+    engine: &Rc<RefCell<EngineBridge>>,
+    ui_state: &Rc<RefCell<SkeletalUiState>>,
+) -> Vec<TimelineBoneTrack> {
+    let epoch = engine.borrow().asset_editor_state_epoch();
+    {
+        let st = ui_state.borrow();
+        if st.cached_tracks_handle == handle && st.cached_tracks_epoch == epoch {
+            return st.cached_bone_tracks.clone();
+        }
+    }
+    let json = engine.borrow().asset_editor_animation_tracks_json(handle);
+    let tracks: Vec<TimelineBoneTrack> = json
+        .get("tracks")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|t| TimelineBoneTrack {
+                    joint_id: json_i64(t, "jointId", -1),
+                    parent_id: json_i64(t, "parentId", -1),
+                    name: json_str(t, "name", "Joint"),
+                    pos_keys: parse_vec4_keyframes(t.get("pos")),
+                    rot_keys: parse_vec4_keyframes(t.get("rot")),
+                    scale_keys: parse_vec4_keyframes(t.get("scale")),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut st = ui_state.borrow_mut();
+    st.cached_tracks_handle = handle;
+    st.cached_tracks_epoch = epoch;
+    st.cached_bone_tracks = tracks.clone();
+    tracks
 }
 
 fn json_vec3(v: &Value, key: &str, default: [f32; 3]) -> [f32; 3] {
@@ -331,6 +394,7 @@ pub fn render_skeletal_mesh_editor(
     let verts = json_u64(data, "totalVertices", 0);
     let tris = json_u64(data, "totalTriangles", 0);
     let wireframe = json_bool(data, "wireframe", false);
+    let anim_playing = json_bool(data, "animPlaying", false);
     let forced_lod = json_i64(data, "forcedLod", -1);
 
     let last_lod = json_u64(data, "lastPreviewLod", 0);
@@ -431,15 +495,40 @@ pub fn render_skeletal_mesh_editor(
                     }),
                 )
                 .child(
-                    segmented_pill("skm-wf-pill", "Wireframe", Some(Icon::Grid2x2), wireframe)
-                        .on_click(move |_, _, cx| {
-                            apply_asset_patch(
-                                &e_wf,
-                                handle,
-                                json!({ "wireframe": !wireframe }),
-                                cx,
-                            );
-                        }),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .when(anim_h != 0, |d| {
+                            let e_ap = engine.clone();
+                            d.child(
+                                segmented_pill(
+                                    "skm-anim-preview-pill",
+                                    if anim_playing { "Anim Preview: On" } else { "Anim Preview: Off" },
+                                    Some(if anim_playing { Icon::Pause } else { Icon::Play }),
+                                    anim_playing,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    apply_asset_patch(
+                                        &e_ap,
+                                        handle,
+                                        json!({ "animPlaying": !anim_playing }),
+                                        cx,
+                                    );
+                                }),
+                            )
+                        })
+                        .child(
+                            segmented_pill("skm-wf-pill", "Wireframe", Some(Icon::Grid2x2), wireframe)
+                                .on_click(move |_, _, cx| {
+                                    apply_asset_patch(
+                                        &e_wf,
+                                        handle,
+                                        json!({ "wireframe": !wireframe }),
+                                        cx,
+                                    );
+                                }),
+                        ),
                 ),
         )
         .child(div().flex_1().min_h_0().child(render_asset_preview_3d(
@@ -1009,7 +1098,7 @@ pub fn render_skeletal_animation_editor(
     let mut ev_list = div().flex().flex_col().gap_1();
     for (idx, ev) in events.iter().enumerate() {
         let ename = json_str(ev, "name", "Event");
-        let etime = json_f32(ev, "time", 0.0);
+        let etime_sec = json_f32(ev, "time", 0.0).clamp(0.0, 1.0) * duration;
         let st_p = ui_state.clone();
         let eng_del = engine.clone();
         let ev_del = events.clone();
@@ -1038,7 +1127,7 @@ pub fn render_skeletal_animation_editor(
                     div()
                         .text_size(font_xs())
                         .text_color(c(TEXT))
-                        .child(format!("{ename} @ {etime:.2}s")),
+                        .child(format!("{ename} @ {etime_sec:.2}s")),
                 )
                 .child(
                     div()
@@ -1113,10 +1202,11 @@ pub fn render_skeletal_animation_editor(
                         )
                         .on_click(move |_, _, cx| {
                             let mut next = events_add.clone();
+                            let norm_t = (anim_time / duration).clamp(0.0, 1.0);
                             next.push(json!({
-                                "time": anim_time,
+                                "time": norm_t,
                                 "name": format!("Event_{}", next.len()),
-                                "action": "",
+                                "action": 1,
                                 "audioHandle": 0,
                             }));
                             apply_asset_patch(&eng_add_ev, handle, json!({ "events": next }), cx);
@@ -1460,10 +1550,13 @@ pub fn render_skeletal_timeline_only(
 ) -> AnyElement {
     let name = json_str(data, "name", "Animation");
     let duration = json_f32(data, "duration", 1.0).max(0.05);
+    let tps = json_f32(data, "ticksPerSeconds", 30.0).max(1.0);
     let anim_time = json_f32(data, "animTime", 0.0);
     let playing = json_bool(data, "animPlaying", false);
     let looping = json_bool(data, "animLoop", true);
     let speed = json_f32(data, "animSpeed", 1.0);
+
+    let bone_tracks = ensure_bone_tracks_cached(handle, engine, ui_state);
 
     let eng_tl = engine.clone();
     let eng_play = engine.clone();
@@ -1489,7 +1582,7 @@ pub fn render_skeletal_timeline_only(
             .enumerate()
             .map(|(i, n)| TimelineMarker {
                 index: i,
-                time: json_f32(n, "timestep", 0.0),
+                time: json_f32(n, "timestep", 0.0).clamp(0.0, 1.0) * duration,
                 label: json_str(n, "name", "Notify"),
                 kind: TimelineMarkerKind::NotifyCircle,
                 has_audio: json_u64(n, "audioHandle", 0) != 0,
@@ -1507,7 +1600,7 @@ pub fn render_skeletal_timeline_only(
             .enumerate()
             .map(|(i, ev)| TimelineMarker {
                 index: i,
-                time: json_f32(ev, "time", 0.0),
+                time: json_f32(ev, "time", 0.0).clamp(0.0, 1.0) * duration,
                 label: json_str(ev, "name", "Event"),
                 kind: TimelineMarkerKind::EventDiamond,
                 has_audio: json_u64(ev, "audioHandle", 0) != 0,
@@ -1521,10 +1614,12 @@ pub fn render_skeletal_timeline_only(
         id_prefix,
         anim_time,
         duration,
+        tps,
         playing,
         looping,
         speed,
         markers,
+        &bone_tracks,
         &ui_state.borrow().timeline,
         AnimTimelineCallbacks {
             on_scrub: Rc::new(move |t, cx| {
@@ -1555,14 +1650,15 @@ pub fn render_skeletal_timeline_only(
                 }
                 cx.refresh_windows();
             }),
-            on_move_marker: Rc::new(move |idx, nt, cx| {
+            on_move_marker: Rc::new(move |idx, nt_sec, cx| {
                 let mut next = source_items.clone();
+                let norm_t = (nt_sec / duration).clamp(0.0, 1.0);
                 if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
                     if is_montage {
-                        obj.insert("timestep".to_string(), json!(nt));
+                        obj.insert("timestep".to_string(), json!(norm_t));
                         apply_asset_patch(&eng_mv, handle, json!({ "notifies": next }), cx);
                     } else {
-                        obj.insert("time".to_string(), json!(nt));
+                        obj.insert("time".to_string(), json!(norm_t));
                         apply_asset_patch(&eng_mv, handle, json!({ "events": next }), cx);
                     }
                 }

@@ -80,6 +80,12 @@ unsafe extern "C" {
     /// The returned string is borrowed engine-owned storage; do not free it, and copy it before a later call can replace its backing buffer.
     pub fn Ignite_Importer_InspectFile(filepath: *const c_char) -> *const c_char;
 
+    /// Thread-safe inspection returning a heap-allocated JSON string that MUST be freed with `Ignite_FreeString`.
+    pub fn Ignite_Importer_InspectFileOwned(filepath: *const c_char) -> *mut c_char;
+
+    /// Frees a heap-allocated C string returned by an `*_Owned` engine API.
+    pub fn Ignite_FreeString(ptr: *mut c_char);
+
     /// Imports a mesh using the supplied options JSON.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_Importer_ImportMesh(
@@ -93,5 +99,11 @@ unsafe extern "C" {
         source_path: *const c_char,
         dest_dir: *const c_char,
         options_json: *const c_char,
+    ) -> bool;
+
+    /// Asynchronously imports a texture by copying it safely into `dest_dir` on `AssetWorker`.
+    pub fn Ignite_Importer_ImportTextureAsync(
+        source_path: *const c_char,
+        dest_dir: *const c_char,
     ) -> bool;
 }

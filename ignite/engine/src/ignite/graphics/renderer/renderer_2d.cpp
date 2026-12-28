@@ -615,6 +615,7 @@ namespace ignite
         ClearRetiredBuffers(0, true);
 
         m_LinePSOCache.clear();
+        m_LineOverlayPSOCache.clear();
         m_QuadPSOCache.clear();
         m_CirclePSOCache.clear();
         m_TextPSOCache.clear();
@@ -700,7 +701,7 @@ namespace ignite
             const size_t bufferSize = reinterpret_cast<uint8_t *>(m_LineBatch.vertexBufferPtr) - reinterpret_cast<uint8_t *>(m_LineBatch.vertexBufferBase);
             m_LineBatch.vertexBuffer->SetData(Buffer(m_LineBatch.vertexBufferBase, bufferSize));
 
-            Ref<GraphicsPipeline> gp = GetLinePipelineForFB(framebuffer);
+            Ref<GraphicsPipeline> gp = GetLinePipelineForFB(framebuffer, depthTest);
             Ref<BindingSet> bindingSet = GetLineBindingSet(gp->GetPipelineLayout(), cameraBuffer);
 
             nri.CmdSetPipelineLayout(*m_Cmd, nri::BindPoint::GRAPHICS, *gp->GetPipelineLayout());
@@ -1955,28 +1956,29 @@ namespace ignite
     }
 
     // Helper to build a line pipeline for a framebuffer (once) and cache it.
-    Ref<GraphicsPipeline> Renderer2D::GetLinePipelineForFB(RenderTarget *framebuffer)
+    Ref<GraphicsPipeline> Renderer2D::GetLinePipelineForFB(RenderTarget *framebuffer, bool depthTest)
     {
         IGN_PROFILE_FUNCTION();
 
         auto key = MakeFramebufferKey(framebuffer);
-        auto it = m_LinePSOCache.find(key);
-        if (it != m_LinePSOCache.end())
+        auto &cache = depthTest ? m_LinePSOCache : m_LineOverlayPSOCache;
+        auto it = cache.find(key);
+        if (it != cache.end())
             return it->second;
 
         bool hasDepthAttachment = framebuffer->HasDepthAttachment();
 
         GraphicsPipelineParams params;
         params.enableBlend = true;
-        params.enableDepthWrite = hasDepthAttachment;
-        params.enableDepthTest = hasDepthAttachment;
+        params.enableDepthWrite = depthTest && hasDepthAttachment;
+        params.enableDepthTest = depthTest && hasDepthAttachment;
         params.enableDepthStencil = false;
         params.fillMode = nri::FillMode::WIREFRAME;
         params.cullMode = nri::CullMode::NONE;
         params.primitiveType = nri::Topology::LINE_LIST;
-        params.depthFunc = nri::CompareOp::LESS_EQUAL;
+        params.depthFunc = depthTest ? nri::CompareOp::LESS_EQUAL : nri::CompareOp::ALWAYS;
 
-        Ref<GraphicsPipeline> gp = GraphicsPipeline::Create("2D Batch Line Pipeline");
+        Ref<GraphicsPipeline> gp = GraphicsPipeline::Create(depthTest ? "2D Batch Line Pipeline" : "2D Batch Line Overlay Pipeline");
         BindingLayoutDesc bindingLayoutDesc;
         bindingLayoutDesc.SetVisibility(nri::StageBits::ALL);
         bindingLayoutDesc.AddItem(BindingLayoutItem::VolatileConstantBuffer(0));
@@ -1988,7 +1990,7 @@ namespace ignite
             .AddBindingLayout(bindingLayoutDesc)
             .Build(framebuffer, params);
 
-        m_LinePSOCache.emplace(key, gp);
+        cache.emplace(key, gp);
 
         return gp;
     }

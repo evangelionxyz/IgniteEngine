@@ -15,6 +15,7 @@ namespace ignite
     static std::atomic<int> s_ActiveJobs = 0;
     static std::atomic<int> s_TotalBatchJobs = 0;
     static std::atomic<int> s_CompletedBatchJobs = 0;
+    static std::atomic<float> s_CurrentJobProgress = 0.0f;
 
     void AssetWorker::Init()
     {
@@ -30,6 +31,15 @@ namespace ignite
 
     void AssetWorker::ReportStatus(std::string_view status, float progress)
     {
+        if (s_ActiveJobs.load(std::memory_order_acquire) > 0)
+        {
+            s_CurrentJobProgress.store(std::clamp(progress, 0.0f, 1.0f), std::memory_order_release);
+        }
+        else
+        {
+            s_CurrentJobProgress.store(0.0f, std::memory_order_release);
+        }
+
         StatusCallback callback;
         {
             std::lock_guard<std::mutex> lock(s_StatusMutex);
@@ -69,9 +79,10 @@ namespace ignite
             return 0.0f;
         }
 
+        const float curProgress = std::clamp(s_CurrentJobProgress.load(std::memory_order_acquire), 0.0f, 1.0f);
         // Keep an active batch strictly inside (0, 1) so progress UI remains visible
-        const float ratio = static_cast<float>(completed) / static_cast<float>(total);
-        return std::clamp(ratio, 0.05f, 0.99f);
+        const float ratio = (static_cast<float>(completed) + curProgress) / static_cast<float>(total);
+        return std::clamp(ratio, 0.02f, 0.99f);
     }
 
     void AssetWorker::Shutdown()
@@ -79,6 +90,7 @@ namespace ignite
         std::lock_guard<std::mutex> lock(s_StatusMutex);
         s_StatusCallback = nullptr;
         s_LastStatus = "Ready";
+        s_CurrentJobProgress.store(0.0f, std::memory_order_release);
     }
 
     void AssetWorker::SubmitJob(AssetJob assetJob)
@@ -94,6 +106,7 @@ namespace ignite
         {
             s_TotalBatchJobs.store(1, std::memory_order_release);
             s_CompletedBatchJobs.store(0, std::memory_order_release);
+            s_CurrentJobProgress.store(0.0f, std::memory_order_release);
         }
         else
         {
@@ -118,6 +131,7 @@ namespace ignite
             }
 
             s_CompletedBatchJobs.fetch_add(1, std::memory_order_acq_rel);
+            s_CurrentJobProgress.store(0.0f, std::memory_order_release);
             if (s_ActiveJobs.fetch_sub(1, std::memory_order_acq_rel) - 1 == 0)
             {
                 s_TotalBatchJobs.store(0, std::memory_order_release);
@@ -131,13 +145,14 @@ namespace ignite
                     std::lock_guard<std::mutex> lock(s_StatusMutex);
                     currentStatus = s_LastStatus;
                 }
-                AssetWorker::ReportStatus(currentStatus, AssetWorker::GetProgress());
+                AssetWorker::ReportStatus(currentStatus, 0.0f);
             }
         });
 
         if (!queued)
         {
             s_CompletedBatchJobs.fetch_add(1, std::memory_order_acq_rel);
+            s_CurrentJobProgress.store(0.0f, std::memory_order_release);
             if (s_ActiveJobs.fetch_sub(1, std::memory_order_acq_rel) - 1 == 0)
             {
                 s_TotalBatchJobs.store(0, std::memory_order_release);

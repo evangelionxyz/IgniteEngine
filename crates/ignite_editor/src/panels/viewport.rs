@@ -1394,23 +1394,40 @@ impl ViewportPanel {
                             |this, ev: &gpui::ClickEvent, _, cx| {
                                 let presets = [
                                     ("Perspective", 0),
-                                    ("Top", 1),
-                                    ("Bottom", 2),
-                                    ("Left", 3),
-                                    ("Right", 4),
-                                    ("Front", 5),
-                                    ("Back", 6),
+                                    ("2.5D Ortho", 1),
+                                    ("Top", 2),
+                                    ("Bottom", 3),
+                                    ("Front", 4),
+                                    ("Back", 5),
+                                    ("Left", 6),
+                                    ("Right", 7),
+                                    ("2D", 8),
                                 ];
-                                let items: Vec<MenuItem> = presets
+                                let mut items: Vec<MenuItem> = presets
                                     .into_iter()
                                     .map(|(lbl, p_idx)| {
                                         let eng = this.engine.clone();
                                         MenuItem::action(lbl, move |_, cx| {
-                                            eng.borrow().set_camera_view_preset(p_idx);
+                                            eng.borrow_mut().set_camera_view_preset(p_idx);
                                             notify_editor_views(EditorViewKind::Viewport, cx);
                                         })
                                     })
                                     .collect();
+                                let ai_flags = this.engine.borrow().ai_debug_flags();
+                                let eng_skel = this.engine.clone();
+                                items.push(MenuItem::Separator);
+                                items.push(MenuItem::Header("Debug Overlays".into()));
+                                items.push(MenuItem::toggle(
+                                    "Show Skeletons",
+                                    ai_flags.showSkeletons != 0,
+                                    move |_, cx| {
+                                        let mut f = eng_skel.borrow().ai_debug_flags();
+                                        f.showSkeletons = u8::from(f.showSkeletons == 0);
+                                        eng_skel.borrow().set_ai_debug_flags(&f);
+                                        notify_editor_views(EditorViewKind::Viewport, cx);
+                                        notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    },
+                                ));
                                 let bounds = get_trigger_bounds(
                                     &this.trigger_bounds,
                                     "vp-view-presets",

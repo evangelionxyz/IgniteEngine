@@ -862,7 +862,43 @@ impl EditorWorkspace {
 
     fn sync_all_content_browsers(&self, cx: &mut Context<Self>) {
         for cb in self.content_browsers.values() {
-            cb.update(cx, |p, _| p.sync_project_root());
+            cb.update(cx, |p, cx| {
+                p.sync_project_root();
+                cx.notify();
+            });
+        }
+    }
+
+    fn rescan_all_content_browsers(&self, cx: &mut Context<Self>) {
+        for cb in self.content_browsers.values() {
+            cb.update(cx, |p, cx| {
+                p.sync_project_root();
+                p.rescan();
+                cx.notify();
+            });
+        }
+    }
+
+    fn save_scene_or_prompt_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (in_prefab_iso, is_saved, has_path, has_project) = {
+            let eng = self.engine.borrow();
+            (
+                eng.prefab_isolation().0,
+                eng.scene_is_saved(),
+                eng.scene_filepath().is_some(),
+                eng.project_is_open(),
+            )
+        };
+        if in_prefab_iso {
+            self.engine.borrow().scene_save();
+            return;
+        }
+        if has_project && (!is_saved || !has_path) {
+            self.execute_command(MenuCommand::SaveSceneAs, window, cx);
+            return;
+        }
+        if !self.engine.borrow().scene_save() && has_project {
+            self.execute_command(MenuCommand::SaveSceneAs, window, cx);
         }
     }
 
@@ -1751,6 +1787,7 @@ impl EditorWorkspace {
         let mut asset_count_changed = false;
         if status_poll_due {
             self.last_status_poll = now;
+            self.engine.borrow_mut().sync_nav_mode();
             let (eng_status, gi_status, fps, vsync, count_changed) = {
                 let eng = self.engine.borrow();
                 let live_fps = eng.last_fps();
@@ -1763,7 +1800,12 @@ impl EditorWorkspace {
                 )
             };
             asset_count_changed = count_changed;
+            let was_busy = self.last_engine_busy;
             self.last_engine_busy = eng_status.isLoading != 0 || eng_status.workerBusy != 0;
+            let finished_worker = was_busy && !self.last_engine_busy;
+            if finished_worker {
+                self.rescan_all_content_browsers(cx);
+            }
             self.last_gi_baking = gi_status.isBaking != 0;
             // Sync bottom-right loading notification with async engine/asset loader state.
             if !self.active_project_op_in_flight {
@@ -1772,24 +1814,32 @@ impl EditorWorkspace {
                     let detail = if raw.is_empty() {
                         "Working...".to_string()
                     } else {
-                        raw
+                        raw.clone()
                     };
                     let total = eng_status.total as u64;
                     let completed = eng_status.completed as u64;
+                    let is_importing = raw.starts_with("Importing ");
+                    let prog = if eng_status.isLoading != 0 && total > 0 {
+                        Some(eng_status.progress.clamp(0.0, 1.0))
+                    } else if eng_status.workerBusy != 0 && eng_status.progress > 0.001 {
+                        Some(eng_status.progress.clamp(0.0, 1.0))
+                    } else {
+                        None
+                    };
                     Some(LoadingNotificationState {
                         title: if eng_status.isLoading != 0 {
                             "Loading Assets".to_string()
+                        } else if is_importing {
+                            "Importing Asset".to_string()
                         } else {
                             "Processing".to_string()
                         },
                         detail,
-                        progress: if eng_status.isLoading != 0 && total > 0 {
-                            Some(eng_status.progress.clamp(0.0, 1.0))
-                        } else {
-                            None
-                        },
+                        progress: prog,
                         count_label: if eng_status.isLoading != 0 && total > 0 {
                             Some(format!("{completed}/{total}"))
+                        } else if eng_status.workerBusy != 0 && eng_status.activeJobs > 1 {
+                            Some(format!("{} jobs", eng_status.activeJobs))
                         } else {
                             None
                         },
@@ -1848,6 +1898,9 @@ impl EditorWorkspace {
         }
         if project_changed || asset_count_changed {
             self.asset_registry_panel.update(cx, |_, cx| cx.notify());
+            if asset_count_changed {
+                self.rescan_all_content_browsers(cx);
+            }
         }
 
         if revision_changed || (stats_poll_due && self.scene_renderer_panel.read(cx).is_stats_tab())
@@ -2257,7 +2310,7 @@ impl EditorWorkspace {
                 .detach();
             }
             MenuCommand::SaveScene => {
-                self.engine.borrow().scene_save();
+                self.save_scene_or_prompt_as(window, cx);
             }
             MenuCommand::SaveSceneAs => {
                 let initial_dir = self
@@ -2846,7 +2899,7 @@ impl EditorWorkspace {
                     return;
                 }
             }
-            self.engine.borrow().scene_save();
+            self.save_scene_or_prompt_as(window, cx);
             self.persist_all_state(Some(window));
             cx.notify();
             return;
@@ -3745,10 +3798,11 @@ impl Render for EditorWorkspace {
         let ws_weak_imp = cx.entity().downgrade();
         let asset_importer_el = render_asset_importer_modal(
             &self.engine,
+            &self.overlay,
             &self.asset_importer_state,
             Rc::new(move |cx| {
                 if let Some(ws) = ws_weak_imp.upgrade() {
-                    ws.update(cx, |this, cx| this.sync_all_content_browsers(cx));
+                    ws.update(cx, |this, cx| this.rescan_all_content_browsers(cx));
                 }
             }),
             window,
@@ -3912,6 +3966,9 @@ impl Render for EditorWorkspace {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if crate::ui::canvases::anim_timeline::handle_global_timeline_mouse_move(ev, cx) {
+                    return;
+                }
                 if handle_global_numeric_mouse_move(ev, cx) {
                     return;
                 }
@@ -4024,6 +4081,7 @@ impl Render for EditorWorkspace {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    let _ = crate::ui::canvases::anim_timeline::handle_global_timeline_mouse_up(cx);
                     let _ = handle_global_numeric_mouse_up(window, cx);
                     let _ = handle_global_scrollbar_mouse_up(cx);
                     let cleared_asset_drag = {

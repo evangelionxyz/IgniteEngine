@@ -119,6 +119,7 @@ namespace ignite
         bool showPerceptionCones = false;
         bool showIKTargets = false;
         bool showRagdollColliders = false;
+        bool showSkeletons = false;
         bool renderEnvironment = true;
 
         int giModeOverride = -1;     // -1 = Volume default, 0 = Off, 1 = Fast, 2 = LeakResistant
@@ -302,6 +303,8 @@ namespace ignite
 
         void SetViewportDpiScale(float dpiScale) { m_ViewportDpiScale = glm::clamp(dpiScale, 0.5f, 4.0f); }
         float GetViewportDpiScale() const { return m_ViewportDpiScale; }
+
+        virtual void SetPrefabIsolationMode(bool enabled) { (void)enabled; }
 
         virtual Ref<Texture> GetEnvironmentMapColorTexture();
         virtual Ref<Texture> GetCascadedShadowMapDepthTexture();

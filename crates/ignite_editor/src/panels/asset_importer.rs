@@ -29,6 +29,8 @@ pub struct MeshImportOptionsState {
     pub import_mesh: bool,
     pub import_skeleton: bool,
     pub import_animations: bool,
+    pub use_existing_skeleton: bool,
+    pub existing_skeleton_handle: u64,
     pub import_scale: f32,
     pub convert_scene_units: bool,
     pub flip_uvs: bool,
@@ -52,6 +54,8 @@ impl Default for MeshImportOptionsState {
             import_mesh: true,
             import_skeleton: true,
             import_animations: true,
+            use_existing_skeleton: false,
+            existing_skeleton_handle: 0,
             import_scale: 1.0,
             convert_scene_units: true,
             flip_uvs: false,
@@ -76,6 +80,8 @@ pub struct AssetImporterState {
     pub source_path: Option<PathBuf>,
     pub dest_dir: Option<PathBuf>,
     pub inspection: Option<serde_json::Value>,
+    pub is_inspecting: bool,
+    pub inspect_generation: u64,
     pub options: MeshImportOptionsState,
     pub status_message: Option<(bool, String)>,
 }
@@ -84,6 +90,12 @@ fn is_ui_asset_path(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "rml" | "rcss" | "html" | "htm" | "css"))
+}
+
+fn is_texture_asset_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "hdr" | "exr" | "tga"))
 }
 
 impl AssetImporterState {
@@ -99,20 +111,19 @@ impl AssetImporterState {
     }
 
     /// Selects a source file and refreshes format-specific import options.
-    pub fn set_source(&mut self, path: PathBuf, engine: &EngineBridge) {
-        if is_ui_asset_path(&path) {
+    pub fn set_source(&mut self, path: PathBuf, _engine: &EngineBridge) {
+        self.inspect_generation = self.inspect_generation.wrapping_add(1);
+        if is_ui_asset_path(&path) || is_texture_asset_path(&path) {
             self.source_path = Some(path);
             self.inspection = None;
+            self.is_inspecting = false;
             self.status_message = None;
             return;
         }
-        let info = engine.inspect_mesh_file(&path.to_string_lossy());
-        if let Some(skel) = info.get("isSkinned").and_then(|v| v.as_bool()) {
-            self.options.as_skeletal = skel;
-        }
         self.source_path = Some(path);
-        self.inspection = Some(info);
-        self.status_message = None;
+        self.inspection = None;
+        self.is_inspecting = true;
+        self.status_message = Some((true, "Inspecting 3D source file...".into()));
     }
 }
 
@@ -120,18 +131,20 @@ impl AssetImporterState {
 // Asset import dialog with file selection, inspection results, options and import actions.
 pub fn render_asset_importer_modal(
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<crate::ui::overlay::OverlayState>>,
     state: &Rc<RefCell<AssetImporterState>>,
     on_imported: Rc<dyn Fn(&mut App)>,
     _window: &mut Window,
     _cx: &mut App,
 ) -> Option<AnyElement> {
-    let (is_open, source_path, dest_dir, inspection, opts, status) = {
+    let (is_open, source_path, dest_dir, inspection, is_inspecting, opts, status) = {
         let st = state.borrow();
         (
             st.is_open,
             st.source_path.clone(),
             st.dest_dir.clone(),
             st.inspection.clone(),
+            st.is_inspecting,
             st.options.clone(),
             st.status_message.clone(),
         )
@@ -150,14 +163,16 @@ pub fn render_asset_importer_modal(
     let src_label = source_path
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Select mesh (.fbx/.gltf/.glb/.obj) or UI (.rml/.rcss/.html/.css)...".to_string());
+        .unwrap_or_else(|| "Select mesh (.fbx/.gltf/.glb/.obj), texture (.png/.jpg/.hdr/.exr/.tga), or UI (.rml/.rcss)...".to_string());
     let is_ui_source = source_path.as_deref().is_some_and(is_ui_asset_path);
+    let is_texture_source = source_path.as_deref().is_some_and(is_texture_asset_path);
+    let is_non_mesh = is_ui_source || is_texture_source;
     let dst_label = dest_dir
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Assets".to_string());
 
-    let can_import = source_path.is_some();
+    let can_import = source_path.is_some() && !is_inspecting;
 
     let make_opt_switch = |id: &'static str,
                            lbl: &'static str,
@@ -309,21 +324,35 @@ pub fn render_asset_importer_modal(
                                                         files: true,
                                                         directories: false,
                                                         multiple: false,
-                                                        prompt: Some("Select Asset (.fbx, .gltf, .glb, .obj, .rml, .rcss, .html, .css)".into()),
+                                                        prompt: Some("Select Asset (3D Mesh, Texture, or RmlUI)".into()),
                                                         filters: vec![
                                                             gpui::FileDialogFilter {
-                                                                name: "Supported Assets (3D & RmlUI)".into(),
+                                                                name: "Supported Assets (3D, Texture & RmlUI)".into(),
                                                                 extensions: vec![
                                                                     "fbx".into(),
                                                                     "gltf".into(),
                                                                     "glb".into(),
                                                                     "obj".into(),
+                                                                    "png".into(),
+                                                                    "jpg".into(),
+                                                                    "jpeg".into(),
+                                                                    "hdr".into(),
+                                                                    "exr".into(),
+                                                                    "tga".into(),
                                                                     "rml".into(),
                                                                     "rcss".into(),
                                                                     "html".into(),
                                                                     "htm".into(),
                                                                     "css".into(),
                                                                 ],
+                                                            },
+                                                            gpui::FileDialogFilter {
+                                                                name: "3D Models".into(),
+                                                                extensions: vec!["fbx".into(), "gltf".into(), "glb".into(), "obj".into()],
+                                                            },
+                                                            gpui::FileDialogFilter {
+                                                                name: "Textures".into(),
+                                                                extensions: vec!["png".into(), "jpg".into(), "jpeg".into(), "hdr".into(), "exr".into(), "tga".into()],
                                                             },
                                                             gpui::FileDialogFilter {
                                                                 name: "RmlUI Documents & Styles".into(),
@@ -349,12 +378,40 @@ pub fn render_asset_importer_modal(
                                                                     .is_some_and(|e| {
                                                                         matches!(
                                                                             e.to_ascii_lowercase().as_str(),
-                                                                            "fbx" | "gltf" | "glb" | "obj" | "rml" | "rcss" | "html" | "htm" | "css"
+                                                                            "fbx" | "gltf" | "glb" | "obj" | "png" | "jpg" | "jpeg" | "hdr" | "exr" | "tga" | "rml" | "rcss" | "html" | "htm" | "css"
                                                                         )
                                                                     });
                                                                 if ok_ext {
-                                                                    st_async.borrow_mut().set_source(p, &eng_async.borrow());
-                                                                    let _ = cx.refresh();
+                                                                    let is_mesh = !is_ui_asset_path(&p) && !is_texture_asset_path(&p);
+                                                                    let insp_gen = {
+                                                                        let mut st = st_async.borrow_mut();
+                                                                        st.set_source(p.clone(), &eng_async.borrow());
+                                                                        st.inspect_generation
+                                                                    };
+                                                                    let _ = cx.update(|cx| {
+                                                                        notify_editor_views(EditorViewKind::Workspace, cx);
+                                                                    });
+                                                                    if is_mesh {
+                                                                        let p_str = p.to_string_lossy().into_owned();
+                                                                        let info = cx
+                                                                            .background_executor()
+                                                                            .spawn(async move {
+                                                                                EngineBridge::inspect_mesh_file_owned(&p_str)
+                                                                            })
+                                                                            .await;
+                                                                        let _ = cx.update(|cx| {
+                                                                            let mut st = st_async.borrow_mut();
+                                                                            if st.inspect_generation == insp_gen {
+                                                                                if let Some(skel) = info.get("isSkinned").and_then(|v| v.as_bool()) {
+                                                                                    st.options.as_skeletal = skel;
+                                                                                }
+                                                                                st.inspection = Some(info);
+                                                                                st.is_inspecting = false;
+                                                                                st.status_message = None;
+                                                                            }
+                                                                            notify_editor_views(EditorViewKind::Workspace, cx);
+                                                                        });
+                                                                    }
                                                                 } else {
                                                                     log::warn!("Refused unsupported import extension: {}", p.display());
                                                                 }
@@ -378,13 +435,60 @@ pub fn render_asset_importer_modal(
                                             .text_color(c(STATUS_INFO))
                                             .child(if is_ui_source {
                                                 "Copies the RmlUI markup/stylesheet (.rml/.rcss/.html/.css) into the target folder and registers it for live editing and hot-reload."
+                                            } else if is_texture_source {
+                                                "Copies the texture (.png/.jpg/.jpeg/.hdr/.exr/.tga) asynchronously into the target folder and registers it in the Asset Registry."
                                             } else {
-                                                "Emits self-contained native assets (.mesh/.skmesh/.ixskel/.ixanim/.ixmat/.ixprefab). Source models are never copied into Assets/."
+                                                "Emits self-contained native assets (.mesh/.skmesh/.ixskel/.ixanim/.ixmat/.ixprefab) in the background without blocking the UI."
                                             }),
                                     ),
                             )
+                            // Texture import summary card
+                            .when(is_texture_source, |this| {
+                                let fname = source_path
+                                    .as_ref()
+                                    .and_then(|p| p.file_name())
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                let ext = source_path
+                                    .as_ref()
+                                    .and_then(|p| p.extension())
+                                    .map(|s| s.to_string_lossy().to_ascii_uppercase())
+                                    .unwrap_or_else(|| "IMG".into());
+                                let size_kb = source_path
+                                    .as_ref()
+                                    .and_then(|p| std::fs::metadata(p).ok())
+                                    .map(|m| m.len() as f64 / 1024.0)
+                                    .unwrap_or(0.0);
+                                this.child(
+                                    div()
+                                        .p_2()
+                                        .rounded(px(RADIUS_SM))
+                                        .bg(c(SURFACE))
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(lucide_icon(Icon::Image, 14.0, STATUS_INFO))
+                                                .child(div().text_size(font_xs()).text_color(c(TEXT)).child(fname)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(ui_badge(ext, Some(STATUS_INFO)))
+                                                .child(ui_badge(format!("{size_kb:.1} KB"), None)),
+                                        ),
+                                )
+                            })
                             // Inspection summary
-                            .when_some(inspection.filter(|_| !is_ui_source), |this, insp| {
+                            .when_some(inspection.filter(|_| !is_non_mesh), |this, insp| {
                                 let valid = insp.get("valid").and_then(|v| v.as_bool()).unwrap_or(false);
                                 let fmt = insp.get("sourceFormat").and_then(|v| v.as_str()).unwrap_or("Unknown");
                                 let meshes = insp.get("meshCount").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -421,8 +525,9 @@ pub fn render_asset_importer_modal(
                                         ),
                                 )
                             })
-                            // Options (hidden for RmlUI markup/stylesheet imports)
-                            .when(!is_ui_source, |this| {
+                            // Options (hidden for RmlUI / Texture imports)
+                            .when(!is_non_mesh, |this| {
+                                let st_sk_slot = state.clone();
                                 this.child(
                                 div()
                                     .p_2()
@@ -438,6 +543,28 @@ pub fn render_asset_importer_modal(
                                         d.child(make_opt_switch("imp-skel-mesh", "Import Mesh", opts.import_mesh, |o, v| o.import_mesh = v))
                                             .child(make_opt_switch("imp-skel-skel", "Import Skeleton", opts.import_skeleton, |o, v| o.import_skeleton = v))
                                             .child(make_opt_switch("imp-skel-anim", "Import Animations", opts.import_animations, |o, v| o.import_animations = v))
+                                            .when(opts.import_animations, |ad| {
+                                                ad.child(make_opt_switch("imp-use-ext-sk", "Use Existing Skeleton for Animations", opts.use_existing_skeleton, |o, v| o.use_existing_skeleton = v))
+                                                    .when(opts.use_existing_skeleton, |sd| {
+                                                        sd.child(crate::ui::asset_slot::ui_asset_slot(
+                                                            "imp-ext-skel-slot",
+                                                            "Target Skeleton",
+                                                            opts.existing_skeleton_handle,
+                                                            &["Skeleton"],
+                                                            true,
+                                                            engine,
+                                                            overlay,
+                                                            move |new_h, cx| {
+                                                                let mut st = st_sk_slot.borrow_mut();
+                                                                st.options.existing_skeleton_handle = new_h;
+                                                                if new_h != 0 {
+                                                                    st.options.use_existing_skeleton = true;
+                                                                }
+                                                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                                            },
+                                                        ))
+                                                    })
+                                            })
                                     })
                                     .child(make_opt_switch("imp-track-src", "Track External Source (Hot-Reload)", opts.track_source_asset, |o, v| o.track_source_asset = v))
                                     .child(
@@ -560,6 +687,22 @@ pub fn render_asset_importer_modal(
                                             notify_editor_views(EditorViewKind::Workspace, cx);
                                             return;
                                         }
+                                        if is_texture_asset_path(&src_p) {
+                                            let dst_str = dst
+                                                .map(|d| d.to_string_lossy().into_owned())
+                                                .unwrap_or_default();
+                                            let ok = eng_imp.borrow().import_texture_file_async(
+                                                &src_p.to_string_lossy(),
+                                                &dst_str,
+                                            );
+                                            if ok {
+                                                st_imp.borrow_mut().is_open = false;
+                                            } else {
+                                                st_imp.borrow_mut().status_message = Some((false, "Texture import failed — check Console log.".into()));
+                                            }
+                                            notify_editor_views(EditorViewKind::Workspace, cx);
+                                            return;
+                                        }
                                         let dst_str = dst
                                             .map(|d| d.to_string_lossy().into_owned())
                                             .unwrap_or_default();
@@ -569,6 +712,8 @@ pub fn render_asset_importer_modal(
                                             "importMesh": o.import_mesh,
                                             "importSkeleton": o.import_skeleton,
                                             "importAnimations": o.import_animations,
+                                            "useExistingSkeletonForAnimations": o.use_existing_skeleton && o.existing_skeleton_handle != 0,
+                                            "existingSkeletonHandle": o.existing_skeleton_handle,
                                             "importScale": o.import_scale,
                                             "convertSceneUnits": o.convert_scene_units,
                                             "flipUVs": o.flip_uvs,
@@ -589,9 +734,7 @@ pub fn render_asset_importer_modal(
                                             &payload,
                                         );
                                         if ok {
-                                            eng_imp.borrow().asset_manager_refresh();
                                             st_imp.borrow_mut().is_open = false;
-                                            on_imported(cx);
                                         } else {
                                             st_imp.borrow_mut().status_message = Some((false, "Import failed — check Console log.".into()));
                                         }

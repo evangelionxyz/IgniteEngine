@@ -100,6 +100,7 @@ namespace ignite
         bool m_FocusActive = false;
         bool m_AltOrbitActive = false;
         NavigationMode m_NavigationMode = NavigationMode::Fly;
+        NavigationMode m_LastPerspectiveNavigationMode = NavigationMode::Fly;
         EditorViewPreset m_ViewPreset = EditorViewPreset::Perspective;
 
         std::string m_Name;

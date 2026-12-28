@@ -11,9 +11,12 @@
 
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace ignite
 {
+    class Skeleton;
+
     struct IGN_API AnimationTimelineEvent
     {
         enum class Action : uint8_t { Audio, ScriptCallback };
@@ -52,8 +55,11 @@ namespace ignite
     public:
         AnimationChannel() = default;
 
+        // Name of the target joint (v2+ .ixanim). Enables index-independent retargeting across rigs.
+        std::string jointName;
+
         // S * (T/S)
-        Transform Calculate(float timeInTicks, const Transform& defaultTransform);
+        Transform Calculate(float timeInTicks, const Transform& defaultTransform) const;
 
         Vec3Key translationKeys;
         QuatKey rotationKeys;
@@ -76,6 +82,14 @@ namespace ignite
         bool isPlaying = false;
         std::unordered_map<int, AnimationChannel> channels;
         std::vector<AnimationTimelineEvent> timelineEvents;
+
+        float GetTicksPerSecond() const { return ticksPerSeconds > 0.0f ? ticksPerSeconds : 30.0f; }
+        float GetDurationSeconds() const { return duration > 0.0f ? (duration / GetTicksPerSecond()) : 0.0f; }
+
+        // Builds a jointIndex -> AnimationChannel* lookup table for targetSkeleton.
+        // Prefers jointName matching (exact, then namespace-stripped). Falls back to sourceSkeleton name map or raw index for v1 files.
+        std::vector<const AnimationChannel *> BuildJointChannelMap(const Skeleton &targetSkeleton, const Skeleton *sourceSkeleton = nullptr) const;
+        const AnimationChannel *FindChannelForJoint(const Skeleton &targetSkeleton, int jointIndex, const Skeleton *sourceSkeleton = nullptr) const;
 
         virtual bool Serialize(const std::filesystem::path &filepath) override;
         static Ref<SkeletalAnimation> Deserialize(const std::filesystem::path &filepath);

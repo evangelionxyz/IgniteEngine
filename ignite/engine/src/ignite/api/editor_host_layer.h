@@ -6,6 +6,7 @@
 
 #include "ignite/core/layer.hpp"
 #include "ignite/scene/editor_camera.hpp"
+#include "ignite/animation/animator/animator_controller.hpp"
 #include "ignite/scene/entity.hpp"
 
 #include "ignite/graphics/gizmo/gizmo.hpp"
@@ -50,6 +51,15 @@ namespace ignite
         bool animPlaying = false;
         float animSpeed = 1.0f;
         bool animLoop = true;
+
+        // Live AnimatorController / SkeletalMesh preview state (non-dirtying)
+        AnimatorControllerRuntime previewAnimRuntime{};
+        AssetHandle previewLastAnimatorHandle = AssetHandle(0);
+        AssetHandle previewSkeletalMeshHandle = AssetHandle(0);
+        std::string previewOverrideState;
+        int previewOverrideTransitionIdx = -1;
+        float previewTransitionTimer = 0.0f;
+        std::unordered_map<std::string, AnimParam> previewParamOverrides;
 
         TextureCreateInfo texCreateInfo{};
         bool texCreateInfoInit = false;
@@ -244,6 +254,7 @@ namespace ignite
         void SetAssetEditorActive(uint64_t handle, bool active);
         void SetEditorViewportActive(bool active);
         std::string GetAssetEditorStateJson(uint64_t handle);
+        std::string GetAssetEditorAnimationTracksJson(uint64_t handle);
         bool SetAssetEditorStateJson(uint64_t handle, const char *jsonStr);
         bool AssetEditorAction(uint64_t handle, const char *action, const char *payloadJson);
         bool UndoAssetEditor(uint64_t handle);

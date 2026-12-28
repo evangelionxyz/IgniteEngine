@@ -103,14 +103,18 @@ namespace ignite
         }
 
         const EditorViewPreset previousPreset = m_ViewPreset;
+        if (previousPreset == EditorViewPreset::Perspective && preset != EditorViewPreset::Perspective)
+        {
+            if (m_NavigationMode == NavigationMode::Fly || m_NavigationMode == NavigationMode::Orbit)
+            {
+                m_LastPerspectiveNavigationMode = m_NavigationMode;
+            }
+        }
         m_ViewPreset = preset;
 
         if (preset == EditorViewPreset::Perspective)
         {
-            if (m_NavigationMode == NavigationMode::Mode2D)
-            {
-                m_NavigationMode = NavigationMode::Fly;
-            }
+            m_NavigationMode = m_LastPerspectiveNavigationMode;
             projectionType = ProjectionType::Perspective;
             if (wasOrtho)
             {
@@ -211,6 +215,10 @@ namespace ignite
         }
 
         m_NavigationMode = mode;
+        if (mode == NavigationMode::Fly || mode == NavigationMode::Orbit)
+        {
+            m_LastPerspectiveNavigationMode = mode;
+        }
 
         if (m_NavigationMode == NavigationMode::Mode2D)
         {

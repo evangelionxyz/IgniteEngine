@@ -1948,6 +1948,7 @@ namespace ignite
 
         // Load GLTF Skeleton & Animations
         int skeletonAncestorCount = 0;
+        std::vector<int32_t> skinIndexToJointId;
         std::unordered_map<int, int32_t> skeletonNodeToJoint;
         std::vector<glm::mat4> rawInvBindPose;
         if constexpr (SkeletalMeshVertex<VertexType_T>)
@@ -1991,12 +1992,46 @@ namespace ignite
                 std::vector<int> orderedJointNodes;
                 orderedJointNodes.reserve(ancestorNodes.size() + skin.joints.size());
                 orderedJointNodes.insert(orderedJointNodes.end(), ancestorNodes.begin(), ancestorNodes.end());
-                orderedJointNodes.insert(orderedJointNodes.end(), skin.joints.begin(), skin.joints.end());
+
+                // Topologically sort skin.joints so parent joints always precede children (glTF does not guarantee order).
+                std::unordered_set<int> emittedSkinJoints;
+                std::unordered_set<int> visitingSkinJoints;
+                std::function<void(int)> emitSkinJointTopo = [&](int nodeIdx)
+                {
+                    if (nodeIdx < 0 || !skinJointSet.contains(nodeIdx) || emittedSkinJoints.contains(nodeIdx) || visitingSkinJoints.contains(nodeIdx))
+                        return;
+                    visitingSkinJoints.insert(nodeIdx);
+                    const int parentIdx = outScene.nodes[nodeIdx].parent;
+                    if (parentIdx >= 0 && skinJointSet.contains(parentIdx))
+                    {
+                        emitSkinJointTopo(parentIdx);
+                    }
+                    visitingSkinJoints.erase(nodeIdx);
+                    emittedSkinJoints.insert(nodeIdx);
+                    orderedJointNodes.push_back(nodeIdx);
+                };
+                for (int jointNodeIdx : skin.joints)
+                {
+                    emitSkinJointTopo(jointNodeIdx);
+                }
+
+                // Map each glTF skin.joints index to its position inside orderedJointNodes for rawInvBindPose & vertex boneIDs lookup.
+                std::unordered_map<int, int> nodeToSkinIndex;
+                nodeToSkinIndex.reserve(skin.joints.size());
+                skinIndexToJointId.assign(skin.joints.size(), 0);
+                for (int sIdx = 0; sIdx < static_cast<int>(skin.joints.size()); ++sIdx)
+                {
+                    nodeToSkinIndex[skin.joints[sIdx]] = sIdx;
+                }
 
                 skeleton->joints.resize(orderedJointNodes.size());
                 for (int i = 0; i < static_cast<int>(orderedJointNodes.size()); ++i)
                 {
                     skeletonNodeToJoint[orderedJointNodes[i]] = i;
+                    if (auto sit = nodeToSkinIndex.find(orderedJointNodes[i]); sit != nodeToSkinIndex.end())
+                    {
+                        skinIndexToJointId[static_cast<size_t>(sit->second)] = i;
+                    }
                 }
 
                 rawInvBindPose.assign(orderedJointNodes.size(), glm::mat4(1.0f));
@@ -2023,10 +2058,9 @@ namespace ignite
                     // transform cleanly around this joint in bind pose.
                     joint.inverseBindPose = glm::inverse(outScene.nodes[nodeIdx].global);
 
-                    const int skinLocalIdx = i - skeletonAncestorCount;
-                    if (skinLocalIdx >= 0 && skinLocalIdx < static_cast<int>(invBindPose.size()))
+                    if (auto sit = nodeToSkinIndex.find(nodeIdx); sit != nodeToSkinIndex.end() && sit->second >= 0 && sit->second < static_cast<int>(invBindPose.size()))
                     {
-                        rawInvBindPose[i] = invBindPose[skinLocalIdx];
+                        rawInvBindPose[i] = invBindPose[sit->second];
                     }
                     else
                     {
@@ -2143,6 +2177,7 @@ namespace ignite
 
                         if (jointHasKeys)
                         {
+                            channel.jointName = skeleton->joints[i].name;
                             animation->channels[i] = std::move(channel);
                         }
                     }
@@ -2210,7 +2245,15 @@ namespace ignite
                             {
                                 if (vertex.weights[b] > 0.0f)
                                 {
-                                    vertex.boneIDs[b] += static_cast<uint32_t>(skeletonAncestorCount);
+                                    const uint32_t rawSkinIdx = vertex.boneIDs[b];
+                                    if (rawSkinIdx < skinIndexToJointId.size())
+                                    {
+                                        vertex.boneIDs[b] = static_cast<uint32_t>(skinIndexToJointId[rawSkinIdx]);
+                                    }
+                                    else
+                                    {
+                                        vertex.boneIDs[b] += static_cast<uint32_t>(skeletonAncestorCount);
+                                    }
                                     if (vertex.boneIDs[b] < jointUsedBySkin.size())
                                     {
                                         jointUsedBySkin[vertex.boneIDs[b]] = true;
@@ -2912,6 +2955,8 @@ namespace ignite
             }
             importer->Destroy();
 
+            FbxAxisSystem::MayaYUp.ConvertScene(fbxScene);
+
             const FbxSystemUnit targetUnit = FbxSystemUnit::m;
             const FbxSystemUnit sceneUnit = fbxScene->GetGlobalSettings().GetSystemUnit();
             const float scaleFactor = (float)sceneUnit.GetConversionFactorTo(targetUnit);
@@ -2975,6 +3020,8 @@ namespace ignite
                 return;
             }
             importer->Destroy();
+
+            FbxAxisSystem::MayaYUp.ConvertScene(fbxScene);
 
             const FbxSystemUnit targetUnit = FbxSystemUnit::m;
             const FbxSystemUnit sceneUnit = fbxScene->GetGlobalSettings().GetSystemUnit();
@@ -3673,6 +3720,7 @@ namespace ignite
                 }
 
                 AnimationChannel channel{};
+                channel.jointName = joint.name;
                 channel.translationKeys.frames.reserve(keyTicks.size());
                 channel.rotationKeys.frames.reserve(keyTicks.size());
                 channel.scaleKeys.frames.reserve(keyTicks.size());
@@ -3719,6 +3767,14 @@ namespace ignite
         if (outJointResult.jointNameToIndex.contains(jointName))
         {
             return outJointResult.jointNameToIndex[jointName];
+        }
+
+        // Reuse existing skeleton joints when loading animations onto an already-populated skeleton.
+        if (auto existingIt = skeleton->nameToJointMap.find(jointName); existingIt != skeleton->nameToJointMap.end())
+        {
+            outJointResult.jointNameToIndex[jointName] = existingIt->second;
+            outJointResult.jointNodes[jointName] = jointNode;
+            return existingIt->second;
         }
 
         int32_t parentJointId = -1;

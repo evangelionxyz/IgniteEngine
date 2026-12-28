@@ -129,7 +129,7 @@ namespace ignite
         Ref<GraphicsPipeline> GetTextPipelineForFB(RenderTarget *framebuffer, nri::FillMode fillMode, bool depthTest = true);
         Ref<GraphicsPipeline> GetRasterTextPipelineForFB(RenderTarget *framebuffer, nri::FillMode fillMode);
         Ref<GraphicsPipeline> GetCirclePipelineForFB(RenderTarget *framebuffer, nri::FillMode fillMode);
-        Ref<GraphicsPipeline> GetLinePipelineForFB(RenderTarget *framebuffer);
+        Ref<GraphicsPipeline> GetLinePipelineForFB(RenderTarget *framebuffer, bool depthTest = true);
 
         Ref<GraphicsPipeline> GetQuadSelectPipelineForFB(RenderTarget *framebuffer, nri::FillMode fillMode);
         Ref<GraphicsPipeline> GetTextSelectPipelineForFB(RenderTarget *framebuffer, nri::FillMode fillMode);
@@ -154,6 +154,7 @@ namespace ignite
         Material2DLighting_GPUData m_Material2DLightingData;
 
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_LinePSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_LineOverlayPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_QuadPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_CirclePSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_TextPSOCache;
