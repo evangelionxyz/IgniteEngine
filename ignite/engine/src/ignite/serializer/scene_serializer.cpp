@@ -22,7 +22,6 @@
 
 #include "ignite/scene/entity.hpp"
 #include "ignite/scene/scene_manager.hpp"
-#include "ignite/asset/serial.hpp"
 
 #include <nlohmann/json.hpp>
 #include <glm/gtx/quaternion.hpp>

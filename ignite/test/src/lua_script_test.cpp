@@ -9,7 +9,7 @@
 #include "ignite/scene/entity.hpp"
 #include "ignite/scene/component.hpp"
 #include "ignite/physics/2d/physics_2d_component.hpp"
-#include "ignite/asset/asset_types.hpp"
+#include "ignite/core/asset_types.hpp"
 #include "ignite/project/project.hpp"
 #include "ignite/serializer/scene_serializer.hpp"
 #include "ignite/animation/animator/animator_controller.hpp"

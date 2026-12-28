@@ -5,7 +5,7 @@
 #define IGN_CORE_RUST_FFI_SERIAL_HPP
 
 #include "ignite/core/result.hpp"
-#include "ignite/asset/asset_types.hpp"
+#include "ignite/core/asset_types.hpp"
 #include <stdint.h>
 #include <stddef.h>
 

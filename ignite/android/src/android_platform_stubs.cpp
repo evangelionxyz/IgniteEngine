@@ -1,16 +1,11 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 // Pure-C++ Android implementations of Rust FFI (ignite_core) and desktop GameNetworkingSockets stubs.
 
-#include "ignite/core/core.hpp"
 #include "ignite/core/core_utils.hpp"
 #include "ignite/core/log.hpp"
-#include "ignite/core/frame.hpp"
-#include "ignite/core/memory.hpp"
-#include "ignite/core/project.hpp"
 #include "ignite/core/result.hpp"
 #include "ignite/core/rust/ffi.hpp"
-#include "ignite/asset/asset_types.hpp"
-#include "ignite/asset/serial.hpp"
+#include "ignite/core/asset_types.hpp"
 #include "ignite/scene/ecs.hpp"
 
 #include <net/Client.hpp>
@@ -35,7 +30,6 @@ namespace
 
     std::mutex g_LogMutex;
     LogCallbackFn g_LogCallback = nullptr;
-
 
     std::mutex g_BufferMutex;
     std::unordered_map<uint64_t, std::vector<uint8_t>> g_Buffers;

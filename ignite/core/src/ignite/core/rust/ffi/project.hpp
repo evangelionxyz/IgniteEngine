@@ -5,10 +5,11 @@
 #define IGN_CORE_RUST_FFI_PROJECT_HPP
 
 #include "ignite/core/result.hpp"
-#include "ignite/core/project.hpp"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+
+typedef void (*MochiSharpTickCallback)(float delta_time);
 
 #ifdef __cplusplus
 extern "C" {

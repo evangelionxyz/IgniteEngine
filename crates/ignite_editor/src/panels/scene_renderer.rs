@@ -238,11 +238,11 @@ impl SceneRendererPanel {
         };
 
         let scgi_badge = if scgi.activeBackendIsRT != 0 {
-            ui_badge("HW RayQuery", Some(STATUS_SUCCESS))
+            ui_badge("HW RayQuery", None)
         } else if scgi.rayQueryCapable != 0 {
-            ui_badge("HLBVH (RT Capable)", Some(STATUS_INFO))
+            ui_badge("HLBVH (RT Capable)", None)
         } else {
-            ui_badge("Compute HLBVH", Some(STATUS_WARNING))
+            ui_badge("Compute HLBVH", None)
         };
 
         div()
@@ -905,7 +905,7 @@ impl SceneRendererPanel {
                     .justify_between()
                     .child(ui_badge(
                         format!("{} Cached Shaders", shaders.len()),
-                        Some(STATUS_INFO),
+                        None,
                     ))
                     .child(
                         ui_button(

@@ -3,7 +3,7 @@
 
 #include "ignite/core/base.hpp"
 #include "ignite/core/uuid.hpp"
-#include "ignite/asset/asset_types.hpp"
+#include "ignite/core/asset_types.hpp"
 #include "ignite/core/file_watcher.hpp"
 #include "lua_engine.hpp"
 #include "lua_field.hpp"

@@ -5,7 +5,7 @@
 #define IGN_CORE_RUST_FFI_HPP
 
 #include "ignite/core/result.hpp"
-#include "ignite/asset/asset_types.hpp"
+#include "ignite/core/asset_types.hpp"
 #include "ignite/core/rust/ffi/result.hpp"
 #include "ignite/core/rust/ffi/core.hpp"
 #include "ignite/core/rust/ffi/core_utils.hpp"

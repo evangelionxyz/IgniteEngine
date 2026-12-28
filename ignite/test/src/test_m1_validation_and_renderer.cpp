@@ -4,7 +4,7 @@
 
 #include "ignite/core/path_validator.hpp"
 #include "ignite/core/input/input_system.hpp"
-#include "ignite/asset/asset_types.hpp"
+#include "ignite/core/asset_types.hpp"
 #include "ignite/asset/asset_importer.hpp"
 #include "ignite/scripting/csharp_script.hpp"
 #include "ignite/graphics/gi/gi_baker.hpp"

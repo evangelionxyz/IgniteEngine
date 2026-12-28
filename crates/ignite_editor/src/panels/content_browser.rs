@@ -42,7 +42,7 @@ use crate::ui::theme::{
     ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, ACCENT_SKELETAL_MESH, ACCENT_SKELETON, ACCENT_SOURCE_MESH,
     ACCENT_STATIC_MESH, ACCENT_UNKONW_FILES, ACCENT_WIDGET, BORDER_STRONG, BORDER_SUBTLE, BTN_BG,
     FONT_UI, PANEL_BG, PRIMARY_BG, PRIMARY_FG, RADIUS_MD, RADIUS_SM, RADIUS_XS,
-    SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
+    STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 use crate::ui::tooltip::TooltipExt;
 use crate::ui::tree_view::{DropPosition, TreeCallbacks, TreeRow, TreeState, render_tree_view};
@@ -211,12 +211,14 @@ pub struct ContentBrowserPanel {
     needs_rescan: Rc<RefCell<bool>>,
     on_open_asset: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
     on_open_script: Option<Rc<dyn Fn(PathBuf, &mut Window, &mut App)>>,
+    on_open_batch_edit: Option<Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>>,
     last_scene_rev: u64,
     scene_thumb_wait: u8,
     pending_thumb_poll: bool,
     toolbar_scroll_handle: ScrollHandle,
     allow_thumb_poll: bool,
     panel_focus_handle: Option<FocusHandle>,
+    last_visible_paths: Rc<RefCell<Vec<PathBuf>>>,
 }
 
 impl ContentBrowserPanel {
@@ -264,12 +266,14 @@ impl ContentBrowserPanel {
             needs_rescan: Rc::new(RefCell::new(false)),
             on_open_asset: None,
             on_open_script: None,
+            on_open_batch_edit: None,
             last_scene_rev: 0,
             scene_thumb_wait: 0,
             pending_thumb_poll: false,
             toolbar_scroll_handle: ScrollHandle::new(),
             allow_thumb_poll: true,
             panel_focus_handle: None,
+            last_visible_paths: Rc::new(RefCell::new(Vec::new())),
         };
         panel.sync_project_root();
         panel
@@ -297,6 +301,11 @@ impl ContentBrowserPanel {
 
     pub fn set_on_open_script(&mut self, cb: Rc<dyn Fn(PathBuf, &mut Window, &mut App)>) {
         self.on_open_script = Some(cb);
+    }
+
+    /// Sets the callback used to open the dedicated Batch Asset Editor window for selected paths.
+    pub fn set_on_open_batch_edit(&mut self, cb: Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>) {
+        self.on_open_batch_edit = Some(cb);
     }
 
     /// Connects the shared asset importer state to this browser.
@@ -343,9 +352,11 @@ impl ContentBrowserPanel {
         self.navigate_to(target_dir);
         self.selection.set_single(Some(abs_path.clone()));
         self.selected_path = Some(abs_path.clone());
+        *self.asset_details_path.borrow_mut() = Some(abs_path.clone());
         self.pending_reveal_scroll = Some(abs_path);
         self.folder_tree_dirty = true;
         self.rescan();
+        notify_editor_views(EditorViewKind::Inspector, cx);
         cx.notify();
     }
 
@@ -672,6 +683,7 @@ impl ContentBrowserPanel {
         engine: Rc<RefCell<EngineBridge>>,
         overlay: Rc<RefCell<OverlayState>>,
         needs_rescan: Rc<RefCell<bool>>,
+        on_created: Option<Rc<dyn Fn(PathBuf, &mut App)>>,
         cx: &mut App,
     ) {
         let modal = ModalState::prompt(
@@ -687,6 +699,9 @@ impl ContentBrowserPanel {
                     if std::fs::create_dir_all(&target).is_ok() {
                         engine.borrow().asset_manager_refresh();
                         *needs_rescan.borrow_mut() = true;
+                        if let Some(cb) = &on_created {
+                            cb(target.clone(), cx);
+                        }
                         notify_editor_views(EditorViewKind::ContentBrowser, cx);
                         notify_editor_views(EditorViewKind::AssetRegistry, cx);
                     }
@@ -763,7 +778,172 @@ impl ContentBrowserPanel {
         if targets.is_empty() {
             return;
         }
-        let (title, body) = if targets.len() == 1 {
+
+        // Collect handles for all targets (including assets nested inside targeted folders)
+        let mut target_handles: Vec<u64> = Vec::new();
+        let mut seen_handles: HashSet<u64> = HashSet::new();
+        let registry_entries = engine.borrow().asset_registry_entries();
+        let proj_dir_norm = engine
+            .borrow()
+            .project_directory()
+            .map(|s| s.replace('\\', "/").to_ascii_lowercase().trim_end_matches('/').to_string())
+            .unwrap_or_default();
+
+        for path in &targets {
+            if path.is_dir() {
+                let abs_norm = path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase()
+                    .trim_end_matches('/')
+                    .to_string();
+                let rel_norm = if !proj_dir_norm.is_empty() {
+                    abs_norm
+                        .strip_prefix(&proj_dir_norm)
+                        .map(|s| s.trim_start_matches('/').to_string())
+                } else {
+                    None
+                };
+                for e in &registry_entries {
+                    if e.handle == 0 {
+                        continue;
+                    }
+                    let ep = e.norm_path.trim_start_matches('/');
+                    let matched = rel_norm.as_deref().is_some_and(|r| {
+                        ep == r || ep.starts_with(&format!("{r}/"))
+                    });
+                    if matched && seen_handles.insert(e.handle) {
+                        target_handles.push(e.handle);
+                    }
+                }
+            } else if let Some((h, _)) = engine.borrow().asset_handle_by_path(&path.to_string_lossy()) {
+                if h != 0 && seen_handles.insert(h) {
+                    target_handles.push(h);
+                }
+            }
+        }
+
+        let refs_json = engine.borrow().find_asset_references(&target_handles);
+        let total_refs = refs_json
+            .get("totalReferences")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let ref_items: Vec<serde_json::Value> = refs_json
+            .get("items")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let (title, body, confirm_label, custom_body): (
+            String,
+            String,
+            &'static str,
+            Option<Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyElement>>,
+        ) = if total_refs > 0 && !ref_items.is_empty() {
+            let ref_count_targets = ref_items.len();
+            let title = if targets.len() == 1 {
+                "Warning: Asset In Use".to_string()
+            } else {
+                "Warning: Assets In Use".to_string()
+            };
+            let body = format!(
+                "{ref_count_targets} selected asset(s) are still referenced by {total_refs} other asset(s) or scene entity(s). Deleting them will leave broken references."
+            );
+            let rows_data: Vec<(String, Vec<String>, usize)> = ref_items
+                .iter()
+                .map(|it| {
+                    let t_name = it
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Asset")
+                        .to_string();
+                    let by = it
+                        .get("referencedBy")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let total_by = by.len();
+                    let shown: Vec<String> = by
+                        .iter()
+                        .take(6)
+                        .map(|r| {
+                            let rn = r.get("name").and_then(|v| v.as_str()).unwrap_or("Asset");
+                            let rt = r.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                            if rt.is_empty() {
+                                rn.to_string()
+                            } else {
+                                format!("{rn} ({rt})")
+                            }
+                        })
+                        .collect();
+                    (t_name, shown, total_by.saturating_sub(6))
+                })
+                .collect();
+
+            let cb: Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyElement> =
+                Rc::new(move |_, _| {
+                    div()
+                        .w_full()
+                        .max_h(px(220.0))
+                        .p_2()
+                        .rounded(px(RADIUS_SM))
+                        .bg(c(SURFACE))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .children(rows_data.iter().take(10).map(|(t_name, shown, more)| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(lucide_icon(Icon::TriangleAlert, 12.0, STATUS_WARNING))
+                                        .child(
+                                            div()
+                                                .text_size(font_xs())
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(c(TEXT))
+                                                .truncate()
+                                                .child(t_name.clone()),
+                                        ),
+                                )
+                                .children(shown.iter().map(|r| {
+                                    div()
+                                        .pl_4()
+                                        .text_size(px(10.0))
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .truncate()
+                                        .child(format!("← {r}"))
+                                }))
+                                .when(*more > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .pl_4()
+                                            .text_size(px(10.0))
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(format!("...and {more} more")),
+                                    )
+                                })
+                        }))
+                        .when(rows_data.len() > 10, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("...and {} more referenced asset(s)", rows_data.len() - 10)),
+                            )
+                        })
+                        .into_any_element()
+                });
+            (title, body, "Delete Anyway", Some(cb))
+        } else if targets.len() == 1 {
             let name = targets[0]
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -771,6 +951,8 @@ impl ContentBrowserPanel {
             (
                 "Delete Asset".to_string(),
                 format!("Permanently delete '{name}' from disk?"),
+                "Delete",
+                None,
             )
         } else {
             let preview: Vec<String> = targets
@@ -791,12 +973,14 @@ impl ContentBrowserPanel {
                     preview.join(", "),
                     extra
                 ),
+                "Delete All",
+                None,
             )
         };
-        let modal = ModalState::confirm(
+        let mut modal = ModalState::confirm(
             title,
             body,
-            if targets.len() == 1 { "Delete" } else { "Delete All" },
+            confirm_label,
             true,
             move |_, cx| {
                 let mut deleted_any = false;
@@ -837,6 +1021,7 @@ impl ContentBrowserPanel {
                 notify_overlay_views(cx);
             },
         );
+        modal.custom_body = custom_body;
         overlay.borrow_mut().open_modal(modal);
         notify_overlay_views(cx);
     }
@@ -971,6 +1156,7 @@ impl ContentBrowserPanel {
                             eng_n.clone(),
                             ov_n.clone(),
                             res_n.clone(),
+                            None,
                             cx,
                         );
                     })
@@ -1154,7 +1340,17 @@ impl ContentBrowserPanel {
                     .scroll_handle
                     .scroll_to_item(f_idx, gpui::ScrollStrategy::Center);
             }
-            if let Some(item_idx) = tile_metas.iter().position(|(e, _)| e.path == reveal_target) {
+            let reveal_key = reveal_target
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            if let Some(item_idx) = tile_metas.iter().position(|(e, _)| {
+                e.path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase()
+                    == reveal_key
+            }) {
                 let row = item_idx / cols;
                 self.grid_scroll_handle
                     .scroll_to_item(row, gpui::ScrollStrategy::Center);
@@ -1356,11 +1552,19 @@ impl ContentBrowserPanel {
                         self.trigger_bounds.clone(),
                     ))
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        let v_created = cx.entity().downgrade();
+                        let on_created: Rc<dyn Fn(PathBuf, &mut App)> =
+                            Rc::new(move |abs_path, cx| {
+                                if let Some(v) = v_created.upgrade() {
+                                    v.update(cx, |cb, cx| cb.reveal_asset_path(abs_path, cx));
+                                }
+                            });
                         let items = build_asset_create_menu(
                             dir.clone(),
                             eng_c.clone(),
                             this.overlay.clone(),
                             res_c.clone(),
+                            Some(on_created),
                         );
                         let bounds =
                             get_trigger_bounds(&this.trigger_bounds, "cb-create", ev.position());
@@ -1468,10 +1672,15 @@ impl ContentBrowserPanel {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let panel_focus_key = panel_focus.clone();
+        let panel_focus_grid = panel_focus.clone();
+        let panel_focus_tile_src = panel_focus.clone();
         let view_focus_down = cx.entity().clone();
+        let view_grid_empty = cx.entity().clone();
+        let view_bg_create = cx.entity().downgrade();
         let eng_del_key = self.engine.clone();
         let ov_del_key = self.overlay.clone();
         let res_del_key = self.needs_rescan.clone();
+        let last_visible_paths_ref = self.last_visible_paths.clone();
 
         div()
             .id("cb-panel-root")
@@ -1481,15 +1690,36 @@ impl ContentBrowserPanel {
             })
             .on_key_down(move |ev: &gpui::KeyDownEvent, window, cx| {
                 let key = ev.keystroke.key.as_str();
-                if key.eq_ignore_ascii_case("delete") {
-                    let is_search_focused = view_focus_down
-                        .read(cx)
-                        .search_input
-                        .as_ref()
-                        .is_some_and(|inp| inp.read(cx).focus_handle.is_focused(window));
-                    if is_search_focused {
-                        return;
+                let is_search_focused = view_focus_down
+                    .read(cx)
+                    .search_input
+                    .as_ref()
+                    .is_some_and(|inp| inp.read(cx).focus_handle.is_focused(window));
+                if is_search_focused {
+                    return;
+                }
+                if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                    && key.eq_ignore_ascii_case("a")
+                {
+                    let all_paths = last_visible_paths_ref.borrow().clone();
+                    if !all_paths.is_empty() {
+                        cx.stop_propagation();
+                        view_focus_down.update(cx, |cb, cx| {
+                            cb.selection.replace(all_paths.clone());
+                            let primary = cb.selection.primary().cloned();
+                            cb.selected_path = primary.clone();
+                            *cb.asset_details_path.borrow_mut() = primary;
+                            if all_paths.len() == 1 {
+                                *cb.inspector_target.borrow_mut() =
+                                    InspectorTarget::Asset(all_paths[0].clone());
+                            }
+                            notify_editor_views(EditorViewKind::Inspector, cx);
+                            cx.notify();
+                        });
                     }
+                    return;
+                }
+                if key.eq_ignore_ascii_case("delete") {
                     let selected_paths = view_focus_down.read(cx).selection.selected().to_vec();
                     if selected_paths.is_empty() {
                         return;
@@ -1717,6 +1947,29 @@ impl ContentBrowserPanel {
                                 div()
                                     .id("cb-grid-container")
                                     .size_full()
+                                    .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+                                        window.focus(&panel_focus_grid, cx);
+                                        if !ev.modifiers.control && !ev.modifiers.shift {
+                                            view_grid_empty.update(cx, |cb, cx| {
+                                                if !cb.selection.selected().is_empty()
+                                                    || cb.selected_path.is_some()
+                                                {
+                                                    cb.selection.clear();
+                                                    cb.selected_path = None;
+                                                    *cb.asset_details_path.borrow_mut() = None;
+                                                    if matches!(
+                                                        &*cb.inspector_target.borrow(),
+                                                        InspectorTarget::Asset(_)
+                                                    ) {
+                                                        *cb.inspector_target.borrow_mut() =
+                                                            InspectorTarget::None;
+                                                    }
+                                                    notify_editor_views(EditorViewKind::Inspector, cx);
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                    })
                                     .on_drop::<gpui::ExternalPaths>(move |paths, _, cx| {
                                         let Some(dst_dir) = cur_dir_drop.clone() else {
                                             return;
@@ -1819,11 +2072,21 @@ impl ContentBrowserPanel {
                                         let eng_r = eng_bg.clone();
                                         let res_r = rescan_bg.clone();
                                         let d_exp = dir.clone();
+                                        let v_created_bg = view_bg_create.clone();
+                                        let on_created_bg: Rc<dyn Fn(PathBuf, &mut App)> =
+                                            Rc::new(move |abs_path, cx| {
+                                                if let Some(v) = v_created_bg.upgrade() {
+                                                    v.update(cx, |cb, cx| {
+                                                        cb.reveal_asset_path(abs_path, cx)
+                                                    });
+                                                }
+                                            });
                                         let mut items = build_asset_create_menu(
                                             dir.clone(),
                                             eng_bg.clone(),
                                             ov_bg.clone(),
                                             rescan_bg.clone(),
+                                            Some(on_created_bg),
                                         );
                                         items.push(MenuItem::Separator);
                                         items.push(
@@ -1856,12 +2119,14 @@ impl ContentBrowserPanel {
                                             .into_any_element()
                                     } else {
                                         let tile_metas_rc = Rc::new(tile_metas);
-                                        let ordered_paths_rc = Rc::new(
-                                            tile_metas_rc
-                                                .iter()
-                                                .map(|(entry, _)| entry.path.clone())
-                                                .collect::<Vec<_>>(),
-                                        );
+                                        let ordered_paths_vec: Vec<PathBuf> = tile_metas_rc
+                                            .iter()
+                                            .map(|(entry, _)| entry.path.clone())
+                                            .collect();
+                                        *self.last_visible_paths.borrow_mut() =
+                                            ordered_paths_vec.clone();
+                                        let ordered_paths_rc = Rc::new(ordered_paths_vec);
+                                        let panel_focus_tile_grid = panel_focus_tile_src.clone();
                                         let thumb_cache_rc = Rc::new(
                                             tile_metas_rc
                                                 .iter()
@@ -1874,6 +2139,7 @@ impl ContentBrowserPanel {
                                         let ov_grid = self.overlay.clone();
                                         let rescan_grid = self.needs_rescan.clone();
                                         let open_cb_grid = self.on_open_asset.clone();
+                                        let open_batch_grid = self.on_open_batch_edit.clone();
                                         let sel_path_grid = selected_paths.clone();
                                         let order_paths_grid = ordered_paths_rc.clone();
                                         let folder_tile_bounds = self.folder_tile_bounds.clone();
@@ -1918,6 +2184,7 @@ impl ContentBrowserPanel {
                                                                     let e_icon_drag = entry.icon;
                                                                     let e_path_drag = entry.path.clone();
                                                                     let open_cb_ctx = open_cb_grid.clone();
+                                                                    let open_batch_ctx = open_batch_grid.clone();
                                                                     let tile_tooltip = entry.tooltip_text.clone();
                                                                     let thumb_opt = thumb_opt.clone();
                                                                     let bounds_map = folder_tile_bounds.clone();
@@ -1952,7 +2219,10 @@ impl ContentBrowserPanel {
                                                                             MouseButton::Left,
                                                                             {
                                                                                 let e_path_down = e_path_drag.clone();
+                                                                                let pf_tile = panel_focus_tile_grid.clone();
                                                                                 move |ev: &MouseDownEvent, window, cx| {
+                                                                                    cx.stop_propagation();
+                                                                                    window.focus(&pf_tile, cx);
                                                                                     view_down.update(cx, |this, cx| {
                                                                                         // Double-click: open asset
                                                                                         if ev.click_count >= 2 {
@@ -2075,6 +2345,28 @@ impl ContentBrowserPanel {
                                                                                 let eng_def = eng_item.clone();
 
                                                                                 let mut items = Vec::new();
+                                                                                let ctx_sel_batch: Vec<PathBuf> = view_context
+                                                                                    .read(cx)
+                                                                                    .selection
+                                                                                    .contains(&path_ctx)
+                                                                                    .then(|| view_context.read(cx).selection.selected().to_vec())
+                                                                                    .filter(|v| !v.is_empty())
+                                                                                    .unwrap_or_else(|| vec![path_ctx.clone()]);
+                                                                                if ctx_sel_batch.len() > 1 {
+                                                                                    if let Some(batch_cb) = open_batch_ctx.clone() {
+                                                                                        let batch_paths = ctx_sel_batch.clone();
+                                                                                        items.push(
+                                                                                            MenuItem::action(
+                                                                                                format!("Batch Edit {} Assets...", batch_paths.len()),
+                                                                                                move |win, cx| {
+                                                                                                    batch_cb(batch_paths.clone(), win, cx);
+                                                                                                },
+                                                                                            )
+                                                                                            .with_icon(Icon::SlidersHorizontal, None),
+                                                                                        );
+                                                                                        items.push(MenuItem::Separator);
+                                                                                    }
+                                                                                }
                                                                                 if is_dir {
                                                                                     items.push(
                                                                                         MenuItem::action("Open Folder", move |_, cx| {
@@ -2557,15 +2849,39 @@ fn build_asset_create_menu(
     engine: Rc<RefCell<EngineBridge>>,
     overlay: Rc<RefCell<OverlayState>>,
     needs_rescan: Rc<RefCell<bool>>,
+    on_created: Option<Rc<dyn Fn(PathBuf, &mut App)>>,
 ) -> Vec<MenuItem> {
     let make_create = |label: &'static str, kind: &'static str, ico: Icon| {
         let d = dir.clone();
         let e = engine.clone();
         let r = needs_rescan.clone();
+        let cb_opt = on_created.clone();
         MenuItem::action(label, move |_, cx| {
             let dir_str = d.to_string_lossy();
-            let _ = e.borrow().create_asset(kind, &dir_str, label);
+            let handle_opt = e.borrow().create_asset(kind, &dir_str, label);
             *r.borrow_mut() = true;
+            if let Some(handle) = handle_opt.filter(|&h| h != 0) {
+                if let Some(cb) = &cb_opt {
+                    let abs_opt = {
+                        let eng = e.borrow();
+                        let proj = eng.project_directory().map(PathBuf::from);
+                        eng.asset_registry_entries()
+                            .into_iter()
+                            .find(|entry| entry.handle == handle)
+                            .and_then(|entry| {
+                                let p = PathBuf::from(&entry.path);
+                                if p.is_absolute() {
+                                    Some(p)
+                                } else {
+                                    proj.map(|root| root.join(p))
+                                }
+                            })
+                    };
+                    if let Some(abs_path) = abs_opt {
+                        cb(abs_path, cx);
+                    }
+                }
+            }
             notify_editor_views(EditorViewKind::ContentBrowser, cx);
             notify_editor_views(EditorViewKind::AssetRegistry, cx);
         })
@@ -2576,6 +2892,7 @@ fn build_asset_create_menu(
     let e_fld = engine.clone();
     let o_fld = overlay.clone();
     let r_fld = needs_rescan.clone();
+    let cb_fld = on_created.clone();
 
     vec![
         MenuItem::action("New Folder...", move |_, cx| {
@@ -2584,6 +2901,7 @@ fn build_asset_create_menu(
                 e_fld.clone(),
                 o_fld.clone(),
                 r_fld.clone(),
+                cb_fld.clone(),
                 cx,
             );
         })
@@ -3357,5 +3675,24 @@ mod tests {
                 PathBuf::from("Assets/Materials/foo.ixmat"),
             ]
         );
+    }
+
+    #[test]
+    fn selection_select_all_includes_directories_and_clear_empties() {
+        let mut sel = SelectionState::<PathBuf>::default();
+        let all = vec![
+            PathBuf::from("Assets/FolderA"),
+            PathBuf::from("Assets/FolderB"),
+            PathBuf::from("Assets/a.ixmat"),
+            PathBuf::from("Assets/b.mesh"),
+        ];
+        sel.replace(all.clone());
+        assert_eq!(sel.selected().len(), 4);
+        assert!(sel.contains(&PathBuf::from("Assets/FolderA")));
+        assert!(sel.contains(&PathBuf::from("Assets/b.mesh")));
+
+        sel.clear();
+        assert!(sel.selected().is_empty());
+        assert_eq!(sel.primary(), None);
     }
 }

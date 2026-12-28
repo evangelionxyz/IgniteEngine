@@ -771,7 +771,7 @@ impl gpui::Render for RmlUiStudioPanel {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(ui_badge("Studio", Some(ACCENT_WIDGET)))
+                            .child(ui_badge("Studio", None))
                             .child(
                                 ui_combo_box(
                                     "uist-res-combo",

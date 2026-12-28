@@ -43,7 +43,7 @@ use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_AUDIO, ACCENT_CAMERA, ACCENT_ENVIRONMENT, ACCENT_MATERIAL, ACCENT_PHYSICS,
-    ACCENT_PREFAB, ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, ACCENT_SKELETAL_MESH, ACCENT_STATIC_MESH,
+    ACCENT_PREFAB, ACCENT_SCRIPT_LUA, ACCENT_SKELETAL_MESH, ACCENT_STATIC_MESH,
     AXIS_W, AXIS_X, AXIS_Y, AXIS_Z, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_BG, BTN_HOVER,
     FONT_MONO, FONT_UI, HEADER_BG,
     PANEL_BG, POPOVER_BG, RADIUS_MD, RADIUS_SM, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
@@ -673,7 +673,7 @@ impl InspectorPanel {
                                             .child(name),
                                     ),
                             )
-                            .child(ui_badge(type_label, Some(ACCENT_CAMERA))),
+                            .child(ui_badge(type_label, None)),
                     )
                     .child(kv_row("Size", size_str))
                     .child(
@@ -695,11 +695,6 @@ impl InspectorPanel {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let accent = if ext == "cs" {
-                    ACCENT_SCRIPT_CS
-                } else {
-                    ACCENT_SCRIPT_LUA
-                };
                 let mut card = div()
                     .p_2p5()
                     .rounded(px(RADIUS_MD))
@@ -721,7 +716,7 @@ impl InspectorPanel {
                                     .text_color(c(TEXT))
                                     .child("Exposed Fields"),
                             )
-                            .child(ui_badge(format!("{}", fields.len()), Some(accent))),
+                            .child(ui_badge(format!("{}", fields.len()), None)),
                     );
                 if !cls.is_empty() {
                     card = card.child(kv_row("Class", cls));
@@ -765,7 +760,7 @@ impl InspectorPanel {
                                                 .truncate()
                                                 .child(fname.to_string()),
                                         )
-                                        .child(ui_badge(ftype.to_string(), Some(accent))),
+                                        .child(ui_badge(ftype.to_string(), None)),
                                 )
                                 .child(
                                     div()

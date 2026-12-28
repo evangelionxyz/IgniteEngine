@@ -217,7 +217,7 @@ pub fn render_static_mesh_editor(
                         .items_center()
                         .justify_between()
                         .text_size(font_xs())
-                        .child(div().text_color(c(ACCENT_STATIC_MESH)).child(format!("LOD {l}")))
+                        .child(div().text_color(c(TEXT_SECONDARY)).child(format!("LOD {l}")))
                         .child(div().text_color(c(TEXT_SECONDARY)).child(format!("Scr {ss:.2}")))
                         .child(div().text_color(c(TEXT_SECONDARY)).child(format!("{}%", (ratio * 100.0).round())))
                         .child(div().text_color(c(TEXT_MUTED)).child(format!("{tris} tris / {verts} v")))

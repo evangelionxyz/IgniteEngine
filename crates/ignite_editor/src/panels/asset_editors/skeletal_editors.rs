@@ -730,7 +730,7 @@ pub fn render_skeletal_mesh_editor(
                             .text_size(font_xs())
                             .child(
                                 div()
-                                    .text_color(c(ACCENT_SKELETAL_MESH))
+                                    .text_color(c(TEXT_SECONDARY))
                                     .child(format!("LOD {l}")),
                             )
                             .child(

@@ -25,6 +25,7 @@
 #include "ignite/scene/scene_manager.hpp"
 #include "ignite/serializer/scene_serializer.hpp"
 
+#include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -742,5 +743,289 @@ TEST(WidgetCanvasUndo, DeterministicStringRoundTrip)
     EXPECT_EQ(canvas->GetReferenceResolution(), glm::uvec2(1920, 1080));
     EXPECT_EQ(canvas->GetChildWidgets().size(), 1u);
     EXPECT_TRUE(canvas->HasRmlElementId("resume_btn"));
+}
+
+TEST(AssetImporterUniqueNaming, BatchImportSessionCollisionPolicies)
+{
+    Application::GetCommandManager()->ClearAll();
+
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempTestProject("BatchSessionPolicies", projectDir);
+    ASSERT_NE(project, nullptr);
+
+    AssetManager *am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+
+    const std::filesystem::path sourceGltf = projectDir / "ExternalSources" / "TestBox.gltf";
+    WriteEmbeddedTwoTextureGltf(sourceGltf);
+
+    const std::filesystem::path targetDir = project->GetAssetDirectory() / "BatchMeshes";
+    std::filesystem::create_directories(targetDir);
+
+    const std::string matExt = GetAssetExtensionFromType(AssetType::Material);
+
+    // Batch 1: two imports sharing a BatchImportSession with ReuseExisting for same-batch
+    auto session1 = std::make_shared<BatchImportSession>();
+    StaticMeshImportPayload p1{};
+    p1.targetDirectory = targetDir;
+    p1.importMaterials = true;
+    p1.forceRebuild = true;
+    p1.overwriteExisting = false;
+    p1.batchSession = session1;
+    p1.batchMaterialCollision = ImportCollisionPolicy::ReuseExisting;
+    p1.existingMaterialCollision = ImportCollisionPolicy::CreateSeparate;
+
+    AssetMetaData meta{ sourceGltf, AssetType::StaticMesh };
+    Ref<StaticMesh> m1 = AssetImporter::ImportStaticMesh(AssetHandle(), meta, am, p1);
+    PumpMainThreadAndTextures();
+    ASSERT_NE(m1, nullptr);
+    ASSERT_FALSE(m1->GetMeshInstances().empty());
+
+    StaticMeshImportPayload p2 = p1;
+    Ref<StaticMesh> m2 = AssetImporter::ImportStaticMesh(AssetHandle(), meta, am, p2);
+    PumpMainThreadAndTextures();
+    ASSERT_NE(m2, nullptr);
+    ASSERT_FALSE(m2->GetMeshInstances().empty());
+
+    // Both meshes in Batch 1 must share the exact same material handle and NOT create MatEmbedded_1.ixmat
+    EXPECT_EQ(m1->GetMeshInstances()[0]->GetMaterialAssetHandle(), m2->GetMeshInstances()[0]->GetMaterialAssetHandle());
+    EXPECT_TRUE(std::filesystem::exists(targetDir / ("MatEmbedded" + matExt)));
+    EXPECT_FALSE(std::filesystem::exists(targetDir / ("MatEmbedded_1" + matExt)));
+
+    // Batch 2 (new session): existingMaterialCollision = ReuseExisting reuses MatEmbedded.ixmat
+    auto session2 = std::make_shared<BatchImportSession>();
+    StaticMeshImportPayload p3{};
+    p3.targetDirectory = targetDir;
+    p3.importMaterials = true;
+    p3.forceRebuild = true;
+    p3.overwriteExisting = false;
+    p3.batchSession = session2;
+    p3.batchMaterialCollision = ImportCollisionPolicy::ReuseExisting;
+    p3.existingMaterialCollision = ImportCollisionPolicy::ReuseExisting;
+
+    Ref<StaticMesh> m3 = AssetImporter::ImportStaticMesh(AssetHandle(), meta, am, p3);
+    PumpMainThreadAndTextures();
+    ASSERT_NE(m3, nullptr);
+    ASSERT_FALSE(m3->GetMeshInstances().empty());
+    EXPECT_EQ(m3->GetMeshInstances()[0]->GetMaterialAssetHandle(), m1->GetMeshInstances()[0]->GetMaterialAssetHandle());
+    EXPECT_FALSE(std::filesystem::exists(targetDir / ("MatEmbedded_1" + matExt)));
+
+    // Batch 3 (new session): existingMaterialCollision = CreateSeparate creates MatEmbedded_1.ixmat,
+    // and second mesh in Batch 3 with ReuseExisting reuses MatEmbedded_1.ixmat!
+    auto session3 = std::make_shared<BatchImportSession>();
+    StaticMeshImportPayload p4{};
+    p4.targetDirectory = targetDir;
+    p4.importMaterials = true;
+    p4.forceRebuild = true;
+    p4.overwriteExisting = false;
+    p4.batchSession = session3;
+    p4.batchMaterialCollision = ImportCollisionPolicy::ReuseExisting;
+    p4.existingMaterialCollision = ImportCollisionPolicy::CreateSeparate;
+
+    Ref<StaticMesh> m4 = AssetImporter::ImportStaticMesh(AssetHandle(), meta, am, p4);
+    PumpMainThreadAndTextures();
+    ASSERT_NE(m4, nullptr);
+    StaticMeshImportPayload p5 = p4;
+    Ref<StaticMesh> m5 = AssetImporter::ImportStaticMesh(AssetHandle(), meta, am, p5);
+    PumpMainThreadAndTextures();
+    ASSERT_NE(m5, nullptr);
+
+    EXPECT_TRUE(std::filesystem::exists(targetDir / ("MatEmbedded_1" + matExt)));
+    EXPECT_FALSE(std::filesystem::exists(targetDir / ("MatEmbedded_2" + matExt)));
+    EXPECT_NE(m4->GetMeshInstances()[0]->GetMaterialAssetHandle(), m1->GetMeshInstances()[0]->GetMaterialAssetHandle());
+    EXPECT_EQ(m4->GetMeshInstances()[0]->GetMaterialAssetHandle(), m5->GetMeshInstances()[0]->GetMaterialAssetHandle());
+
+    project.reset();
+    Project::CloseActive();
+}
+
+TEST(AssetBatchEditTests, BatchQueryAndPatchMaterials)
+{
+    Application::GetCommandManager()->ClearAll();
+
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempTestProject("BatchEditMats", projectDir);
+    ASSERT_NE(project, nullptr);
+
+    AssetManager *am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+
+    const std::string matExt = GetAssetExtensionFromType(AssetType::Material);
+    const std::filesystem::path matDir = project->GetAssetDirectory() / "Materials";
+    std::filesystem::create_directories(matDir);
+
+    Ref<Material> matA = CreateRef<Material>();
+    matA->name = "MatA";
+    matA->gpuData.roughnessFactor = 0.2f;
+    matA->gpuData.metallicFactor = 0.5f;
+    matA->baseColorTextureHandle = AssetHandle(111111ULL);
+    const AssetHandle hA = AssetHandle();
+    matA->handle = hA;
+    const std::filesystem::path pathA = matDir / ("MatA" + matExt);
+    ASSERT_TRUE(matA->Serialize(pathA));
+    am->AssignMetaData(hA, { project->GetProjectFilepath(pathA), AssetType::Material });
+    am->AssignAsset(hA, matA);
+
+    Ref<Material> matB = CreateRef<Material>();
+    matB->name = "MatB";
+    matB->gpuData.roughnessFactor = 0.8f;
+    matB->gpuData.metallicFactor = 0.5f;
+    matB->baseColorTextureHandle = AssetHandle(222222ULL);
+    const AssetHandle hB = AssetHandle();
+    matB->handle = hB;
+    const std::filesystem::path pathB = matDir / ("MatB" + matExt);
+    ASSERT_TRUE(matB->Serialize(pathB));
+    am->AssignMetaData(hB, { project->GetProjectFilepath(pathB), AssetType::Material });
+    am->AssignAsset(hB, matB);
+
+    const uint64_t handles[2] = { static_cast<uint64_t>(hA), static_cast<uint64_t>(hB) };
+    const char *queryStr = Ignite_Asset_GetBatchPropertiesJson(handles, 2);
+    ASSERT_NE(queryStr, nullptr);
+    const nlohmann::json queryJson = nlohmann::json::parse(queryStr);
+    EXPECT_EQ(queryJson["assetType"], "Material");
+    EXPECT_EQ(queryJson["validCount"], 2);
+    ASSERT_TRUE(queryJson["common"].contains("metallic"));
+    EXPECT_NEAR(queryJson["common"]["metallic"].get<float>(), 0.5f, 1e-4f);
+
+    bool foundMixedRough = false;
+    bool foundMixedTex = false;
+    for (const auto &k : queryJson["mixed"])
+    {
+        if (k == "roughness") foundMixedRough = true;
+        if (k == "baseColorTexture") foundMixedTex = true;
+    }
+    EXPECT_TRUE(foundMixedRough);
+    EXPECT_TRUE(foundMixedTex);
+
+    const nlohmann::json patch = {
+        { "baseColorTexture", 999999ULL },
+        { "roughness", 0.35f }
+    };
+    const int updated = Ignite_Asset_BatchPatchAndSave(handles, 2, patch.dump().c_str(), true);
+    EXPECT_EQ(updated, 2);
+
+    // Reload from disk and verify both materials persisted the batch edit
+    Ref<Material> reloadedA = Material::Deserialize(pathA);
+    Ref<Material> reloadedB = Material::Deserialize(pathB);
+    ASSERT_NE(reloadedA, nullptr);
+    ASSERT_NE(reloadedB, nullptr);
+    EXPECT_EQ(static_cast<uint64_t>(reloadedA->baseColorTextureHandle), 999999ULL);
+    EXPECT_EQ(static_cast<uint64_t>(reloadedB->baseColorTextureHandle), 999999ULL);
+    EXPECT_NEAR(reloadedA->gpuData.roughnessFactor, 0.35f, 1e-4f);
+    EXPECT_NEAR(reloadedB->gpuData.roughnessFactor, 0.35f, 1e-4f);
+
+    project.reset();
+    Project::CloseActive();
+}
+
+TEST(AssetBatchEditTests, FindReferencesDetectsMaterialAndMeshUsage)
+{
+    Application::GetCommandManager()->ClearAll();
+
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempTestProject("FindRefsTest", projectDir);
+    ASSERT_NE(project, nullptr);
+
+    AssetManager *am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+
+    const std::filesystem::path texDir = project->GetAssetDirectory() / "Textures";
+    const std::filesystem::path matDir = project->GetAssetDirectory() / "Materials";
+    std::filesystem::create_directories(texDir);
+    std::filesystem::create_directories(matDir);
+
+    const std::filesystem::path texPath = texDir / "SharedAlbedo.png";
+    {
+        std::ofstream f(texPath, std::ios::binary);
+        f << "PNGDATA";
+    }
+    const AssetHandle hTex = AssetHandle();
+    am->AssignMetaData(hTex, { project->GetProjectFilepath(texPath), AssetType::Texture });
+
+    Ref<Material> mat = CreateRef<Material>();
+    mat->name = "RefMat";
+    mat->baseColorTextureHandle = hTex;
+    const AssetHandle hMat = AssetHandle();
+    mat->handle = hMat;
+    const std::filesystem::path matPath = matDir / ("RefMat" + GetAssetExtensionFromType(AssetType::Material));
+    ASSERT_TRUE(mat->Serialize(matPath));
+    am->AssignMetaData(hMat, { project->GetProjectFilepath(matPath), AssetType::Material });
+
+    const uint64_t single[1] = { static_cast<uint64_t>(hTex) };
+    const char *res1 = Ignite_Asset_FindReferencesJson(single, 1);
+    ASSERT_NE(res1, nullptr);
+    const nlohmann::json j1 = nlohmann::json::parse(res1);
+    EXPECT_EQ(j1["totalReferences"].get<size_t>(), 1u);
+    ASSERT_EQ(j1["items"].size(), 1u);
+    ASSERT_EQ(j1["items"][0]["referencedBy"].size(), 1u);
+    EXPECT_EQ(j1["items"][0]["referencedBy"][0]["name"], matPath.filename().string());
+
+    // When both texture and referencing material are deleted together, no external reference remains
+    const uint64_t both[2] = { static_cast<uint64_t>(hTex), static_cast<uint64_t>(hMat) };
+    const char *res2 = Ignite_Asset_FindReferencesJson(both, 2);
+    ASSERT_NE(res2, nullptr);
+    const nlohmann::json j2 = nlohmann::json::parse(res2);
+    EXPECT_EQ(j2["totalReferences"].get<size_t>(), 0u);
+
+    project.reset();
+    Project::CloseActive();
+}
+
+TEST(AssetBatchEditTests, DeleteMaterialDetachesFromMeshAndUnloads)
+{
+    Application::GetCommandManager()->ClearAll();
+
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateTempTestProject("DeleteMatDetach", projectDir);
+    ASSERT_NE(project, nullptr);
+
+    AssetManager *am = AssetManager::GetInstance();
+    ASSERT_NE(am, nullptr);
+
+    const std::filesystem::path matDir = project->GetAssetDirectory() / "Materials";
+    const std::filesystem::path meshDir = project->GetAssetDirectory() / "Meshes";
+    std::filesystem::create_directories(matDir);
+    std::filesystem::create_directories(meshDir);
+
+    // Create Material
+    Ref<Material> mat = CreateRef<Material>();
+    mat->name = "TempMat";
+    const AssetHandle hMat = AssetHandle();
+    mat->handle = hMat;
+    const std::filesystem::path matPath = matDir / ("TempMat" + GetAssetExtensionFromType(AssetType::Material));
+    ASSERT_TRUE(mat->Serialize(matPath));
+    am->AssignMetaData(hMat, { project->GetProjectFilepath(matPath), AssetType::Material });
+    am->AssignAsset(hMat, mat);
+
+    // Create StaticMesh with 1 submesh referencing TempMat
+    Ref<StaticMesh> mesh = StaticMesh::Create();
+    Ref<MeshPrimitive<VertexMeshStatic>> prim = CreateRef<MeshPrimitive<VertexMeshStatic>>();
+    VertexMeshStatic v{};
+    prim->vertices = { v, v, v };
+    prim->indices = { 0, 1, 2 };
+    Ref<StaticMeshInstance> inst = CreateRef<StaticMeshInstance>("Sub0", prim);
+    inst->SetMaterial(hMat);
+    mesh->AddMeshInstance(inst);
+
+    const AssetHandle hMesh = AssetHandle();
+    mesh->handle = hMesh;
+    const std::filesystem::path meshPath = meshDir / ("TempMesh" + GetAssetExtensionFromType(AssetType::StaticMesh));
+    ASSERT_TRUE(mesh->Serialize(meshPath));
+    am->AssignMetaData(hMesh, { project->GetProjectFilepath(meshPath), AssetType::StaticMesh });
+    am->AssignAsset(hMesh, mesh);
+
+    // Delete Material -> must unload material and detach mesh to AssetHandle(0) (default white material)
+    EXPECT_TRUE(Ignite_Asset_Delete(static_cast<uint64_t>(hMat)));
+    EXPECT_EQ(am->TryGetAsset(hMat), nullptr);
+    EXPECT_FALSE(std::filesystem::exists(matPath));
+    EXPECT_EQ(mesh->GetMeshInstances()[0]->GetMaterialAssetHandle(), AssetHandle(0));
+
+    Ref<StaticMesh> reloaded = StaticMesh::Deserialize(meshPath);
+    ASSERT_NE(reloaded, nullptr);
+    ASSERT_FALSE(reloaded->GetMeshInstances().empty());
+    EXPECT_EQ(reloaded->GetMeshInstances()[0]->GetMaterialAssetHandle(), AssetHandle(0));
+
+    project.reset();
+    Project::CloseActive();
 }
 

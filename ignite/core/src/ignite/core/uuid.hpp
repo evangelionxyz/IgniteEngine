@@ -16,11 +16,10 @@ namespace ignite
         UUID();
         explicit UUID(uint64_t uuid);
         UUID(const UUID &uuid) = default;
+
         operator uint64_t() const { return m_UUID; }
-
-        UUID &operator =(uint64_t uuid) { m_UUID = uuid; return *this; }
-        UUID &operator =(int uuid) { m_UUID = static_cast<uint64_t>(uuid); return *this; }
-
+        UUID &operator=(uint64_t uuid) { m_UUID = uuid; return *this; }
+        UUID &operator=(int uuid) { m_UUID = static_cast<uint64_t>(uuid); return *this; }
     private:
         uint64_t m_UUID;
     };

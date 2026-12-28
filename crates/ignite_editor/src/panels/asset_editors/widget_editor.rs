@@ -149,7 +149,7 @@ pub fn render_widget_editor(
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .child(ui_badge("RmlUi", Some(ACCENT_WIDGET)))
+                        .child(ui_badge("RmlUi", None))
                         .child(
                             div()
                                 .text_size(font_xs())

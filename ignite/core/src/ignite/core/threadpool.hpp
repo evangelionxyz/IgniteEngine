@@ -20,7 +20,7 @@
 #include <vector>
 
 namespace ignite
-{    
+{
     class ThreadPool;
 
     struct IGN_CORE_API SchedulerAwaiter
@@ -46,34 +46,21 @@ namespace ignite
         ThreadPool &operator=(ThreadPool &&) = delete;
 
         template <typename F, typename... Args>
-        auto Enqueue(F &&f, Args &&... args)
-            -> std::future<std::invoke_result_t<
-                std::decay_t<F>,
-                std::decay_t<Args>...>>
+        auto Enqueue(F &&f, Args &&... args) -> std::future<std::invoke_result_t<std::decay_t<F>, std::decay_t<Args>...>>
         {
-            using return_type = std::invoke_result_t<
-                std::decay_t<F>,
-                std::decay_t<Args>...>;
-
+            using return_type = std::invoke_result_t<std::decay_t<F>, std::decay_t<Args>...>;
             auto task = std::make_shared<std::packaged_task<return_type()>>(
-                [func = std::forward<F>(f),
-                ...capturedArgs = std::forward<Args>(args)]() mutable
-                {
-                    return std::invoke(
-                        std::move(func),
-                        std::move(capturedArgs)...
-                    );
+                [func = std::forward<F>(f), ...capturedArgs = std::forward<Args>(args)]() mutable {
+                    return std::invoke(std::move(func), std::move(capturedArgs)...);
                 }
             );
 
             std::future<return_type> res = task->get_future();
             (void)EnqueueTask([task]() { (*task)(); });
-
             return res;
         }
 
         [[nodiscard]] bool EnqueueTask(std::function<void()> task);
-
         [[nodiscard]] SchedulerAwaiter Schedule() noexcept;
 
         void Shutdown();

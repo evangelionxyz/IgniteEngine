@@ -25,8 +25,8 @@ namespace ignite
 
         [[nodiscard]] static std::tm GetLocalTime()
         {
-			const auto now = std::chrono::system_clock::now();
-			const auto time_t_now = std::chrono::system_clock::to_time_t(now);
+            const auto now = std::chrono::system_clock::now();
+            const auto time_t_now = std::chrono::system_clock::to_time_t(now);
             return *std::localtime(&time_t_now);
         }
 

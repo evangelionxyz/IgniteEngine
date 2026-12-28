@@ -67,6 +67,23 @@ unsafe extern "C" {
     /// Reimports an asset from its source.
     pub fn Ignite_Asset_Reimport(handle: u64) -> bool;
 
+    /// Returns common/mixed properties JSON for a batch of asset handles.
+    /// Returned string is borrowed engine-owned storage; copy it before another call replaces it.
+    pub fn Ignite_Asset_GetBatchPropertiesJson(handles: *const u64, count: c_int) -> *const c_char;
+
+    /// Applies a JSON property patch to a batch of asset handles and optionally saves them to disk.
+    /// Returns the number of updated assets.
+    pub fn Ignite_Asset_BatchPatchAndSave(
+        handles: *const u64,
+        count: c_int,
+        patch_json: *const c_char,
+        save_to_disk: bool,
+    ) -> c_int;
+
+    /// Returns JSON listing assets (and active scene entities) referencing any of the given handles.
+    /// Returned string is borrowed engine-owned storage; copy it before another call replaces it.
+    pub fn Ignite_Asset_FindReferencesJson(handles: *const u64, count: c_int) -> *const c_char;
+
     /// Creates a folder under the specified asset directory.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_Asset_CreateFolder(parent_dir: *const c_char, name: *const c_char) -> bool;

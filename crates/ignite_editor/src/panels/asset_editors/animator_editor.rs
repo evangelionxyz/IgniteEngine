@@ -590,14 +590,14 @@ pub fn render_animator_controller_editor(
                 st_pip_col.borrow_mut().pip_collapsed = false;
                 cx.refresh_windows();
             })
-            .child(lucide_icon(Icon::Box, 12.0, ACCENT_SKELETAL_MESH))
+            .child(lucide_icon(Icon::Box, 12.0, TEXT_SECONDARY))
             .child(
                 div()
                     .text_size(font_xs())
                     .text_color(c(TEXT))
                     .child("3D Preview"),
             )
-            .child(ui_badge(preview_status_text, Some(ACCENT_ANIMATION)))
+            .child(ui_badge(preview_status_text, None))
             .into_any_element()
     } else {
         let preview_canvas = render_asset_preview_3d(
@@ -1179,7 +1179,7 @@ pub fn render_animator_controller_editor(
                                         .child(sname.clone()),
                                 )
                                 .children(if is_def {
-                                    Some(ui_badge("Entry", Some(ACCENT_ANIMATION)))
+                                    Some(ui_badge("Entry", None))
                                 } else {
                                     None
                                 }),

@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 //! Multi-file, type-sorted Asset Importer supporting all importable asset types defined in
-//! `ignite/core/src/ignite/asset/asset_types.hpp`.
+//! `ignite/core/src/ignite/core/asset_types.hpp`.
 //!
 //! Flow:
 //! 1. Clicking Import opens the OS multi-file picker directly (no empty modal first).
@@ -12,6 +12,7 @@
 //!    all remaining queued files of that same type, then re-opens the dialog when advancing
 //!    to the next distinct asset type.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -33,7 +34,7 @@ use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
     ACCENT_AUDIO, ACCENT_ENVIRONMENT, ACCENT_MATERIAL, ACCENT_SCRIPT_CS, ACCENT_SKELETAL_MESH,
     ACCENT_STATIC_MESH, ACCENT_WIDGET, BORDER, BORDER_SUBTLE, FONT_UI, HEADER_BG, PANEL_BG,
-    RADIUS_LG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
+    RADIUS_LG, RADIUS_SM, STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED,
     TEXT_SECONDARY, c, font_md, font_xs, shadow_modal,
 };
 
@@ -189,6 +190,21 @@ pub fn all_supported_filters() -> Vec<FileDialogFilter> {
     ]
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportCollisionPolicy {
+    ReuseExisting,
+    CreateSeparate,
+}
+
+impl ImportCollisionPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReuseExisting => "reuse",
+            Self::CreateSeparate => "separate",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 /// Import options for static or skeletal mesh imports (aligned with `asset_importer_panel.cpp`).
 pub struct MeshImportOptionsState {
@@ -212,6 +228,8 @@ pub struct MeshImportOptionsState {
     pub generate_prefab: bool,
     pub import_materials: bool,
     pub import_textures: bool,
+    pub batch_material_collision: ImportCollisionPolicy,
+    pub existing_material_collision: ImportCollisionPolicy,
     pub optimize_mesh: bool,
     pub generate_lods: bool,
     pub lod_count: u32,
@@ -240,6 +258,8 @@ impl Default for MeshImportOptionsState {
             generate_prefab: true,
             import_materials: true,
             import_textures: true,
+            batch_material_collision: ImportCollisionPolicy::ReuseExisting,
+            existing_material_collision: ImportCollisionPolicy::CreateSeparate,
             optimize_mesh: true,
             generate_lods: true,
             lod_count: 4,
@@ -248,7 +268,7 @@ impl Default for MeshImportOptionsState {
 }
 
 impl MeshImportOptionsState {
-    pub fn to_json(&self, as_skeletal: bool) -> serde_json::Value {
+    pub fn to_json(&self, as_skeletal: bool, batch_session_id: u64) -> serde_json::Value {
         serde_json::json!({
             "asSkeletal": as_skeletal,
             "trackSourceAsset": self.track_source_asset,
@@ -271,6 +291,9 @@ impl MeshImportOptionsState {
             "generatePrefab": if self.combine_meshes { false } else { self.generate_prefab },
             "importMaterials": self.import_materials,
             "importTextures": if self.import_materials { self.import_textures } else { false },
+            "batchSessionId": batch_session_id,
+            "batchMaterialCollision": self.batch_material_collision.as_str(),
+            "existingMaterialCollision": self.existing_material_collision.as_str(),
             "optimizeMesh": self.optimize_mesh,
             "generateLODs": self.generate_lods,
             "lodCount": self.lod_count,
@@ -285,6 +308,7 @@ pub struct AssetImporterState {
     pub queue: BTreeMap<ImportAssetKind, VecDeque<PathBuf>>,
     pub current_kind: Option<ImportAssetKind>,
     pub current_path: Option<PathBuf>,
+    pub batch_session_id: u64,
     pub skip_dialog_for_same_type: bool,
     pub total_items: usize,
     pub processed_items: usize,
@@ -306,6 +330,7 @@ impl Default for AssetImporterState {
             queue: BTreeMap::new(),
             current_kind: None,
             current_path: None,
+            batch_session_id: 0,
             skip_dialog_for_same_type: false,
             total_items: 0,
             processed_items: 0,
@@ -328,6 +353,7 @@ impl AssetImporterState {
         self.queue.clear();
         self.current_kind = None;
         self.current_path = None;
+        self.batch_session_id = 0;
         self.skip_dialog_for_same_type = false;
         self.total_items = 0;
         self.processed_items = 0;
@@ -344,6 +370,8 @@ impl AssetImporterState {
         dest_dir: Option<PathBuf>,
         engine: &EngineBridge,
     ) -> Option<(PathBuf, u64)> {
+        static NEXT_BATCH_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
         self.reset();
         self.dest_dir = dest_dir
             .or_else(|| engine.project_asset_directory().map(PathBuf::from))
@@ -361,6 +389,7 @@ impl AssetImporterState {
         if total == 0 {
             return None;
         }
+        self.batch_session_id = NEXT_BATCH_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         self.total_items = total;
         self.processed_items = 0;
         self.is_open = true;
@@ -440,9 +469,9 @@ impl AssetImporterState {
 
         let as_skeletal = self.mesh_import_as_skeletal;
         let mesh_opts_json = if as_skeletal {
-            self.skeletal_options.to_json(true)
+            self.skeletal_options.to_json(true, self.batch_session_id)
         } else {
-            self.static_options.to_json(false)
+            self.static_options.to_json(false, self.batch_session_id)
         };
 
         let mut dispatched = 0usize;
@@ -545,7 +574,7 @@ pub fn render_asset_importer_modal(
     overlay: &Rc<RefCell<OverlayState>>,
     state: &Rc<RefCell<AssetImporterState>>,
     _on_imported: Rc<dyn Fn(&mut App)>,
-    _window: &mut Window,
+    window: &mut Window,
     _cx: &mut App,
 ) -> Option<AnyElement> {
     let (
@@ -680,9 +709,9 @@ pub fn render_asset_importer_modal(
                         } else {
                             "Uninspected".to_string()
                         },
-                        Some(if valid { STATUS_SUCCESS } else { STATUS_WARNING }),
+                        if valid { None } else { Some(STATUS_WARNING) },
                     ))
-                    .child(ui_badge(format!("{meshes} Meshes"), Some(STATUS_INFO)))
+                    .child(ui_badge(format!("{meshes} Meshes"), None))
                     .child(ui_badge(format!("{mats} Materials"), None))
                     .child(ui_badge(format!("{bones} Bones"), None))
                     .child(ui_badge(format!("{anims} Anims"), None))
@@ -890,10 +919,111 @@ pub fn render_asset_importer_modal(
                     ));
             }
 
+            // Common Collision Policy options (shown when importing materials)
+            let st_br = state.clone();
+            let st_bs = state.clone();
+            let st_es = state.clone();
+            let st_er = state.clone();
+            let batch_policy = active_opts.batch_material_collision;
+            let exist_policy = active_opts.existing_material_collision;
+
             // Common Transform & Geometry options
             let scale_val = active_opts.import_scale;
             let lod_val = active_opts.lod_count;
             mesh_opts = mesh_opts
+                .when(active_opts.import_materials, |d| {
+                    d.child(div().h(px(1.0)).my_1().bg(c(BORDER_SUBTLE)))
+                        .child(
+                            div()
+                                .h(px(24.0))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_SECONDARY))
+                                .child("Same Batch Materials/Textures")
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            segmented_pill(
+                                                "imp-batch-reuse",
+                                                "Combine (Reuse)",
+                                                None,
+                                                batch_policy == ImportCollisionPolicy::ReuseExisting,
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                let mut s = st_br.borrow_mut();
+                                                let o = if as_skeletal { &mut s.skeletal_options } else { &mut s.static_options };
+                                                o.batch_material_collision = ImportCollisionPolicy::ReuseExisting;
+                                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                            }),
+                                        )
+                                        .child(
+                                            segmented_pill(
+                                                "imp-batch-sep",
+                                                "Separate (_1, _2)",
+                                                None,
+                                                batch_policy == ImportCollisionPolicy::CreateSeparate,
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                let mut s = st_bs.borrow_mut();
+                                                let o = if as_skeletal { &mut s.skeletal_options } else { &mut s.static_options };
+                                                o.batch_material_collision = ImportCollisionPolicy::CreateSeparate;
+                                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .h(px(24.0))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_SECONDARY))
+                                .child("Existing in Folder")
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            segmented_pill(
+                                                "imp-exist-sep",
+                                                "Separate (_1, _2)",
+                                                None,
+                                                exist_policy == ImportCollisionPolicy::CreateSeparate,
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                let mut s = st_es.borrow_mut();
+                                                let o = if as_skeletal { &mut s.skeletal_options } else { &mut s.static_options };
+                                                o.existing_material_collision = ImportCollisionPolicy::CreateSeparate;
+                                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                            }),
+                                        )
+                                        .child(
+                                            segmented_pill(
+                                                "imp-exist-reuse",
+                                                "Reuse Existing",
+                                                None,
+                                                exist_policy == ImportCollisionPolicy::ReuseExisting,
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                let mut s = st_er.borrow_mut();
+                                                let o = if as_skeletal { &mut s.skeletal_options } else { &mut s.static_options };
+                                                o.existing_material_collision = ImportCollisionPolicy::ReuseExisting;
+                                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                            }),
+                                        ),
+                                ),
+                        )
+                })
                 .child(div().h(px(1.0)).my_1().bg(c(BORDER_SUBTLE)))
                 .child(make_opt_switch(
                     "imp-track-src",
@@ -1068,7 +1198,7 @@ pub fn render_asset_importer_modal(
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .child(lucide_icon(other.icon(), 14.0, other.accent()))
+                        .child(lucide_icon(other.icon(), 14.0, TEXT_SECONDARY))
                         .child(
                             div()
                                 .text_size(font_xs())
@@ -1108,6 +1238,22 @@ pub fn render_asset_importer_modal(
     };
 
     let can_import = !is_inspecting;
+    let max_body_h = (f32::from(window.viewport_size().height) - 230.0).clamp(220.0, 460.0);
+    let body_content: AnyElement = if kind == ImportAssetKind::Mesh {
+        div()
+            .h(px(max_body_h))
+            .w_full()
+            .overflow_hidden()
+            .child(scroll_area(
+                "imp-body-scroll",
+                &body_scroll,
+                AxisMode::Vertical,
+                div().p_3().child(type_body),
+            ))
+            .into_any_element()
+    } else {
+        div().p_3().child(type_body).into_any_element()
+    };
 
     Some(
         div()
@@ -1160,7 +1306,7 @@ pub fn render_asset_importer_modal(
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(lucide_icon(kind.icon(), 14.0, kind.accent()))
+                                    .child(lucide_icon(kind.icon(), 14.0, TEXT_SECONDARY))
                                     .child(
                                         div()
                                             .text_size(font_md())
@@ -1168,7 +1314,7 @@ pub fn render_asset_importer_modal(
                                             .text_color(c(TEXT))
                                             .child("Asset Importer"),
                                     )
-                                    .child(ui_badge(kind.label(), Some(kind.accent())))
+                                    .child(ui_badge(kind.label(), None))
                                     .child(ui_badge(batch_label, None)),
                             )
                             .child(icon_button("imp-close", Icon::X, false, 22.0).on_click(
@@ -1217,24 +1363,13 @@ pub fn render_asset_importer_modal(
                                     div()
                                         .pt_0p5()
                                         .text_size(px(10.0))
-                                        .text_color(c(if ok { STATUS_INFO } else { STATUS_WARNING }))
+                                        .text_color(c(if ok { TEXT_SECONDARY } else { STATUS_WARNING }))
                                         .child(msg),
                                 )
                             }),
                     )
                     // Scrollable per-type options body
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .max_h(px(460.0))
-                            .child(scroll_area(
-                                "imp-body-scroll",
-                                &body_scroll,
-                                AxisMode::Vertical,
-                                div().p_3().child(type_body),
-                            )),
-                    )
+                    .child(body_content)
                     // Footer with "Skip dialog for same asset type" toggle & actions
                     .child(
                         div()
@@ -1424,5 +1559,30 @@ mod tests {
         let (_, count3) = st.import_current_and_advance(&eng);
         assert_eq!(count3, 2);
         assert!(!st.is_open);
+    }
+
+    #[test]
+    fn batch_session_id_increments_and_serializes_collision_policies() {
+        let eng = EngineBridge::new_mock(crate::mock_engine::MockEngineState::default());
+        let mut st = AssetImporterState::default();
+        st.enqueue_files(vec![PathBuf::from("a.glb")], Some(PathBuf::from("Assets")), &eng);
+        let id1 = st.batch_session_id;
+        assert!(id1 > 0);
+
+        st.enqueue_files(vec![PathBuf::from("b.glb")], Some(PathBuf::from("Assets")), &eng);
+        let id2 = st.batch_session_id;
+        assert!(id2 > id1);
+
+        let mut opts = MeshImportOptionsState::default();
+        let j_default = opts.to_json(false, id2);
+        assert_eq!(j_default["batchSessionId"], id2);
+        assert_eq!(j_default["batchMaterialCollision"], "reuse");
+        assert_eq!(j_default["existingMaterialCollision"], "separate");
+
+        opts.batch_material_collision = ImportCollisionPolicy::CreateSeparate;
+        opts.existing_material_collision = ImportCollisionPolicy::ReuseExisting;
+        let j_custom = opts.to_json(true, id2);
+        assert_eq!(j_custom["batchMaterialCollision"], "separate");
+        assert_eq!(j_custom["existingMaterialCollision"], "reuse");
     }
 }

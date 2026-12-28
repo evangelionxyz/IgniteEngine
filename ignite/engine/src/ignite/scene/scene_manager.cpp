@@ -560,7 +560,7 @@ namespace ignite
             ReorderRelativeTo(scene, newUUID, origIdComp.uuid, HierarchyDropPosition::Below);
         }
 
-        // Do not copy Particle System 
+        // Do not copy Particle System
         if (newEntity.HasComponent<ParticleSystemComponent>())
         {
             auto &particleSystem = newEntity.GetComponent<ParticleSystemComponent>();
@@ -1194,17 +1194,26 @@ namespace ignite
             return;
         }
 
+        // Preserve source handle so GC knows which scene asset is active
+        transitionScene->handle = nextSceneHandle;
+
         project->SetActiveScene(transitionScene);
         GameUISystem::SetSceneContext(transitionScene.get());
         if (auto *nm = NetworkManager::GetInstance())
         {
             nm->SetActiveScene(transitionScene.get());
         }
+
+        // Release old scene BEFORE GC
+        currentScene.reset();
+        loadedScene.reset();
+
         transitionScene->OnStart(previousState);
 
-        assetManager->UnloadUnusedAssets();
+        assetManager->CollectGarbage(AssetGCMode::HardPurge);
+        // assetManager->UnloadUnusedAssets();
 
-        LOG_INFO("[Scene Manager] Successfully transitioned to scene {}", project->GetAssetDisplayName(nextSceneHandle));
+        // LOG_INFO("[Scene Manager] Successfully transitioned to scene {}", project->GetAssetDisplayName(nextSceneHandle));
     }
 
     Entity SceneManager::CloneEntityTree(Scene *destScene, Scene *srcScene, Entity srcRoot)

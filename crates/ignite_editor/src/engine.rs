@@ -3236,6 +3236,75 @@ impl EngineBridge {
         ok
     }
 
+    /// Queries common/mixed editable properties across a batch of asset handles.
+    pub fn get_batch_asset_properties(&self, handles: &[u64]) -> serde_json::Value {
+        if !self.initialized || handles.is_empty() {
+            return serde_json::json!({
+                "assetType": "Empty",
+                "count": handles.len(),
+                "validCount": 0,
+                "assets": [],
+                "common": {},
+                "mixed": [],
+                "sample": {}
+            });
+        }
+        let ptr = unsafe {
+            Ignite_Asset_GetBatchPropertiesJson(handles.as_ptr(), handles.len() as std::ffi::c_int)
+        };
+        if ptr.is_null() {
+            return serde_json::Value::Object(serde_json::Map::new());
+        }
+        let s = unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() };
+        serde_json::from_str(&s).unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()))
+    }
+
+    /// Applies a JSON property patch to a batch of assets and optionally saves each to disk.
+    pub fn batch_patch_assets(
+        &self,
+        handles: &[u64],
+        patch: &serde_json::Value,
+        save_to_disk: bool,
+    ) -> i32 {
+        if !self.initialized || handles.is_empty() {
+            return 0;
+        }
+        let Ok(c_patch) = CString::new(patch.to_string()) else {
+            return 0;
+        };
+        let count = unsafe {
+            Ignite_Asset_BatchPatchAndSave(
+                handles.as_ptr(),
+                handles.len() as std::ffi::c_int,
+                c_patch.as_ptr(),
+                save_to_disk,
+            )
+        };
+        if count > 0 {
+            self.invalidate_asset_registry_cache();
+            for &h in handles {
+                self.invalidate_thumbnail(h);
+            }
+        }
+        count
+    }
+
+    /// Scans registered assets and the active scene for references to any of `handles`.
+    pub fn find_asset_references(&self, handles: &[u64]) -> serde_json::Value {
+        if !self.initialized || handles.is_empty() {
+            return serde_json::json!({ "totalReferences": 0, "items": [] });
+        }
+        let ptr = unsafe {
+            Ignite_Asset_FindReferencesJson(handles.as_ptr(), handles.len() as std::ffi::c_int)
+        };
+        if ptr.is_null() {
+            return serde_json::json!({ "totalReferences": 0, "items": [] });
+        }
+        let s = unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() };
+        serde_json::from_str(&s)
+            .unwrap_or_else(|_| serde_json::json!({ "totalReferences": 0, "items": [] }))
+    }
+
     /// Creates a directory beneath the project asset root.
     pub fn create_asset_folder(&self, parent_dir: &str, name: &str) -> bool {
         let Ok(c_parent) = CString::new(parent_dir) else {

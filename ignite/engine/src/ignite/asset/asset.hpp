@@ -7,7 +7,7 @@
 #include "ignite/core/base.hpp"
 #include "ignite/core/uuid.hpp"
 #include "ignite/core/types.hpp"
-#include "ignite/asset/asset_types.hpp"
+#include "ignite/core/asset_types.hpp"
 #include "ignite/asset/asset_state.hpp"
 
 #include <string>
@@ -37,6 +37,7 @@ namespace ignite
               m_SourcePath(other.m_SourcePath)
         {
         }
+
         Asset &operator=(const Asset &other)
         {
             if (this != &other)
@@ -48,6 +49,7 @@ namespace ignite
             }
             return *this;
         }
+
         Asset(Asset &&other) noexcept
             : std::enable_shared_from_this<Asset>(std::move(other)),
               handle(other.handle),
@@ -56,6 +58,7 @@ namespace ignite
               m_SourcePath(std::move(other.m_SourcePath))
         {
         }
+
         Asset &operator=(Asset &&other) noexcept
         {
             if (this != &other)
@@ -75,6 +78,11 @@ namespace ignite
         {
             return std::dynamic_pointer_cast<T>(shared_from_this());
         }
+
+        virtual void CollectDependencies(std::vector<AssetHandle> &outDeps) const {}
+
+        virtual uint64_t GetEstimatedCpuBytes() const { return 0; }
+        virtual uint64_t GetEstimatedGpuBytes() const { return 0; }
 
         virtual bool Serialize(const std::filesystem::path &filepath) { return true; }
         virtual bool SerializeMetaFile(const std::filesystem::path &filepath, const MetaSerializer &customSerializer = nullptr) const;

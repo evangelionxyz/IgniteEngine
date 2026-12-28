@@ -4309,6 +4309,266 @@ IGN_API uint64_t Ignite_Asset_Duplicate(uint64_t handle)
     return static_cast<uint64_t>(am->ImportAssetImmedate(dst));
 }
 
+namespace
+{
+    void DetachDeletedAssetReferences(
+        const Ref<ignite::Project> &project,
+        ignite::AssetManager *am,
+        uint64_t deletedHandle,
+        ignite::AssetType deletedType)
+    {
+        if (!project || !am || deletedHandle == 0)
+            return;
+
+        if (deletedType != ignite::AssetType::Material
+            && deletedType != ignite::AssetType::Texture
+            && deletedType != ignite::AssetType::Material2D)
+        {
+            return;
+        }
+
+        const std::string decimalNeedle = std::to_string(deletedHandle);
+        std::string rawNeedle(sizeof(uint64_t), '\0');
+        std::memcpy(rawNeedle.data(), &deletedHandle, sizeof(uint64_t));
+
+        auto findBoundedDecimal = [](const std::string &content, const std::string &needle) -> bool
+        {
+            size_t pos = 0;
+            while ((pos = content.find(needle, pos)) != std::string::npos)
+            {
+                const bool leftOk = (pos == 0) || !std::isdigit(static_cast<unsigned char>(content[pos - 1]));
+                const size_t end = pos + needle.size();
+                const bool rightOk = (end >= content.size()) || !std::isdigit(static_cast<unsigned char>(content[end]));
+                if (leftOk && rightOk)
+                    return true;
+                pos += 1;
+            }
+            return false;
+        };
+
+        auto fileContainsNeedle = [&](const std::filesystem::path &fullPath, bool isBinary) -> bool
+        {
+            std::error_code ec;
+            if (!std::filesystem::exists(fullPath, ec) || ec || !std::filesystem::is_regular_file(fullPath, ec))
+                return false;
+            const uintmax_t maxBytes = isBinary ? (64ull * 1024ull * 1024ull) : (32ull * 1024ull * 1024ull);
+            const uintmax_t fileSize = std::filesystem::file_size(fullPath, ec);
+            if (ec || fileSize == 0 || fileSize > maxBytes)
+                return false;
+            std::ifstream in(fullPath, std::ios::binary);
+            if (!in)
+                return false;
+            std::string buf;
+            buf.resize(static_cast<size_t>(fileSize));
+            in.read(buf.data(), static_cast<std::streamsize>(fileSize));
+            if (in.gcount() <= 0)
+                return false;
+            buf.resize(static_cast<size_t>(in.gcount()));
+            return isBinary ? (buf.find(rawNeedle) != std::string::npos) : findBoundedDecimal(buf, decimalNeedle);
+        };
+
+        auto saveAndNotify = [&](const Ref<ignite::Asset> &asset, ignite::AssetHandle h, const std::filesystem::path &fullPath)
+        {
+            am->SuppressWatchPath(fullPath, 1500);
+            const bool saved = asset->Serialize(fullPath);
+            if (saved)
+            {
+                asset->SetDirtyFlag(false);
+                asset->NotifyChange();
+            }
+            ignite::ThumbnailGenerator::Get().InvalidateThumbnail(project.get(), h, fullPath);
+            if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+            {
+                s_EmbeddedApp->GetEditorHostLayer()->NotifyAssetExternallyModified(static_cast<uint64_t>(h), saved);
+            }
+        };
+
+        const ignite::AssetRegistrySnapshotData snapshot = am->GetAssetRegistrySnapshot();
+        if (deletedType == ignite::AssetType::Material)
+        {
+            for (const auto &entry : snapshot.entries)
+            {
+                const uint64_t entryH = static_cast<uint64_t>(entry.handle);
+                if (entryH == 0 || entryH == deletedHandle)
+                    continue;
+                if (entry.type != ignite::AssetType::StaticMesh && entry.type != ignite::AssetType::SkeletalMesh)
+                    continue;
+
+                const std::filesystem::path fullPath = project->GetProjectFilepath(entry.filepath);
+                Ref<ignite::Asset> asset = am->TryGetAsset(entry.handle);
+                if (!asset && !fileContainsNeedle(fullPath, /*isBinary=*/true))
+                    continue;
+                if (!asset)
+                {
+                    am->LoadAssetImmediate(entry.handle);
+                    asset = am->TryGetAsset(entry.handle);
+                }
+                if (!asset)
+                    continue;
+
+                bool modified = false;
+                if (entry.type == ignite::AssetType::StaticMesh)
+                {
+                    if (auto sm = asset->As<ignite::StaticMesh>())
+                    {
+                        for (auto &inst : sm->GetMeshInstances())
+                        {
+                            if (inst && static_cast<uint64_t>(inst->GetMaterialAssetHandle()) == deletedHandle)
+                            {
+                                inst->SetMaterial(ignite::AssetHandle(0));
+                                modified = true;
+                            }
+                        }
+                    }
+                }
+                else if (entry.type == ignite::AssetType::SkeletalMesh)
+                {
+                    if (auto sk = asset->As<ignite::SkeletalMesh>())
+                    {
+                        for (auto &inst : sk->GetMeshInstances())
+                        {
+                            if (inst && static_cast<uint64_t>(inst->GetMaterialAssetHandle()) == deletedHandle)
+                            {
+                                inst->SetMaterial(ignite::AssetHandle(0));
+                                modified = true;
+                            }
+                        }
+                    }
+                }
+                if (modified)
+                {
+                    saveAndNotify(asset, entry.handle, fullPath);
+                }
+            }
+
+            if (Ref<ignite::Scene> scene = helper::GetActiveScene())
+            {
+                if (scene->registry)
+                {
+                    auto &reg = *scene->registry;
+                    for (auto e : reg.view<ignite::StaticMeshComponent>())
+                    {
+                        auto &c = reg.get<ignite::StaticMeshComponent>(e);
+                        for (auto &mh : c.materialOverrides)
+                            if (static_cast<uint64_t>(mh) == deletedHandle) mh = ignite::AssetHandle(0);
+                    }
+                    for (auto e : reg.view<ignite::SkeletalMeshComponent>())
+                    {
+                        auto &c = reg.get<ignite::SkeletalMeshComponent>(e);
+                        for (auto &mh : c.materialOverrides)
+                            if (static_cast<uint64_t>(mh) == deletedHandle) mh = ignite::AssetHandle(0);
+                    }
+                    for (auto e : reg.view<ignite::TerrainComponent>())
+                    {
+                        auto &c = reg.get<ignite::TerrainComponent>(e);
+                        if (static_cast<uint64_t>(c.materialHandle) == deletedHandle)
+                            c.materialHandle = ignite::AssetHandle(0);
+                    }
+                }
+            }
+        }
+        else if (deletedType == ignite::AssetType::Texture)
+        {
+            for (const auto &entry : snapshot.entries)
+            {
+                const uint64_t entryH = static_cast<uint64_t>(entry.handle);
+                if (entryH == 0 || entryH == deletedHandle)
+                    continue;
+                if (entry.type != ignite::AssetType::Material && entry.type != ignite::AssetType::Material2D)
+                    continue;
+
+                const std::filesystem::path fullPath = project->GetProjectFilepath(entry.filepath);
+                Ref<ignite::Asset> asset = am->TryGetAsset(entry.handle);
+                if (!asset && !fileContainsNeedle(fullPath, /*isBinary=*/false))
+                    continue;
+                if (!asset)
+                {
+                    am->LoadAssetImmediate(entry.handle);
+                    asset = am->TryGetAsset(entry.handle);
+                }
+                if (!asset)
+                    continue;
+
+                bool modified = false;
+                if (entry.type == ignite::AssetType::Material)
+                {
+                    if (auto mat = asset->As<ignite::Material>())
+                    {
+                        auto clearTex = [&](ignite::AssetHandle &slot)
+                        {
+                            if (static_cast<uint64_t>(slot) == deletedHandle)
+                            {
+                                slot = ignite::AssetHandle(0);
+                                modified = true;
+                            }
+                        };
+                        clearTex(mat->baseColorTextureHandle);
+                        clearTex(mat->normalTextureHandle);
+                        clearTex(mat->metallicTextureHandle);
+                        clearTex(mat->roughnessTextureHandle);
+                        clearTex(mat->occlusionTextureHandle);
+                        clearTex(mat->emissiveTextureHandle);
+                        if (modified) mat->InvalidateBindingSet();
+                    }
+                }
+                else if (entry.type == ignite::AssetType::Material2D)
+                {
+                    if (auto m2d = asset->As<ignite::Material2D>())
+                    {
+                        if (static_cast<uint64_t>(m2d->textureHandle) == deletedHandle)
+                        {
+                            m2d->textureHandle = ignite::AssetHandle(0);
+                            modified = true;
+                        }
+                    }
+                }
+                if (modified)
+                {
+                    saveAndNotify(asset, entry.handle, fullPath);
+                }
+            }
+
+            if (Ref<ignite::Scene> scene = helper::GetActiveScene())
+            {
+                if (scene->registry)
+                {
+                    auto &reg = *scene->registry;
+                    for (auto e : reg.view<ignite::Sprite2DComponent>())
+                    {
+                        auto &c = reg.get<ignite::Sprite2DComponent>(e);
+                        if (static_cast<uint64_t>(c.handle) == deletedHandle) c.handle = ignite::AssetHandle(0);
+                    }
+                    for (auto e : reg.view<ignite::WorldEnvironment>())
+                    {
+                        auto &c = reg.get<ignite::WorldEnvironment>(e);
+                        if (static_cast<uint64_t>(c.hdrHandle) == deletedHandle) c.hdrHandle = ignite::AssetHandle(0);
+                    }
+                }
+            }
+        }
+        else if (deletedType == ignite::AssetType::Material2D)
+        {
+            if (Ref<ignite::Scene> scene = helper::GetActiveScene())
+            {
+                if (scene->registry)
+                {
+                    auto &reg = *scene->registry;
+                    for (auto e : reg.view<ignite::Sprite2DComponent>())
+                    {
+                        auto &c = reg.get<ignite::Sprite2DComponent>(e);
+                        if (static_cast<uint64_t>(c.materialHandle) == deletedHandle) c.materialHandle = ignite::AssetHandle(0);
+                    }
+                    for (auto e : reg.view<ignite::TextComponent>())
+                    {
+                        auto &c = reg.get<ignite::TextComponent>(e);
+                        if (static_cast<uint64_t>(c.material2dHandle) == deletedHandle) c.material2dHandle = ignite::AssetHandle(0);
+                    }
+                }
+            }
+        }
+    }
+}
+
 IGN_API bool Ignite_Asset_Delete(uint64_t handle)
 {
     Ref<ignite::Project> project = ignite::Project::GetActive();
@@ -4318,6 +4578,7 @@ IGN_API bool Ignite_Asset_Delete(uint64_t handle)
 
     const auto meta = am->GetMetaData(ignite::AssetHandle(handle));
     const std::filesystem::path fullPath = project->GetProjectFilepath(meta.filepath);
+    DetachDeletedAssetReferences(project, am, handle, meta.type);
     am->RemoveAsset(ignite::AssetHandle(handle));
 
     std::error_code ec;
@@ -4326,6 +4587,8 @@ IGN_API bool Ignite_Asset_Delete(uint64_t handle)
     const std::filesystem::path metaFile = fullPath.string() + ".meta";
     if (std::filesystem::exists(metaFile, ec))
         std::filesystem::remove(metaFile, ec);
+    project->SerializeAssetRegistry();
+    ignite::EditorHostLayer::BumpSceneRevision();
     return true;
 }
 
@@ -4400,6 +4663,767 @@ IGN_API bool Ignite_Asset_Reimport(uint64_t handle)
         return false;
     am->ReloadAssetAsync(ignite::AssetHandle(handle));
     return true;
+}
+
+namespace
+{
+    bool BatchJsonValuesEqual(const Json &a, const Json &b)
+    {
+        if (a.type() != b.type())
+        {
+            if (a.is_number() && b.is_number())
+                return std::abs(a.get<double>() - b.get<double>()) <= 1e-4;
+            return false;
+        }
+        if (a.is_number_float())
+        {
+            return std::abs(a.get<double>() - b.get<double>()) <= 1e-4;
+        }
+        if (a.is_array())
+        {
+            if (a.size() != b.size())
+                return false;
+            for (size_t i = 0; i < a.size(); ++i)
+            {
+                if (!BatchJsonValuesEqual(a[i], b[i]))
+                    return false;
+            }
+            return true;
+        }
+        return a == b;
+    }
+
+    Ref<ignite::Asset> LoadAssetForBatch(ignite::AssetManager *am, ignite::AssetHandle handle)
+    {
+        if (!am || handle == ignite::AssetHandle(0))
+            return nullptr;
+        Ref<ignite::Asset> asset = am->TryGetAsset(handle);
+        if (!asset)
+        {
+            am->LoadAssetImmediate(handle);
+            asset = am->TryGetAsset(handle);
+        }
+        return asset;
+    }
+
+    Json BuildBatchAssetProps(const Ref<ignite::Asset> &asset, ignite::AssetType type)
+    {
+        Json out = Json::object();
+        if (!asset)
+            return out;
+
+        switch (type)
+        {
+        case ignite::AssetType::Material:
+        {
+            if (auto mat = asset->As<ignite::Material>())
+            {
+                const auto &g = mat->gpuData;
+                out["materialType"] = static_cast<int>(mat->GetType());
+                out["cullMode"] = static_cast<int>(mat->GetCullMode());
+                out["baseColor"] = { g.baseColorFactor.x, g.baseColorFactor.y, g.baseColorFactor.z, g.baseColorFactor.w };
+                out["emissiveColor"] = { g.emissiveFactor.x, g.emissiveFactor.y, g.emissiveFactor.z, g.emissiveFactor.w };
+                out["metallic"] = g.metallicFactor;
+                out["roughness"] = g.roughnessFactor;
+                out["occlusionStrength"] = g.occlusionStrength;
+                out["metallicChannel"] = g.metallicChannel;
+                out["roughnessChannel"] = g.roughnessChannel;
+                out["tiling"] = { g.tilingFactor.x, g.tilingFactor.y };
+                out["baseWeight"] = g.baseWeight;
+                out["specularWeight"] = g.specularWeight;
+                out["specularIOR"] = g.specularIOR;
+                out["specularAnisotropy"] = g.specularAnisotropy;
+                out["coatWeight"] = g.coatWeight;
+                out["coatRoughness"] = g.coatRoughness;
+                out["coatIOR"] = g.coatIOR;
+                out["coatColor"] = { g.coatColor.x, g.coatColor.y, g.coatColor.z, g.coatColor.w };
+                out["subsurfaceWeight"] = g.subsurfaceWeight;
+                out["subsurfaceScale"] = g.subsurfaceScale;
+                out["subsurfaceColor"] = { g.subsurfaceColor.x, g.subsurfaceColor.y, g.subsurfaceColor.z, g.subsurfaceColor.w };
+                out["transmissionWeight"] = g.transmissionWeight;
+                out["transmissionDepth"] = g.transmissionDepth;
+                out["fuzzWeight"] = g.fuzzWeight;
+                out["fuzzRoughness"] = g.fuzzRoughness;
+                out["fuzzColor"] = { g.fuzzColor.x, g.fuzzColor.y, g.fuzzColor.z, g.fuzzColor.w };
+                out["emissionLuminance"] = g.emissionLuminance;
+                out["alphaCutoff"] = g.alphaCutoff;
+                out["normalScale"] = g.normalScale;
+                out["baseColorTexture"] = static_cast<uint64_t>(mat->baseColorTextureHandle);
+                out["normalTexture"] = static_cast<uint64_t>(mat->normalTextureHandle);
+                out["metallicTexture"] = static_cast<uint64_t>(mat->metallicTextureHandle);
+                out["roughnessTexture"] = static_cast<uint64_t>(mat->roughnessTextureHandle);
+                out["occlusionTexture"] = static_cast<uint64_t>(mat->occlusionTextureHandle);
+                out["emissiveTexture"] = static_cast<uint64_t>(mat->emissiveTextureHandle);
+            }
+            break;
+        }
+        case ignite::AssetType::Material2D:
+        {
+            if (auto m = asset->As<ignite::Material2D>())
+            {
+                out["material2DType"] = static_cast<int>(m->data.type);
+                out["textureHandle"] = static_cast<uint64_t>(m->textureHandle);
+                out["baseColor"] = { m->data.baseColor.x, m->data.baseColor.y, m->data.baseColor.z, m->data.baseColor.w };
+                out["additiveColor"] = { m->data.additiveColor.x, m->data.additiveColor.y, m->data.additiveColor.z, m->data.additiveColor.w };
+                out["tilingFactor"] = { m->data.tilingFactor.x, m->data.tilingFactor.y };
+                out["flipX"] = m->data.flipX;
+                out["flipY"] = m->data.flipY;
+            }
+            break;
+        }
+        case ignite::AssetType::StaticMesh:
+        {
+            if (auto sm = asset->As<ignite::StaticMesh>())
+            {
+                const auto &insts = sm->GetMeshInstances();
+                uint64_t commonMat = 0;
+                if (!insts.empty() && insts[0])
+                {
+                    commonMat = static_cast<uint64_t>(insts[0]->GetMaterialAssetHandle());
+                    for (size_t i = 1; i < insts.size(); ++i)
+                    {
+                        if (!insts[i] || static_cast<uint64_t>(insts[i]->GetMaterialAssetHandle()) != commonMat)
+                        {
+                            commonMat = 0;
+                            break;
+                        }
+                    }
+                }
+                out["allSubmeshMaterial"] = commonMat;
+                out["autoGenerate"] = sm->GetLODSettings().autoGenerateLODs;
+                out["lodCount"] = sm->GetLODSettings().lodCount;
+                out["lodBias"] = sm->GetLODSettings().lodBias;
+            }
+            break;
+        }
+        case ignite::AssetType::SkeletalMesh:
+        {
+            if (auto sk = asset->As<ignite::SkeletalMesh>())
+            {
+                const auto &insts = sk->GetMeshInstances();
+                uint64_t commonMat = 0;
+                if (!insts.empty() && insts[0])
+                {
+                    commonMat = static_cast<uint64_t>(insts[0]->GetMaterialAssetHandle());
+                    for (size_t i = 1; i < insts.size(); ++i)
+                    {
+                        if (!insts[i] || static_cast<uint64_t>(insts[i]->GetMaterialAssetHandle()) != commonMat)
+                        {
+                            commonMat = 0;
+                            break;
+                        }
+                    }
+                }
+                out["allSubmeshMaterial"] = commonMat;
+                out["skeletonHandle"] = static_cast<uint64_t>(sk->GetSkeletonHandle());
+                out["animatorControllerHandle"] = static_cast<uint64_t>(sk->GetAnimatorHandle());
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        return out;
+    }
+
+    const char *BatchAssetTypeName(ignite::AssetType type)
+    {
+        switch (type)
+        {
+        case ignite::AssetType::Material: return "Material";
+        case ignite::AssetType::Material2D: return "Material2D";
+        case ignite::AssetType::StaticMesh: return "StaticMesh";
+        case ignite::AssetType::SkeletalMesh: return "SkeletalMesh";
+        default: return "Unsupported";
+        }
+    }
+}
+
+IGN_API const char *Ignite_Asset_GetBatchPropertiesJson(const uint64_t *handles, int count)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || !handles || count <= 0)
+    {
+        s_JsonResultBuffer = R"({"assetType":"Empty","count":0,"validCount":0,"assets":[],"common":{},"mixed":[],"sample":{}})";
+        return s_JsonResultBuffer.c_str();
+    }
+
+    Json assetsArr = Json::array();
+    std::vector<Json> perAssetProps;
+    ignite::AssetType firstType = ignite::AssetType::Invalid;
+    bool hasType = false;
+    bool mixedTypes = false;
+    int validCount = 0;
+
+    for (int i = 0; i < count; ++i)
+    {
+        const uint64_t raw = handles[i];
+        if (raw == 0)
+            continue;
+        const ignite::AssetHandle h(raw);
+        const ignite::AssetMetaData meta = am->GetMetaData(h);
+        if (meta.filepath.empty() || meta.type == ignite::AssetType::Invalid)
+            continue;
+
+        Ref<ignite::Asset> asset = LoadAssetForBatch(am, h);
+        if (!asset)
+            continue;
+
+        assetsArr.push_back({
+            { "handle", raw },
+            { "name", meta.filepath.filename().string() },
+            { "path", meta.filepath.generic_string() },
+            { "type", BatchAssetTypeName(meta.type) }
+        });
+
+        ++validCount;
+        if (!hasType)
+        {
+            firstType = meta.type;
+            hasType = true;
+        }
+        else if (meta.type != firstType)
+        {
+            mixedTypes = true;
+        }
+
+        if (!mixedTypes)
+        {
+            Json props = BuildBatchAssetProps(asset, meta.type);
+            if (!props.empty())
+                perAssetProps.push_back(std::move(props));
+        }
+    }
+
+    Json result = Json::object();
+    result["count"] = count;
+    result["validCount"] = validCount;
+    result["assets"] = assetsArr;
+
+    if (!hasType)
+    {
+        result["assetType"] = "Empty";
+        result["common"] = Json::object();
+        result["mixed"] = Json::array();
+        result["sample"] = Json::object();
+    }
+    else if (mixedTypes)
+    {
+        result["assetType"] = "Mixed";
+        result["common"] = Json::object();
+        result["mixed"] = Json::array();
+        result["sample"] = Json::object();
+    }
+    else
+    {
+        result["assetType"] = BatchAssetTypeName(firstType);
+        Json common = Json::object();
+        Json mixed = Json::array();
+        Json sample = perAssetProps.empty() ? Json::object() : perAssetProps[0];
+
+        if (!perAssetProps.empty())
+        {
+            for (auto &[key, val] : perAssetProps[0].items())
+            {
+                bool allEqual = true;
+                for (size_t i = 1; i < perAssetProps.size(); ++i)
+                {
+                    if (!perAssetProps[i].contains(key) || !BatchJsonValuesEqual(val, perAssetProps[i][key]))
+                    {
+                        allEqual = false;
+                        break;
+                    }
+                }
+                if (allEqual)
+                    common[key] = val;
+                else
+                    mixed.push_back(key);
+            }
+        }
+
+        result["common"] = common;
+        result["mixed"] = mixed;
+        result["sample"] = sample;
+    }
+
+    s_JsonResultBuffer = result.dump();
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API int Ignite_Asset_BatchPatchAndSave(const uint64_t *handles, int count, const char *patchJson, bool saveToDisk)
+{
+    ClearLastError();
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || !handles || count <= 0 || !patchJson || !*patchJson)
+        return 0;
+
+    Json j;
+    try
+    {
+        j = Json::parse(patchJson);
+    }
+    catch (...)
+    {
+        SetLastError("Invalid batch patch JSON.");
+        return 0;
+    }
+    if (!j.is_object())
+        return 0;
+
+    auto readV2 = [&j](const char *key, glm::vec2 &dst, bool &mutated)
+    {
+        if (j.contains(key) && j[key].is_array() && j[key].size() >= 2)
+        {
+            dst.x = j[key][0].get<float>();
+            dst.y = j[key][1].get<float>();
+            mutated = true;
+        }
+    };
+    auto readV4 = [&j](const char *key, glm::vec4 &dst, bool &mutated)
+    {
+        if (j.contains(key) && j[key].is_array() && j[key].size() >= 4)
+        {
+            dst.x = j[key][0].get<float>();
+            dst.y = j[key][1].get<float>();
+            dst.z = j[key][2].get<float>();
+            dst.w = j[key][3].get<float>();
+            mutated = true;
+        }
+    };
+
+    int updated = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        const uint64_t raw = handles[i];
+        if (raw == 0)
+            continue;
+        const ignite::AssetHandle h(raw);
+        const ignite::AssetMetaData meta = am->GetMetaData(h);
+        if (meta.filepath.empty() || meta.type == ignite::AssetType::Invalid)
+            continue;
+
+        Ref<ignite::Asset> asset = LoadAssetForBatch(am, h);
+        if (!asset)
+            continue;
+
+        bool mutated = false;
+        switch (meta.type)
+        {
+        case ignite::AssetType::Material:
+        {
+            if (auto mat = asset->As<ignite::Material>())
+            {
+                auto &g = mat->gpuData;
+                if (j.contains("materialType")) { mat->SetType(static_cast<ignite::MaterialType>(j["materialType"].get<int>())); mutated = true; }
+                if (j.contains("cullMode")) { mat->SetCullMode(static_cast<nri::CullMode>(j["cullMode"].get<int>())); mutated = true; }
+                readV4("baseColor", g.baseColorFactor, mutated);
+                readV4("emissiveColor", g.emissiveFactor, mutated);
+                readV4("coatColor", g.coatColor, mutated);
+                readV4("subsurfaceColor", g.subsurfaceColor, mutated);
+                readV4("fuzzColor", g.fuzzColor, mutated);
+                readV2("tiling", g.tilingFactor, mutated);
+                if (j.contains("metallic")) { g.metallicFactor = j["metallic"].get<float>(); mutated = true; }
+                if (j.contains("roughness")) { g.roughnessFactor = j["roughness"].get<float>(); mutated = true; }
+                if (j.contains("occlusionStrength")) { g.occlusionStrength = j["occlusionStrength"].get<float>(); mutated = true; }
+                if (j.contains("metallicChannel")) { g.metallicChannel = j["metallicChannel"].get<int>(); mutated = true; }
+                if (j.contains("roughnessChannel")) { g.roughnessChannel = j["roughnessChannel"].get<int>(); mutated = true; }
+                if (j.contains("baseWeight")) { g.baseWeight = j["baseWeight"].get<float>(); mutated = true; }
+                if (j.contains("specularWeight")) { g.specularWeight = j["specularWeight"].get<float>(); mutated = true; }
+                if (j.contains("specularIOR")) { g.specularIOR = j["specularIOR"].get<float>(); mutated = true; }
+                if (j.contains("specularAnisotropy")) { g.specularAnisotropy = j["specularAnisotropy"].get<float>(); mutated = true; }
+                if (j.contains("coatWeight")) { g.coatWeight = j["coatWeight"].get<float>(); mutated = true; }
+                if (j.contains("coatRoughness")) { g.coatRoughness = j["coatRoughness"].get<float>(); mutated = true; }
+                if (j.contains("coatIOR")) { g.coatIOR = j["coatIOR"].get<float>(); mutated = true; }
+                if (j.contains("subsurfaceWeight")) { g.subsurfaceWeight = j["subsurfaceWeight"].get<float>(); mutated = true; }
+                if (j.contains("subsurfaceScale")) { g.subsurfaceScale = j["subsurfaceScale"].get<float>(); mutated = true; }
+                if (j.contains("transmissionWeight")) { g.transmissionWeight = j["transmissionWeight"].get<float>(); mutated = true; }
+                if (j.contains("transmissionDepth")) { g.transmissionDepth = j["transmissionDepth"].get<float>(); mutated = true; }
+                if (j.contains("fuzzWeight")) { g.fuzzWeight = j["fuzzWeight"].get<float>(); mutated = true; }
+                if (j.contains("fuzzRoughness")) { g.fuzzRoughness = j["fuzzRoughness"].get<float>(); mutated = true; }
+                if (j.contains("emissionLuminance")) { g.emissionLuminance = j["emissionLuminance"].get<float>(); mutated = true; }
+                if (j.contains("alphaCutoff")) { g.alphaCutoff = j["alphaCutoff"].get<float>(); mutated = true; }
+                if (j.contains("normalScale")) { g.normalScale = j["normalScale"].get<float>(); mutated = true; }
+                if (j.contains("baseColorTexture")) { mat->baseColorTextureHandle = ignite::AssetHandle(j["baseColorTexture"].get<uint64_t>()); mutated = true; }
+                if (j.contains("normalTexture")) { mat->normalTextureHandle = ignite::AssetHandle(j["normalTexture"].get<uint64_t>()); mutated = true; }
+                if (j.contains("metallicTexture")) { mat->metallicTextureHandle = ignite::AssetHandle(j["metallicTexture"].get<uint64_t>()); mutated = true; }
+                if (j.contains("roughnessTexture")) { mat->roughnessTextureHandle = ignite::AssetHandle(j["roughnessTexture"].get<uint64_t>()); mutated = true; }
+                if (j.contains("occlusionTexture")) { mat->occlusionTextureHandle = ignite::AssetHandle(j["occlusionTexture"].get<uint64_t>()); mutated = true; }
+                if (j.contains("emissiveTexture")) { mat->emissiveTextureHandle = ignite::AssetHandle(j["emissiveTexture"].get<uint64_t>()); mutated = true; }
+                if (mutated)
+                    mat->InvalidateBindingSet();
+            }
+            break;
+        }
+        case ignite::AssetType::Material2D:
+        {
+            if (auto m = asset->As<ignite::Material2D>())
+            {
+                if (j.contains("material2DType")) { m->data.type = static_cast<ignite::Material2DType>(j["material2DType"].get<int>()); mutated = true; }
+                if (j.contains("textureHandle")) { m->textureHandle = ignite::AssetHandle(j["textureHandle"].get<uint64_t>()); mutated = true; }
+                readV4("baseColor", m->data.baseColor, mutated);
+                readV4("additiveColor", m->data.additiveColor, mutated);
+                readV2("tilingFactor", m->data.tilingFactor, mutated);
+                if (j.contains("flipX")) { m->data.flipX = j["flipX"].get<bool>(); mutated = true; }
+                if (j.contains("flipY")) { m->data.flipY = j["flipY"].get<bool>(); mutated = true; }
+            }
+            break;
+        }
+        case ignite::AssetType::StaticMesh:
+        {
+            if (auto sm = asset->As<ignite::StaticMesh>())
+            {
+                if (j.contains("allSubmeshMaterial"))
+                {
+                    const ignite::AssetHandle matH(j["allSubmeshMaterial"].get<uint64_t>());
+                    for (auto &inst : sm->GetMeshInstances())
+                    {
+                        if (inst) inst->SetMaterial(matH);
+                    }
+                    mutated = true;
+                }
+                if (j.contains("autoGenerate")) { sm->GetLODSettings().autoGenerateLODs = j["autoGenerate"].get<bool>(); mutated = true; }
+                if (j.contains("lodCount")) { sm->GetLODSettings().lodCount = std::clamp(j["lodCount"].get<uint32_t>(), 1u, 8u); mutated = true; }
+                if (j.contains("lodBias")) { sm->GetLODSettings().lodBias = j["lodBias"].get<float>(); mutated = true; }
+            }
+            break;
+        }
+        case ignite::AssetType::SkeletalMesh:
+        {
+            if (auto sk = asset->As<ignite::SkeletalMesh>())
+            {
+                if (j.contains("allSubmeshMaterial"))
+                {
+                    const ignite::AssetHandle matH(j["allSubmeshMaterial"].get<uint64_t>());
+                    for (auto &inst : sk->GetMeshInstances())
+                    {
+                        if (inst) inst->SetMaterial(matH);
+                    }
+                    mutated = true;
+                }
+                if (j.contains("skeletonHandle"))
+                {
+                    sk->SetSkeleton(ignite::AssetHandle(j["skeletonHandle"].get<uint64_t>()));
+                    mutated = true;
+                }
+                if (j.contains("animatorControllerHandle"))
+                {
+                    sk->SetAnimator(ignite::AssetHandle(j["animatorControllerHandle"].get<uint64_t>()));
+                    mutated = true;
+                }
+            }
+            break;
+        }
+        default:
+            break;
+        }
+
+        const bool forceSave = saveToDisk && j.empty();
+        if (!mutated && !forceSave)
+            continue;
+
+        const std::filesystem::path fullPath = project->GetProjectFilepath(meta.filepath);
+        bool saved = false;
+        if (saveToDisk)
+        {
+            am->SuppressWatchPath(fullPath, 1500);
+            saved = asset->Serialize(fullPath);
+            if (saved)
+            {
+                asset->SetDirtyFlag(false);
+                asset->NotifyChange();
+            }
+        }
+        else
+        {
+            asset->SetDirtyFlag(true);
+        }
+
+        ignite::ThumbnailGenerator::Get().InvalidateThumbnail(project.get(), h, fullPath);
+        if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        {
+            s_EmbeddedApp->GetEditorHostLayer()->NotifyAssetExternallyModified(raw, saved);
+        }
+        ++updated;
+    }
+
+    if (updated > 0)
+    {
+        ignite::EditorHostLayer::BumpSceneRevision();
+    }
+    return updated;
+}
+
+IGN_API const char *Ignite_Asset_FindReferencesJson(const uint64_t *handles, int count)
+{
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || !handles || count <= 0)
+    {
+        s_JsonResultBuffer = R"({"totalReferences":0,"items":[]})";
+        return s_JsonResultBuffer.c_str();
+    }
+
+    struct TargetInfo
+    {
+        uint64_t handle = 0;
+        std::string decimal;
+        std::string rawBytes;
+        std::string name;
+        std::string path;
+    };
+
+    struct RefEntry
+    {
+        uint64_t handle = 0;
+        std::string name;
+        std::string path;
+        std::string type;
+    };
+
+    std::unordered_set<uint64_t> targetSet;
+    std::vector<TargetInfo> targets;
+    targets.reserve(static_cast<size_t>(count));
+
+    for (int i = 0; i < count; ++i)
+    {
+        const uint64_t raw = handles[i];
+        if (raw == 0 || !targetSet.insert(raw).second)
+            continue;
+        const ignite::AssetMetaData meta = am->GetMetaData(ignite::AssetHandle(raw));
+        TargetInfo info;
+        info.handle = raw;
+        info.decimal = std::to_string(raw);
+        info.rawBytes.resize(sizeof(uint64_t));
+        std::memcpy(info.rawBytes.data(), &raw, sizeof(uint64_t));
+        info.path = meta.filepath.generic_string();
+        info.name = meta.filepath.filename().string();
+        if (info.name.empty())
+            info.name = info.decimal;
+        targets.push_back(std::move(info));
+    }
+
+    if (targets.empty())
+    {
+        s_JsonResultBuffer = R"({"totalReferences":0,"items":[]})";
+        return s_JsonResultBuffer.c_str();
+    }
+
+    std::unordered_map<uint64_t, std::vector<RefEntry>> refMap;
+    std::unordered_set<std::string> seenPairs;
+    auto addRef = [&](uint64_t targetH, const RefEntry &ref, const std::string &dedupKey)
+    {
+        std::string pairKey = std::to_string(targetH) + "|" + dedupKey;
+        if (seenPairs.insert(std::move(pairKey)).second)
+        {
+            refMap[targetH].push_back(ref);
+        }
+    };
+
+    auto toLower = [](std::string s)
+    {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        return s;
+    };
+
+    auto isTextAssetExt = [](const std::string &ext)
+    {
+        return ext == ".ixscene" || ext == ".ixprefab" || ext == ".ixmat" || ext == ".ixmat2d"
+            || ext == ".ac" || ext == ".ac2d" || ext == ".bsp" || ext == ".mtg"
+            || ext == ".ixloco" || ext == ".ixenv" || ext == ".ixsp" || ext == ".anim2d"
+            || ext == ".ixso" || ext == ".wdgt" || ext == ".ixworld" || ext == ".ter";
+    };
+
+    auto isBinaryAssetExt = [](const std::string &ext)
+    {
+        return ext == ".mesh" || ext == ".skmesh" || ext == ".ixanim" || ext == ".ixskel";
+    };
+
+    auto findBoundedDecimal = [](const std::string &content, const std::string &needle) -> bool
+    {
+        size_t pos = 0;
+        while ((pos = content.find(needle, pos)) != std::string::npos)
+        {
+            const bool leftOk = (pos == 0) || !std::isdigit(static_cast<unsigned char>(content[pos - 1]));
+            const size_t end = pos + needle.size();
+            const bool rightOk = (end >= content.size()) || !std::isdigit(static_cast<unsigned char>(content[end]));
+            if (leftOk && rightOk)
+                return true;
+            pos += 1;
+        }
+        return false;
+    };
+
+    auto assetTypeLabel = [](ignite::AssetType t) -> std::string
+    {
+        const uint32_t idx = static_cast<uint32_t>(t);
+        if (idx < std::size(ignite::kAssetTypeNames))
+            return std::string(ignite::kAssetTypeNames[idx]);
+        return "Asset";
+    };
+
+    // 1. Scan registered project assets on disk
+    const ignite::AssetRegistrySnapshotData snapshot = am->GetAssetRegistrySnapshot();
+    for (const auto &entry : snapshot.entries)
+    {
+        const uint64_t entryH = static_cast<uint64_t>(entry.handle);
+        if (entryH == 0 || targetSet.contains(entryH))
+            continue;
+
+        const std::filesystem::path relPath(entry.filepath);
+        const std::string ext = toLower(relPath.extension().string());
+        const bool scanText = isTextAssetExt(ext);
+        const bool scanBin = isBinaryAssetExt(ext);
+        if (!scanText && !scanBin)
+            continue;
+
+        const std::filesystem::path fullPath = project->GetProjectFilepath(relPath);
+        std::error_code ec;
+        if (!std::filesystem::exists(fullPath, ec) || ec || !std::filesystem::is_regular_file(fullPath, ec))
+            continue;
+
+        const uintmax_t maxBytes = scanText ? (32ull * 1024ull * 1024ull) : (64ull * 1024ull * 1024ull);
+        const uintmax_t fileSize = std::filesystem::file_size(fullPath, ec);
+        if (ec || fileSize == 0 || fileSize > maxBytes)
+            continue;
+
+        std::ifstream in(fullPath, std::ios::binary);
+        if (!in)
+            continue;
+
+        std::string buf;
+        buf.resize(static_cast<size_t>(fileSize));
+        in.read(buf.data(), static_cast<std::streamsize>(fileSize));
+        if (in.gcount() <= 0)
+            continue;
+        buf.resize(static_cast<size_t>(in.gcount()));
+
+        const std::string relStr = relPath.generic_string();
+        const std::string nameStr = relPath.filename().string();
+        const std::string typeStr = assetTypeLabel(entry.type);
+
+        for (const auto &t : targets)
+        {
+            const bool matched = scanText
+                ? findBoundedDecimal(buf, t.decimal)
+                : (buf.find(t.rawBytes) != std::string::npos);
+            if (matched)
+            {
+                addRef(t.handle, { entryH, nameStr, relStr, typeStr }, relStr);
+            }
+        }
+    }
+
+    // 2. Scan currently active scene in memory for unsaved references
+    if (Ref<ignite::Scene> scene = helper::GetActiveScene())
+    {
+        if (scene->registry)
+        {
+        auto &reg = *scene->registry;
+        auto checkEntity = [&](entt::entity e, uint64_t h)
+        {
+            if (h == 0 || !targetSet.contains(h))
+                return;
+            std::string entName = "Entity";
+            if (auto *id = reg.try_get<ignite::IDComponent>(e))
+                entName = id->name;
+            const std::string label = "Active Scene (" + entName + ")";
+            addRef(h, { 0, label, "Active Scene", "Scene" }, label);
+        };
+
+        for (auto e : reg.view<ignite::StaticMeshComponent>())
+        {
+            const auto &c = reg.get<ignite::StaticMeshComponent>(e);
+            checkEntity(e, static_cast<uint64_t>(c.handle));
+            for (const auto &mh : c.materialOverrides)
+                checkEntity(e, static_cast<uint64_t>(mh));
+        }
+        for (auto e : reg.view<ignite::SkeletalMeshComponent>())
+        {
+            const auto &c = reg.get<ignite::SkeletalMeshComponent>(e);
+            checkEntity(e, static_cast<uint64_t>(c.handle));
+            checkEntity(e, static_cast<uint64_t>(c.runtimeAnimatorHandle));
+            for (const auto &mh : c.materialOverrides)
+                checkEntity(e, static_cast<uint64_t>(mh));
+        }
+        for (auto e : reg.view<ignite::Sprite2DComponent>())
+        {
+            const auto &c = reg.get<ignite::Sprite2DComponent>(e);
+            checkEntity(e, static_cast<uint64_t>(c.handle));
+            checkEntity(e, static_cast<uint64_t>(c.materialHandle));
+        }
+        for (auto e : reg.view<ignite::AudioSourceComponent>())
+        {
+            checkEntity(e, static_cast<uint64_t>(reg.get<ignite::AudioSourceComponent>(e).handle));
+        }
+        for (auto e : reg.view<ignite::WorldEnvironment>())
+        {
+            checkEntity(e, static_cast<uint64_t>(reg.get<ignite::WorldEnvironment>(e).hdrHandle));
+        }
+        for (auto e : reg.view<ignite::PrefabComponent>())
+        {
+            checkEntity(e, static_cast<uint64_t>(reg.get<ignite::PrefabComponent>(e).prefabHandle));
+        }
+        for (auto e : reg.view<ignite::WidgetComponent>())
+        {
+            checkEntity(e, static_cast<uint64_t>(reg.get<ignite::WidgetComponent>(e).widgetHandle));
+        }
+        for (auto e : reg.view<ignite::LuaScriptComponent>())
+        {
+            checkEntity(e, static_cast<uint64_t>(reg.get<ignite::LuaScriptComponent>(e).scriptHandle));
+        }
+        for (auto e : reg.view<ignite::TerrainComponent>())
+        {
+            const auto &c = reg.get<ignite::TerrainComponent>(e);
+            checkEntity(e, static_cast<uint64_t>(c.heightmapHandle));
+            checkEntity(e, static_cast<uint64_t>(c.materialHandle));
+        }
+        for (auto e : reg.view<ignite::TextComponent>())
+        {
+            const auto &c = reg.get<ignite::TextComponent>(e);
+            checkEntity(e, static_cast<uint64_t>(c.fontHandle));
+            checkEntity(e, static_cast<uint64_t>(c.material2dHandle));
+        }
+        for (auto e : reg.view<ignite::Animator2DComponent>())
+        {
+            checkEntity(e, static_cast<uint64_t>(reg.get<ignite::Animator2DComponent>(e).controllerHandle));
+        }
+        }
+    }
+
+    size_t totalReferences = 0;
+    Json items = Json::array();
+    for (const auto &t : targets)
+    {
+        auto it = refMap.find(t.handle);
+        if (it == refMap.end() || it->second.empty())
+            continue;
+        Json refArr = Json::array();
+        for (const auto &r : it->second)
+        {
+            refArr.push_back({
+                { "handle", r.handle },
+                { "name", r.name },
+                { "path", r.path },
+                { "type", r.type }
+            });
+            ++totalReferences;
+        }
+        items.push_back({
+            { "handle", t.handle },
+            { "name", t.name },
+            { "path", t.path },
+            { "referencedBy", refArr }
+        });
+    }
+
+    Json out = {
+        { "totalReferences", totalReferences },
+        { "items", items }
+    };
+    s_JsonResultBuffer = out.dump();
+    return s_JsonResultBuffer.c_str();
 }
 
 IGN_API bool Ignite_Asset_CreateFolder(const char *parentDir, const char *name)
@@ -4626,6 +5650,36 @@ IGN_API bool Ignite_Importer_ImportMesh(const char *sourcePath, const char *dest
     }
 }
 
+static std::shared_ptr<ignite::BatchImportSession> GetOrCreateBatchImportSession(uint64_t sessionId)
+{
+    if (sessionId == 0)
+        return nullptr;
+
+    static std::mutex s_BatchSessionsMutex;
+    static std::unordered_map<uint64_t, std::shared_ptr<ignite::BatchImportSession>> s_BatchSessions;
+    static std::deque<uint64_t> s_BatchSessionOrder;
+    constexpr size_t kMaxBatchSessions = 32;
+
+    std::lock_guard<std::mutex> lock(s_BatchSessionsMutex);
+    auto it = s_BatchSessions.find(sessionId);
+    if (it != s_BatchSessions.end())
+    {
+        return it->second;
+    }
+
+    while (s_BatchSessionOrder.size() >= kMaxBatchSessions)
+    {
+        const uint64_t oldestId = s_BatchSessionOrder.front();
+        s_BatchSessionOrder.pop_front();
+        s_BatchSessions.erase(oldestId);
+    }
+
+    auto session = std::make_shared<ignite::BatchImportSession>();
+    s_BatchSessions[sessionId] = session;
+    s_BatchSessionOrder.push_back(sessionId);
+    return session;
+}
+
 IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char *destDir, const char *optionsJson)
 {
     ClearLastError();
@@ -4669,6 +5723,9 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
     bool useExistingSkeletonForAnimations = false;
     bool forceRebuild = false;
     uint64_t existingSkeletonHandle = 0;
+    uint64_t batchSessionId = 0;
+    ignite::ImportCollisionPolicy batchMaterialCollision = ignite::ImportCollisionPolicy::ReuseExisting;
+    ignite::ImportCollisionPolicy existingMaterialCollision = ignite::ImportCollisionPolicy::CreateSeparate;
     if (optionsJson && *optionsJson)
     {
         try
@@ -4682,6 +5739,21 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
             if (j.contains("useExistingSkeletonForAnimations")) useExistingSkeletonForAnimations = j["useExistingSkeletonForAnimations"].get<bool>();
             if (j.contains("existingSkeletonHandle")) existingSkeletonHandle = j["existingSkeletonHandle"].get<uint64_t>();
             if (j.contains("forceRebuild")) forceRebuild = j["forceRebuild"].get<bool>();
+            if (j.contains("batchSessionId")) batchSessionId = j["batchSessionId"].get<uint64_t>();
+            if (j.contains("batchMaterialCollision") && j["batchMaterialCollision"].is_string())
+            {
+                const std::string p = j["batchMaterialCollision"].get<std::string>();
+                batchMaterialCollision = (p == "separate")
+                    ? ignite::ImportCollisionPolicy::CreateSeparate
+                    : ignite::ImportCollisionPolicy::ReuseExisting;
+            }
+            if (j.contains("existingMaterialCollision") && j["existingMaterialCollision"].is_string())
+            {
+                const std::string p = j["existingMaterialCollision"].get<std::string>();
+                existingMaterialCollision = (p == "reuse")
+                    ? ignite::ImportCollisionPolicy::ReuseExisting
+                    : ignite::ImportCollisionPolicy::CreateSeparate;
+            }
             if (j.contains("importScale")) opts.importScale = j["importScale"].get<float>();
             if (j.contains("importTranslation") && j["importTranslation"].is_array() && j["importTranslation"].size() >= 3)
             {
@@ -4724,8 +5796,9 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
         catch (...) {}
     }
 
+    std::shared_ptr<ignite::BatchImportSession> batchSession = GetOrCreateBatchImportSession(batchSessionId);
     const std::string jobLabel = std::string("Importing ") + src.filename().string() + "...";
-    ignite::AssetWorker::SubmitJob(jobLabel, [project, src, dstDir, opts, asSkeletal, trackSourceAsset, importMesh, importSkeleton, importAnimations, useExistingSkeletonForAnimations, forceRebuild, existingSkeletonHandle, jobLabel]()
+    ignite::AssetWorker::SubmitJob(jobLabel, [project, src, dstDir, opts, asSkeletal, trackSourceAsset, importMesh, importSkeleton, importAnimations, useExistingSkeletonForAnimations, forceRebuild, existingSkeletonHandle, batchSession, batchMaterialCollision, existingMaterialCollision, jobLabel]()
     {
         auto *workerAm = ignite::AssetManager::GetInstance();
         if (!workerAm || ignite::Project::GetActive() != project)
@@ -4753,6 +5826,9 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
             payload.forceRebuild = forceRebuild;
             payload.overwriteExisting = false;
             payload.trackSourceAsset = trackSourceAsset;
+            payload.batchSession = batchSession;
+            payload.batchMaterialCollision = batchMaterialCollision;
+            payload.existingMaterialCollision = existingMaterialCollision;
             ok = ignite::AssetImporter::ImportSkeletalMesh(ignite::AssetHandle(), sourceMeta, workerAm, payload) != nullptr || !importMesh;
         }
         else
@@ -4768,6 +5844,9 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
             payload.forceRebuild = forceRebuild;
             payload.overwriteExisting = false;
             payload.trackSourceAsset = trackSourceAsset;
+            payload.batchSession = batchSession;
+            payload.batchMaterialCollision = batchMaterialCollision;
+            payload.existingMaterialCollision = existingMaterialCollision;
             ok = ignite::AssetImporter::ImportStaticMesh(ignite::AssetHandle(), sourceMeta, workerAm, payload) != nullptr;
         }
 

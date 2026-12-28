@@ -28,6 +28,7 @@ pub enum PanelId {
     CodeEditor,
     RmlUiStudio,
     UiInspector,
+    BatchAssetEditor,
     AssetEditor(u64),
 }
 
@@ -52,6 +53,7 @@ impl PanelId {
             PanelId::CodeEditor => "Code Editor".to_string(),
             PanelId::RmlUiStudio => "UI Studio".to_string(),
             PanelId::UiInspector => "UI Inspector".to_string(),
+            PanelId::BatchAssetEditor => "Batch Asset Editor".to_string(),
             PanelId::AssetEditor(h) => format!("Asset {h:x}"),
         }
     }
@@ -74,13 +76,14 @@ impl PanelId {
             PanelId::CodeEditor => Icon::Code,
             PanelId::RmlUiStudio => Icon::LayoutGrid,
             PanelId::UiInspector => Icon::Layers,
+            PanelId::BatchAssetEditor => Icon::SlidersHorizontal,
             PanelId::AssetEditor(_) => Icon::SquarePen,
         }
     }
 
     /// Reports whether this panel is transient and should not persist in layouts.
     pub fn is_ephemeral(&self) -> bool {
-        matches!(self, PanelId::AssetEditor(_))
+        matches!(self, PanelId::AssetEditor(_) | PanelId::BatchAssetEditor)
     }
 
     /// Reports whether the user may close this panel.

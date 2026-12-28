@@ -163,6 +163,12 @@ namespace ignite
             Project *project,
             std::unordered_set<std::string> &reservedPaths)
         {
+            auto makeSessionKey = [](const std::filesystem::path &dir, const std::string &cleanName, const std::string &ext) -> std::string
+            {
+                return ToLowerAsciiCopy(dir.lexically_normal().generic_string() + "|" + cleanName + ext);
+            };
+
+            auto *reservedPtr = payload.batchSession ? &payload.batchSession->reservedLowerPaths : &reservedPaths;
             std::vector<std::array<AssetHandle, 5>> materialTextureHandles(meshScene.materials.size());
             std::unordered_map<Ref<Texture>, AssetHandle> serializedTextures;
 
@@ -193,12 +199,70 @@ namespace ignite
                     const bool writeEXR = texture->GetFormat() == nri::Format::RGBA32_SFLOAT;
                     const std::string textureExtension = writeEXR ? ".exr" : ".png";
                     const std::string cleanTexName = AssetImporter::SanitizeAssetName(name, "Texture");
+
+                    std::unique_lock<std::mutex> sessionLock;
+                    if (payload.batchSession)
+                    {
+                        sessionLock = std::unique_lock<std::mutex>(payload.batchSession->mutex);
+                    }
+
+                    const std::string sessionKey = makeSessionKey(outputRootDirectory, cleanTexName, textureExtension);
+                    if (!allowOverwrite)
+                    {
+                        if (payload.batchSession && payload.batchMaterialCollision == ImportCollisionPolicy::ReuseExisting)
+                        {
+                            auto it = payload.batchSession->textureHandles.find(sessionKey);
+                            if (it != payload.batchSession->textureHandles.end() && it->second != AssetHandle(0))
+                            {
+                                LOG_TRACE("[Asset Importer] Batch reusing texture '{}' handle {}", cleanTexName, static_cast<uint64_t>(it->second));
+                                texture->handle = it->second;
+                                serializedTextures[texture] = it->second;
+                                textureHandles[j] = it->second;
+                                continue;
+                            }
+                        }
+
+                        if (payload.existingMaterialCollision == ImportCollisionPolicy::ReuseExisting
+                            && (!payload.batchSession || !payload.batchSession->claimedKeys.contains(sessionKey)))
+                        {
+                            const std::filesystem::path candidatePath = outputRootDirectory / (cleanTexName + textureExtension);
+                            const auto relPath = project->GetProjectFilepath(candidatePath);
+                            AssetHandle existingHandle = assetManager->GetAssetHandle(relPath);
+                            if (existingHandle == AssetHandle(0))
+                            {
+                                existingHandle = assetManager->GetAssetHandle(candidatePath);
+                            }
+                            std::error_code existsEc;
+                            if (existingHandle == AssetHandle(0) && std::filesystem::exists(candidatePath, existsEc) && !existsEc)
+                            {
+                                existingHandle = AssetHandle();
+                                AssetMetaData existingMD;
+                                existingMD.filepath = relPath;
+                                existingMD.type = AssetType::Texture;
+                                assetManager->AssignMetaData(existingHandle, existingMD);
+                            }
+                            if (existingHandle != AssetHandle(0))
+                            {
+                                LOG_INFO("[Asset Importer] Reusing existing texture asset: {} -> {} (Handle: {})", cleanTexName, relPath.generic_string(), static_cast<uint64_t>(existingHandle));
+                                if (payload.batchSession)
+                                {
+                                    payload.batchSession->textureHandles[sessionKey] = existingHandle;
+                                    payload.batchSession->claimedKeys.insert(sessionKey);
+                                }
+                                texture->handle = existingHandle;
+                                serializedTextures[texture] = existingHandle;
+                                textureHandles[j] = existingHandle;
+                                continue;
+                            }
+                        }
+                    }
+
                     const std::filesystem::path textureOutputFullPath = AssetImporter::BuildUniqueAssetPath(
                         outputRootDirectory,
                         cleanTexName,
                         textureExtension,
                         allowOverwrite ? nullptr : assetManager,
-                        &reservedPaths,
+                        reservedPtr,
                         !allowOverwrite);
                     const auto relativeTexturePath = project->GetProjectFilepath(textureOutputFullPath);
 
@@ -245,6 +309,12 @@ namespace ignite
                         assetManager->AssignAsset(textureHandle, texture);
                     }
 
+                    if (payload.batchSession && !allowOverwrite)
+                    {
+                        payload.batchSession->textureHandles[sessionKey] = textureHandle;
+                        payload.batchSession->claimedKeys.insert(sessionKey);
+                    }
+
                     texture->handle = textureHandle;
                     serializedTextures[texture] = textureHandle;
                     textureHandles[j] = textureHandle;
@@ -266,12 +336,66 @@ namespace ignite
                 mat->occlusionTextureHandle = materialTextureHandles[i][4];
 
                 const std::string cleanMaterialName = AssetImporter::SanitizeAssetName(mat->name, "Material");
+
+                std::unique_lock<std::mutex> sessionLock;
+                if (payload.batchSession)
+                {
+                    sessionLock = std::unique_lock<std::mutex>(payload.batchSession->mutex);
+                }
+
+                const std::string sessionKey = makeSessionKey(outputRootDirectory, cleanMaterialName, materialBinExt);
+                if (!allowOverwrite)
+                {
+                    if (payload.batchSession && payload.batchMaterialCollision == ImportCollisionPolicy::ReuseExisting)
+                    {
+                        auto it = payload.batchSession->materialHandles.find(sessionKey);
+                        if (it != payload.batchSession->materialHandles.end() && it->second != AssetHandle(0))
+                        {
+                            LOG_TRACE("[Asset Importer] Batch reusing material '{}' handle {}", cleanMaterialName, static_cast<uint64_t>(it->second));
+                            mat->handle = it->second;
+                            continue;
+                        }
+                    }
+
+                    if (payload.existingMaterialCollision == ImportCollisionPolicy::ReuseExisting
+                        && (!payload.batchSession || !payload.batchSession->claimedKeys.contains(sessionKey)))
+                    {
+                        const std::filesystem::path candidatePath = outputRootDirectory / (cleanMaterialName + materialBinExt);
+                        const auto relPath = project->GetProjectFilepath(candidatePath);
+                        AssetHandle existingHandle = assetManager->GetAssetHandle(relPath);
+                        if (existingHandle == AssetHandle(0))
+                        {
+                            existingHandle = assetManager->GetAssetHandle(candidatePath);
+                        }
+                        std::error_code existsEc;
+                        if (existingHandle == AssetHandle(0) && std::filesystem::exists(candidatePath, existsEc) && !existsEc)
+                        {
+                            existingHandle = AssetHandle();
+                            AssetMetaData existingMD;
+                            existingMD.filepath = relPath;
+                            existingMD.type = AssetType::Material;
+                            assetManager->AssignMetaData(existingHandle, existingMD);
+                        }
+                        if (existingHandle != AssetHandle(0))
+                        {
+                            LOG_INFO("[Asset Importer] Reusing existing material asset: {} -> {} (Handle: {})", cleanMaterialName, relPath.generic_string(), static_cast<uint64_t>(existingHandle));
+                            if (payload.batchSession)
+                            {
+                                payload.batchSession->materialHandles[sessionKey] = existingHandle;
+                                payload.batchSession->claimedKeys.insert(sessionKey);
+                            }
+                            mat->handle = existingHandle;
+                            continue;
+                        }
+                    }
+                }
+
                 const std::filesystem::path materialBinFullPath = AssetImporter::BuildUniqueAssetPath(
                     outputRootDirectory,
                     cleanMaterialName,
                     materialBinExt,
                     allowOverwrite ? nullptr : assetManager,
-                    &reservedPaths,
+                    reservedPtr,
                     !allowOverwrite);
 
                 if (!allowOverwrite)
@@ -329,6 +453,11 @@ namespace ignite
                 }
 
                 assetManager->AssignMetaData(materialHandle, materialMD);
+                if (payload.batchSession && !allowOverwrite)
+                {
+                    payload.batchSession->materialHandles[sessionKey] = materialHandle;
+                    payload.batchSession->claimedKeys.insert(sessionKey);
+                }
                 if (payload.outUpdatedMaterials)
                 {
                     payload.outUpdatedMaterials->push_back(materialHandle);

@@ -244,6 +244,7 @@ pub struct EditorWorkspace {
     last_scene_state: SceneState,
     project_settings_state: Rc<RefCell<ProjectSettingsState>>,
     asset_importer_state: Rc<RefCell<AssetImporterState>>,
+    batch_editor_state: Rc<RefCell<crate::panels::asset_editors::batch_asset_editor::BatchAssetEditorState>>,
     inspectors: HashMap<u8, Entity<InspectorPanel>>,
     content_browsers: HashMap<u8, Entity<ContentBrowserPanel>>,
     asset_editors: Rc<RefCell<HashMap<u64, Entity<AssetEditorPanel>>>>,
@@ -372,6 +373,9 @@ impl EditorWorkspace {
         let network_panel = cx.new(|_| NetworkPanel::new(engine.clone()));
         let project_settings_state = Rc::new(RefCell::new(ProjectSettingsState::default()));
         let asset_importer_state = Rc::new(RefCell::new(AssetImporterState::default()));
+        let batch_editor_state = Rc::new(RefCell::new(
+            crate::panels::asset_editors::batch_asset_editor::BatchAssetEditorState::default(),
+        ));
 
         let mut inspectors = HashMap::new();
         let ws_weak_i0 = cx.entity().downgrade();
@@ -413,6 +417,12 @@ impl EditorWorkspace {
                 cb.set_on_open_script(Rc::new(move |path, _win, cx| {
                     if let Some(ws) = ws_scr.upgrade() {
                         ws.update(cx, |this, cx| this.open_script_file(path, cx));
+                    }
+                }));
+                let ws_bat = ws_weak_cb0.clone();
+                cb.set_on_open_batch_edit(Rc::new(move |paths, win, cx| {
+                    if let Some(ws) = ws_bat.upgrade() {
+                        ws.update(cx, |this, cx| this.open_batch_asset_editor(paths, win, cx));
                     }
                 }));
                 cb.sync_project_root();
@@ -673,6 +683,7 @@ impl EditorWorkspace {
             last_scene_state: SceneState::Edit,
             project_settings_state,
             asset_importer_state,
+            batch_editor_state,
             inspectors,
             content_browsers,
             asset_editors,
@@ -851,6 +862,12 @@ impl EditorWorkspace {
             cb.set_on_open_script(Rc::new(move |path, _win, cx| {
                 if let Some(ws) = ws_scr.upgrade() {
                     ws.update(cx, |this, cx| this.open_script_file(path, cx));
+                }
+            }));
+            let ws_bat = ws_weak.clone();
+            cb.set_on_open_batch_edit(Rc::new(move |paths, win, cx| {
+                if let Some(ws) = ws_bat.upgrade() {
+                    ws.update(cx, |this, cx| this.open_batch_asset_editor(paths, win, cx));
                 }
             }));
             cb.sync_project_root();
@@ -1058,6 +1075,39 @@ impl EditorWorkspace {
     }
 
     /// Resolves a panel's current title, including live asset-editor names.
+    pub(crate) fn open_batch_asset_editor(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.batch_editor_state
+            .borrow_mut()
+            .open_snapshot(&paths, &self.engine.borrow());
+        if let Some(fh) = self.floating_windows.get(&PanelId::BatchAssetEditor).cloned() {
+            let _ = fh.update(cx, |_, win, cx| {
+                win.activate_window();
+                cx.notify();
+            });
+            return;
+        }
+        if let Some(edge) = self
+            .active_workspace()
+            .sidebars
+            .edge_of_panel(PanelId::BatchAssetEditor)
+        {
+            self.active_workspace_mut()
+                .sidebars
+                .edge_mut(edge)
+                .activate_panel(PanelId::BatchAssetEditor);
+        } else {
+            self.active_workspace_mut()
+                .root
+                .open_tab_with(PanelId::Viewport, PanelId::BatchAssetEditor);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn panel_title_for(&self, panel: PanelId, cx: &App) -> String {
         match panel {
             PanelId::AssetEditor(h) => {
@@ -2019,6 +2069,7 @@ impl EditorWorkspace {
                 PanelId::CodeEditor => false,
                 PanelId::RmlUiStudio | PanelId::UiInspector => ui_studio_visible,
                 PanelId::AssetEditor(_) => true,
+                PanelId::BatchAssetEditor => project_changed || asset_count_changed || revision_changed,
                 PanelId::ContentBrowser(_) => project_changed,
             };
             if should_notify {
@@ -3078,7 +3129,7 @@ impl EditorWorkspace {
     pub(crate) fn render_panel_content(
         &mut self,
         panel: PanelId,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match panel {
@@ -3097,6 +3148,13 @@ impl EditorWorkspace {
             PanelId::GameViewport => cached_full_view(&self.game_viewport_panel),
             PanelId::Network => cached_full_view(&self.network_panel),
             PanelId::AssetRegistry => cached_full_view(&self.asset_registry_panel),
+            PanelId::BatchAssetEditor => crate::panels::asset_editors::batch_asset_editor::render_batch_asset_editor(
+                &self.batch_editor_state,
+                &self.engine,
+                &self.overlay,
+                window,
+                cx,
+            ),
             PanelId::Export => cached_full_view(&self.export_panel),
             PanelId::ProjectHub => cached_full_view(&self.project_hub_panel),
             PanelId::CodeEditor => cached_full_view(&self.code_editor_panel),

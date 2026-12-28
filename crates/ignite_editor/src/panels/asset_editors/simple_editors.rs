@@ -268,7 +268,7 @@ pub fn render_texture_editor(
                             .gap_2()
                             .text_size(font_xs())
                             .text_color(c(TEXT_SECONDARY))
-                            .child(ui_badge(format!("{w} x {h}"), Some(ACCENT_MATERIAL)))
+                            .child(ui_badge(format!("{w} x {h}"), None))
                             .child(format!("{channels} ch"))
                             .child(format!("{mips} mips"))
                             .child(format_name)
@@ -702,7 +702,7 @@ pub fn render_scriptable_object_editor(
                             .child(lucide_icon(Icon::Code, 14.0, ACCENT_SCRIPT_CS))
                             .child(class_name),
                     )
-                    .child(ui_badge(format!("{} Fields", fields.len()), Some(ACCENT_SCRIPT_CS))),
+                    .child(ui_badge(format!("{} Fields", fields.len()), None)),
             )
             // Editable fields exposed by the scriptable object.
             .child(ae_card(
@@ -920,7 +920,7 @@ pub fn render_script_asset_editor(
                                         .truncate()
                                         .child(fname),
                                 )
-                                .child(ui_badge(ftype, Some(lang_accent))),
+                                .child(ui_badge(ftype, None)),
                         )
                         .child(
                             div()
@@ -1101,7 +1101,7 @@ pub fn render_script_asset_editor(
                         .gap_2()
                         .min_w_0()
                         .child(lucide_icon(Icon::Code, 13.0, lang_accent))
-                        .child(ui_badge(lang_label, Some(lang_accent)))
+                        .child(ui_badge(lang_label, None))
                         .child(
                             div()
                                 .text_size(font_xs())

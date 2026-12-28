@@ -20,8 +20,6 @@ typedef enum IgniteLogLevel
 
 typedef void (*LogCallbackFn)(IgniteLogLevel level, const char *message);
 
-
-
 #ifdef __cplusplus
 }
 #endif

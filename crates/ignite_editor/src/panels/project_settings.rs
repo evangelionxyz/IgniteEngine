@@ -20,7 +20,7 @@ use crate::ui::overlay::{EditorViewKind, OverlayState, notify_editor_views, noti
 use crate::ui::scrollbar::{AxisMode, scroll_area};
 use crate::ui::theme::{
     ACCENT_PHYSICS, BORDER, BORDER_SUBTLE, BTN_BG, BTN_HOVER, FONT_UI, HEADER_BG, PANEL_BG,
-    PRIMARY_BG, PRIMARY_FG, RADIUS_LG, RADIUS_SM, STATUS_INFO, STATUS_SUCCESS, SURFACE, TEXT,
+    PRIMARY_BG, PRIMARY_FG, RADIUS_LG, RADIUS_SM, SURFACE, TEXT,
     TEXT_MUTED, TEXT_SECONDARY, c, font_md, font_xs, shadow_modal,
 };
 
@@ -930,8 +930,8 @@ fn render_editor_tab(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(ui_badge(format!("Undo: {undo_cnt}"), Some(STATUS_INFO)))
-                        .child(ui_badge(format!("Redo: {redo_cnt}"), Some(STATUS_SUCCESS)))
+                        .child(ui_badge(format!("Undo: {undo_cnt}"), None))
+                        .child(ui_badge(format!("Redo: {redo_cnt}"), None))
                         .child(
                             div()
                                 .text_size(font_xs())

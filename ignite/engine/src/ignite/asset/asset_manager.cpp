@@ -25,8 +25,6 @@
 #include "ignite/asset/asset_worker.hpp"
 
 #include "ignite/asset/asset.hpp"
-#include "ignite/asset/serial.hpp"
-#include "ignite/core/core.hpp"
 #ifndef IGN_PLATFORM_ANDROID
 #include <fbxsdk.h>
 #endif
@@ -92,6 +90,206 @@ namespace ignite
     static shared_task<Ref<Asset>> MakeCompletedAssetTask(Ref<Asset> asset)
     {
         co_return asset;
+    }
+
+    AssetGCStats AssetManager::CollectGarbage(AssetGCMode mode)
+    {
+        AssetGCStats stats{};
+        if (m_UnloadPaused)
+            return stats;
+
+        IGN_PROFILE_FUNCTION();
+
+        // PHASE 1: Collect Roots (outside m_AssetMutex to avoid lock intervensions)
+        std::unordered_set<AssetHandle> roots;
+        CollectGCRoots(roots);
+
+        std::vector<Ref<Asset>> evictedAssets;
+
+        {
+            std::unique_lock lock(m_AssetMutex);
+            const uint64_t epoch = ++m_GCEpoch;
+            stats.scannedCount = m_LoadedAssets.size();
+
+            // Seed BFS queue with Roots + Pinned Assets + Dirty/in-flight assets
+            std::vector<AssetHandle> worklist;
+            worklist.reserve(roots.size() + 32);
+
+            auto markHandle = [&](AssetHandle handle)
+            {
+                if (handle == AssetHandle(0))
+                    return;
+
+                auto recIt = m_AssetRecords.find(handle);
+                if (recIt == m_AssetRecords.end() || !recIt->second)
+                    return;
+
+                if (recIt->second->lastMarkedEpoch == epoch)
+                    return;
+
+                recIt->second->lastMarkedEpoch = epoch;
+                recIt->second->unreferencedElapsedSeconds = 0.0f;
+                worklist.push_back(handle);
+            };
+
+            for (AssetHandle root : roots)
+                markHandle(root);
+
+            for (const auto &[handle, asset] : m_LoadedAssets)
+            {
+                auto recIt = m_AssetRecords.find(handle);
+                const bool pinned = (recIt != m_AssetRecords.end() && recIt->second && recIt->second->pinCount > 0);
+                const bool dirty = (asset && asset->IsDirty());
+
+                // Keep assets that still have external C++ Ref<Asset> holders (e.g., async job or script)
+                const bool externallyHeld = (asset && asset.use_count() > 1);
+
+                if (pinned || dirty || externallyHeld || Renderer::IsDefaultMeshHandle(handle))
+                    markHandle(handle);
+            }
+
+            // PHASE 2: Transitive Mark (BFS over loaded asset graph)
+            std::vector<AssetHandle> deps;
+            for (size_t i = 0; i < worklist.size(); ++i)
+            {
+                const AssetHandle current = worklist[i];
+                auto loadedIt = m_LoadedAssets.find(current);
+                if (loadedIt == m_LoadedAssets.end() || !loadedIt->second)
+                    continue;
+
+                deps.clear();
+                loadedIt->second->CollectDependencies(deps);
+                for (AssetHandle dep : deps)
+                    markHandle(dep);
+            }
+
+            stats.markedLiveCount = worklist.size();
+
+            // PHASE 3: Sweep Unmarked Assets
+            const float dt = (mode == AssetGCMode::Soft) ? m_GCConfig.tickIntervalSeconds : 0.0f;
+
+            for (auto it = m_LoadedAssets.begin(); it != m_LoadedAssets.end();)
+            {
+                const AssetHandle handle = it->first;
+                auto recIt = m_AssetRecords.find(handle);
+                Ref<AssetRecord> record = (recIt != m_AssetRecords.end()) ? recIt->second : nullptr;
+
+                const bool isMarked = (record && record->lastMarkedEpoch == epoch);
+                if (isMarked)
+                {
+                    ++it;
+                    continue;
+                }
+
+                if (mode == AssetGCMode::Soft && record)
+                {
+                    record->unreferencedElapsedSeconds += dt;
+                    if (record->unreferencedElapsedSeconds < m_GCConfig.gracePeriodSeconds)
+                    {
+                        ++it;
+                        continue;
+                    }
+                }
+
+                // Evict from active cache invalidate record state
+                evictedAssets.push_back(std::move(it->second));
+                it = m_LoadedAssets.erase(it);
+
+                if (record)
+                {
+                    ++record->generation;
+                    record->asset.reset();
+                    record->loadTask = {};
+                    record->progress = 0.0f;
+                    record->unreferencedElapsedSeconds = 0.0f;
+                    record->state.store(AssetState::Unloaded, std::memory_order_release);
+                }
+            }
+        }
+
+        // PHASE 4: Defer GPU Destruction (ZERO WaitForIdle stalls!)
+        stats.evictedCount = evictedAssets.size();
+        for (Ref<Asset> &asset : evictedAssets)
+        {
+            DeferReleaseResource(std::move(asset), m_GCConfig.gpuFramesToWait);
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(m_DeferredReleaseMutex);
+            stats.deferredPendingCount = m_DeferredReleases.size();
+        }
+
+        if (stats.evictedCount > 0)
+        {
+            LOG_DEBUG("[Asset GC] ({}) Scanned: {}, Live: {}, Evicted: {}, DeferredQueue: {}",
+                mode == AssetGCMode::HardPurge ? "HardPurge" : "Soft",
+                stats.scannedCount, stats.markedLiveCount, stats.evictedCount, stats.deferredPendingCount);
+        }
+
+        return stats;
+    }
+
+    void AssetManager::CollectGCRoots(std::unordered_set<AssetHandle> &outRoots)
+    {
+        // Active Scene & its Handle
+        if (Ref<Project> project = LockActiveProject())
+        {
+            if (Ref<Scene> activeScene = project->LockActiveScene())
+            {
+                if (activeScene->handle != AssetHandle(0))
+                    outRoots.insert(activeScene->handle);
+
+                const auto sceneHandles = activeScene->CollectReferencedAssetHandles();
+                outRoots.insert(sceneHandles.begin(), sceneHandles.end());
+            }
+        }
+
+        // External root providers (Editor asset preview tabs, open inspector, UI, etc)
+        std::vector<GCRootProvider> providers;
+        {
+            std::lock_guard<std::mutex> lock(m_RootProvidersMutex);
+            providers.reserve(m_RootProviders.size());
+            for (const auto &provider : m_RootProviders | std::views::values)
+                providers.push_back(provider);
+        }
+
+        for (const auto &provider : providers)
+        {
+            if (provider)
+                provider(outRoots);
+        }
+    }
+
+    void AssetManager::DrainDeferredReleases(uint32_t maxToRelease)
+    {
+        std::vector<std::shared_ptr<void>> readyToDrop;
+        {
+            std::lock_guard<std::mutex> lock(m_DeferredReleaseMutex);
+            if (m_DeferredReleases.empty())
+                return;
+
+            uint32_t releasedCount = 0;
+            for (auto it = m_DeferredReleases.begin(); it != m_DeferredReleases.end();)
+            {
+                if (it->first > 0)
+                    --it->first;
+
+                const bool canReleaseMore = (maxToRelease == 0) || (releasedCount < maxToRelease);
+                if (it->first == 0 && canReleaseMore)
+                {
+                    readyToDrop.push_back(std::move(it->second));
+                    it = m_DeferredReleases.erase(it);
+                    ++releasedCount;
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+        }
+
+        // Destructors (NRI buffers/textures, BindlessSystem slot frees) run outside the mutex
+        readyToDrop.clear();
     }
 
     void AssetManager::VerifyNotRenderThread()
@@ -465,6 +663,7 @@ namespace ignite
 
         UntrackMeshSourceAsset(handle);
 
+        Ref<Asset> evictedAsset;
         {
             std::unique_lock lock(m_AssetMutex);
             const bool removed = m_AssetRegistry.erase(handle) > 0;
@@ -475,8 +674,29 @@ namespace ignite
                 else
                     ++it;
             }
+            if (auto loadedIt = m_LoadedAssets.find(handle); loadedIt != m_LoadedAssets.end())
+            {
+                evictedAsset = std::move(loadedIt->second);
+                m_LoadedAssets.erase(loadedIt);
+            }
+            if (auto recIt = m_AssetRecords.find(handle); recIt != m_AssetRecords.end())
+            {
+                if (recIt->second)
+                {
+                    ++recIt->second->generation;
+                    recIt->second->asset.reset();
+                    recIt->second->loadTask = {};
+                    recIt->second->progress = 0.0f;
+                    recIt->second->state.store(AssetState::Unloaded, std::memory_order_release);
+                }
+                m_AssetRecords.erase(recIt);
+            }
             if (removed)
                 m_AssetRegistryRevision.fetch_add(1, std::memory_order_release);
+        }
+        if (evictedAsset)
+        {
+            DeferReleaseResource(std::move(evictedAsset));
         }
     }
 
@@ -781,19 +1001,25 @@ namespace ignite
 
     void AssetManager::OnUpdate(float deltaTime)
     {
-        (void)deltaTime;
-
-
         if (m_AssetRegistryRefreshPending.exchange(false, std::memory_order_acq_rel))
         {
             if (Ref<Project> project = LockActiveProject())
-            {
                 project->ValidateAssetRegistry();
-            }
         }
 
-        // Drain deferred GPU-safe asset releases
-        DrainDeferredReleases();
+        // Amortized GPU-safe destruction
+        DrainDeferredReleases(m_GCConfig.maxReleasesPerFrame);
+
+        // Periodic Soft GC
+        if (!m_UnloadPaused && m_GCConfig.tickIntervalSeconds > 0.0f)
+        {
+            assetUnloadTimer += deltaTime;
+            if (assetUnloadTimer >= m_GCConfig.tickIntervalSeconds)
+            {
+                assetUnloadTimer = 0.0f;
+                CollectGarbage(AssetGCMode::Soft);
+            }
+        }
 
         // Call each frame
         if (!m_OnChangeCallbacks.empty())
@@ -957,9 +1183,7 @@ namespace ignite
     void AssetManager::UnloadUnusedAssets()
     {
         if (m_UnloadPaused)
-        {
             return;
-        }
 
         IGN_PROFILE_FUNCTION();
 
@@ -1240,31 +1464,6 @@ namespace ignite
 
         std::lock_guard<std::mutex> lock(m_DeferredReleaseMutex);
         m_DeferredReleases.emplace_back(std::max(1u, framesToWait), std::move(resource));
-    }
-
-    void AssetManager::DrainDeferredReleases()
-    {
-        std::vector<std::shared_ptr<void>> readyToDrop;
-        {
-            std::lock_guard<std::mutex> lock(m_DeferredReleaseMutex);
-            if (m_DeferredReleases.empty())
-                return;
-
-            for (auto it = m_DeferredReleases.begin(); it != m_DeferredReleases.end();)
-            {
-                if (it->first <= 1)
-                {
-                    readyToDrop.push_back(std::move(it->second));
-                    it = m_DeferredReleases.erase(it);
-                }
-                else
-                {
-                    --it->first;
-                    ++it;
-                }
-            }
-        }
-        readyToDrop.clear();
     }
 
     void AssetManager::SuppressWatchPath(const std::filesystem::path &filepath, uint32_t durationMs)

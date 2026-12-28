@@ -25,9 +25,7 @@
 #include "ignite/graphics/texture.hpp"
 #include "ignite/graphics/texture_streamer.hpp"
 
-#include "ignite/core/core.hpp"
 #include "ignite/core/log.hpp"
-#include "ignite/core/frame.hpp"
 #include "ignite/core/rust.hpp"
 #include "ignite/core/agent_controller.hpp"
 

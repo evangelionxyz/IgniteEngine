@@ -251,6 +251,7 @@ namespace ignite
         bool OpenAssetEditor(uint64_t handle);
         bool CloseAssetEditor(uint64_t handle, bool save);
         bool SaveAssetEditor(uint64_t handle);
+        void NotifyAssetExternallyModified(uint64_t handle, bool savedToDisk);
         void SetAssetEditorActive(uint64_t handle, bool active);
         void SetEditorViewportActive(bool active);
         std::string GetAssetEditorStateJson(uint64_t handle);

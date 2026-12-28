@@ -8,6 +8,9 @@
 #include "ignite/scene/component.hpp"
 
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace ignite
@@ -67,6 +70,24 @@ namespace ignite
         void *userData = nullptr;
     };
 
+    enum class ImportCollisionPolicy : uint8_t
+    {
+        ReuseExisting = 0,
+        CreateSeparate = 1,
+    };
+
+    struct BatchImportSession
+    {
+        std::mutex mutex;
+        // Key: lowercase "<normalizedDir>|<cleanName><ext>"
+        std::unordered_map<std::string, AssetHandle> textureHandles;
+        std::unordered_map<std::string, AssetHandle> materialHandles;
+        // Keys already claimed/created during this batch session
+        std::unordered_set<std::string> claimedKeys;
+        // Shared across concurrent worker threads in the same batch session
+        std::unordered_set<std::string> reservedLowerPaths;
+    };
+
     struct StaticMeshImportPayload : public FileImportPayload
     {
 		bool importMaterials = true;
@@ -76,6 +97,9 @@ namespace ignite
 		bool forceRebuild = false;
         bool overwriteExisting = false;
         bool trackSourceAsset = false;
+        ImportCollisionPolicy batchMaterialCollision = ImportCollisionPolicy::ReuseExisting;
+        ImportCollisionPolicy existingMaterialCollision = ImportCollisionPolicy::CreateSeparate;
+        std::shared_ptr<BatchImportSession> batchSession;
         std::filesystem::path outputMeshPath;
         MeshImportOptions meshOptions;
         AssetHandle *outGeneratedPrefabHandle = nullptr;

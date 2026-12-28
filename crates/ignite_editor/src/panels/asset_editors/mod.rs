@@ -4,6 +4,7 @@
 
 pub mod anim2d_editors;
 pub mod animator_editor;
+pub mod batch_asset_editor;
 pub mod blend_space_editor;
 pub mod helpers;
 pub mod material_editor;
@@ -62,7 +63,7 @@ use crate::ui::icons::{Icon, lucide_icon};
 use crate::ui::overlay::OverlayState;
 use crate::ui::popover::{TriggerBoundsMap, new_trigger_bounds_map};
 use crate::ui::theme::{
-    ACCENT_ANIMATION, ACCENT_PREFAB, BG, BORDER_SUBTLE, PANEL_BG, RADIUS_SM, TEXT, TEXT_MUTED,
+    ACCENT_PREFAB, BG, BORDER_SUBTLE, PANEL_BG, RADIUS_SM, TEXT, TEXT_MUTED,
     TEXT_SECONDARY, c, c_alpha, font_sm, font_xs,
 };
 use crate::ui::tooltip::TooltipExt;
@@ -246,7 +247,7 @@ impl AssetEditorPanel {
                     .gap_2()
                     .min_w_0()
                     .child(lucide_icon(Icon::Package, 13.0, ACCENT_PREFAB))
-                    .child(ui_badge(asset_type.clone(), Some(ACCENT_ANIMATION)))
+                    .child(ui_badge(asset_type.clone(), None))
                     .child(
                         div()
                             .text_size(font_sm())

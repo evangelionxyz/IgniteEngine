@@ -4722,6 +4722,24 @@ namespace ignite
         return saved;
     }
 
+    void EditorHostLayer::NotifyAssetExternallyModified(uint64_t handle, bool savedToDisk)
+    {
+        auto it = m_HostedAssetEditors.find(handle);
+        if (it == m_HostedAssetEditors.end())
+            return;
+
+        HostedAssetEditor &ed = it->second;
+        ed.dirty = !savedToDisk;
+        if (savedToDisk)
+        {
+            if (auto *cmd = CommandManager::GetInstance())
+            {
+                if (CommandHistory *hist = cmd->FindAssetHistory(handle))
+                    hist->MarkSaved();
+            }
+        }
+    }
+
     std::string EditorHostLayer::SerializeHostedAssetJson(HostedAssetEditor &ed) const
     {
         using json = nlohmann::json;

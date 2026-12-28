@@ -36,6 +36,28 @@ namespace ignite
 
     using AssetRegistry = std::map<AssetHandle, AssetMetaData>;
 
+    enum class AssetGCMode : uint8_t
+    {
+        Soft = 1,
+        HardPurge = 2
+    };
+
+    struct AssetGCConfig
+    {
+        float tickIntervalSeconds = 2.0f;
+        float gracePeriodSeconds = 20.0f;
+        uint32_t gpuFramesToWait = 4;
+        uint32_t maxReleasesPerFrame = 8;
+    };
+
+    struct AssetGCStats
+    {
+        size_t scannedCount = 0;
+        size_t markedLiveCount = 0;
+        size_t evictedCount = 0;
+        size_t deferredPendingCount = 0;
+    };
+
     struct AssetRegistrySnapshotEntry
     {
         AssetHandle handle = AssetHandle(0);
@@ -60,20 +82,24 @@ namespace ignite
     struct AssetRecord
     {
         AssetMetaData metadata;
-        Ref<Asset> asset;
-        std::atomic<AssetState> state{AssetState::Unloaded};
+        WeakRef<Asset> asset; // WeakRef avouds double Ref<Assets>
+        std::atomic<AssetState> state{ AssetState::Unloaded };
         std::string error;
         float progress = 0.0f;
         std::atomic<std::uint64_t> generation{ 0 };
         shared_task<Ref<Asset>> loadTask;
-    };
 
+        // GC Tracking Fields
+        uint64_t lastMarkedEpoch = 0;
+        float unreferencedElapsedSeconds = 0.0f;
+        uint32_t pinCount = 0; // >0 = never evicted (engine defaults, fallback textures)
+    };
 
 	class IGN_API AssetManager : public Subsystem
     {
     public:
         virtual void Init() override;
-		virtual void Shutdown() override;
+        virtual void Shutdown() override;
 
         void Reset();
 
@@ -94,8 +120,7 @@ namespace ignite
         template<typename T = Asset>
         void AssignAsset(AssetHandle handle, const Ref<T> &asset)
         {
-			LOG_ASSERT(handle != AssetHandle(0), "[Asset Manager] Invalid asset handle");
-
+            LOG_ASSERT(handle != AssetHandle(0), "[Asset Manager] Invalid asset handle");
             if (asset && std::is_base_of_v<Asset, T>)
             {
                 Ref<Asset> oldAsset;
@@ -204,13 +229,29 @@ namespace ignite
         }
 
         static AssetManager *GetInstance();
-
         fbxsdk::FbxManager *GetOrCreateFbxSdkManager();
         std::mutex &GetFbxSdkMutex() { return m_FbxSdkMutex; }
 
         uint64_t GetAssetFileSize(const AssetMetaData &metadata) const;
 
+        using GCRootProvider = std::function<void(std::unordered_set<AssetHandle> &outRoots)>;
+        using GCRootProviderToken = uint64_t;
+
+        // GC Lifecycle & Root Registration
+        GCRootProviderToken RegisterGCRootProvider(GCRootProvider provider);
+        void UnregisterGCRootProvider(GCRootProviderToken token);
+
+        void PinAsset(AssetHandle handle);
+        void UnpinAsset(AssetHandle handle);
+
+        AssetGCStats CollectGarbage(AssetGCMode mode = AssetGCMode::Soft);
+        void SetGCConfig(const AssetGCConfig &config) { m_GCConfig = config; }
+        void FlushDeferredReleases(); // Only for Shutdown() or explicit loading screens
+
     private:
+
+        void CollectGCRoots(std::unordered_set<AssetHandle> &outRoots);
+
         static void VerifyNotRenderThread();
 
         Ref<Asset> GetAssetImmediateInternal(AssetHandle handle);
@@ -233,7 +274,13 @@ namespace ignite
         void OnMeshSourceFileChanged(AssetHandle meshHandle, const std::filesystem::path &sourcePath, const FileChangeEvent &event);
         bool IsWatchPathSuppressed(const std::filesystem::path &filepath);
         bool ApplyReloadedAsset(AssetHandle handle, const AssetMetaData &metadata, const Ref<Asset> &reloadedAsset);
-        void DrainDeferredReleases();
+        void DrainDeferredReleases(uint32_t maxToRelease);
+
+        AssetGCConfig m_GCConfig;
+        uint64_t m_GCEpoch = 0;
+        std::mutex m_RootProvidersMutex;
+        GCRootProviderToken m_NextRootProviderToken = 1;
+        std::unordered_map<GCRootProviderToken, GCRootProvider> m_RootProviders;
 
         std::atomic<uint64_t> m_ActiveLoadBytes{ 0 };
         std::mutex m_ThrottleMutex;

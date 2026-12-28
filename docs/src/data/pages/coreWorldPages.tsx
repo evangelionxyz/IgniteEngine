@@ -530,7 +530,7 @@ python D:\\Dev\\IgniteEngine\\scripts\\gen_component_bindings.py --report`}
 
         <h2 id="asset-types">AssetType registry</h2>
         <p>
-          <code>ignite/core/src/ignite/asset/asset_types.hpp</code> defines the canonical{" "}
+          <code>ignite/core/src/ignite/core/asset_types.hpp</code> defines the canonical{" "}
           <code>AssetType</code> enum (39 entries, mirrored to C as <code>Ignite_AssetType</code>{" "}
           and Rust as <code>IgniteAssetType</code>) along with case-insensitive extension mapping (
           <code>GetAssetTypeFromExtension()</code>) and <code>AssetHandle = UUID</code>:

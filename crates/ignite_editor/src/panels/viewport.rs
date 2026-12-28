@@ -600,16 +600,8 @@ impl ViewportPanel {
         let applied_size = self.applied_size.clone();
         let collapsed = self.is_hud_gizmo_collapsed;
 
-        let (nav_mode, gizmo_op, gizmo_mode, snap_enabled, engine_vp_w, engine_vp_h, vsnap_enabled, is_simulating, overlay_info, selected_camera_proj) = {
+        let (nav_mode, gizmo_op, gizmo_mode, snap_enabled, engine_vp_w, engine_vp_h, vsnap_enabled, is_simulating, overlay_info) = {
             let eng = self.engine.borrow();
-            let sel_cam = eng.selected_entity.and_then(|u| {
-                if eng.has_component(u, 5) {
-                    let j = eng.component_get_json(u, 5);
-                    Some((u, j.get("projectionType").and_then(|v| v.as_i64()).unwrap_or(0) as i32))
-                } else {
-                    None
-                }
-            });
             (
                 eng.nav_mode,
                 eng.gizmo_op,
@@ -619,12 +611,11 @@ impl ViewportPanel {
                 eng.viewport_height,
                 eng.vertex_snap_enabled(),
                 eng.scene_state() == crate::engine::SceneState::Simulate,
-                eng.gizmo_overlay_info(),
-                sel_cam,
+                eng.gizmo_overlay_info()
             )
         };
+
         let eng_vsnap = self.engine.clone();
-        let eng_cam_proj = self.engine.clone();
         let in_prefab = self.prefab_isolation.0;
         let prefab_name = self.prefab_isolation.1.clone();
 
@@ -1489,44 +1480,6 @@ impl ViewportPanel {
                         .with_tooltip("hud-scal-btn", "Graphics Quality & Anti-Aliasing Settings"),
                     )
             })
-            // Top-center Prefab Isolation Mode banner
-            .when_some(selected_camera_proj, |this, (cam_uuid, proj_type)| {
-                let next_proj = if proj_type == 1 { 0 } else { 1 };
-                let label = if proj_type == 1 { "Camera: Ortho" } else { "Camera: Persp" };
-                this.child(
-                    div()
-                        .id("vp-cam-proj-pill")
-                        .absolute()
-                        .bottom_2()
-                        .left_2()
-                        .h(px(26.0))
-                        .px_2()
-                        .rounded(px(RADIUS_MD))
-                        .bg(glass_bg)
-                        .border_1()
-                        .border_color(c(ACCENT_CAMERA))
-                        .shadow(shadow_hud())
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(segmented_pill(
-                            "vp-cam-proj-toggle",
-                            label,
-                            Some(Icon::Camera),
-                            true,
-                        ).on_click(cx.listener(move |_, _, _, cx| {
-                            eng_cam_proj.borrow().component_set_json(
-                                cam_uuid,
-                                5,
-                                &serde_json::json!({ "projectionType": next_proj }),
-                            );
-                            notify_editor_views(EditorViewKind::Viewport, cx);
-                            notify_editor_views(EditorViewKind::Inspector, cx);
-                            cx.notify();
-                        }))),
-                )
-            })
             .when(is_simulating, |this| {
                 this.child(
                     div()
@@ -1549,6 +1502,7 @@ impl ViewportPanel {
                         .child("Simulate • Drag dynamic bodies to grab"),
                 )
             })
+            // Gizmo info
             .when_some(overlay_info, |this, ov| {
                 let to_str = |buf: &[std::ffi::c_char]| -> String {
                     let bytes: Vec<u8> = buf.iter().take_while(|&&b| b != 0).map(|&b| b as u8).collect();
@@ -1568,8 +1522,7 @@ impl ViewportPanel {
                         .id("vp-gizmo-overlay-hud")
                         .absolute()
                         .bottom_2()
-                        .left_0()
-                        .right_0()
+                        .left_2()
                         .flex()
                         .justify_center()
                         .child(
@@ -1583,14 +1536,6 @@ impl ViewportPanel {
                                 .shadow(shadow_hud())
                                 .flex()
                                 .items_center()
-                                .gap_2p5()
-                                .child(
-                                    div()
-                                        .w(px(3.0))
-                                        .h(px(18.0))
-                                        .rounded(px(2.0))
-                                        .bg(c(accent_hex)),
-                                )
                                 .child(
                                     div()
                                         .flex()
@@ -1695,7 +1640,7 @@ impl ViewportPanel {
                 div()
                     .absolute()
                     .bottom_2()
-                    .left_2()
+                    .right_2()
                     .h(px(26.0))
                     .px_1p5()
                     .rounded(px(RADIUS_MD))

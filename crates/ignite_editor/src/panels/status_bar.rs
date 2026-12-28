@@ -463,7 +463,7 @@ fn render_status_bar_from_snapshot(
                         )
                 })
                 .when(!is_baking && has_vol && !out_of_date, |this| {
-                    this.child(ui_badge("GI Up to Date", Some(STATUS_SUCCESS)))
+                    this.child(ui_badge("GI Up to Date", None))
                 }),
         )
         // Right: Unsaved Assets button, Entity count, VSync & FPS
