@@ -86,6 +86,7 @@ impl Focusable for FloatingPanelWindow {
 
 impl Render for FloatingPanelWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::tooltip::begin_workspace_paint();
         let panel = self.panel;
         let is_maximized = window.is_maximized();
         let (title, body_el) = self.workspace.update(cx, |ws, cx| {

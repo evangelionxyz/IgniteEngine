@@ -942,7 +942,7 @@ namespace ignite
                             if (!ed.animLoop) ed.animPlaying = false;
                         }
                     }
-                    if (ed.previewRenderer)
+                    if (ed.previewRenderer && ed.previewRenderer->GetPreviewSkeletalMesh())
                     {
                         if (auto skel = resolvePreviewSkeleton(ed, anim, am))
                         {
@@ -1597,7 +1597,19 @@ namespace ignite
         // Submit heavy I/O work to asset worker
         AssetWorker::SubmitJob([this, filepath, sceneHandle]()
         {
-            AssetWorker::ReportStatus(std::format("Loading scene {}...", filepath.filename().string()), 0.5f);
+            AssetWorker::ReportStatus(std::format("Loading scene {}...", filepath.filename().string()), 0.25f);
+
+            // Precompile any missing or stale shaders off the UI thread so opening a scene never freezes GPUI.
+            Shader::PrecompileAllShaders([](size_t done, size_t total, const std::string &name)
+            {
+                const float ratio = total > 0 ? (0.25f + 0.45f * (static_cast<float>(done) / static_cast<float>(total))) : 0.7f;
+                const std::string label = done < total
+                    ? std::format("Compiling shaders ({}/{}) {}...", done + 1, total, name)
+                    : std::string("Loading scene...");
+                AssetWorker::ReportStatus(label, ratio);
+            });
+
+            AssetWorker::ReportStatus(std::format("Loading scene {}...", filepath.filename().string()), 0.75f);
 
             // Load scene on worker thread (I/O happens here)
             Ref<Scene> loadedScene = SceneSerializer::Deserialize(filepath, m_ActiveProject.get());
@@ -4376,34 +4388,13 @@ namespace ignite
         }
         else if (ed.type == AssetType::SkeletalAnimation && am)
         {
-            auto anim = ed.asset->As<SkeletalAnimation>();
-            if (anim)
+            // Manual drag-and-drop / explicit selection only (no auto-pick).
+            Ref<SkeletalMesh> meshToUse;
+            if (ed.previewSkeletalMeshHandle != AssetHandle(0))
             {
-                Ref<SkeletalMesh> bestMesh;
-                for (const auto &[h, meta] : am->GetAssetAssetRegistry())
-                {
-                    if (meta.type != AssetType::SkeletalMesh) continue;
-                    auto sm = am->GetAsset<SkeletalMesh>(h);
-                    if (!sm) continue;
-                    if (anim->GetSkeletonHandle() != AssetHandle(0) && sm->GetSkeletonHandle() == anim->GetSkeletonHandle())
-                    {
-                        bestMesh = sm;
-                        break;
-                    }
-                    if (!bestMesh && sm->GetSkeletonHandle() != AssetHandle(0))
-                    {
-                        if (auto sk = am->GetAsset<Skeleton>(sm->GetSkeletonHandle()))
-                        {
-                            const auto chMap = anim->BuildJointChannelMap(*sk, nullptr);
-                            const bool anyMatch = std::any_of(chMap.begin(), chMap.end(), [](const AnimationChannel *c) { return c != nullptr; });
-                            if (anyMatch)
-                                bestMesh = sm;
-                        }
-                    }
-                }
-                if (bestMesh)
-                    ed.previewRenderer->SetPreviewSkeletalMesh(bestMesh);
+                meshToUse = am->GetAsset<SkeletalMesh>(ed.previewSkeletalMeshHandle);
             }
+            ed.previewRenderer->SetPreviewSkeletalMesh(meshToUse);
         }
         else if (ed.type == AssetType::AnimatorController && am)
         {
@@ -5357,6 +5348,7 @@ namespace ignite
                 out["rootMotion"] = anim->rootMotion;
                 out["inPlace"] = anim->inPlace;
                 out["skeletonHandle"] = static_cast<uint64_t>(anim->GetSkeletonHandle());
+                out["previewSkeletalMeshHandle"] = static_cast<uint64_t>(ed.previewSkeletalMeshHandle);
                 json chIds = json::array();
                 for (const auto &[jid, _] : anim->channels)
                 {
@@ -6024,6 +6016,16 @@ namespace ignite
             }
             case AssetType::SkeletalAnimation:
             {
+                if (j.contains("previewSkeletalMeshHandle"))
+                {
+                    const AssetHandle newMeshH = AssetHandle(j["previewSkeletalMeshHandle"].get<uint64_t>());
+                    if (newMeshH != ed.previewSkeletalMeshHandle)
+                    {
+                        ed.previewSkeletalMeshHandle = newMeshH;
+                        ConfigureHostedPreviewRenderer(ed, AssetManager::GetInstance());
+                        FocusHostedPreviewCamera(ed);
+                    }
+                }
                 if (auto anim = ed.asset->As<SkeletalAnimation>())
                 {
                     if (j.contains("name")) { anim->name = j["name"].get<std::string>(); mutatedAsset = true; }

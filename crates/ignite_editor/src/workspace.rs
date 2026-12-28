@@ -2593,9 +2593,12 @@ impl EditorWorkspace {
                 self.project_settings_state.borrow_mut().is_open = true;
             }
             MenuCommand::OpenAssetImporter => {
-                self.asset_importer_state
-                    .borrow_mut()
-                    .open(None, &self.engine.borrow());
+                crate::panels::asset_importer::prompt_and_open_importer(
+                    self.asset_importer_state.clone(),
+                    self.engine.clone(),
+                    None,
+                    cx,
+                );
             }
             MenuCommand::BuildScript | MenuCommand::RebuildScript => {
                 let rebuild = matches!(cmd, MenuCommand::RebuildScript);
@@ -3704,6 +3707,7 @@ impl Focusable for EditorWorkspace {
 
 impl Render for EditorWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::tooltip::begin_workspace_paint();
         if !self.closing && !self.next_frame_scheduled {
             self.next_frame_scheduled = true;
             let weak = cx.entity().downgrade();
@@ -3947,6 +3951,9 @@ impl Render for EditorWorkspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    if crate::ui::tooltip::clear_tooltip() {
+                        notify_overlay_views(cx);
+                    }
                     // Clicking outside the Game Viewport releases gameplay input focus.
                     if this.active_vp_focus.get() == ActiveViewportFocus::Game {
                         this.active_vp_focus.set(ActiveViewportFocus::None);
@@ -3965,7 +3972,31 @@ impl Render for EditorWorkspace {
                     }
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, _, _, cx| {
+                    if crate::ui::tooltip::clear_tooltip() {
+                        notify_overlay_views(cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|_, _, _, cx| {
+                    if crate::ui::tooltip::clear_tooltip() {
+                        notify_overlay_views(cx);
+                    }
+                }),
+            )
+            .on_scroll(cx.listener(|_, _, _, cx| {
+                if crate::ui::tooltip::clear_tooltip() {
+                    notify_overlay_views(cx);
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if crate::ui::tooltip::clear_tooltip_if_outside(ev.position) {
+                    notify_overlay_views(cx);
+                }
                 if crate::ui::canvases::anim_timeline::handle_global_timeline_mouse_move(ev, cx) {
                     return;
                 }

@@ -260,6 +260,51 @@ fn atomic_rename_state(
     apply_asset_patch(eng, handle, patch, cx);
 }
 
+fn atomic_rename_param(
+    eng: &Rc<RefCell<EngineBridge>>,
+    handle: u64,
+    params: &[Value],
+    transitions: &[Value],
+    idx: usize,
+    old_name: &str,
+    raw_new_name: &str,
+    cx: &mut App,
+) {
+    let trimmed = raw_new_name.trim();
+    if trimmed.is_empty() || trimmed == old_name || idx >= params.len() {
+        return;
+    }
+    if params
+        .iter()
+        .enumerate()
+        .any(|(i, p)| i != idx && json_str(p, "name", "") == trimmed)
+    {
+        return;
+    }
+    let mut next_params = params.to_vec();
+    if let Some(obj) = next_params[idx].as_object_mut() {
+        obj.insert("name".to_string(), json!(trimmed));
+    }
+    let mut next_trs = transitions.to_vec();
+    for tr in &mut next_trs {
+        if let Some(conds) = tr.get_mut("conditions").and_then(|c| c.as_array_mut()) {
+            for c in conds {
+                if let Some(cobj) = c.as_object_mut() {
+                    if cobj.get("paramName").and_then(|v| v.as_str()) == Some(old_name) {
+                        cobj.insert("paramName".to_string(), json!(trimmed));
+                    }
+                }
+            }
+        }
+    }
+    apply_asset_patch(
+        eng,
+        handle,
+        json!({ "params": next_params, "transitions": next_trs }),
+        cx,
+    );
+}
+
 fn atomic_delete_state(
     eng: &Rc<RefCell<EngineBridge>>,
     handle: u64,
@@ -495,6 +540,7 @@ pub fn render_animator_controller_editor(
     let pip_overlay: AnyElement = if pip_collapsed {
         div()
             .id("ac3d-pip-collapsed")
+            .occlude()
             .absolute()
             .right_3()
             .bottom_3()
@@ -514,7 +560,14 @@ pub fn render_animator_controller_editor(
             .gap_1p5()
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
                 let path = ov_pip_drop
                     .borrow()
                     .drag_ghost
@@ -523,7 +576,6 @@ pub fn render_animator_controller_editor(
                 if let Some(p) = path {
                     if let Some(new_h) = drag_matches_types(&p, &["SkeletalMesh"], &eng_pip_drop) {
                         ov_pip_drop.borrow_mut().drag_ghost = None;
-                        cx.stop_propagation();
                         apply_asset_patch(
                             &eng_pip_drop,
                             handle,
@@ -555,8 +607,11 @@ pub fn render_animator_controller_editor(
             preview_state,
             window,
         );
+        let st_pip_hov = ui_state.clone();
+        let eng_pip_hov = engine.clone();
         div()
             .id("ac3d-pip-card")
+            .occlude()
             .absolute()
             .right_3()
             .bottom_3()
@@ -574,8 +629,35 @@ pub fn render_animator_controller_editor(
             .overflow_hidden()
             .flex()
             .flex_col()
+            .on_hover(move |hovered, _, cx| {
+                if *hovered {
+                    let g_rc = st_pip_hov.borrow().graph.clone();
+                    let changed = {
+                        let mut g = g_rc.borrow_mut();
+                        let had = g.hovered_node.is_some() || g.hovered_edge.is_some();
+                        g.hovered_node = None;
+                        g.hovered_edge = None;
+                        had
+                    };
+                    if changed {
+                        eng_pip_hov.borrow().asset_editor_action(
+                            handle,
+                            "set_preview_override",
+                            &json!({ "state": "", "transitionIndex": -1 }),
+                        );
+                        cx.refresh_windows();
+                    }
+                }
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
                 let path = ov_pip_drop
                     .borrow()
                     .drag_ghost
@@ -584,7 +666,6 @@ pub fn render_animator_controller_editor(
                 if let Some(p) = path {
                     if let Some(new_h) = drag_matches_types(&p, &["SkeletalMesh"], &eng_pip_drop) {
                         ov_pip_drop.borrow_mut().drag_ghost = None;
-                        cx.stop_propagation();
                         apply_asset_patch(
                             &eng_pip_drop,
                             handle,
@@ -1740,10 +1821,52 @@ pub fn render_animator_controller_editor(
                         .into_any_element()
                     }
                     "String" => {
+                        let cur_sv = json_str(p, "strVal", "");
+                        let sv_input = get_or_sync_text_input(
+                            &ui_state.borrow().text_inputs,
+                            &ui_state.borrow().text_input_commits,
+                            format!("ac3d-{handle}-p-str-{idx}"),
+                            &cur_sv,
+                            "String value...",
+                            window,
+                            cx,
+                            {
+                                let eng_t = engine.clone();
+                                let prm_t = params.clone();
+                                let pn = pname.clone();
+                                move |new_val, cx| {
+                                    let mut next = prm_t.clone();
+                                    if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
+                                        obj.insert("strVal".to_string(), json!(new_val));
+                                    }
+                                    eng_t.borrow().asset_editor_action(
+                                        handle,
+                                        "set_preview_param",
+                                        &json!({ "name": pn, "strVal": new_val }),
+                                    );
+                                    apply_asset_patch(&eng_t, handle, json!({ "params": next }), cx);
+                                }
+                            },
+                        );
                         div()
-                            .text_size(font_xs())
-                            .text_color(c(TEXT_MUTED))
-                            .child(json_str(live_p, "strVal", ""))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .w(px(36.0))
+                                    .flex_shrink_0()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Test"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .child(sv_input),
+                            )
                             .into_any_element()
                     }
                     _ => {
@@ -1771,6 +1894,27 @@ pub fn render_animator_controller_editor(
                     }
                 };
 
+                let pname_input = get_or_sync_text_input(
+                    &ui_state.borrow().text_inputs,
+                    &ui_state.borrow().text_input_commits,
+                    format!("ac3d-{handle}-p-name-{idx}"),
+                    &pname,
+                    "Param name...",
+                    window,
+                    cx,
+                    {
+                        let eng_r = engine.clone();
+                        let prm_r = params.clone();
+                        let trs_r = transitions.clone();
+                        let old_n = pname.clone();
+                        move |new_name, cx| {
+                            atomic_rename_param(
+                                &eng_r, handle, &prm_r, &trs_r, idx, &old_n, &new_name, cx,
+                            );
+                        }
+                    },
+                );
+
                 prm_list = prm_list.child(
                     div()
                         .id(ElementId::Name(format!("ac3d-p-{idx}").into()))
@@ -1792,12 +1936,21 @@ pub fn render_animator_controller_editor(
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap_1p5()
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .flex()
                                         .items_center()
                                         .gap_1()
-                                        .child(div().text_size(font_xs()).text_color(c(TEXT)).child(pname))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                .child(pname_input),
+                                        )
                                         .child(ui_badge(ptype, None)),
                                 )
                                 .child(
@@ -1906,6 +2059,32 @@ pub fn render_animator_controller_editor(
                 let clip_h = json_u64(l, "clipHandle", 0);
                 let eng_c = engine.clone();
                 let layers_c = layers.clone();
+                let eng_del_l = engine.clone();
+                let layers_del_l = layers.clone();
+                let lname_input = get_or_sync_text_input(
+                    &ui_state.borrow().text_inputs,
+                    &ui_state.borrow().text_input_commits,
+                    format!("ac3d-{handle}-l-name-{idx}"),
+                    &lname,
+                    "Layer name...",
+                    window,
+                    cx,
+                    {
+                        let eng_r = engine.clone();
+                        let layers_r = layers.clone();
+                        move |new_name, cx| {
+                            let trimmed = new_name.trim();
+                            if trimmed.is_empty() {
+                                return;
+                            }
+                            let mut next = layers_r.clone();
+                            if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
+                                obj.insert("name".to_string(), json!(trimmed));
+                                apply_asset_patch(&eng_r, handle, json!({ "layers": next }), cx);
+                            }
+                        }
+                    },
+                );
                 l_list = l_list.child(
                     div()
                         .p_2()
@@ -1916,18 +2095,45 @@ pub fn render_animator_controller_editor(
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(ae_switch_row(
-                            ElementId::Name(format!("ac3d-le-{idx}").into()),
-                            lname,
-                            enabled,
-                            move |_, cx| {
-                                let mut next = layers_t.clone();
-                                if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
-                                    obj.insert("enabled".to_string(), json!(!enabled));
-                                    apply_asset_patch(&eng_t, handle, json!({ "layers": next }), cx);
-                                }
-                            },
-                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .child(lname_input),
+                                )
+                                .child(crate::ui::controls::ui_switch(
+                                    ElementId::Name(format!("ac3d-le-{idx}").into()),
+                                    enabled,
+                                    move |_, cx| {
+                                        let mut next = layers_t.clone();
+                                        if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
+                                            obj.insert("enabled".to_string(), json!(!enabled));
+                                            apply_asset_patch(&eng_t, handle, json!({ "layers": next }), cx);
+                                        }
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .id(ElementId::Name(format!("ac3d-l-del-{idx}").into()))
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_click(move |_, _, cx| {
+                                            let mut next = layers_del_l.clone();
+                                            if idx < next.len() {
+                                                next.remove(idx);
+                                                apply_asset_patch(&eng_del_l, handle, json!({ "layers": next }), cx);
+                                            }
+                                        })
+                                        .child(lucide_icon(Icon::Trash2, 11.0, TEXT_MUTED)),
+                                ),
+                        )
                         .child(ui_asset_slot(
                             format!("ac3d-{handle}-lc-{idx}"),
                             "Clip",

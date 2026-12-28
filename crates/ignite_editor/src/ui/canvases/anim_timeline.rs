@@ -744,18 +744,50 @@ pub fn render_anim_timeline(
                 )),
         );
 
+    let total_bone_h = (bone_rows.len() as f32) * BONE_ROW_H;
+    let visible_bone_h = (f32::from(state.borrow().bounds.size.height) - RULER_H - EVENTS_ROW_H - AUDIO_ROW_H - SCROLLBAR_H).max(60.0);
+    let max_bone_scroll_y = (total_bone_h - visible_bone_h).max(0.0);
+    let clamped_scroll_y = scroll_y.clamp(0.0, max_bone_scroll_y);
+    if (clamped_scroll_y - scroll_y).abs() > 0.01 {
+        state.borrow_mut().scroll_y = clamped_scroll_y;
+    }
+    let st_scroll_left = state.clone();
+    let v_thumb_frac = if total_bone_h > 1.0 {
+        (visible_bone_h / total_bone_h).clamp(0.10, 1.0)
+    } else {
+        1.0
+    };
+    let v_thumb_top_frac = if max_bone_scroll_y > 0.5 {
+        (clamped_scroll_y / total_bone_h).clamp(0.0, 1.0 - v_thumb_frac)
+    } else {
+        0.0
+    };
+
     // Left pinned track-header list.
     let mut header_bone_list = div()
+        .id(ElementId::Name(format!("{id_prefix}-bone-hdr-scroll").into()))
         .flex_1()
         .min_h_0()
         .overflow_hidden()
         .relative()
+        .on_scroll(move |ev: &ScrollEvent, _, cx| {
+            let delta = ev.delta.pixel_delta(px(28.0));
+            let dy = f32::from(delta.y);
+            if dy.abs() > 0.01 {
+                cx.stop_propagation();
+                let mut st = st_scroll_left.borrow_mut();
+                let vis_h = (f32::from(st.bounds.size.height) - RULER_H - EVENTS_ROW_H - AUDIO_ROW_H - SCROLLBAR_H).max(60.0);
+                let max_sy = (total_bone_h - vis_h).max(0.0);
+                st.scroll_y = (st.scroll_y - dy).clamp(0.0, max_sy);
+                cx.refresh_windows();
+            }
+        })
         .child(
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .pt(px(-scroll_y.max(0.0)))
+                .pt(px(-clamped_scroll_y))
                 .children(bone_rows.iter().enumerate().map(|(row_i, row)| match row {
                     VisibleBoneRow::Bone {
                         joint_id,
@@ -865,6 +897,20 @@ pub fn render_anim_timeline(
                 .text_color(c(TEXT_MUTED))
                 .child("No bone tracks"),
         );
+    } else if total_bone_h > visible_bone_h + 1.0 {
+        let track_h = visible_bone_h.max(24.0);
+        let thumb_h = (v_thumb_frac * track_h).max(16.0);
+        let thumb_y = v_thumb_top_frac * track_h;
+        header_bone_list = header_bone_list.child(
+            div()
+                .absolute()
+                .right(px(1.0))
+                .top(px(thumb_y))
+                .w(px(3.5))
+                .h(px(thumb_h))
+                .rounded(px(99.0))
+                .bg(c_alpha(0xffffff, 0x2c)),
+        );
     }
 
     let left_col = div()
@@ -953,8 +999,6 @@ pub fn render_anim_timeline(
             .child(div().text_color(c(TEXT)).child(format!("{} • {ch_name}", tr.name)))
             .child(div().text_color(c(TEXT_SECONDARY)).child(val_str))
     });
-
-    let total_bone_h = (bone_rows.len() as f32) * BONE_ROW_H;
 
     let right_col = div()
         .flex_1()
@@ -1116,7 +1160,8 @@ pub fn render_anim_timeline(
                         st.clamp_scroll_x(dur, cw);
                         cx.refresh_windows();
                     } else if dy.abs() > 0.01 {
-                        let max_sy = (total_bone_h - 60.0).max(0.0);
+                        let vis_h = (f32::from(st.bounds.size.height) - RULER_H - EVENTS_ROW_H - AUDIO_ROW_H - SCROLLBAR_H).max(60.0);
+                        let max_sy = (total_bone_h - vis_h).max(0.0);
                         st.scroll_y = (st.scroll_y - dy).clamp(0.0, max_sy);
                         cx.refresh_windows();
                     }

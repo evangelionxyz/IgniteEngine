@@ -1080,18 +1080,92 @@ pub fn render_skeletal_animation_editor(
     let eng_add_ev = engine.clone();
     let events_add = events.clone();
 
+    let preview_mesh_h = json_u64(data, "previewSkeletalMeshHandle", 0);
+    let drag_accepts_skmesh = overlay
+        .borrow()
+        .drag_ghost
+        .as_ref()
+        .and_then(|g| g.asset_path.as_deref())
+        .is_some_and(|p| {
+            crate::ui::asset_slot::drag_matches_types(p, &["SkeletalMesh"], engine).is_some()
+        });
+    let eng_drop = engine.clone();
+    let ov_drop = overlay.clone();
+
     let left_col = div().flex_1().min_w_0().h_full().flex().flex_col().child(
         div()
+            .id(ElementId::Name(format!("ska-drop-{handle}").into()))
+            .relative()
             .flex_1()
             .min_h_0()
             .p_2()
+            .when(drag_accepts_skmesh, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_2()
+                        .rounded(px(RADIUS_SM))
+                        .border_2()
+                        .border_dashed()
+                        .border_color(c(ACCENT_SKELETAL_MESH)),
+                )
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                let path = ov_drop
+                    .borrow()
+                    .drag_ghost
+                    .as_ref()
+                    .and_then(|g| g.asset_path.clone());
+                if let Some(p) = path {
+                    if let Some(new_h) = crate::ui::asset_slot::drag_matches_types(
+                        &p,
+                        &["SkeletalMesh"],
+                        &eng_drop,
+                    ) {
+                        ov_drop.borrow_mut().drag_ghost = None;
+                        cx.stop_propagation();
+                        apply_asset_patch(
+                            &eng_drop,
+                            handle,
+                            json!({ "previewSkeletalMeshHandle": new_h }),
+                            cx,
+                        );
+                        crate::ui::overlay::notify_asset_drag_targets(cx);
+                    }
+                }
+            })
             .child(render_asset_preview_3d(
                 "ska-prev",
                 handle,
                 engine,
                 preview_state,
                 window,
-            )),
+            ))
+            .when(preview_mesh_h == 0 || drag_accepts_skmesh, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_4()
+                        .left_4()
+                        .px_2p5()
+                        .py_1()
+                        .rounded(px(RADIUS_SM))
+                        .bg(crate::ui::theme::c_alpha(PANEL_BG, 0xDC))
+                        .border_1()
+                        .border_color(c(if drag_accepts_skmesh {
+                            ACCENT_SKELETAL_MESH
+                        } else {
+                            BORDER_SUBTLE
+                        }))
+                        .text_size(font_xs())
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(if drag_accepts_skmesh {
+                            "Drop Skeletal Mesh (.skmesh) to Preview"
+                        } else {
+                            "Drag & drop a Skeletal Mesh (.skmesh) here or assign Preview Mesh in Inspector"
+                        }),
+                )
+            }),
     );
 
     // Animation event entries.
@@ -1163,6 +1237,26 @@ pub fn render_skeletal_animation_editor(
                     .gap_1p5()
                     .child(ae_kv_row("Duration", format!("{duration:.3} s")))
                     .child(ae_kv_row("Ticks / Sec", format!("{tps:.1}")))
+                    .child(crate::ui::asset_slot::ui_asset_slot(
+                        format!("ska-{handle}-prev-mesh"),
+                        "Preview Mesh",
+                        preview_mesh_h,
+                        &["SkeletalMesh"],
+                        true,
+                        engine,
+                        overlay,
+                        {
+                            let eng = engine.clone();
+                            move |new_h, cx| {
+                                apply_asset_patch(
+                                    &eng,
+                                    handle,
+                                    json!({ "previewSkeletalMeshHandle": new_h }),
+                                    cx,
+                                );
+                            }
+                        },
+                    ))
                     .child(ae_switch_row("ska-rm", "Root Motion", root_motion, {
                         let eng = engine.clone();
                         move |_, cx| {

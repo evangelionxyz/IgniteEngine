@@ -182,6 +182,10 @@ namespace ignite
         // Compile or Get shader code from cached binary data (.spirv/.dxil).
         static std::vector<uint8_t> CompileOrGetShader(const std::filesystem::path &filepath, UMBRA_ShaderType shaderType, bool recompile, const char *entryPoint);
 
+        // Precompiles any missing or stale shaders in resources/shaders on the calling (e.g. worker) thread.
+        static void PrecompileAllShaders(
+            const std::function<void(size_t completed, size_t total, const std::string &shaderName)> &progressCb = nullptr);
+
         // Helper for reflecting shader code and constructing NRI Vertex Attributes
         // Returns UMBRA Shader Reflection Info
         static umbra::ShaderReflectionInfo Reflect(

@@ -1385,12 +1385,16 @@ impl ContentBrowserPanel {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(imp) = &this.importer_state {
-                        imp.borrow_mut()
-                            .open(this.current_dir.clone(), &this.engine.borrow());
+                        crate::panels::asset_importer::prompt_and_open_importer(
+                            imp.clone(),
+                            this.engine.clone(),
+                            this.current_dir.clone(),
+                            cx,
+                        );
                     }
                     cx.notify();
                 }))
-                .with_tooltip("cb-import-btn", "Import 3D Model, Texture, Audio or Script"),
+                .with_tooltip("cb-import-btn", "Import 3D Models, Textures, Audio, Fonts, UI, Scripts & Assets"),
             )
             .child(
                 icon_button("cb-refresh", Icon::RefreshCw, false, 20.0)
@@ -1745,9 +1749,19 @@ impl ContentBrowserPanel {
                                         // Read directly from the external source path and emit only native Ignite binaries.
                                         if raw_models.len() == 1 {
                                             if let Some(imp) = &imp_drop {
-                                                let mut st = imp.borrow_mut();
-                                                st.open(Some(dst_dir.clone()), &eng_drop.borrow());
-                                                st.set_source(raw_models[0].clone(), &eng_drop.borrow());
+                                                let maybe_inspect = imp.borrow_mut().enqueue_files(
+                                                    vec![raw_models[0].clone()],
+                                                    Some(dst_dir.clone()),
+                                                    &eng_drop.borrow(),
+                                                );
+                                                if let Some((mesh_path, insp_gen)) = maybe_inspect {
+                                                    crate::panels::asset_importer::spawn_mesh_inspection(
+                                                        imp.clone(),
+                                                        mesh_path,
+                                                        insp_gen,
+                                                        cx,
+                                                    );
+                                                }
                                                 notify_editor_views(EditorViewKind::Workspace, cx);
                                             } else {
                                                 let eng = eng_drop.borrow();

@@ -540,6 +540,20 @@ IGN_API bool Ignite_Project_NewAsync(const char *name, const char *parentDirecto
             return;
         }
 
+        ignite::Shader::PrecompileAllShaders([](size_t done, size_t total, const std::string &name)
+        {
+            const float ratio = total > 0 ? (0.4f + 0.55f * (static_cast<float>(done) / static_cast<float>(total))) : 0.9f;
+            const std::string label = done < total
+                ? std::format("Compiling shaders ({}/{}) {}...", done + 1, total, name)
+                : std::string("Finalizing project...");
+            {
+                std::lock_guard<std::mutex> lock(s_AsyncProjectOp.mutex);
+                s_AsyncProjectOp.status = label;
+                s_AsyncProjectOp.revision++;
+            }
+            ignite::AssetWorker::ReportStatus(label, ratio);
+        });
+
         ignite::Application::SubmitToMainThread([project, preloadedScene, scenePath, sceneHandle]()
         {
             ignite::Project::SetActive(project);
@@ -631,6 +645,20 @@ IGN_API bool Ignite_Project_OpenAsync(const char *filepath)
             ignite::AssetWorker::ReportStatus("Ready", 1.0f);
             return;
         }
+
+        ignite::Shader::PrecompileAllShaders([](size_t done, size_t total, const std::string &name)
+        {
+            const float ratio = total > 0 ? (0.4f + 0.55f * (static_cast<float>(done) / static_cast<float>(total))) : 0.9f;
+            const std::string label = done < total
+                ? std::format("Compiling shaders ({}/{}) {}...", done + 1, total, name)
+                : std::string("Finalizing project...");
+            {
+                std::lock_guard<std::mutex> lock(s_AsyncProjectOp.mutex);
+                s_AsyncProjectOp.status = label;
+                s_AsyncProjectOp.revision++;
+            }
+            ignite::AssetWorker::ReportStatus(label, ratio);
+        });
 
         ignite::Application::SubmitToMainThread([project, preloadedScene, scenePath, sceneHandle]()
         {
@@ -4639,6 +4667,7 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
     bool importSkeleton = true;
     bool importAnimations = true;
     bool useExistingSkeletonForAnimations = false;
+    bool forceRebuild = false;
     uint64_t existingSkeletonHandle = 0;
     if (optionsJson && *optionsJson)
     {
@@ -4652,9 +4681,27 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
             if (j.contains("importAnimations")) importAnimations = j["importAnimations"].get<bool>();
             if (j.contains("useExistingSkeletonForAnimations")) useExistingSkeletonForAnimations = j["useExistingSkeletonForAnimations"].get<bool>();
             if (j.contains("existingSkeletonHandle")) existingSkeletonHandle = j["existingSkeletonHandle"].get<uint64_t>();
+            if (j.contains("forceRebuild")) forceRebuild = j["forceRebuild"].get<bool>();
             if (j.contains("importScale")) opts.importScale = j["importScale"].get<float>();
+            if (j.contains("importTranslation") && j["importTranslation"].is_array() && j["importTranslation"].size() >= 3)
+            {
+                opts.importTranslation = {
+                    j["importTranslation"][0].get<float>(),
+                    j["importTranslation"][1].get<float>(),
+                    j["importTranslation"][2].get<float>()
+                };
+            }
+            if (j.contains("importRotationDegrees") && j["importRotationDegrees"].is_array() && j["importRotationDegrees"].size() >= 3)
+            {
+                opts.importRotationDegrees = {
+                    j["importRotationDegrees"][0].get<float>(),
+                    j["importRotationDegrees"][1].get<float>(),
+                    j["importRotationDegrees"][2].get<float>()
+                };
+            }
             if (j.contains("convertSceneUnits")) opts.convertSceneUnits = j["convertSceneUnits"].get<bool>();
             if (j.contains("flipUVs")) opts.flipUVs = j["flipUVs"].get<bool>();
+            if (j.contains("importVertexColors")) opts.importVertexColors = j["importVertexColors"].get<bool>();
             if (j.contains("computeNormalsIfMissing")) opts.computeNormalsIfMissing = j["computeNormalsIfMissing"].get<bool>();
             if (j.contains("computeTangents")) opts.computeTangents = j["computeTangents"].get<bool>();
             if (j.contains("combineMeshes")) opts.combineMeshes = j["combineMeshes"].get<bool>();
@@ -4665,12 +4712,20 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
             if (j.contains("optimizeMesh")) opts.optimizeMesh = j["optimizeMesh"].get<bool>();
             if (j.contains("generateLODs")) opts.generateLODs = j["generateLODs"].get<bool>();
             if (j.contains("lodCount")) opts.lodCount = std::clamp(j["lodCount"].get<uint32_t>(), 1u, 8u);
+            if (j.contains("animationSampleRate")) opts.animationSampleRate = std::clamp(j["animationSampleRate"].get<float>(), 1.0f, 240.0f);
+            if (j.contains("importAllAnimations")) opts.importAllAnimations = j["importAllAnimations"].get<bool>();
+            if (j.contains("selectedAnimationIndices") && j["selectedAnimationIndices"].is_array())
+            {
+                opts.selectedAnimationIndices.clear();
+                for (const auto &v : j["selectedAnimationIndices"])
+                    opts.selectedAnimationIndices.push_back(v.get<int>());
+            }
         }
         catch (...) {}
     }
 
     const std::string jobLabel = std::string("Importing ") + src.filename().string() + "...";
-    ignite::AssetWorker::SubmitJob(jobLabel, [project, src, dstDir, opts, asSkeletal, trackSourceAsset, importMesh, importSkeleton, importAnimations, useExistingSkeletonForAnimations, existingSkeletonHandle, jobLabel]()
+    ignite::AssetWorker::SubmitJob(jobLabel, [project, src, dstDir, opts, asSkeletal, trackSourceAsset, importMesh, importSkeleton, importAnimations, useExistingSkeletonForAnimations, forceRebuild, existingSkeletonHandle, jobLabel]()
     {
         auto *workerAm = ignite::AssetManager::GetInstance();
         if (!workerAm || ignite::Project::GetActive() != project)
@@ -4695,9 +4750,10 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
             payload.importAnimations = importAnimations;
             payload.useExistingSkeletonForAnimations = useExistingSkeletonForAnimations;
             payload.existingSkeletonHandle = ignite::AssetHandle(existingSkeletonHandle);
+            payload.forceRebuild = forceRebuild;
             payload.overwriteExisting = false;
             payload.trackSourceAsset = trackSourceAsset;
-            ok = ignite::AssetImporter::ImportSkeletalMesh(ignite::AssetHandle(), sourceMeta, workerAm, payload) != nullptr;
+            ok = ignite::AssetImporter::ImportSkeletalMesh(ignite::AssetHandle(), sourceMeta, workerAm, payload) != nullptr || !importMesh;
         }
         else
         {
@@ -4709,6 +4765,7 @@ IGN_API bool Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char 
             payload.importTextures = opts.importTextures;
             payload.combineMeshes = opts.combineMeshes;
             payload.generatePrefab = opts.generatePrefab;
+            payload.forceRebuild = forceRebuild;
             payload.overwriteExisting = false;
             payload.trackSourceAsset = trackSourceAsset;
             ok = ignite::AssetImporter::ImportStaticMesh(ignite::AssetHandle(), sourceMeta, workerAm, payload) != nullptr;
@@ -4788,6 +4845,109 @@ IGN_API bool Ignite_Importer_ImportTextureAsync(const char *sourcePath, const ch
         {
             if (ok && ignite::Project::GetActive() == project)
             {
+                project->ValidateAssetRegistry();
+                project->SerializeAssetRegistry();
+                ignite::EditorHostLayer::BumpSceneRevision();
+            }
+            ignite::AssetWorker::ReportStatus("Ready", 1.0f);
+        });
+    });
+    return true;
+}
+
+IGN_API bool Ignite_Importer_ImportAssetAsync(const char *sourcePath, const char *destDir)
+{
+    ClearLastError();
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || !sourcePath || !*sourcePath)
+    {
+        SetLastError("No active project or empty source asset path.");
+        return false;
+    }
+
+    const std::filesystem::path src(sourcePath);
+    std::error_code ec;
+    if (!std::filesystem::exists(src, ec) || !std::filesystem::is_regular_file(src, ec))
+    {
+        SetLastError("Source asset file does not exist.");
+        return false;
+    }
+
+    std::string extLower = src.extension().string();
+    std::transform(extLower.begin(), extLower.end(), extLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const ignite::AssetType assetType = ignite::GetAssetTypeFromExtension(extLower);
+    if (assetType == ignite::AssetType::Invalid ||
+        assetType == ignite::AssetType::Metadata ||
+        assetType == ignite::AssetType::Project)
+    {
+        SetLastError("Unsupported asset file extension.");
+        return false;
+    }
+
+    const std::filesystem::path dstDir = (destDir && *destDir) ? std::filesystem::path(destDir) : project->GetAssetDirectory();
+    if (!ignite::validation::IsPathContainedIn(dstDir, project->GetDirectory()))
+    {
+        SetLastError("Asset import destination must be inside the active project directory.");
+        return false;
+    }
+    std::filesystem::create_directories(dstDir, ec);
+
+    const std::string jobLabel = std::string("Importing ") + src.filename().string() + "...";
+    ignite::AssetWorker::SubmitJob(jobLabel, [project, src, dstDir, extLower, assetType, jobLabel]()
+    {
+        static std::mutex s_ImportCopyMutex;
+        auto *workerAm = ignite::AssetManager::GetInstance();
+        if (!workerAm || ignite::Project::GetActive() != project)
+            return;
+
+        ignite::AssetWorker::ReportStatus(jobLabel, 0.25f);
+        std::filesystem::path dstPath;
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lock(s_ImportCopyMutex);
+            std::error_code copyEc;
+            const std::filesystem::path canonSrc = std::filesystem::weakly_canonical(src, copyEc);
+            const std::filesystem::path canonAssetDir = std::filesystem::weakly_canonical(project->GetAssetDirectory(), copyEc);
+            const bool insideAssets = !copyEc && ignite::validation::IsPathContainedIn(canonSrc, canonAssetDir);
+            const bool alreadyRegistered = insideAssets && (workerAm->GetAssetHandle(project->GetProjectRelativeFilepath(canonSrc)) != ignite::AssetHandle(0));
+
+            if (insideAssets && !alreadyRegistered)
+            {
+                dstPath = canonSrc;
+                ok = true;
+            }
+            else
+            {
+                copyEc.clear();
+                std::filesystem::create_directories(dstDir, copyEc);
+                const std::string stem = ignite::AssetImporter::SanitizeAssetName(src.stem().string(), "Asset");
+                dstPath = ignite::AssetImporter::BuildUniqueAssetPath(dstDir, stem, extLower, workerAm, nullptr, true);
+                ok = std::filesystem::copy_file(src, dstPath, std::filesystem::copy_options::overwrite_existing, copyEc) && !copyEc;
+                if (!ok)
+                {
+                    ignite::Logger::GetLogger()->error("[Asset Importer] Failed to copy asset '{}' -> '{}': {}", src.string(), dstPath.string(), copyEc.message());
+                }
+            }
+        }
+        ignite::AssetWorker::ReportStatus(jobLabel, 0.85f);
+
+        ignite::Application::SubmitToMainThread([project, dstPath, assetType, ok]()
+        {
+            if (ok && ignite::Project::GetActive() == project)
+            {
+                auto *mainAm = ignite::AssetManager::GetInstance();
+                if (mainAm)
+                {
+                    const std::filesystem::path relPath = project->GetProjectRelativeFilepath(dstPath);
+                    if (mainAm->GetAssetHandle(relPath) == ignite::AssetHandle(0))
+                    {
+                        ignite::AssetMetaData md;
+                        md.filepath = relPath;
+                        md.type = assetType;
+                        mainAm->AssignMetaData(ignite::AssetHandle(), md);
+                    }
+                }
                 project->ValidateAssetRegistry();
                 project->SerializeAssetRegistry();
                 ignite::EditorHostLayer::BumpSceneRevision();

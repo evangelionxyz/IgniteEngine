@@ -106,4 +106,10 @@ unsafe extern "C" {
         source_path: *const c_char,
         dest_dir: *const c_char,
     ) -> bool;
+
+    /// Asynchronously imports any supported asset extension defined in `asset_types.hpp` on `AssetWorker`.
+    pub fn Ignite_Importer_ImportAssetAsync(
+        source_path: *const c_char,
+        dest_dir: *const c_char,
+    ) -> bool;
 }

@@ -320,15 +320,25 @@ impl TextInput {
 
         match key {
             "enter" => {
+                let had_submit = self.on_submit.is_some();
                 if let Some(cb) = &self.on_submit {
                     let val = self.value.clone();
                     cb(&val, window, cx);
                 }
+                if had_submit {
+                    self.selection_anchor = None;
+                    window.blur(cx);
+                }
                 cx.notify();
             }
             "escape" => {
+                let had_cancel = self.on_cancel.is_some();
                 if let Some(cb) = &self.on_cancel {
                     cb(window, cx);
+                }
+                if had_cancel {
+                    self.selection_anchor = None;
+                    window.blur(cx);
                 }
                 cx.notify();
             }

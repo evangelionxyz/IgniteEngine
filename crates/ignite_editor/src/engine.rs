@@ -3301,6 +3301,25 @@ impl EngineBridge {
         ok
     }
 
+    /// Asynchronously imports any supported asset file into `dest_dir` on `AssetWorker`.
+    pub fn import_asset_file_async(&self, source_path: &str, dest_dir: &str) -> bool {
+        if self.mock.is_some() {
+            return true;
+        }
+        let Ok(c_src) = CString::new(source_path) else {
+            return false;
+        };
+        let Ok(c_dst) = CString::new(dest_dir) else {
+            return false;
+        };
+        let ok = self.initialized
+            && unsafe { Ignite_Importer_ImportAssetAsync(c_src.as_ptr(), c_dst.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
+    }
+
     /// Reads import metadata for an external mesh file.
     pub fn inspect_mesh_file(&self, filepath: &str) -> serde_json::Value {
         let Ok(c_path) = CString::new(filepath) else {

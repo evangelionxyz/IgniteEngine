@@ -656,7 +656,7 @@ pub fn render_overlay_layer(
 
     // Non-overlapping hover tooltip (above any panel, omitted while blocking overlays or drags are open)
     if has_tooltip {
-        if let Some(tip_el) = crate::ui::tooltip::render_active_tooltip(viewport, cx) {
+        if let Some(tip_el) = crate::ui::tooltip::render_active_tooltip(viewport, window, cx) {
             children.push(tip_el);
         }
     }

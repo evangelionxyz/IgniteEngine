@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, InteractiveElement, ParentElement, Pixels, Point, Size,
-    Stateful, Styled, canvas, div, prelude::*, px,
+    Stateful, Styled, Window, canvas, div, prelude::*, px,
 };
 
 use crate::ui::theme::{
@@ -19,10 +19,24 @@ struct ActiveTooltip {
     tag: String,
     text: String,
     trigger: Bounds<Pixels>,
+    last_paint_epoch: u64,
 }
 
 thread_local! {
     static ACTIVE_TOOLTIP: RefCell<Option<ActiveTooltip>> = const { RefCell::new(None) };
+    static WORKSPACE_PAINT_EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Advances the global paint epoch once per workspace/floating-window render pass so
+/// tooltips whose trigger elements unmounted (e.g. closed panel or switched tab) auto-clear.
+pub fn begin_workspace_paint() {
+    WORKSPACE_PAINT_EPOCH.with(|cell| {
+        cell.set(cell.get().wrapping_add(1));
+    });
+}
+
+fn current_paint_epoch() -> u64 {
+    WORKSPACE_PAINT_EPOCH.with(|cell| cell.get())
 }
 
 /// Makes a tooltip active and reports whether its displayed state changed.
@@ -30,10 +44,12 @@ pub fn show_tooltip(tag: &str, text: &str, trigger: Bounds<Pixels>) -> bool {
     if text.is_empty() {
         return false;
     }
+    let epoch = current_paint_epoch();
     ACTIVE_TOOLTIP.with(|cell| {
         let mut slot = cell.borrow_mut();
-        if let Some(cur) = slot.as_ref() {
+        if let Some(cur) = slot.as_mut() {
             if cur.tag == tag && cur.text == text && cur.trigger == trigger {
+                cur.last_paint_epoch = epoch;
                 return false;
             }
         }
@@ -41,6 +57,7 @@ pub fn show_tooltip(tag: &str, text: &str, trigger: Bounds<Pixels>) -> bool {
             tag: tag.to_string(),
             text: text.to_string(),
             trigger,
+            last_paint_epoch: epoch,
         });
         true
     })
@@ -48,13 +65,31 @@ pub fn show_tooltip(tag: &str, text: &str, trigger: Bounds<Pixels>) -> bool {
 
 /// Updates the trigger geometry if the active tooltip belongs to `tag`.
 pub fn update_tooltip_bounds_if_active(tag: &str, trigger: Bounds<Pixels>) {
+    let epoch = current_paint_epoch();
     ACTIVE_TOOLTIP.with(|cell| {
         if let Some(tip) = cell.borrow_mut().as_mut() {
             if tip.tag == tag {
                 tip.trigger = trigger;
+                tip.last_paint_epoch = epoch;
             }
         }
     });
+}
+
+/// Clears the active tooltip when the pointer is no longer inside its trigger bounds.
+pub fn clear_tooltip_if_outside(pos: Point<Pixels>) -> bool {
+    ACTIVE_TOOLTIP.with(|cell| {
+        let outside = cell
+            .borrow()
+            .as_ref()
+            .is_some_and(|t| !t.trigger.contains(&pos));
+        if outside {
+            *cell.borrow_mut() = None;
+            true
+        } else {
+            false
+        }
+    })
 }
 
 /// Clears the active tooltip and reports whether one was present.
@@ -178,10 +213,27 @@ pub fn compute_tooltip_origin(
     gpui::point(px(left_x), px(centered_y))
 }
 
-/// Renders the active tooltip if its trigger has valid on-screen bounds.
-pub fn render_active_tooltip(viewport: Size<Pixels>, _cx: &App) -> Option<AnyElement> {
+/// Renders the active tooltip if its trigger is still mounted and hovered.
+pub fn render_active_tooltip(
+    viewport: Size<Pixels>,
+    window: &Window,
+    _cx: &App,
+) -> Option<AnyElement> {
     let tip = ACTIVE_TOOLTIP.with(|cell| cell.borrow().clone())?;
     if f32::from(tip.trigger.size.width) <= 0.0 || f32::from(tip.trigger.size.height) <= 0.0 {
+        clear_tooltip();
+        return None;
+    }
+    // Dismiss if trigger element unmounted/closed across workspace render passes.
+    let epoch = current_paint_epoch();
+    if epoch.saturating_sub(tip.last_paint_epoch) >= 2 {
+        clear_tooltip();
+        return None;
+    }
+    // Dismiss if pointer is no longer over the trigger bounds.
+    let mouse = window.mouse_position();
+    if !tip.trigger.contains(&mouse) {
+        clear_tooltip();
         return None;
     }
 
@@ -232,6 +284,17 @@ pub fn render_active_tooltip(viewport: Size<Pixels>, _cx: &App) -> Option<AnyEle
 mod tests {
     use super::*;
     use gpui::size;
+
+    #[test]
+    fn clear_tooltip_if_outside_dismisses_stale_hover() {
+        clear_tooltip();
+        let b = Bounds::new(gpui::point(px(20.0), px(20.0)), size(px(80.0), px(24.0)));
+        assert!(show_tooltip("outside-test", "Hello", b));
+        assert!(!clear_tooltip_if_outside(gpui::point(px(40.0), px(30.0))));
+        assert!(has_active_tooltip());
+        assert!(clear_tooltip_if_outside(gpui::point(px(200.0), px(30.0))));
+        assert!(!has_active_tooltip());
+    }
 
     #[test]
     fn tooltip_never_overlaps_trigger_at_top_or_bottom() {

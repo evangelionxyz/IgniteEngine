@@ -12,11 +12,16 @@
 #include "ignite/core/file_watcher.hpp"
 
 #include <cctype>
+#include <mutex>
+#ifdef PLATFORM_WINDOWS
+#include <objbase.h>
+#endif
 
 namespace ignite
 {
     Ref<umbra::DXCInstance> Shader::s_DXCInstance = nullptr;
     ShaderMap Shader::s_ShaderCache;
+    static std::mutex s_ShaderCompileMutex;
 
     namespace
     {
@@ -276,7 +281,144 @@ namespace ignite
             return readCachedBytecode();
         }
 
+        std::lock_guard<std::mutex> lock(s_ShaderCompileMutex);
         return umbra::ShaderCompiler::CompileDXC(GetDXCInstance(), options);
+#endif
+    }
+
+    void Shader::PrecompileAllShaders(
+        const std::function<void(size_t completed, size_t total, const std::string &shaderName)> &progressCb)
+    {
+#ifdef IGN_PLATFORM_ANDROID
+        (void)progressCb;
+        return;
+#else
+        std::error_code ec;
+        const std::filesystem::path shaderDir = "resources/shaders";
+        if (!std::filesystem::exists(shaderDir, ec) || !std::filesystem::is_directory(shaderDir, ec))
+            return;
+
+        DeviceManager *dm = DeviceManager::GetInstance();
+        if (!dm)
+            return;
+
+        const nri::GraphicsAPI api = dm->GetGraphicsAPI();
+        const bool rayQueryOk = dm->IsRayQuerySupported() && dm->HasRayTracingInterface();
+        const char *ext = GetShaderExtension(api);
+        const std::filesystem::path cacheDir = shaderDir / "bin";
+
+        // Compute newest timestamp inside resources/shaders/include once.
+        std::filesystem::file_time_type newestInclude{};
+        bool hasIncludeTime = false;
+        const std::filesystem::path includeDir = shaderDir / "include";
+        if (std::filesystem::exists(includeDir, ec))
+        {
+            for (const auto &entry : std::filesystem::recursive_directory_iterator(includeDir, ec))
+            {
+                if (ec) { ec.clear(); continue; }
+                if (!entry.is_regular_file(ec)) continue;
+                const auto t = entry.last_write_time(ec);
+                if (!ec && (!hasIncludeTime || t > newestInclude))
+                {
+                    newestInclude = t;
+                    hasIncludeTime = true;
+                }
+                ec.clear();
+            }
+        }
+
+        struct PendingShader
+        {
+            std::filesystem::path path;
+            UMBRA_ShaderType type;
+            std::string name;
+        };
+        std::vector<PendingShader> stale;
+
+        for (const auto &entry : std::filesystem::directory_iterator(shaderDir, ec))
+        {
+            if (ec) { ec.clear(); continue; }
+            if (!entry.is_regular_file(ec)) continue;
+            if (entry.file_size(ec) == 0 || ec) { ec.clear(); continue; } // skip empty placeholder shader files (e.g. ssao.vertex.hlsl)
+
+            const std::filesystem::path path = entry.path();
+            const std::string fname = path.filename().string();
+            if (fname.rfind("nuklear.", 0) == 0 || fname.rfind("imgui.", 0) == 0)
+                continue;
+
+            UMBRA_ShaderType type = UMBRA_SHADER_TYPE_VERTEX;
+            if (fname.size() > 12 && fname.compare(fname.size() - 12, 12, ".vertex.hlsl") == 0)
+                type = UMBRA_SHADER_TYPE_VERTEX;
+            else if (fname.size() > 11 && fname.compare(fname.size() - 11, 11, ".pixel.hlsl") == 0)
+                type = UMBRA_SHADER_TYPE_PIXEL;
+            else if (fname.size() > 13 && fname.compare(fname.size() - 13, 13, ".compute.hlsl") == 0)
+            {
+                type = UMBRA_SHADER_TYPE_COMPUTE;
+                if (!rayQueryOk && fname.find("_rt.compute.hlsl") != std::string::npos)
+                    continue;
+            }
+            else if (fname.size() > 14 && fname.compare(fname.size() - 14, 14, ".geometry.hlsl") == 0)
+                type = UMBRA_SHADER_TYPE_GEOMETRY;
+            else
+                continue;
+
+            const std::filesystem::path cachePath = cacheDir / path.filename().replace_extension(ext);
+            bool cacheValid = std::filesystem::exists(cachePath, ec) && !ec;
+            ec.clear();
+            if (cacheValid)
+            {
+                const auto cacheTime = std::filesystem::last_write_time(cachePath, ec);
+                const auto srcTime = std::filesystem::last_write_time(path, ec);
+                if (ec || srcTime > cacheTime || (hasIncludeTime && newestInclude > cacheTime))
+                    cacheValid = false;
+                ec.clear();
+            }
+            if (!cacheValid)
+            {
+                stale.push_back({ path, type, path.stem().string() });
+            }
+        }
+
+        if (stale.empty())
+            return;
+
+        CreateShaderCachedDirectoryIfNeeded();
+
+#ifdef PLATFORM_WINDOWS
+        const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool didInitCom = (comHr == S_OK || comHr == S_FALSE);
+#endif
+        const size_t total = stale.size();
+        for (size_t i = 0; i < total; ++i)
+        {
+            if (progressCb)
+                progressCb(i, total, stale[i].name);
+
+            try
+            {
+                const auto code = CompileOrGetShader(stale[i].path, stale[i].type, false, "main");
+                if (code.empty())
+                {
+                    LOG_WARN("[Shader] Precompile skipped/failed for '{}'", stale[i].path.generic_string());
+                }
+            }
+            catch (const std::exception &e)
+            {
+                LOG_WARN("[Shader] Precompile exception for '{}': {}", stale[i].path.generic_string(), e.what());
+            }
+            catch (...)
+            {
+                LOG_WARN("[Shader] Precompile unknown exception for '{}'", stale[i].path.generic_string());
+            }
+        }
+
+        if (progressCb)
+            progressCb(total, total, "Done");
+
+#ifdef PLATFORM_WINDOWS
+        if (didInitCom)
+            CoUninitialize();
+#endif
 #endif
     }
 

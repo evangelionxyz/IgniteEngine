@@ -559,6 +559,7 @@ IGN_API void        Ignite_FreeString(char *ptr);
 IGN_API bool        Ignite_Importer_ImportMesh(const char *sourcePath, const char *destDir, const char *optionsJson);
 IGN_API bool        Ignite_Importer_ImportMeshAsync(const char *sourcePath, const char *destDir, const char *optionsJson);
 IGN_API bool        Ignite_Importer_ImportTextureAsync(const char *sourcePath, const char *destDir);
+IGN_API bool        Ignite_Importer_ImportAssetAsync(const char *sourcePath, const char *destDir);
 
 // ======================================
 // M7 Generic Component JSON Inspector Extensions
