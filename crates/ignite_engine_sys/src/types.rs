@@ -166,6 +166,25 @@ pub struct IgniteSCGISettings {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Flat Virtualized Geometry controls and stats matching C++ `IgniteVGeomSettings`.
+pub struct IgniteVGeomSettings {
+    pub errorThresholdPx: f32,
+    pub swMaxRectPx: f32,
+    pub overdrawScale: f32,
+    pub candidateClusters: u32,
+    pub poolClusters: u32,
+    pub poolVertices: u32,
+    pub enabled: u8,
+    pub enableConeCull: u8,
+    pub enableHiZ: u8,
+    pub enableSWRaster: u8,
+    pub twoPassHiZ: u8,
+    pub swRasterCapable: u8,
+    pub _pad: [u8; 2],
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 /// Single GPU pass timing entry matching C++ `IgniteGpuPassTiming`.
 pub struct IgniteGpuPassTiming {

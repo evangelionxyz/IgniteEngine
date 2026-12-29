@@ -2186,7 +2186,21 @@ impl EngineBridge {
         self.initialized && unsafe { Ignite_SceneRenderer_SetSCGISettings(settings) }
     }
 
-    /// Returns the active scene renderer visualization mode (`RENDER_MODE_*`, 0..17).
+    /// Reads flat Virtualized Geometry controls and telemetry without JSON overhead.
+    pub fn vgeom_settings(&self) -> IgniteVGeomSettings {
+        let mut s = IgniteVGeomSettings::default();
+        if self.initialized {
+            unsafe { Ignite_SceneRenderer_GetVGeomSettings(&mut s) };
+        }
+        s
+    }
+
+    /// Writes flat Virtualized Geometry controls without JSON overhead.
+    pub fn set_vgeom_settings(&self, settings: &IgniteVGeomSettings) -> bool {
+        self.initialized && unsafe { Ignite_SceneRenderer_SetVGeomSettings(settings) }
+    }
+
+    /// Returns the active scene renderer visualization mode (`RENDER_MODE_*`, 0..23).
     pub fn render_mode(&self) -> i32 {
         if self.initialized {
             unsafe { Ignite_SceneRenderer_GetRenderMode() }
@@ -2195,7 +2209,7 @@ impl EngineBridge {
         }
     }
 
-    /// Sets the active scene renderer visualization mode (`RENDER_MODE_*`, 0..17).
+    /// Sets the active scene renderer visualization mode (`RENDER_MODE_*`, 0..23).
     pub fn set_render_mode(&self, mode: i32) -> bool {
         self.initialized && unsafe { Ignite_SceneRenderer_SetRenderMode(mode) }
     }

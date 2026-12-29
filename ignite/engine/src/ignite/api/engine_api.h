@@ -222,6 +222,24 @@ struct IgniteSCGISettings
 };
 static_assert(sizeof(IgniteSCGISettings) == 48, "Unexpected IgniteSCGISettings ABI layout");
 
+struct IgniteVGeomSettings
+{
+    float errorThresholdPx;       // 0.1..16.0
+    float swMaxRectPx;            // 0.0..128.0 (0 = HW only)
+    float overdrawScale;          // 1.0..128.0
+    uint32_t candidateClusters;   // Read-only last-frame candidate count
+    uint32_t poolClusters;        // Read-only total clusters resident in pool
+    uint32_t poolVertices;        // Read-only total vertices resident in pool
+    uint8_t enabled;
+    uint8_t enableConeCull;
+    uint8_t enableHiZ;
+    uint8_t enableSWRaster;
+    uint8_t twoPassHiZ;
+    uint8_t swRasterCapable;      // Read-only hardware capability (shaderBufferInt64Atomics)
+    uint8_t _pad[2];
+};
+static_assert(sizeof(IgniteVGeomSettings) == 32, "Unexpected IgniteVGeomSettings ABI layout");
+
 struct IgniteGpuPassTiming
 {
     char name[64];
@@ -507,6 +525,8 @@ IGN_API bool        Ignite_SceneRenderer_GetSettings(IgniteRenderSettings *outSe
 IGN_API bool        Ignite_SceneRenderer_SetSettings(const IgniteRenderSettings *settings);
 IGN_API bool        Ignite_SceneRenderer_GetSCGISettings(IgniteSCGISettings *outSettings);
 IGN_API bool        Ignite_SceneRenderer_SetSCGISettings(const IgniteSCGISettings *settings);
+IGN_API bool        Ignite_SceneRenderer_GetVGeomSettings(IgniteVGeomSettings *outSettings);
+IGN_API bool        Ignite_SceneRenderer_SetVGeomSettings(const IgniteVGeomSettings *settings);
 IGN_API int         Ignite_SceneRenderer_GetRenderMode();
 IGN_API bool        Ignite_SceneRenderer_SetRenderMode(int renderMode);
 IGN_API int         Ignite_SceneRenderer_GetDebugShadowMode();

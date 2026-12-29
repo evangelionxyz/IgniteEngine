@@ -3628,6 +3628,18 @@ IGN_API bool Ignite_SceneRenderer_SetSCGISettings(const IgniteSCGISettings *sett
         ? s_EmbeddedApp->GetEditorHostLayer()->SetSCGISettings(settings) : false;
 }
 
+IGN_API bool Ignite_SceneRenderer_GetVGeomSettings(IgniteVGeomSettings *outSettings)
+{
+    return (outSettings && s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->GetVGeomSettings(outSettings) : false;
+}
+
+IGN_API bool Ignite_SceneRenderer_SetVGeomSettings(const IgniteVGeomSettings *settings)
+{
+    return (settings && s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->SetVGeomSettings(settings) : false;
+}
+
 IGN_API int Ignite_SceneRenderer_GetRenderMode()
 {
     return (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())

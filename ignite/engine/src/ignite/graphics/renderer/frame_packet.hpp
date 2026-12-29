@@ -126,6 +126,7 @@ namespace ignite
         std::vector<AABB> staticMeshAABBs;
         std::vector<uint32_t> staticMeshObjectIndices;
         std::vector<AABB> staticSubmeshAABBs;
+        std::vector<uint8_t> vgeomHandledSubmeshes; // 1 per entry in staticMeshObjectIndices when routed via VGeom
 
         std::vector<SkeletalMeshPacketItem> skeletalMeshes;
         std::vector<AABB> skeletalMeshAABBs;
@@ -146,6 +147,7 @@ namespace ignite
             staticMeshAABBs.clear();
             staticMeshObjectIndices.clear();
             staticSubmeshAABBs.clear();
+            vgeomHandledSubmeshes.clear();
             skeletalMeshes.clear();
             skeletalMeshAABBs.clear();
             terrains.clear();

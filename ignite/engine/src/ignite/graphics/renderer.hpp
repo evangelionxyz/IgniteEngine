@@ -35,6 +35,17 @@ namespace ignite
 #define RENDER_MODE_SCGI_GLOBAL_SDF 15
 #define RENDER_MODE_SCGI_PROBES 16
 #define RENDER_MODE_SCGI_DIFFUSE_ONLY 17
+#define RENDER_MODE_VGEOM_CLUSTERS 18
+#define RENDER_MODE_VGEOM_TRIANGLES 19
+#define RENDER_MODE_VGEOM_LOD 20
+#define RENDER_MODE_VGEOM_GROUPS 21
+#define RENDER_MODE_VGEOM_RASTER_PATH 22
+#define RENDER_MODE_VGEOM_OVERDRAW 23
+
+    inline bool IsVGeomDebugRenderMode(int renderMode)
+    {
+        return renderMode >= RENDER_MODE_VGEOM_CLUSTERS && renderMode <= RENDER_MODE_VGEOM_OVERDRAW;
+    }
 
     class DeviceManager;
     class Texture;

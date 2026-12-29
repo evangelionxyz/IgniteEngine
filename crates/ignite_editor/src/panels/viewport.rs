@@ -1350,6 +1350,14 @@ impl ViewportPanel {
                                     make_mode("SCGI Ray Hits", 16),
                                     make_mode("SCGI Diffuse Only", 17),
                                     MenuItem::Separator,
+                                    MenuItem::Header("Virtualized Geometry".into()),
+                                    make_mode("VGeom Clusters", 18),
+                                    make_mode("VGeom Triangles", 19),
+                                    make_mode("VGeom LOD Level", 20),
+                                    make_mode("VGeom DAG Groups", 21),
+                                    make_mode("VGeom Raster Path", 22),
+                                    make_mode("VGeom Overdraw", 23),
+                                    MenuItem::Separator,
                                     MenuItem::Header("Shadows".into()),
                                     make_shadow("Shadow Debug: Off", 0),
                                     make_shadow("Shadow Cascades", 1),
@@ -1369,7 +1377,7 @@ impl ViewportPanel {
                                 cx.notify();
                             },
                         ))
-                        .with_tooltip("hud-debug-view", "Viewport Shading & SCGI Debug View"),
+                        .with_tooltip("hud-debug-view", "Viewport Shading, SCGI & Virtualized Geometry Debug View"),
                     )
                     .child(
                         ui_combo_box(
@@ -1726,6 +1734,12 @@ fn debug_view_short_label(render_mode: i32, debug_shadow: i32) -> &'static str {
         15 => "SCGI Cascades",
         16 => "SCGI RayHits",
         17 => "SCGI Diff",
+        18 => "VGeom Clusters",
+        19 => "VGeom Tris",
+        20 => "VGeom LOD",
+        21 => "VGeom Groups",
+        22 => "VGeom Path",
+        23 => "VGeom Overdraw",
         _ => "Lit",
     }
 }

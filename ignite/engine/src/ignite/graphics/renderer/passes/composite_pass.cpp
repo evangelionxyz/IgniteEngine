@@ -23,6 +23,13 @@ namespace ignite
             m_PostProcessingData.flags.z = postProcessing.enableVignette ? 1.0f : 0.0f;
             m_PostProcessingData.flags.w = postProcessing.enableChromAb ? 1.0f : 0.0f;
             m_PostProcessingData.tonemapMode = static_cast<int>(postProcessing.tonemapMode);
+            const bool bypassPost = (m_PostProcessingData.tonemapMode < 0);
+            if (bypassPost)
+            {
+                m_PostProcessingData.flags.x = 0.0f;
+                m_PostProcessingData.flags.z = 0.0f;
+                m_PostProcessingData.flags.w = 0.0f;
+            }
             m_PostProcessingData.vignetteParams = glm::vec4(
                 postProcessing.vignetteRadius,
                 glm::max(postProcessing.vignetteSoftness, 0.001f),
@@ -98,11 +105,19 @@ namespace ignite
                 m_PostProcessingData.exposure *= evBias;
             }
 
+            if (bypassPost)
+            {
+                m_PostProcessingData.fogDensity = 0.0f;
+                m_PostProcessingData.volumetricFogParams = glm::vec4(0.0f);
+                m_PostProcessingData.volumetricCloudParams = glm::vec4(0.0f);
+                m_PostProcessingData.colorGradingGain.w = 0.0f;
+                m_PostProcessingData.enableDOF = 0;
+            }
             const auto &cg = postProcessing.colorGrading;
             m_PostProcessingData.colorGradingParams0 = glm::vec4(cg.temperature, cg.tint, cg.contrast, cg.saturation);
             m_PostProcessingData.colorGradingLift = glm::vec4(cg.lift, cg.vibrance);
             m_PostProcessingData.colorGradingGamma = glm::vec4(cg.gammaColor, cg.lutIntensity);
-            m_PostProcessingData.colorGradingGain = glm::vec4(cg.gain, cg.enabled ? 1.0f : 0.0f);
+            m_PostProcessingData.colorGradingGain = glm::vec4(cg.gain, (!bypassPost && cg.enabled) ? 1.0f : 0.0f);
 
             // Pack active overlay presence bits into padding_fog (bit3=mask enabled, bit0=UI, bit1=Debug, bit2=Gizmo)
             // so composite.pixel.hlsl skips full-screen texture fetches for inactive overlay passes.

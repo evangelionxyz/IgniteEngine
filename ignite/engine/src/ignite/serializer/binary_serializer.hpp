@@ -1372,6 +1372,63 @@ namespace ignite
                         AppendBytes(buffer, scgiPayload.data(), scgiPayload.size());
                     }
                 }
+
+                // Optional Virtualized Geometry Cluster DAG tail chunk ("VGEO")
+                if (mesh->HasVirtualGeometry())
+                {
+                    std::vector<std::byte> vgeoPayload;
+                    const auto &instances = mesh->GetMeshInstances();
+                    const uint32_t instCount = static_cast<uint32_t>(instances.size());
+                    AppendRaw(vgeoPayload, instCount);
+
+                    for (const auto &inst : instances)
+                    {
+                        const bool hasVG = inst && inst->GetPrimitive() && inst->GetPrimitive()->virtualGeometry.IsValid();
+                        const uint8_t flag = hasVG ? 1u : 0u;
+                        AppendRaw(vgeoPayload, flag);
+                        if (!hasVG)
+                            continue;
+
+                        const VirtualGeometryData &vg = inst->GetPrimitive()->virtualGeometry;
+                        const uint32_t clusterCount = static_cast<uint32_t>(vg.clusters.size());
+                        const uint32_t clusterVertCount = static_cast<uint32_t>(vg.clusterVertices.size());
+                        const uint32_t clusterTriBytes = static_cast<uint32_t>(vg.clusterTriangles.size());
+                        AppendRaw(vgeoPayload, clusterCount);
+                        AppendRaw(vgeoPayload, clusterVertCount);
+                        AppendRaw(vgeoPayload, clusterTriBytes);
+                        AppendRaw(vgeoPayload, vg.maxLodLevel);
+                        AppendRaw(vgeoPayload, vg.leafClusterCount);
+
+                        std::vector<std::byte> rawStream;
+                        rawStream.reserve(
+                            static_cast<size_t>(clusterCount) * sizeof(VirtualClusterGPU) +
+                            static_cast<size_t>(clusterVertCount) * sizeof(uint32_t) +
+                            static_cast<size_t>(clusterTriBytes));
+                        AppendBytes(rawStream, vg.clusters.data(), static_cast<size_t>(clusterCount) * sizeof(VirtualClusterGPU));
+                        AppendBytes(rawStream, vg.clusterVertices.data(), static_cast<size_t>(clusterVertCount) * sizeof(uint32_t));
+                        AppendBytes(rawStream, vg.clusterTriangles.data(), static_cast<size_t>(clusterTriBytes));
+
+                        std::vector<std::byte> compressed;
+                        CompressBytesZlib(rawStream.data(), rawStream.size(), compressed);
+                        const uint32_t rawBytes = static_cast<uint32_t>(rawStream.size());
+                        const uint32_t compBytes = static_cast<uint32_t>(compressed.size());
+                        AppendRaw(vgeoPayload, rawBytes);
+                        AppendRaw(vgeoPayload, compBytes);
+                        if (compBytes > 0u)
+                        {
+                            AppendBytes(vgeoPayload, compressed.data(), compressed.size());
+                        }
+                    }
+
+                    const uint32_t payloadBytes = static_cast<uint32_t>(vgeoPayload.size());
+                    AppendRaw(buffer, kMeshVGeomMagic);
+                    AppendRaw(buffer, kMeshVGeomVersion);
+                    AppendRaw(buffer, payloadBytes);
+                    if (payloadBytes > 0u)
+                    {
+                        AppendBytes(buffer, vgeoPayload.data(), vgeoPayload.size());
+                    }
+                }
             }
 
             std::ofstream of(filepath, std::ios::binary);
@@ -1665,6 +1722,98 @@ namespace ignite
                             mesh->SetSurfaceCacheCards(std::move(cards));
                         if (sdfData.IsValid())
                             mesh->SetMeshSDF(std::move(sdfData));
+                    }
+
+                    inFile.seekg(chunkEnd);
+                }
+                else if (tailMagic == kMeshVGeomMagic)
+                {
+                    uint32_t version = 0;
+                    uint32_t payloadBytes = 0;
+                    if (!ReadRaw(inFile, &version) || !ReadRaw(inFile, &payloadBytes))
+                        break;
+
+                    if (version != kMeshVGeomVersion)
+                    {
+                        if (HasRemainingBytes(inFile, payloadBytes))
+                        {
+                            inFile.seekg(static_cast<std::streamoff>(payloadBytes), std::ios::cur);
+                            continue;
+                        }
+                        break;
+                    }
+
+                    if (!HasRemainingBytes(inFile, payloadBytes))
+                        break;
+
+                    const std::streampos chunkEnd = inFile.tellg() + static_cast<std::streamoff>(payloadBytes);
+                    uint32_t instCount = 0;
+                    if (!ReadRaw(inFile, &instCount))
+                        break;
+
+                    const auto &instances = mesh->GetMeshInstances();
+                    for (uint32_t instIdx = 0; instIdx < instCount; ++instIdx)
+                    {
+                        uint8_t flag = 0u;
+                        if (!ReadRaw(inFile, &flag))
+                            break;
+                        if (flag == 0u)
+                            continue;
+
+                        uint32_t clusterCount = 0, clusterVertCount = 0, clusterTriBytes = 0;
+                        uint32_t maxLodLevel = 0, leafClusterCount = 0;
+                        uint32_t rawBytes = 0, compBytes = 0;
+                        if (!ReadRaw(inFile, &clusterCount) ||
+                            !ReadRaw(inFile, &clusterVertCount) ||
+                            !ReadRaw(inFile, &clusterTriBytes) ||
+                            !ReadRaw(inFile, &maxLodLevel) ||
+                            !ReadRaw(inFile, &leafClusterCount) ||
+                            !ReadRaw(inFile, &rawBytes) ||
+                            !ReadRaw(inFile, &compBytes))
+                        {
+                            break;
+                        }
+
+                        if (!HasRemainingBytes(inFile, compBytes))
+                            break;
+
+                        std::vector<std::byte> compressed(compBytes);
+                        if (compBytes > 0u && !ReadRaw(inFile, compressed.data(), compBytes))
+                            break;
+
+                        if constexpr (std::is_same_v<MeshType_T, StaticMesh>)
+                        {
+                            const size_t expectedClusterBytes = static_cast<size_t>(clusterCount) * sizeof(VirtualClusterGPU);
+                            const size_t expectedVertBytes = static_cast<size_t>(clusterVertCount) * sizeof(uint32_t);
+                            const size_t expectedTriBytes = static_cast<size_t>(clusterTriBytes);
+                            const size_t expectedTotal = expectedClusterBytes + expectedVertBytes + expectedTriBytes;
+
+                            if (rawBytes == expectedTotal && instIdx < instances.size() && instances[instIdx] && instances[instIdx]->GetPrimitive())
+                            {
+                                std::vector<std::byte> rawStream;
+                                if (DecompressBytesZlib(compressed.data(), compBytes, rawBytes, rawStream) && rawStream.size() == expectedTotal)
+                                {
+                                    VirtualGeometryData vg{};
+                                    vg.clusters.resize(clusterCount);
+                                    vg.clusterVertices.resize(clusterVertCount);
+                                    vg.clusterTriangles.resize(clusterTriBytes);
+                                    vg.maxLodLevel = maxLodLevel;
+                                    vg.leafClusterCount = leafClusterCount;
+
+                                    const std::byte *src = rawStream.data();
+                                    if (expectedClusterBytes > 0u)
+                                        std::memcpy(vg.clusters.data(), src, expectedClusterBytes);
+                                    src += expectedClusterBytes;
+                                    if (expectedVertBytes > 0u)
+                                        std::memcpy(vg.clusterVertices.data(), src, expectedVertBytes);
+                                    src += expectedVertBytes;
+                                    if (expectedTriBytes > 0u)
+                                        std::memcpy(vg.clusterTriangles.data(), src, expectedTriBytes);
+
+                                    instances[instIdx]->GetPrimitive()->virtualGeometry = std::move(vg);
+                                }
+                            }
+                        }
                     }
 
                     inFile.seekg(chunkEnd);

@@ -225,6 +225,8 @@ namespace ignite
         bool SetRenderSettings(const IgniteRenderSettings *settings);
         bool GetSCGISettings(IgniteSCGISettings *outSettings) const;
         bool SetSCGISettings(const IgniteSCGISettings *settings);
+        bool GetVGeomSettings(IgniteVGeomSettings *outSettings) const;
+        bool SetVGeomSettings(const IgniteVGeomSettings *settings);
         int GetRenderMode() const;
         bool SetRenderMode(int renderMode);
         int GetDebugShadowMode() const;

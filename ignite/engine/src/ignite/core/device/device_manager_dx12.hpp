@@ -104,6 +104,10 @@ namespace ignite
         void ReportLiveObjects() override;
         bool IsDepthClampSupported() const override { return true; }
         bool IsMultiViewportSupported() const override { return true; }
+        bool IsShaderBufferInt64AtomicsSupported() const override
+        {
+            return m_Device && GetCoreInterface().GetDeviceDesc(*m_Device).shaderFeatures.atomicsI64;
+        }
         bool EnumerateAdapters(std::vector<AdapterInfo> &outAdapters) override;
 
         static std::string GetAdapterName(DXGI_ADAPTER_DESC const &aDesc)

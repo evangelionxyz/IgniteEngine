@@ -1,51 +1,10 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 // GPU-driven Virtualized Geometry cluster culling (no Mesh Shaders required).
-// Performs DAG screen-space error cut, frustum culling, backface cone culling,
-// Max-Z Hi-Z occlusion culling, and HW Indirect vs SW Compute routing.
+// Supports exact crack-free two-sphere DAG cuts, frustum culling, backface cone culling,
+// Max-Z Hi-Z occlusion culling, Two-Pass Hi-Z re-testing, and HW Indirect vs SW Compute routing.
 
 #include "include/scene.hlsli"
-
-struct VirtualClusterGPU
-{
-    float3 boundCenter;
-    float  boundRadius;
-
-    float3 groupBoundCenter;
-    float  groupBoundRadius;
-
-    float3 coneAxis;
-    float  coneCutoff;
-
-    float3 aabbMin;
-    uint   vertexOffset;
-
-    float3 aabbMax;
-    uint   triangleOffset;
-
-    float  lodError;
-    float  parentError;
-    uint   vertexCount;
-    uint   triangleCount;
-
-    uint   lodLevel;
-    uint   groupId;
-    uint   materialIndex;
-    uint   _pad;
-};
-
-struct VirtualClusterCandidateGPU
-{
-    uint objectIndex;
-    uint clusterIndex;
-    uint _pad0;
-    uint _pad1;
-};
-
-struct VisibleClusterGPU
-{
-    uint objectIndex;
-    uint clusterIndex;
-};
+#include "include/vgeom_common.hlsli"
 
 struct DrawIndirectCmd
 {
@@ -62,11 +21,11 @@ struct DispatchIndirectCmd
     uint threadGroupCountZ;
 };
 
-cbuffer VGeomCullParams : register(b0)
+cbuffer VGeomCullParams : register(b0, space0)
 {
     float4   frustumPlanes[6];
     float4x4 viewProj;
-    float4   cameraPosAndProjScaleY; // xyz = camera world pos, w = proj[1][1] * viewportHeight * 0.5
+    float4   cameraPosAndProjScaleY; // xyz = camera world pos, w = abs(proj[1][1]) * viewportHeight * 0.5
     uint2    hizSize;
     uint     maxHiZMip;
     uint     candidateCount;
@@ -76,18 +35,28 @@ cbuffer VGeomCullParams : register(b0)
     float    swMaxRectPx;            // e.g. 32.0f px (0 = force HW path for all clusters)
     uint     enableConeCull;
     uint     enableSWRaster;
-    uint2    _pad;
+    uint     passMode;               // 0 = Pass 1 (initial cull), 1 = Pass 2 (re-test occluded)
+    uint     twoPassHiZ;
+    uint     maxVisibleHW;
+    uint     maxVisibleSW;
+    uint     maxOccluded;
+    uint     _pad;
 };
 
-StructuredBuffer<VirtualClusterCandidateGPU> t_Candidates   : register(t0);
-StructuredBuffer<VirtualClusterGPU>          t_Clusters     : register(t1);
-StructuredBuffer<Object>                     t_Objects      : register(t2);
-Texture2D<float>                             t_HiZMaxPyramid : register(t3);
+StructuredBuffer<VirtualClusterCandidateGPU> t_Candidates    : register(t0, space0);
+StructuredBuffer<VirtualClusterGPU>          t_Clusters      : register(t1, space0);
+StructuredBuffer<Object>                     t_Objects       : register(t2, space0);
+Texture2D<float>                             t_HiZMaxPyramid : register(t3, space0);
 
-RWStructuredBuffer<VisibleClusterGPU>        u_VisibleHWClusters : register(u0);
-RWStructuredBuffer<DrawIndirectCmd>          u_HWDrawArgs        : register(u1);
-RWStructuredBuffer<VisibleClusterGPU>        u_VisibleSWClusters : register(u2);
-RWStructuredBuffer<DispatchIndirectCmd>      u_SWDispatchArgs    : register(u3);
+RWStructuredBuffer<VisibleClusterGPU>        u_VisibleHWClusters  : register(u0, space0);
+RWStructuredBuffer<DrawIndirectCmd>          u_HWDrawArgs         : register(u1, space0); // [0]=Pass1, [1]=Pass2
+RWStructuredBuffer<VisibleClusterGPU>        u_VisibleSWClusters  : register(u2, space0);
+RWStructuredBuffer<DispatchIndirectCmd>      u_SWDispatchArgs     : register(u3, space0); // [0]=Pass1, [1]=Pass2
+RWStructuredBuffer<uint>                     u_OccludedCandidates : register(u4, space0);
+RWStructuredBuffer<uint>                     u_Counters           : register(u5, space0); // [0]=totalHW, [1]=totalSW, [2]=occludedCount
+RWStructuredBuffer<uint>                     u_Pass2HWRemap       : register(u6, space0);
+RWStructuredBuffer<uint>                     u_Pass2SWRemap       : register(u7, space0);
+RWStructuredBuffer<DispatchIndirectCmd>      u_Pass2CullArgs      : register(u8, space0);
 
 bool IsSphereInFrustum(float3 center, float radius)
 {
@@ -144,7 +113,8 @@ bool TestHiZAndScreenRect(float3 localMin, float3 localMax, float4x4 modelMat, o
 
     float2 minUV = saturate(float2(minNDC.x * 0.5f + 0.5f, 0.5f - maxNDC.y * 0.5f));
     float2 maxUV = saturate(float2(maxNDC.x * 0.5f + 0.5f, 0.5f - minNDC.y * 0.5f));
-    outRectPx = (maxUV - minUV) * float2(hizSize);
+    float2 screenSize = (hizSize.x > 0u && hizSize.y > 0u) ? float2(hizSize) : float2(1280.0f, 720.0f);
+    outRectPx = (maxUV - minUV) * screenSize;
 
     if (enableHiZ == 0u || hizSize.x == 0u || hizSize.y == 0u)
         return true;
@@ -164,69 +134,137 @@ bool TestHiZAndScreenRect(float3 localMin, float3 localMax, float4x4 modelMat, o
     return minDepth <= (maxOccluderZ + hizBias);
 }
 
+void EmitVisibleCluster(VisibleClusterGPU vis, bool useSW, bool isPass2)
+{
+    if (useSW)
+    {
+        uint totalSlot = 0u;
+        InterlockedAdd(u_Counters[1], 1u, totalSlot);
+        if (totalSlot >= maxVisibleSW)
+            return;
+        u_VisibleSWClusters[totalSlot] = vis;
+
+        if (isPass2)
+        {
+            uint p2Slot = 0u;
+            InterlockedAdd(u_SWDispatchArgs[1].threadGroupCountX, 1u, p2Slot);
+            u_Pass2SWRemap[p2Slot] = totalSlot;
+        }
+        else
+        {
+            uint p1Slot = 0u;
+            InterlockedAdd(u_SWDispatchArgs[0].threadGroupCountX, 1u, p1Slot);
+        }
+    }
+    else
+    {
+        uint totalSlot = 0u;
+        InterlockedAdd(u_Counters[0], 1u, totalSlot);
+        if (totalSlot >= maxVisibleHW)
+            return;
+        u_VisibleHWClusters[totalSlot] = vis;
+
+        if (isPass2)
+        {
+            uint p2Slot = 0u;
+            InterlockedAdd(u_HWDrawArgs[1].instanceCount, 1u, p2Slot);
+            u_Pass2HWRemap[p2Slot] = totalSlot;
+        }
+        else
+        {
+            uint p1Slot = 0u;
+            InterlockedAdd(u_HWDrawArgs[0].instanceCount, 1u, p1Slot);
+        }
+    }
+}
+
 [numthreads(64, 1, 1)]
 void main(uint3 DTid : SV_DispatchThreadID)
 {
     uint idx = DTid.x;
-    if (idx >= candidateCount)
-        return;
+    uint candIdx = idx;
 
-    VirtualClusterCandidateGPU cand = t_Candidates[idx];
+    if (passMode == 1u)
+    {
+        uint occludedCount = min(u_Counters[2], maxOccluded);
+        if (idx >= occludedCount)
+            return;
+        candIdx = u_OccludedCandidates[idx];
+    }
+    else
+    {
+        if (idx >= candidateCount)
+            return;
+    }
+
+    VirtualClusterCandidateGPU cand = t_Candidates[candIdx];
     VirtualClusterGPU          cl   = t_Clusters[cand.clusterIndex];
     Object                     obj  = t_Objects[cand.objectIndex];
 
-    // Extract uniform/max world scale from transform matrix columns.
+    // Extract max world scale from transform matrix columns.
     float sx = length(obj.transformMatrix._m00_m10_m20);
     float sy = length(obj.transformMatrix._m01_m11_m21);
     float sz = length(obj.transformMatrix._m02_m12_m22);
     float maxScale = max(sx, max(sy, sz));
 
-    // 1. Crack-free DAG cut test using the shared parent group sphere.
-    float3 worldGroupCenter = mul(obj.transformMatrix, float4(cl.groupBoundCenter, 1.0f)).xyz;
-    float  worldGroupRadius = cl.groupBoundRadius * maxScale;
-    float  selfErrorPx      = ProjectErrorToPixels(worldGroupCenter, worldGroupRadius, cl.lodError * maxScale);
-    float  parentErrorPx    = ProjectErrorToPixels(worldGroupCenter, worldGroupRadius, cl.parentError * maxScale);
-
-    if (selfErrorPx > errorThresholdPx || parentErrorPx <= errorThresholdPx)
-        return;
-
-    // 2. Frustum cull on cluster bounding sphere.
-    float3 worldCenter = mul(obj.transformMatrix, float4(cl.boundCenter, 1.0f)).xyz;
-    float  worldRadius = cl.boundRadius * maxScale;
-    if (!IsSphereInFrustum(worldCenter, worldRadius))
-        return;
-
-    // 3. Perspective backface cone cull (sphere formulation from meshoptimizer).
-    if (enableConeCull != 0u && cl.coneCutoff < 0.999f)
+    if (passMode == 0u)
     {
-        float3 worldConeAxis = normalize(mul((float3x3)obj.normalMatrix, cl.coneAxis));
-        float3 toCluster = worldCenter - cameraPosAndProjScaleY.xyz;
-        if (dot(toCluster, worldConeAxis) >= cl.coneCutoff * length(toCluster) + worldRadius)
+        // 1. Crack-free two-sphere DAG cut test:
+        //    parent.lodBound === child.parentBound EXACTLY for every edge in the DAG.
+        float3 worldLodCenter    = mul(obj.transformMatrix, float4(cl.lodBoundCenter, 1.0f)).xyz;
+        float  worldLodRadius    = cl.lodBoundRadius * maxScale;
+        float3 worldParentCenter = mul(obj.transformMatrix, float4(cl.parentBoundCenter, 1.0f)).xyz;
+        float  worldParentRadius = cl.parentBoundRadius * maxScale;
+
+        float selfErrorPx   = ProjectErrorToPixels(worldLodCenter, worldLodRadius, cl.lodError * maxScale);
+        float parentErrorPx = ProjectErrorToPixels(worldParentCenter, worldParentRadius, cl.parentError * maxScale);
+
+        if (selfErrorPx > errorThresholdPx || parentErrorPx <= errorThresholdPx)
             return;
+
+        // 2. Frustum cull on tight cluster bounding sphere.
+        float3 worldCenter = mul(obj.transformMatrix, float4(cl.boundCenter, 1.0f)).xyz;
+        float  worldRadius = cl.boundRadius * maxScale;
+        if (!IsSphereInFrustum(worldCenter, worldRadius))
+            return;
+
+        // 3. Perspective backface cone cull (skip if disabled per-candidate).
+        if (enableConeCull != 0u && (cand.flags & 1u) == 0u && cl.coneCutoff < 0.999f)
+        {
+            float3 worldConeAxis = normalize(mul((float3x3)obj.normalMatrix, cl.coneAxis));
+            float3 toCluster = worldCenter - cameraPosAndProjScaleY.xyz;
+            if (dot(toCluster, worldConeAxis) >= cl.coneCutoff * length(toCluster) + worldRadius)
+                return;
+        }
     }
 
     // 4. Max-Z Hi-Z occlusion cull + screen-space bounding rect.
     float2 rectPx;
     bool   crossesNear;
-    if (!TestHiZAndScreenRect(cl.aabbMin, cl.aabbMax, obj.transformMatrix, rectPx, crossesNear))
+    bool   visibleHiZ = TestHiZAndScreenRect(cl.aabbMin, cl.aabbMax, obj.transformMatrix, rectPx, crossesNear);
+    if (!visibleHiZ)
+    {
+        if (passMode == 0u && twoPassHiZ != 0u)
+        {
+            uint occSlot = 0u;
+            InterlockedAdd(u_Counters[2], 1u, occSlot);
+            if (occSlot < maxOccluded)
+            {
+                u_OccludedCandidates[occSlot] = candIdx;
+                uint neededGroups = (occSlot + 64u) / 64u;
+                InterlockedMax(u_Pass2CullArgs[0].threadGroupCountX, neededGroups);
+            }
+        }
         return;
+    }
 
     VisibleClusterGPU vis;
-    vis.objectIndex  = cand.objectIndex;
-    vis.clusterIndex = cand.clusterIndex;
+    vis.objectIndex   = cand.objectIndex;
+    vis.clusterIndex  = cand.clusterIndex;
+    vis.materialIndex = cand.materialIndex;
+    vis.flags         = cand.flags;
 
     // 5. Route small clusters to SW Compute Rasterizer, large/near clusters to HW Indirect Draw.
     bool useSW = (enableSWRaster != 0u) && (!crossesNear) && (max(rectPx.x, rectPx.y) <= swMaxRectPx);
-    if (useSW)
-    {
-        uint slot = 0u;
-        InterlockedAdd(u_SWDispatchArgs[0].threadGroupCountX, 1u, slot);
-        u_VisibleSWClusters[slot] = vis;
-    }
-    else
-    {
-        uint slot = 0u;
-        InterlockedAdd(u_HWDrawArgs[0].instanceCount, 1u, slot);
-        u_VisibleHWClusters[slot] = vis;
-    }
+    EmitVisibleCluster(vis, useSW, passMode == 1u);
 }

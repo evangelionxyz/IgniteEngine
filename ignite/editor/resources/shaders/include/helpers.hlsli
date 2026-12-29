@@ -161,6 +161,11 @@ static float3 ApplyColorGrading(float3 color, float4 cgParams0, float4 cgLift, f
 
 static float3 ApplyTonemap(float3 color, int tonemapMode, float exposure, float gamma)
 {
+    if (tonemapMode < 0)
+    {
+        return saturate(color);
+    }
+
     if (tonemapMode == 1)
     {
         return Uncharted2Tonemap(color, exposure, gamma);

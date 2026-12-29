@@ -161,6 +161,11 @@ namespace ignite
             target->prevSceneColorValid = false;
             target->ssrHistoryValid = false;
             target->prevViewProjValid = false;
+            target->vgeomVisRT.reset();
+            target->vgeomVisTex.reset();
+            target->vgeomOverdrawTex.reset();
+            target->vgeomPrevHiZValid = false;
+            DestroyVGeomTargetBuffers(target.get());
             if (target->volumetricClouds)
                 target->volumetricClouds->OnResize(width, height);
 
@@ -387,6 +392,11 @@ namespace ignite
         target->depthPrepassRT = nullptr;
         target->prevSceneColor.reset();
         target->prevSceneColorValid = false;
+        target->vgeomVisRT.reset();
+        target->vgeomVisTex.reset();
+        target->vgeomOverdrawTex.reset();
+        target->vgeomPrevHiZValid = false;
+        DestroyVGeomTargetBuffers(target.get());
         m_CompositeBindingSetCache.clear();
     }
 

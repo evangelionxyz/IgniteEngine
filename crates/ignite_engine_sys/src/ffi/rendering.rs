@@ -2,7 +2,7 @@
 
 use crate::types::{
     IgniteAIDebugFlags, IgniteGIStatus, IgniteRenderSettings, IgniteRenderStats,
-    IgniteSCGISettings,
+    IgniteSCGISettings, IgniteVGeomSettings,
 };
 use std::ffi::{c_char, c_int};
 
@@ -54,10 +54,16 @@ unsafe extern "C" {
     /// Writes flat 5D World-Space Patch SCGI controls without JSON overhead.
     pub fn Ignite_SceneRenderer_SetSCGISettings(settings: *const IgniteSCGISettings) -> bool;
 
-    /// Returns the active scene renderer visualization mode (`RENDER_MODE_*`, 0..17).
+    /// Reads flat Virtualized Geometry controls and stats without JSON overhead.
+    pub fn Ignite_SceneRenderer_GetVGeomSettings(out_settings: *mut IgniteVGeomSettings) -> bool;
+
+    /// Writes flat Virtualized Geometry controls without JSON overhead.
+    pub fn Ignite_SceneRenderer_SetVGeomSettings(settings: *const IgniteVGeomSettings) -> bool;
+
+    /// Returns the active scene renderer visualization mode (`RENDER_MODE_*`, 0..23).
     pub fn Ignite_SceneRenderer_GetRenderMode() -> c_int;
 
-    /// Sets the active scene renderer visualization mode (`RENDER_MODE_*`, 0..17).
+    /// Sets the active scene renderer visualization mode (`RENDER_MODE_*`, 0..23).
     pub fn Ignite_SceneRenderer_SetRenderMode(render_mode: c_int) -> bool;
 
     /// Returns the active shadow debug visualization mode (0 = Off, 1 = Cascades, 2 = Mask).

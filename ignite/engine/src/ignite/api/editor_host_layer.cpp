@@ -3838,7 +3838,7 @@ namespace ignite
     {
         if (!m_SceneRenderer)
             return false;
-        const int clamped = std::clamp(renderMode, 0, 17);
+        const int clamped = std::clamp(renderMode, 0, 23);
         if (m_SceneRenderer->GetRenderMode() != clamped)
         {
             m_SceneRenderer->SetRenderMode(clamped);
@@ -3904,6 +3904,51 @@ namespace ignite
             if (SCGISystem *sys = m_SceneRenderer->GetSCGISystem())
                 sys->ResetWorldCache();
         }
+        SaveGameSettings();
+        return true;
+    }
+
+    bool EditorHostLayer::GetVGeomSettings(IgniteVGeomSettings *outSettings) const
+    {
+        if (!outSettings || !m_SceneRenderer)
+            return false;
+        const auto &rs = m_SceneRenderer->sceneRenderSettings;
+        *outSettings = {};
+        outSettings->errorThresholdPx = rs.vgeomErrorThresholdPx;
+        outSettings->swMaxRectPx = rs.vgeomSWMaxRectPx;
+        outSettings->overdrawScale = rs.vgeomOverdrawScale;
+        outSettings->candidateClusters = m_SceneRenderer->GetVGeomLastCandidateCount();
+        if (const VirtualGeometryPool *pool = m_SceneRenderer->GetVirtualGeometryPool())
+        {
+            outSettings->poolClusters = pool->GetTotalClusterCount();
+            outSettings->poolVertices = pool->GetTotalVertexCount();
+        }
+        outSettings->enabled = rs.enableVirtualGeometry ? 1u : 0u;
+        outSettings->enableConeCull = rs.vgeomEnableConeCull ? 1u : 0u;
+        outSettings->enableHiZ = rs.vgeomEnableHiZ ? 1u : 0u;
+        outSettings->enableSWRaster = rs.vgeomEnableSWRaster ? 1u : 0u;
+        outSettings->twoPassHiZ = rs.vgeomTwoPassHiZ ? 1u : 0u;
+        if (DeviceManager *dm = DeviceManager::GetInstance())
+            outSettings->swRasterCapable = dm->IsShaderBufferInt64AtomicsSupported() ? 1u : 0u;
+        return true;
+    }
+
+    bool EditorHostLayer::SetVGeomSettings(const IgniteVGeomSettings *settings)
+    {
+        if (!settings || !m_SceneRenderer)
+            return false;
+        auto &rs = m_SceneRenderer->sceneRenderSettings;
+        if (std::isfinite(settings->errorThresholdPx))
+            rs.vgeomErrorThresholdPx = std::clamp(settings->errorThresholdPx, 0.1f, 16.0f);
+        if (std::isfinite(settings->swMaxRectPx))
+            rs.vgeomSWMaxRectPx = std::clamp(settings->swMaxRectPx, 0.0f, 128.0f);
+        if (std::isfinite(settings->overdrawScale))
+            rs.vgeomOverdrawScale = std::clamp(settings->overdrawScale, 1.0f, 128.0f);
+        rs.enableVirtualGeometry = (settings->enabled != 0u);
+        rs.vgeomEnableConeCull = (settings->enableConeCull != 0u);
+        rs.vgeomEnableHiZ = (settings->enableHiZ != 0u);
+        rs.vgeomEnableSWRaster = (settings->enableSWRaster != 0u);
+        rs.vgeomTwoPassHiZ = (settings->twoPassHiZ != 0u);
         SaveGameSettings();
         return true;
     }

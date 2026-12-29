@@ -72,13 +72,24 @@ namespace ignite
         void WriteBuffer(nri::CommandBuffer *cmd = nullptr);
     };
 
+    // 4-byte tail chunk magic for native .mesh assets ("VGEO")
+    constexpr uint32_t kMeshVGeomMagic = 0x4F454756u;
+    constexpr uint32_t kMeshVGeomVersion = 1u;
+
+    // 128-byte cluster header shared with HLSL (Vulkan std430 / D3D12 compatible).
+    // Two separate LOD spheres enforce exact crack-free DAG cuts:
+    //   lodBound    = group sphere that produced this cluster (matches children's parentBound)
+    //   parentBound = group sphere this cluster belongs to when simplified into its parent
     struct IGN_API alignas(16) VirtualClusterGPU
     {
         glm::vec3 boundCenter{ 0.0f };
         float boundRadius = 0.0f;
 
-        glm::vec3 groupBoundCenter{ 0.0f };
-        float groupBoundRadius = 0.0f;
+        glm::vec3 lodBoundCenter{ 0.0f };
+        float lodBoundRadius = 0.0f;
+
+        glm::vec3 parentBoundCenter{ 0.0f };
+        float parentBoundRadius = 0.0f;
 
         glm::vec3 coneAxis{ 0.0f };
         float coneCutoff = 1.0f;
@@ -96,8 +107,52 @@ namespace ignite
 
         uint32_t lodLevel = 0;
         uint32_t groupId = 0;
-        uint32_t materialIndex = 0;
+        uint32_t meshMaxLod = 0;
         uint32_t _pad = 0;
+    };
+    static_assert(sizeof(VirtualClusterGPU) == 128, "VirtualClusterGPU must be 128 bytes");
+
+    // 64-byte packed vertex matching Vulkan std430 & D3D12 identically (4 x vec4).
+    struct IGN_API alignas(16) VirtualVertexGPU
+    {
+        glm::vec4 posAndU{ 0.0f };        // xyz = position, w = uv.x
+        glm::vec4 normAndV{ 0.0f, 1.0f, 0.0f, 0.0f }; // xyz = normal, w = uv.y
+        glm::vec4 tangentAndSign{ 1.0f, 0.0f, 0.0f, 1.0f }; // xyz = tangent, w = bitangent sign (+1/-1)
+        glm::vec4 color{ 1.0f };          // rgba vertex color
+    };
+    static_assert(sizeof(VirtualVertexGPU) == 64, "VirtualVertexGPU must be 64 bytes");
+
+    struct IGN_API alignas(16) VirtualClusterCandidateGPU
+    {
+        uint32_t objectIndex = 0;
+        uint32_t clusterIndex = 0;
+        uint32_t materialIndex = 0;
+        uint32_t flags = 0; // bit0 = disableConeCull
+    };
+    static_assert(sizeof(VirtualClusterCandidateGPU) == 16, "VirtualClusterCandidateGPU must be 16 bytes");
+
+    struct IGN_API alignas(16) VisibleClusterGPU
+    {
+        uint32_t objectIndex = 0;
+        uint32_t clusterIndex = 0;
+        uint32_t materialIndex = 0;
+        uint32_t flags = 0;
+    };
+    static_assert(sizeof(VisibleClusterGPU) == 16, "VisibleClusterGPU must be 16 bytes");
+
+    struct IGN_API VirtualGeometryRange
+    {
+        uint32_t firstCluster = 0;
+        uint32_t clusterCount = 0;
+        uint32_t baseVertexOffset = 0;
+        uint32_t vertexCount = 0;
+        uint32_t baseClusterVertexOffset = 0;
+        uint32_t clusterVertexCount = 0;
+        uint32_t baseTriangleWordOffset = 0;
+        uint32_t triangleWordCount = 0;
+        uint32_t maxLodLevel = 0;
+        uint64_t poolInstanceId = 0;
+        bool valid = false;
     };
 
     struct IGN_API VirtualGeometryBuildConfig
@@ -108,7 +163,6 @@ namespace ignite
         uint32_t maxLodLevels = 12;
         float coneWeight = 0.25f;
         float simplifyRatio = 0.5f;
-        uint32_t materialIndex = 0;
     };
 
     struct IGN_API VirtualGeometryData

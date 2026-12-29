@@ -57,7 +57,7 @@ namespace ignite
     }
 
 
-    void SceneRenderer::DepthPrepass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *depthPrepassFB)
+    void SceneRenderer::DepthPrepass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *depthPrepassFB, bool clearColor, bool clearDepth)
     {
         if (!cmd || !camera || !frameContext || !depthPrepassFB || !m_Scene || !m_Scene->registry)
             return;
@@ -88,6 +88,10 @@ namespace ignite
                 const auto &instances = item.mesh->GetMeshInstances();
                 for (size_t idx = 0; idx < instances.size() && idx < item.instanceCount; ++idx)
                 {
+                    const size_t flatSubIdx = item.firstObjectIndexOffset + idx;
+                    if (flatSubIdx < m_FramePacket.vgeomHandledSubmeshes.size() && m_FramePacket.vgeomHandledSubmeshes[flatSubIdx] != 0u)
+                        continue;
+
                     auto &meshInstance = instances[idx];
                     auto &primitive = meshInstance->GetPrimitive();
                     if (!primitive || !primitive->vertexBuffer || !primitive->indexBuffer)
@@ -232,7 +236,7 @@ namespace ignite
 
         // Keep ONE dynamic rendering pass across static, terrain, and skeletal depth-normal draws
         // to avoid mid-pass SHADER_RESOURCE barriers and depth decompression / LoadOp::LOAD stalls.
-        depthPrepassFB->BeginRendering(cmd, true, true);
+        depthPrepassFB->BeginRendering(cmd, clearColor, clearDepth);
         FlushBatches(m_DepthPrepassBatchBuilder, cmd, frameContext, depthPrepassFB, false, false);
 
         if (!m_FramePacket.skeletalMeshes.empty())

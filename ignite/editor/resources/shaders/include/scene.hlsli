@@ -34,6 +34,13 @@
 #define RENDER_MODE_SCGI_CASCADES 15
 #define RENDER_MODE_SCGI_RAY_HITS 16
 #define RENDER_MODE_SCGI_DIFFUSE 17
+// Virtualized Geometry (Nanite-like) debug visualization modes (18..23)
+#define RENDER_MODE_VGEOM_CLUSTERS 18
+#define RENDER_MODE_VGEOM_TRIANGLES 19
+#define RENDER_MODE_VGEOM_LOD 20
+#define RENDER_MODE_VGEOM_GROUPS 21
+#define RENDER_MODE_VGEOM_RASTER_PATH 22
+#define RENDER_MODE_VGEOM_OVERDRAW 23
 
 struct PushConstants
 {

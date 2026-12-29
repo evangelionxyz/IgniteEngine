@@ -136,10 +136,8 @@ static float GGXDirectionalAlbedo(float cosTheta, float roughness)
 }
 
 // Geometric Specular AA (Kaplanyan / Tokuyoshi): widens roughness where screen-space normal varies rapidly.
-static float ComputeGeometricSpecularAA(float3 N, float roughness, float sigma2 = 0.25f, float kappa = 0.18f)
+static float ComputeGeometricSpecularAAGrad(float3 dndu, float3 dndv, float roughness, float sigma2 = 0.25f, float kappa = 0.18f)
 {
-    float3 dndu = ddx(N);
-    float3 dndv = ddy(N);
     float variance = sigma2 * (dot(dndu, dndu) + dot(dndv, dndv));
     float kernelRoughness2 = min(2.0f * variance, kappa);
     float r = saturate(roughness);
@@ -147,6 +145,11 @@ static float ComputeGeometricSpecularAA(float3 N, float roughness, float sigma2 
     float a2 = r2 * r2;
     float newA2 = clamp(a2 + kernelRoughness2, 0.0f, 1.0f);
     return clamp(sqrt(sqrt(newA2)), 0.05f, 1.0f);
+}
+
+static float ComputeGeometricSpecularAA(float3 N, float roughness, float sigma2 = 0.25f, float kappa = 0.18f)
+{
+    return ComputeGeometricSpecularAAGrad(ddx(N), ddy(N), roughness, sigma2, kappa);
 }
 
 // Toksvig normal-map filtering AA: accounts for averaged normal shortening across mip levels.

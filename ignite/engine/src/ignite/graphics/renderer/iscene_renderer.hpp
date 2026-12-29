@@ -155,6 +155,14 @@ namespace ignite
         int aoModeOverride = -1;     // -1 = Camera PostProcessing, 0 = Off, 1 = LegacySSAO, 2 = GTAO
         bool enableDepthPrepass = true;
         bool enableGPUCulling = true;
+        bool enableVirtualGeometry = true;
+        bool vgeomEnableConeCull = true;
+        bool vgeomEnableHiZ = true;
+        bool vgeomEnableSWRaster = true;
+        bool vgeomTwoPassHiZ = true;
+        float vgeomErrorThresholdPx = 1.0f;
+        float vgeomSWMaxRectPx = 32.0f;
+        float vgeomOverdrawScale = 16.0f;
         bool enableSpecularAA = true;
         bool enableSSR = true;
         bool enableBloom = true;

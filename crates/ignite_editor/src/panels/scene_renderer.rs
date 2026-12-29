@@ -155,6 +155,7 @@ impl SceneRendererPanel {
         let ai_flags = self.engine.borrow().ai_debug_flags();
         let gi_backend = rs.giBackend;
         let scgi = self.engine.borrow().scgi_settings();
+        let vgeom = self.engine.borrow().vgeom_settings();
         let render_mode = self.engine.borrow().render_mode();
         let debug_shadow = self.engine.borrow().debug_shadow_mode();
 
@@ -245,6 +246,35 @@ impl SceneRendererPanel {
             ui_badge("Compute HLBVH", None)
         };
 
+        let eng_vg = self.engine.clone();
+        let make_vgeom_toggle = |id: &'static str,
+                                 lbl: &'static str,
+                                 val: bool,
+                                 mutate: fn(&mut ignite_engine_sys::IgniteVGeomSettings, u8)| {
+            let eng = eng_vg.clone();
+            div()
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(font_xs())
+                .text_color(c(TEXT_SECONDARY))
+                .child(lbl)
+                .child(ui_switch(id, val, move |_, cx| {
+                    let mut s = eng.borrow().vgeom_settings();
+                    mutate(&mut s, if val { 0 } else { 1 });
+                    eng.borrow().set_vgeom_settings(&s);
+                    notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                    notify_editor_views(EditorViewKind::Viewport, cx);
+                }))
+        };
+
+        let vgeom_badge = if vgeom.swRasterCapable != 0 {
+            ui_badge("HW + SW", None)
+        } else {
+            ui_badge("HW Only", None)
+        };
+
         div()
             .flex()
             .flex_col()
@@ -311,6 +341,12 @@ impl SceneRendererPanel {
                                 ("SCGI Cascades", 15),
                                 ("SCGI RayHits", 16),
                                 ("SCGI Diff", 17),
+                                ("VG Clusters", 18),
+                                ("VG Tris", 19),
+                                ("VG LOD", 20),
+                                ("VG Groups", 21),
+                                ("VG Path", 22),
+                                ("VG Overdraw", 23),
                                 ("Normals", 2),
                                 ("AO", 11),
                             ]
@@ -623,6 +659,148 @@ impl SceneRendererPanel {
                         scgi.resolveHalfRes != 0,
                         |s, b| s.resolveHalfRes = b,
                     ))
+                    .into_any_element(),
+            ))
+            // Virtualized Geometry (Cluster DAG + Dual HW/SW Visibility Buffer) controls.
+            .child(collapsible_card(
+                "sr-card-vgeom",
+                "Virtualized Geometry",
+                Icon::Layers,
+                TEXT_SECONDARY,
+                false,
+                false,
+                |_, _| {},
+                None,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Raster Capability"),
+                            )
+                            .child(vgeom_badge),
+                    )
+                    .child(make_vgeom_toggle(
+                        "sr-vgeom-enable",
+                        "Enable Virtualized Geometry",
+                        vgeom.enabled != 0,
+                        |s, b| s.enabled = b,
+                    ))
+                    .child(make_vgeom_toggle(
+                        "sr-vgeom-sw",
+                        "SW Micro-Poly Raster",
+                        vgeom.enableSWRaster != 0,
+                        |s, b| s.enableSWRaster = b,
+                    ))
+                    .child(make_vgeom_toggle(
+                        "sr-vgeom-cone",
+                        "Normal Cone Cull",
+                        vgeom.enableConeCull != 0,
+                        |s, b| s.enableConeCull = b,
+                    ))
+                    .child(make_vgeom_toggle(
+                        "sr-vgeom-hiz",
+                        "Hi-Z Occlusion Cull",
+                        vgeom.enableHiZ != 0,
+                        |s, b| s.enableHiZ = b,
+                    ))
+                    .child(make_vgeom_toggle(
+                        "sr-vgeom-twopass",
+                        "Two-Pass Hi-Z",
+                        vgeom.twoPassHiZ != 0,
+                        |s, b| s.twoPassHiZ = b,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Error Threshold"),
+                            )
+                            .child(div().flex().gap_1().children(
+                                [("0.5px", 0.5f32), ("1.0px", 1.0), ("2.0px", 2.0), ("4.0px", 4.0)]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(idx, &(lbl, val))| {
+                                        let eng = self.engine.clone();
+                                        segmented_pill(
+                                            ("sr-vgeom-err", idx),
+                                            lbl,
+                                            None,
+                                            (vgeom.errorThresholdPx - val).abs() < 0.15,
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            let mut s = eng.borrow().vgeom_settings();
+                                            s.errorThresholdPx = val;
+                                            eng.borrow().set_vgeom_settings(&s);
+                                            notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                        })
+                                    }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("SW Max Rect"),
+                            )
+                            .child(div().flex().gap_1().children(
+                                [
+                                    ("Off", 0.0f32),
+                                    ("16", 16.0),
+                                    ("32", 32.0),
+                                    ("48", 48.0),
+                                    ("64", 64.0),
+                                ]
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, &(lbl, val))| {
+                                    let eng = self.engine.clone();
+                                    segmented_pill(
+                                        ("sr-vgeom-swmax", idx),
+                                        lbl,
+                                        None,
+                                        (vgeom.swMaxRectPx - val).abs() < 1.0,
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        let mut s = eng.borrow().vgeom_settings();
+                                        s.swMaxRectPx = val;
+                                        eng.borrow().set_vgeom_settings(&s);
+                                        notify_editor_views(EditorViewKind::SceneRenderer, cx);
+                                    })
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(font_xs())
+                            .text_color(c(TEXT_MUTED))
+                            .child(format!(
+                                "Pool: {} clusters / {} verts",
+                                vgeom.poolClusters, vgeom.poolVertices
+                            ))
+                            .child(format!("Frame: {} cand", vgeom.candidateClusters)),
+                    )
                     .into_any_element(),
             ))
             // Scene rendering features and quality switches.

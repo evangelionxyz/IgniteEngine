@@ -93,6 +93,7 @@ namespace ignite
         bool optimizeMesh = true;
         bool generateLODs = true;
         uint32_t lodCount = 4;
+        bool buildVirtualGeometry = true;
         bool generateSurfaceCacheCards = false;
         bool generateMeshSDF = false;
         uint32_t meshSDFResolution = 32;
@@ -182,6 +183,8 @@ namespace ignite
             vertexBuffer.reset();
             indexBuffer.reset();
             lods.clear();
+            vgeomRange = {};
+            virtualGeometry = {};
 
             // Clear CPU data
             vertices.clear();
@@ -199,6 +202,9 @@ namespace ignite
         std::vector<VertexType_T> vertices;
         std::vector<uint32_t> indices;
         std::vector<MeshLODLevel> lods;
+
+        VirtualGeometryData virtualGeometry;
+        VirtualGeometryRange vgeomRange;
 
         static Ref<MeshPrimitive> Create(const std::vector<VertexType_T> &vertices, const std::vector<uint32_t> &indices)
         {
@@ -409,6 +415,9 @@ namespace ignite
         MeshOptimizerStats OptimizeMesh();
         void GenerateLODs(const MeshLODSettings *overrideSettings = nullptr);
         void ClearLODs();
+        bool BuildVirtualGeometry(const VirtualGeometryBuildConfig *overrideConfig = nullptr);
+        void ClearVirtualGeometry();
+        bool HasVirtualGeometry() const;
         uint32_t GetLODCount() const;
         uint32_t GetTotalVertexCount() const;
         uint32_t GetTotalTriangleCount(uint32_t lod = 0) const;
@@ -461,6 +470,9 @@ namespace ignite
         MeshOptimizerStats OptimizeMesh();
         void GenerateLODs(const MeshLODSettings *overrideSettings = nullptr);
         void ClearLODs();
+        bool BuildVirtualGeometry(const VirtualGeometryBuildConfig *overrideConfig = nullptr);
+        void ClearVirtualGeometry();
+        bool HasVirtualGeometry() const;
         uint32_t GetLODCount() const;
         uint32_t GetTotalVertexCount() const;
         uint32_t GetTotalTriangleCount(uint32_t lod = 0) const;

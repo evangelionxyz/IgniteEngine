@@ -997,10 +997,15 @@ namespace ignite
 
     MeshOptimizerStats StaticMesh::OptimizeMesh()
     {
+        const bool hadVGeom = HasVirtualGeometry();
         MeshOptimizerStats stats = OptimizeMeshInstances(m_MeshInstances);
         if (m_LODSettings.autoGenerateLODs && m_LODSettings.lodCount > 1)
         {
             GenerateLODs(&m_LODSettings);
+        }
+        if (hadVGeom)
+        {
+            BuildVirtualGeometry();
         }
         InvalidateGPUBuffers();
         return stats;
@@ -1029,6 +1034,7 @@ namespace ignite
             if (inst && inst->GetPrimitive())
             {
                 auto &prim = inst->GetPrimitive();
+                prim->vgeomRange = {};
                 if (am)
                 {
                     for (auto &lod : prim->lods)
@@ -1040,6 +1046,47 @@ namespace ignite
                 prim->lods.clear();
             }
         }
+    }
+
+    bool StaticMesh::BuildVirtualGeometry(const VirtualGeometryBuildConfig *overrideConfig)
+    {
+        const VirtualGeometryBuildConfig config = overrideConfig ? *overrideConfig : VirtualGeometryBuildConfig{};
+        bool anyBuilt = false;
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (!inst || !inst->GetPrimitive())
+                continue;
+            auto &prim = inst->GetPrimitive();
+            if (MeshOptimizer::BuildVirtualGeometry(*prim, prim->virtualGeometry, config))
+            {
+                prim->vgeomRange = {};
+                anyBuilt = true;
+            }
+        }
+        return anyBuilt;
+    }
+
+    void StaticMesh::ClearVirtualGeometry()
+    {
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive())
+            {
+                auto &prim = inst->GetPrimitive();
+                prim->virtualGeometry = {};
+                prim->vgeomRange = {};
+            }
+        }
+    }
+
+    bool StaticMesh::HasVirtualGeometry() const
+    {
+        for (const auto &inst : m_MeshInstances)
+        {
+            if (inst && inst->GetPrimitive() && inst->GetPrimitive()->virtualGeometry.IsValid())
+                return true;
+        }
+        return false;
     }
 
     uint32_t StaticMesh::GetLODCount() const
@@ -1095,6 +1142,7 @@ namespace ignite
             if (inst && inst->GetPrimitive())
             {
                 auto &prim = inst->GetPrimitive();
+                prim->vgeomRange = {};
                 if (am)
                 {
                     if (prim->vertexBuffer) am->DeferReleaseResource(std::move(prim->vertexBuffer));
@@ -1340,6 +1388,7 @@ namespace ignite
             if (inst && inst->GetPrimitive())
             {
                 auto &prim = inst->GetPrimitive();
+                prim->vgeomRange = {};
                 if (am)
                 {
                     for (auto &lod : prim->lods)
@@ -1400,6 +1449,7 @@ namespace ignite
             if (inst && inst->GetPrimitive())
             {
                 auto &prim = inst->GetPrimitive();
+                prim->vgeomRange = {};
                 if (am)
                 {
                     if (prim->vertexBuffer) am->DeferReleaseResource(std::move(prim->vertexBuffer));

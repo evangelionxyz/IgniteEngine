@@ -56,6 +56,10 @@ namespace ignite
                     const auto &instances = item.mesh->GetMeshInstances();
                     for (size_t idx = 0; idx < instances.size() && idx < item.instanceCount; ++idx)
                     {
+                        const size_t flatSubIdx = item.firstObjectIndexOffset + idx;
+                        if (flatSubIdx < m_FramePacket.vgeomHandledSubmeshes.size() && m_FramePacket.vgeomHandledSubmeshes[flatSubIdx] != 0u)
+                            continue;
+
                         auto &meshInstance = instances[idx];
                         auto &primitive = meshInstance->GetPrimitive();
                         if (!primitive || !primitive->vertexBuffer || !primitive->indexBuffer)

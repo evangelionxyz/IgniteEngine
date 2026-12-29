@@ -184,8 +184,9 @@ float4 main(VSOutput input) : SV_Target
     const bool taaActive = (taaParams.x > 0.5f);
     float3 sceneColor = SampleSceneWithChromAb(input.uv);
 
-    const bool hasFog = (fogDensity > 0.0f);
-    const bool hasDOF = (enableDOF > 0);
+    const bool bypassPost = (tonemapMode < 0);
+    const bool hasFog = !bypassPost && (fogDensity > 0.0f);
+    const bool hasDOF = !bypassPost && (enableDOF > 0);
     float centerDepth = 1.0f;
     bool depthSampled = false;
 
@@ -256,7 +257,7 @@ float4 main(VSOutput input) : SV_Target
         }
     }
 
-    const bool hasVolumetricFog = (volumetricFogParams.x > 0.5f);
+    const bool hasVolumetricFog = !bypassPost && (volumetricFogParams.x > 0.5f);
     if (hasVolumetricFog)
     {
         if (!depthSampled)
@@ -272,7 +273,7 @@ float4 main(VSOutput input) : SV_Target
         sceneColor = sceneColor * vfog.a + vfog.rgb;
     }
 
-    if (volumetricCloudParams.x > 0.5f)
+    if (!bypassPost && volumetricCloudParams.x > 0.5f)
     {
         float4 vcloud = volumetricCloudTexture.SampleLevel(linearSampler, input.uv, 0.0f);
         float cloudVis = 1.0f;

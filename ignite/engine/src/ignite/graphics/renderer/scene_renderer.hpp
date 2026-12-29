@@ -9,6 +9,7 @@
 #include "ignite/graphics/hash_keys.hpp"
 #include "ignite/graphics/render_graph.hpp"
 #include "ignite/graphics/gpu_culler.hpp"
+#include "ignite/graphics/virtual_geometry_pool.hpp"
 #include "ignite/graphics/renderer/debug/debug_renderer.hpp"
 #include "ignite/graphics/gpu_timer.hpp"
 #include "ignite/graphics/gtao.hpp"
@@ -94,6 +95,17 @@ namespace ignite
         Ref<MinZHiZPyramid> minZHiZ;       // Shared per-camera half-res Min-Z Hi-Z pyramid (SSR + SCGI)
         Ref<SCGIViewState> scgiViewState;  // Per-camera 5D World-Space Patch SCGI buffers
         Ref<GPUCuller> gpuCuller;          // Per-camera HiZ + indirect batch culler (avoids cross-viewport thrashing)
+
+        // Per-camera Virtualized Geometry visibility buffer targets
+        Ref<Texture> vgeomVisTex;          // R32_UINT (RT + UAV)
+        Ref<RenderTarget> vgeomVisRT;      // vgeomVisTex + shared 1x scene/prepass depth
+        Ref<Texture> vgeomOverdrawTex;     // R32_UINT (UAV, allocated lazily for Mode 23)
+        nri::Buffer *vgeomSWVisBuffer = nullptr;
+        nri::Descriptor *vgeomSWVisUAV = nullptr;
+        nri::Descriptor *vgeomSWVisSRV = nullptr;
+        uint32_t vgeomSWVisWidth = 0;
+        uint32_t vgeomSWVisHeight = 0;
+        bool vgeomPrevHiZValid = false;
 
         glm::mat4 prevViewProj = glm::mat4(1.0f);
         glm::mat4 currUnjitteredViewProj = glm::mat4(1.0f);
@@ -204,6 +216,8 @@ namespace ignite
         Ref<CameraRenderTarget> GetRenderTarget(ICamera *camera);
 
         SCGISystem *GetSCGISystem() const { return m_SCGISystem.get(); }
+        VirtualGeometryPool *GetVirtualGeometryPool() const { return m_VirtualGeometryPool.get(); }
+        uint32_t GetVGeomLastCandidateCount() const { return m_VGeomLastCandidateCount; }
         void PreallocateGPUData(nri::CommandBuffer *cmd, FrameContext *frameContext);
         const FramePacket &GetLastFramePacket() const { return m_FramePacket; }
         DebugRenderer &GetDebugRenderer() { return m_DebugRenderer; }
@@ -261,9 +275,25 @@ namespace ignite
         // Depth + normal pre-pass / GTAO / SSR
         void EnsureDepthPrepassRT(Ref<CameraRenderTarget> target, uint32_t renderWidth, uint32_t renderHeight);
         void EnsurePrevSceneColor(Ref<CameraRenderTarget> target, uint32_t renderWidth, uint32_t renderHeight);
+        void EnsureVGeomTargets(Ref<CameraRenderTarget> target, uint32_t renderWidth, uint32_t renderHeight, bool needsOverdraw, bool needsSW, bool useSeparateDepth);
+        void DestroyVGeomTargetBuffers(CameraRenderTarget *target);
+        void EnsureVGeomPipelines();
+        void ShutdownVGeomResources();
+        bool CollectVirtualGeometryCandidates(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext,
+            uint32_t frameSlot, bool markHandledForLegacy, std::vector<VirtualClusterCandidateGPU> &outCandidates,
+            std::unordered_set<Material *> &uploadedMaterials);
+        bool RunVGeomCullAndRasterPass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext,
+            CameraRenderTarget *target, const std::vector<VirtualClusterCandidateGPU> &candidates,
+            uint32_t frameSlot, bool enableSWRaster, bool trackOverdraw, bool allowTwoPassHiZ);
+        void RunVGeomNormalPrepass(nri::CommandBuffer *cmd, FrameContext *frameContext,
+            CameraRenderTarget *target, RenderTarget *depthPrepassFB, uint32_t frameSlot);
+        void RunVGeomResolvePass(nri::CommandBuffer *cmd, FrameContext *frameContext,
+            CameraRenderTarget *target, RenderTarget *sceneFB, uint32_t frameSlot, bool clearColor);
+        void RunVGeomDebugView(nri::CommandBuffer *cmd, CameraRenderTarget *target,
+            const Ref<Texture> &outTexture, uint32_t frameSlot, bool hasOverdrawTex);
         std::vector<Ref<GTAO>> GetOrCreateGTAOs(ICamera *camera, uint32_t renderWidth, uint32_t renderHeight, float resolutionScale = 0.5f);
         std::vector<Ref<SSR>> GetOrCreateSSRs(ICamera *camera, uint32_t renderWidth, uint32_t renderHeight, float resolutionScale = 0.5f);
-        void DepthPrepass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *depthPrepassFB);
+        void DepthPrepass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *depthPrepassFB, bool clearColor = true, bool clearDepth = true);
         Ref<GraphicsPipeline> GetOrCreateDepthPrepassPSO(std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> &cache,
             RenderTarget *framebuffer, nri::CullMode cullMode, const char *vertexShaderPath, const char *pixelShaderPath, EBindingLayout meshLayout);
         Ref<GraphicsPipeline> GetStaticDepthPrepassPSO(RenderTarget *framebuffer, nri::CullMode cullMode = nri::CullMode::FRONT, bool masked = false);
@@ -493,6 +523,43 @@ namespace ignite
         Ref<SCGISystem> m_SCGISystem;
         uint64_t m_SceneLightingHash = 0u;
         float m_SceneTotalDirectPower = 0.0f;
+
+        // Virtualized Geometry (Nanite-like, no Mesh Shaders)
+        Ref<VirtualGeometryPool> m_VirtualGeometryPool;
+        uint32_t m_VGeomLastCandidateCount = 0u;
+        nri::PipelineLayout *m_VGeomHWPipelineLayout = nullptr;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_VGeomHWPSOCache;
+        nri::PipelineLayout *m_VGeomSWClearPipelineLayout = nullptr;
+        nri::Pipeline *m_VGeomSWClearPipeline = nullptr;
+        nri::PipelineLayout *m_VGeomSWPipelineLayout = nullptr;
+        nri::Pipeline *m_VGeomSWPipeline = nullptr;
+        nri::PipelineLayout *m_VGeomMergePipelineLayout = nullptr;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_VGeomMergePSOCache;
+        nri::PipelineLayout *m_VGeomNormalPrepassPipelineLayout = nullptr;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_VGeomNormalPrepassPSOCache;
+        nri::PipelineLayout *m_VGeomResolvePipelineLayout = nullptr;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_VGeomResolvePSOCache;
+        nri::PipelineLayout *m_VGeomDebugPipelineLayout = nullptr;
+        nri::Pipeline *m_VGeomDebugPipeline = nullptr;
+        Ref<Texture> m_VGeomDummyOverdrawTex;
+        nri::Buffer *m_VGeomDummySWVisBuffer = nullptr;
+        nri::Descriptor *m_VGeomDummySWVisUAV = nullptr;
+        struct VGeomBindingCacheEntry
+        {
+            nri::PipelineLayout *layout = nullptr;
+            uint32_t setIndex = 0u;
+            BindingSetDesc desc;
+            Ref<BindingSet> set;
+        };
+        std::unordered_map<uint64_t, std::vector<VGeomBindingCacheEntry>> m_VGeomBindingSetCache;
+        uint64_t m_VGeomCachedPoolGen = 0u;
+        Ref<BindingSet> GetOrCreateVGeomBindingSet(const BindingSetDesc &desc, nri::PipelineLayout *layout, uint32_t setIndex, const char *name);
+        Ref<ConstantBuffer> m_VGeomSWClearCB;
+        Ref<ConstantBuffer> m_VGeomSWCB[2];
+        Ref<ConstantBuffer> m_VGeomMergeCB;
+        Ref<ConstantBuffer> m_VGeomNormalPrepassCB;
+        Ref<ConstantBuffer> m_VGeomResolveCB;
+        Ref<ConstantBuffer> m_VGeomDebugCB;
 
         // Runtime Static (cached by hash) + Dynamic (movable casters) Point & Spot Light shadow cube arrays
         static constexpr uint32_t kMaxLocalShadowPointLights = 8;

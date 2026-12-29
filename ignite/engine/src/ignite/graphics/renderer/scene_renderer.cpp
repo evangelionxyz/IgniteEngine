@@ -144,6 +144,10 @@ namespace ignite
         {
             m_SCGISystem->ResetWorldCache();
         }
+        if (m_VirtualGeometryPool)
+        {
+            m_VirtualGeometryPool->Reset();
+        }
 
         if (m_WorldEnvironment)
         {
@@ -221,6 +225,7 @@ namespace ignite
                 rt->autoExposure->Reset();
             if (rt->scgiViewState)
                 rt->scgiViewState->ResetTemporalHistory();
+            rt->vgeomPrevHiZValid = false;
         };
 
         if (camera)
@@ -304,6 +309,10 @@ namespace ignite
         {
             m_GizmoRenderer->ClearPipelineCache();
         }
+        for (auto &[cam, rt] : m_RenderTargets)
+        {
+            DestroyVGeomTargetBuffers(rt.get());
+        }
         m_RenderTargets.clear();
 
         ImGui_NRI::ClearTextureCache();
@@ -343,6 +352,7 @@ namespace ignite
         m_SkyIBLState = {};
         ShutdownGIResources();
         ShutdownSCGIResources();
+        ShutdownVGeomResources();
         ShutdownLocalShadowResources();
 
         m_ResolvedAssetsCache.clear();
@@ -712,6 +722,7 @@ namespace ignite
         postProcessing.enableSSAO = (effectiveAOMode != AOMode::Off);
         const bool scgiActive = (sceneRenderSettings.giBackend == GIBackend::SurfaceCacheGI);
         const bool scgiDebugActive = IsSCGIDebugRenderMode(m_SceneGPUData.renderMode);
+        const bool vgeomDebugActive = IsVGeomDebugRenderMode(m_SceneGPUData.renderMode);
         const bool needsPrepassConsumers = (effectiveAOMode == AOMode::GTAO) || sceneRenderSettings.enableSSR || scgiActive || scgiDebugActive;
 
         // 1. Build render plan before opening the command buffer so all render target /
@@ -1038,6 +1049,40 @@ namespace ignite
             const bool sharePrepassDepth = depthPrepassEnabled && target->msaaSampleCount == 1;
             const bool drawWorldEnv = m_WorldEnvironment && m_WorldEnvironment->environment && !m_WorldEnvironment->dirtyEnvironment;
             const bool msaaActive = target->msaaSampleCount > 1 && target->sceneResolvedRT;
+            const uint32_t vgeomFrameSlot = static_cast<uint32_t>(frameContext->frameIndexInFlight % GPUCuller::kFramesInFlight);
+            const bool vgeomEligible = (sceneRenderSettings.enableVirtualGeometry || vgeomDebugActive)
+                && m_ActiveGPUCuller && m_ActiveGPUCuller->IsSupported()
+                && (!msaaActive || vgeomDebugActive)
+                && plan.hasMeshes;
+            const bool vgeomCanUseSW = sceneRenderSettings.vgeomEnableSWRaster
+                && DeviceManager::GetInstance() && DeviceManager::GetInstance()->IsShaderBufferInt64AtomicsSupported()
+                && sceneRenderSettings.vgeomSWMaxRectPx > 0.0f;
+            const bool vgeomTrackOverdraw = (m_SceneGPUData.renderMode == RENDER_MODE_VGEOM_OVERDRAW);
+
+            std::vector<VirtualClusterCandidateGPU> vgeomCandidates;
+            std::unordered_set<Material *> vgeomUploadedMaterials;
+            bool vgeomActiveThisFrame = false;
+            if (vgeomEligible)
+            {
+                const bool markForLegacy = !msaaActive;
+                vgeomActiveThisFrame = CollectVirtualGeometryCandidates(
+                    cmd, camera, frameContext, vgeomFrameSlot, markForLegacy, vgeomCandidates, vgeomUploadedMaterials);
+                if (vgeomActiveThisFrame)
+                {
+                    EnsureVGeomTargets(target, renderWidth, renderHeight, vgeomTrackOverdraw, vgeomCanUseSW, /*useSeparateDepth=*/msaaActive);
+                    if (!target->vgeomVisRT || !target->vgeomVisTex)
+                    {
+                        vgeomActiveThisFrame = false;
+                        m_FramePacket.vgeomHandledSubmeshes.clear();
+                    }
+                }
+            }
+            else
+            {
+                m_FramePacket.vgeomHandledSubmeshes.clear();
+                m_VGeomLastCandidateCount = 0u;
+            }
+            const bool vgeomOwnsSceneDepth = vgeomActiveThisFrame && !msaaActive;
 
             const uint32_t currHistoryIndex = static_cast<uint32_t>(m_TAAFrameIndex & 1u);
             const uint32_t previousHistoryIndex = static_cast<uint32_t>((m_TAAFrameIndex ^ 1u) & 1u);
@@ -1255,7 +1300,29 @@ namespace ignite
                 }
             }
 
-            // 5. Depth-Normal Prepass + Min-Z Hi-Z + GTAO + SSR
+            // 5. VGeom Cull+Raster + Depth-Normal Prepass + Min-Z Hi-Z + GTAO + SSR
+            RGTextureHandle vgeomVisH = vgeomActiveThisFrame ? importIfValid("VGeom.VisBuffer", target->vgeomVisTex) : RGTextureHandle{};
+            if (vgeomActiveThisFrame && target->vgeomVisRT)
+            {
+                m_RenderGraph.AddPass("VGeom.CullAndRaster", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("VGeom.CullAndRaster");
+                        if (vgeomVisH.IsValid())
+                            b.ProduceExternalTexture(vgeomVisH);
+                        if (vgeomOwnsSceneDepth && sceneDepthH.IsValid())
+                            b.WriteDepth(sceneDepthH);
+                        b.HasSideEffects();
+                    },
+                    [&, vgeomFrameSlot, vgeomCanUseSW, vgeomTrackOverdraw, depthPrepassEnabled](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        IGN_PROFILE_SCOPE("SceneRenderer::VGeomCullAndRaster");
+                        RunVGeomCullAndRasterPass(
+                            c, camera, frameContext, target.get(), vgeomCandidates,
+                            vgeomFrameSlot, vgeomCanUseSW, vgeomTrackOverdraw, /*allowTwoPassHiZ=*/true);
+                    });
+            }
+
             RGTextureHandle gtaoOutH{};
             RGTextureHandle ssrOutH{};
             RGTextureHandle minZHiZH{};
@@ -1267,16 +1334,26 @@ namespace ignite
                     [&](RGPassBuilder &b)
                     {
                         b.SetGPUTimerZone("DepthNormalPrepass");
+                        if (vgeomOwnsSceneDepth && vgeomVisH.IsValid())
+                            b.ReadTexture(vgeomVisH, nri::StageBits::FRAGMENT_SHADER);
                         b.WriteColor(prepassNormalH);
                         b.WriteDepth(prepassDepthH);
                     },
-                    [&](nri::CommandBuffer *c, const RGPassResources &)
+                    [&, vgeomOwnsSceneDepth, vgeomFrameSlot](nri::CommandBuffer *c, const RGPassResources &)
                     {
                         IGN_PROFILE_SCOPE("SceneRenderer::DepthNormalPrepass");
-                        DepthPrepass(c, camera, frameContext, target->depthPrepassRT->GetFramebuffer());
+                        if (vgeomOwnsSceneDepth)
+                        {
+                            RunVGeomNormalPrepass(c, frameContext, target.get(), target->depthPrepassRT->GetFramebuffer(), vgeomFrameSlot);
+                            DepthPrepass(c, camera, frameContext, target->depthPrepassRT->GetFramebuffer(), /*clearColor=*/false, /*clearDepth=*/false);
+                        }
+                        else
+                        {
+                            DepthPrepass(c, camera, frameContext, target->depthPrepassRT->GetFramebuffer(), /*clearColor=*/true, /*clearDepth=*/true);
+                        }
                     });
 
-                if (sceneRenderSettings.enableGPUCulling && m_ActiveGPUCuller && m_ActiveGPUCuller->IsSupported() && prepassDepthH.IsValid())
+                if ((sceneRenderSettings.enableGPUCulling || vgeomActiveThisFrame) && m_ActiveGPUCuller && m_ActiveGPUCuller->IsSupported() && prepassDepthH.IsValid())
                 {
                     m_RenderGraph.AddPass("HiZMaxPyramid", RGPassType::Compute,
                         [&](RGPassBuilder &b)
@@ -1288,8 +1365,10 @@ namespace ignite
                         [&](nri::CommandBuffer *c, const RGPassResources &)
                         {
                             IGN_PROFILE_SCOPE("SceneRenderer::HiZMaxPyramid");
-                            if (m_ActiveGPUCuller)
-                                m_ActiveGPUCuller->BuildHiZMaxPyramid(c, target->depthPrepassRT->GetDepthAttachment());
+                            if (m_ActiveGPUCuller && m_ActiveGPUCuller->BuildHiZMaxPyramid(c, target->depthPrepassRT->GetDepthAttachment()))
+                            {
+                                target->vgeomPrevHiZValid = true;
+                            }
                         });
                 }
 
@@ -1473,13 +1552,15 @@ namespace ignite
                         b.ReadTexture(ssrOutH, nri::StageBits::FRAGMENT_SHADER);
                     if (scgiDiffuseOutH.IsValid())
                         b.ReadTexture(scgiDiffuseOutH, nri::StageBits::FRAGMENT_SHADER);
+                    if (vgeomOwnsSceneDepth && vgeomVisH.IsValid())
+                        b.ReadTexture(vgeomVisH, nri::StageBits::FRAGMENT_SHADER);
 
                     b.WriteColor(sceneColorH);
                     if (sceneObjectIdH.IsValid())
                         b.WriteColor(sceneObjectIdH);
                     if (sceneDepthH.IsValid())
                     {
-                        if (sharePrepassDepth)
+                        if (sharePrepassDepth || vgeomOwnsSceneDepth)
                             b.ReadDepthAttachment(sceneDepthH);
                         else
                             b.WriteDepth(sceneDepthH);
@@ -1489,7 +1570,7 @@ namespace ignite
                     if (selectionObjectIdH.IsValid())
                         b.WriteColor(selectionObjectIdH);
                 },
-                [&, postProcessing, depthPrepassEnabled, sharePrepassDepth, drawWorldEnv, renderWidth, renderHeight](nri::CommandBuffer *c, const RGPassResources &)
+                [&, postProcessing, depthPrepassEnabled, sharePrepassDepth, drawWorldEnv, renderWidth, renderHeight, vgeomOwnsSceneDepth, vgeomFrameSlot](nri::CommandBuffer *c, const RGPassResources &)
                 {
                     m_GIGPUData.aoMode = rgState.gtaoActive ? static_cast<int32_t>(AOMode::GTAO) : static_cast<int32_t>(AOMode::Off);
                     m_GIGPUData.aoIntensity = postProcessing.aoIntensity;
@@ -1512,14 +1593,45 @@ namespace ignite
                     frameContext->giBuffer.SetData(&m_GIGPUData, sizeof(m_GIGPUData));
 
                     bool sceneColorCleared = false;
-                    bool sceneDepthCleared = sharePrepassDepth;
+                    bool sceneDepthCleared = sharePrepassDepth || vgeomOwnsSceneDepth;
                     m_ColorPassDepthReadOnly = sharePrepassDepth;
 
                     RenderTarget *sceneFramebuffer = target->sceneRT->GetFramebuffer();
                     RenderTarget *selectionFramebuffer = target->selectionRT ? target->selectionRT->GetFramebuffer() : nullptr;
+
+                    if (vgeomOwnsSceneDepth)
+                    {
+                        RunVGeomResolvePass(c, frameContext, target.get(), sceneFramebuffer, vgeomFrameSlot, /*clearColor=*/true);
+                        sceneColorCleared = true;
+                        sceneDepthCleared = true;
+                    }
+
                     ColorPass(c, camera, frameContext, sceneFramebuffer, selectionFramebuffer, drawDebug, plan.has2D, drawWorldEnv, sceneColorCleared, sceneDepthCleared);
                     m_ColorPassDepthReadOnly = false;
                 });
+
+            if (!depthPrepassEnabled && vgeomActiveThisFrame && sceneRenderSettings.vgeomEnableHiZ && m_ActiveGPUCuller && m_ActiveGPUCuller->IsSupported())
+            {
+                Ref<Texture> hiZDepthTex = (vgeomOwnsSceneDepth && target->sceneRT)
+                    ? target->sceneRT->GetDepthAttachment()
+                    : (target->vgeomVisRT ? target->vgeomVisRT->GetDepthAttachment() : nullptr);
+                if (hiZDepthTex)
+                {
+                    m_RenderGraph.AddPass("VGeom.HiZMaxPyramid", RGPassType::Compute,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.SetGPUTimerZone("HiZMaxPyramid");
+                            if (vgeomOwnsSceneDepth && sceneDepthH.IsValid())
+                                b.ReadDepthTexture(sceneDepthH, nri::StageBits::COMPUTE_SHADER);
+                            b.HasSideEffects();
+                        },
+                        [&, hiZDepthTex](nri::CommandBuffer *c, const RGPassResources &)
+                        {
+                            if (m_ActiveGPUCuller && m_ActiveGPUCuller->BuildHiZMaxPyramid(c, hiZDepthTex))
+                                target->vgeomPrevHiZValid = true;
+                        });
+                }
+            }
 
             // 8. UI Pass (RmlUi + screen-space text)
             if ((plan.hasWidgets || plan.hasScreenText) && target->widgetRT)
@@ -1670,7 +1782,33 @@ namespace ignite
             bool sceneColorOverridden = false;
 
             bool fsr3Active = false;
-            if (scgiDebugActive && m_SCGISystem && target->depthPrepassRT)
+            if (vgeomDebugActive && vgeomActiveThisFrame && target->vgeomVisTex)
+            {
+                RGTextureDesc dbgDesc{};
+                dbgDesc.width = std::max(1u, renderWidth);
+                dbgDesc.height = std::max(1u, renderHeight);
+                dbgDesc.format = nri::Format::RGBA16_SFLOAT;
+                dbgDesc.isRenderTarget = false;
+                dbgDesc.isUAV = true;
+                RGTextureHandle vgeomDbgH = m_RenderGraph.CreateTexture("VGeom.DebugOut", dbgDesc);
+                m_RenderGraph.AddPass("VGeom.DebugView", RGPassType::Compute,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("VGeom.DebugView");
+                        if (vgeomVisH.IsValid())
+                            b.ReadTexture(vgeomVisH, nri::StageBits::COMPUTE_SHADER);
+                        if (vgeomOwnsSceneDepth && sceneDepthH.IsValid())
+                            b.ReadDepthTexture(sceneDepthH, nri::StageBits::COMPUTE_SHADER);
+                        b.WriteStorageTexture(vgeomDbgH, nri::StageBits::COMPUTE_SHADER);
+                    },
+                    [&, vgeomDbgH, vgeomFrameSlot, vgeomTrackOverdraw](nri::CommandBuffer *c, const RGPassResources &res)
+                    {
+                        RunVGeomDebugView(c, target.get(), res.GetTexture(vgeomDbgH), vgeomFrameSlot, vgeomTrackOverdraw);
+                    });
+                resolvedSceneColorH = vgeomDbgH;
+                sceneColorOverridden = true;
+            }
+            else if (scgiDebugActive && m_SCGISystem && target->depthPrepassRT)
             {
                 RGTextureDesc dbgDesc{};
                 dbgDesc.width = std::max(1u, renderWidth);
@@ -1696,7 +1834,8 @@ namespace ignite
                 sceneColorOverridden = true;
             }
 
-            const bool wantsFSR3 = !scgiDebugActive && (postProcessing.upscalingMode == UpscalingMode::FSR3)
+            const bool bypassDebugPost = (vgeomDebugActive && vgeomActiveThisFrame);
+            const bool wantsFSR3 = !scgiDebugActive && !bypassDebugPost && (postProcessing.upscalingMode == UpscalingMode::FSR3)
                 && !msaaActive
                 && sceneDepthH.IsValid()
                 && DeviceManager::GetInstance()->IsUpscalerSupported(nri::UpscalerType::FSR);
@@ -1734,7 +1873,7 @@ namespace ignite
                 }
             }
 
-            if (!sceneColorOverridden && taaUsesHistoryRT)
+            if (!sceneColorOverridden && !bypassDebugPost && taaUsesHistoryRT)
             {
                 Ref<RenderTarget> currHistoryRT = target->taaHistoryRT[currHistoryIndex];
                 const bool taaHistoryValid = target->taaHistoryValid;
@@ -2027,7 +2166,28 @@ namespace ignite
             const bool hasGizmoOverlay = plan.requiresGizmo && gizmoColorH.IsValid();
             const bool hasAnyOverlays = hasUI || hasDebug || enableOutline || hasGizmoOverlay;
 
-            if (sceneRenderSettings.sampleMethod == SampleMethod::FXAA && !fsr3Active)
+            PostProcessing compositePP = postProcessing;
+            CameraLens compositeLens = cameraLens;
+            Ref<Texture> compositeBloom = rgState.bloomTexture;
+            Ref<Texture> compositeAutoExp = rgState.autoExposureTexture;
+            Ref<Texture> compositeVFog = rgState.volumetricFogTexture;
+            Ref<Texture> compositeVCloud = rgState.volumetricCloudTexture;
+            if (bypassDebugPost)
+            {
+                compositePP.tonemapMode = static_cast<TonemapMode>(-1);
+                compositePP.enableBloom = false;
+                compositePP.enableVignette = false;
+                compositePP.enableChromAb = false;
+                compositePP.colorGrading.enabled = false;
+                compositePP.sampleMethod = SampleMethod::NONE;
+                compositeLens.enabledDOF = false;
+                compositeBloom = nullptr;
+                compositeAutoExp = nullptr;
+                compositeVFog = nullptr;
+                compositeVCloud = nullptr;
+            }
+
+            if (sceneRenderSettings.sampleMethod == SampleMethod::FXAA && !fsr3Active && !bypassDebugPost)
             {
                 RGTextureDesc fxaaLdrDesc;
                 fxaaLdrDesc.width = std::max(1u, width);
@@ -2133,14 +2293,14 @@ namespace ignite
                             b.WriteColor(mirrorOutH);
                         b.HasSideEffects();
                     },
-                    [&, finalCompositeFB, mirrorOutH, cameraLens, postProcessing, msaaActive, enableOutline, hasUI, hasDebug, sceneColorOverridden, resolvedSceneColorH](nri::CommandBuffer *c, const RGPassResources &res)
+                    [&, finalCompositeFB, mirrorOutH, compositeLens, compositePP, compositeBloom, compositeAutoExp, compositeVFog, compositeVCloud, msaaActive, enableOutline, hasUI, hasDebug, sceneColorOverridden, resolvedSceneColorH](nri::CommandBuffer *c, const RGPassResources &res)
                     {
                         IGN_PROFILE_SCOPE("SceneRenderer::CompositePass");
                         Ref<Texture> sceneOverride = sceneColorOverridden ? res.GetTexture(resolvedSceneColorH) : nullptr;
-                        CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, finalCompositeFB, enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture, rgState.volumetricFogTexture, rgState.volumetricCloudTexture);
+                        CompositePass(c, camera, frameContext, target, compositeLens, compositePP, rgState.edgeTexture, compositeBloom, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, finalCompositeFB, enableOutline, hasUI, hasDebug, sceneOverride, compositeAutoExp, compositeVFog, compositeVCloud);
                         if (mirrorOutH.IsValid())
                         {
-                            CompositePass(c, camera, frameContext, target, cameraLens, postProcessing, rgState.edgeTexture, rgState.bloomTexture, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, target->compositeRT->GetFramebuffer(), enableOutline, hasUI, hasDebug, sceneOverride, rgState.autoExposureTexture, rgState.volumetricFogTexture, rgState.volumetricCloudTexture);
+                            CompositePass(c, camera, frameContext, target, compositeLens, compositePP, rgState.edgeTexture, compositeBloom, rgState.ssaoTexture, rgState.gizmoTexture, msaaActive, target->compositeRT->GetFramebuffer(), enableOutline, hasUI, hasDebug, sceneOverride, compositeAutoExp, compositeVFog, compositeVCloud);
                         }
                     });
             }

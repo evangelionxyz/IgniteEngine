@@ -903,6 +903,14 @@ namespace ignite
             sr.AddKeyValue("AOModeOverride", aoModeOverride);
             sr.AddKeyValue("EnableDepthPrepass", enableDepthPrepass);
             sr.AddKeyValue("EnableGPUCulling", enableGPUCulling);
+            sr.AddKeyValue("EnableVirtualGeometry", enableVirtualGeometry);
+            sr.AddKeyValue("VGeomEnableConeCull", vgeomEnableConeCull);
+            sr.AddKeyValue("VGeomEnableHiZ", vgeomEnableHiZ);
+            sr.AddKeyValue("VGeomEnableSWRaster", vgeomEnableSWRaster);
+            sr.AddKeyValue("VGeomTwoPassHiZ", vgeomTwoPassHiZ);
+            sr.AddKeyValue("VGeomErrorThresholdPx", vgeomErrorThresholdPx);
+            sr.AddKeyValue("VGeomSWMaxRectPx", vgeomSWMaxRectPx);
+            sr.AddKeyValue("VGeomOverdrawScale", vgeomOverdrawScale);
             sr.AddKeyValue("EnableSpecularAA", enableSpecularAA);
             sr.AddKeyValue("EnableSSR", enableSSR);
             sr.AddKeyValue("EnableBloom", enableBloom);
@@ -992,6 +1000,14 @@ namespace ignite
             }
             if (sr["EnableDepthPrepass"]) enableDepthPrepass = sr["EnableDepthPrepass"].as<bool>();
             if (sr["EnableGPUCulling"]) enableGPUCulling = sr["EnableGPUCulling"].as<bool>();
+            if (sr["EnableVirtualGeometry"]) enableVirtualGeometry = sr["EnableVirtualGeometry"].as<bool>();
+            if (sr["VGeomEnableConeCull"]) vgeomEnableConeCull = sr["VGeomEnableConeCull"].as<bool>();
+            if (sr["VGeomEnableHiZ"]) vgeomEnableHiZ = sr["VGeomEnableHiZ"].as<bool>();
+            if (sr["VGeomEnableSWRaster"]) vgeomEnableSWRaster = sr["VGeomEnableSWRaster"].as<bool>();
+            if (sr["VGeomTwoPassHiZ"]) vgeomTwoPassHiZ = sr["VGeomTwoPassHiZ"].as<bool>();
+            if (sr["VGeomErrorThresholdPx"]) vgeomErrorThresholdPx = std::clamp(sr["VGeomErrorThresholdPx"].as<float>(), 0.1f, 16.0f);
+            if (sr["VGeomSWMaxRectPx"]) vgeomSWMaxRectPx = std::clamp(sr["VGeomSWMaxRectPx"].as<float>(), 0.0f, 128.0f);
+            if (sr["VGeomOverdrawScale"]) vgeomOverdrawScale = std::clamp(sr["VGeomOverdrawScale"].as<float>(), 1.0f, 128.0f);
             if (sr["EnableSpecularAA"]) enableSpecularAA = sr["EnableSpecularAA"].as<bool>();
             if (sr["EnableSSR"]) enableSSR = sr["EnableSSR"].as<bool>();
             if (sr["EnableBloom"]) enableBloom = sr["EnableBloom"].as<bool>();

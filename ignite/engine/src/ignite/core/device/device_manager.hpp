@@ -282,6 +282,7 @@ namespace ignite
         virtual bool IsMultiViewportSupported() const { return false; }
         virtual bool IsUpdateAfterBindSupported() const { return true; }
         virtual bool IsShaderFloat16Supported() const { return false; }
+        virtual bool IsShaderBufferInt64AtomicsSupported() const { return false; }
         virtual bool IsStorageImageExtendedFormatsSupported() const { return false; }
         virtual bool IsRayQuerySupported() const { return false; }
         virtual bool HasDedicatedComputeQueue() const { return GetComputeQueue() != nullptr && GetComputeQueue() != GetGraphicsQueue(); }

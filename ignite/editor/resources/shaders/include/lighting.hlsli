@@ -108,7 +108,26 @@ static void SampleEnvAndProbesAtDir(
     }
 }
 
-static PSOutput EvaluateMeshPixel(
+static float4 SampleTexOptionalGrad(Texture2D tex, SamplerState samp, float2 uv, bool useExplicitGrad, float2 uvDdx, float2 uvDdy)
+{
+    return useExplicitGrad ? tex.SampleGrad(samp, uv, uvDdx, uvDdy) : tex.Sample(samp, uv);
+}
+
+#ifdef IGN_BINDLESS_NONUNIFORM_MATERIAL
+#define IGN_SAMPLE_MATERIAL_TEX2D(outVar, texIndex, samp, uv, useGrad, gradX, gradY) \
+    do { \
+        Texture2D _ignMatTex = ResourceDescriptorHeap[NonUniformResourceIndex(SafeBindlessIndex(texIndex))]; \
+        (outVar) = _ignMatTex.SampleGrad((samp), (uv), (gradX), (gradY)); \
+    } while (false)
+#else
+#define IGN_SAMPLE_MATERIAL_TEX2D(outVar, texIndex, samp, uv, useGrad, gradX, gradY) \
+    do { \
+        Texture2D _ignMatTex = ResourceDescriptorHeap[SafeBindlessIndex(texIndex)]; \
+        (outVar) = SampleTexOptionalGrad(_ignMatTex, (samp), (uv), (useGrad), (gradX), (gradY)); \
+    } while (false)
+#endif
+
+static PSOutput EvaluateMeshPixelImpl(
     PixelVertexInput input,
     bool isFrontFace,
     Camera camera,
@@ -122,12 +141,19 @@ static PSOutput EvaluateMeshPixel(
     Texture2D environmentMapTexture,
     Texture2DArray shadowMap,
     SamplerState sampler0,
-    SamplerState shadowSampler)
+    SamplerState shadowSampler,
+    bool useExplicitGrad,
+    float2 uvDdx,
+    float2 uvDdy,
+    float3 normalDdx,
+    float3 normalDdy)
 {
     PSOutput result;
     result.objectID = input.objectID;
 
     float2 tiledUV = input.uv * material.tilingFactor;
+    float2 tiledDdx = uvDdx * material.tilingFactor;
+    float2 tiledDdy = uvDdy * material.tilingFactor;
 
     float3 N = normalize(input.normal);
     float3 viewDirection = normalize(camera.position.xyz - input.worldPos);
@@ -143,8 +169,7 @@ static PSOutput EvaluateMeshPixel(
     float4 rawBaseColor = float4(1.0f, 1.0f, 1.0f, 1.0f);
     if (material.baseColorTextureIndex >= 0)
     {
-        Texture2D baseColorTex = ResourceDescriptorHeap[SafeBindlessIndex(material.baseColorTextureIndex)];
-        rawBaseColor = baseColorTex.Sample(sampler0, tiledUV);
+        IGN_SAMPLE_MATERIAL_TEX2D(rawBaseColor, material.baseColorTextureIndex, sampler0, tiledUV, useExplicitGrad, tiledDdx, tiledDdy);
     }
     float4 baseColorSample = float4(SRGBToLinear(rawBaseColor.rgb), rawBaseColor.a) * input.color;
     float finalAlpha = baseColorSample.a * material.baseColorFactor.a;
@@ -178,8 +203,9 @@ static PSOutput EvaluateMeshPixel(
     {
         if (material.emissiveTextureIndex >= 0)
         {
-            Texture2D emissiveTex = ResourceDescriptorHeap[SafeBindlessIndex(material.emissiveTextureIndex)];
-            emissiveColor = SRGBToLinear(emissiveTex.Sample(sampler0, tiledUV).rgb) * material.emissiveFactor.rgb;
+            float4 emissiveSample;
+            IGN_SAMPLE_MATERIAL_TEX2D(emissiveSample, material.emissiveTextureIndex, sampler0, tiledUV, useExplicitGrad, tiledDdx, tiledDdy);
+            emissiveColor = SRGBToLinear(emissiveSample.rgb) * material.emissiveFactor.rgb;
         }
         else
         {
@@ -192,8 +218,8 @@ static PSOutput EvaluateMeshPixel(
     {
         if (material.metallicTextureIndex >= 0)
         {
-            Texture2D metallicTex = ResourceDescriptorHeap[SafeBindlessIndex(material.metallicTextureIndex)];
-            float4 metallicColor = metallicTex.Sample(sampler0, tiledUV);
+            float4 metallicColor;
+            IGN_SAMPLE_MATERIAL_TEX2D(metallicColor, material.metallicTextureIndex, sampler0, tiledUV, useExplicitGrad, tiledDdx, tiledDdy);
             metallic = saturate(SelectChannel(metallicColor, material.metallicChannel) * material.metallicFactor);
         }
         else
@@ -207,8 +233,8 @@ static PSOutput EvaluateMeshPixel(
     {
         if (material.roughnessTextureIndex >= 0)
         {
-            Texture2D roughnessTex = ResourceDescriptorHeap[SafeBindlessIndex(material.roughnessTextureIndex)];
-            float4 roughnessColor = roughnessTex.Sample(sampler0, tiledUV);
+            float4 roughnessColor;
+            IGN_SAMPLE_MATERIAL_TEX2D(roughnessColor, material.roughnessTextureIndex, sampler0, tiledUV, useExplicitGrad, tiledDdx, tiledDdy);
             roughness = saturate(SelectChannel(roughnessColor, material.roughnessChannel) * material.roughnessFactor);
         }
         else
@@ -220,8 +246,9 @@ static PSOutput EvaluateMeshPixel(
     float materialAO = 1.0f;
     if (material.occlusionStrength > 0.001f && material.occlusionTextureIndex >= 0)
     {
-        Texture2D occlusionTex = ResourceDescriptorHeap[SafeBindlessIndex(material.occlusionTextureIndex)];
-        float occlusionSample = occlusionTex.Sample(sampler0, tiledUV).r;
+        float4 occlusionTexSample;
+        IGN_SAMPLE_MATERIAL_TEX2D(occlusionTexSample, material.occlusionTextureIndex, sampler0, tiledUV, useExplicitGrad, tiledDdx, tiledDdy);
+        float occlusionSample = occlusionTexSample.r;
         materialAO = lerp(1.0f, occlusionSample, saturate(material.occlusionStrength));
     }
     float screenAO = 1.0f;
@@ -265,8 +292,9 @@ static PSOutput EvaluateMeshPixel(
         B = dot(bitangent, input.bitangent) < 0.0f ? -bitangent : bitangent;
         if (material.normalTextureIndex >= 0)
         {
-            Texture2D normalMapTex = ResourceDescriptorHeap[SafeBindlessIndex(material.normalTextureIndex)];
-            float3 tangentNormal = normalMapTex.Sample(sampler0, tiledUV).rgb * 2.0f - 1.0f;
+            float4 normalTexSample;
+            IGN_SAMPLE_MATERIAL_TEX2D(normalTexSample, material.normalTextureIndex, sampler0, tiledUV, useExplicitGrad, tiledDdx, tiledDdy);
+            float3 tangentNormal = normalTexSample.rgb * 2.0f - 1.0f;
             normalMapLength = length(tangentNormal);
             tangentNormal.xy *= material.normalScale;
             finalNormal = normalize(T * tangentNormal.x + B * tangentNormal.y + N * tangentNormal.z);
@@ -275,10 +303,15 @@ static PSOutput EvaluateMeshPixel(
 
     if (gi.captureMode == 0 && (gi.renderFeatureFlags & 1u) != 0u)
     {
-        roughness = ComputeGeometricSpecularAA(N, roughness, 0.25f, 0.18f);
+        roughness = useExplicitGrad
+            ? ComputeGeometricSpecularAAGrad(normalDdx, normalDdy, roughness, 0.25f, 0.18f)
+            : ComputeGeometricSpecularAA(N, roughness, 0.25f, 0.18f);
         if (material.normalTextureIndex >= 0)
         {
-            roughness = ComputeGeometricSpecularAA(finalNormal, roughness, 0.12f, 0.12f);
+            if (!useExplicitGrad)
+            {
+                roughness = ComputeGeometricSpecularAA(finalNormal, roughness, 0.12f, 0.12f);
+            }
             roughness = ComputeToksvigSpecularAA(roughness, normalMapLength);
         }
     }
@@ -303,7 +336,9 @@ static PSOutput EvaluateMeshPixel(
         float coatRough = max(saturate(material.coatRoughness), 0.05f);
         if (gi.captureMode == 0 && (gi.renderFeatureFlags & 1u) != 0u && surface.coatWeight > 0.001f)
         {
-            coatRough = ComputeGeometricSpecularAA(N, coatRough, 0.25f, 0.18f);
+            coatRough = useExplicitGrad
+                ? ComputeGeometricSpecularAAGrad(normalDdx, normalDdy, coatRough, 0.25f, 0.18f)
+                : ComputeGeometricSpecularAA(N, coatRough, 0.25f, 0.18f);
         }
         surface.coatRoughness = coatRough;
         surface.coatIOR = max(material.coatIOR, 1.0f);
@@ -708,6 +743,54 @@ static PSOutput EvaluateMeshPixel(
     }
 
     return result;
+}
+
+static PSOutput EvaluateMeshPixel(
+    PixelVertexInput input,
+    bool isFrontFace,
+    Camera camera,
+    Scene scene,
+    CascadesShadows csm,
+    PointLight pointLights[MAX_POINT_LIGHTS],
+    SpotLight spotLights[MAX_SPOT_LIGHTS],
+    GIData gi,
+    StructuredBuffer<ReflectionProbeGPU> reflectionProbes,
+    Material material,
+    Texture2D environmentMapTexture,
+    Texture2DArray shadowMap,
+    SamplerState sampler0,
+    SamplerState shadowSampler)
+{
+    return EvaluateMeshPixelImpl(
+        input, isFrontFace, camera, scene, csm, pointLights, spotLights, gi, reflectionProbes,
+        material, environmentMapTexture, shadowMap, sampler0, shadowSampler,
+        false, float2(0.0f, 0.0f), float2(0.0f, 0.0f), float3(0.0f, 0.0f, 0.0f), float3(0.0f, 0.0f, 0.0f));
+}
+
+static PSOutput EvaluateMeshPixelGrad(
+    PixelVertexInput input,
+    bool isFrontFace,
+    Camera camera,
+    Scene scene,
+    CascadesShadows csm,
+    PointLight pointLights[MAX_POINT_LIGHTS],
+    SpotLight spotLights[MAX_SPOT_LIGHTS],
+    GIData gi,
+    StructuredBuffer<ReflectionProbeGPU> reflectionProbes,
+    Material material,
+    Texture2D environmentMapTexture,
+    Texture2DArray shadowMap,
+    SamplerState sampler0,
+    SamplerState shadowSampler,
+    float2 uvDdx,
+    float2 uvDdy,
+    float3 normalDdx,
+    float3 normalDdy)
+{
+    return EvaluateMeshPixelImpl(
+        input, isFrontFace, camera, scene, csm, pointLights, spotLights, gi, reflectionProbes,
+        material, environmentMapTexture, shadowMap, sampler0, shadowSampler,
+        true, uvDdx, uvDdy, normalDdx, normalDdy);
 }
 
 #endif

@@ -74,6 +74,10 @@ namespace ignite
         bool IsMultiViewportSupported() const override { return m_MultiViewportSupported; }
         bool IsUpdateAfterBindSupported() const override { return m_UpdateAfterBindSupported; }
         bool IsShaderFloat16Supported() const override { return m_ShaderFloat16Supported; }
+        bool IsShaderBufferInt64AtomicsSupported() const override
+        {
+            return m_ShaderBufferInt64AtomicsSupported && m_Device && GetCoreInterface().GetDeviceDesc(*m_Device).shaderFeatures.atomicsI64;
+        }
         bool IsStorageImageExtendedFormatsSupported() const override { return m_StorageImageExtendedFormatsSupported; }
         bool IsRayQuerySupported() const override { return m_RayQuerySupported; }
         bool HasRayTracingInterface() const override { return m_HasRayTracingInterface; }
@@ -323,6 +327,7 @@ namespace ignite
         bool m_BufferDeviceAddressSupported = false;
         bool m_UpdateAfterBindSupported = false;
         bool m_ShaderFloat16Supported = false;
+        bool m_ShaderBufferInt64AtomicsSupported = false;
         bool m_StorageImageExtendedFormatsSupported = false;
         bool m_RayQuerySupported = false;
         bool m_RayTracingPipelineSupported = false;

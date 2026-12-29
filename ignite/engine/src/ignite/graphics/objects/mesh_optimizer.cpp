@@ -264,11 +264,17 @@ namespace ignite
         const float *posPtr = &vertices[0].position.x;
         constexpr size_t vertexStride = sizeof(VertexMeshStatic);
 
+        // Position-only remap so seams across split UV/normal vertices are detected and locked consistently.
+        std::vector<uint32_t> posRemap(vertexCount);
+        meshopt_generatePositionRemap(posRemap.data(), posPtr, vertexCount, vertexStride);
+
         // Append meshlets built from `srcIndices` into `outData` and return their cluster IDs.
         auto appendClustersFromIndices = [&](
             const std::vector<uint32_t> &srcIndices,
             uint32_t lodLevel,
             float clusterLodError,
+            const glm::vec3 *forcedLodBoundCenter,
+            float forcedLodBoundRadius,
             uint32_t groupId) -> std::vector<uint32_t>
         {
             std::vector<uint32_t> createdIds;
@@ -331,8 +337,18 @@ namespace ignite
                 VirtualClusterGPU cluster{};
                 cluster.boundCenter = glm::vec3(bounds.center[0], bounds.center[1], bounds.center[2]);
                 cluster.boundRadius = bounds.radius;
-                cluster.groupBoundCenter = cluster.boundCenter;
-                cluster.groupBoundRadius = cluster.boundRadius;
+                if (forcedLodBoundCenter)
+                {
+                    cluster.lodBoundCenter = *forcedLodBoundCenter;
+                    cluster.lodBoundRadius = forcedLodBoundRadius;
+                }
+                else
+                {
+                    cluster.lodBoundCenter = cluster.boundCenter;
+                    cluster.lodBoundRadius = cluster.boundRadius;
+                }
+                cluster.parentBoundCenter = cluster.lodBoundCenter;
+                cluster.parentBoundRadius = cluster.lodBoundRadius;
                 cluster.coneAxis = glm::vec3(bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2]);
                 cluster.coneCutoff = bounds.cone_cutoff;
                 cluster.aabbMin = aabbMin;
@@ -345,7 +361,7 @@ namespace ignite
                 cluster.triangleCount = m.triangle_count;
                 cluster.lodLevel = lodLevel;
                 cluster.groupId = groupId;
-                cluster.materialIndex = config.materialIndex;
+                cluster.meshMaxLod = 0u;
 
                 outData.clusterVertices.insert(
                     outData.clusterVertices.end(),
@@ -367,19 +383,21 @@ namespace ignite
 
         // Level 0 (leaf clusters)
         uint32_t nextGroupId = 0u;
-        std::vector<uint32_t> currentLevel = appendClustersFromIndices(primitive.indices, 0u, 0.0f, nextGroupId++);
+        std::vector<uint32_t> currentLevel = appendClustersFromIndices(primitive.indices, 0u, 0.0f, nullptr, 0.0f, nextGroupId++);
         if (currentLevel.empty())
             return false;
 
         outData.leafClusterCount = static_cast<uint32_t>(currentLevel.size());
         outData.maxLodLevel = 0u;
 
-        // Build bottom-up Cluster DAG using meshopt_partitionClusters + boundary-locked simplification.
+        std::vector<unsigned char> locks(vertexCount, 0u);
+
+        // Build bottom-up Cluster DAG using meshopt_partitionClusters + position-consistent inter-group boundary locking.
         for (uint32_t lod = 1u; lod < maxLodLevels && currentLevel.size() > 1u; ++lod)
         {
             const size_t levelClusterCount = currentLevel.size();
 
-            // Flatten each cluster's global vertex indices for meshopt_partitionClusters.
+            // Flatten each cluster's position-remapped vertex indices for meshopt_partitionClusters.
             std::vector<uint32_t> flatClusterIndices;
             std::vector<uint32_t> clusterIndexCounts(levelClusterCount, 0u);
             size_t totalLevelIndices = 0u;
@@ -398,7 +416,8 @@ namespace ignite
                 for (uint32_t k = 0u; k < triIdxCount; ++k)
                 {
                     const uint8_t localV = outData.clusterTriangles[c.triangleOffset + k];
-                    flatClusterIndices.push_back(outData.clusterVertices[c.vertexOffset + localV]);
+                    const uint32_t origV = outData.clusterVertices[c.vertexOffset + localV];
+                    flatClusterIndices.push_back(posRemap[origV]);
                 }
             }
 
@@ -424,8 +443,46 @@ namespace ignite
                     groups[partitionIds[i]].push_back(currentLevel[i]);
             }
 
+            // Lock inter-group boundary vertices consistently by canonical position (matches meshoptimizer clusterlod.h).
+            std::fill(locks.begin(), locks.end(), 0u);
+            for (const auto &group : groups)
+            {
+                if (group.empty())
+                    continue;
+
+                // Mark vertices already seen in a prior group as locked (bit 0).
+                for (uint32_t cid : group)
+                {
+                    const VirtualClusterGPU &c = outData.clusters[cid];
+                    const uint32_t triIdxCount = c.triangleCount * 3u;
+                    for (uint32_t k = 0u; k < triIdxCount; ++k)
+                    {
+                        const uint8_t localV = outData.clusterTriangles[c.triangleOffset + k];
+                        const uint32_t r = posRemap[outData.clusterVertices[c.vertexOffset + localV]];
+                        locks[r] |= static_cast<unsigned char>(locks[r] >> 7u);
+                    }
+                }
+
+                // Mark vertices as seen (bit 7).
+                for (uint32_t cid : group)
+                {
+                    const VirtualClusterGPU &c = outData.clusters[cid];
+                    const uint32_t triIdxCount = c.triangleCount * 3u;
+                    for (uint32_t k = 0u; k < triIdxCount; ++k)
+                    {
+                        const uint8_t localV = outData.clusterTriangles[c.triangleOffset + k];
+                        const uint32_t r = posRemap[outData.clusterVertices[c.vertexOffset + localV]];
+                        locks[r] |= static_cast<unsigned char>(1u << 7u);
+                    }
+                }
+            }
+            for (size_t v = 0u; v < vertexCount; ++v)
+            {
+                locks[v] = static_cast<unsigned char>(locks[posRemap[v]] & 1u);
+            }
+
             std::vector<uint32_t> nextLevel;
-            size_t prevTriTotal = totalLevelIndices / 3u;
+            const size_t prevTriTotal = totalLevelIndices / 3u;
             size_t nextTriTotal = 0u;
 
             for (const auto &group : groups)
@@ -435,15 +492,15 @@ namespace ignite
 
                 const uint32_t groupId = nextGroupId++;
                 std::vector<uint32_t> groupIndices;
-                std::vector<glm::vec4> childSpheres;
-                childSpheres.reserve(group.size());
+                std::vector<glm::vec4> childLodSpheres;
+                childLodSpheres.reserve(group.size());
 
                 float maxChildError = 0.0f;
                 for (uint32_t cid : group)
                 {
                     const VirtualClusterGPU &c = outData.clusters[cid];
                     maxChildError = std::max(maxChildError, c.lodError);
-                    childSpheres.emplace_back(c.boundCenter, c.boundRadius);
+                    childLodSpheres.emplace_back(c.lodBoundCenter, c.lodBoundRadius);
 
                     const uint32_t triIdxCount = c.triangleCount * 3u;
                     for (uint32_t k = 0u; k < triIdxCount; ++k)
@@ -456,11 +513,12 @@ namespace ignite
                 if (groupIndices.size() < 6u)
                     continue;
 
+                // Parent group sphere strictly encloses all children's lodBound spheres.
                 const meshopt_Bounds groupSphere = meshopt_computeSphereBounds(
-                    &childSpheres[0].x,
-                    childSpheres.size(),
+                    &childLodSpheres[0].x,
+                    childLodSpheres.size(),
                     sizeof(glm::vec4),
-                    &childSpheres[0].w,
+                    &childLodSpheres[0].w,
                     sizeof(glm::vec4));
 
                 size_t targetIndexCount = static_cast<size_t>(static_cast<double>(groupIndices.size()) * static_cast<double>(simplifyRatio));
@@ -468,60 +526,100 @@ namespace ignite
 
                 std::vector<uint32_t> simplified(groupIndices.size());
                 float simplifyError = 0.0f;
-                const unsigned int simplifyOptions =
-                    meshopt_SimplifyLockBorder |
+                const unsigned int baseSimplifyOptions =
                     meshopt_SimplifySparse |
                     meshopt_SimplifyErrorAbsolute;
 
-                size_t simplifiedCount = meshopt_simplify(
+                size_t simplifiedCount = meshopt_simplifyWithAttributes(
                     simplified.data(),
                     groupIndices.data(),
                     groupIndices.size(),
                     posPtr,
                     vertexCount,
                     vertexStride,
+                    nullptr,
+                    0u,
+                    nullptr,
+                    0u,
+                    locks.data(),
                     targetIndexCount,
                     std::numeric_limits<float>::max(),
-                    simplifyOptions,
+                    baseSimplifyOptions,
                     &simplifyError);
 
-                // Fallback without LockBorder only if locked simplification could not reduce at all on a multi-cluster group.
-                if (simplifiedCount >= groupIndices.size() && group.size() > 1u)
+                // If stalled, retry once with Permissive while keeping inter-group boundary locks intact.
+                if (simplifiedCount > static_cast<size_t>(static_cast<double>(groupIndices.size()) * 0.85))
                 {
-                    simplifiedCount = meshopt_simplify(
+                    float permError = 0.0f;
+                    const size_t permCount = meshopt_simplifyWithAttributes(
                         simplified.data(),
                         groupIndices.data(),
                         groupIndices.size(),
                         posPtr,
                         vertexCount,
                         vertexStride,
+                        nullptr,
+                        0u,
+                        nullptr,
+                        0u,
+                        locks.data(),
                         targetIndexCount,
                         std::numeric_limits<float>::max(),
-                        meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute,
-                        &simplifyError);
+                        baseSimplifyOptions | meshopt_SimplifyPermissive,
+                        &permError);
+                    if (permCount >= 3u && permCount < simplifiedCount)
+                    {
+                        simplifiedCount = permCount;
+                        simplifyError = permError;
+                    }
+                    else
+                    {
+                        // Restore locked simplification result when permissive didn't improve.
+                        simplifiedCount = meshopt_simplifyWithAttributes(
+                            simplified.data(),
+                            groupIndices.data(),
+                            groupIndices.size(),
+                            posPtr,
+                            vertexCount,
+                            vertexStride,
+                            nullptr,
+                            0u,
+                            nullptr,
+                            0u,
+                            locks.data(),
+                            targetIndexCount,
+                            std::numeric_limits<float>::max(),
+                            baseSimplifyOptions,
+                            &simplifyError);
+                    }
                 }
 
-                if (simplifiedCount < 3u || simplifiedCount >= groupIndices.size())
+                // If still stalled, leave children as terminal roots (parentError == FLT_MAX) to avoid useless levels.
+                if (simplifiedCount < 3u || simplifiedCount >= static_cast<size_t>(static_cast<double>(groupIndices.size()) * 0.92))
                     continue;
 
                 simplified.resize(simplifiedCount);
                 nextTriTotal += simplifiedCount / 3u;
 
-                // Monotonically increasing parent error guarantees crack-free DAG cuts.
-                const float groupParentError = std::max(maxChildError + 1e-5f, maxChildError + simplifyError);
+                // Strictly monotonically increasing parent error guarantees crack-free DAG cuts.
+                const float groupParentError = std::max(maxChildError * 1.0001f + 1e-5f, maxChildError + simplifyError);
                 const glm::vec3 groupCenter(groupSphere.center[0], groupSphere.center[1], groupSphere.center[2]);
+                const float groupRadius = groupSphere.radius;
 
-                // Update every child cluster in this group with the shared parent error and group sphere.
+                // Update every child cluster in this group with the shared parent error and parent group sphere.
                 for (uint32_t cid : group)
                 {
                     VirtualClusterGPU &child = outData.clusters[cid];
                     child.parentError = groupParentError;
-                    child.groupBoundCenter = groupCenter;
-                    child.groupBoundRadius = groupSphere.radius;
+                    child.parentBoundCenter = groupCenter;
+                    child.parentBoundRadius = groupRadius;
                     child.groupId = groupId;
                 }
 
-                std::vector<uint32_t> parentIds = appendClustersFromIndices(simplified, lod, groupParentError, groupId);
+                // Parent clusters inherit lodBound = groupSphere and lodError = groupParentError so
+                // parent.selfErrorPx === child.parentErrorPx EXACTLY across all camera positions.
+                std::vector<uint32_t> parentIds = appendClustersFromIndices(
+                    simplified, lod, groupParentError, &groupCenter, groupRadius, groupId);
                 nextLevel.insert(nextLevel.end(), parentIds.begin(), parentIds.end());
             }
 
@@ -532,7 +630,13 @@ namespace ignite
             currentLevel = std::move(nextLevel);
         }
 
-        // Pad clusterTriangles to 4-byte alignment for safe HLSL ByteAddressBuffer.Load().
+        // Stamp final meshMaxLod on every cluster for accurate LOD heatmap visualization.
+        for (VirtualClusterGPU &c : outData.clusters)
+        {
+            c.meshMaxLod = outData.maxLodLevel;
+        }
+
+        // Pad clusterTriangles to 4-byte alignment for safe HLSL StructuredBuffer<uint> loading.
         while ((outData.clusterTriangles.size() & 3u) != 0u)
             outData.clusterTriangles.push_back(0u);
 

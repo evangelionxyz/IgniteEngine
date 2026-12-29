@@ -1708,8 +1708,12 @@ namespace ignite
             .setVulkanMemoryModelDeviceScope(vulkan12PhysicalFeatures.vulkanMemoryModelDeviceScope)
             .setStorageBuffer8BitAccess(vulkan12PhysicalFeatures.storageBuffer8BitAccess)
             .setShaderFloat16(vulkan12PhysicalFeatures.shaderFloat16)
+            .setShaderBufferInt64Atomics(vulkan12PhysicalFeatures.shaderBufferInt64Atomics)
             .setDrawIndirectCount(vulkan12PhysicalFeatures.drawIndirectCount)
             .setBufferDeviceAddress(accelStructSupported ? vulkan12PhysicalFeatures.bufferDeviceAddress : VK_FALSE);
+
+        m_ShaderBufferInt64AtomicsSupported = (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_2)
+            && (vulkan12PhysicalFeatures.shaderBufferInt64Atomics != VK_FALSE);
 
         if (physicalDeviceProperties.apiVersion >= VK_API_VERSION_1_1)
         {

@@ -1416,6 +1416,29 @@ namespace ignite
                         if (ImGui::MenuItem(kGINames[i], nullptr, m_SceneRenderer->GetRenderMode() == kGIModes[i]))
                             m_SceneRenderer->SetRenderMode(kGIModes[i]);
                     }
+                    ImGui::Separator();
+                    static constexpr int kVGeomModes[] = {
+                        RENDER_MODE_VGEOM_CLUSTERS,
+                        RENDER_MODE_VGEOM_TRIANGLES,
+                        RENDER_MODE_VGEOM_LOD,
+                        RENDER_MODE_VGEOM_GROUPS,
+                        RENDER_MODE_VGEOM_RASTER_PATH,
+                        RENDER_MODE_VGEOM_OVERDRAW
+                    };
+                    static constexpr const char *kVGeomNames[] = {
+                        "VGeom Clusters",
+                        "VGeom Triangles",
+                        "VGeom LOD Level",
+                        "VGeom DAG Groups",
+                        "VGeom Raster Path",
+                        "VGeom Overdraw"
+                    };
+                    for (int i = 0; i < 6; ++i)
+                    {
+                        if (ImGui::MenuItem(kVGeomNames[i], nullptr, m_SceneRenderer->GetRenderMode() == kVGeomModes[i]))
+                            m_SceneRenderer->SetRenderMode(kVGeomModes[i]);
+                    }
+                    ImGui::Separator();
                     if (ImGui::MenuItem("Color", nullptr, m_SceneRenderer->GetRenderMode() == RENDER_MODE_COLOR))
                         m_SceneRenderer->SetRenderMode(RENDER_MODE_COLOR);
                     ImGui::EndMenu();
@@ -3965,7 +3988,18 @@ namespace ignite
                         "GI Diffuse",
                         "GI Specular",
                         "AO",
-                        "Probe Weights"
+                        "Probe Weights",
+                        "SCGI Patches",
+                        "SCGI Irradiance",
+                        "SCGI Cascades",
+                        "SCGI Ray Hits",
+                        "SCGI Diffuse Only",
+                        "VGeom Clusters",
+                        "VGeom Triangles",
+                        "VGeom LOD Level",
+                        "VGeom DAG Groups",
+                        "VGeom Raster Path",
+                        "VGeom Overdraw"
                     };
 
                     static const char *debugShadowLabels[] = { "Off", "Cascade Colors", "Shadow Term" };
@@ -4038,6 +4072,37 @@ namespace ignite
                     }
                     if (UI::DrawCheckbox("Show GI Probes", &renderSettings.showGIProbes))
                         settingsChanged = true;
+
+                    ImGui::TreePop();
+                }
+
+                if (ImGui::TreeNodeEx("Virtualized Geometry"))
+                {
+                    const bool swCapable = DeviceManager::GetInstance() && DeviceManager::GetInstance()->IsShaderBufferInt64AtomicsSupported();
+                    ImGui::Text("Raster Capability: %s", swCapable ? "HW + SW (int64 atomics)" : "HW Only");
+
+                    if (UI::DrawCheckbox("Enable Virtualized Geometry", &renderSettings.enableVirtualGeometry))
+                        settingsChanged = true;
+                    if (UI::DrawCheckbox("Normal Cone Cull", &renderSettings.vgeomEnableConeCull))
+                        settingsChanged = true;
+                    if (UI::DrawCheckbox("Hi-Z Occlusion Cull", &renderSettings.vgeomEnableHiZ))
+                        settingsChanged = true;
+                    if (UI::DrawCheckbox("Two-Pass Hi-Z", &renderSettings.vgeomTwoPassHiZ))
+                        settingsChanged = true;
+                    if (UI::DrawCheckbox("SW Micro-Poly Raster", &renderSettings.vgeomEnableSWRaster))
+                        settingsChanged = true;
+                    if (UI::DrawFloatControl("Error Threshold (px)", &renderSettings.vgeomErrorThresholdPx, 0.1f, 0.1f, 16.0f, 1.0f))
+                        settingsChanged = true;
+                    if (UI::DrawFloatControl("SW Max Rect (px)", &renderSettings.vgeomSWMaxRectPx, 1.0f, 0.0f, 128.0f, 32.0f))
+                        settingsChanged = true;
+                    if (UI::DrawFloatControl("Overdraw Scale", &renderSettings.vgeomOverdrawScale, 1.0f, 1.0f, 128.0f, 16.0f))
+                        settingsChanged = true;
+
+                    if (auto *pool = m_SceneRenderer->GetVirtualGeometryPool())
+                    {
+                        ImGui::Text("Pool: %u clusters / %u verts", pool->GetTotalClusterCount(), pool->GetTotalVertexCount());
+                        ImGui::Text("Frame Candidates: %u clusters", m_SceneRenderer->GetVGeomLastCandidateCount());
+                    }
 
                     ImGui::TreePop();
                 }
