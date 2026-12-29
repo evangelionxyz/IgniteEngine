@@ -158,6 +158,13 @@ namespace ignite
             m_WorldEnvironment = nullptr;
         }
 
+        if (scene == nullptr)
+        {
+            m_DeferredRenderTargets.clear();
+            m_ActiveIrradianceVolume.reset();
+            m_ActiveReflectionProbeSet.reset();
+        }
+
         m_Scene = scene;
 
         if (scene != nullptr && !m_RenderTargets.empty())
@@ -357,6 +364,17 @@ namespace ignite
 
         m_ResolvedAssetsCache.clear();
         ClearRetainedCommandBufferAssets();
+        m_OpaqueBatchBuilder.Clear();
+        m_ShadowBatchBuilder.Clear();
+        m_DepthPrepassBatchBuilder.Clear();
+        if (m_OutlineJFA)
+            m_OutlineJFA->ReleaseOutputTextures();
+        if (m_Renderer2D)
+            m_Renderer2D->ClearTransientResources();
+        if (m_ScreenTextRenderer2D)
+            m_ScreenTextRenderer2D->ClearTransientResources();
+        if (m_DebugRenderer2D)
+            m_DebugRenderer2D->ClearTransientResources();
         for (auto &icon : m_WorldIconTextures)
             icon.reset();
         m_WorldIconsInitialized = false;
@@ -370,6 +388,41 @@ namespace ignite
 
         BindingCache::Clear();
         WidgetRenderer::ClearCache();
+    }
+
+    void SceneRenderer::ReleaseProjectResources()
+    {
+        IGN_PROFILE_FUNCTION();
+
+        GPUUploadSync::DeviceWaitIdle(m_Device);
+
+        if (m_SCGISystem)
+        {
+            m_SCGISystem->ResetWorldCache();
+        }
+        if (m_VirtualGeometryPool)
+        {
+            m_VirtualGeometryPool->Reset();
+        }
+        if (m_WorldEnvironment)
+        {
+            m_WorldEnvironment->environment.reset();
+            m_WorldEnvironment = nullptr;
+        }
+
+        m_DeferredRenderTargets.clear();
+        m_ActiveIrradianceVolume.reset();
+        m_ActiveReflectionProbeSet.reset();
+
+        ClearResources();
+
+        if (m_CascadedShadowMap && m_CascadedShadowMap->GetQuality() != ShadowMapQuality::LOW)
+        {
+            m_CascadedShadowMap->Resize(ShadowMapQuality::LOW);
+        }
+        m_CSMLastQuality = ShadowMapQuality::COUNT;
+        m_CSMShadowCacheValid = false;
+        m_CSMCascadeInitialized.fill(false);
     }
 
     RenderPlan SceneRenderer::BuildRenderPlan(ICamera *camera, bool drawDebug, const PostProcessing &postProcessing, bool isGameCamera)

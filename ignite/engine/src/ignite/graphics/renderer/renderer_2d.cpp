@@ -633,6 +633,35 @@ namespace ignite
         m_RasterTextBindingSetCache.clear();
     }
 
+    void Renderer2D::ClearTransientResources()
+    {
+        IGN_PROFILE_FUNCTION();
+
+        InvalidatePreRenderCache();
+
+        auto clearBatchTextures = [](auto &batch)
+        {
+            for (size_t i = 1; i < batch.textureSlots.size(); ++i)
+            {
+                batch.textureSlots[i].reset();
+            }
+            batch.textureSlotIndex = 1;
+            batch.count = 0;
+            batch.indexCount = 0;
+        };
+
+        clearBatchTextures(m_QuadBatch);
+        clearBatchTextures(m_TextBatch);
+        clearBatchTextures(m_RasterTextBatch);
+
+        m_LineBatch.count = 0;
+        m_LineBatch.indexCount = 0;
+        m_CircleBatch.count = 0;
+        m_CircleBatch.indexCount = 0;
+
+        ClearPipelineCache();
+    }
+
     void Renderer2D::Begin(nri::CommandBuffer *cmd)
     {
         IGN_PROFILE_FUNCTION();

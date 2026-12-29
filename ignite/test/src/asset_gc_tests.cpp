@@ -542,3 +542,168 @@ TEST_F(AssetGCTest, BlendSpaceAndAnimationDependenciesKeptLive)
     EXPECT_TRUE(m_AM->IsAssetLoaded(blendSpaceHandle));
     EXPECT_TRUE(m_AM->IsAssetLoaded(animHandle));
 }
+
+TEST_F(AssetGCTest, ProjectCloseReleasesAllResources)
+{
+    AssetGCConfig cfg{};
+    cfg.tickIntervalSeconds = 0.0f;
+    cfg.gpuFramesToWait = 10;
+    cfg.maxReleasesPerFrame = 1;
+    m_AM->SetGCConfig(cfg);
+
+    std::atomic<int> destroyedCount{ 0 };
+    constexpr int kActiveCount = 3;
+    constexpr int kPinnedCount = 2;
+    constexpr int kDeferredCount = 4;
+    constexpr int kTotalCount = kActiveCount + kPinnedCount + kDeferredCount;
+
+    {
+        Ref<Scene> scene = Scene::Create(m_Project.get());
+        scene->handle = AssetHandle();
+
+        for (int i = 0; i < kActiveCount; ++i)
+        {
+            AssetHandle h = RegisterAndAssign(
+                CreateRef<TrackedAsset>(&destroyedCount, AssetType::Texture),
+                AssetType::Texture,
+                "Assets/CloseActive_" + std::to_string(i) + ".png");
+            auto e = scene->registry->create();
+            Sprite2DComponent sp{};
+            sp.handle = h;
+            scene->registry->emplace<Sprite2DComponent>(e, sp);
+        }
+
+        for (int i = 0; i < kPinnedCount; ++i)
+        {
+            AssetHandle h = RegisterAndAssign(
+                CreateRef<TrackedAsset>(&destroyedCount, AssetType::Texture),
+                AssetType::Texture,
+                "Assets/ClosePinned_" + std::to_string(i) + ".png");
+            m_AM->PinAsset(h);
+        }
+
+        for (int i = 0; i < kDeferredCount; ++i)
+        {
+            RegisterAndAssign(
+                CreateRef<TrackedAsset>(&destroyedCount, AssetType::Texture),
+                AssetType::Texture,
+                "Assets/CloseDeferred_" + std::to_string(i) + ".png");
+        }
+
+        m_Project->SetActiveScene(scene);
+
+        // Push the kDeferredCount unreferenced assets into m_DeferredReleases (10 frames wait)
+        const AssetGCStats preClose = m_AM->CollectGarbage(AssetGCMode::HardPurge);
+        EXPECT_EQ(preClose.evictedCount, static_cast<size_t>(kDeferredCount));
+        EXPECT_EQ(destroyedCount.load(), 0);
+    }
+
+    // Close the project — must release active, pinned, AND deferred assets immediately
+    m_Project->SetActiveScene(nullptr);
+    Project::SetActive(m_Project);
+    m_Project.reset();
+    Project::CloseActive();
+
+    EXPECT_EQ(destroyedCount.load(), kTotalCount);
+    EXPECT_EQ(m_AM->GetLoadedAssetCount(), 0u);
+    EXPECT_EQ(m_AM->GetAssetRegistryCount(), 0u);
+    EXPECT_EQ(m_AM->GetLastGCStats().deferredPendingCount, 0u);
+
+    // Verify AssetManager is cleanly reusable for a second project
+    m_Project = CreateProject("AssetGCTest_Reopen_" + std::to_string(++s_Counter));
+    ASSERT_NE(m_Project, nullptr);
+    std::atomic<int> newProjectDestroyed{ 0 };
+    AssetHandle newHandle = RegisterAndAssign(
+        CreateRef<TrackedAsset>(&newProjectDestroyed, AssetType::Texture),
+        AssetType::Texture,
+        "Assets/NewProjectTex.png");
+    EXPECT_TRUE(m_AM->IsAssetLoaded(newHandle));
+    EXPECT_EQ(newProjectDestroyed.load(), 0);
+}
+
+TEST_F(AssetGCTest, PurgeUnusedAssetsImmediateBreaksParentChildRefChainInSinglePass)
+{
+    AssetGCConfig cfg = m_AM->GetGCConfig();
+    cfg.tickIntervalSeconds = 0.0f;
+    cfg.gpuFramesToWait = 10;
+    cfg.maxReleasesPerFrame = 1;
+    m_AM->SetGCConfig(cfg);
+
+    class ParentRefAsset : public Asset
+    {
+    public:
+        explicit ParentRefAsset(Ref<Asset> childAsset, std::atomic<int> *counter)
+            : child(std::move(childAsset)), destroyedCounter(counter)
+        {
+        }
+
+        ~ParentRefAsset() override
+        {
+            if (destroyedCounter)
+                destroyedCounter->fetch_add(1, std::memory_order_relaxed);
+        }
+
+        void CollectDependencies(std::vector<AssetHandle> &outDeps) const override
+        {
+            if (child && child->handle != AssetHandle(0))
+                outDeps.push_back(child->handle);
+        }
+
+        AssetType GetAssetType() override { return AssetType::Scene; }
+
+        Ref<Asset> child;
+        std::atomic<int> *destroyedCounter = nullptr;
+    };
+
+    std::atomic<int> destroyedCount{ 0 };
+    std::weak_ptr<Asset> weakParent;
+    std::weak_ptr<Asset> weakChild;
+
+    {
+        Ref<TrackedAsset> child = CreateRef<TrackedAsset>(&destroyedCount, AssetType::Texture);
+        AssetHandle childHandle = RegisterAndAssign(child, AssetType::Texture, "Assets/ChainChild.png");
+        weakChild = child;
+
+        Ref<ParentRefAsset> parent = CreateRef<ParentRefAsset>(child, &destroyedCount);
+        RegisterAndAssign(parent, AssetType::Scene, "Assets/ChainParent.ixscene");
+        weakParent = parent;
+        (void)childHandle;
+    }
+
+    const AssetGCStats stats = m_AM->PurgeUnusedAssetsImmediate();
+    EXPECT_EQ(stats.evictedCount, 2u);
+    EXPECT_EQ(stats.deferredPendingCount, 0u);
+    EXPECT_EQ(m_AM->GetLoadedAssetCount(), 0u);
+    EXPECT_EQ(destroyedCount.load(), 2);
+    EXPECT_TRUE(weakParent.expired());
+    EXPECT_TRUE(weakChild.expired());
+}
+
+TEST_F(AssetGCTest, RegistryRevisionBumpsOnAssignEvictAndUnload)
+{
+    AssetGCConfig cfg = m_AM->GetGCConfig();
+    cfg.tickIntervalSeconds = 0.0f;
+    m_AM->SetGCConfig(cfg);
+
+    const uint64_t rev0 = m_AM->GetAssetRegistryRevision();
+
+    AssetHandle h1 = RegisterAndAssign(CreateRef<TrackedAsset>(), AssetType::Texture, "Assets/RevTest1.png");
+    const uint64_t revAssign1 = m_AM->GetAssetRegistryRevision();
+    EXPECT_GT(revAssign1, rev0);
+
+    AssetHandle h2 = RegisterAndAssign(CreateRef<TrackedAsset>(), AssetType::Texture, "Assets/RevTest2.png");
+    const uint64_t revAssign2 = m_AM->GetAssetRegistryRevision();
+    EXPECT_GT(revAssign2, revAssign1);
+
+    m_AM->UnloadAsset(h1);
+    const uint64_t revUnload = m_AM->GetAssetRegistryRevision();
+    EXPECT_GT(revUnload, revAssign2);
+    EXPECT_FALSE(m_AM->IsAssetLoaded(h1));
+    EXPECT_TRUE(m_AM->IsAssetLoaded(h2));
+
+    const AssetGCStats gcStats = m_AM->CollectGarbage(AssetGCMode::HardPurge);
+    EXPECT_EQ(gcStats.evictedCount, 1u);
+    const uint64_t revEvict = m_AM->GetAssetRegistryRevision();
+    EXPECT_GT(revEvict, revUnload);
+    EXPECT_FALSE(m_AM->IsAssetLoaded(h2));
+}

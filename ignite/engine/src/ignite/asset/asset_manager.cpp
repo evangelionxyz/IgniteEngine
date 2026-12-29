@@ -10,12 +10,14 @@
 #include "ignite/core/base.hpp"
 #include "ignite/core/worker_manager.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
+#include "ignite/graphics/bindless_system.hpp"
 #include "ignite/graphics/texture.hpp"
 #include "ignite/graphics/renderer.hpp"
 #include "ignite/graphics/objects/mesh.hpp"
 #include "ignite/graphics/objects/material.hpp"
 #include "ignite/graphics/objects/material_2d.hpp"
 #include "ignite/graphics/renderer/scene_renderer.hpp"
+#include "ignite/graphics/renderer/renderer_2d.hpp"
 #include "ignite/scene/component.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/sprite_sheet.hpp"
@@ -152,6 +154,44 @@ namespace ignite
         }
 
         allReleases.clear();
+    }
+
+    AssetGCStats AssetManager::PurgeUnusedAssetsImmediate()
+    {
+        if (m_UnloadPaused)
+            return {};
+
+        IGN_PROFILE_FUNCTION();
+
+        Texture::ProcessAsyncUploads(0, 0);
+
+        AssetGCStats stats = CollectGarbage(AssetGCMode::HardPurge);
+        FlushDeferredReleases();
+
+        if (stats.evictedCount > 0)
+        {
+            AssetGCStats pass2 = CollectGarbage(AssetGCMode::HardPurge);
+            if (pass2.evictedCount > 0)
+            {
+                FlushDeferredReleases();
+                stats.evictedCount += pass2.evictedCount;
+                stats.markedLiveCount = pass2.markedLiveCount;
+                stats.residentCpuBytes = pass2.residentCpuBytes;
+                stats.residentGpuBytes = pass2.residentGpuBytes;
+            }
+        }
+        stats.deferredPendingCount = 0;
+
+        {
+            std::unique_lock lock(m_AssetMutex);
+            m_LastGCStats = stats;
+        }
+
+        Texture::ClearRetiredStagingBuffers(UINT64_MAX, true);
+        Renderer2D::ClearRetiredBuffers(UINT64_MAX, true);
+        BindlessSystem::FlushPendingWrites();
+
+        return stats;
     }
 
     AssetGCStats AssetManager::CollectGarbage(AssetGCMode mode)
@@ -305,6 +345,11 @@ namespace ignite
                     record->unreferencedElapsedSeconds = 0.0f;
                     record->state.store(AssetState::Unloaded, std::memory_order_release);
                 }
+            }
+
+            if (!evictedAssets.empty())
+            {
+                m_AssetRegistryRevision.fetch_add(1, std::memory_order_release);
             }
         }
 
@@ -490,6 +535,27 @@ namespace ignite
 
         StopProjectAssetWatchers();
 
+        // 1. Invalidate generation & clear registry/callbacks FIRST so no concurrent
+        //    RequestAssetAsync can spawn new load tasks while we drain.
+        decltype(m_AssetRegistry) oldAssetRegistry;
+        {
+            std::unique_lock lock(m_AssetMutex);
+            m_Generation.fetch_add(1, std::memory_order_acq_rel);
+            oldAssetRegistry.swap(m_AssetRegistry);
+            m_AssetHandleByPath.clear();
+            m_AssetRegistryRevision.fetch_add(1, std::memory_order_release);
+            std::queue<std::function<bool()>>{}.swap(m_OnChangeCallbacks);
+            m_LastGCStats = {};
+            assetUnloadTimer = 0.0f;
+        }
+
+        // 2. Drain all in-flight async load coroutines OUTSIDE m_AssetMutex / m_LoadScopeMutex.
+        m_LoadScope.Wait();
+
+        // 3. Drop pending texture uploads and retainedTextures in async upload slots.
+        Texture::ClearPendingUploads();
+
+        // 4. Wait for GPU idle before releasing any GPU-backed assets.
         if (auto *dm = DeviceManager::GetInstance())
         {
             if (auto *device = dm->GetDevice())
@@ -498,24 +564,24 @@ namespace ignite
             }
         }
 
-        {
-            std::lock_guard<std::mutex> relLock(m_DeferredReleaseMutex);
-            m_DeferredReleases.clear();
-        }
-
+        // 5. Swap out all loaded assets, records, and deferred releases.
         decltype(m_LoadedAssets) oldLoadedAssets;
         decltype(m_AssetRecords) oldAssetRecords;
-        decltype(m_AssetRegistry) oldAssetRegistry;
+        decltype(m_DeferredReleases) oldDeferredReleases;
         {
             std::unique_lock lock(m_AssetMutex);
-            m_Generation.fetch_add(1, std::memory_order_acq_rel);
             oldLoadedAssets.swap(m_LoadedAssets);
             oldAssetRecords.swap(m_AssetRecords);
-            oldAssetRegistry.swap(m_AssetRegistry);
-            m_AssetHandleByPath.clear();
-            m_AssetRegistryRevision.fetch_add(1, std::memory_order_release);
+        }
+        {
+            std::lock_guard<std::mutex> relLock(m_DeferredReleaseMutex);
+            oldDeferredReleases.swap(m_DeferredReleases);
         }
 
+        const size_t releasedLoaded = oldLoadedAssets.size();
+        const size_t releasedDeferred = oldDeferredReleases.size();
+
+        // 6. Destroy everything OUTSIDE all mutexes.
         for (auto &[h, rec] : oldAssetRecords)
         {
             if (rec)
@@ -525,13 +591,24 @@ namespace ignite
             }
         }
         oldAssetRecords.clear();
-
         oldLoadedAssets.clear();
+        oldDeferredReleases.clear();
         oldAssetRegistry.clear();
+
+        // 7. Force-free retired staging buffers, descriptors, and dead bindless slots.
+        Texture::ClearRetiredStagingBuffers(UINT64_MAX, true);
+        Renderer2D::ClearRetiredBuffers(UINT64_MAX, true);
+        BindlessSystem::FlushPendingWrites();
 
         {
             std::lock_guard<std::mutex> projectLock(m_ProjectMutex);
             m_Project.reset();
+        }
+
+        if (releasedLoaded > 0 || releasedDeferred > 0)
+        {
+            LOG_INFO("[Asset Manager] Reset complete (released {} loaded, {} deferred assets)",
+                releasedLoaded, releasedDeferred);
         }
     }
 
@@ -1266,6 +1343,7 @@ namespace ignite
             // Release lock before GPU sync to avoid blocking other threads
             Ref<Asset> asset = it->second;
             m_LoadedAssets.erase(it);
+            m_AssetRegistryRevision.fetch_add(1, std::memory_order_release);
             lock.unlock();
 
             // Wait for GPU to ensure asset is not in use (outside lock)
@@ -1289,7 +1367,7 @@ namespace ignite
 
     void AssetManager::UnloadUnusedAssets()
     {
-        (void)CollectGarbage(AssetGCMode::HardPurge);
+        (void)PurgeUnusedAssetsImmediate();
     }
 
     AssetType AssetManager::GetAssetType(AssetHandle handle) const

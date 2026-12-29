@@ -19,6 +19,7 @@
 #include <ignite/scene/scene.hpp>
 #include <ignite/scene/scene_manager.hpp>
 #include <ignite/scene/component.hpp>
+#include <ignite/serializer/scene_serializer.hpp>
 
 #include <ignite/net/network_manager.hpp>
 #include <SDL3/SDL_mouse.h>
@@ -408,14 +409,21 @@ namespace ignite
             m_SceneRenderer->sceneRenderSettings.DeserializeFromFile(gameSettingsPath);
         }
 
-        // Get Project default scene (use immediate load for synchronous path)
+        // Get Project default scene via direct deserialization so the startup scene is not cached in AssetManager
         AssetHandle defSceneAssetHandle = m_ActiveProject->GetInfo().defaultSceneHandle;
         if (defSceneAssetHandle != AssetHandle(0))
         {
-            // Use GetAssetImmediate since we're on main thread and need synchronous load
-            if (Ref<Scene> activeScene = AssetManager::GetInstance()->GetAssetImmediate<Scene>(defSceneAssetHandle))
+            const auto &[assetFilepath, assetType] = AssetManager::GetInstance()->GetMetaData(defSceneAssetHandle);
+            const std::filesystem::path scenePath = assetFilepath.empty()
+                ? std::filesystem::path{}
+                : m_ActiveProject->GetProjectFilepath(assetFilepath);
+            Ref<Scene> activeScene = scenePath.empty()
+                ? nullptr
+                : SceneSerializer::Deserialize(scenePath, m_ActiveProject.get());
+            if (activeScene)
             {
-                m_ActiveScene = SceneManager::Copy(activeScene);
+                m_ActiveScene = activeScene;
+                m_ActiveScene->handle = defSceneAssetHandle;
                 m_SceneRenderer->SetActiveScene(m_ActiveScene);
                 m_ActiveProject->SetActiveScene(m_ActiveScene);
 

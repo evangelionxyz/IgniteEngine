@@ -219,6 +219,7 @@ namespace ignite
         VirtualGeometryPool *GetVirtualGeometryPool() const { return m_VirtualGeometryPool.get(); }
         uint32_t GetVGeomLastCandidateCount() const { return m_VGeomLastCandidateCount; }
         void PreallocateGPUData(nri::CommandBuffer *cmd, FrameContext *frameContext);
+        void ReleaseProjectResources();
         const FramePacket &GetLastFramePacket() const { return m_FramePacket; }
         DebugRenderer &GetDebugRenderer() { return m_DebugRenderer; }
         const DebugRenderer &GetDebugRenderer() const { return m_DebugRenderer; }

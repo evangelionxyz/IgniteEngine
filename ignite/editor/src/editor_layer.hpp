@@ -5,6 +5,7 @@
 #define EDITOR_LAYER_HPP
 
 #include "ignite/core/layer.hpp"
+#include "ignite/asset/asset_manager.hpp"
 #include "ignite/project/project.hpp"
 #include "ignite/project/game_packager.hpp"
 #include "ignite/core/input/event.hpp"
@@ -244,6 +245,7 @@ namespace ignite
 
         SignalToken m_FileImportSignalToken = kInvalidSignalToken;
         SignalToken m_AssetChangeSignalToken = kInvalidSignalToken;
+        AssetManager::GCRootProviderToken m_GCRootProviderToken = 0;
         bool m_SyncingPrefabFromSignal = false;
 
         std::string m_StatusText;

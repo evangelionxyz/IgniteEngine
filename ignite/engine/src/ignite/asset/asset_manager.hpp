@@ -151,6 +151,7 @@ namespace ignite
                     record->error.clear();
                     record->progress = 1.0f;
                     record->state.store(AssetState::Ready, std::memory_order_release);
+                    m_AssetRegistryRevision.fetch_add(1, std::memory_order_release);
                 }
             }
         }
@@ -249,6 +250,7 @@ namespace ignite
         void UnpinAsset(AssetHandle handle);
 
         AssetGCStats CollectGarbage(AssetGCMode mode = AssetGCMode::Soft);
+        AssetGCStats PurgeUnusedAssetsImmediate();
         AssetGCStats GetLastGCStats() const;
         void SetGCConfig(const AssetGCConfig &config) { m_GCConfig = config; }
         const AssetGCConfig &GetGCConfig() const { return m_GCConfig; }

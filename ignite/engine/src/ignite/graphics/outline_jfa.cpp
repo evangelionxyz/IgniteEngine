@@ -244,6 +244,21 @@ namespace ignite
         m_SeedBindingSet = nullptr;
     }
 
+    void OutlineJFA::ReleaseOutputTextures()
+    {
+        m_SeedBindingSet.reset();
+        for (auto &bs : m_FloodBindingSetPingToPong)
+            bs.reset();
+        for (auto &bs : m_FloodBindingSetPongToPing)
+            bs.reset();
+        m_OutlineBindingSetPing.reset();
+        m_OutlineBindingSetPong.reset();
+        m_JFAPing.reset();
+        m_JFAPong.reset();
+        m_OutputTexture.reset();
+        m_CurrentObjectIDTexture = nullptr;
+    }
+
     void OutlineJFA::UpdateBindingSet(const Ref<Texture> &objectIDTexture)
     {
         if (!objectIDTexture || !m_JFAPing)

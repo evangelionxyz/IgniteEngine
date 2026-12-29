@@ -37,6 +37,7 @@ namespace ignite
         void UpdateBindingSet(const Ref<Texture> &objectIDTexture);
         void ExecuteCompute(nri::CommandBuffer *commandBuffer, const OutlineJFAParameter &params, uint32_t width, uint32_t height);
         void CreateOutputTexture(uint32_t width, uint32_t height);
+        void ReleaseOutputTextures();
 
         void SetSelectedIDs(const uint32_t *ids, uint32_t count);
         nri::Buffer *GetSelectedIDBuffer() const { return m_SelectedIDBuffer; }

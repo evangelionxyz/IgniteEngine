@@ -51,6 +51,7 @@
 #include "ignite/graphics/ui/rmlui_preview_session.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
 #include "ignite/graphics/ui/widget_renderer.hpp"
+#include "ignite/net/network_manager.hpp"
 #include "ignite/scripting/lua/lua.hpp"
 
 #include <RmlUi/Core/Context.h>
@@ -1587,6 +1588,9 @@ namespace ignite
         m_CurrentSceneFilepath.clear();
         m_CurrentSceneHandle = AssetHandle(0);
 
+        if (auto *cmdMgr = Application::GetCommandManager())
+            cmdMgr->ClearSceneHistory();
+
         // Clear active scene first to release references in renderer
         SetActiveScene(nullptr);
 
@@ -1597,8 +1601,7 @@ namespace ignite
         // Hard purge unused assets (assets not referenced by anything else)
         if (m_ActiveProject)
         {
-            Texture::ProcessAsyncUploads(0, 0);
-            AssetManager::GetInstance()->CollectGarbage(AssetGCMode::HardPurge);
+            AssetManager::GetInstance()->PurgeUnusedAssetsImmediate();
 
             // Create new editor scene
             m_EditorScene = Scene::Create(m_ActiveProject.get());
@@ -1683,6 +1686,9 @@ namespace ignite
                     // Clear active scene references
                     SetActiveScene(nullptr);
 
+                    if (auto *cmdMgr = Application::GetCommandManager())
+                        cmdMgr->ClearSceneHistory();
+
                     // Reset old scene
                     m_EditorScene.reset();
                     m_ActiveScene.reset();
@@ -1701,8 +1707,7 @@ namespace ignite
 
                     if (m_ActiveProject)
                     {
-                        Texture::ProcessAsyncUploads(0, 0);
-                        AssetManager::GetInstance()->CollectGarbage(AssetGCMode::HardPurge);
+                        AssetManager::GetInstance()->PurgeUnusedAssetsImmediate();
                     }
                     AgentController::Get().UpdateSessionMetadata(
                         m_CurrentProjectFilepath.generic_string(),
@@ -1832,7 +1837,6 @@ namespace ignite
                 const auto relPath = m_ActiveProject->GetProjectRelativeFilepath(path);
                 AssetMetaData meta(relPath, AssetType::Scene);
                 am->AssignMetaData(sceneToSave->handle, meta);
-                am->AssignAsset(sceneToSave->handle, sceneToSave);
             }
         }
 
@@ -2526,15 +2530,17 @@ namespace ignite
 
     bool EditorHostLayer::ProjectClose()
     {
-        if (!m_ActiveProject)
+        if (!m_ActiveProject && !Project::GetActive())
             return false;
 
-        if (m_IsInPrefabIsolationMode)
-        {
-            // ExitPrefabIsolation(true);
-        }
+        if (m_GIBaker.IsBaking())
+            m_GIBaker.CancelBake();
 
-        // Stop scene before saving
+        m_PhysicsGrab = {};
+        m_ComponentGizmo.ResetInteraction();
+        m_MeshSnapTool.ResetInteraction();
+
+        // Stop scene before releasing resources
         if (m_EditorScene)
             m_EditorScene->OnStop();
 
@@ -2543,8 +2549,9 @@ namespace ignite
 
         // Do NOT force-save dirty assets here — the editor UI prompts the user explicitly.
 
-        if (m_SceneRenderer)
-            m_SceneRenderer->SetActiveScene(nullptr);
+        // Clear root handles FIRST so nothing keeps old project assets pinned
+        m_CurrentSceneHandle = AssetHandle(0);
+        m_EditingPrefabHandle = AssetHandle(0);
 
         m_SelectedEntities.clear();
         if (auto *dm = DeviceManager::GetInstance())
@@ -2563,10 +2570,19 @@ namespace ignite
         m_EditingPrefab.reset();
         m_MainSceneBeforeIsolation.reset();
 
+        if (auto *cmdMgr = Application::GetCommandManager())
+            cmdMgr->ClearAll();
+        ThumbnailGenerator::Get().Shutdown();
+
         SetActiveScene(nullptr);
+        if (auto *nm = NetworkManager::GetInstance())
+            nm->SetActiveScene(nullptr);
 
         m_EditorScene.reset();
         m_ActiveScene.reset();
+
+        if (m_SceneRenderer)
+            m_SceneRenderer->ReleaseProjectResources();
 
         if (auto *am = AssetManager::GetInstance())
             am->Reset();
@@ -2576,15 +2592,12 @@ namespace ignite
         Project::CloseActive();
 
         m_CurrentProjectFilepath.clear();
-        m_MainSceneBeforeIsolation.reset();
-        m_EditingPrefab.reset();
+        m_CurrentSceneFilepath.clear();
         m_IsInPrefabIsolationMode = false;
+        m_PendingSceneThumbnailCapture = false;
+        m_SceneThumbnailWaitFrames = 0;
         if (m_SceneRenderer)
             m_SceneRenderer->SetPrefabIsolationMode(false);
-        m_CurrentSceneFilepath.clear();
-
-        m_EditingPrefabHandle = AssetHandle(0);
-        m_CurrentSceneHandle = AssetHandle(0);
 
         return true;
     }
@@ -2604,17 +2617,22 @@ namespace ignite
         AssetHandle defaultSceneHandle = m_ActiveProject->GetInfo().defaultSceneHandle;
         if (defaultSceneHandle != AssetHandle(0))
         {
-            if (Ref<Scene> activeScene = AssetManager::GetInstance()->GetAssetImmediate<Scene>(defaultSceneHandle))
+            const auto &[assetFilepath, assetType] = AssetManager::GetInstance()->GetMetaData(defaultSceneHandle);
+            const std::filesystem::path scenePath = assetFilepath.empty()
+                ? std::filesystem::path{}
+                : m_ActiveProject->GetProjectFilepath(assetFilepath);
+            Ref<Scene> activeScene = scenePath.empty()
+                ? nullptr
+                : SceneSerializer::Deserialize(scenePath, m_ActiveProject.get());
+            if (activeScene)
             {
-                m_EditorScene = SceneManager::Copy(activeScene);
-                m_EditorScene->handle = activeScene->handle;
+                m_EditorScene = activeScene;
+                m_EditorScene->handle = defaultSceneHandle;
                 m_EditorScene->SetDirtyFlag(false);
                 SetActiveScene(m_EditorScene);
 
-                const auto &[assetFilepath, assetType] = AssetManager::GetInstance()->GetMetaData(defaultSceneHandle);
-
-                m_CurrentSceneFilepath = m_ActiveProject->GetProjectFilepath(assetFilepath);
-                m_CurrentSceneHandle = activeScene->handle;
+                m_CurrentSceneFilepath = scenePath;
+                m_CurrentSceneHandle = defaultSceneHandle;
             }
             else
             {
@@ -2650,13 +2668,6 @@ namespace ignite
             SetActiveScene(m_EditorScene);
             m_CurrentSceneFilepath = scenePath;
             m_CurrentSceneHandle = sceneHandle;
-            if (AssetManager *am = AssetManager::GetInstance())
-            {
-                if (sceneHandle != AssetHandle(0))
-                {
-                    am->AssignAsset(sceneHandle, preloadedScene);
-                }
-            }
         }
         else
         {

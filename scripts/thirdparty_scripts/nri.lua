@@ -68,6 +68,7 @@ project "NRI"
         "NRI_ENABLE_NONE_SUPPORT",
         "NRI_ENABLE_VK_SUPPORT",
         "NRI_STREAMER_THREAD_SAFE",
+        "VMA_DEFAULT_LARGE_HEAP_BLOCK_SIZE=67108864ULL",
     }
 
     disablewarnings { "4324" }

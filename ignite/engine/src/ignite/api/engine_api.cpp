@@ -393,6 +393,15 @@ IGN_API const char *Ignite_GetLastError()
     return s_LastErrorBuffer.c_str();
 }
 
+static std::mutex s_ThumbPendingMutex;
+static std::unordered_set<uint64_t> s_ThumbPendingHandles;
+
+static void ClearPendingThumbnailHandles()
+{
+    std::lock_guard<std::mutex> lock(s_ThumbPendingMutex);
+    s_ThumbPendingHandles.clear();
+}
+
 // ======================================
 // Project API
 // ======================================
@@ -411,6 +420,26 @@ IGN_API bool Ignite_Project_New(const char *name, const char *parentDirectory)
         SetLastError(nameError);
         return false;
     }
+
+    std::error_code ec;
+    const std::filesystem::path parentPath(parentDirectory);
+    if (!std::filesystem::exists(parentPath, ec) || !std::filesystem::is_directory(parentPath, ec))
+    {
+        SetLastError("Parent directory does not exist.");
+        return false;
+    }
+    const std::filesystem::path targetDir = parentPath / name;
+    if (std::filesystem::exists(targetDir, ec))
+    {
+        SetLastError("Project directory already exists.");
+        return false;
+    }
+
+    // Release all resources of any currently open project before creating the next one.
+    ClearPendingThumbnailHandles();
+    if (s_EmbeddedApp)
+        s_EmbeddedApp->ProjectClose();
+    ignite::Project::CloseActive();
 
     // Run project creation and renderer reset on the calling (main/engine) thread
     // so GPU teardown in OnOpenProject never runs off the UI/render owner thread.
@@ -451,6 +480,19 @@ IGN_API bool Ignite_Project_Open(const char *filepath)
         SetLastError("Project file does not exist.");
         return false;
     }
+
+    ignite::ProjectInfo info;
+    if (!ignite::Project::ParseProjectInfo(projectPath, info))
+    {
+        SetLastError("Invalid or incomplete .ixproj file.");
+        return false;
+    }
+
+    // Release all resources of any currently open project before opening the next one.
+    ClearPendingThumbnailHandles();
+    if (s_EmbeddedApp)
+        s_EmbeddedApp->ProjectClose();
+    ignite::Project::CloseActive();
 
     // Execute Project::Open and OnOpenProject on the calling (main) thread to avoid
     // off-thread GPU/renderer teardown hazards.
@@ -515,6 +557,7 @@ IGN_API bool Ignite_Project_NewAsync(const char *name, const char *parentDirecto
     }
 
     // Tear down any active project on the main thread before worker creation begins.
+    ClearPendingThumbnailHandles();
     if (s_EmbeddedApp)
     {
         s_EmbeddedApp->ProjectClose();
@@ -623,6 +666,7 @@ IGN_API bool Ignite_Project_OpenAsync(const char *filepath)
     }
 
     // Close active GPU scene/project cleanly on the main thread before starting worker I/O.
+    ClearPendingThumbnailHandles();
     if (s_EmbeddedApp)
     {
         s_EmbeddedApp->ProjectClose();
@@ -717,8 +761,12 @@ IGN_API bool Ignite_Project_Save()
 
 IGN_API void Ignite_Project_Close()
 {
+    ClearPendingThumbnailHandles();
     if (!s_EmbeddedApp)
+    {
+        ignite::Project::CloseActive();
         return;
+    }
     s_EmbeddedApp->ProjectClose();
 }
 
@@ -2728,9 +2776,6 @@ namespace
         }
         return ignite::AssetHandle(0);
     }
-
-    static std::mutex s_ThumbPendingMutex;
-    static std::unordered_set<uint64_t> s_ThumbPendingHandles;
 }
 }
 
