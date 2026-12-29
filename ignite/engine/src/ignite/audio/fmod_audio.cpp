@@ -4,6 +4,8 @@
 
 #include "fmod_audio.hpp"
 #include "fmod_sound.hpp"
+#include "sound_cue.hpp"
+#include "audio_mixer.hpp"
 
 namespace ignite {
 
@@ -194,6 +196,73 @@ namespace ignite {
         if (s_FmodAudio && s_FmodAudio->m_ChannelGroups.contains(name))
             return s_FmodAudio->m_ChannelGroups[name];
         return nullptr;
+    }
+
+    FMOD::Channel *FmodAudio::PlayOneShot3D(
+        const Ref<FmodSound> &sound,
+        const glm::vec3 &worldPos,
+        const std::string &busName,
+        float volume,
+        float pitch,
+        float minDistance,
+        float maxDistance)
+    {
+        if (!s_FmodAudio || !s_FmodAudio->m_System || !sound || !sound->GetFmodSound())
+            return nullptr;
+
+        FMOD::ChannelGroup *bus = AudioMixer::Get().GetBusChannelGroup(busName);
+        if (!bus)
+            bus = GetChannelGroup(busName);
+        if (!bus)
+            bus = s_FmodAudio->m_MasterGroup;
+
+        FMOD::Channel *ch = nullptr;
+        if (s_FmodAudio->m_System->playSound(sound->GetFmodSound(), bus, true, &ch) != FMOD_OK || !ch)
+            return nullptr;
+
+        const float minD = std::max(0.01f, minDistance);
+        const float maxD = std::max(minD + 0.01f, maxDistance);
+        ch->setMode(FMOD_3D | FMOD_3D_INVERSEROLLOFF);
+        ch->set3DMinMaxDistance(minD, maxD);
+        const FMOD_VECTOR pos{ worldPos.x, worldPos.y, worldPos.z };
+        const FMOD_VECTOR vel{ 0.0f, 0.0f, 0.0f };
+        ch->set3DAttributes(&pos, &vel);
+        ch->setVolume(std::clamp(volume, 0.0f, 4.0f));
+        ch->setPitch(std::clamp(pitch, 0.05f, 8.0f));
+        ch->setPaused(false);
+        return ch;
+    }
+
+    FMOD::Channel *FmodAudio::PlayOneShot3DCue(
+        const Ref<SoundCue> &cue,
+        const glm::vec3 &worldPos,
+        float currentTimeSec,
+        float volumeMul,
+        float pitchMul)
+    {
+        if (!s_FmodAudio || !s_FmodAudio->m_System || !cue)
+            return nullptr;
+
+        const bool prevSpatial = cue->spatial;
+        const float prevVolMin = cue->volumeMin;
+        const float prevVolMax = cue->volumeMax;
+        const float prevPitchMin = cue->pitchMin;
+        const float prevPitchMax = cue->pitchMax;
+
+        cue->spatial = true;
+        cue->volumeMin *= volumeMul;
+        cue->volumeMax *= volumeMul;
+        cue->pitchMin *= pitchMul;
+        cue->pitchMax *= pitchMul;
+
+        FMOD::Channel *ch = cue->Play(currentTimeSec, nullptr, &worldPos, nullptr);
+
+        cue->spatial = prevSpatial;
+        cue->volumeMin = prevVolMin;
+        cue->volumeMax = prevVolMax;
+        cue->pitchMin = prevPitchMin;
+        cue->pitchMax = prevPitchMax;
+        return ch;
     }
 
     FmodAudio &FmodAudio::GetInstance()

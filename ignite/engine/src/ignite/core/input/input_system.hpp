@@ -11,8 +11,10 @@
 #include "input_layer.hpp"
 #include "key_codes.hpp"
 #include "mouse_codes.hpp"
+#include "enhanced_input.hpp"
 #include "ignite/core/subsystem.hpp"
 #include "SDL3/SDL_events.h"
+#include <unordered_set>
 
 namespace ignite
 {
@@ -38,6 +40,16 @@ namespace ignite
 		static bool IsKeyPressed(KeyCode keycode);
 		static bool IsModifierPressed(KeyModCode modcode);
 		static bool IsMouseButtonPressed(MouseCode button);
+		static bool WasKeyPressedThisFrame(KeyCode keycode);
+		static bool WasKeyReleasedThisFrame(KeyCode keycode);
+		static bool WasMouseButtonPressedThisFrame(MouseCode button);
+		static bool WasMouseButtonReleasedThisFrame(MouseCode button);
+		static float GetMouseWheelDelta();
+		static bool IsGamepadButtonPressed(uint8_t button);
+		static float GetGamepadAxis(uint8_t axis);
+		static InputDeviceType GetActiveDeviceType();
+		static bool SetGamepadRumble(float lowFreq, float highFreq, uint32_t durationMs);
+		static EnhancedInputSubsystem &GetEnhancedInput();
 		static glm::ivec2 GetMousePosition();
 		static glm::vec2 GetMousePositionFloat();
 		static glm::vec2 GetMouseDelta();
@@ -73,6 +85,18 @@ namespace ignite
 		bool IsKeyPressedImpl(KeyCode keycode) const;
 		bool IsModifierPressedImpl(KeyModCode modcode) const;
 		bool IsMouseButtonPressedImpl(MouseCode button) const;
+		bool WasKeyPressedThisFrameImpl(KeyCode keycode) const;
+		bool WasKeyReleasedThisFrameImpl(KeyCode keycode) const;
+		bool WasMouseButtonPressedThisFrameImpl(MouseCode button) const;
+		bool WasMouseButtonReleasedThisFrameImpl(MouseCode button) const;
+		glm::vec2 GetMouseDeltaImpl() const { return m_MouseDelta; }
+		float GetMouseWheelDeltaImpl() const { return m_MouseWheelDelta; }
+		bool IsGamepadButtonPressedImpl(uint8_t button) const;
+		float GetGamepadAxisImpl(uint8_t axis) const;
+		InputDeviceType GetActiveDeviceTypeImpl() const { return m_ActiveDeviceType; }
+		bool SetGamepadRumbleImpl(float lowFreq, float highFreq, uint32_t durationMs);
+		EnhancedInputSubsystem &GetEnhancedInputImpl() { return m_EnhancedInput; }
+		const EnhancedInputSubsystem &GetEnhancedInputImpl() const { return m_EnhancedInput; }
 		glm::ivec2 GetMousePositionImpl() const { return m_MousePosition; }
 		glm::vec2 GetMousePositionFloatImpl() const { return m_MousePositionFloat; }
 
@@ -86,6 +110,9 @@ namespace ignite
 		void SetMousePosition(int x, int y);
 		void SetMousePosition(float x, float y);
 		void AddMouseDelta(float dx, float dy);
+		void AddMouseWheelDelta(float dy);
+		void SetGamepadAxis(uint8_t axis, float value);
+		void HandleGamepadEvent(const SDL_Event *event);
 		void ResetMouseDelta();
 		void SetRelativeDragActive(bool active) { m_RelativeDragActive = active; }
 		void SetCursorModeImpl(CursorMode mode);
@@ -102,9 +129,18 @@ namespace ignite
 		std::unordered_map<KeyModCode, bool> m_ModifierState;
 		std::unordered_map<MouseCode, bool> m_MouseButtonState;
 		std::unordered_map<uint8_t, bool> m_JoystickButtonState;
+		std::unordered_map<uint8_t, float> m_GamepadAxisState;
+		std::unordered_set<KeyCode> m_KeysDownThisFrame;
+		std::unordered_set<KeyCode> m_KeysUpThisFrame;
+		std::unordered_set<MouseCode> m_MouseDownThisFrame;
+		std::unordered_set<MouseCode> m_MouseUpThisFrame;
 		glm::ivec2 m_MousePosition{ 0 };
 		glm::vec2 m_MousePositionFloat{ 0.0f };
 		glm::vec2 m_MouseDelta{ 0.0f };
+		float m_MouseWheelDelta = 0.0f;
+		InputDeviceType m_ActiveDeviceType = InputDeviceType::KeyboardMouse;
+		EnhancedInputSubsystem m_EnhancedInput;
+		void *m_ActiveGamepad = nullptr; // SDL_Gamepad*
 		bool m_RelativeDragActive = false;
 		CursorMode m_CursorMode = CursorMode::Normal;
 		CursorMode m_RequestedCursorMode = CursorMode::Normal;

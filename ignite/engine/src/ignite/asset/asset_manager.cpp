@@ -1503,6 +1503,9 @@ namespace ignite
         }
 
         case AssetType::Audio:
+        case AssetType::SoundCue:
+        case AssetType::InputAction:
+        case AssetType::InputMappingContext:
         case AssetType::Mesh:
         case AssetType::StaticMesh:
         case AssetType::SkeletalMesh:

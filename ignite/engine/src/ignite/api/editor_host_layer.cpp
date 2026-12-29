@@ -5,6 +5,7 @@
 #include "ignite/core/input/mouse_event.hpp"
 #include "ignite/core/input/key_event.hpp"
 #include "ignite/core/input/input_system.hpp"
+#include "ignite/core/input/enhanced_input.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/agent_controller.hpp"
 #include "ignite/core/application.hpp"
@@ -473,13 +474,38 @@ namespace ignite
         // Update Scene
         if (Ref<Scene> activeScene = GetActiveScene())
         {
+            constexpr float kFixedStep = 1.0f / 60.0f;
+            constexpr int kMaxSubsteps = 8;
+
             switch (activeScene->GetState())
             {
                 case ESceneState::Simulate:
                 case ESceneState::Play:
                 {
-                    activeScene->OnFixedUpdateRuntimeSimulate();
+                    if (!activeScene->IsGameplayPaused())
+                    {
+                        const float clampedDt = std::min(deltaTime, 0.1f) * activeScene->GetTimeScale();
+                        m_FixedUpdateAccumulator += clampedDt;
+                        int substeps = 0;
+                        while (m_FixedUpdateAccumulator >= kFixedStep && substeps < kMaxSubsteps)
+                        {
+                            activeScene->OnFixedUpdateRuntimeSimulate();
+                            m_FixedUpdateAccumulator -= kFixedStep;
+                            ++substeps;
+                        }
+                        if (substeps == kMaxSubsteps)
+                            m_FixedUpdateAccumulator = 0.0f;
+                    }
                     activeScene->OnUpdateRuntimeSimulate(deltaTime);
+                    break;
+                }
+                case ESceneState::Paused:
+                {
+                    if (activeScene->HasPendingStepFrame())
+                    {
+                        activeScene->OnFixedUpdateRuntimeSimulate(true);
+                        activeScene->OnUpdateRuntimeSimulate(kFixedStep);
+                    }
                     break;
                 }
                 case ESceneState::Stop:
@@ -495,7 +521,7 @@ namespace ignite
             auto *imguiLayer = Application::GetInstance()->GetImGuiLayer();
             const bool blockMouse = imguiLayer ? imguiLayer->WantCaptureMouse() : false;
             const bool blockKeyboard = imguiLayer ? imguiLayer->WantCaptureKeyboard() : false;
-            const bool gameplayFocused = activeScene->IsRunning() && InputSystem::IsGameplayInputEnabled();
+            const bool gameplayFocused = activeScene->IsRunning() && !m_PieEjected && InputSystem::IsGameplayInputEnabled();
             const bool gizmoEnabled = !gameplayFocused && m_GizmoOperation != GizmoOperation::NONE && !m_SelectedEntities.empty();
             const bool isGizmoManipulating = gizmoEnabled && (m_Gizmo.IsManipulating() || m_IsGizmoManipulating);
 
@@ -1196,7 +1222,7 @@ namespace ignite
             m_SceneRenderer->SetViewportDpiScale(m_ViewportDpiScale);
             m_SceneRenderer->SetCameraDpiScale(cameraToUse, m_ViewportDpiScale);
 
-            if (!activeScene->IsPlaying() || activeScene->GetState() == ESceneState::Simulate)
+            if (!activeScene->IsPlaying() || activeScene->GetState() == ESceneState::Simulate || m_PieEjected)
             {
                 if (!m_CombinedGizmoDrawList.Empty())
                     m_SceneRenderer->SetGizmoDrawList(m_CombinedGizmoDrawList);
@@ -1883,6 +1909,8 @@ namespace ignite
             LOG_WARN("[EditorHostLayer] Cannot play: m_EditorScene is null");
             return;
         }
+        m_FixedUpdateAccumulator = 0.0f;
+        m_PieEjected = false;
         Ref<Scene> playScene = SceneManager::Copy(m_EditorScene);
         if (playScene)
         {
@@ -1900,6 +1928,8 @@ namespace ignite
             LOG_WARN("[EditorHostLayer] Cannot simulate: m_EditorScene is null");
             return;
         }
+        m_FixedUpdateAccumulator = 0.0f;
+        m_PieEjected = false;
         Ref<Scene> simScene = SceneManager::Copy(m_EditorScene);
         if (simScene)
         {
@@ -1913,6 +1943,8 @@ namespace ignite
         lua::ClearUIEventRefs();
         GameUISystem::ClearAllDataModels();
         InputSystem::ResetCursorState();
+        m_FixedUpdateAccumulator = 0.0f;
+        m_PieEjected = false;
 
         if (m_EditorScene)
             m_EditorScene->OnStop();
@@ -1925,6 +1957,7 @@ namespace ignite
 
     void EditorHostLayer::ScenePause()
     {
+        m_FixedUpdateAccumulator = 0.0f;
         if (m_ActiveScene)
         {
             m_ActiveScene->Pause();
@@ -1936,6 +1969,38 @@ namespace ignite
         if (m_ActiveScene)
         {
             m_ActiveScene->StepFrame(frames);
+        }
+    }
+
+    void EditorHostLayer::SetPieEjected(bool ejected)
+    {
+        if (!m_ActiveScene || (!m_ActiveScene->IsPlaying() && !m_ActiveScene->IsPaused()))
+        {
+            m_PieEjected = false;
+            return;
+        }
+
+        if (m_PieEjected == ejected)
+            return;
+
+        m_PieEjected = ejected;
+        if (m_PieEjected)
+        {
+            if (Entity primaryCam = m_ActiveScene->GetPrimaryCamera(); primaryCam.IsValid())
+            {
+                const auto &tr = primaryCam.GetTransform();
+                m_EditorCamera.position = tr.world.translation;
+                const glm::vec3 euler = glm::eulerAngles(tr.world.rotation);
+                m_EditorCamera.pitch = euler.x;
+                m_EditorCamera.yaw = euler.y;
+                m_EditorCamera.UpdateView();
+            }
+            InputSystem::SetGameplayInputEnabled(false);
+            InputSystem::SetCursorMode(CursorMode::Normal);
+        }
+        else if (m_ActiveScene->IsPlaying())
+        {
+            InputSystem::SetCursorMode(CursorMode::Disabled);
         }
     }
 
@@ -2071,8 +2136,8 @@ namespace ignite
             {
                 auto scene = GetActiveScene();
 
-                // Picking is disabled while playing scene
-                if (!scene || SceneGetState() == static_cast<int>(ESceneState::Play))
+                // Picking is disabled while playing scene unless PIE camera is ejected
+                if (!scene || (SceneGetState() == static_cast<int>(ESceneState::Play) && !m_PieEjected))
                     return false;
 
                 auto *imguiLayer = Application::GetInstance()->GetImGuiLayer();
@@ -2770,7 +2835,7 @@ namespace ignite
         static glm::vec3 initialPivot(0.0f);
         static AABB initialSharedBounds(glm::vec3(0.0f), glm::vec3(1.0f));
 
-        const bool isPlayOrSimulate = m_ActiveScene->GetState() == ESceneState::Play || m_ActiveScene->GetState() == ESceneState::Simulate;
+        const bool isPlayOrSimulate = (m_ActiveScene->GetState() == ESceneState::Play && !m_PieEjected) || m_ActiveScene->GetState() == ESceneState::Simulate;
         const bool wasManipulating = m_IsGizmoManipulating;
 
         if (!wasManipulating && gizmoEnabled)
@@ -4594,6 +4659,9 @@ namespace ignite
             case AssetType::AnimationMontage: return "AnimationMontage";
             case AssetType::AnimatorController: return "AnimatorController";
             case AssetType::AnimatorController2D: return "AnimatorController2D";
+            case AssetType::InputAction: return "InputAction";
+            case AssetType::InputMappingContext: return "InputMappingContext";
+            case AssetType::SoundCue: return "SoundCue";
             case AssetType::Animation2D: return "Animation2D";
             case AssetType::SpriteSheet: return "SpriteSheet";
             case AssetType::BlendSpace: return "BlendSpace";
@@ -5355,6 +5423,7 @@ namespace ignite
                         { "hasExitTime", tr.hasExitTime },
                         { "exitTime", tr.exitTime },
                         { "duration", tr.transitionDuration },
+                        { "allowSelfTransition", tr.allowSelfTransition },
                         { "conditions", conds }
                     });
                 }
@@ -5494,10 +5563,24 @@ namespace ignite
                         { "time", ev.normalizedTime },
                         { "name", ev.name },
                         { "action", static_cast<int>(ev.action) },
-                        { "audioHandle", static_cast<uint64_t>(ev.GetAudioHandle()) }
+                        { "audioHandle", static_cast<uint64_t>(ev.GetAudioHandle()) },
+                        { "socketOrBoneName", ev.socketOrBoneName },
+                        { "volumeMultiplier", ev.volumeMultiplier },
+                        { "pitchVariance", ev.pitchVariance },
+                        { "surfaceLookup", ev.surfaceLookup }
                     });
                 }
                 out["events"] = events;
+                json notifyStates = json::array();
+                for (const auto &[nsName, ns] : anim->notifyStates)
+                {
+                    notifyStates.push_back({
+                        { "name", nsName },
+                        { "startTime", ns.startTime },
+                        { "endTime", ns.endTime }
+                    });
+                }
+                out["notifyStates"] = notifyStates;
                 if (am && anim->GetSkeletonHandle() != AssetHandle(0))
                 {
                     if (auto sk = am->GetAsset<Skeleton>(anim->GetSkeletonHandle()))
@@ -5551,10 +5634,24 @@ namespace ignite
                         { "timestep", cb.timestep },
                         { "name", cb.callbackName },
                         { "actionType", static_cast<int>(cb.actionType) },
-                        { "audioHandle", static_cast<uint64_t>(cb.audioHandle) }
+                        { "audioHandle", static_cast<uint64_t>(cb.audioHandle) },
+                        { "socketOrBoneName", cb.socketOrBoneName },
+                        { "volumeMultiplier", cb.volumeMultiplier },
+                        { "pitchVariance", cb.pitchVariance },
+                        { "surfaceLookup", cb.surfaceLookup }
                     });
                 }
                 out["notifies"] = notifies;
+                json notifyStates = json::array();
+                for (const auto &[nsName, ns] : mnt->GetAnimNotifies())
+                {
+                    notifyStates.push_back({
+                        { "name", nsName },
+                        { "startTime", ns.startTime },
+                        { "endTime", ns.endTime }
+                    });
+                }
+                out["notifyStates"] = notifyStates;
                 if (am && mnt->GetSkeletonHandle() != AssetHandle(0))
                 {
                     if (auto sk = am->GetAsset<Skeleton>(mnt->GetSkeletonHandle()))
@@ -5618,6 +5715,7 @@ namespace ignite
                         { "hasExitTime", tr.hasExitTime },
                         { "exitTime", tr.exitTime },
                         { "duration", tr.transitionDuration },
+                        { "allowSelfTransition", tr.allowSelfTransition },
                         { "conditions", conds }
                     });
                 }
@@ -5661,6 +5759,37 @@ namespace ignite
                     };
                 }
                 out["previewParams"] = previewParams;
+            }
+            break;
+        }
+        case AssetType::InputAction:
+        {
+            auto ia = ed.asset->As<InputAction>();
+            if (ia)
+            {
+                out["name"] = ia->name;
+                out["valueType"] = static_cast<int>(ia->valueType);
+                out["consumeInput"] = ia->consumeInput;
+            }
+            break;
+        }
+        case AssetType::InputMappingContext:
+        {
+            auto imc = ed.asset->As<InputMappingContext>();
+            if (imc)
+            {
+                out["name"] = imc->name;
+                json bindings = json::array();
+                for (const auto &b : imc->bindings)
+                {
+                    bindings.push_back({
+                        { "actionHandle", static_cast<uint64_t>(b.actionHandle) },
+                        { "actionName", b.actionName },
+                        { "sourceType", static_cast<int>(b.sourceType) },
+                        { "sourceCode", b.sourceCode }
+                    });
+                }
+                out["bindings"] = bindings;
             }
             break;
         }
@@ -6059,6 +6188,7 @@ namespace ignite
                             tr.hasExitTime = tj.value("hasExitTime", false);
                             tr.exitTime = tj.value("exitTime", 1.0f);
                             tr.transitionDuration = tj.value("duration", 0.2f);
+                            tr.allowSelfTransition = tj.value("allowSelfTransition", false);
                             if (tj.contains("conditions") && tj["conditions"].is_array())
                             {
                                 for (const auto &cj : tj["conditions"])
@@ -6172,7 +6302,24 @@ namespace ignite
                             ev.name = ej.value("name", "Event");
                             ev.action = static_cast<AnimationTimelineEvent::Action>(ej.value("action", 1));
                             ev.SetAudioHandle(AssetHandle(ej.value("audioHandle", uint64_t(0))));
+                            ev.socketOrBoneName = ej.value("socketOrBoneName", "");
+                            ev.volumeMultiplier = ej.value("volumeMultiplier", 1.0f);
+                            ev.pitchVariance = ej.value("pitchVariance", 0.0f);
+                            ev.surfaceLookup = ej.value("surfaceLookup", false);
                             anim->timelineEvents.push_back(std::move(ev));
+                        }
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("notifyStates") && j["notifyStates"].is_array())
+                    {
+                        anim->notifyStates.clear();
+                        for (const auto &nsj : j["notifyStates"])
+                        {
+                            const std::string nsName = nsj.value("name", "");
+                            if (!nsName.empty())
+                                anim->notifyStates[nsName] = AnimNotif(
+                                    std::clamp(nsj.value("startTime", 0.0f), 0.0f, 1.0f),
+                                    std::clamp(nsj.value("endTime", 0.25f), 0.0f, 1.0f));
                         }
                         mutatedAsset = true;
                     }
@@ -6201,7 +6348,25 @@ namespace ignite
                                 static_cast<AnimationTimelineEvent::Action>(nj.value("actionType", 1)),
                                 nj.value("name", "Notify"));
                             cb.audioHandle = AssetHandle(nj.value("audioHandle", uint64_t(0)));
+                            cb.socketOrBoneName = nj.value("socketOrBoneName", "");
+                            cb.volumeMultiplier = nj.value("volumeMultiplier", 1.0f);
+                            cb.pitchVariance = nj.value("pitchVariance", 0.0f);
+                            cb.surfaceLookup = nj.value("surfaceLookup", false);
                             mnt->GetNotifyCallbacks().push_back(std::move(cb));
+                        }
+                        mutatedAsset = true;
+                    }
+                    if (j.contains("notifyStates") && j["notifyStates"].is_array())
+                    {
+                        mnt->GetAnimNotifies().clear();
+                        for (const auto &nsj : j["notifyStates"])
+                        {
+                            const std::string nsName = nsj.value("name", "");
+                            if (!nsName.empty())
+                                mnt->AddNotif(
+                                    nsName,
+                                    std::clamp(nsj.value("startTime", 0.0f), 0.0f, 1.0f),
+                                    std::clamp(nsj.value("endTime", 0.25f), 0.0f, 1.0f));
                         }
                         mutatedAsset = true;
                     }
@@ -6267,6 +6432,7 @@ namespace ignite
                             tr.hasExitTime = tj.value("hasExitTime", false);
                             tr.exitTime = tj.value("exitTime", 1.0f);
                             tr.transitionDuration = tj.value("duration", 0.2f);
+                            tr.allowSelfTransition = tj.value("allowSelfTransition", false);
                             if (tj.contains("conditions") && tj["conditions"].is_array())
                             {
                                 for (const auto &cj : tj["conditions"])
@@ -6298,6 +6464,38 @@ namespace ignite
                             l.loop = lj.value("loop", true);
                             l.enabled = lj.value("enabled", true);
                             ac->layers.push_back(std::move(l));
+                        }
+                        mutatedAsset = true;
+                    }
+                }
+                break;
+            }
+            case AssetType::InputAction:
+            {
+                if (auto ia = ed.asset->As<InputAction>())
+                {
+                    if (j.contains("name")) { ia->name = j["name"].get<std::string>(); mutatedAsset = true; }
+                    if (j.contains("valueType")) { ia->valueType = static_cast<InputValueType>(std::clamp(j["valueType"].get<int>(), 0, 2)); mutatedAsset = true; }
+                    if (j.contains("consumeInput")) { ia->consumeInput = j["consumeInput"].get<bool>(); mutatedAsset = true; }
+                }
+                break;
+            }
+            case AssetType::InputMappingContext:
+            {
+                if (auto imc = ed.asset->As<InputMappingContext>())
+                {
+                    if (j.contains("name")) { imc->name = j["name"].get<std::string>(); mutatedAsset = true; }
+                    if (j.contains("bindings") && j["bindings"].is_array())
+                    {
+                        imc->bindings.clear();
+                        for (const auto &bj : j["bindings"])
+                        {
+                            EnhancedInputBinding b;
+                            b.actionHandle = AssetHandle(bj.value("actionHandle", uint64_t(0)));
+                            b.actionName = bj.value("actionName", "");
+                            b.sourceType = static_cast<InputPhysicalSourceType>(std::clamp(bj.value("sourceType", 0), 0, 6));
+                            b.sourceCode = bj.value("sourceCode", 0u);
+                            imc->bindings.push_back(std::move(b));
                         }
                         mutatedAsset = true;
                     }

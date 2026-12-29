@@ -418,6 +418,34 @@ namespace ignite::lua
             });
     }
 
+    void ScriptRuntime::InvokeAnimNotify(UUID entityId, const char *callback, const std::string &notifyName, float deltaTime, float normalizedProgress, bool hasTickArgs)
+    {
+        if (!IsInitialized() || !m_Scene || !callback)
+            return;
+
+        auto it = m_Instances.find(entityId);
+        if (it == m_Instances.end())
+            return;
+
+        Instance &instance = it->second;
+        m_VM->InvokeTableCallback(
+            instance.callbacksRef,
+            callback,
+            instance.path.generic_string(),
+            [&](lua_State *L)
+            {
+                lua::PushEntity(L, m_Scene, static_cast<uint64_t>(entityId));
+                lua_pushstring(L, notifyName.c_str());
+                if (hasTickArgs)
+                {
+                    lua_pushnumber(L, static_cast<lua_Number>(deltaTime));
+                    lua_pushnumber(L, static_cast<lua_Number>(normalizedProgress));
+                    return 4;
+                }
+                return 2;
+            });
+    }
+
     bool ScriptRuntime::ExecuteSnippet(const std::string &code, std::string &outResult, std::string &outError)
     {
         if (!IsInitialized())

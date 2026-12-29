@@ -216,6 +216,7 @@ pub fn resolve_paired_rcss_path(doc_path: &Path, rml_source: &str) -> Option<Pat
 /// and `UiInspectorPanel` (DOM Tree + Computed Styles window).
 pub struct UiStudioSharedState {
     pub dom_tree: Vec<Value>,
+    pub diagnostics: Vec<Value>,
     pub picked: Option<Value>,
     pub inspect_mode: bool,
     pub active_doc_label: String,
@@ -227,6 +228,7 @@ impl Default for UiStudioSharedState {
     fn default() -> Self {
         Self {
             dom_tree: Vec::new(),
+            diagnostics: Vec::new(),
             picked: None,
             inspect_mode: false,
             active_doc_label: "No UI Document".to_string(),
@@ -253,6 +255,7 @@ pub struct RmlUiStudioPanel {
     pub backdrop: i32,
     pub debugger_visible: bool,
     pub auto_reload: bool,
+    pub diagnostics_expanded: bool,
 
     pub shared: Rc<RefCell<UiStudioSharedState>>,
     inspector_entity: Option<gpui::WeakEntity<UiInspectorPanel>>,
@@ -279,6 +282,7 @@ impl RmlUiStudioPanel {
             backdrop: 0,
             debugger_visible: false,
             auto_reload: true,
+            diagnostics_expanded: false,
             shared,
             inspector_entity: None,
         }
@@ -331,7 +335,10 @@ impl RmlUiStudioPanel {
 
     pub fn refresh_inspection_data(&mut self) {
         let dom = self.engine.borrow().ui_studio_dom_tree_json();
-        self.shared.borrow_mut().dom_tree = dom.as_array().cloned().unwrap_or_default();
+        let diags = self.engine.borrow().ui_studio_diagnostics_json();
+        let mut st = self.shared.borrow_mut();
+        st.dom_tree = dom.as_array().cloned().unwrap_or_default();
+        st.diagnostics = diags.as_array().cloned().unwrap_or_default();
     }
 
     pub fn push_settings(&self) {
@@ -1053,6 +1060,83 @@ impl gpui::Render for RmlUiStudioPanel {
                         .inset_0(),
                     ),
             )
+            // Collapsible monochrome diagnostics drawer
+            .child({
+                let diags = self.shared.borrow().diagnostics.clone();
+                let count = diags.len();
+                let expanded = self.diagnostics_expanded;
+                div()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .bg(c(HEADER_BG))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("uist-diag-toggle")
+                            .h(px(22.0))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(SURFACE)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.diagnostics_expanded = !this.diagnostics_expanded;
+                                this.refresh_inspection_data();
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(format!("Diagnostics ({count})")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(if expanded { "Hide" } else { "Show" }),
+                            ),
+                    )
+                    .when(expanded, |el| {
+                        let mut list = div()
+                            .w_full()
+                            .max_h(px(140.0))
+                            .overflow_hidden()
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .bg(c(BG));
+                        if diags.is_empty() {
+                            list = list.child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("No RmlUi diagnostics."),
+                            );
+                        } else {
+                            for d in diags.iter().rev().take(24) {
+                                let sev = d.get("level").or_else(|| d.get("severity")).and_then(|v| v.as_str()).unwrap_or("info");
+                                let msg = d.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                                list = list.child(
+                                    div()
+                                        .text_size(font_xs())
+                                        .font_family(FONT_MONO)
+                                        .text_color(c(if sev.eq_ignore_ascii_case("error") { TEXT } else { TEXT_SECONDARY }))
+                                        .child(format!("[{sev}] {msg}")),
+                                );
+                            }
+                        }
+                        el.child(list)
+                    })
+            })
     }
 }
 

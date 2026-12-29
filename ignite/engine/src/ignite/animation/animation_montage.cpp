@@ -78,7 +78,7 @@ namespace ignite
         YAML::Emitter out;
         out << YAML::BeginMap;
         out << YAML::Key << "AnimationMontage" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "Version" << YAML::Value << 2;
+        out << YAML::Key << "Version" << YAML::Value << 3;
         out << YAML::Key << "Name" << YAML::Value << name;
         out << YAML::Key << "AnimationHandle" << YAML::Value << static_cast<uint64_t>(m_AnimationHandle);
         out << YAML::Key << "SkeletonHandle" << YAML::Value << static_cast<uint64_t>(m_SkeletonHandle);
@@ -104,6 +104,10 @@ namespace ignite
             out << YAML::Key << "ActionType" << YAML::Value << static_cast<uint32_t>(cb.actionType);
             out << YAML::Key << "CallbackName" << YAML::Value << cb.callbackName;
             out << YAML::Key << "AudioHandle" << YAML::Value << static_cast<uint64_t>(cb.audioHandle);
+            out << YAML::Key << "SocketOrBoneName" << YAML::Value << cb.socketOrBoneName;
+            out << YAML::Key << "VolumeMultiplier" << YAML::Value << cb.volumeMultiplier;
+            out << YAML::Key << "PitchVariance" << YAML::Value << cb.pitchVariance;
+            out << YAML::Key << "SurfaceLookup" << YAML::Value << cb.surfaceLookup;
             out << YAML::EndMap;
         }
         out << YAML::EndSeq;
@@ -195,6 +199,10 @@ namespace ignite
                     if (auto n = cbNode["ActionType"]) cb.actionType = static_cast<AnimationTimelineEvent::Action>(n.as<uint32_t>());
                     if (auto n = cbNode["CallbackName"]) cb.callbackName = n.as<std::string>();
                     if (auto n = cbNode["AudioHandle"]) cb.audioHandle = AssetHandle(n.as<uint64_t>());
+                    if (auto n = cbNode["SocketOrBoneName"]) cb.socketOrBoneName = n.as<std::string>();
+                    if (auto n = cbNode["VolumeMultiplier"]) cb.volumeMultiplier = n.as<float>();
+                    if (auto n = cbNode["PitchVariance"]) cb.pitchVariance = n.as<float>();
+                    if (auto n = cbNode["SurfaceLookup"]) cb.surfaceLookup = n.as<bool>();
                     montage->m_NotifyCallbacks.push_back(std::move(cb));
                 }
             }

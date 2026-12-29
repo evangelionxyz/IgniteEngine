@@ -52,5 +52,6 @@ PixelVertexInput main(VertexMesh input, uint instanceID : SV_InstanceID)
     pixelInput.color = input.color;
     pixelInput.objectID = g_ObjectBuffer[objectIndex].objectID;
     pixelInput.receiveShadow = g_ObjectBuffer[objectIndex].receiveShadow;
+    pixelInput.ditherOpacity = g_ObjectBuffer[objectIndex].ditherOpacity;
     return pixelInput;
 }

@@ -56,6 +56,11 @@ namespace ignite
 
     void InputSystem::Shutdown()
     {
+        if (m_ActiveGamepad)
+        {
+            SDL_CloseGamepad(static_cast<SDL_Gamepad *>(m_ActiveGamepad));
+            m_ActiveGamepad = nullptr;
+        }
         s_KeysPressedThisFrame.erase(this);
         s_DeferredKeyReleases.erase(this);
         if (s_ActiveSystem == this)
@@ -89,6 +94,104 @@ namespace ignite
             return s_ActiveSystem->IsMouseButtonPressedImpl(button);
         }
         return false;
+    }
+
+    bool InputSystem::WasKeyPressedThisFrame(KeyCode keycode)
+    {
+        return s_ActiveSystem && s_ActiveSystem->WasKeyPressedThisFrameImpl(keycode);
+    }
+
+    bool InputSystem::WasKeyReleasedThisFrame(KeyCode keycode)
+    {
+        return s_ActiveSystem && s_ActiveSystem->WasKeyReleasedThisFrameImpl(keycode);
+    }
+
+    bool InputSystem::WasMouseButtonPressedThisFrame(MouseCode button)
+    {
+        return s_ActiveSystem && s_ActiveSystem->WasMouseButtonPressedThisFrameImpl(button);
+    }
+
+    bool InputSystem::WasMouseButtonReleasedThisFrame(MouseCode button)
+    {
+        return s_ActiveSystem && s_ActiveSystem->WasMouseButtonReleasedThisFrameImpl(button);
+    }
+
+    float InputSystem::GetMouseWheelDelta()
+    {
+        return s_ActiveSystem ? s_ActiveSystem->GetMouseWheelDeltaImpl() : 0.0f;
+    }
+
+    bool InputSystem::IsGamepadButtonPressed(uint8_t button)
+    {
+        return s_ActiveSystem && s_ActiveSystem->IsGamepadButtonPressedImpl(button);
+    }
+
+    float InputSystem::GetGamepadAxis(uint8_t axis)
+    {
+        return s_ActiveSystem ? s_ActiveSystem->GetGamepadAxisImpl(axis) : 0.0f;
+    }
+
+    InputDeviceType InputSystem::GetActiveDeviceType()
+    {
+        return s_ActiveSystem ? s_ActiveSystem->GetActiveDeviceTypeImpl() : InputDeviceType::KeyboardMouse;
+    }
+
+    bool InputSystem::SetGamepadRumble(float lowFreq, float highFreq, uint32_t durationMs)
+    {
+        return s_ActiveSystem && s_ActiveSystem->SetGamepadRumbleImpl(lowFreq, highFreq, durationMs);
+    }
+
+    EnhancedInputSubsystem &InputSystem::GetEnhancedInput()
+    {
+        static EnhancedInputSubsystem s_Fallback;
+        return s_ActiveSystem ? s_ActiveSystem->GetEnhancedInputImpl() : s_Fallback;
+    }
+
+    bool InputSystem::WasKeyPressedThisFrameImpl(KeyCode keycode) const
+    {
+        if (!s_GameplayInputEnabled) return false;
+        return m_KeysDownThisFrame.contains(keycode);
+    }
+
+    bool InputSystem::WasKeyReleasedThisFrameImpl(KeyCode keycode) const
+    {
+        if (!s_GameplayInputEnabled) return false;
+        return m_KeysUpThisFrame.contains(keycode);
+    }
+
+    bool InputSystem::WasMouseButtonPressedThisFrameImpl(MouseCode button) const
+    {
+        if (!s_GameplayInputEnabled) return false;
+        return m_MouseDownThisFrame.contains(button);
+    }
+
+    bool InputSystem::WasMouseButtonReleasedThisFrameImpl(MouseCode button) const
+    {
+        if (!s_GameplayInputEnabled) return false;
+        return m_MouseUpThisFrame.contains(button);
+    }
+
+    bool InputSystem::IsGamepadButtonPressedImpl(uint8_t button) const
+    {
+        if (!s_GameplayInputEnabled) return false;
+        auto it = m_JoystickButtonState.find(button);
+        return it != m_JoystickButtonState.end() && it->second;
+    }
+
+    float InputSystem::GetGamepadAxisImpl(uint8_t axis) const
+    {
+        if (!s_GameplayInputEnabled) return 0.0f;
+        auto it = m_GamepadAxisState.find(axis);
+        return it != m_GamepadAxisState.end() ? it->second : 0.0f;
+    }
+
+    bool InputSystem::SetGamepadRumbleImpl(float lowFreq, float highFreq, uint32_t durationMs)
+    {
+        if (!m_ActiveGamepad) return false;
+        SDL_Gamepad *gp = static_cast<SDL_Gamepad *>(m_ActiveGamepad);
+        const Uint16 lo = static_cast<Uint16>(std::clamp(lowFreq, 0.0f, 1.0f) * 65535.0f);
+        const Uint16 hi = static_cast<Uint16>(std::clamp(highFreq, 0.0f, 1.0f) * 65535.0f);
+        return SDL_RumbleGamepad(gp, lo, hi, durationMs);
     }
 
     glm::ivec2 InputSystem::GetMousePosition()
@@ -413,6 +516,95 @@ namespace ignite
         }
     }
 
+    void InputSystem::AddMouseWheelDelta(float dy)
+    {
+        m_MouseWheelDelta += dy;
+    }
+
+    void InputSystem::SetGamepadAxis(uint8_t axis, float value)
+    {
+        m_GamepadAxisState[axis] = value;
+        if (std::abs(value) > 0.2f && m_ActiveDeviceType == InputDeviceType::KeyboardMouse)
+        {
+            m_ActiveDeviceType = InputDeviceType::GenericGamepad;
+            if (m_ActiveGamepad)
+            {
+                const SDL_GamepadType t = SDL_GetGamepadType(static_cast<SDL_Gamepad *>(m_ActiveGamepad));
+                if (t == SDL_GAMEPAD_TYPE_XBOX360 || t == SDL_GAMEPAD_TYPE_XBOXONE)
+                    m_ActiveDeviceType = InputDeviceType::Xbox;
+                else if (t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5)
+                    m_ActiveDeviceType = InputDeviceType::PlayStation;
+            }
+        }
+    }
+
+    void InputSystem::HandleGamepadEvent(const SDL_Event *event)
+    {
+        if (!event) return;
+        auto detectPadType = [this](SDL_Gamepad *gp)
+        {
+            if (!gp) { m_ActiveDeviceType = InputDeviceType::GenericGamepad; return; }
+            const SDL_GamepadType t = SDL_GetGamepadType(gp);
+            if (t == SDL_GAMEPAD_TYPE_XBOX360 || t == SDL_GAMEPAD_TYPE_XBOXONE)
+                m_ActiveDeviceType = InputDeviceType::Xbox;
+            else if (t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5)
+                m_ActiveDeviceType = InputDeviceType::PlayStation;
+            else
+                m_ActiveDeviceType = InputDeviceType::GenericGamepad;
+        };
+
+        switch (event->type)
+        {
+        case SDL_EVENT_GAMEPAD_ADDED:
+        {
+            if (!m_ActiveGamepad)
+            {
+                if (SDL_Gamepad *gp = SDL_OpenGamepad(event->gdevice.which))
+                {
+                    m_ActiveGamepad = gp;
+                    detectPadType(gp);
+                }
+            }
+            break;
+        }
+        case SDL_EVENT_GAMEPAD_REMOVED:
+        {
+            if (m_ActiveGamepad)
+            {
+                SDL_Gamepad *gp = static_cast<SDL_Gamepad *>(m_ActiveGamepad);
+                if (SDL_GetGamepadID(gp) == event->gdevice.which)
+                {
+                    SDL_CloseGamepad(gp);
+                    m_ActiveGamepad = nullptr;
+                    m_GamepadAxisState.clear();
+                    m_JoystickButtonState.clear();
+                    m_ActiveDeviceType = InputDeviceType::KeyboardMouse;
+                }
+            }
+            break;
+        }
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            SetJoystickButton(event->gbutton.button, true);
+            detectPadType(static_cast<SDL_Gamepad *>(m_ActiveGamepad));
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+            SetJoystickButton(event->gbutton.button, false);
+            break;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        {
+            const uint8_t axis = static_cast<uint8_t>(event->gaxis.axis);
+            const bool isTrigger = (axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+            const float norm = isTrigger
+                ? std::clamp(static_cast<float>(event->gaxis.value) / 32767.0f, 0.0f, 1.0f)
+                : std::clamp(static_cast<float>(event->gaxis.value) / 32767.0f, -1.0f, 1.0f);
+            SetGamepadAxis(axis, norm);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+
     void InputSystem::SetKey(SDL_Keycode key, bool pressed)
     {
         const KeyCode kc = static_cast<KeyCode>(key);
@@ -426,6 +618,8 @@ namespace ignite
             if (!wasPressed)
             {
                 m_KeyState[kc] = true;
+                m_KeysDownThisFrame.insert(kc);
+                m_ActiveDeviceType = InputDeviceType::KeyboardMouse;
                 UpdateActionStateOnKey(kc, true);
             }
         }
@@ -442,6 +636,7 @@ namespace ignite
             if (wasPressed)
             {
                 m_KeyState[kc] = false;
+                m_KeysUpThisFrame.insert(kc);
                 UpdateActionStateOnKey(kc, false);
             }
         }
@@ -458,6 +653,15 @@ namespace ignite
         if (wasPressed != pressed)
         {
             m_MouseButtonState[button] = pressed;
+            if (pressed)
+            {
+                m_MouseDownThisFrame.insert(button);
+                m_ActiveDeviceType = InputDeviceType::KeyboardMouse;
+            }
+            else
+            {
+                m_MouseUpThisFrame.insert(button);
+            }
             UpdateActionStateOnMouseButton(button, pressed);
         }
     }
@@ -483,6 +687,11 @@ namespace ignite
     void InputSystem::ResetMouseDelta()
     {
         m_MouseDelta = glm::vec2(0.0f);
+        m_MouseWheelDelta = 0.0f;
+        m_KeysDownThisFrame.clear();
+        m_KeysUpThisFrame.clear();
+        m_MouseDownThisFrame.clear();
+        m_MouseUpThisFrame.clear();
         s_KeysPressedThisFrame.erase(this);
         if (auto relIt = s_DeferredKeyReleases.find(this); relIt != s_DeferredKeyReleases.end())
         {
@@ -626,16 +835,20 @@ namespace ignite
             SetMousePosition((int)event->motion.x, (int)event->motion.y);
             AddMouseDelta(event->motion.xrel, event->motion.yrel);
             break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            AddMouseWheelDelta(event->wheel.y);
+            break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             SetMouseButton(Mouse::ButtonLeft, false);
             SetMouseButton(Mouse::ButtonMiddle, false);
             SetMouseButton(Mouse::ButtonRight, false);
             break;
+        case SDL_EVENT_GAMEPAD_ADDED:
+        case SDL_EVENT_GAMEPAD_REMOVED:
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-            SetJoystickButton(event->gbutton.button, true);
-            break;
         case SDL_EVENT_GAMEPAD_BUTTON_UP:
-            SetJoystickButton(event->gbutton.button, false);
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+            HandleGamepadEvent(event);
             break;
         }
     }
@@ -681,16 +894,20 @@ namespace ignite
             SetMousePosition((int)event->motion.x, (int)event->motion.y);
             AddMouseDelta(event->motion.xrel, event->motion.yrel);
             break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            AddMouseWheelDelta(event->wheel.y);
+            break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             SetMouseButton(Mouse::ButtonLeft, false);
             SetMouseButton(Mouse::ButtonMiddle, false);
             SetMouseButton(Mouse::ButtonRight, false);
             break;
+        case SDL_EVENT_GAMEPAD_ADDED:
+        case SDL_EVENT_GAMEPAD_REMOVED:
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-            SetJoystickButton(event->gbutton.button, true);
-            break;
         case SDL_EVENT_GAMEPAD_BUTTON_UP:
-            SetJoystickButton(event->gbutton.button, false);
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+            HandleGamepadEvent(event);
             break;
         }
 

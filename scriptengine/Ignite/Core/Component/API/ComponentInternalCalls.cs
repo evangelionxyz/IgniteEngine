@@ -456,6 +456,168 @@ public static class ComponentInternalCalls
     private static CoreNativeAPI.Funcs.GetFloatFn? s_AudioSourceGetMaxDistance;
     private static CoreNativeAPI.Funcs.SetFloatFn? s_AudioSourceSetMaxDistance;
 
+    // M0.2 / M0.3 Parity Fields
+    private static ComponentNativeAPI.Funcs.SceneRaycastAllFn? s_SceneRaycastAll;
+    private static ComponentNativeAPI.Funcs.SceneSphereCastFn? s_SceneSphereCast;
+    private static ComponentNativeAPI.Funcs.SceneOverlapSphereFn? s_SceneOverlapSphere;
+    private static ComponentNativeAPI.Funcs.SceneOverlapBoxFn? s_SceneOverlapBox;
+    private static ComponentNativeAPI.Funcs.InstantiatePrefabByHandleFn? s_InstantiatePrefabByHandle;
+    private static ComponentNativeAPI.Funcs.InstantiatePrefabByPathFn? s_InstantiatePrefabByPath;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_RigidbodyGetIsSensor;
+    private static CoreNativeAPI.Funcs.SetBoolFn? s_RigidbodySetIsSensor;
+    private static CoreNativeAPI.Funcs.GetVector3Fn? s_CCGetGroundVelocity;
+    private static CoreNativeAPI.Funcs.GetUInt32Fn? s_CCGetLayer;
+    private static CoreNativeAPI.Funcs.SetUInt32Fn? s_CCSetLayer;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_CCGetStickToFloor;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_CCSetStickToFloor;
+    private static CoreNativeAPI.Funcs.SetVector3Fn? s_NavAgentSetTarget;
+    private static ComponentNativeAPI.Funcs.ActionEntityFn? s_NavAgentClearTarget;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_NavAgentGetMaxSpeed;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_NavAgentSetMaxSpeed;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_NavAgentGetRemainingDistance;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_NavAgentGetHasTarget;
+    private static CoreNativeAPI.Funcs.GetVector3Fn? s_NavAgentGetVelocity;
+    private static CoreNativeAPI.Funcs.GetVector3Fn? s_NavAgentGetDesiredVelocity;
+    private static CoreNativeAPI.Funcs.GetIntFn? s_NavAgentGetFacingMode;
+    private static CoreNativeAPI.Funcs.SetIntFn? s_NavAgentSetFacingMode;
+    private static CoreNativeAPI.Funcs.GetVector3Fn? s_NavAgentGetFaceTarget;
+    private static CoreNativeAPI.Funcs.SetVector3Fn? s_NavAgentSetFaceTarget;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_NavAgentGetWasStuck;
+    private static CoreNativeAPI.Funcs.GetStringFn? s_BTGetTreeName;
+    private static CoreNativeAPI.Funcs.SetStringFn? s_BTSetTreeName;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_BTGetEnabled;
+    private static CoreNativeAPI.Funcs.SetBoolFn? s_BTSetEnabled;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_BTGetTickInterval;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_BTSetTickInterval;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_BTGetSightRange;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_BTSetSightRange;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_BTGetSightHalfAngle;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_BTSetSightHalfAngle;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_BTGetHearingRange;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_BTSetHearingRange;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_BTGetCanSeeTarget;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_BTGetHasAlert;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_BTGetHasHeardSound;
+    private static CoreNativeAPI.Funcs.GetVector3Fn? s_BTGetLastKnownTargetPos;
+    private static CoreNativeAPI.Funcs.GetVector3Fn? s_BTGetLastHeardPos;
+    private static ComponentNativeAPI.Funcs.GetUInt64Fn? s_BTGetPerceivedTargetUUID;
+    private static ComponentNativeAPI.Funcs.EntitySetVec3FloatFn? s_BTNotifySound;
+    private static ComponentNativeAPI.Funcs.EntitySetKeyBoolFn? s_BTSetBBBool;
+    private static ComponentNativeAPI.Funcs.EntityGetKeyBoolFn? s_BTGetBBBool;
+    private static ComponentNativeAPI.Funcs.EntitySetKeyIntFn? s_BTSetBBInt;
+    private static ComponentNativeAPI.Funcs.EntityGetKeyIntFn? s_BTGetBBInt;
+    private static ComponentNativeAPI.Funcs.EntitySetKeyFloatFn? s_BTSetBBFloat;
+    private static ComponentNativeAPI.Funcs.EntityGetKeyFloatFn? s_BTGetBBFloat;
+    private static ComponentNativeAPI.Funcs.EntitySetKeyVec3Fn? s_BTSetBBVec3;
+    private static ComponentNativeAPI.Funcs.EntityGetKeyVec3Fn? s_BTGetBBVec3;
+    private static ComponentNativeAPI.Funcs.EntitySetKeyStringFn? s_BTSetBBString;
+    private static ComponentNativeAPI.Funcs.EntityGetKeyStringFn? s_BTGetBBString;
+    private static ComponentNativeAPI.Funcs.EntitySetKeyU64Fn? s_BTSetBBUInt64;
+    private static ComponentNativeAPI.Funcs.EntityGetKeyU64Fn? s_BTGetBBUInt64;
+    private static ComponentNativeAPI.Funcs.ActionEntityFn? s_BTReset;
+    private static ComponentNativeAPI.Funcs.SetUInt64Fn? s_BTSetRootNode;
+    private static ComponentNativeAPI.Funcs.BTSetManagedNodeCallbackFn? s_BTSetManagedNodeCallback;
+    private static ComponentNativeAPI.Funcs.BTCreateCompositeNodeFn? s_BTCreateCompositeNode;
+    private static ComponentNativeAPI.Funcs.BTCreateDecoratorNodeFn? s_BTCreateDecoratorNode;
+    private static ComponentNativeAPI.Funcs.BTCreateWaitNodeFn? s_BTCreateWaitNode;
+    private static ComponentNativeAPI.Funcs.BTCreateLeafNodeFn? s_BTCreateLeafNode;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_RagdollGetActive;
+    private static CoreNativeAPI.Funcs.SetBoolFn? s_RagdollSetActive;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_RagdollGetBlendWeight;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_RagdollSetBlendWeight;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_RagdollGetTotalMass;
+    private static ComponentNativeAPI.Funcs.RagdollAddImpulseFn? s_RagdollAddImpulse;
+    private static ComponentNativeAPI.Funcs.RagdollAddImpulseAtPosFn? s_RagdollAddImpulseAtPosition;
+    private static CoreNativeAPI.Funcs.GetVector3Fn? s_RagdollGetHipsPosition;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_RagdollGetAverageSpeed;
+    private static ComponentNativeAPI.Funcs.RagdollIsSettledFn? s_RagdollIsSettled;
+    private static ComponentNativeAPI.Funcs.EntityBoolQueryFn? s_RagdollIsFaceUp;
+    private static ComponentNativeAPI.Funcs.PlayMontageFn? s_SkelPlayMontage;
+    private static ComponentNativeAPI.Funcs.StopMontageFn? s_SkelStopMontage;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_SkelGetFootIKEnabled;
+    private static CoreNativeAPI.Funcs.SetBoolFn? s_SkelSetFootIKEnabled;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_SkelGetFootIKWeight;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_SkelSetFootIKWeight;
+    private static CoreNativeAPI.Funcs.GetBoolFn? s_SkelGetLookAtEnabled;
+    private static CoreNativeAPI.Funcs.SetBoolFn? s_SkelSetLookAtEnabled;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_SkelGetLookAtWeight;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_SkelSetLookAtWeight;
+    private static CoreNativeAPI.Funcs.GetVector3Fn? s_SkelGetLookAtTarget;
+    private static CoreNativeAPI.Funcs.SetVector3Fn? s_SkelSetLookAtTarget;
+    private static ComponentNativeAPI.Funcs.EntityBoolQueryFn? s_SkelGetHasRootMotion;
+    private static CoreNativeAPI.Funcs.GetVector3Fn? s_SkelGetRootMotionDelta;
+    private static ComponentNativeAPI.Funcs.GetSocketWorldTransformFn? s_SkelGetSocketWorldTransform;
+
+    // M1.1 Animator Trigger & M1.3 CharacterController Action Feel
+    private static ComponentNativeAPI.Funcs.AnimatorSetTriggerFn? s_AnimSetTrigger;
+    private static ComponentNativeAPI.Funcs.AnimatorResetTriggerFn? s_AnimResetTrigger;
+    private static ComponentNativeAPI.Funcs.EntityReturnIntFn? s_CCGetGroundState;
+    private static ComponentNativeAPI.Funcs.EntityPassFloatFn? s_CCRequestJump;
+    private static ComponentNativeAPI.Funcs.EntityBoolQueryFn? s_CCCanJump;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_CCGetCoyoteTime;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_CCSetCoyoteTime;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_CCGetJumpBufferTime;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_CCSetJumpBufferTime;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_CCGetAirControlFactor;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_CCSetAirControlFactor;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_CCGetSlopeSlideSpeed;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_CCSetSlopeSlideSpeed;
+    private static ComponentNativeAPI.Funcs.EntityReturnIntFn? s_CCGetRootMotionMode;
+    private static ComponentNativeAPI.Funcs.EntitySetIntFn? s_CCSetRootMotionMode;
+
+    // M2 VirtualCamera, SpringArm, TimeDilation, GameplayTag
+    private static ComponentNativeAPI.Funcs.EntityReturnIntFn? s_VCamGetPriority;
+    private static ComponentNativeAPI.Funcs.EntitySetIntFn? s_VCamSetPriority;
+    private static ComponentNativeAPI.Funcs.EntityBoolQueryFn? s_VCamGetActive;
+    private static ComponentNativeAPI.Funcs.EntitySetBoolFn? s_VCamSetActive;
+    private static ComponentNativeAPI.Funcs.EntityReturnIntFn? s_VCamGetMode;
+    private static ComponentNativeAPI.Funcs.EntitySetIntFn? s_VCamSetMode;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_VCamGetFov;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_VCamSetFov;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_VCamGetDynamicFovOffset;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_VCamSetDynamicFovOffset;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_VCamGetBlendDuration;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_VCamSetBlendDuration;
+    private static ComponentNativeAPI.Funcs.EntityReturnIntFn? s_VCamGetBlendCurve;
+    private static ComponentNativeAPI.Funcs.EntitySetIntFn? s_VCamSetBlendCurve;
+    private static ComponentNativeAPI.Funcs.EntityReturnU64Fn? s_VCamGetFollowTarget;
+    private static ComponentNativeAPI.Funcs.EntitySetU64Fn? s_VCamSetFollowTarget;
+    private static ComponentNativeAPI.Funcs.EntityReturnU64Fn? s_VCamGetLookAtTarget;
+    private static ComponentNativeAPI.Funcs.EntitySetU64Fn? s_VCamSetLookAtTarget;
+    private static CoreNativeAPI.Funcs.GetVector3Fn? s_VCamGetFollowOffset;
+    private static CoreNativeAPI.Funcs.SetVector3Fn? s_VCamSetFollowOffset;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_VCamGetYaw;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_VCamSetYaw;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_VCamGetPitch;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_VCamSetPitch;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_VCamGetDamping;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_VCamSetDamping;
+
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_SpringGetTargetLen;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_SpringSetTargetLen;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_SpringGetCurrentLen;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_SpringGetProbeRadius;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_SpringSetProbeRadius;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_SpringGetPullInSpeed;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_SpringSetPullInSpeed;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_SpringGetEaseOutSpeed;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_SpringSetEaseOutSpeed;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_SpringGetMinDitherDist;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_SpringSetMinDitherDist;
+    private static CoreNativeAPI.Funcs.GetVector3Fn? s_SpringGetSocketOffset;
+    private static CoreNativeAPI.Funcs.SetVector3Fn? s_SpringSetSocketOffset;
+
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_TDGetScale;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_TDSetScale;
+    private static ComponentNativeAPI.Funcs.EntityReturnIntFn? s_TDGetGroup;
+    private static ComponentNativeAPI.Funcs.EntitySetIntFn? s_TDSetGroup;
+
+    private static ComponentNativeAPI.Funcs.EntityStrFn? s_TagAdd;
+    private static ComponentNativeAPI.Funcs.EntityStrFn? s_TagRemove;
+    private static ComponentNativeAPI.Funcs.EntityVoidFn? s_TagClear;
+    private static ComponentNativeAPI.Funcs.EntityStrBoolFn? s_TagHas;
+    private static CoreNativeAPI.Funcs.GetStringFn? s_TagGetCsv;
+
     public static void Initialize(ulong apiPtr)
     {
         if (apiPtr == 0)
@@ -899,6 +1061,165 @@ public static class ComponentInternalCalls
         s_AudioSourceSetMinDistance = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.AudioSourceComponent_SetMinDistance);
         s_AudioSourceGetMaxDistance = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.AudioSourceComponent_GetMaxDistance);
         s_AudioSourceSetMaxDistance = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.AudioSourceComponent_SetMaxDistance);
+
+        s_SceneRaycastAll = BindOpt<ComponentNativeAPI.Funcs.SceneRaycastAllFn>(api.Scene_RaycastAll);
+        s_SceneSphereCast = BindOpt<ComponentNativeAPI.Funcs.SceneSphereCastFn>(api.Scene_SphereCast);
+        s_SceneOverlapSphere = BindOpt<ComponentNativeAPI.Funcs.SceneOverlapSphereFn>(api.Scene_OverlapSphere);
+        s_SceneOverlapBox = BindOpt<ComponentNativeAPI.Funcs.SceneOverlapBoxFn>(api.Scene_OverlapBox);
+        s_InstantiatePrefabByHandle = BindOpt<ComponentNativeAPI.Funcs.InstantiatePrefabByHandleFn>(api.Entity_InstantiatePrefabByHandle);
+        s_InstantiatePrefabByPath = BindOpt<ComponentNativeAPI.Funcs.InstantiatePrefabByPathFn>(api.Entity_InstantiatePrefabByPath);
+        s_RigidbodyGetIsSensor = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.RigidbodyComponent_GetIsSensor);
+        s_RigidbodySetIsSensor = BindOpt<CoreNativeAPI.Funcs.SetBoolFn>(api.RigidbodyComponent_SetIsSensor);
+        s_CCGetGroundVelocity = BindOpt<CoreNativeAPI.Funcs.GetVector3Fn>(api.CharacterControllerComponent_GetGroundVelocity);
+        s_CCGetLayer = BindOpt<CoreNativeAPI.Funcs.GetUInt32Fn>(api.CharacterControllerComponent_GetLayer);
+        s_CCSetLayer = BindOpt<CoreNativeAPI.Funcs.SetUInt32Fn>(api.CharacterControllerComponent_SetLayer);
+        s_CCGetStickToFloor = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.CharacterControllerComponent_GetStickToFloorStepDown);
+        s_CCSetStickToFloor = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.CharacterControllerComponent_SetStickToFloorStepDown);
+        s_NavAgentSetTarget = BindOpt<CoreNativeAPI.Funcs.SetVector3Fn>(api.NavAgentComponent_SetTarget);
+        s_NavAgentClearTarget = BindOpt<ComponentNativeAPI.Funcs.ActionEntityFn>(api.NavAgentComponent_ClearTarget);
+        s_NavAgentGetMaxSpeed = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.NavAgentComponent_GetMaxSpeed);
+        s_NavAgentSetMaxSpeed = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.NavAgentComponent_SetMaxSpeed);
+        s_NavAgentGetRemainingDistance = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.NavAgentComponent_GetRemainingDistance);
+        s_NavAgentGetHasTarget = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.NavAgentComponent_GetHasTarget);
+        s_NavAgentGetVelocity = BindOpt<CoreNativeAPI.Funcs.GetVector3Fn>(api.NavAgentComponent_GetVelocity);
+        s_NavAgentGetDesiredVelocity = BindOpt<CoreNativeAPI.Funcs.GetVector3Fn>(api.NavAgentComponent_GetDesiredVelocity);
+        s_NavAgentGetFacingMode = BindOpt<CoreNativeAPI.Funcs.GetIntFn>(api.NavAgentComponent_GetFacingMode);
+        s_NavAgentSetFacingMode = BindOpt<CoreNativeAPI.Funcs.SetIntFn>(api.NavAgentComponent_SetFacingMode);
+        s_NavAgentGetFaceTarget = BindOpt<CoreNativeAPI.Funcs.GetVector3Fn>(api.NavAgentComponent_GetFaceTarget);
+        s_NavAgentSetFaceTarget = BindOpt<CoreNativeAPI.Funcs.SetVector3Fn>(api.NavAgentComponent_SetFaceTarget);
+        s_NavAgentGetWasStuck = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.NavAgentComponent_GetWasStuck);
+        s_BTGetTreeName = BindOpt<CoreNativeAPI.Funcs.GetStringFn>(api.BehaviorTreeComponent_GetTreeName);
+        s_BTSetTreeName = BindOpt<CoreNativeAPI.Funcs.SetStringFn>(api.BehaviorTreeComponent_SetTreeName);
+        s_BTGetEnabled = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.BehaviorTreeComponent_GetEnabled);
+        s_BTSetEnabled = BindOpt<CoreNativeAPI.Funcs.SetBoolFn>(api.BehaviorTreeComponent_SetEnabled);
+        s_BTGetTickInterval = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.BehaviorTreeComponent_GetTickInterval);
+        s_BTSetTickInterval = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.BehaviorTreeComponent_SetTickInterval);
+        s_BTGetSightRange = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.BehaviorTreeComponent_GetSightRange);
+        s_BTSetSightRange = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.BehaviorTreeComponent_SetSightRange);
+        s_BTGetSightHalfAngle = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.BehaviorTreeComponent_GetSightHalfAngle);
+        s_BTSetSightHalfAngle = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.BehaviorTreeComponent_SetSightHalfAngle);
+        s_BTGetHearingRange = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.BehaviorTreeComponent_GetHearingRange);
+        s_BTSetHearingRange = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.BehaviorTreeComponent_SetHearingRange);
+        s_BTGetCanSeeTarget = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.BehaviorTreeComponent_GetCanSeeTarget);
+        s_BTGetHasAlert = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.BehaviorTreeComponent_GetHasAlert);
+        s_BTGetHasHeardSound = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.BehaviorTreeComponent_GetHasHeardSound);
+        s_BTGetLastKnownTargetPos = BindOpt<CoreNativeAPI.Funcs.GetVector3Fn>(api.BehaviorTreeComponent_GetLastKnownTargetPos);
+        s_BTGetLastHeardPos = BindOpt<CoreNativeAPI.Funcs.GetVector3Fn>(api.BehaviorTreeComponent_GetLastHeardPos);
+        s_BTGetPerceivedTargetUUID = BindOpt<ComponentNativeAPI.Funcs.GetUInt64Fn>(api.BehaviorTreeComponent_GetPerceivedTargetUUID);
+        s_BTNotifySound = BindOpt<ComponentNativeAPI.Funcs.EntitySetVec3FloatFn>(api.BehaviorTreeComponent_NotifySound);
+        s_BTSetBBBool = BindOpt<ComponentNativeAPI.Funcs.EntitySetKeyBoolFn>(api.BehaviorTreeComponent_SetBBBool);
+        s_BTGetBBBool = BindOpt<ComponentNativeAPI.Funcs.EntityGetKeyBoolFn>(api.BehaviorTreeComponent_GetBBBool);
+        s_BTSetBBInt = BindOpt<ComponentNativeAPI.Funcs.EntitySetKeyIntFn>(api.BehaviorTreeComponent_SetBBInt);
+        s_BTGetBBInt = BindOpt<ComponentNativeAPI.Funcs.EntityGetKeyIntFn>(api.BehaviorTreeComponent_GetBBInt);
+        s_BTSetBBFloat = BindOpt<ComponentNativeAPI.Funcs.EntitySetKeyFloatFn>(api.BehaviorTreeComponent_SetBBFloat);
+        s_BTGetBBFloat = BindOpt<ComponentNativeAPI.Funcs.EntityGetKeyFloatFn>(api.BehaviorTreeComponent_GetBBFloat);
+        s_BTSetBBVec3 = BindOpt<ComponentNativeAPI.Funcs.EntitySetKeyVec3Fn>(api.BehaviorTreeComponent_SetBBVec3);
+        s_BTGetBBVec3 = BindOpt<ComponentNativeAPI.Funcs.EntityGetKeyVec3Fn>(api.BehaviorTreeComponent_GetBBVec3);
+        s_BTSetBBString = BindOpt<ComponentNativeAPI.Funcs.EntitySetKeyStringFn>(api.BehaviorTreeComponent_SetBBString);
+        s_BTGetBBString = BindOpt<ComponentNativeAPI.Funcs.EntityGetKeyStringFn>(api.BehaviorTreeComponent_GetBBString);
+        s_BTSetBBUInt64 = BindOpt<ComponentNativeAPI.Funcs.EntitySetKeyU64Fn>(api.BehaviorTreeComponent_SetBBUInt64);
+        s_BTGetBBUInt64 = BindOpt<ComponentNativeAPI.Funcs.EntityGetKeyU64Fn>(api.BehaviorTreeComponent_GetBBUInt64);
+        s_BTReset = BindOpt<ComponentNativeAPI.Funcs.ActionEntityFn>(api.BehaviorTreeComponent_Reset);
+        s_BTSetRootNode = BindOpt<ComponentNativeAPI.Funcs.SetUInt64Fn>(api.BehaviorTreeComponent_SetRootNode);
+        s_BTSetManagedNodeCallback = BindOpt<ComponentNativeAPI.Funcs.BTSetManagedNodeCallbackFn>(api.BT_SetManagedNodeCallback);
+        s_BTCreateCompositeNode = BindOpt<ComponentNativeAPI.Funcs.BTCreateCompositeNodeFn>(api.BT_CreateCompositeNode);
+        s_BTCreateDecoratorNode = BindOpt<ComponentNativeAPI.Funcs.BTCreateDecoratorNodeFn>(api.BT_CreateDecoratorNode);
+        s_BTCreateWaitNode = BindOpt<ComponentNativeAPI.Funcs.BTCreateWaitNodeFn>(api.BT_CreateWaitNode);
+        s_BTCreateLeafNode = BindOpt<ComponentNativeAPI.Funcs.BTCreateLeafNodeFn>(api.BT_CreateLeafNode);
+        s_RagdollGetActive = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.RagdollComponent_GetActive);
+        s_RagdollSetActive = BindOpt<CoreNativeAPI.Funcs.SetBoolFn>(api.RagdollComponent_SetActive);
+        s_RagdollGetBlendWeight = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.RagdollComponent_GetBlendWeight);
+        s_RagdollSetBlendWeight = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.RagdollComponent_SetBlendWeight);
+        s_RagdollGetTotalMass = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.RagdollComponent_GetTotalMass);
+        s_RagdollAddImpulse = BindOpt<ComponentNativeAPI.Funcs.RagdollAddImpulseFn>(api.RagdollComponent_AddImpulse);
+        s_RagdollAddImpulseAtPosition = BindOpt<ComponentNativeAPI.Funcs.RagdollAddImpulseAtPosFn>(api.RagdollComponent_AddImpulseAtPosition);
+        s_RagdollGetHipsPosition = BindOpt<CoreNativeAPI.Funcs.GetVector3Fn>(api.RagdollComponent_GetHipsPosition);
+        s_RagdollGetAverageSpeed = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.RagdollComponent_GetAverageSpeed);
+        s_RagdollIsSettled = BindOpt<ComponentNativeAPI.Funcs.RagdollIsSettledFn>(api.RagdollComponent_IsSettled);
+        s_RagdollIsFaceUp = BindOpt<ComponentNativeAPI.Funcs.EntityBoolQueryFn>(api.RagdollComponent_IsFaceUp);
+        s_SkelPlayMontage = BindOpt<ComponentNativeAPI.Funcs.PlayMontageFn>(api.SkeletalMeshComponent_PlayMontage);
+        s_SkelStopMontage = BindOpt<ComponentNativeAPI.Funcs.StopMontageFn>(api.SkeletalMeshComponent_StopMontage);
+        s_SkelGetFootIKEnabled = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.SkeletalMeshComponent_GetFootIKEnabled);
+        s_SkelSetFootIKEnabled = BindOpt<CoreNativeAPI.Funcs.SetBoolFn>(api.SkeletalMeshComponent_SetFootIKEnabled);
+        s_SkelGetFootIKWeight = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.SkeletalMeshComponent_GetFootIKWeight);
+        s_SkelSetFootIKWeight = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.SkeletalMeshComponent_SetFootIKWeight);
+        s_SkelGetLookAtEnabled = BindOpt<CoreNativeAPI.Funcs.GetBoolFn>(api.SkeletalMeshComponent_GetLookAtEnabled);
+        s_SkelSetLookAtEnabled = BindOpt<CoreNativeAPI.Funcs.SetBoolFn>(api.SkeletalMeshComponent_SetLookAtEnabled);
+        s_SkelGetLookAtWeight = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.SkeletalMeshComponent_GetLookAtWeight);
+        s_SkelSetLookAtWeight = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.SkeletalMeshComponent_SetLookAtWeight);
+        s_SkelGetLookAtTarget = BindOpt<CoreNativeAPI.Funcs.GetVector3Fn>(api.SkeletalMeshComponent_GetLookAtTarget);
+        s_SkelSetLookAtTarget = BindOpt<CoreNativeAPI.Funcs.SetVector3Fn>(api.SkeletalMeshComponent_SetLookAtTarget);
+        s_SkelGetHasRootMotion = BindOpt<ComponentNativeAPI.Funcs.EntityBoolQueryFn>(api.SkeletalMeshComponent_GetHasRootMotion);
+        s_SkelGetRootMotionDelta = BindOpt<CoreNativeAPI.Funcs.GetVector3Fn>(api.SkeletalMeshComponent_GetRootMotionDelta);
+        s_SkelGetSocketWorldTransform = BindOpt<ComponentNativeAPI.Funcs.GetSocketWorldTransformFn>(api.SkeletalMeshComponent_GetSocketWorldTransform);
+
+        s_AnimSetTrigger = BindOpt<ComponentNativeAPI.Funcs.AnimatorSetTriggerFn>(api.AnimatorComponent_SetTrigger);
+        s_AnimResetTrigger = BindOpt<ComponentNativeAPI.Funcs.AnimatorResetTriggerFn>(api.AnimatorComponent_ResetTrigger);
+        s_CCGetGroundState = BindOpt<ComponentNativeAPI.Funcs.EntityReturnIntFn>(api.CharacterControllerComponent_GetGroundState);
+        s_CCRequestJump = BindOpt<ComponentNativeAPI.Funcs.EntityPassFloatFn>(api.CharacterControllerComponent_RequestJump);
+        s_CCCanJump = BindOpt<ComponentNativeAPI.Funcs.EntityBoolQueryFn>(api.CharacterControllerComponent_CanJump);
+        s_CCGetCoyoteTime = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.CharacterControllerComponent_GetCoyoteTime);
+        s_CCSetCoyoteTime = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.CharacterControllerComponent_SetCoyoteTime);
+        s_CCGetJumpBufferTime = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.CharacterControllerComponent_GetJumpBufferTime);
+        s_CCSetJumpBufferTime = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.CharacterControllerComponent_SetJumpBufferTime);
+        s_CCGetAirControlFactor = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.CharacterControllerComponent_GetAirControlFactor);
+        s_CCSetAirControlFactor = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.CharacterControllerComponent_SetAirControlFactor);
+        s_CCGetSlopeSlideSpeed = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.CharacterControllerComponent_GetSlopeSlideSpeed);
+        s_CCSetSlopeSlideSpeed = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.CharacterControllerComponent_SetSlopeSlideSpeed);
+        s_CCGetRootMotionMode = BindOpt<ComponentNativeAPI.Funcs.EntityReturnIntFn>(api.CharacterControllerComponent_GetRootMotionMode);
+        s_CCSetRootMotionMode = BindOpt<ComponentNativeAPI.Funcs.EntitySetIntFn>(api.CharacterControllerComponent_SetRootMotionMode);
+
+        s_VCamGetPriority = BindOpt<ComponentNativeAPI.Funcs.EntityReturnIntFn>(api.VirtualCameraComponent_GetPriority);
+        s_VCamSetPriority = BindOpt<ComponentNativeAPI.Funcs.EntitySetIntFn>(api.VirtualCameraComponent_SetPriority);
+        s_VCamGetActive = BindOpt<ComponentNativeAPI.Funcs.EntityBoolQueryFn>(api.VirtualCameraComponent_GetActive);
+        s_VCamSetActive = BindOpt<ComponentNativeAPI.Funcs.EntitySetBoolFn>(api.VirtualCameraComponent_SetActive);
+        s_VCamGetMode = BindOpt<ComponentNativeAPI.Funcs.EntityReturnIntFn>(api.VirtualCameraComponent_GetMode);
+        s_VCamSetMode = BindOpt<ComponentNativeAPI.Funcs.EntitySetIntFn>(api.VirtualCameraComponent_SetMode);
+        s_VCamGetFov = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.VirtualCameraComponent_GetFov);
+        s_VCamSetFov = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.VirtualCameraComponent_SetFov);
+        s_VCamGetDynamicFovOffset = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.VirtualCameraComponent_GetDynamicFovOffset);
+        s_VCamSetDynamicFovOffset = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.VirtualCameraComponent_SetDynamicFovOffset);
+        s_VCamGetBlendDuration = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.VirtualCameraComponent_GetBlendDuration);
+        s_VCamSetBlendDuration = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.VirtualCameraComponent_SetBlendDuration);
+        s_VCamGetBlendCurve = BindOpt<ComponentNativeAPI.Funcs.EntityReturnIntFn>(api.VirtualCameraComponent_GetBlendCurve);
+        s_VCamSetBlendCurve = BindOpt<ComponentNativeAPI.Funcs.EntitySetIntFn>(api.VirtualCameraComponent_SetBlendCurve);
+        s_VCamGetFollowTarget = BindOpt<ComponentNativeAPI.Funcs.EntityReturnU64Fn>(api.VirtualCameraComponent_GetFollowTargetUUID);
+        s_VCamSetFollowTarget = BindOpt<ComponentNativeAPI.Funcs.EntitySetU64Fn>(api.VirtualCameraComponent_SetFollowTargetUUID);
+        s_VCamGetLookAtTarget = BindOpt<ComponentNativeAPI.Funcs.EntityReturnU64Fn>(api.VirtualCameraComponent_GetLookAtTargetUUID);
+        s_VCamSetLookAtTarget = BindOpt<ComponentNativeAPI.Funcs.EntitySetU64Fn>(api.VirtualCameraComponent_SetLookAtTargetUUID);
+        s_VCamGetFollowOffset = BindOpt<CoreNativeAPI.Funcs.GetVector3Fn>(api.VirtualCameraComponent_GetFollowOffset);
+        s_VCamSetFollowOffset = BindOpt<CoreNativeAPI.Funcs.SetVector3Fn>(api.VirtualCameraComponent_SetFollowOffset);
+        s_VCamGetYaw = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.VirtualCameraComponent_GetYaw);
+        s_VCamSetYaw = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.VirtualCameraComponent_SetYaw);
+        s_VCamGetPitch = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.VirtualCameraComponent_GetPitch);
+        s_VCamSetPitch = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.VirtualCameraComponent_SetPitch);
+        s_VCamGetDamping = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.VirtualCameraComponent_GetDamping);
+        s_VCamSetDamping = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.VirtualCameraComponent_SetDamping);
+
+        s_SpringGetTargetLen = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.SpringArmComponent_GetTargetArmLength);
+        s_SpringSetTargetLen = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.SpringArmComponent_SetTargetArmLength);
+        s_SpringGetCurrentLen = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.SpringArmComponent_GetCurrentArmLength);
+        s_SpringGetProbeRadius = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.SpringArmComponent_GetProbeRadius);
+        s_SpringSetProbeRadius = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.SpringArmComponent_SetProbeRadius);
+        s_SpringGetPullInSpeed = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.SpringArmComponent_GetPullInSpeed);
+        s_SpringSetPullInSpeed = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.SpringArmComponent_SetPullInSpeed);
+        s_SpringGetEaseOutSpeed = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.SpringArmComponent_GetEaseOutSpeed);
+        s_SpringSetEaseOutSpeed = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.SpringArmComponent_SetEaseOutSpeed);
+        s_SpringGetMinDitherDist = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.SpringArmComponent_GetMinDitherDistance);
+        s_SpringSetMinDitherDist = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.SpringArmComponent_SetMinDitherDistance);
+        s_SpringGetSocketOffset = BindOpt<CoreNativeAPI.Funcs.GetVector3Fn>(api.SpringArmComponent_GetSocketOffset);
+        s_SpringSetSocketOffset = BindOpt<CoreNativeAPI.Funcs.SetVector3Fn>(api.SpringArmComponent_SetSocketOffset);
+
+        s_TDGetScale = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.TimeDilationComponent_GetLocalTimeScale);
+        s_TDSetScale = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.TimeDilationComponent_SetLocalTimeScale);
+        s_TDGetGroup = BindOpt<ComponentNativeAPI.Funcs.EntityReturnIntFn>(api.TimeDilationComponent_GetGroup);
+        s_TDSetGroup = BindOpt<ComponentNativeAPI.Funcs.EntitySetIntFn>(api.TimeDilationComponent_SetGroup);
+
+        s_TagAdd = BindOpt<ComponentNativeAPI.Funcs.EntityStrFn>(api.GameplayTagComponent_AddTag);
+        s_TagRemove = BindOpt<ComponentNativeAPI.Funcs.EntityStrFn>(api.GameplayTagComponent_RemoveTag);
+        s_TagClear = BindOpt<ComponentNativeAPI.Funcs.EntityVoidFn>(api.GameplayTagComponent_ClearTags);
+        s_TagHas = BindOpt<ComponentNativeAPI.Funcs.EntityStrBoolFn>(api.GameplayTagComponent_HasTag);
+        s_TagGetCsv = BindOpt<CoreNativeAPI.Funcs.GetStringFn>(api.GameplayTagComponent_GetTagsCsv);
 
         s_Initialized = true;
     }
@@ -2880,4 +3201,309 @@ public static class ComponentInternalCalls
     internal static void AudioSourceComponent_SetMinDistance(ulong id, float value) { EnsureInitialized(); s_AudioSourceSetMinDistance?.Invoke(id, value); }
     internal static void AudioSourceComponent_GetMaxDistance(ulong id, out float result) { EnsureInitialized(); result = 50.0f; s_AudioSourceGetMaxDistance?.Invoke(id, out result); }
     internal static void AudioSourceComponent_SetMaxDistance(ulong id, float value) { EnsureInitialized(); s_AudioSourceSetMaxDistance?.Invoke(id, value); }
+
+    // M0.2 Spatial Physics Queries
+    internal static unsafe RaycastHit[] Scene_RaycastAll(Mathf.Vector3 origin, Mathf.Vector3 direction, float maxDistance, uint layerMask, int maxHits)
+    {
+        EnsureInitialized();
+        if (s_SceneRaycastAll == null || maxHits <= 0) return Array.Empty<RaycastHit>();
+        var ids = new ulong[maxHits];
+        var pts = new NativeObject.Vector3[maxHits];
+        var nrms = new NativeObject.Vector3[maxHits];
+        var fracs = new float[maxHits];
+        var o = NativeObject.ToNative(origin);
+        var d = NativeObject.ToNative(direction);
+        uint count;
+        fixed (ulong* pIds = ids)
+        fixed (NativeObject.Vector3* pPts = pts)
+        fixed (NativeObject.Vector3* pNrms = nrms)
+        fixed (float* pFracs = fracs)
+            count = s_SceneRaycastAll(ref o, ref d, maxDistance, layerMask, (IntPtr)pIds, (IntPtr)pPts, (IntPtr)pNrms, (IntPtr)pFracs, (uint)maxHits);
+        var hits = new RaycastHit[count];
+        for (int i = 0; i < count; i++)
+            hits[i] = new RaycastHit { Entity = ids[i] != 0 ? new Entity(ids[i]) : null, Point = NativeObject.ToManaged(pts[i]), Normal = NativeObject.ToManaged(nrms[i]) };
+        return hits;
+    }
+
+    internal static ulong Scene_SphereCast(Mathf.Vector3 origin, float radius, Mathf.Vector3 direction, float maxDistance, uint layerMask, out Mathf.Vector3 point, out Mathf.Vector3 normal, out float fraction)
+    {
+        EnsureInitialized();
+        point = Mathf.Vector3.Zero; normal = new Mathf.Vector3(0.0f, 1.0f, 0.0f); fraction = 0f;
+        if (s_SceneSphereCast == null) return 0;
+        var o = NativeObject.ToNative(origin); var d = NativeObject.ToNative(direction);
+        ulong id = s_SceneSphereCast(ref o, radius, ref d, maxDistance, layerMask, out var pt, out var nrm, out fraction);
+        if (id != 0) { point = NativeObject.ToManaged(pt); normal = NativeObject.ToManaged(nrm); }
+        return id;
+    }
+
+    internal static unsafe ulong[] Scene_OverlapSphere(Mathf.Vector3 center, float radius, uint layerMask, int maxHits)
+    {
+        EnsureInitialized();
+        if (s_SceneOverlapSphere == null || maxHits <= 0) return Array.Empty<ulong>();
+        var buf = new ulong[maxHits];
+        var c = NativeObject.ToNative(center);
+        uint count;
+        fixed (ulong* p = buf) count = s_SceneOverlapSphere(ref c, radius, layerMask, (IntPtr)p, (uint)maxHits);
+        var res = new ulong[count]; Array.Copy(buf, res, count); return res;
+    }
+
+    internal static unsafe ulong[] Scene_OverlapBox(Mathf.Vector3 center, Mathf.Vector3 halfExtents, Mathf.Quaternion rotation, uint layerMask, int maxHits)
+    {
+        EnsureInitialized();
+        if (s_SceneOverlapBox == null || maxHits <= 0) return Array.Empty<ulong>();
+        var buf = new ulong[maxHits];
+        var c = NativeObject.ToNative(center); var he = NativeObject.ToNative(halfExtents); var r = NativeObject.ToNative(rotation);
+        uint count;
+        fixed (ulong* p = buf) count = s_SceneOverlapBox(ref c, ref he, ref r, layerMask, (IntPtr)p, (uint)maxHits);
+        var res = new ulong[count]; Array.Copy(buf, res, count); return res;
+    }
+
+    // M0.3 Prefab
+    internal static ulong Entity_InstantiatePrefabByHandle(ulong handle, Mathf.Vector3 pos, Mathf.Quaternion rot)
+    {
+        EnsureInitialized();
+        if (s_InstantiatePrefabByHandle == null) return 0;
+        var p = NativeObject.ToNative(pos); var r = NativeObject.ToNative(rot);
+        return s_InstantiatePrefabByHandle(handle, ref p, ref r);
+    }
+
+    internal static ulong Entity_InstantiatePrefabByPath(string path, Mathf.Vector3 pos, Mathf.Quaternion rot)
+    {
+        EnsureInitialized();
+        if (s_InstantiatePrefabByPath == null) return 0;
+        var p = NativeObject.ToNative(pos); var r = NativeObject.ToNative(rot);
+        IntPtr ptr = NativeObject.StringToUtf8(path);
+        try { return s_InstantiatePrefabByPath(ptr, ref p, ref r); }
+        finally { Marshal.FreeCoTaskMem(ptr); }
+    }
+
+    // M0.2 RB3D Sensor & CC extras
+    internal static void RigidbodyComponent_GetIsSensor(ulong id, out bool result) { EnsureInitialized(); result = false; s_RigidbodyGetIsSensor?.Invoke(id, out result); }
+    internal static void RigidbodyComponent_SetIsSensor(ulong id, bool value) { EnsureInitialized(); s_RigidbodySetIsSensor?.Invoke(id, value); }
+    internal static void CharacterControllerComponent_GetGroundVelocity(ulong id, out Mathf.Vector3 result) { EnsureInitialized(); result = Mathf.Vector3.Zero; if (s_CCGetGroundVelocity != null) { s_CCGetGroundVelocity(id, out var n); result = NativeObject.ToManaged(n); } }
+    internal static void CharacterControllerComponent_GetLayer(ulong id, out uint result) { EnsureInitialized(); result = 3; s_CCGetLayer?.Invoke(id, out result); }
+    internal static void CharacterControllerComponent_SetLayer(ulong id, uint value) { EnsureInitialized(); s_CCSetLayer?.Invoke(id, value); }
+    internal static void CharacterControllerComponent_GetStickToFloorStepDown(ulong id, out float result) { EnsureInitialized(); result = 0.4f; s_CCGetStickToFloor?.Invoke(id, out result); }
+    internal static void CharacterControllerComponent_SetStickToFloorStepDown(ulong id, float value) { EnsureInitialized(); s_CCSetStickToFloor?.Invoke(id, value); }
+
+    // M0.3 NavAgentComponent
+    internal static void NavAgentComponent_SetTarget(ulong id, Mathf.Vector3 target) { EnsureInitialized(); var v = NativeObject.ToNative(target); s_NavAgentSetTarget?.Invoke(id, ref v); }
+    internal static void NavAgentComponent_ClearTarget(ulong id) { EnsureInitialized(); s_NavAgentClearTarget?.Invoke(id); }
+    internal static float NavAgentComponent_GetMaxSpeed(ulong id) { EnsureInitialized(); float r = 4f; s_NavAgentGetMaxSpeed?.Invoke(id, out r); return r; }
+    internal static void NavAgentComponent_SetMaxSpeed(ulong id, float v) { EnsureInitialized(); s_NavAgentSetMaxSpeed?.Invoke(id, v); }
+    internal static float NavAgentComponent_GetRemainingDistance(ulong id) { EnsureInitialized(); float r = 0f; s_NavAgentGetRemainingDistance?.Invoke(id, out r); return r; }
+    internal static bool NavAgentComponent_GetHasTarget(ulong id) { EnsureInitialized(); bool r = false; s_NavAgentGetHasTarget?.Invoke(id, out r); return r; }
+    internal static Mathf.Vector3 NavAgentComponent_GetVelocity(ulong id) { EnsureInitialized(); if (s_NavAgentGetVelocity == null) return Mathf.Vector3.Zero; s_NavAgentGetVelocity(id, out var n); return NativeObject.ToManaged(n); }
+    internal static Mathf.Vector3 NavAgentComponent_GetDesiredVelocity(ulong id) { EnsureInitialized(); if (s_NavAgentGetDesiredVelocity == null) return Mathf.Vector3.Zero; s_NavAgentGetDesiredVelocity(id, out var n); return NativeObject.ToManaged(n); }
+    internal static int NavAgentComponent_GetFacingMode(ulong id) { EnsureInitialized(); int r = 0; s_NavAgentGetFacingMode?.Invoke(id, out r); return r; }
+    internal static void NavAgentComponent_SetFacingMode(ulong id, int v) { EnsureInitialized(); s_NavAgentSetFacingMode?.Invoke(id, v); }
+    internal static Mathf.Vector3 NavAgentComponent_GetFaceTarget(ulong id) { EnsureInitialized(); if (s_NavAgentGetFaceTarget == null) return Mathf.Vector3.Zero; s_NavAgentGetFaceTarget(id, out var n); return NativeObject.ToManaged(n); }
+    internal static void NavAgentComponent_SetFaceTarget(ulong id, Mathf.Vector3 target) { EnsureInitialized(); var v = NativeObject.ToNative(target); s_NavAgentSetFaceTarget?.Invoke(id, ref v); }
+    internal static bool NavAgentComponent_GetWasStuck(ulong id) { EnsureInitialized(); bool r = false; s_NavAgentGetWasStuck?.Invoke(id, out r); return r; }
+
+    // M0.3 BehaviorTreeComponent & Managed BTNode Builder
+    internal static string BehaviorTreeComponent_GetTreeName(ulong id) { EnsureInitialized(); if (s_BTGetTreeName == null) return ""; s_BTGetTreeName(id, out IntPtr p); return NativeObject.Utf8ToString(p) ?? ""; }
+    internal static void BehaviorTreeComponent_SetTreeName(ulong id, string v) { EnsureInitialized(); if (s_BTSetTreeName == null) return; IntPtr p = NativeObject.StringToUtf8(v); try { s_BTSetTreeName(id, p); } finally { Marshal.FreeCoTaskMem(p); } }
+    internal static bool BehaviorTreeComponent_GetEnabled(ulong id) { EnsureInitialized(); bool r = false; s_BTGetEnabled?.Invoke(id, out r); return r; }
+    internal static void BehaviorTreeComponent_SetEnabled(ulong id, bool v) { EnsureInitialized(); s_BTSetEnabled?.Invoke(id, v); }
+    internal static float BehaviorTreeComponent_GetTickInterval(ulong id) { EnsureInitialized(); float r = 0f; s_BTGetTickInterval?.Invoke(id, out r); return r; }
+    internal static void BehaviorTreeComponent_SetTickInterval(ulong id, float v) { EnsureInitialized(); s_BTSetTickInterval?.Invoke(id, v); }
+    internal static float BehaviorTreeComponent_GetSightRange(ulong id) { EnsureInitialized(); float r = 18f; s_BTGetSightRange?.Invoke(id, out r); return r; }
+    internal static void BehaviorTreeComponent_SetSightRange(ulong id, float v) { EnsureInitialized(); s_BTSetSightRange?.Invoke(id, v); }
+    internal static float BehaviorTreeComponent_GetSightHalfAngle(ulong id) { EnsureInitialized(); float r = 55f; s_BTGetSightHalfAngle?.Invoke(id, out r); return r; }
+    internal static void BehaviorTreeComponent_SetSightHalfAngle(ulong id, float v) { EnsureInitialized(); s_BTSetSightHalfAngle?.Invoke(id, v); }
+    internal static float BehaviorTreeComponent_GetHearingRange(ulong id) { EnsureInitialized(); float r = 14f; s_BTGetHearingRange?.Invoke(id, out r); return r; }
+    internal static void BehaviorTreeComponent_SetHearingRange(ulong id, float v) { EnsureInitialized(); s_BTSetHearingRange?.Invoke(id, v); }
+    internal static bool BehaviorTreeComponent_GetCanSeeTarget(ulong id) { EnsureInitialized(); bool r = false; s_BTGetCanSeeTarget?.Invoke(id, out r); return r; }
+    internal static bool BehaviorTreeComponent_GetHasAlert(ulong id) { EnsureInitialized(); bool r = false; s_BTGetHasAlert?.Invoke(id, out r); return r; }
+    internal static bool BehaviorTreeComponent_GetHasHeardSound(ulong id) { EnsureInitialized(); bool r = false; s_BTGetHasHeardSound?.Invoke(id, out r); return r; }
+    internal static Mathf.Vector3 BehaviorTreeComponent_GetLastKnownTargetPos(ulong id) { EnsureInitialized(); if (s_BTGetLastKnownTargetPos == null) return Mathf.Vector3.Zero; s_BTGetLastKnownTargetPos(id, out var n); return NativeObject.ToManaged(n); }
+    internal static Mathf.Vector3 BehaviorTreeComponent_GetLastHeardPos(ulong id) { EnsureInitialized(); if (s_BTGetLastHeardPos == null) return Mathf.Vector3.Zero; s_BTGetLastHeardPos(id, out var n); return NativeObject.ToManaged(n); }
+    internal static ulong BehaviorTreeComponent_GetPerceivedTargetUUID(ulong id) { EnsureInitialized(); ulong r = 0; s_BTGetPerceivedTargetUUID?.Invoke(id, out r); return r; }
+    internal static void BehaviorTreeComponent_NotifySound(ulong id, Mathf.Vector3 pos, float radius) { EnsureInitialized(); var v = NativeObject.ToNative(pos); s_BTNotifySound?.Invoke(id, ref v, radius); }
+    internal static void BehaviorTreeComponent_SetBBBool(ulong id, string key, bool v) { EnsureInitialized(); if (s_BTSetBBBool == null) return; IntPtr k = NativeObject.StringToUtf8(key); try { s_BTSetBBBool(id, k, v); } finally { Marshal.FreeCoTaskMem(k); } }
+    internal static bool BehaviorTreeComponent_GetBBBool(ulong id, string key, bool def) { EnsureInitialized(); if (s_BTGetBBBool == null) return def; IntPtr k = NativeObject.StringToUtf8(key); try { return s_BTGetBBBool(id, k, def); } finally { Marshal.FreeCoTaskMem(k); } }
+    internal static void BehaviorTreeComponent_SetBBInt(ulong id, string key, int v) { EnsureInitialized(); if (s_BTSetBBInt == null) return; IntPtr k = NativeObject.StringToUtf8(key); try { s_BTSetBBInt(id, k, v); } finally { Marshal.FreeCoTaskMem(k); } }
+    internal static int BehaviorTreeComponent_GetBBInt(ulong id, string key, int def) { EnsureInitialized(); if (s_BTGetBBInt == null) return def; IntPtr k = NativeObject.StringToUtf8(key); try { return s_BTGetBBInt(id, k, def); } finally { Marshal.FreeCoTaskMem(k); } }
+    internal static void BehaviorTreeComponent_SetBBFloat(ulong id, string key, float v) { EnsureInitialized(); if (s_BTSetBBFloat == null) return; IntPtr k = NativeObject.StringToUtf8(key); try { s_BTSetBBFloat(id, k, v); } finally { Marshal.FreeCoTaskMem(k); } }
+    internal static float BehaviorTreeComponent_GetBBFloat(ulong id, string key, float def) { EnsureInitialized(); if (s_BTGetBBFloat == null) return def; IntPtr k = NativeObject.StringToUtf8(key); try { return s_BTGetBBFloat(id, k, def); } finally { Marshal.FreeCoTaskMem(k); } }
+    internal static void BehaviorTreeComponent_SetBBVec3(ulong id, string key, Mathf.Vector3 v) { EnsureInitialized(); if (s_BTSetBBVec3 == null) return; var nv = NativeObject.ToNative(v); IntPtr k = NativeObject.StringToUtf8(key); try { s_BTSetBBVec3(id, k, ref nv); } finally { Marshal.FreeCoTaskMem(k); } }
+    internal static Mathf.Vector3 BehaviorTreeComponent_GetBBVec3(ulong id, string key, Mathf.Vector3 def) { EnsureInitialized(); if (s_BTGetBBVec3 == null) return def; var nd = NativeObject.ToNative(def); IntPtr k = NativeObject.StringToUtf8(key); try { s_BTGetBBVec3(id, k, ref nd, out var o); return NativeObject.ToManaged(o); } finally { Marshal.FreeCoTaskMem(k); } }
+    internal static void BehaviorTreeComponent_SetBBString(ulong id, string key, string v) { EnsureInitialized(); if (s_BTSetBBString == null) return; IntPtr k = NativeObject.StringToUtf8(key); IntPtr vp = NativeObject.StringToUtf8(v); try { s_BTSetBBString(id, k, vp); } finally { Marshal.FreeCoTaskMem(k); Marshal.FreeCoTaskMem(vp); } }
+    internal static string BehaviorTreeComponent_GetBBString(ulong id, string key) { EnsureInitialized(); if (s_BTGetBBString == null) return ""; IntPtr k = NativeObject.StringToUtf8(key); try { s_BTGetBBString(id, k, out IntPtr p); return NativeObject.Utf8ToString(p) ?? ""; } finally { Marshal.FreeCoTaskMem(k); } }
+    internal static void BehaviorTreeComponent_SetBBUInt64(ulong id, string key, ulong v) { EnsureInitialized(); if (s_BTSetBBUInt64 == null) return; IntPtr k = NativeObject.StringToUtf8(key); try { s_BTSetBBUInt64(id, k, v); } finally { Marshal.FreeCoTaskMem(k); } }
+    internal static ulong BehaviorTreeComponent_GetBBUInt64(ulong id, string key, ulong def) { EnsureInitialized(); if (s_BTGetBBUInt64 == null) return def; IntPtr k = NativeObject.StringToUtf8(key); try { return s_BTGetBBUInt64(id, k, def); } finally { Marshal.FreeCoTaskMem(k); } }
+    internal static void BehaviorTreeComponent_Reset(ulong id) { EnsureInitialized(); s_BTReset?.Invoke(id); }
+    internal static void BehaviorTreeComponent_SetRootNode(ulong id, ulong nodeHandle) { EnsureInitialized(); s_BTSetRootNode?.Invoke(id, nodeHandle); }
+    internal static void BT_SetManagedNodeCallback(ComponentNativeAPI.Funcs.ManagedBTCallbackFn cb) { EnsureInitialized(); s_BTSetManagedNodeCallback?.Invoke(cb); }
+    internal static unsafe ulong BT_CreateCompositeNode(int kind, string name, ulong[] children)
+    {
+        EnsureInitialized();
+        if (s_BTCreateCompositeNode == null) return 0;
+        IntPtr np = NativeObject.StringToUtf8(name);
+        try
+        {
+            if (children.Length == 0) return s_BTCreateCompositeNode(kind, np, IntPtr.Zero, 0);
+            fixed (ulong* p = children) return s_BTCreateCompositeNode(kind, np, (IntPtr)p, (uint)children.Length);
+        }
+        finally { Marshal.FreeCoTaskMem(np); }
+    }
+    internal static ulong BT_CreateDecoratorNode(int kind, string name, ulong child, float param)
+    {
+        EnsureInitialized();
+        if (s_BTCreateDecoratorNode == null) return 0;
+        IntPtr np = NativeObject.StringToUtf8(name);
+        try { return s_BTCreateDecoratorNode(kind, np, child, param); }
+        finally { Marshal.FreeCoTaskMem(np); }
+    }
+    internal static ulong BT_CreateWaitNode(string name, float duration)
+    {
+        EnsureInitialized();
+        if (s_BTCreateWaitNode == null) return 0;
+        IntPtr np = NativeObject.StringToUtf8(name);
+        try { return s_BTCreateWaitNode(np, duration); }
+        finally { Marshal.FreeCoTaskMem(np); }
+    }
+    internal static ulong BT_CreateLeafNode(int kind, string name, ulong callbackKey)
+    {
+        EnsureInitialized();
+        if (s_BTCreateLeafNode == null) return 0;
+        IntPtr np = NativeObject.StringToUtf8(name);
+        try { return s_BTCreateLeafNode(kind, np, callbackKey); }
+        finally { Marshal.FreeCoTaskMem(np); }
+    }
+
+    // M0.3 RagdollComponent
+    internal static bool RagdollComponent_GetActive(ulong id) { EnsureInitialized(); bool r = false; s_RagdollGetActive?.Invoke(id, out r); return r; }
+    internal static void RagdollComponent_SetActive(ulong id, bool v) { EnsureInitialized(); s_RagdollSetActive?.Invoke(id, v); }
+    internal static float RagdollComponent_GetBlendWeight(ulong id) { EnsureInitialized(); float r = 1f; s_RagdollGetBlendWeight?.Invoke(id, out r); return r; }
+    internal static void RagdollComponent_SetBlendWeight(ulong id, float v) { EnsureInitialized(); s_RagdollSetBlendWeight?.Invoke(id, v); }
+    internal static float RagdollComponent_GetTotalMass(ulong id) { EnsureInitialized(); float r = 70f; s_RagdollGetTotalMass?.Invoke(id, out r); return r; }
+    internal static void RagdollComponent_AddImpulse(ulong id, Mathf.Vector3 imp, int jointIndex) { EnsureInitialized(); var v = NativeObject.ToNative(imp); s_RagdollAddImpulse?.Invoke(id, ref v, jointIndex); }
+    internal static bool RagdollComponent_AddImpulseAtPosition(ulong id, Mathf.Vector3 imp, Mathf.Vector3 pos) { EnsureInitialized(); if (s_RagdollAddImpulseAtPosition == null) return false; var vi = NativeObject.ToNative(imp); var vp = NativeObject.ToNative(pos); return s_RagdollAddImpulseAtPosition(id, ref vi, ref vp); }
+    internal static Mathf.Vector3 RagdollComponent_GetHipsPosition(ulong id) { EnsureInitialized(); if (s_RagdollGetHipsPosition == null) return Mathf.Vector3.Zero; s_RagdollGetHipsPosition(id, out var n); return NativeObject.ToManaged(n); }
+    internal static float RagdollComponent_GetAverageSpeed(ulong id) { EnsureInitialized(); float r = 0f; s_RagdollGetAverageSpeed?.Invoke(id, out r); return r; }
+    internal static bool RagdollComponent_IsSettled(ulong id, float speedThreshold, float settledTime) { EnsureInitialized(); return s_RagdollIsSettled != null && s_RagdollIsSettled(id, speedThreshold, settledTime); }
+    internal static bool RagdollComponent_IsFaceUp(ulong id) { EnsureInitialized(); return s_RagdollIsFaceUp != null && s_RagdollIsFaceUp(id); }
+
+    // M0.3 SkeletalMeshComponent
+    internal static bool SkeletalMeshComponent_PlayMontage(ulong id, string pathOrHandle, float blendIn, float blendOut, float playRate, bool loop)
+    {
+        EnsureInitialized();
+        if (s_SkelPlayMontage == null) return false;
+        IntPtr p = NativeObject.StringToUtf8(pathOrHandle);
+        try { return s_SkelPlayMontage(id, p, blendIn, blendOut, playRate, loop); }
+        finally { Marshal.FreeCoTaskMem(p); }
+    }
+    internal static void SkeletalMeshComponent_StopMontage(ulong id, float blendOut) { EnsureInitialized(); s_SkelStopMontage?.Invoke(id, blendOut); }
+    internal static bool SkeletalMeshComponent_GetFootIKEnabled(ulong id) { EnsureInitialized(); bool r = false; s_SkelGetFootIKEnabled?.Invoke(id, out r); return r; }
+    internal static void SkeletalMeshComponent_SetFootIKEnabled(ulong id, bool v) { EnsureInitialized(); s_SkelSetFootIKEnabled?.Invoke(id, v); }
+    internal static float SkeletalMeshComponent_GetFootIKWeight(ulong id) { EnsureInitialized(); float r = 0f; s_SkelGetFootIKWeight?.Invoke(id, out r); return r; }
+    internal static void SkeletalMeshComponent_SetFootIKWeight(ulong id, float v) { EnsureInitialized(); s_SkelSetFootIKWeight?.Invoke(id, v); }
+    internal static bool SkeletalMeshComponent_GetLookAtEnabled(ulong id) { EnsureInitialized(); bool r = false; s_SkelGetLookAtEnabled?.Invoke(id, out r); return r; }
+    internal static void SkeletalMeshComponent_SetLookAtEnabled(ulong id, bool v) { EnsureInitialized(); s_SkelSetLookAtEnabled?.Invoke(id, v); }
+    internal static float SkeletalMeshComponent_GetLookAtWeight(ulong id) { EnsureInitialized(); float r = 0f; s_SkelGetLookAtWeight?.Invoke(id, out r); return r; }
+    internal static void SkeletalMeshComponent_SetLookAtWeight(ulong id, float v) { EnsureInitialized(); s_SkelSetLookAtWeight?.Invoke(id, v); }
+    internal static Mathf.Vector3 SkeletalMeshComponent_GetLookAtTarget(ulong id) { EnsureInitialized(); if (s_SkelGetLookAtTarget == null) return Mathf.Vector3.Zero; s_SkelGetLookAtTarget(id, out var n); return NativeObject.ToManaged(n); }
+    internal static void SkeletalMeshComponent_SetLookAtTarget(ulong id, Mathf.Vector3 v) { EnsureInitialized(); var nv = NativeObject.ToNative(v); s_SkelSetLookAtTarget?.Invoke(id, ref nv); }
+    internal static bool SkeletalMeshComponent_GetHasRootMotion(ulong id) { EnsureInitialized(); return s_SkelGetHasRootMotion != null && s_SkelGetHasRootMotion(id); }
+    internal static Mathf.Vector3 SkeletalMeshComponent_GetRootMotionDelta(ulong id) { EnsureInitialized(); if (s_SkelGetRootMotionDelta == null) return Mathf.Vector3.Zero; s_SkelGetRootMotionDelta(id, out var n); return NativeObject.ToManaged(n); }
+    internal static bool SkeletalMeshComponent_GetSocketWorldTransform(ulong id, string socketName, out Mathf.Vector3 pos, out Mathf.Quaternion rot)
+    {
+        EnsureInitialized();
+        pos = Mathf.Vector3.Zero; rot = Mathf.Quaternion.Identity;
+        if (s_SkelGetSocketWorldTransform == null) return false;
+        IntPtr p = NativeObject.StringToUtf8(socketName);
+        try
+        {
+            bool ok = s_SkelGetSocketWorldTransform(id, p, out var np, out var nr);
+            if (ok) { pos = NativeObject.ToManaged(np); rot = NativeObject.ToManaged(nr); }
+            return ok;
+        }
+        finally { Marshal.FreeCoTaskMem(p); }
+    }
+
+    // M1.1 Animator Trigger & M1.3 CharacterController Action Feel
+    internal static void AnimatorComponent_SetTrigger(ulong id, string name, float bufferSeconds)
+    {
+        EnsureInitialized();
+        if (s_AnimSetTrigger == null || string.IsNullOrEmpty(name)) return;
+        IntPtr p = NativeObject.StringToUtf8(name);
+        try { s_AnimSetTrigger(id, p, bufferSeconds); }
+        finally { Marshal.FreeCoTaskMem(p); }
+    }
+    internal static void AnimatorComponent_ResetTrigger(ulong id, string name)
+    {
+        EnsureInitialized();
+        if (s_AnimResetTrigger == null || string.IsNullOrEmpty(name)) return;
+        IntPtr p = NativeObject.StringToUtf8(name);
+        try { s_AnimResetTrigger(id, p); }
+        finally { Marshal.FreeCoTaskMem(p); }
+    }
+    internal static int CharacterControllerComponent_GetGroundState(ulong id) { EnsureInitialized(); return s_CCGetGroundState != null ? s_CCGetGroundState(id) : 3; }
+    internal static void CharacterControllerComponent_RequestJump(ulong id, float jumpSpeed) { EnsureInitialized(); s_CCRequestJump?.Invoke(id, jumpSpeed); }
+    internal static bool CharacterControllerComponent_CanJump(ulong id) { EnsureInitialized(); return s_CCCanJump != null && s_CCCanJump(id); }
+    internal static float CharacterControllerComponent_GetCoyoteTime(ulong id) { EnsureInitialized(); float r = 0.12f; s_CCGetCoyoteTime?.Invoke(id, out r); return r; }
+    internal static void CharacterControllerComponent_SetCoyoteTime(ulong id, float v) { EnsureInitialized(); s_CCSetCoyoteTime?.Invoke(id, v); }
+    internal static float CharacterControllerComponent_GetJumpBufferTime(ulong id) { EnsureInitialized(); float r = 0.12f; s_CCGetJumpBufferTime?.Invoke(id, out r); return r; }
+    internal static void CharacterControllerComponent_SetJumpBufferTime(ulong id, float v) { EnsureInitialized(); s_CCSetJumpBufferTime?.Invoke(id, v); }
+    internal static float CharacterControllerComponent_GetAirControlFactor(ulong id) { EnsureInitialized(); float r = 0.45f; s_CCGetAirControlFactor?.Invoke(id, out r); return r; }
+    internal static void CharacterControllerComponent_SetAirControlFactor(ulong id, float v) { EnsureInitialized(); s_CCSetAirControlFactor?.Invoke(id, v); }
+    internal static float CharacterControllerComponent_GetSlopeSlideSpeed(ulong id) { EnsureInitialized(); float r = 3.5f; s_CCGetSlopeSlideSpeed?.Invoke(id, out r); return r; }
+    internal static void CharacterControllerComponent_SetSlopeSlideSpeed(ulong id, float v) { EnsureInitialized(); s_CCSetSlopeSlideSpeed?.Invoke(id, v); }
+    internal static int CharacterControllerComponent_GetRootMotionMode(ulong id) { EnsureInitialized(); return s_CCGetRootMotionMode != null ? s_CCGetRootMotionMode(id) : 2; }
+    internal static void CharacterControllerComponent_SetRootMotionMode(ulong id, int mode) { EnsureInitialized(); s_CCSetRootMotionMode?.Invoke(id, mode); }
+
+    // M2 VirtualCamera, SpringArm, TimeDilation, GameplayTag
+    internal static int VirtualCameraComponent_GetPriority(ulong id) { EnsureInitialized(); return s_VCamGetPriority != null ? s_VCamGetPriority(id) : 0; }
+    internal static void VirtualCameraComponent_SetPriority(ulong id, int v) { EnsureInitialized(); s_VCamSetPriority?.Invoke(id, v); }
+    internal static bool VirtualCameraComponent_GetActive(ulong id) { EnsureInitialized(); return s_VCamGetActive != null && s_VCamGetActive(id); }
+    internal static void VirtualCameraComponent_SetActive(ulong id, bool v) { EnsureInitialized(); s_VCamSetActive?.Invoke(id, v); }
+    internal static int VirtualCameraComponent_GetMode(ulong id) { EnsureInitialized(); return s_VCamGetMode != null ? s_VCamGetMode(id) : 0; }
+    internal static void VirtualCameraComponent_SetMode(ulong id, int v) { EnsureInitialized(); s_VCamSetMode?.Invoke(id, v); }
+    internal static float VirtualCameraComponent_GetFov(ulong id) { EnsureInitialized(); float r = 60f; s_VCamGetFov?.Invoke(id, out r); return r; }
+    internal static void VirtualCameraComponent_SetFov(ulong id, float v) { EnsureInitialized(); s_VCamSetFov?.Invoke(id, v); }
+    internal static float VirtualCameraComponent_GetDynamicFovOffset(ulong id) { EnsureInitialized(); float r = 0f; s_VCamGetDynamicFovOffset?.Invoke(id, out r); return r; }
+    internal static void VirtualCameraComponent_SetDynamicFovOffset(ulong id, float v) { EnsureInitialized(); s_VCamSetDynamicFovOffset?.Invoke(id, v); }
+    internal static float VirtualCameraComponent_GetBlendDuration(ulong id) { EnsureInitialized(); float r = 0.3f; s_VCamGetBlendDuration?.Invoke(id, out r); return r; }
+    internal static void VirtualCameraComponent_SetBlendDuration(ulong id, float v) { EnsureInitialized(); s_VCamSetBlendDuration?.Invoke(id, v); }
+    internal static int VirtualCameraComponent_GetBlendCurve(ulong id) { EnsureInitialized(); return s_VCamGetBlendCurve != null ? s_VCamGetBlendCurve(id) : 1; }
+    internal static void VirtualCameraComponent_SetBlendCurve(ulong id, int v) { EnsureInitialized(); s_VCamSetBlendCurve?.Invoke(id, v); }
+    internal static ulong VirtualCameraComponent_GetFollowTargetUUID(ulong id) { EnsureInitialized(); return s_VCamGetFollowTarget != null ? s_VCamGetFollowTarget(id) : 0UL; }
+    internal static void VirtualCameraComponent_SetFollowTargetUUID(ulong id, ulong v) { EnsureInitialized(); s_VCamSetFollowTarget?.Invoke(id, v); }
+    internal static ulong VirtualCameraComponent_GetLookAtTargetUUID(ulong id) { EnsureInitialized(); return s_VCamGetLookAtTarget != null ? s_VCamGetLookAtTarget(id) : 0UL; }
+    internal static void VirtualCameraComponent_SetLookAtTargetUUID(ulong id, ulong v) { EnsureInitialized(); s_VCamSetLookAtTarget?.Invoke(id, v); }
+    internal static Mathf.Vector3 VirtualCameraComponent_GetFollowOffset(ulong id) { EnsureInitialized(); if (s_VCamGetFollowOffset == null) return new Mathf.Vector3(0f, 1.6f, 0f); s_VCamGetFollowOffset(id, out var n); return NativeObject.ToManaged(n); }
+    internal static void VirtualCameraComponent_SetFollowOffset(ulong id, Mathf.Vector3 v) { EnsureInitialized(); var nv = NativeObject.ToNative(v); s_VCamSetFollowOffset?.Invoke(id, ref nv); }
+    internal static float VirtualCameraComponent_GetYaw(ulong id) { EnsureInitialized(); float r = 0f; s_VCamGetYaw?.Invoke(id, out r); return r; }
+    internal static void VirtualCameraComponent_SetYaw(ulong id, float v) { EnsureInitialized(); s_VCamSetYaw?.Invoke(id, v); }
+    internal static float VirtualCameraComponent_GetPitch(ulong id) { EnsureInitialized(); float r = -15f; s_VCamGetPitch?.Invoke(id, out r); return r; }
+    internal static void VirtualCameraComponent_SetPitch(ulong id, float v) { EnsureInitialized(); s_VCamSetPitch?.Invoke(id, v); }
+    internal static float VirtualCameraComponent_GetDamping(ulong id) { EnsureInitialized(); float r = 10f; s_VCamGetDamping?.Invoke(id, out r); return r; }
+    internal static void VirtualCameraComponent_SetDamping(ulong id, float v) { EnsureInitialized(); s_VCamSetDamping?.Invoke(id, v); }
+
+    internal static float SpringArmComponent_GetTargetArmLength(ulong id) { EnsureInitialized(); float r = 4f; s_SpringGetTargetLen?.Invoke(id, out r); return r; }
+    internal static void SpringArmComponent_SetTargetArmLength(ulong id, float v) { EnsureInitialized(); s_SpringSetTargetLen?.Invoke(id, v); }
+    internal static float SpringArmComponent_GetCurrentArmLength(ulong id) { EnsureInitialized(); float r = 4f; s_SpringGetCurrentLen?.Invoke(id, out r); return r; }
+    internal static float SpringArmComponent_GetProbeRadius(ulong id) { EnsureInitialized(); float r = 0.22f; s_SpringGetProbeRadius?.Invoke(id, out r); return r; }
+    internal static void SpringArmComponent_SetProbeRadius(ulong id, float v) { EnsureInitialized(); s_SpringSetProbeRadius?.Invoke(id, v); }
+    internal static float SpringArmComponent_GetPullInSpeed(ulong id) { EnsureInitialized(); float r = 28f; s_SpringGetPullInSpeed?.Invoke(id, out r); return r; }
+    internal static void SpringArmComponent_SetPullInSpeed(ulong id, float v) { EnsureInitialized(); s_SpringSetPullInSpeed?.Invoke(id, v); }
+    internal static float SpringArmComponent_GetEaseOutSpeed(ulong id) { EnsureInitialized(); float r = 6f; s_SpringGetEaseOutSpeed?.Invoke(id, out r); return r; }
+    internal static void SpringArmComponent_SetEaseOutSpeed(ulong id, float v) { EnsureInitialized(); s_SpringSetEaseOutSpeed?.Invoke(id, v); }
+    internal static float SpringArmComponent_GetMinDitherDistance(ulong id) { EnsureInitialized(); float r = 1.2f; s_SpringGetMinDitherDist?.Invoke(id, out r); return r; }
+    internal static void SpringArmComponent_SetMinDitherDistance(ulong id, float v) { EnsureInitialized(); s_SpringSetMinDitherDist?.Invoke(id, v); }
+    internal static Mathf.Vector3 SpringArmComponent_GetSocketOffset(ulong id) { EnsureInitialized(); if (s_SpringGetSocketOffset == null) return new Mathf.Vector3(0f, 0.2f, 0f); s_SpringGetSocketOffset(id, out var n); return NativeObject.ToManaged(n); }
+    internal static void SpringArmComponent_SetSocketOffset(ulong id, Mathf.Vector3 v) { EnsureInitialized(); var nv = NativeObject.ToNative(v); s_SpringSetSocketOffset?.Invoke(id, ref nv); }
+
+    internal static float TimeDilationComponent_GetLocalTimeScale(ulong id) { EnsureInitialized(); float r = 1f; s_TDGetScale?.Invoke(id, out r); return r; }
+    internal static void TimeDilationComponent_SetLocalTimeScale(ulong id, float v) { EnsureInitialized(); s_TDSetScale?.Invoke(id, v); }
+    internal static int TimeDilationComponent_GetGroup(ulong id) { EnsureInitialized(); return s_TDGetGroup != null ? s_TDGetGroup(id) : 0; }
+    internal static void TimeDilationComponent_SetGroup(ulong id, int v) { EnsureInitialized(); s_TDSetGroup?.Invoke(id, v); }
+
+    internal static void GameplayTagComponent_AddTag(ulong id, string tag) { EnsureInitialized(); if (s_TagAdd == null || string.IsNullOrEmpty(tag)) return; IntPtr p = NativeObject.StringToUtf8(tag); try { s_TagAdd(id, p); } finally { Marshal.FreeCoTaskMem(p); } }
+    internal static void GameplayTagComponent_RemoveTag(ulong id, string tag) { EnsureInitialized(); if (s_TagRemove == null || string.IsNullOrEmpty(tag)) return; IntPtr p = NativeObject.StringToUtf8(tag); try { s_TagRemove(id, p); } finally { Marshal.FreeCoTaskMem(p); } }
+    internal static void GameplayTagComponent_ClearTags(ulong id) { EnsureInitialized(); s_TagClear?.Invoke(id); }
+    internal static bool GameplayTagComponent_HasTag(ulong id, string tag) { EnsureInitialized(); if (s_TagHas == null || string.IsNullOrEmpty(tag)) return false; IntPtr p = NativeObject.StringToUtf8(tag); try { return s_TagHas(id, p); } finally { Marshal.FreeCoTaskMem(p); } }
+    internal static string GameplayTagComponent_GetTagsCsv(ulong id) { EnsureInitialized(); if (s_TagGetCsv == null) return ""; s_TagGetCsv(id, out IntPtr p); return NativeObject.Utf8ToString(p) ?? ""; }
 }

@@ -10,6 +10,8 @@
 
 #include "ignite/audio/fmod_audio.hpp"
 #include "ignite/audio/fmod_sound.hpp"
+#include "ignite/audio/sound_cue.hpp"
+#include "ignite/core/input/enhanced_input.hpp"
 
 #include "ignite/project/project.hpp"
 #include "ignite/serializer/serializer.hpp"
@@ -560,6 +562,9 @@ namespace ignite
     static std::unordered_map<AssetType, std::function<Ref<Asset>(AssetHandle, const AssetMetaData &, AssetManager *)>> s_ImportFunctions =
     {
         { AssetType::Audio, AssetImporter::ImportAudio },
+        { AssetType::SoundCue, AssetImporter::ImportSoundCue },
+        { AssetType::InputAction, AssetImporter::ImportInputAction },
+        { AssetType::InputMappingContext, AssetImporter::ImportInputMappingContext },
         { AssetType::Scene, AssetImporter::ImportScene },
         { AssetType::World, AssetImporter::ImportWorld },
         { AssetType::Prefab, AssetImporter::ImportPrefab },
@@ -1837,6 +1842,45 @@ namespace ignite
             script->SetDirtyFlag(false);
         }
         return script;
+    }
+
+    Ref<SoundCue> AssetImporter::ImportSoundCue(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
+    {
+        (void)assetManager;
+        Ref<SoundCue> cue = SoundCue::Deserialize(metadata.filepath);
+        if (cue)
+        {
+            cue->handle = handle;
+            cue->SetReadyFlag(true);
+            cue->SetDirtyFlag(false);
+        }
+        return cue;
+    }
+
+    Ref<InputAction> AssetImporter::ImportInputAction(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
+    {
+        (void)assetManager;
+        Ref<InputAction> action = InputAction::Deserialize(metadata.filepath);
+        if (action)
+        {
+            action->handle = handle;
+            action->SetReadyFlag(true);
+            action->SetDirtyFlag(false);
+        }
+        return action;
+    }
+
+    Ref<InputMappingContext> AssetImporter::ImportInputMappingContext(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
+    {
+        (void)assetManager;
+        Ref<InputMappingContext> ctx = InputMappingContext::Deserialize(metadata.filepath);
+        if (ctx)
+        {
+            ctx->handle = handle;
+            ctx->SetReadyFlag(true);
+            ctx->SetDirtyFlag(false);
+        }
+        return ctx;
     }
 
     Ref<Scene> AssetImporter::ImportScene(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)

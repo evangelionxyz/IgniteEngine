@@ -29,6 +29,24 @@ namespace ignite
         if (auto *p = GetParam(name)) p->strVal = v;
     }
 
+    void Animator::SetTrigger(const std::string &name, float bufferSeconds)
+    {
+        if (auto *p = GetParam(name); p && p->type == AnimParam::Type::Trigger)
+        {
+            p->triggerPending = true;
+            p->triggerRemainingSec = bufferSeconds;
+        }
+    }
+
+    void Animator::ResetTrigger(const std::string &name)
+    {
+        if (auto *p = GetParam(name); p && p->type == AnimParam::Type::Trigger)
+        {
+            p->triggerPending = false;
+            p->triggerRemainingSec = 0.0f;
+        }
+    }
+
     AnimParam *Animator::GetParam(const std::string &name)
     {
         auto it = params.find(name);

@@ -2973,6 +2973,132 @@ impl InspectorPanel {
                             );
                         }
                     }))
+                    .child(self.float_row(
+                        uuid,
+                        "Stick To Floor",
+                        "ch_stick",
+                        json_f32(comp, "stickToFloorStepDown", 0.4),
+                        0.05,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().component_set_json(
+                                    uuid,
+                                    29,
+                                    &serde_json::json!({ "stickToFloorStepDown": v.max(0.0) }),
+                                );
+                            }
+                        },
+                    ))
+                    .child(self.float_row(
+                        uuid,
+                        "Layer",
+                        "ch_layer",
+                        comp.get("layer").and_then(|v| v.as_u64()).unwrap_or(3) as f32,
+                        1.0,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().component_set_json(
+                                    uuid,
+                                    29,
+                                    &serde_json::json!({ "layer": v.clamp(0.0, 31.0) as u32 }),
+                                );
+                            }
+                        },
+                    ))
+                    .child(self.float_row(
+                        uuid,
+                        "Coyote Time",
+                        "ch_coyote",
+                        json_f32(comp, "coyoteTime", 0.12),
+                        0.01,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().component_set_json(
+                                    uuid,
+                                    29,
+                                    &serde_json::json!({ "coyoteTime": v.max(0.0) }),
+                                );
+                            }
+                        },
+                    ))
+                    .child(self.float_row(
+                        uuid,
+                        "Jump Buffer",
+                        "ch_jbuf",
+                        json_f32(comp, "jumpBufferTime", 0.12),
+                        0.01,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().component_set_json(
+                                    uuid,
+                                    29,
+                                    &serde_json::json!({ "jumpBufferTime": v.max(0.0) }),
+                                );
+                            }
+                        },
+                    ))
+                    .child(self.float_row(
+                        uuid,
+                        "Air Control",
+                        "ch_air",
+                        json_f32(comp, "airControlFactor", 0.45),
+                        0.05,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().component_set_json(
+                                    uuid,
+                                    29,
+                                    &serde_json::json!({ "airControlFactor": v.clamp(0.0, 1.0) }),
+                                );
+                            }
+                        },
+                    ))
+                    .child(self.float_row(
+                        uuid,
+                        "Slope Slide",
+                        "ch_slide",
+                        json_f32(comp, "slopeSlideSpeed", 3.5),
+                        0.1,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().component_set_json(
+                                    uuid,
+                                    29,
+                                    &serde_json::json!({ "slopeSlideSpeed": v.max(0.0) }),
+                                );
+                            }
+                        },
+                    ))
+                    .child(self.float_row(
+                        uuid,
+                        "Root Motion Mode",
+                        "ch_rmmode",
+                        json_i32(comp, "rootMotionMode", 2) as f32,
+                        1.0,
+                        cx,
+                        {
+                            let eng = eng.clone();
+                            move |v| {
+                                eng.borrow().component_set_json(
+                                    uuid,
+                                    29,
+                                    &serde_json::json!({ "rootMotionMode": v.clamp(0.0, 2.0) as i32 }),
+                                );
+                            }
+                        },
+                    ))
                     .into_any_element()
             }
             "AudioSource" => {

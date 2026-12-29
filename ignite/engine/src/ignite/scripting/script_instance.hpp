@@ -32,10 +32,24 @@ namespace ignite
         void InvokeOnFixedUpdate();
         void InvokeOnHotReload();
 
-        // Collision lifecycle callbacks
-        void InvokeOnCollisionEnter(uint64_t otherEntityId);
-        void InvokeOnCollisionStay(uint64_t otherEntityId);
-        void InvokeOnCollisionExit(uint64_t otherEntityId);
+        // Collision & Trigger lifecycle callbacks
+        void InvokeOnCollisionEnter(uint64_t otherEntityId, const glm::vec3 &contactPoint = glm::vec3(0.0f), const glm::vec3 &contactNormal = glm::vec3(0.0f, 1.0f, 0.0f));
+        void InvokeOnCollisionStay(uint64_t otherEntityId, const glm::vec3 &contactPoint = glm::vec3(0.0f), const glm::vec3 &contactNormal = glm::vec3(0.0f, 1.0f, 0.0f));
+        void InvokeOnCollisionExit(uint64_t otherEntityId, const glm::vec3 &contactPoint = glm::vec3(0.0f), const glm::vec3 &contactNormal = glm::vec3(0.0f, 1.0f, 0.0f));
+
+        void InvokeOnTriggerEnter(uint64_t otherEntityId);
+        void InvokeOnTriggerStay(uint64_t otherEntityId);
+        void InvokeOnTriggerExit(uint64_t otherEntityId);
+
+        void InvokeOnTargetSpotted(uint64_t targetEntityId);
+        void InvokeOnTargetLost(uint64_t targetEntityId);
+        void InvokeOnSoundHeard(const glm::vec3 &soundPos, float radius, uint64_t sourceEntityId);
+
+        // Animation notify callbacks (M1.1)
+        void InvokeOnAnimNotify(const std::string &notifyName);
+        void InvokeOnAnimNotifyBegin(const std::string &notifyName);
+        void InvokeOnAnimNotifyTick(const std::string &notifyName, float deltaTime, float normalizedProgress);
+        void InvokeOnAnimNotifyEnd(const std::string &notifyName);
 
         void InvokeOnBodyActivated();
         void InvokeOnBodyDeactivated();
@@ -140,6 +154,19 @@ namespace ignite
         int m_OnCollisionEnterMethodId = 0;
         int m_OnCollisionStayMethodId  = 0;
         int m_OnCollisionExitMethodId  = 0;
+
+        int m_OnTriggerEnterMethodId = 0;
+        int m_OnTriggerStayMethodId  = 0;
+        int m_OnTriggerExitMethodId  = 0;
+
+        int m_OnTargetSpottedMethodId = 0;
+        int m_OnTargetLostMethodId = 0;
+        int m_OnSoundHeardMethodId = 0;
+
+        int m_OnAnimNotifyMethodId = 0;
+        int m_OnAnimNotifyBeginMethodId = 0;
+        int m_OnAnimNotifyTickMethodId = 0;
+        int m_OnAnimNotifyEndMethodId = 0;
 
         int m_OnBodyActivatedMethodId = 0;
         int m_OnBodyDeactivatedMethodId = 0;

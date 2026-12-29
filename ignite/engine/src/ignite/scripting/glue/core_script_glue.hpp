@@ -71,6 +71,77 @@ namespace ignite
         void (*Scene_SetGameplayPaused)(bool paused);
         bool (*Scene_IsGameplayPaused)();
         void (*Scene_ToggleGameplayPause)();
+
+        // M0.3 Scene Time & State
+        float (*Scene_GetTime)();
+        float (*Scene_GetTimeScale)();
+        void (*Scene_SetTimeScale)(float scale);
+        bool (*Scene_IsPlaying)();
+        bool (*Scene_IsSimulating)();
+        bool (*Scene_IsPaused)();
+
+        // M0.3 Debug Draw
+        void (*Debug_DrawLine)(const glm::vec3 *p0, const glm::vec3 *p1, const glm::vec4 *color);
+        void (*Debug_DrawWireSphere)(const glm::vec3 *center, float radius, const glm::vec4 *color, int32_t segments);
+        void (*Debug_DrawWireBox)(const glm::vec3 *center, const glm::vec3 *halfExtents, const glm::quat *rotation, const glm::vec4 *color);
+        void (*Debug_DrawCapsule)(const glm::vec3 *center, float radius, float halfHeight, const glm::vec4 *color, int32_t segments);
+        void (*Debug_DrawTextWorld)(const glm::vec3 *position, const char *text, const glm::vec4 *color, float fontSize);
+
+        // M0.3 ScriptScheduler Timers
+        uint64_t (*Timer_ScheduleAfter)(float delaySeconds, uint64_t ownerEntityId);
+        uint64_t (*Timer_ScheduleEvery)(float intervalSeconds, uint32_t maxRepeats, uint64_t ownerEntityId);
+        uint64_t (*Timer_ScheduleNextFrame)(uint64_t ownerEntityId);
+        bool (*Timer_Cancel)(uint64_t taskId);
+        bool (*Timer_Pause)(uint64_t taskId);
+        bool (*Timer_Resume)(uint64_t taskId);
+        void (*Timer_CancelAllForEntity)(uint64_t ownerEntityId);
+        uint32_t (*Timer_DrainFired)(uint64_t *outTaskIds, uint8_t *outFinishedFlags, uint32_t maxCount);
+
+        // M0.3 AI Global & NavMesh
+        void (*AI_EmitNoiseStimulus)(const glm::vec3 *pos, float radius, uint64_t sourceUUID);
+        bool (*NavMesh_Bake)();
+        uint32_t (*NavMesh_FindPath)(const glm::vec3 *start, const glm::vec3 *goal, glm::vec3 *outPoints, uint32_t maxPoints);
+        bool (*NavMesh_FindRandomPointInRadius)(const glm::vec3 *center, float radius, glm::vec3 *outPoint);
+        bool (*NavMesh_FindCoverPoint)(const glm::vec3 *agentPos, const glm::vec3 *threatPos, float searchRadius, glm::vec3 *outCoverPos);
+        bool (*NavMesh_Raycast2D)(const glm::vec3 *start, const glm::vec3 *end, glm::vec3 *outHitPos);
+        bool (*NavMesh_SampleNearestPoint)(const glm::vec3 *worldPos, float maxRadius, glm::vec3 *outNearest);
+        uint32_t (*NavMesh_AddObstacleAABB)(const glm::vec3 *minBounds, const glm::vec3 *maxBounds);
+        uint32_t (*NavMesh_AddObstacleCircle)(const glm::vec3 *center, float radius);
+        bool (*NavMesh_RemoveObstacle)(uint32_t obstacleId);
+
+        // M1.2 Frame-Edge Input, Gamepad & Enhanced Input
+        bool (*Input_WasKeyPressedThisFrame)(uint32_t keyCode);
+        bool (*Input_WasKeyReleasedThisFrame)(uint32_t keyCode);
+        bool (*Input_WasMouseButtonPressedThisFrame)(uint8_t button);
+        bool (*Input_WasMouseButtonReleasedThisFrame)(uint8_t button);
+        float (*Input_GetMouseWheelDelta)();
+        bool (*Input_IsGamepadButtonPressed)(uint8_t button);
+        float (*Input_GetGamepadAxis)(uint8_t axis);
+        int32_t (*Input_GetActiveDeviceType)();
+        bool (*Input_SetGamepadRumble)(float lowFreq, float highFreq, uint32_t durationMs);
+
+        void (*EnhancedInput_PushContext)(uint64_t contextHandle, int32_t priority);
+        void (*EnhancedInput_PushContextByPath)(const char *pathOrName, int32_t priority);
+        void (*EnhancedInput_PopContext)(uint64_t contextHandle);
+        void (*EnhancedInput_PopContextByName)(const char *contextName);
+        void (*EnhancedInput_ClearContexts)();
+        bool (*EnhancedInput_GetBool)(const char *actionName);
+        float (*EnhancedInput_GetAxis1D)(const char *actionName);
+        void (*EnhancedInput_GetAxis2D)(const char *actionName, glm::vec2 *result);
+        float (*EnhancedInput_GetHoldProgress)(const char *actionName);
+        uint32_t (*EnhancedInput_DrainEvents)(const char **outNames, uint8_t *outEventTypes, glm::vec2 *outValues, float *outElapsed, float *outHoldProgress, uint32_t maxCount);
+        void (*EnhancedInput_BeginRebind)(const char *actionName, uint32_t bindingIndex);
+        void (*EnhancedInput_CancelRebind)();
+
+        // M2 Camera Manager & Time / Hit-Stop
+        void (*Camera_AddTrauma)(float amount, float decay);
+        void (*Camera_AddImpulse)(const glm::vec3 *dir, float strength);
+        uint64_t (*Camera_GetActiveVirtualCamera)();
+        void (*Camera_SetActiveVirtualCamera)(uint64_t entityID, int32_t priority);
+        float (*Scene_GetRawDeltaTime)();
+        float (*Scene_GetEffectiveDeltaTime)();
+        bool (*Scene_IsHitStopActive)();
+        void (*Scene_TriggerHitStop)(float durationSec, float scale, uint32_t groupMask, const uint64_t *entityIds, uint32_t entityCount);
     };
 
     class CoreScriptGlue

@@ -7,24 +7,24 @@
 
 namespace ignite::physics
 {
-	class IGN_PHYSICS_API PhysicsJoint
-	{
-	public:
-		virtual ~PhysicsJoint() = default;
+    class IGN_PHYSICS_API PhysicsJoint
+    {
+    public:
+        virtual ~PhysicsJoint() = default;
 
-		virtual void DestroyJoint() = 0;
+        virtual void DestroyJoint() = 0;
 
-		virtual JointType GetJointType() const = 0;
+        virtual JointType GetJointType() const = 0;
 
-		virtual void SetEnabled(bool enabled) = 0;
-		virtual bool IsEnabled() const = 0;
-		virtual bool IsBroken() const = 0;
+        virtual void SetEnabled(bool enabled) = 0;
+        virtual bool IsEnabled() const = 0;
+        virtual bool IsBroken() const = 0;
 
-		virtual void UpdateFromDesc(const JointDesc &desc) = 0;
-		virtual bool CheckBreakCondition(float deltaTime) = 0;
+        virtual void UpdateFromDesc(const JointDesc &desc) = 0;
+        virtual bool CheckBreakCondition(float deltaTime) = 0;
 
-		virtual uint64_t GetUserData() const = 0;
-	};
+        virtual uint64_t GetUserData() const = 0;
+    };
 }
 
 #endif

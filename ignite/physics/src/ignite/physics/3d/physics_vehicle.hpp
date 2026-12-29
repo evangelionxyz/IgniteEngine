@@ -8,18 +8,18 @@
 
 namespace ignite::physics
 {
-	class IGN_PHYSICS_API PhysicsVehicle
-	{
-	public:
-		virtual ~PhysicsVehicle() = default;
+    class IGN_PHYSICS_API PhysicsVehicle
+    {
+    public:
+        virtual ~PhysicsVehicle() = default;
 
-		virtual void SetInput(const VehicleInput &input) = 0;
-		virtual std::vector<VehicleWheelState> GetWheelStates() const = 0;
-		virtual float GetSpeedKmh() const = 0;
-		virtual float GetEngineRPM() const = 0;
-		virtual int GetCurrentGear() const = 0;
-		virtual void DestroyVehicle() = 0;
-	};
+        virtual void SetInput(const VehicleInput &input) = 0;
+        virtual std::vector<VehicleWheelState> GetWheelStates() const = 0;
+        virtual float GetSpeedKmh() const = 0;
+        virtual float GetEngineRPM() const = 0;
+        virtual int GetCurrentGear() const = 0;
+        virtual void DestroyVehicle() = 0;
+    };
 }
 
 #endif

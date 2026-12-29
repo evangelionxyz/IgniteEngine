@@ -5,14 +5,14 @@
 
 namespace ignite::physics
 {
-	Scope<Physics3D> Physics3D::Create(Physics3DType type)
-	{
-		switch (type)
-		{
-		case Physics3DType::Jolt:
-			return CreateScope<JoltPhysics>();
-		default:
-			return nullptr;
-		}
-	}
+    Scope<Physics3D> Physics3D::Create(Physics3DType type)
+    {
+        switch (type)
+        {
+        case Physics3DType::Jolt:
+            return CreateScope<JoltPhysics>();
+        default:
+            return nullptr;
+        }
+    }
 }

@@ -15,6 +15,8 @@
 #include "ignite/scripting/script_scheduler.hpp"
 #include "ignite/ai/nav_crowd.hpp"
 #include "ignite/asset/asset.hpp"
+#include "camera_manager.hpp"
+#include "component.hpp"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -123,7 +125,7 @@ namespace ignite
         void SyncPostPhysicsTransforms();
 
         void OnUpdateRuntimeSimulate(float deltaTime);
-        void OnFixedUpdateRuntimeSimulate() const;
+        void OnFixedUpdateRuntimeSimulate(bool forceStep = false) const;
 
         void OnUpdateEdit(float deltaTime);
         void OnFixedUpdateEdit();
@@ -166,7 +168,8 @@ namespace ignite
 		inline bool IsStopped() const { return m_State == ESceneState::Stop; }
         inline bool IsSimulating() const { return m_State == ESceneState::Simulate; }
 		inline bool IsPlaying() const { return m_State == ESceneState::Play; }
-        inline bool IsRunning() const { return m_State == ESceneState::Play || m_State == ESceneState::Simulate || m_State == ESceneState::Play; }
+        inline bool IsRunning() const { return m_State == ESceneState::Play || m_State == ESceneState::Simulate || m_State == ESceneState::Paused; }
+        inline bool HasPendingStepFrame() const { return m_StepFrame > 0; }
 
         static Ref<Scene> Create(Project *project);
 
@@ -180,6 +183,15 @@ namespace ignite
         NavCrowd &GetNavCrowd() { return m_NavCrowd; }
         bool BakeNavMesh(Entity navMeshEntity);
         void UpdateGameplaySystems(float deltaTime);
+        void EmitNoiseStimulus(const glm::vec3 &pos, float radius, uint64_t sourceUUID = 0);
+
+        struct FiredScriptTimer
+        {
+            ScheduledTaskId id = 0;
+            bool finished = true;
+        };
+        void QueueFiredScriptTimer(ScheduledTaskId id, bool finished);
+        uint32_t DrainFiredScriptTimers(uint64_t *outIds, uint8_t *outFinishedFlags, uint32_t maxCount);
 
         void CreatePhysics2DBody(Entity entity) const;
         void DestroyPhysics2DBody(Entity entity) const;
@@ -198,8 +210,18 @@ namespace ignite
         float timeInSeconds = 0.0f;
         bool showDebugEntityNames = false;
 
-        void SetTimeScale(float scale) { m_TimeScale = std::clamp(scale, 0.05f, 4.0f); }
+        void SetTimeScale(float scale) { m_TimeScale = std::clamp(scale, 0.0f, 4.0f); }
         float GetTimeScale() const { return m_TimeScale; }
+
+        CameraManager &GetCameraManager() { return m_CameraManager; }
+        const CameraManager &GetCameraManager() const { return m_CameraManager; }
+
+        void TriggerHitStop(float durationSec, float scale = 0.0f, uint32_t groupMask = kAllCombatTimeMask, std::vector<UUID> entityFilter = {});
+        bool IsHitStopActive() const { return m_HitStopRemaining > 0.0f; }
+        float GetRawDeltaTime() const { return m_RawDeltaTime; }
+        float GetEffectiveDeltaTime() const { return m_EffectiveDeltaTime; }
+        float GetTimeGroupScale(TimeGroup group) const;
+        float GetEffectiveEntityDeltaTime(Entity entity, float rawDt) const;
 
         void AddDebugTextWorld(const DebugTextWorldItem &item) { m_DebugWorldTexts.push_back(item); }
         void AddDebugTextScreen(const DebugTextScreenItem &item) { m_DebugScreenTexts.push_back(item); }
@@ -249,9 +271,17 @@ namespace ignite
         std::vector<DebugLineItem> m_DebugLines;
 
         ScriptScheduler m_ScriptScheduler;
+        std::vector<FiredScriptTimer> m_FiredScriptTimers;
         NavCrowd m_NavCrowd;
         bool m_GameplayPaused = false;
         float m_TimeScale = 1.0f;
+        CameraManager m_CameraManager;
+        float m_RawDeltaTime = 0.0f;
+        float m_EffectiveDeltaTime = 0.0f;
+        float m_HitStopRemaining = 0.0f;
+        float m_HitStopScale = 0.0f;
+        uint32_t m_HitStopGroupMask = kAllCombatTimeMask;
+        std::vector<UUID> m_HitStopEntityFilter;
 
         friend class SceneManager;
     };

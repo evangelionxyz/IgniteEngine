@@ -7,6 +7,7 @@ pub mod animator_editor;
 pub mod batch_asset_editor;
 pub mod blend_space_editor;
 pub mod helpers;
+pub mod input_editors;
 pub mod material_editor;
 pub mod mesh_editors;
 pub mod preview_3d;
@@ -562,6 +563,20 @@ impl AssetEditorPanel {
             }
             "CSharpScript" | "LuaScript" => {
                 render_script_asset_editor(handle, data, asset_type, part, scroll)
+            }
+            "InputAction" => crate::panels::asset_editors::input_editors::render_input_action_editor(
+                handle,
+                data,
+                &self.engine,
+                scroll,
+            ),
+            "InputMappingContext" => {
+                crate::panels::asset_editors::input_editors::render_input_mapping_context_editor(
+                    handle,
+                    data,
+                    &self.engine,
+                    scroll,
+                )
             }
             "SpriteSheet" => render_sprite_sheet_editor(
                 handle,

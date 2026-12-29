@@ -118,6 +118,8 @@ namespace ignite
 
         Project *project = nullptr;
         Scene *scene = nullptr;
+        int timerPumpMethodId = 0;
+        int enhancedInputPumpMethodId = 0;
 
         std::recursive_mutex loadMutex;
         std::thread::id mainThreadId = std::this_thread::get_id();
@@ -297,6 +299,9 @@ namespace ignite
             return false;
         }
 
+        scriptEngineData->timerPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.Timer", "Internal_Pump");
+        scriptEngineData->enhancedInputPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.EnhancedInput", "Internal_Pump");
+
 #ifndef IGN_PLATFORM_ANDROID
         // Create App Assembly File-watcher
         LOG_WARN("[Script Engine] Watching App Assembly '{}'", filepath.string());
@@ -374,6 +379,9 @@ namespace ignite
             LOG_ASSERT(false, "[Script Engine] Failed to re-initialize COMPONENT internal calls bridge after reload");
             return false;
         }
+
+        scriptEngineData->timerPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.Timer", "Internal_Pump");
+        scriptEngineData->enhancedInputPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.EnhancedInput", "Internal_Pump");
 
         // Reload app assembly (MochiSharp handles unloading through collectible context)
         EnsureAppAssembly();
@@ -551,6 +559,26 @@ namespace ignite
     void ScriptEngine::SetSceneContext(Scene *scene)
     {
         scriptEngineData->scene = scene;
+    }
+
+    void ScriptEngine::PumpTimers()
+    {
+        if (!scriptEngineData || !scriptEngineData->scriptHost || !scriptEngineData->scene)
+            return;
+        if (scriptEngineData->timerPumpMethodId == 0)
+            scriptEngineData->timerPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.Timer", "Internal_Pump");
+        if (scriptEngineData->timerPumpMethodId != 0)
+            scriptEngineData->scriptHost->Invoke(scriptEngineData->timerPumpMethodId, nullptr, 0, nullptr);
+    }
+
+    void ScriptEngine::PumpEnhancedInput()
+    {
+        if (!scriptEngineData || !scriptEngineData->scriptHost || !scriptEngineData->scene)
+            return;
+        if (scriptEngineData->enhancedInputPumpMethodId == 0)
+            scriptEngineData->enhancedInputPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.EnhancedInput", "Internal_Pump");
+        if (scriptEngineData->enhancedInputPumpMethodId != 0)
+            scriptEngineData->scriptHost->Invoke(scriptEngineData->enhancedInputPumpMethodId, nullptr, 0, nullptr);
     }
 
     void ScriptEngine::ClearSceneContext()

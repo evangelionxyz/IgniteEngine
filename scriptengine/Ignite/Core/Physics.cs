@@ -22,9 +22,21 @@ public class Collision
 {
     /// <summary>The other entity involved in the collision.</summary>
     public Entity Other { get; }
+    public Mathf.Vector3 ContactPoint { get; }
+    public Mathf.Vector3 ContactNormal { get; }
+
     internal Collision(Entity other)
     {
         Other = other;
+        ContactPoint = Mathf.Vector3.Zero;
+        ContactNormal = new Mathf.Vector3(0.0f, 1.0f, 0.0f);
+    }
+
+    internal Collision(Entity other, Mathf.Vector3 contactPoint, Mathf.Vector3 contactNormal)
+    {
+        Other = other;
+        ContactPoint = contactPoint;
+        ContactNormal = contactNormal;
     }
 }
 
@@ -97,5 +109,38 @@ public static class Physics
             ray.Origin, ray.Direction, maxDistance, layerMask,
             out _, out _);
         return entityID != 0 ? new Entity(entityID) : null;
+    }
+
+    public static RaycastHit[] RaycastAll(Ray ray, float maxDistance = 1000f, uint layerMask = 0xFFFFFFFF, int maxHits = 32)
+    {
+        return ComponentInternalCalls.Scene_RaycastAll(ray.Origin, ray.Direction, maxDistance, layerMask, maxHits);
+    }
+
+    public static bool SphereCast(Mathf.Vector3 origin, float radius, Mathf.Vector3 direction, float maxDistance, out RaycastHit hit, uint layerMask = 0xFFFFFFFF)
+    {
+        ulong entityID = ComponentInternalCalls.Scene_SphereCast(origin, radius, direction, maxDistance, layerMask, out var pt, out var normal, out _);
+        if (entityID == 0)
+        {
+            hit = default;
+            return false;
+        }
+        hit = new RaycastHit { Entity = new Entity(entityID), Point = pt, Normal = normal };
+        return true;
+    }
+
+    public static Entity[] OverlapSphere(Mathf.Vector3 center, float radius, uint layerMask = 0xFFFFFFFF, int maxHits = 64)
+    {
+        ulong[] ids = ComponentInternalCalls.Scene_OverlapSphere(center, radius, layerMask, maxHits);
+        var result = new Entity[ids.Length];
+        for (int i = 0; i < ids.Length; i++) result[i] = new Entity(ids[i]);
+        return result;
+    }
+
+    public static Entity[] OverlapBox(Mathf.Vector3 center, Mathf.Vector3 halfExtents, Mathf.Quaternion rotation, uint layerMask = 0xFFFFFFFF, int maxHits = 64)
+    {
+        ulong[] ids = ComponentInternalCalls.Scene_OverlapBox(center, halfExtents, rotation, layerMask, maxHits);
+        var result = new Entity[ids.Length];
+        for (int i = 0; i < ids.Length; i++) result[i] = new Entity(ids[i]);
+        return result;
     }
 }

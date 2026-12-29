@@ -1925,6 +1925,29 @@ namespace ignite
                 AppendString(buffer, channel.jointName, nameSize);
             }
 
+            // Optional trailing notify-extension chunk (v3): bone-attached audio fields + AnimNotifyState ranges.
+            constexpr uint32_t kNotifyExtMagic = 0x5845544E; // "NTEX"
+            AppendRaw(buffer, kNotifyExtMagic);
+            const uint32_t extEventCount = static_cast<uint32_t>(anim->timelineEvents.size());
+            AppendRaw(buffer, extEventCount);
+            for (const AnimationTimelineEvent &event : anim->timelineEvents)
+            {
+                uint32_t sockSize = 0;
+                AppendString(buffer, event.socketOrBoneName, sockSize);
+                AppendRaw(buffer, event.volumeMultiplier);
+                AppendRaw(buffer, event.pitchVariance);
+                AppendRaw(buffer, event.surfaceLookup);
+            }
+            const uint32_t notifyStateCount = static_cast<uint32_t>(anim->notifyStates.size());
+            AppendRaw(buffer, notifyStateCount);
+            for (const auto &[nsName, ns] : anim->notifyStates)
+            {
+                uint32_t nsSize = 0;
+                AppendString(buffer, nsName, nsSize);
+                AppendRaw(buffer, ns.startTime);
+                AppendRaw(buffer, ns.endTime);
+            }
+
             // Write to file
             std::ofstream of(filepath, std::ios::binary);
             of.write(reinterpret_cast<const char *>(buffer.data()), buffer.size());
@@ -2095,6 +2118,49 @@ namespace ignite
                         {
                             it->second.jointName = std::move(jName);
                         }
+                    }
+                }
+            }
+
+            // Optional trailing notify-extension chunk (v3).
+            constexpr uint32_t kNotifyExtMagic = 0x5845544E; // "NTEX"
+            uint32_t notifyExtMagic = 0;
+            if (ReadRaw(inFile, &notifyExtMagic) && notifyExtMagic == kNotifyExtMagic)
+            {
+                uint32_t extEventCount = 0;
+                if (ReadRaw(inFile, &extEventCount) && extEventCount <= 65536)
+                {
+                    for (uint32_t i = 0; i < extEventCount; ++i)
+                    {
+                        uint32_t sockSize = 0;
+                        if (!ReadRaw(inFile, &sockSize) || sockSize > 4096) break;
+                        std::string sock = ReadString(inFile, sockSize);
+                        float vol = 1.0f, pitchVar = 0.0f;
+                        bool surf = false;
+                        if (!ReadRaw(inFile, &vol) || !ReadRaw(inFile, &pitchVar) || !ReadRaw(inFile, &surf))
+                            break;
+                        if (i < anim->timelineEvents.size())
+                        {
+                            anim->timelineEvents[i].socketOrBoneName = std::move(sock);
+                            anim->timelineEvents[i].volumeMultiplier = vol;
+                            anim->timelineEvents[i].pitchVariance = pitchVar;
+                            anim->timelineEvents[i].surfaceLookup = surf;
+                        }
+                    }
+                }
+                uint32_t notifyStateCount = 0;
+                if (ReadRaw(inFile, &notifyStateCount) && notifyStateCount <= 65536)
+                {
+                    for (uint32_t i = 0; i < notifyStateCount; ++i)
+                    {
+                        uint32_t nsSize = 0;
+                        if (!ReadRaw(inFile, &nsSize) || nsSize > 4096) break;
+                        std::string nsName = ReadString(inFile, nsSize);
+                        float startT = 0.0f, endT = 0.0f;
+                        if (!ReadRaw(inFile, &startT) || !ReadRaw(inFile, &endT))
+                            break;
+                        if (!nsName.empty())
+                            anim->notifyStates[nsName] = AnimNotif(std::clamp(startT, 0.0f, 1.0f), std::clamp(endT, 0.0f, 1.0f));
                     }
                 }
             }

@@ -319,6 +319,7 @@ TEST(CharacterController, ChildAndGrandchildTransformsStayInSyncDuringMovement)
     ASSERT_NE(character, nullptr);
 
     constexpr float deltaTime = 1.0f / 60.0f;
+    cc.airControlFactor = 1.0f;
     cc.desiredVelocity = glm::vec3(12.0f, 0.0f, -6.0f);
 
     for (int i = 0; i < 15; ++i)

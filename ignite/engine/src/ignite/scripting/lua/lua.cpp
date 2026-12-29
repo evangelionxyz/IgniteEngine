@@ -625,23 +625,11 @@ namespace ignite::lua
         {
             auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
             const glm::vec3 disp = ReadVector(state, 2);
-            const float dt = static_cast<float>(luaL_optnumber(state, 3, 1.0 / 60.0));
             Entity entity = ResolveEntity(ref->scene, ref->id);
             if (entity && entity.HasComponent<CharacterControllerComponent>())
             {
                 auto &cc = entity.GetComponent<CharacterControllerComponent>();
-                if (auto actor = cc.character.lock())
-                {
-                    actor->Move(disp, dt);
-                    if (entity.HasComponent<TransformComponent>())
-                    {
-                        auto &tc = entity.GetComponent<TransformComponent>();
-                        tc.local.translation = actor->GetPosition();
-                        tc.local.rotation = actor->GetRotation();
-                        tc.dirty = true;
-                        SyncEntityWorldTransform(entity);
-                    }
-                }
+                cc.desiredVelocity = disp;
             }
             return 0;
         }
@@ -693,6 +681,16 @@ namespace ignite::lua
             return 0;
         }
 
+        int CharacterRequestJump(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const float jumpSpeed = static_cast<float>(luaL_checknumber(state, 2));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<CharacterControllerComponent>())
+                entity.GetComponent<CharacterControllerComponent>().RequestJump(jumpSpeed);
+            return 0;
+        }
+
         // SkeletalMesh / Animator methods
         void EnsureSkeletalRuntimeParam(SkeletalMeshComponent &c, const char *name, AnimParam::Type type)
         {
@@ -733,6 +731,43 @@ namespace ignite::lua
                 auto &c = entity.GetComponent<SkeletalMeshComponent>();
                 EnsureSkeletalRuntimeParam(c, name, AnimParam::Type::Bool);
                 c.runtimeParams[name].boolVal = val;
+            }
+            return 0;
+        }
+
+        int SkeletalSetTrigger(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const char *name = luaL_checkstring(state, 2);
+            const float bufferSec = static_cast<float>(luaL_optnumber(state, 3, 0.12));
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<SkeletalMeshComponent>())
+            {
+                auto &c = entity.GetComponent<SkeletalMeshComponent>();
+                EnsureSkeletalRuntimeParam(c, name, AnimParam::Type::Trigger);
+                c.runtimeParams[name].triggerPending = true;
+                c.runtimeParams[name].triggerRemainingSec = bufferSec;
+                if (c.runtimeAnimatorInstance)
+                    c.runtimeAnimatorInstance->SetTrigger(name, bufferSec);
+            }
+            return 0;
+        }
+
+        int SkeletalResetTrigger(lua_State *state)
+        {
+            auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
+            const char *name = luaL_checkstring(state, 2);
+            Entity entity = ResolveEntity(ref->scene, ref->id);
+            if (entity && entity.HasComponent<SkeletalMeshComponent>())
+            {
+                auto &c = entity.GetComponent<SkeletalMeshComponent>();
+                if (auto *p = Animator::FindAnimParam(c.runtimeParams, name); p && p->type == AnimParam::Type::Trigger)
+                {
+                    p->triggerPending = false;
+                    p->triggerRemainingSec = 0.0f;
+                }
+                if (c.runtimeAnimatorInstance)
+                    c.runtimeAnimatorInstance->ResetTrigger(name);
             }
             return 0;
         }
@@ -1332,6 +1367,244 @@ namespace ignite::lua
             return 1;
         }
 
+        int LuaBTParallel(lua_State *state)
+        {
+            const std::string name = luaL_checkstring(state, 1);
+            auto node = CreateRef<BTParallel>(name, 1);
+            if (lua_istable(state, 2))
+            {
+                const int len = static_cast<int>(lua_rawlen(state, 2));
+                for (int i = 1; i <= len; ++i)
+                {
+                    lua_rawgeti(state, 2, i);
+                    if (auto *ud = static_cast<BTNodeUserdata *>(luaL_testudata(state, -1, kBTNodeMetatable)))
+                        if (ud->node) node->AddChild(ud->node);
+                    lua_pop(state, 1);
+                }
+            }
+            PushBTNode(state, node);
+            return 1;
+        }
+
+        int LuaBTInverter(lua_State *state)
+        {
+            const std::string name = luaL_checkstring(state, 1);
+            auto *ud = static_cast<BTNodeUserdata *>(luaL_checkudata(state, 2, kBTNodeMetatable));
+            PushBTNode(state, CreateRef<BTInverter>(ud->node, name));
+            return 1;
+        }
+
+        int LuaBTRepeater(lua_State *state)
+        {
+            const std::string name = luaL_checkstring(state, 1);
+            auto *ud = static_cast<BTNodeUserdata *>(luaL_checkudata(state, 2, kBTNodeMetatable));
+            const uint32_t maxCount = static_cast<uint32_t>(std::max<lua_Integer>(0, luaL_optinteger(state, 3, 0)));
+            PushBTNode(state, CreateRef<BTRepeater>(ud->node, maxCount, name));
+            return 1;
+        }
+
+        int LuaBTCooldown(lua_State *state)
+        {
+            const std::string name = luaL_checkstring(state, 1);
+            auto *ud = static_cast<BTNodeUserdata *>(luaL_checkudata(state, 2, kBTNodeMetatable));
+            const float secs = static_cast<float>(luaL_optnumber(state, 3, 1.0));
+            PushBTNode(state, CreateRef<BTCooldown>(ud->node, secs, name));
+            return 1;
+        }
+
+        int LuaNavMeshSampleNearestPoint(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene || !scene->registry) { lua_pushnil(state); return 1; }
+            const glm::vec3 worldPos = ReadVector(state, 1);
+            const float maxRadius = static_cast<float>(luaL_optnumber(state, 2, 10.0));
+            for (entt::entity e : scene->registry->view<NavMeshComponent>())
+            {
+                auto &nmc = scene->registry->get<NavMeshComponent>(e);
+                glm::vec3 nearest(0.0f);
+                if (nmc.navMesh && nmc.navMesh->SampleNearestPoint(worldPos, nearest, maxRadius))
+                {
+                    PushVector(state, nearest);
+                    return 1;
+                }
+            }
+            lua_pushnil(state);
+            return 1;
+        }
+
+        int LuaAIEmitNoiseStimulus(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) return 0;
+            const glm::vec3 pos = ReadVector(state, 1);
+            const float radius = static_cast<float>(luaL_optnumber(state, 2, 15.0));
+            uint64_t sourceId = 0;
+            if (auto *eref = static_cast<EntityRef *>(luaL_testudata(state, 3, kEntityMetatable)))
+                sourceId = static_cast<uint64_t>(eref->id);
+            else if (lua_isinteger(state, 3))
+                sourceId = static_cast<uint64_t>(lua_tointeger(state, 3));
+            scene->EmitNoiseStimulus(pos, radius, sourceId);
+            return 0;
+        }
+
+        int LuaTimerAfter(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) { lua_pushinteger(state, 0); return 1; }
+            const float delay = static_cast<float>(luaL_checknumber(state, 1));
+            luaL_checktype(state, 2, LUA_TFUNCTION);
+            uint64_t ownerId = 0;
+            if (auto *eref = static_cast<EntityRef *>(luaL_testudata(state, 3, kEntityMetatable)))
+                ownerId = static_cast<uint64_t>(eref->id);
+            lua_pushvalue(state, 2);
+            auto cb = std::make_shared<LuaCallbackRef>();
+            cb->L = state;
+            cb->ref = luaL_ref(state, LUA_REGISTRYINDEX);
+            const ScheduledTaskId id = scene->GetScriptScheduler().ScheduleAfter(delay, [cb]()
+            {
+                if (!cb->L || cb->ref == LUA_NOREF) return;
+                lua_rawgeti(cb->L, LUA_REGISTRYINDEX, cb->ref);
+                if (lua_pcall(cb->L, 0, 0, 0) != LUA_OK)
+                {
+                    LOG_ERROR("[Lua Timer.After] {}", lua_tostring(cb->L, -1));
+                    lua_pop(cb->L, 1);
+                }
+            }, ownerId);
+            lua_pushinteger(state, static_cast<lua_Integer>(id));
+            return 1;
+        }
+
+        int LuaTimerEvery(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) { lua_pushinteger(state, 0); return 1; }
+            const float interval = static_cast<float>(luaL_checknumber(state, 1));
+            luaL_checktype(state, 2, LUA_TFUNCTION);
+            const uint32_t maxRepeats = static_cast<uint32_t>(std::max<lua_Integer>(0, luaL_optinteger(state, 3, 0)));
+            uint64_t ownerId = 0;
+            if (auto *eref = static_cast<EntityRef *>(luaL_testudata(state, 4, kEntityMetatable)))
+                ownerId = static_cast<uint64_t>(eref->id);
+            lua_pushvalue(state, 2);
+            auto cb = std::make_shared<LuaCallbackRef>();
+            cb->L = state;
+            cb->ref = luaL_ref(state, LUA_REGISTRYINDEX);
+            const ScheduledTaskId id = scene->GetScriptScheduler().ScheduleEvery(interval, [cb]()
+            {
+                if (!cb->L || cb->ref == LUA_NOREF) return;
+                lua_rawgeti(cb->L, LUA_REGISTRYINDEX, cb->ref);
+                if (lua_pcall(cb->L, 0, 0, 0) != LUA_OK)
+                {
+                    LOG_ERROR("[Lua Timer.Every] {}", lua_tostring(cb->L, -1));
+                    lua_pop(cb->L, 1);
+                }
+            }, maxRepeats, ownerId);
+            lua_pushinteger(state, static_cast<lua_Integer>(id));
+            return 1;
+        }
+
+        int LuaTimerNextFrame(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) { lua_pushinteger(state, 0); return 1; }
+            luaL_checktype(state, 1, LUA_TFUNCTION);
+            uint64_t ownerId = 0;
+            if (auto *eref = static_cast<EntityRef *>(luaL_testudata(state, 2, kEntityMetatable)))
+                ownerId = static_cast<uint64_t>(eref->id);
+            lua_pushvalue(state, 1);
+            auto cb = std::make_shared<LuaCallbackRef>();
+            cb->L = state;
+            cb->ref = luaL_ref(state, LUA_REGISTRYINDEX);
+            const ScheduledTaskId id = scene->GetScriptScheduler().ScheduleNextFrame([cb]()
+            {
+                if (!cb->L || cb->ref == LUA_NOREF) return;
+                lua_rawgeti(cb->L, LUA_REGISTRYINDEX, cb->ref);
+                if (lua_pcall(cb->L, 0, 0, 0) != LUA_OK)
+                {
+                    LOG_ERROR("[Lua Timer.NextFrame] {}", lua_tostring(cb->L, -1));
+                    lua_pop(cb->L, 1);
+                }
+            }, ownerId);
+            lua_pushinteger(state, static_cast<lua_Integer>(id));
+            return 1;
+        }
+
+        int LuaTimerCancel(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            const ScheduledTaskId id = static_cast<ScheduledTaskId>(luaL_checkinteger(state, 1));
+            lua_pushboolean(state, scene && scene->GetScriptScheduler().Cancel(id));
+            return 1;
+        }
+
+        int LuaTimerPause(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            const ScheduledTaskId id = static_cast<ScheduledTaskId>(luaL_checkinteger(state, 1));
+            lua_pushboolean(state, scene && scene->GetScriptScheduler().Pause(id));
+            return 1;
+        }
+
+        int LuaTimerResume(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            const ScheduledTaskId id = static_cast<ScheduledTaskId>(luaL_checkinteger(state, 1));
+            lua_pushboolean(state, scene && scene->GetScriptScheduler().Resume(id));
+            return 1;
+        }
+
+        int LuaTimerCancelAllForEntity(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) return 0;
+            uint64_t ownerId = 0;
+            if (auto *eref = static_cast<EntityRef *>(luaL_testudata(state, 1, kEntityMetatable)))
+                ownerId = static_cast<uint64_t>(eref->id);
+            else
+                ownerId = static_cast<uint64_t>(luaL_checkinteger(state, 1));
+            scene->GetScriptScheduler().CancelAllForEntity(ownerId);
+            return 0;
+        }
+
+        // Ignite.EnhancedInput
+        int LuaEIPushContext(lua_State *state)
+        {
+            const int32_t priority = static_cast<int32_t>(luaL_optinteger(state, 2, 0));
+            if (lua_isinteger(state, 1))
+                InputSystem::GetEnhancedInput().PushContextHandle(AssetHandle(static_cast<uint64_t>(lua_tointeger(state, 1))), priority);
+            else if (lua_isstring(state, 1))
+            {
+                const char *path = lua_tostring(state, 1);
+                if (auto *am = AssetManager::GetInstance())
+                {
+                    const AssetHandle h = am->GetAssetHandle(std::filesystem::path(path));
+                    if (h != AssetHandle(0)) InputSystem::GetEnhancedInput().PushContextHandle(h, priority);
+                }
+            }
+            return 0;
+        }
+        int LuaEIPopContext(lua_State *state)
+        {
+            if (lua_isinteger(state, 1))
+                InputSystem::GetEnhancedInput().PopContext(AssetHandle(static_cast<uint64_t>(lua_tointeger(state, 1))));
+            else if (lua_isstring(state, 1))
+                InputSystem::GetEnhancedInput().PopContextByName(lua_tostring(state, 1));
+            return 0;
+        }
+        int LuaEIClearContexts(lua_State *) { InputSystem::GetEnhancedInput().ClearContexts(); return 0; }
+        int LuaEIGetBool(lua_State *state) { lua_pushboolean(state, InputSystem::GetEnhancedInput().GetBool(luaL_checkstring(state, 1))); return 1; }
+        int LuaEIGetAxis1D(lua_State *state) { lua_pushnumber(state, InputSystem::GetEnhancedInput().GetAxis1D(luaL_checkstring(state, 1))); return 1; }
+        int LuaEIGetAxis2D(lua_State *state) { PushVector(state, InputSystem::GetEnhancedInput().GetAxis2D(luaL_checkstring(state, 1))); return 1; }
+        int LuaEIGetHoldProgress(lua_State *state) { lua_pushnumber(state, InputSystem::GetEnhancedInput().GetHoldProgress(luaL_checkstring(state, 1))); return 1; }
+        int LuaEIGetActiveDevice(lua_State *state) { lua_pushstring(state, EnhancedInputSubsystem::DeviceTypeToString(InputSystem::GetActiveDeviceType())); return 1; }
+        int LuaEIRumble(lua_State *state)
+        {
+            const float lo = static_cast<float>(luaL_checknumber(state, 1));
+            const float hi = static_cast<float>(luaL_checknumber(state, 2));
+            const uint32_t ms = static_cast<uint32_t>(std::max<lua_Integer>(0, luaL_checkinteger(state, 3)));
+            lua_pushboolean(state, InputSystem::SetGamepadRumble(lo, hi, ms));
+            return 1;
+        }
+
         int BTCompSetRoot(lua_State *state)
         {
             auto *ref = static_cast<ComponentRef *>(luaL_checkudata(state, 1, kComponentMetatable));
@@ -1613,6 +1886,74 @@ namespace ignite::lua
             Scene *scene = GetSceneUpvalue(state);
             lua_pushnumber(state, scene ? scene->GetTimeScale() : 1.0);
             return 1;
+        }
+
+        int LuaSceneTriggerHitStop(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) return 0;
+            const float duration = static_cast<float>(luaL_checknumber(state, 1));
+            const float scale = static_cast<float>(luaL_optnumber(state, 2, 0.0));
+            const uint32_t mask = static_cast<uint32_t>(luaL_optinteger(state, 3, kAllCombatTimeMask));
+            scene->TriggerHitStop(duration, scale, mask);
+            return 0;
+        }
+
+        int LuaSceneGetUnscaledDeltaTime(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            lua_pushnumber(state, scene ? scene->GetRawDeltaTime() : 0.0);
+            return 1;
+        }
+
+        int LuaSceneIsHitStopActive(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            lua_pushboolean(state, scene && scene->IsHitStopActive());
+            return 1;
+        }
+
+        int LuaCameraAddTrauma(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) return 0;
+            const float amount = static_cast<float>(luaL_checknumber(state, 1));
+            const float decay = static_cast<float>(luaL_optnumber(state, 2, 1.6));
+            scene->GetCameraManager().AddTrauma(amount, decay);
+            return 0;
+        }
+
+        int LuaCameraAddImpulse(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) return 0;
+            const glm::vec3 dir = ReadVector(state, 1);
+            const float strength = static_cast<float>(luaL_optnumber(state, 2, 1.0));
+            scene->GetCameraManager().AddImpulse(dir, strength);
+            return 0;
+        }
+
+        int LuaCameraGetActiveVirtualCamera(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            lua_pushinteger(state, scene ? static_cast<lua_Integer>(scene->GetCameraManager().GetActiveVirtualCamera()) : 0);
+            return 1;
+        }
+
+        int LuaCameraSetActiveVirtualCamera(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) return 0;
+            const uint64_t id = static_cast<uint64_t>(luaL_checkinteger(state, 1));
+            const int32_t priority = static_cast<int32_t>(luaL_optinteger(state, 2, 10));
+            Entity e = SceneManager::GetEntity(scene, UUID(id));
+            if (e.IsValid() && e.HasComponent<VirtualCameraComponent>())
+            {
+                auto &vc = e.GetComponent<VirtualCameraComponent>();
+                vc.active = true;
+                vc.priority = priority;
+            }
+            return 0;
         }
 
         int ParticleSetPreset(lua_State *state)
@@ -1939,6 +2280,177 @@ namespace ignite::lua
 
             scene->AddDebugLine(item);
             return 0;
+        }
+
+        int LuaDebugDrawWireSphere(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) return 0;
+            const glm::vec3 center = ReadVector(state, 1);
+            const float radius = static_cast<float>(luaL_checknumber(state, 2));
+            const glm::vec4 col = (lua_gettop(state) >= 3 && lua_istable(state, 3)) ? ReadVec4(state, 3) : glm::vec4(0.2f, 0.9f, 0.4f, 1.0f);
+            const int seg = std::max(6, static_cast<int>(luaL_optinteger(state, 4, 16)));
+            constexpr float kTwoPi = 6.28318530718f;
+            for (int i = 0; i < seg; ++i)
+            {
+                const float a0 = (static_cast<float>(i) / seg) * kTwoPi;
+                const float a1 = (static_cast<float>(i + 1) / seg) * kTwoPi;
+                const float c0 = std::cos(a0) * radius, s0 = std::sin(a0) * radius;
+                const float c1 = std::cos(a1) * radius, s1 = std::sin(a1) * radius;
+                scene->AddDebugLine({ center + glm::vec3(c0, s0, 0.0f), center + glm::vec3(c1, s1, 0.0f), col });
+                scene->AddDebugLine({ center + glm::vec3(c0, 0.0f, s0), center + glm::vec3(c1, 0.0f, s1), col });
+                scene->AddDebugLine({ center + glm::vec3(0.0f, c0, s0), center + glm::vec3(0.0f, c1, s1), col });
+            }
+            return 0;
+        }
+
+        int LuaDebugDrawWireBox(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) return 0;
+            const glm::vec3 center = ReadVector(state, 1);
+            const glm::vec3 h = ReadVector(state, 2);
+            const glm::vec4 col = (lua_gettop(state) >= 3 && lua_istable(state, 3)) ? ReadVec4(state, 3) : glm::vec4(0.2f, 0.9f, 0.4f, 1.0f);
+            const glm::vec3 corners[8] = {
+                center + glm::vec3(-h.x, -h.y, -h.z), center + glm::vec3( h.x, -h.y, -h.z),
+                center + glm::vec3( h.x,  h.y, -h.z), center + glm::vec3(-h.x,  h.y, -h.z),
+                center + glm::vec3(-h.x, -h.y,  h.z), center + glm::vec3( h.x, -h.y,  h.z),
+                center + glm::vec3( h.x,  h.y,  h.z), center + glm::vec3(-h.x,  h.y,  h.z),
+            };
+            static constexpr int kEdges[12][2] = {
+                {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}
+            };
+            for (const auto &e : kEdges)
+                scene->AddDebugLine({ corners[e[0]], corners[e[1]], col });
+            return 0;
+        }
+
+        int LuaDebugDrawCapsule(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene) return 0;
+            const glm::vec3 center = ReadVector(state, 1);
+            const float radius = static_cast<float>(luaL_checknumber(state, 2));
+            const float halfH = static_cast<float>(luaL_checknumber(state, 3));
+            const glm::vec4 col = (lua_gettop(state) >= 4 && lua_istable(state, 4)) ? ReadVec4(state, 4) : glm::vec4(0.2f, 0.9f, 0.4f, 1.0f);
+            const int seg = std::max(8, static_cast<int>(luaL_optinteger(state, 5, 16)));
+            const glm::vec3 top = center + glm::vec3(0.0f, halfH, 0.0f);
+            const glm::vec3 bot = center - glm::vec3(0.0f, halfH, 0.0f);
+            constexpr float kTwoPi = 6.28318530718f;
+            for (int i = 0; i < seg; ++i)
+            {
+                const float a0 = (static_cast<float>(i) / seg) * kTwoPi;
+                const float a1 = (static_cast<float>(i + 1) / seg) * kTwoPi;
+                const glm::vec3 r0(std::cos(a0) * radius, 0.0f, std::sin(a0) * radius);
+                const glm::vec3 r1(std::cos(a1) * radius, 0.0f, std::sin(a1) * radius);
+                scene->AddDebugLine({ top + r0, top + r1, col });
+                scene->AddDebugLine({ bot + r0, bot + r1, col });
+            }
+            scene->AddDebugLine({ top + glm::vec3( radius, 0, 0), bot + glm::vec3( radius, 0, 0), col });
+            scene->AddDebugLine({ top + glm::vec3(-radius, 0, 0), bot + glm::vec3(-radius, 0, 0), col });
+            scene->AddDebugLine({ top + glm::vec3(0, 0,  radius), bot + glm::vec3(0, 0,  radius), col });
+            scene->AddDebugLine({ top + glm::vec3(0, 0, -radius), bot + glm::vec3(0, 0, -radius), col });
+            return 0;
+        }
+
+        int LuaPhysicsRaycastAll(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            lua_newtable(state);
+            if (!scene || !scene->GetPhysics3D()) return 1;
+            const glm::vec3 origin = ReadVector(state, 1);
+            const glm::vec3 dir = ReadVector(state, 2);
+            const float len = glm::length(dir);
+            if (len < 1e-6f) return 1;
+            const float maxDistance = static_cast<float>(luaL_optnumber(state, 3, 1000.0));
+            const uint32_t layerMask = static_cast<uint32_t>(luaL_optinteger(state, 4, 0xFFFFFFFF));
+            std::vector<RaycastHit> hits;
+            if (!scene->GetPhysics3D()->RaycastAll(Ray{ origin, dir / len }, hits, maxDistance, layerMask)) return 1;
+            for (size_t i = 0; i < hits.size(); ++i)
+            {
+                lua_newtable(state);
+                lua_pushboolean(state, true); lua_setfield(state, -2, "hit");
+                PushVector(state, hits[i].hitPoint); lua_setfield(state, -2, "point");
+                PushVector(state, hits[i].hitNormal); lua_setfield(state, -2, "normal");
+                lua_pushnumber(state, hits[i].fraction); lua_setfield(state, -2, "fraction");
+                if (hits[i].userData != 0 && ResolveEntity(scene, hits[i].userData))
+                    PushEntity(state, scene, hits[i].userData);
+                else
+                    lua_pushnil(state);
+                lua_setfield(state, -2, "entity");
+                lua_rawseti(state, -2, static_cast<lua_Integer>(i + 1));
+            }
+            return 1;
+        }
+
+        int LuaPhysicsSphereCast(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            if (!scene || !scene->GetPhysics3D()) { lua_pushnil(state); return 1; }
+            const glm::vec3 origin = ReadVector(state, 1);
+            const float radius = static_cast<float>(luaL_checknumber(state, 2));
+            const glm::vec3 dir = ReadVector(state, 3);
+            const float len = glm::length(dir);
+            if (len < 1e-6f) { lua_pushnil(state); return 1; }
+            const float maxDistance = static_cast<float>(luaL_optnumber(state, 4, 1000.0));
+            const uint32_t layerMask = static_cast<uint32_t>(luaL_optinteger(state, 5, 0xFFFFFFFF));
+            RaycastHit hit;
+            if (!scene->GetPhysics3D()->SphereCast(origin, radius, dir / len, hit, maxDistance, layerMask)) { lua_pushnil(state); return 1; }
+            lua_newtable(state);
+            lua_pushboolean(state, true); lua_setfield(state, -2, "hit");
+            PushVector(state, hit.hitPoint); lua_setfield(state, -2, "point");
+            PushVector(state, hit.hitNormal); lua_setfield(state, -2, "normal");
+            lua_pushnumber(state, hit.fraction); lua_setfield(state, -2, "fraction");
+            if (hit.userData != 0 && ResolveEntity(scene, hit.userData))
+                PushEntity(state, scene, hit.userData);
+            else
+                lua_pushnil(state);
+            lua_setfield(state, -2, "entity");
+            return 1;
+        }
+
+        int LuaPhysicsOverlapSphere(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            lua_newtable(state);
+            if (!scene || !scene->GetPhysics3D()) return 1;
+            const glm::vec3 center = ReadVector(state, 1);
+            const float radius = static_cast<float>(luaL_checknumber(state, 2));
+            const uint32_t layerMask = static_cast<uint32_t>(luaL_optinteger(state, 3, 0xFFFFFFFF));
+            std::vector<uint64_t> ids;
+            if (!scene->GetPhysics3D()->OverlapSphere(center, radius, ids, layerMask)) return 1;
+            int idx = 1;
+            for (uint64_t id : ids)
+            {
+                if (id != 0 && ResolveEntity(scene, id))
+                {
+                    PushEntity(state, scene, id);
+                    lua_rawseti(state, -2, idx++);
+                }
+            }
+            return 1;
+        }
+
+        int LuaPhysicsOverlapBox(lua_State *state)
+        {
+            Scene *scene = GetSceneUpvalue(state);
+            lua_newtable(state);
+            if (!scene || !scene->GetPhysics3D()) return 1;
+            const glm::vec3 center = ReadVector(state, 1);
+            const glm::vec3 halfExtents = ReadVector(state, 2);
+            const uint32_t layerMask = static_cast<uint32_t>(luaL_optinteger(state, 3, 0xFFFFFFFF));
+            std::vector<uint64_t> ids;
+            if (!scene->GetPhysics3D()->OverlapBox(center, halfExtents, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), ids, layerMask)) return 1;
+            int idx = 1;
+            for (uint64_t id : ids)
+            {
+                if (id != 0 && ResolveEntity(scene, id))
+                {
+                    PushEntity(state, scene, id);
+                    lua_rawseti(state, -2, idx++);
+                }
+            }
+            return 1;
         }
 
         int LuaDebugSetShowEntityNames(lua_State *state)
@@ -3083,6 +3595,8 @@ namespace ignite::lua
             if (strcmp(key, "mass") == 0) { lua_pushnumber(state, c.mass); return 1; }
             if (strcmp(key, "linear_damping") == 0) { lua_pushnumber(state, c.linearDamping); return 1; }
             if (strcmp(key, "angular_damping") == 0) { lua_pushnumber(state, c.angularDamping); return 1; }
+            if (strcmp(key, "is_sensor") == 0) { lua_pushboolean(state, c.isSensor); return 1; }
+            if (strcmp(key, "layer") == 0) { lua_pushinteger(state, static_cast<lua_Integer>(c.layer)); return 1; }
             if (strcmp(key, "apply_force") == 0) { lua_pushcfunction(state, Rigidbody3DApplyForce); return 1; }
             if (strcmp(key, "apply_force_at") == 0) { lua_pushcfunction(state, Rigidbody3DApplyForceAt); return 1; }
             if (strcmp(key, "apply_impulse") == 0) { lua_pushcfunction(state, Rigidbody3DApplyImpulse); return 1; }
@@ -3125,6 +3639,14 @@ namespace ignite::lua
                 PushVector(state, actor ? actor->GetGroundNormal() : glm::vec3(0.0f, 1.0f, 0.0f));
                 return 1;
             }
+            if (strcmp(key, "ground_state") == 0) { lua_pushinteger(state, static_cast<lua_Integer>(c.groundState)); return 1; }
+            if (strcmp(key, "can_jump") == 0) { lua_pushboolean(state, c.CanJump()); return 1; }
+            if (strcmp(key, "request_jump") == 0) { lua_pushcfunction(state, CharacterRequestJump); return 1; }
+            if (strcmp(key, "coyote_time") == 0) { lua_pushnumber(state, c.coyoteTime); return 1; }
+            if (strcmp(key, "jump_buffer_time") == 0) { lua_pushnumber(state, c.jumpBufferTime); return 1; }
+            if (strcmp(key, "air_control_factor") == 0) { lua_pushnumber(state, c.airControlFactor); return 1; }
+            if (strcmp(key, "slope_slide_speed") == 0) { lua_pushnumber(state, c.slopeSlideSpeed); return 1; }
+            if (strcmp(key, "root_motion_mode") == 0) { lua_pushinteger(state, static_cast<lua_Integer>(c.rootMotionMode)); return 1; }
             if (strcmp(key, "move") == 0) { lua_pushcfunction(state, CharacterMove); return 1; }
             if (strcmp(key, "set_position") == 0) { lua_pushcfunction(state, CharacterSetPosition); return 1; }
             if (strcmp(key, "set_rotation") == 0) { lua_pushcfunction(state, CharacterSetRotation); return 1; }
@@ -3169,6 +3691,8 @@ namespace ignite::lua
             if (strcmp(key, "set_bool") == 0) { lua_pushcfunction(state, SkeletalSetBool); return 1; }
             if (strcmp(key, "set_int") == 0) { lua_pushcfunction(state, SkeletalSetInt); return 1; }
             if (strcmp(key, "set_string") == 0) { lua_pushcfunction(state, SkeletalSetString); return 1; }
+            if (strcmp(key, "set_trigger") == 0) { lua_pushcfunction(state, SkeletalSetTrigger); return 1; }
+            if (strcmp(key, "reset_trigger") == 0) { lua_pushcfunction(state, SkeletalResetTrigger); return 1; }
             if (strcmp(key, "get_float") == 0) { lua_pushcfunction(state, SkeletalGetFloat); return 1; }
             if (strcmp(key, "get_bool") == 0) { lua_pushcfunction(state, SkeletalGetBool); return 1; }
             if (strcmp(key, "get_int") == 0) { lua_pushcfunction(state, SkeletalGetInt); return 1; }
@@ -3613,6 +4137,18 @@ namespace ignite::lua
                 if (dynActor) dynActor->SetAngularDamping(c.angularDamping);
                 return 0;
             }
+            if (strcmp(key, "is_sensor") == 0)
+            {
+                c.isSensor = lua_toboolean(state, 3) != 0;
+                c.dirty = true;
+                return 0;
+            }
+            if (strcmp(key, "layer") == 0)
+            {
+                c.layer = std::min<uint32_t>(static_cast<uint32_t>(std::max<lua_Integer>(0, luaL_checkinteger(state, 3))), physics::MAX_PHYSICS_LAYERS - 1);
+                c.dirty = true;
+                return 0;
+            }
             if (strcmp(key, "mass") == 0)
             {
                 c.mass = static_cast<float>(luaL_checknumber(state, 3));
@@ -3637,6 +4173,11 @@ namespace ignite::lua
             if (strcmp(key, "max_step_height") == 0) { c.maxStepHeight = static_cast<float>(luaL_checknumber(state, 3)); c.dirty = true; return 0; }
             if (strcmp(key, "max_slope_angle") == 0) { c.maxSlopeAngle = static_cast<float>(luaL_checknumber(state, 3)); c.dirty = true; return 0; }
             if (strcmp(key, "gravity_factor") == 0) { c.gravityFactor = static_cast<float>(luaL_checknumber(state, 3)); c.dirty = true; return 0; }
+            if (strcmp(key, "coyote_time") == 0) { c.coyoteTime = std::max(0.0f, static_cast<float>(luaL_checknumber(state, 3))); return 0; }
+            if (strcmp(key, "jump_buffer_time") == 0) { c.jumpBufferTime = std::max(0.0f, static_cast<float>(luaL_checknumber(state, 3))); return 0; }
+            if (strcmp(key, "air_control_factor") == 0) { c.airControlFactor = glm::clamp(static_cast<float>(luaL_checknumber(state, 3)), 0.0f, 1.0f); return 0; }
+            if (strcmp(key, "slope_slide_speed") == 0) { c.slopeSlideSpeed = std::max(0.0f, static_cast<float>(luaL_checknumber(state, 3))); return 0; }
+            if (strcmp(key, "root_motion_mode") == 0) { c.rootMotionMode = static_cast<CharacterRootMotionMode>(std::clamp<int>(static_cast<int>(luaL_checkinteger(state, 3)), 0, 2)); return 0; }
             break;
         }
         case ComponentType::Sprite2D:
@@ -5290,6 +5831,9 @@ namespace ignite::lua
         RegisterSceneClosure(state, scene, "GetTime", LuaSceneGetTime);
         RegisterSceneClosure(state, scene, "SetTimeScale", LuaSceneSetTimeScale);
         RegisterSceneClosure(state, scene, "GetTimeScale", LuaSceneGetTimeScale);
+        RegisterSceneClosure(state, scene, "TriggerHitStop", LuaSceneTriggerHitStop);
+        RegisterSceneClosure(state, scene, "GetUnscaledDeltaTime", LuaSceneGetUnscaledDeltaTime);
+        RegisterSceneClosure(state, scene, "IsHitStopActive", LuaSceneIsHitStopActive);
         RegisterSceneClosure(state, scene, "IsPlaying", LuaSceneIsPlaying);
         RegisterSceneClosure(state, scene, "IsSimulating", LuaSceneIsSimulating);
         RegisterSceneClosure(state, scene, "IsPaused", LuaSceneIsPaused);
@@ -5306,17 +5850,59 @@ namespace ignite::lua
         RegisterSceneClosure(state, scene, "FindRandomPointInRadius", LuaNavMeshFindRandomPoint);
         RegisterSceneClosure(state, scene, "FindCoverPoint", LuaNavMeshFindCoverPoint);
         RegisterSceneClosure(state, scene, "Raycast2D", LuaNavMeshRaycast2D);
+        RegisterSceneClosure(state, scene, "SampleNearestPoint", LuaNavMeshSampleNearestPoint);
         RegisterSceneClosure(state, scene, "AddObstacleAABB", LuaNavMeshAddObstacleAABB);
         RegisterSceneClosure(state, scene, "UpdateObstacleAABB", LuaNavMeshUpdateObstacleAABB);
         RegisterSceneClosure(state, scene, "AddObstacleCircle", LuaNavMeshAddObstacleCircle);
         RegisterSceneClosure(state, scene, "RemoveObstacle", LuaNavMeshRemoveObstacle);
         lua_setfield(state, -2, "NavMesh");
 
+        // Ignite.AI
+        lua_newtable(state);
+        RegisterSceneClosure(state, scene, "EmitNoiseStimulus", LuaAIEmitNoiseStimulus);
+        lua_setfield(state, -2, "AI");
+
+        // Ignite.Timer
+        lua_newtable(state);
+        RegisterSceneClosure(state, scene, "After", LuaTimerAfter);
+        RegisterSceneClosure(state, scene, "Every", LuaTimerEvery);
+        RegisterSceneClosure(state, scene, "NextFrame", LuaTimerNextFrame);
+        RegisterSceneClosure(state, scene, "Cancel", LuaTimerCancel);
+        RegisterSceneClosure(state, scene, "Pause", LuaTimerPause);
+        RegisterSceneClosure(state, scene, "Resume", LuaTimerResume);
+        RegisterSceneClosure(state, scene, "CancelAllForEntity", LuaTimerCancelAllForEntity);
+        lua_setfield(state, -2, "Timer");
+
+        // Ignite.EnhancedInput
+        lua_newtable(state);
+        lua_pushcfunction(state, LuaEIPushContext); lua_setfield(state, -2, "PushContext");
+        lua_pushcfunction(state, LuaEIPopContext); lua_setfield(state, -2, "PopContext");
+        lua_pushcfunction(state, LuaEIClearContexts); lua_setfield(state, -2, "ClearContexts");
+        lua_pushcfunction(state, LuaEIGetBool); lua_setfield(state, -2, "GetBool");
+        lua_pushcfunction(state, LuaEIGetAxis1D); lua_setfield(state, -2, "GetAxis1D");
+        lua_pushcfunction(state, LuaEIGetAxis2D); lua_setfield(state, -2, "GetAxis2D");
+        lua_pushcfunction(state, LuaEIGetHoldProgress); lua_setfield(state, -2, "GetHoldProgress");
+        lua_pushcfunction(state, LuaEIGetActiveDevice); lua_setfield(state, -2, "GetActiveDevice");
+        lua_pushcfunction(state, LuaEIRumble); lua_setfield(state, -2, "Rumble");
+        lua_setfield(state, -2, "EnhancedInput");
+
+        // Ignite.Camera
+        lua_newtable(state);
+        RegisterSceneClosure(state, scene, "AddTrauma", LuaCameraAddTrauma);
+        RegisterSceneClosure(state, scene, "AddImpulse", LuaCameraAddImpulse);
+        RegisterSceneClosure(state, scene, "GetActiveVirtualCamera", LuaCameraGetActiveVirtualCamera);
+        RegisterSceneClosure(state, scene, "SetActiveVirtualCamera", LuaCameraSetActiveVirtualCamera);
+        lua_setfield(state, -2, "Camera");
+
         // Ignite.BT
         lua_newtable(state);
         lua_pushcfunction(state, LuaBTReactiveSelector); lua_setfield(state, -2, "ReactiveSelector");
         lua_pushcfunction(state, LuaBTSelector); lua_setfield(state, -2, "Selector");
         lua_pushcfunction(state, LuaBTSequence); lua_setfield(state, -2, "Sequence");
+        lua_pushcfunction(state, LuaBTParallel); lua_setfield(state, -2, "Parallel");
+        lua_pushcfunction(state, LuaBTInverter); lua_setfield(state, -2, "Inverter");
+        lua_pushcfunction(state, LuaBTRepeater); lua_setfield(state, -2, "Repeater");
+        lua_pushcfunction(state, LuaBTCooldown); lua_setfield(state, -2, "Cooldown");
         lua_pushcfunction(state, LuaBTWait); lua_setfield(state, -2, "Wait");
         lua_pushcfunction(state, LuaBTCondition); lua_setfield(state, -2, "Condition");
         lua_pushcfunction(state, LuaBTAction); lua_setfield(state, -2, "Action");
@@ -5325,6 +5911,10 @@ namespace ignite::lua
         // Ignite.Physics
         lua_newtable(state);
         RegisterSceneClosure(state, scene, "Raycast", LuaPhysicsRaycast);
+        RegisterSceneClosure(state, scene, "RaycastAll", LuaPhysicsRaycastAll);
+        RegisterSceneClosure(state, scene, "SphereCast", LuaPhysicsSphereCast);
+        RegisterSceneClosure(state, scene, "OverlapSphere", LuaPhysicsOverlapSphere);
+        RegisterSceneClosure(state, scene, "OverlapBox", LuaPhysicsOverlapBox);
         lua_setfield(state, -2, "Physics");
 
         // Ignite.Terrain
@@ -5395,6 +5985,9 @@ namespace ignite::lua
         RegisterSceneClosure(state, scene, "DrawTextWorld", LuaDebugDrawTextWorld);
         RegisterSceneClosure(state, scene, "DrawTextScreen", LuaDebugDrawTextScreen);
         RegisterSceneClosure(state, scene, "DrawLine", LuaDebugDrawLine);
+        RegisterSceneClosure(state, scene, "DrawWireSphere", LuaDebugDrawWireSphere);
+        RegisterSceneClosure(state, scene, "DrawWireBox", LuaDebugDrawWireBox);
+        RegisterSceneClosure(state, scene, "DrawCapsule", LuaDebugDrawCapsule);
         RegisterSceneClosure(state, scene, "SetShowEntityNames", LuaDebugSetShowEntityNames);
         RegisterSceneClosure(state, scene, "GetShowEntityNames", LuaDebugGetShowEntityNames);
         lua_setfield(state, -2, "Debug");

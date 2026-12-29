@@ -261,16 +261,49 @@ pub fn render_blend_space_editor(
                                 apply_asset_patch(&eng, handle, json!({ "gridDivisions": [grid_divs[0], v] }), cx);
                             })
                         }))
+                        .child(ae_float_step_row("bs-min-x", "Axis Min X", ax_min[0], 0.5, -1000.0, 1000.0, "", {
+                            let eng = engine.clone();
+                            Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "axisMin": [v, ax_min[1]] }), cx))
+                        }))
+                        .child(ae_float_step_row("bs-max-x", "Axis Max X", ax_max[0], 0.5, -1000.0, 1000.0, "", {
+                            let eng = engine.clone();
+                            Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "axisMax": [v, ax_max[1]] }), cx))
+                        }))
+                        .child(ae_float_step_row("bs-min-y", "Axis Min Y", ax_min[1], 0.5, -1000.0, 1000.0, "", {
+                            let eng = engine.clone();
+                            Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "axisMin": [ax_min[0], v] }), cx))
+                        }))
+                        .child(ae_float_step_row("bs-max-y", "Axis Max Y", ax_max[1], 0.5, -1000.0, 1000.0, "", {
+                            let eng = engine.clone();
+                            Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "axisMax": [ax_max[0], v] }), cx))
+                        }))
                         .child(ae_pill_choice_row(
                             "bs-sm-type",
                             "Smoothing",
-                            &[("None", 0), ("Linear", 1), ("Spring", 2)],
+                            &[
+                                ("Avg", 0),
+                                ("Linear", 1),
+                                ("Cubic", 2),
+                                ("EaseIO", 3),
+                                ("Exp", 4),
+                                ("Spring", 5),
+                            ],
                             smooth_type,
                             {
                                 let eng = engine.clone();
                                 move |v, cx| apply_asset_patch(&eng, handle, json!({ "smoothingType": v }), cx)
                             },
                         ))
+                        .child(ae_float_step_row("bs-sm-tx", "Smooth Time X", json_vec2(data, "smoothingTime", [0.1, 0.1])[0], 0.02, 0.0, 5.0, "s", {
+                            let eng = engine.clone();
+                            let st_y = json_vec2(data, "smoothingTime", [0.1, 0.1])[1];
+                            Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "smoothingTime": [v, st_y] }), cx))
+                        }))
+                        .child(ae_float_step_row("bs-sm-ty", "Smooth Time Y", json_vec2(data, "smoothingTime", [0.1, 0.1])[1], 0.02, 0.0, 5.0, "s", {
+                            let eng = engine.clone();
+                            let st_x = json_vec2(data, "smoothingTime", [0.1, 0.1])[0];
+                            Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "smoothingTime": [st_x, v] }), cx))
+                        }))
                         .child(ae_float_step_row("bs-damp", "Damping Ratio", damping, 0.05, 0.0, 4.0, "", {
                             let eng = engine.clone();
                             Rc::new(move |v, cx| apply_asset_patch(&eng, handle, json!({ "dampingRatio": v }), cx))

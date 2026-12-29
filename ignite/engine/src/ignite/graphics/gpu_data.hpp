@@ -22,7 +22,7 @@ namespace ignite
         uint32_t objectID = 0xFFFFFFFFu;
         uint32_t boneOffset = 0;
 		uint32_t receiveShadow = 1;
-		uint32_t _padding = 0;
+		float ditherOpacity = 1.0f;
 	};
 
 	struct Scene_GPUData

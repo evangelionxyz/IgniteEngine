@@ -58,7 +58,7 @@ struct Object
     uint objectID;
     uint boneOffset;
     uint receiveShadow;
-    uint _padding;
+    float ditherOpacity;
 };
 
 struct Camera
@@ -183,6 +183,7 @@ struct PixelVertexInput
     float4 color : COLOR;
     nointerpolation uint objectID : OBJECTID;
     nointerpolation uint receiveShadow : RECEIVESHADOW;
+    nointerpolation float ditherOpacity : TEXCOORD3;
 };
 
 // Minimal VS->PS interface for point/local shadow passes (linear distance written by the PS).

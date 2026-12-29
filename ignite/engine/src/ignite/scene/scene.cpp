@@ -5,6 +5,8 @@
 
 #include "ignite/audio/fmod_sound.hpp"
 #include "ignite/audio/fmod_audio.hpp"
+#include "ignite/audio/sound_cue.hpp"
+#include "ignite/graphics/ui/game_ui_system.hpp"
 #include "ignite/audio/audio_mixer.hpp"
 #include "ignite/animation/ik_solver.hpp"
 #include "ignite/animation/ragdoll_system.hpp"
@@ -78,6 +80,22 @@ namespace ignite
                     param.intVal = runtimeParam->intVal;
                     param.boolVal = runtimeParam->boolVal;
                     param.strVal = runtimeParam->strVal;
+                    param.triggerPending = runtimeParam->triggerPending;
+                    param.triggerRemainingSec = runtimeParam->triggerRemainingSec;
+                }
+            }
+        }
+
+        void SyncControllerTriggersBackToMesh(SkeletalMeshComponent &meshComp, const AnimatorController &controller)
+        {
+            for (const auto &[name, param] : controller.params)
+            {
+                if (param.type != AnimParam::Type::Trigger)
+                    continue;
+                if (AnimParam *runtimeParam = Animator::FindAnimParam(meshComp.runtimeParams, name))
+                {
+                    runtimeParam->triggerPending = param.triggerPending;
+                    runtimeParam->triggerRemainingSec = param.triggerRemainingSec;
                 }
             }
         }
@@ -642,7 +660,9 @@ namespace ignite
                 ccDesc.friction = cc.friction;
                 ccDesc.gravityFactor = cc.gravityFactor;
                 ccDesc.maxStepHeight = cc.maxStepHeight;
+                ccDesc.stickToFloorStepDown = cc.stickToFloorStepDown;
                 ccDesc.maxSlopeAngle = cc.maxSlopeAngle;
+                ccDesc.layer = cc.layer;
                 ccDesc.up = cc.up;
 
                 auto charActor = m_Physics3D->CreateCharacterController(ccDesc, userData);
@@ -760,12 +780,18 @@ namespace ignite
         m_State = ESceneState::Stop;
         m_PreviousState = ESceneState::Stop;
         m_GameplayPaused = false;
+        m_HitStopRemaining = 0.0f;
+        m_HitStopEntityFilter.clear();
+        m_RawDeltaTime = 0.0f;
+        m_EffectiveDeltaTime = 0.0f;
+        m_CameraManager.Reset();
         ClearDebugDraw();
 
         m_StepFrame = 0;
         timeInSeconds = 0.0f;
 
         m_ScriptScheduler.Clear();
+        m_FiredScriptTimers.clear();
         m_NavCrowd.Clear();
         registry->view<VehicleComponent>().each([](entt::entity, VehicleComponent &vc)
         {
@@ -1226,7 +1252,18 @@ namespace ignite
         if (deltaTime > 0.1f)
             deltaTime = 0.1f;
 
-        deltaTime *= m_TimeScale;
+        m_RawDeltaTime = deltaTime;
+        if (m_HitStopRemaining > 0.0f)
+        {
+            m_HitStopRemaining = std::max(0.0f, m_HitStopRemaining - m_RawDeltaTime);
+            if (m_HitStopRemaining <= 0.0f)
+                m_HitStopEntityFilter.clear();
+        }
+        const float globalScale = (m_HitStopRemaining > 0.0f && m_HitStopEntityFilter.empty() && (m_HitStopGroupMask & (1u << static_cast<uint32_t>(TimeGroup::Default))) != 0)
+            ? std::min(m_TimeScale, m_HitStopScale)
+            : m_TimeScale;
+        deltaTime *= globalScale;
+        m_EffectiveDeltaTime = deltaTime;
 
         bool runSimTick = !IsPaused();
         if (!runSimTick && m_StepFrame > 0)
@@ -1666,7 +1703,9 @@ namespace ignite
                             ccDesc.friction = cc.friction;
                             ccDesc.gravityFactor = cc.gravityFactor;
                             ccDesc.maxStepHeight = cc.maxStepHeight;
+                            ccDesc.stickToFloorStepDown = cc.stickToFloorStepDown;
                             ccDesc.maxSlopeAngle = cc.maxSlopeAngle;
+                            ccDesc.layer = cc.layer;
                             ccDesc.up = cc.up;
 
                             glm::vec3 currentPos = tr.world.translation;
@@ -1693,7 +1732,55 @@ namespace ignite
                         {
                             if (!isRemoteChar)
                             {
-                                ccActor->Move(cc.desiredVelocity, deltaTime);
+                                cc.groundState = ccActor->GetGroundState();
+                                if (cc.groundState == physics::GroundState::OnGround)
+                                    cc.timeSinceGrounded = 0.0f;
+                                else
+                                    cc.timeSinceGrounded += deltaTime;
+
+                                if (cc.jumpBufferRemaining > 0.0f)
+                                {
+                                    cc.jumpBufferRemaining = std::max(0.0f, cc.jumpBufferRemaining - deltaTime);
+                                    if (cc.timeSinceGrounded <= cc.coyoteTime)
+                                    {
+                                        cc.desiredVelocity.y = cc.pendingJumpSpeed;
+                                        cc.jumpBufferRemaining = 0.0f;
+                                        cc.timeSinceGrounded = cc.coyoteTime + 1.0f;
+                                    }
+                                }
+
+                                glm::vec3 stepVel = cc.desiredVelocity;
+                                if (cc.groundState == physics::GroundState::InAir || cc.groundState == physics::GroundState::NotSupported)
+                                {
+                                    const glm::vec3 curVel = ccActor->GetLinearVelocity();
+                                    const float airBlend = glm::clamp(cc.airControlFactor * deltaTime * 10.0f, 0.0f, 1.0f);
+                                    stepVel.x = glm::mix(curVel.x, cc.desiredVelocity.x, airBlend);
+                                    stepVel.z = glm::mix(curVel.z, cc.desiredVelocity.z, airBlend);
+                                }
+                                else if (cc.groundState == physics::GroundState::OnSteepGround && cc.slopeSlideSpeed > 0.0f)
+                                {
+                                    const glm::vec3 gn = ccActor->GetGroundNormal();
+                                    const glm::vec3 slideDir = glm::vec3(gn.x, 0.0f, gn.z);
+                                    const float len = glm::length(slideDir);
+                                    if (len > 1e-4f)
+                                    {
+                                        const glm::vec3 nSlide = slideDir / len;
+                                        stepVel.x += nSlide.x * cc.slopeSlideSpeed;
+                                        stepVel.z += nSlide.z * cc.slopeSlideSpeed;
+                                    }
+                                }
+
+                                if (cc.groundState == physics::GroundState::OnGround && cc.inheritMovingPlatformRotation)
+                                {
+                                    const float yawRate = ccActor->GetGroundAngularVelocity().y;
+                                    if (std::abs(yawRate) > 1e-4f)
+                                    {
+                                        const glm::quat deltaYaw = glm::angleAxis(yawRate * deltaTime, glm::vec3(0.0f, 1.0f, 0.0f));
+                                        ccActor->SetRotation(glm::normalize(deltaYaw * ccActor->GetRotation()));
+                                    }
+                                }
+
+                                ccActor->Move(stepVel, deltaTime);
                                 CalculateParentTransform(idc, tr, ccActor->GetPosition(), ccActor->GetRotation());
                                 cc.linearVelocity = ccActor->GetLinearVelocity();
                                 cc.desiredVelocity.y = cc.linearVelocity.y;
@@ -1815,21 +1902,33 @@ namespace ignite
                         if (ev.userDataA == 0 || ev.userDataB == 0)
                             continue;
 
-                        auto dispatch = [&ev](Ref<ScriptInstance> scriptInstance, uint64_t otherId)
+                        auto dispatch = [&ev](Ref<ScriptInstance> scriptInstance, uint64_t otherId, const glm::vec3 &normal)
                         {
                             if (!scriptInstance)
                                 return;
 
-                            switch (ev.type)
+                            if (ev.isTrigger)
                             {
-                                case physics::CollisionEventType::Enter: scriptInstance->InvokeOnCollisionEnter(otherId); break;
-                                case physics::CollisionEventType::Stay:  scriptInstance->InvokeOnCollisionStay(otherId);  break;
-                                case physics::CollisionEventType::Exit:  scriptInstance->InvokeOnCollisionExit(otherId);  break;
+                                switch (ev.type)
+                                {
+                                    case physics::CollisionEventType::Enter: scriptInstance->InvokeOnTriggerEnter(otherId); break;
+                                    case physics::CollisionEventType::Stay:  scriptInstance->InvokeOnTriggerStay(otherId);  break;
+                                    case physics::CollisionEventType::Exit:  scriptInstance->InvokeOnTriggerExit(otherId);  break;
+                                }
+                            }
+                            else
+                            {
+                                switch (ev.type)
+                                {
+                                    case physics::CollisionEventType::Enter: scriptInstance->InvokeOnCollisionEnter(otherId, ev.contactPoint, normal); break;
+                                    case physics::CollisionEventType::Stay:  scriptInstance->InvokeOnCollisionStay(otherId, ev.contactPoint, normal);  break;
+                                    case physics::CollisionEventType::Exit:  scriptInstance->InvokeOnCollisionExit(otherId, ev.contactPoint, normal);  break;
+                                }
                             }
                         };
 
-                        dispatch(getScriptInstance(ev.userDataA), ev.userDataB);
-                        dispatch(getScriptInstance(ev.userDataB), ev.userDataA);
+                        dispatch(getScriptInstance(ev.userDataA), ev.userDataB, ev.contactNormal);
+                        dispatch(getScriptInstance(ev.userDataB), ev.userDataA, -ev.contactNormal);
 
                         if (m_LuaScriptRuntime)
                         {
@@ -1888,9 +1987,88 @@ namespace ignite
                 }
             }
 
+            if (InputSystem *activeInput = InputSystem::GetActiveSystem())
+            {
+                auto &ei = activeInput->GetEnhancedInputImpl();
+                const InputDeviceType prevDev = ei.GetActiveDeviceType();
+                ei.Update(deltaTime, *activeInput);
+                const InputDeviceType curDev = ei.GetActiveDeviceType();
+                if (curDev != prevDev || ei.GetActiveContextCount() > 0)
+                {
+                    GameUISystem::SetDataModelString("input", "device", EnhancedInputSubsystem::DeviceTypeToString(curDev));
+                    for (const std::string &actName : ei.GetBoundActionNames())
+                    {
+                        GameUISystem::SetDataModelString("input", "glyph_" + actName, ei.GetGlyphForAction(actName, curDev));
+                    }
+                }
+                ScriptEngine::PumpEnhancedInput();
+            }
+
             m_ScriptScheduler.Update(deltaTime);
+            if (!m_FiredScriptTimers.empty())
+            {
+                ScriptEngine::PumpTimers();
+            }
             UpdateGameplaySystems(deltaTime);
+            m_CameraManager.Update(*this, m_RawDeltaTime);
         }
+    }
+
+    void Scene::TriggerHitStop(float durationSec, float scale, uint32_t groupMask, std::vector<UUID> entityFilter)
+    {
+        if (durationSec <= 0.0f)
+        {
+            m_HitStopRemaining = 0.0f;
+            m_HitStopEntityFilter.clear();
+            return;
+        }
+        m_HitStopRemaining = std::max(m_HitStopRemaining, durationSec);
+        m_HitStopScale = std::clamp(scale, 0.0f, 1.0f);
+        m_HitStopGroupMask = groupMask;
+        m_HitStopEntityFilter = std::move(entityFilter);
+    }
+
+    float Scene::GetTimeGroupScale(TimeGroup group) const
+    {
+        float s = m_TimeScale;
+        if (m_HitStopRemaining > 0.0f && m_HitStopEntityFilter.empty())
+        {
+            const uint32_t bit = 1u << static_cast<uint32_t>(group);
+            if ((m_HitStopGroupMask & bit) != 0)
+                s = std::min(s, m_HitStopScale);
+        }
+        return s;
+    }
+
+    float Scene::GetEffectiveEntityDeltaTime(Entity entity, float rawDt) const
+    {
+        float scale = m_TimeScale;
+        TimeGroup grp = TimeGroup::Default;
+        if (entity.IsValid() && entity.HasComponent<TimeDilationComponent>())
+        {
+            const auto &td = entity.GetComponent<TimeDilationComponent>();
+            scale *= std::clamp(td.localTimeScale, 0.0f, 4.0f);
+            grp = td.group;
+        }
+        if (m_HitStopRemaining > 0.0f)
+        {
+            bool affected = false;
+            if (!m_HitStopEntityFilter.empty())
+            {
+                if (entity.IsValid())
+                {
+                    const UUID id = entity.GetUUID();
+                    affected = std::find(m_HitStopEntityFilter.begin(), m_HitStopEntityFilter.end(), id) != m_HitStopEntityFilter.end();
+                }
+            }
+            else
+            {
+                affected = (m_HitStopGroupMask & (1u << static_cast<uint32_t>(grp))) != 0;
+            }
+            if (affected)
+                scale *= m_HitStopScale;
+        }
+        return std::max(0.0f, rawDt * scale);
     }
 
     bool Scene::BakeNavMesh(Entity navMeshEntity)
@@ -2380,13 +2558,94 @@ namespace ignite
             }
         }
 
-        // 4. Behavior Trees
-        auto btView = registry->view<IDComponent, BehaviorTreeComponent>();
+        // 4. Behavior Trees & Automatic AI Perception
+        Entity defaultTarget{};
+        glm::vec3 defaultTargetPos(0.0f);
+        uint64_t defaultTargetUUID = 0;
+        {
+            auto nameView = registry->view<IDComponent, TransformComponent>();
+            for (entt::entity te : nameView)
+            {
+                const auto &idc = nameView.get<IDComponent>(te);
+                if (idc.name == "Player")
+                {
+                    defaultTarget = Entity{ te, this };
+                    defaultTargetPos = nameView.get<TransformComponent>(te).world.translation;
+                    defaultTargetUUID = static_cast<uint64_t>(idc.uuid);
+                    break;
+                }
+            }
+            if (!defaultTarget.IsValid())
+            {
+                auto ccView = registry->view<IDComponent, TransformComponent, CharacterControllerComponent>();
+                for (entt::entity te : ccView)
+                {
+                    const auto &idc = ccView.get<IDComponent>(te);
+                    defaultTarget = Entity{ te, this };
+                    defaultTargetPos = ccView.get<TransformComponent>(te).world.translation;
+                    defaultTargetUUID = static_cast<uint64_t>(idc.uuid);
+                    break;
+                }
+            }
+        }
+
+        auto btView = registry->view<IDComponent, TransformComponent, BehaviorTreeComponent>();
         for (entt::entity e : btView)
         {
             const auto &idComp = btView.get<IDComponent>(e);
+            const auto &trComp = btView.get<TransformComponent>(e);
             auto &btc = btView.get<BehaviorTreeComponent>(e);
-            if (!btc.enabled || !btc.runner)
+            if (!btc.enabled)
+                continue;
+
+            if (btc.autoUpdatePerception)
+            {
+                uint64_t targetUUID = defaultTargetUUID;
+                glm::vec3 targetPos = defaultTargetPos;
+                if (btc.perceptionTargetUUID != UUID(0))
+                {
+                    auto it = entities.find(btc.perceptionTargetUUID);
+                    if (it != entities.end() && registry->valid(it->second) && registry->any_of<TransformComponent>(it->second))
+                    {
+                        targetUUID = static_cast<uint64_t>(btc.perceptionTargetUUID);
+                        targetPos = registry->get<TransformComponent>(it->second).world.translation;
+                    }
+                    else
+                    {
+                        targetUUID = 0;
+                    }
+                }
+
+                if (targetUUID != 0 && targetUUID != static_cast<uint64_t>(idComp.uuid))
+                {
+                    const glm::vec3 fwd = trComp.world.rotation * glm::vec3(0.0f, 0.0f, 1.0f);
+                    Blackboard *bb = btc.runner ? &btc.runner->GetBlackboard() : nullptr;
+                    btc.perception.UpdateSight(
+                        trComp.world.translation,
+                        fwd,
+                        targetPos,
+                        targetUUID,
+                        deltaTime,
+                        m_Physics3D,
+                        static_cast<uint64_t>(idComp.uuid),
+                        bb);
+
+                    if (btc.perception.state.canSeeTarget != btc.prevCanSeeTarget)
+                    {
+                        btc.prevCanSeeTarget = btc.perception.state.canSeeTarget;
+                        if (registry->any_of<ScriptComponent>(e))
+                        {
+                            if (auto si = registry->get<ScriptComponent>(e).runtimeScriptInstance)
+                            {
+                                if (btc.prevCanSeeTarget) si->InvokeOnTargetSpotted(targetUUID);
+                                else si->InvokeOnTargetLost(targetUUID);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!btc.runner)
                 continue;
             if (btc.tickInterval > 0.0f)
             {
@@ -2403,9 +2662,62 @@ namespace ignite
         }
     }
 
-    void Scene::OnFixedUpdateRuntimeSimulate() const
+    void Scene::EmitNoiseStimulus(const glm::vec3 &pos, float radius, uint64_t sourceUUID)
     {
-        if (IsPaused() || m_GameplayPaused)
+        if (!registry)
+            return;
+
+        auto btView = registry->view<IDComponent, TransformComponent, BehaviorTreeComponent>();
+        for (entt::entity e : btView)
+        {
+            const auto &idComp = btView.get<IDComponent>(e);
+            if (sourceUUID != 0 && static_cast<uint64_t>(idComp.uuid) == sourceUUID)
+                continue;
+
+            const auto &tr = btView.get<TransformComponent>(e);
+            auto &btc = btView.get<BehaviorTreeComponent>(e);
+            if (!btc.enabled)
+                continue;
+
+            Blackboard *bb = btc.runner ? &btc.runner->GetBlackboard() : nullptr;
+            const bool wasHeard = btc.perception.state.hasHeardSound;
+            const float prevTime = btc.perception.state.timeSinceLastHeard;
+            btc.perception.NotifySound(tr.world.translation, pos, radius, bb);
+            const bool newlyHeard = btc.perception.state.hasHeardSound && (!wasHeard || btc.perception.state.timeSinceLastHeard < prevTime);
+            if (newlyHeard && registry->any_of<ScriptComponent>(e))
+            {
+                if (auto si = registry->get<ScriptComponent>(e).runtimeScriptInstance)
+                    si->InvokeOnSoundHeard(pos, radius, sourceUUID);
+            }
+        }
+    }
+
+    void Scene::QueueFiredScriptTimer(ScheduledTaskId id, bool finished)
+    {
+        m_FiredScriptTimers.push_back(FiredScriptTimer{ id, finished });
+    }
+
+    uint32_t Scene::DrainFiredScriptTimers(uint64_t *outIds, uint8_t *outFinishedFlags, uint32_t maxCount)
+    {
+        if (m_FiredScriptTimers.empty() || maxCount == 0)
+            return 0;
+
+        const uint32_t count = static_cast<uint32_t>(std::min<size_t>(m_FiredScriptTimers.size(), maxCount));
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            if (outIds) outIds[i] = static_cast<uint64_t>(m_FiredScriptTimers[i].id);
+            if (outFinishedFlags) outFinishedFlags[i] = m_FiredScriptTimers[i].finished ? 1u : 0u;
+        }
+        m_FiredScriptTimers.erase(m_FiredScriptTimers.begin(), m_FiredScriptTimers.begin() + count);
+        return count;
+    }
+
+    void Scene::OnFixedUpdateRuntimeSimulate(bool forceStep) const
+    {
+        if (m_GameplayPaused)
+            return;
+
+        if (IsPaused() && !forceStep)
             return;
 
         {
@@ -3201,6 +3513,7 @@ namespace ignite
             SyncMeshAnimatorParams(smc, *animController);
             ApplyMeshRuntimeParamsToController(smc, *animController);
 
+            const float entityDeltaTime = GetEffectiveEntityDeltaTime(Entity{ ent, this }, (m_RawDeltaTime > 0.0f ? m_RawDeltaTime : deltaTime));
             if (sharedRuntime)
             {
                 IGN_PROFILE_SCOPE("Scene::Shared Animation Runtime");
@@ -3209,7 +3522,7 @@ namespace ignite
                 if (updatedSharedHandles.find(sourceAnimatorHandle) == updatedSharedHandles.end())
                 {
                     AnimatorControllerRuntime tmpRuntime = *sharedRuntime;
-                    if (animController->UpdateSkeleton(deltaTime, tmpRuntime, m_AssetManager))
+                    if (animController->UpdateSkeleton(entityDeltaTime, tmpRuntime, m_AssetManager))
                     {
                         *sharedRuntime = std::move(tmpRuntime);
                         updatedSharedHandles.insert(sourceAnimatorHandle);
@@ -3237,8 +3550,27 @@ namespace ignite
 
                     if (sharedRuntime->hasRootMotion && IsRunning() && !registry->any_of<NavAgentComponent>(ent))
                     {
-                        tr.local.translation += tr.local.rotation * (tr.local.scale * sharedRuntime->rootMotionDelta);
-                        tr.local.rotation = glm::normalize(tr.local.rotation * sharedRuntime->rootMotionRotationDelta);
+                        const glm::vec3 worldDelta = tr.local.rotation * (tr.local.scale * sharedRuntime->rootMotionDelta);
+                        if (registry->any_of<CharacterControllerComponent>(ent) && entityDeltaTime > 1e-5f)
+                        {
+                            auto &cc = registry->get<CharacterControllerComponent>(ent);
+                            if (cc.rootMotionMode != CharacterRootMotionMode::VelocityOnly && smc.usePhysicsRootMotion)
+                            {
+                                cc.desiredVelocity.x = worldDelta.x / entityDeltaTime;
+                                cc.desiredVelocity.z = worldDelta.z / entityDeltaTime;
+                                if (auto ccActor = cc.character.lock())
+                                    ccActor->SetRotation(glm::normalize(ccActor->GetRotation() * sharedRuntime->rootMotionRotationDelta));
+                            }
+                            else if (cc.rootMotionMode == CharacterRootMotionMode::VelocityOnly)
+                            {
+                                tr.local.rotation = glm::normalize(tr.local.rotation * sharedRuntime->rootMotionRotationDelta);
+                            }
+                        }
+                        else
+                        {
+                            tr.local.translation += worldDelta;
+                            tr.local.rotation = glm::normalize(tr.local.rotation * sharedRuntime->rootMotionRotationDelta);
+                        }
                         tr.dirty = true;
                     }
                 }
@@ -3264,9 +3596,11 @@ namespace ignite
                 runtime.montageBlendOut = smc.montageBlendOut;
                 runtime.montageWeight = smc.montageWeight;
                 runtime.montageLoop = smc.montageLoop;
+                runtime.activeNotifyStates = smc.activeNotifyStates;
 
-                if (animController->UpdateSkeleton(deltaTime, runtime, m_AssetManager))
+                if (animController->UpdateSkeleton(entityDeltaTime, runtime, m_AssetManager))
                 {
+                    SyncControllerTriggersBackToMesh(smc, *animController);
                     smc.finalBoneTransforms = std::move(runtime.finalTransforms);
 
                     // ==== Socket system: Cache global joint transforms ====
@@ -3293,19 +3627,86 @@ namespace ignite
                     smc.montageWeight = runtime.montageWeight;
                     smc.montageLoop = runtime.montageLoop;
                     smc.triggeredMontageNotifies = std::move(runtime.triggeredMontageNotifies);
+                    smc.activeNotifyStates = std::move(runtime.activeNotifyStates);
 
                     smc.hasLastRootMotion = runtime.hasRootMotion;
                     smc.lastRootMotionDelta = runtime.rootMotionDelta;
                     smc.lastRootMotionRotationDelta = runtime.rootMotionRotationDelta;
 
+                    if (IsRunning() && (!runtime.firedPointNotifies.empty() || !runtime.firedNotifyStateEvents.empty()))
+                    {
+                        const UUID entUUID = registry->any_of<IDComponent>(ent) ? registry->get<IDComponent>(ent).uuid : UUID(0);
+                        Ref<ScriptInstance> si = registry->any_of<ScriptComponent>(ent) ? registry->get<ScriptComponent>(ent).runtimeScriptInstance : nullptr;
+                        Ref<Skeleton> skelForAudio;
+                        if (mesh) skelForAudio = m_AssetManager->GetAsset<Skeleton>(mesh->GetSkeletonHandle());
+
+                        for (const auto &pn : runtime.firedPointNotifies)
+                        {
+                            if (pn.action == AnimationTimelineEvent::Action::Audio && pn.audioHandle != AssetHandle(0))
+                            {
+                                glm::vec3 worldPos = tr.world.translation;
+                                if (skelForAudio && !pn.socketOrBoneName.empty())
+                                {
+                                    const glm::mat4 sm = smc.GetSocketWorldTransform(worldMatrix, *skelForAudio, pn.socketOrBoneName);
+                                    worldPos = glm::vec3(sm[3]);
+                                }
+                                float pitch = 1.0f;
+                                if (pn.pitchVariance > 1e-4f)
+                                {
+                                    const float r = static_cast<float>(rand()) / static_cast<float>(RAND_MAX);
+                                    pitch = 1.0f + (r * 2.0f - 1.0f) * pn.pitchVariance;
+                                }
+                                if (auto cue = m_AssetManager->GetAsset<SoundCue>(pn.audioHandle))
+                                    FmodAudio::PlayOneShot3DCue(cue, worldPos, timeInSeconds, pn.volumeMultiplier, pitch);
+                                else if (auto snd = m_AssetManager->GetAsset<FmodSound>(pn.audioHandle))
+                                    FmodAudio::PlayOneShot3D(snd, worldPos, "SFX", pn.volumeMultiplier, pitch);
+                            }
+                            else if (pn.action == AnimationTimelineEvent::Action::ScriptCallback && !pn.name.empty())
+                            {
+                                if (si) si->InvokeOnAnimNotify(pn.name);
+                                if (m_LuaScriptRuntime && entUUID != UUID(0))
+                                    m_LuaScriptRuntime->InvokeAnimNotify(entUUID, "on_anim_notify", pn.name);
+                            }
+                        }
+
+                        for (const auto &ev : runtime.firedNotifyStateEvents)
+                        {
+                            switch (ev.phase)
+                            {
+                            case FiredAnimNotifyStateEvent::Phase::Begin:
+                                if (si) si->InvokeOnAnimNotifyBegin(ev.name);
+                                if (m_LuaScriptRuntime && entUUID != UUID(0))
+                                    m_LuaScriptRuntime->InvokeAnimNotify(entUUID, "on_anim_notify_begin", ev.name);
+                                break;
+                            case FiredAnimNotifyStateEvent::Phase::Tick:
+                                if (si) si->InvokeOnAnimNotifyTick(ev.name, ev.deltaTime, ev.normalizedProgress);
+                                if (m_LuaScriptRuntime && entUUID != UUID(0))
+                                    m_LuaScriptRuntime->InvokeAnimNotify(entUUID, "on_anim_notify_tick", ev.name, ev.deltaTime, ev.normalizedProgress, true);
+                                break;
+                            case FiredAnimNotifyStateEvent::Phase::End:
+                                if (si) si->InvokeOnAnimNotifyEnd(ev.name);
+                                if (m_LuaScriptRuntime && entUUID != UUID(0))
+                                    m_LuaScriptRuntime->InvokeAnimNotify(entUUID, "on_anim_notify_end", ev.name);
+                                break;
+                            }
+                        }
+                    }
+
                     if (runtime.hasRootMotion && IsRunning() && !registry->any_of<NavAgentComponent>(ent))
                     {
                         const glm::vec3 worldDelta = tr.local.rotation * (tr.local.scale * runtime.rootMotionDelta);
-                        if (smc.usePhysicsRootMotion && registry->any_of<CharacterControllerComponent>(ent) && deltaTime > 1e-5f)
+                        if (smc.usePhysicsRootMotion && registry->any_of<CharacterControllerComponent>(ent) && entityDeltaTime > 1e-5f)
                         {
                             auto &cc = registry->get<CharacterControllerComponent>(ent);
-                            cc.desiredVelocity.x = worldDelta.x / deltaTime;
-                            cc.desiredVelocity.z = worldDelta.z / deltaTime;
+                            if (cc.rootMotionMode != CharacterRootMotionMode::VelocityOnly)
+                            {
+                                cc.desiredVelocity.x = worldDelta.x / entityDeltaTime;
+                                cc.desiredVelocity.z = worldDelta.z / entityDeltaTime;
+                                if (cc.rootMotionMode == CharacterRootMotionMode::RootMotionFull && std::abs(worldDelta.y) > 1e-6f)
+                                    cc.desiredVelocity.y = worldDelta.y / entityDeltaTime;
+                            }
+                            if (auto ccActor = cc.character.lock())
+                                ccActor->SetRotation(glm::normalize(ccActor->GetRotation() * runtime.rootMotionRotationDelta));
                         }
                         else
                         {
@@ -3862,6 +4263,26 @@ namespace ignite
 
     template<>
     IGN_API void Scene::OnComponentAdded<DecalComponent>(Entity entity, DecalComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<VirtualCameraComponent>(Entity entity, VirtualCameraComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<SpringArmComponent>(Entity entity, SpringArmComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<TimeDilationComponent>(Entity entity, TimeDilationComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<GameplayTagComponent>(Entity entity, GameplayTagComponent &comp)
     {
     }
 

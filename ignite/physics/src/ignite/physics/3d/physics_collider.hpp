@@ -10,7 +10,7 @@
 
 namespace ignite::physics
 {
-	class IGN_PHYSICS_API PhysicsCollider
+    class IGN_PHYSICS_API PhysicsCollider
     {
     public:
         virtual ~PhysicsCollider() = default;
@@ -63,13 +63,13 @@ namespace ignite::physics
     };
 
     class IGN_PHYSICS_API PhysicsHeightFieldCollider : public PhysicsCollider
-	{
-	public:
-		virtual ColliderType GetColliderType() const override { return ColliderType::HeightField; }
-		virtual uint32_t GetSampleCount() const = 0;
-		virtual const std::vector<float> &GetHeights() const = 0;
-		virtual glm::vec3 GetScale() const = 0;
-	};
+    {
+    public:
+        virtual ColliderType GetColliderType() const override { return ColliderType::HeightField; }
+        virtual uint32_t GetSampleCount() const = 0;
+        virtual const std::vector<float> &GetHeights() const = 0;
+        virtual glm::vec3 GetScale() const = 0;
+    };
 }
 
 #endif

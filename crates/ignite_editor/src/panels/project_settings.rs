@@ -29,6 +29,7 @@ use crate::ui::theme::{
 pub enum ProjectSettingsTab {
     Physics,
     Navigation,
+    Input,
     Server,
     Editor,
 }
@@ -75,12 +76,14 @@ pub fn render_project_settings_modal(
     let eng_save = engine.clone();
     let st_t0 = state.clone();
     let st_tn = state.clone();
+    let st_ti = state.clone();
     let st_t1 = state.clone();
     let st_t2 = state.clone();
 
     let body: AnyElement = match tab {
         ProjectSettingsTab::Physics => render_physics_tab(engine, overlay, &settings),
         ProjectSettingsTab::Navigation => render_navigation_tab(engine, &settings),
+        ProjectSettingsTab::Input => render_input_tab(&settings),
         ProjectSettingsTab::Server => render_server_tab(engine, &settings),
         ProjectSettingsTab::Editor => render_editor_tab(engine, &settings),
     };
@@ -221,6 +224,19 @@ pub fn render_project_settings_modal(
                                 )
                                 .on_click(move |_, _, cx| {
                                     st_tn.borrow_mut().tab = ProjectSettingsTab::Navigation;
+                                    notify_editor_views(EditorViewKind::Workspace, cx);
+                                    notify_overlay_views(cx);
+                                }),
+                            )
+                            .child(
+                                segmented_pill(
+                                    "ps-tab-input",
+                                    "Input",
+                                    Some(Icon::SlidersHorizontal),
+                                    tab == ProjectSettingsTab::Input,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    st_ti.borrow_mut().tab = ProjectSettingsTab::Input;
                                     notify_editor_views(EditorViewKind::Workspace, cx);
                                     notify_overlay_views(cx);
                                 }),
@@ -514,6 +530,51 @@ fn render_physics_tab(
 }
 
 // Navigation bake filter defaults and included physics layers.
+fn render_input_tab(settings: &serde_json::Value) -> AnyElement {
+    let default_contexts = settings
+        .get("defaultInputContexts")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut rows = div().flex().flex_col().gap_1p5();
+    if default_contexts.is_empty() {
+        rows = rows.child(
+            div()
+                .text_size(font_xs())
+                .text_color(c(TEXT_MUTED))
+                .child("No default Enhanced Input mapping contexts configured. Push contexts at runtime via EnhancedInput.PushContext or author .ixinputctx assets."),
+        );
+    } else {
+        for ctx in default_contexts {
+            let label = ctx.as_str().unwrap_or("(context)").to_string();
+            rows = rows.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .rounded(px(4.0))
+                    .text_size(font_xs())
+                    .text_color(c(TEXT))
+                    .child(label),
+            );
+        }
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_size(font_md())
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(c(TEXT))
+                .child("Enhanced Input Default Startup Contexts"),
+        )
+        .child(rows)
+        .into_any_element()
+}
+
 fn render_navigation_tab(
     engine: &Rc<RefCell<EngineBridge>>,
     settings: &serde_json::Value,

@@ -27,6 +27,16 @@ public sealed class RigidbodyComponent : IComponent
         set => ComponentInternalCalls.RigidbodyComponent_SetLayer(Entity!.ID, value);
     }
 
+    public bool IsSensor
+    {
+        get
+        {
+            ComponentInternalCalls.RigidbodyComponent_GetIsSensor(Entity!.ID, out bool result);
+            return result;
+        }
+        set => ComponentInternalCalls.RigidbodyComponent_SetIsSensor(Entity!.ID, value);
+    }
+
     public MotionQuality MotionQuality
     {
         get

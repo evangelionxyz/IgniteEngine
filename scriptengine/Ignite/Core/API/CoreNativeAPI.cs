@@ -22,11 +22,11 @@ public static class CoreNativeAPI
         public IntPtr Input_IsActionPressed;
 
         public IntPtr AssetManager_IsAssetHandleValid;
+        public IntPtr AssetManager_IsAssetLoaded;
 
         public IntPtr AssetManager_LoadAssetAsyncFromFile;
         public IntPtr AssetManager_LoadAssetImmedateFromFile;
 
-        public IntPtr AssetManager_IsAssetLoaded;
         public IntPtr AssetManager_LoadAssetAsync;
         public IntPtr AssetManager_LoadAssetImmediate;
 
@@ -68,6 +68,77 @@ public static class CoreNativeAPI
         public IntPtr Scene_SetGameplayPaused;
         public IntPtr Scene_IsGameplayPaused;
         public IntPtr Scene_ToggleGameplayPause;
+
+        // M0.3 Scene Time & State
+        public IntPtr Scene_GetTime;
+        public IntPtr Scene_GetTimeScale;
+        public IntPtr Scene_SetTimeScale;
+        public IntPtr Scene_IsPlaying;
+        public IntPtr Scene_IsSimulating;
+        public IntPtr Scene_IsPaused;
+
+        // M0.3 Debug Draw
+        public IntPtr Debug_DrawLine;
+        public IntPtr Debug_DrawWireSphere;
+        public IntPtr Debug_DrawWireBox;
+        public IntPtr Debug_DrawCapsule;
+        public IntPtr Debug_DrawTextWorld;
+
+        // M0.3 ScriptScheduler Timers
+        public IntPtr Timer_ScheduleAfter;
+        public IntPtr Timer_ScheduleEvery;
+        public IntPtr Timer_ScheduleNextFrame;
+        public IntPtr Timer_Cancel;
+        public IntPtr Timer_Pause;
+        public IntPtr Timer_Resume;
+        public IntPtr Timer_CancelAllForEntity;
+        public IntPtr Timer_DrainFired;
+
+        // M0.3 AI Global & NavMesh
+        public IntPtr AI_EmitNoiseStimulus;
+        public IntPtr NavMesh_Bake;
+        public IntPtr NavMesh_FindPath;
+        public IntPtr NavMesh_FindRandomPointInRadius;
+        public IntPtr NavMesh_FindCoverPoint;
+        public IntPtr NavMesh_Raycast2D;
+        public IntPtr NavMesh_SampleNearestPoint;
+        public IntPtr NavMesh_AddObstacleAABB;
+        public IntPtr NavMesh_AddObstacleCircle;
+        public IntPtr NavMesh_RemoveObstacle;
+
+        // M1.2 Frame-Edge Input, Gamepad & Enhanced Input
+        public IntPtr Input_WasKeyPressedThisFrame;
+        public IntPtr Input_WasKeyReleasedThisFrame;
+        public IntPtr Input_WasMouseButtonPressedThisFrame;
+        public IntPtr Input_WasMouseButtonReleasedThisFrame;
+        public IntPtr Input_GetMouseWheelDelta;
+        public IntPtr Input_IsGamepadButtonPressed;
+        public IntPtr Input_GetGamepadAxis;
+        public IntPtr Input_GetActiveDeviceType;
+        public IntPtr Input_SetGamepadRumble;
+
+        public IntPtr EnhancedInput_PushContext;
+        public IntPtr EnhancedInput_PushContextByPath;
+        public IntPtr EnhancedInput_PopContext;
+        public IntPtr EnhancedInput_PopContextByName;
+        public IntPtr EnhancedInput_ClearContexts;
+        public IntPtr EnhancedInput_GetBool;
+        public IntPtr EnhancedInput_GetAxis1D;
+        public IntPtr EnhancedInput_GetAxis2D;
+        public IntPtr EnhancedInput_GetHoldProgress;
+        public IntPtr EnhancedInput_DrainEvents;
+        public IntPtr EnhancedInput_BeginRebind;
+        public IntPtr EnhancedInput_CancelRebind;
+
+        // M2 Camera Manager & Time / Hit-Stop
+        public IntPtr Camera_AddTrauma;
+        public IntPtr Camera_AddImpulse;
+        public IntPtr Camera_GetActiveVirtualCamera;
+        public IntPtr Camera_SetActiveVirtualCamera;
+        public IntPtr Scene_GetRawDeltaTime;
+        public IntPtr Scene_GetEffectiveDeltaTime;
+        public IntPtr Scene_IsHitStopActive;
+        public IntPtr Scene_TriggerHitStop;
     }
 
     public struct Funcs
@@ -268,5 +339,138 @@ public static class CoreNativeAPI
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void SceneActionFn();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate float SceneGetFloatFn();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void SceneSetFloatFn(float value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void DebugDrawLineFn(ref NativeObject.Vector3 p0, ref NativeObject.Vector3 p1, ref NativeObject.Vector4 color);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void DebugDrawWireSphereFn(ref NativeObject.Vector3 center, float radius, ref NativeObject.Vector4 color, int segments);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void DebugDrawWireBoxFn(ref NativeObject.Vector3 center, ref NativeObject.Vector3 halfExtents, ref NativeObject.Quaternion rotation, ref NativeObject.Vector4 color);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void DebugDrawCapsuleFn(ref NativeObject.Vector3 center, float radius, float halfHeight, ref NativeObject.Vector4 color, int segments);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void DebugDrawTextWorldFn(ref NativeObject.Vector3 position, IntPtr text, ref NativeObject.Vector4 color, float fontSize);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong TimerScheduleAfterFn(float delaySeconds, ulong ownerEntityId);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong TimerScheduleEveryFn(float intervalSeconds, uint maxRepeats, ulong ownerEntityId);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong TimerScheduleNextFrameFn(ulong ownerEntityId);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool TimerIdBoolFn(ulong taskId);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void TimerCancelEntityFn(ulong ownerEntityId);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate uint TimerDrainFiredFn(IntPtr outTaskIds, IntPtr outFinishedFlags, uint maxCount);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void AIEmitNoiseFn(ref NativeObject.Vector3 pos, float radius, ulong sourceUUID);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool NavMeshBakeFn();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate uint NavMeshFindPathFn(ref NativeObject.Vector3 start, ref NativeObject.Vector3 goal, IntPtr outPoints, uint maxPoints);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool NavMeshRandomPointFn(ref NativeObject.Vector3 center, float radius, out NativeObject.Vector3 outPoint);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool NavMeshFindCoverFn(ref NativeObject.Vector3 agentPos, ref NativeObject.Vector3 threatPos, float searchRadius, out NativeObject.Vector3 outCoverPos);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool NavMeshRaycast2DFn(ref NativeObject.Vector3 start, ref NativeObject.Vector3 end, out NativeObject.Vector3 outHitPos);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool NavMeshSampleNearestFn(ref NativeObject.Vector3 worldPos, float maxRadius, out NativeObject.Vector3 outNearest);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate uint NavMeshAddObstacleAABBFn(ref NativeObject.Vector3 minBounds, ref NativeObject.Vector3 maxBounds);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate uint NavMeshAddObstacleCircleFn(ref NativeObject.Vector3 center, float radius);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool NavMeshRemoveObstacleFn(uint obstacleId);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool InputGamepadButtonFn(byte button);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate float InputGamepadAxisFn(byte axis);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate float ReturnFloatNoArgsFn();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool InputGamepadRumbleFn(float lowFreq, float highFreq, uint durationMs);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EIPushContextFn(ulong contextHandle, int priority);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EIPushContextByPathFn(IntPtr pathOrName, int priority);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EIPopContextFn(ulong contextHandle);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EIPopContextByNameFn(IntPtr contextName);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool EINameBoolFn(IntPtr actionName);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate float EINameFloatFn(IntPtr actionName);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EINameVec2Fn(IntPtr actionName, out NativeObject.Vector2 result);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate uint EIDrainEventsFn(IntPtr outNames, IntPtr outEventTypes, IntPtr outValues, IntPtr outElapsed, IntPtr outHoldProgress, uint maxCount);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EIBeginRebindFn(IntPtr actionName, uint bindingIndex);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void CameraAddTraumaFn(float amount, float decay);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void CameraAddImpulseFn(ref NativeObject.Vector3 dir, float strength);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong ReturnUInt64NoArgsFn();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void CameraSetActiveVCamFn(ulong entityID, int priority);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void SceneTriggerHitStopFn(float durationSec, float scale, uint groupMask, IntPtr entityIds, uint entityCount);
     }
 }

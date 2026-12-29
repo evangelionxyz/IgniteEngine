@@ -474,6 +474,180 @@ namespace ignite
         void (*AudioSourceComponent_SetMinDistance)(uint64_t entityID, float value);
         void (*AudioSourceComponent_GetMaxDistance)(uint64_t entityID, float *result);
         void (*AudioSourceComponent_SetMaxDistance)(uint64_t entityID, float value);
+
+        // M0.2 Spatial Physics Queries
+        uint32_t (*Scene_RaycastAll)(const glm::vec3 *origin, const glm::vec3 *direction, float maxDistance, uint32_t layerMask, uint64_t *outEntityIds, glm::vec3 *outPoints, glm::vec3 *outNormals, float *outFractions, uint32_t maxHits);
+        uint64_t (*Scene_SphereCast)(const glm::vec3 *origin, float radius, const glm::vec3 *direction, float maxDistance, uint32_t layerMask, glm::vec3 *outPoint, glm::vec3 *outNormal, float *outFraction);
+        uint32_t (*Scene_OverlapSphere)(const glm::vec3 *center, float radius, uint32_t layerMask, uint64_t *outEntityIds, uint32_t maxHits);
+        uint32_t (*Scene_OverlapBox)(const glm::vec3 *center, const glm::vec3 *halfExtents, const glm::quat *rotation, uint32_t layerMask, uint64_t *outEntityIds, uint32_t maxHits);
+
+        // M0.3 Prefab Instantiation
+        uint64_t (*Entity_InstantiatePrefabByHandle)(uint64_t prefabHandle, const glm::vec3 *pos, const glm::quat *rot);
+        uint64_t (*Entity_InstantiatePrefabByPath)(const char *prefabPath, const glm::vec3 *pos, const glm::quat *rot);
+
+        // M0.2 Rigidbody 3D Sensor & CharacterController extras
+        void (*RigidbodyComponent_GetIsSensor)(uint64_t entityID, bool *result);
+        void (*RigidbodyComponent_SetIsSensor)(uint64_t entityID, bool value);
+        void (*CharacterControllerComponent_GetGroundVelocity)(uint64_t entityID, glm::vec3 *result);
+        void (*CharacterControllerComponent_GetLayer)(uint64_t entityID, uint32_t *result);
+        void (*CharacterControllerComponent_SetLayer)(uint64_t entityID, uint32_t value);
+        void (*CharacterControllerComponent_GetStickToFloorStepDown)(uint64_t entityID, float *result);
+        void (*CharacterControllerComponent_SetStickToFloorStepDown)(uint64_t entityID, float value);
+
+        // M0.3 NavAgentComponent
+        void (*NavAgentComponent_SetTarget)(uint64_t entityID, const glm::vec3 *target);
+        void (*NavAgentComponent_ClearTarget)(uint64_t entityID);
+        void (*NavAgentComponent_GetMaxSpeed)(uint64_t entityID, float *result);
+        void (*NavAgentComponent_SetMaxSpeed)(uint64_t entityID, float value);
+        void (*NavAgentComponent_GetRemainingDistance)(uint64_t entityID, float *result);
+        void (*NavAgentComponent_GetHasTarget)(uint64_t entityID, bool *result);
+        void (*NavAgentComponent_GetVelocity)(uint64_t entityID, glm::vec3 *result);
+        void (*NavAgentComponent_GetDesiredVelocity)(uint64_t entityID, glm::vec3 *result);
+        void (*NavAgentComponent_GetFacingMode)(uint64_t entityID, int32_t *result);
+        void (*NavAgentComponent_SetFacingMode)(uint64_t entityID, int32_t value);
+        void (*NavAgentComponent_GetFaceTarget)(uint64_t entityID, glm::vec3 *result);
+        void (*NavAgentComponent_SetFaceTarget)(uint64_t entityID, const glm::vec3 *value);
+        void (*NavAgentComponent_GetWasStuck)(uint64_t entityID, bool *result);
+
+        // M0.3 BehaviorTreeComponent & Managed BTNode Builder
+        void (*BehaviorTreeComponent_GetTreeName)(uint64_t entityID, const char **result);
+        void (*BehaviorTreeComponent_SetTreeName)(uint64_t entityID, const char *value);
+        void (*BehaviorTreeComponent_GetEnabled)(uint64_t entityID, bool *result);
+        void (*BehaviorTreeComponent_SetEnabled)(uint64_t entityID, bool value);
+        void (*BehaviorTreeComponent_GetTickInterval)(uint64_t entityID, float *result);
+        void (*BehaviorTreeComponent_SetTickInterval)(uint64_t entityID, float value);
+        void (*BehaviorTreeComponent_GetSightRange)(uint64_t entityID, float *result);
+        void (*BehaviorTreeComponent_SetSightRange)(uint64_t entityID, float value);
+        void (*BehaviorTreeComponent_GetSightHalfAngle)(uint64_t entityID, float *result);
+        void (*BehaviorTreeComponent_SetSightHalfAngle)(uint64_t entityID, float value);
+        void (*BehaviorTreeComponent_GetHearingRange)(uint64_t entityID, float *result);
+        void (*BehaviorTreeComponent_SetHearingRange)(uint64_t entityID, float value);
+        void (*BehaviorTreeComponent_GetCanSeeTarget)(uint64_t entityID, bool *result);
+        void (*BehaviorTreeComponent_GetHasAlert)(uint64_t entityID, bool *result);
+        void (*BehaviorTreeComponent_GetHasHeardSound)(uint64_t entityID, bool *result);
+        void (*BehaviorTreeComponent_GetLastKnownTargetPos)(uint64_t entityID, glm::vec3 *result);
+        void (*BehaviorTreeComponent_GetLastHeardPos)(uint64_t entityID, glm::vec3 *result);
+        void (*BehaviorTreeComponent_GetPerceivedTargetUUID)(uint64_t entityID, uint64_t *result);
+        void (*BehaviorTreeComponent_NotifySound)(uint64_t entityID, const glm::vec3 *pos, float radius);
+        void (*BehaviorTreeComponent_SetBBBool)(uint64_t entityID, const char *key, bool value);
+        bool (*BehaviorTreeComponent_GetBBBool)(uint64_t entityID, const char *key, bool defaultValue);
+        void (*BehaviorTreeComponent_SetBBInt)(uint64_t entityID, const char *key, int32_t value);
+        int32_t (*BehaviorTreeComponent_GetBBInt)(uint64_t entityID, const char *key, int32_t defaultValue);
+        void (*BehaviorTreeComponent_SetBBFloat)(uint64_t entityID, const char *key, float value);
+        float (*BehaviorTreeComponent_GetBBFloat)(uint64_t entityID, const char *key, float defaultValue);
+        void (*BehaviorTreeComponent_SetBBVec3)(uint64_t entityID, const char *key, const glm::vec3 *value);
+        void (*BehaviorTreeComponent_GetBBVec3)(uint64_t entityID, const char *key, const glm::vec3 *defaultValue, glm::vec3 *outValue);
+        void (*BehaviorTreeComponent_SetBBString)(uint64_t entityID, const char *key, const char *value);
+        void (*BehaviorTreeComponent_GetBBString)(uint64_t entityID, const char *key, const char **outValue);
+        void (*BehaviorTreeComponent_SetBBUInt64)(uint64_t entityID, const char *key, uint64_t value);
+        uint64_t (*BehaviorTreeComponent_GetBBUInt64)(uint64_t entityID, const char *key, uint64_t defaultValue);
+        void (*BehaviorTreeComponent_Reset)(uint64_t entityID);
+        void (*BehaviorTreeComponent_SetRootNode)(uint64_t entityID, uint64_t nodeHandle);
+        void (*BT_SetManagedNodeCallback)(int32_t (*callback)(uint64_t callbackKey, float deltaTime, uint64_t entityId));
+        uint64_t (*BT_CreateCompositeNode)(int32_t kind, const char *name, const uint64_t *childHandles, uint32_t childCount);
+        uint64_t (*BT_CreateDecoratorNode)(int32_t kind, const char *name, uint64_t childHandle, float param);
+        uint64_t (*BT_CreateWaitNode)(const char *name, float duration);
+        uint64_t (*BT_CreateLeafNode)(int32_t kind, const char *name, uint64_t callbackKey);
+
+        // M0.3 RagdollComponent
+        void (*RagdollComponent_GetActive)(uint64_t entityID, bool *result);
+        void (*RagdollComponent_SetActive)(uint64_t entityID, bool value);
+        void (*RagdollComponent_GetBlendWeight)(uint64_t entityID, float *result);
+        void (*RagdollComponent_SetBlendWeight)(uint64_t entityID, float value);
+        void (*RagdollComponent_GetTotalMass)(uint64_t entityID, float *result);
+        void (*RagdollComponent_AddImpulse)(uint64_t entityID, const glm::vec3 *impulse, int32_t jointIndex);
+        bool (*RagdollComponent_AddImpulseAtPosition)(uint64_t entityID, const glm::vec3 *impulse, const glm::vec3 *worldPos);
+        void (*RagdollComponent_GetHipsPosition)(uint64_t entityID, glm::vec3 *result);
+        void (*RagdollComponent_GetAverageSpeed)(uint64_t entityID, float *result);
+        bool (*RagdollComponent_IsSettled)(uint64_t entityID, float speedThreshold, float settledTime);
+        bool (*RagdollComponent_IsFaceUp)(uint64_t entityID);
+
+        // M0.3 SkeletalMeshComponent
+        bool (*SkeletalMeshComponent_PlayMontage)(uint64_t entityID, const char *montagePathOrHandle, float blendIn, float blendOut, float playRate, bool loop);
+        void (*SkeletalMeshComponent_StopMontage)(uint64_t entityID, float blendOut);
+        void (*SkeletalMeshComponent_GetFootIKEnabled)(uint64_t entityID, bool *result);
+        void (*SkeletalMeshComponent_SetFootIKEnabled)(uint64_t entityID, bool value);
+        void (*SkeletalMeshComponent_GetFootIKWeight)(uint64_t entityID, float *result);
+        void (*SkeletalMeshComponent_SetFootIKWeight)(uint64_t entityID, float value);
+        void (*SkeletalMeshComponent_GetLookAtEnabled)(uint64_t entityID, bool *result);
+        void (*SkeletalMeshComponent_SetLookAtEnabled)(uint64_t entityID, bool value);
+        void (*SkeletalMeshComponent_GetLookAtWeight)(uint64_t entityID, float *result);
+        void (*SkeletalMeshComponent_SetLookAtWeight)(uint64_t entityID, float value);
+        void (*SkeletalMeshComponent_GetLookAtTarget)(uint64_t entityID, glm::vec3 *result);
+        void (*SkeletalMeshComponent_SetLookAtTarget)(uint64_t entityID, const glm::vec3 *value);
+        bool (*SkeletalMeshComponent_GetHasRootMotion)(uint64_t entityID);
+        void (*SkeletalMeshComponent_GetRootMotionDelta)(uint64_t entityID, glm::vec3 *result);
+        bool (*SkeletalMeshComponent_GetSocketWorldTransform)(uint64_t entityID, const char *socketName, glm::vec3 *outPos, glm::quat *outRot);
+
+        // M1.1 Animator Trigger & M1.3 CharacterController Action Feel
+        void (*AnimatorComponent_SetTrigger)(uint64_t entityID, const char *name, float bufferSeconds);
+        void (*AnimatorComponent_ResetTrigger)(uint64_t entityID, const char *name);
+        int32_t (*CharacterControllerComponent_GetGroundState)(uint64_t entityID);
+        void (*CharacterControllerComponent_RequestJump)(uint64_t entityID, float jumpSpeed);
+        bool (*CharacterControllerComponent_CanJump)(uint64_t entityID);
+        void (*CharacterControllerComponent_GetCoyoteTime)(uint64_t entityID, float *result);
+        void (*CharacterControllerComponent_SetCoyoteTime)(uint64_t entityID, float value);
+        void (*CharacterControllerComponent_GetJumpBufferTime)(uint64_t entityID, float *result);
+        void (*CharacterControllerComponent_SetJumpBufferTime)(uint64_t entityID, float value);
+        void (*CharacterControllerComponent_GetAirControlFactor)(uint64_t entityID, float *result);
+        void (*CharacterControllerComponent_SetAirControlFactor)(uint64_t entityID, float value);
+        void (*CharacterControllerComponent_GetSlopeSlideSpeed)(uint64_t entityID, float *result);
+        void (*CharacterControllerComponent_SetSlopeSlideSpeed)(uint64_t entityID, float value);
+        int32_t (*CharacterControllerComponent_GetRootMotionMode)(uint64_t entityID);
+        void (*CharacterControllerComponent_SetRootMotionMode)(uint64_t entityID, int32_t mode);
+
+        // M2 VirtualCamera, SpringArm, TimeDilation, GameplayTag
+        int32_t (*VirtualCameraComponent_GetPriority)(uint64_t entityID);
+        void (*VirtualCameraComponent_SetPriority)(uint64_t entityID, int32_t value);
+        bool (*VirtualCameraComponent_GetActive)(uint64_t entityID);
+        void (*VirtualCameraComponent_SetActive)(uint64_t entityID, bool value);
+        int32_t (*VirtualCameraComponent_GetMode)(uint64_t entityID);
+        void (*VirtualCameraComponent_SetMode)(uint64_t entityID, int32_t value);
+        void (*VirtualCameraComponent_GetFov)(uint64_t entityID, float *result);
+        void (*VirtualCameraComponent_SetFov)(uint64_t entityID, float value);
+        void (*VirtualCameraComponent_GetDynamicFovOffset)(uint64_t entityID, float *result);
+        void (*VirtualCameraComponent_SetDynamicFovOffset)(uint64_t entityID, float value);
+        void (*VirtualCameraComponent_GetBlendDuration)(uint64_t entityID, float *result);
+        void (*VirtualCameraComponent_SetBlendDuration)(uint64_t entityID, float value);
+        int32_t (*VirtualCameraComponent_GetBlendCurve)(uint64_t entityID);
+        void (*VirtualCameraComponent_SetBlendCurve)(uint64_t entityID, int32_t value);
+        uint64_t (*VirtualCameraComponent_GetFollowTargetUUID)(uint64_t entityID);
+        void (*VirtualCameraComponent_SetFollowTargetUUID)(uint64_t entityID, uint64_t value);
+        uint64_t (*VirtualCameraComponent_GetLookAtTargetUUID)(uint64_t entityID);
+        void (*VirtualCameraComponent_SetLookAtTargetUUID)(uint64_t entityID, uint64_t value);
+        void (*VirtualCameraComponent_GetFollowOffset)(uint64_t entityID, glm::vec3 *result);
+        void (*VirtualCameraComponent_SetFollowOffset)(uint64_t entityID, const glm::vec3 *value);
+        void (*VirtualCameraComponent_GetYaw)(uint64_t entityID, float *result);
+        void (*VirtualCameraComponent_SetYaw)(uint64_t entityID, float value);
+        void (*VirtualCameraComponent_GetPitch)(uint64_t entityID, float *result);
+        void (*VirtualCameraComponent_SetPitch)(uint64_t entityID, float value);
+        void (*VirtualCameraComponent_GetDamping)(uint64_t entityID, float *result);
+        void (*VirtualCameraComponent_SetDamping)(uint64_t entityID, float value);
+
+        void (*SpringArmComponent_GetTargetArmLength)(uint64_t entityID, float *result);
+        void (*SpringArmComponent_SetTargetArmLength)(uint64_t entityID, float value);
+        void (*SpringArmComponent_GetCurrentArmLength)(uint64_t entityID, float *result);
+        void (*SpringArmComponent_GetProbeRadius)(uint64_t entityID, float *result);
+        void (*SpringArmComponent_SetProbeRadius)(uint64_t entityID, float value);
+        void (*SpringArmComponent_GetPullInSpeed)(uint64_t entityID, float *result);
+        void (*SpringArmComponent_SetPullInSpeed)(uint64_t entityID, float value);
+        void (*SpringArmComponent_GetEaseOutSpeed)(uint64_t entityID, float *result);
+        void (*SpringArmComponent_SetEaseOutSpeed)(uint64_t entityID, float value);
+        void (*SpringArmComponent_GetMinDitherDistance)(uint64_t entityID, float *result);
+        void (*SpringArmComponent_SetMinDitherDistance)(uint64_t entityID, float value);
+        void (*SpringArmComponent_GetSocketOffset)(uint64_t entityID, glm::vec3 *result);
+        void (*SpringArmComponent_SetSocketOffset)(uint64_t entityID, const glm::vec3 *value);
+
+        void (*TimeDilationComponent_GetLocalTimeScale)(uint64_t entityID, float *result);
+        void (*TimeDilationComponent_SetLocalTimeScale)(uint64_t entityID, float value);
+        int32_t (*TimeDilationComponent_GetGroup)(uint64_t entityID);
+        void (*TimeDilationComponent_SetGroup)(uint64_t entityID, int32_t value);
+
+        void (*GameplayTagComponent_AddTag)(uint64_t entityID, const char *tag);
+        void (*GameplayTagComponent_RemoveTag)(uint64_t entityID, const char *tag);
+        void (*GameplayTagComponent_ClearTags)(uint64_t entityID);
+        bool (*GameplayTagComponent_HasTag)(uint64_t entityID, const char *tag);
+        void (*GameplayTagComponent_GetTagsCsv)(uint64_t entityID, const char **result);
     };
 
     class ComponentScriptGlue

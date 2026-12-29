@@ -123,12 +123,14 @@ fn param_type_str(p: &Value) -> &'static str {
             "int" => "Int",
             "bool" => "Bool",
             "string" => "String",
+            "trigger" => "Trigger",
             _ => "Float",
         },
         Some(Value::Number(n)) => match n.as_i64().unwrap_or(0) {
             1 => "Bool",
             2 => "Int",
             3 => "String",
+            4 => "Trigger",
             _ => "Float",
         },
         _ => "Float",
@@ -140,6 +142,7 @@ fn param_type_to_idx(t: &str) -> i64 {
         "Int" => 1,
         "Bool" => 2,
         "String" => 3,
+        "Trigger" => 4,
         _ => 0,
     }
 }
@@ -149,6 +152,7 @@ fn idx_to_param_type(i: i64) -> &'static str {
         1 => "Int",
         2 => "Bool",
         3 => "String",
+        4 => "Trigger",
         _ => "Float",
     }
 }
@@ -1985,7 +1989,7 @@ pub fn render_animator_controller_editor(
                                         .flex()
                                         .items_center()
                                         .gap_0p5()
-                                        .children([("Float", 0i64), ("Int", 1), ("Bool", 2), ("String", 3)].into_iter().map(|(lbl, tv)| {
+                                        .children([("Float", 0i64), ("Int", 1), ("Bool", 2), ("String", 3), ("Trigger", 4)].into_iter().map(|(lbl, tv)| {
                                             let active = param_type_to_idx(ptype) == tv;
                                             let eng_t = engine.clone();
                                             let prm_t = params.clone();

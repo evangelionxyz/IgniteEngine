@@ -63,6 +63,12 @@ unsafe extern "C" {
     /// Returns the state for the scene.
     pub fn Ignite_Scene_GetState() -> c_int;
 
+    /// Enables or disables PIE ejected editor camera inspection during Play/Pause.
+    pub fn Ignite_Scene_SetPieEjected(ejected: bool);
+
+    /// Reports whether PIE camera inspection is currently ejected.
+    pub fn Ignite_Scene_IsPieEjected() -> bool;
+
     /// Sets the in-game pause state while keeping scripts running for pause menus.
     pub fn Ignite_Scene_SetGameplayPaused(paused: bool);
 

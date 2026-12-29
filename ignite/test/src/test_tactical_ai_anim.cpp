@@ -631,10 +631,10 @@ TEST(TacticalGymBuilder, DISABLED_BuildTacticalBotGymAssetsAndScene)
     // 5. Create AnimatorController: TacticalBotAnimator.ac
     auto ac = AnimatorController::Create();
     ac->SetSkeletonHandle(skelHandle);
-    ac->params["Strafe"]      = { "Strafe",      "", 0.0f, 0, false, AnimParam::Type::Float };
-    ac->params["Forward"]     = { "Forward",     "", 0.0f, 0, false, AnimParam::Type::Float };
-    ac->params["IsCrouching"] = { "IsCrouching", "", 0.0f, 0, false, AnimParam::Type::Bool };
-    ac->params["IsGettingUp"] = { "IsGettingUp", "", 0.0f, 0, false, AnimParam::Type::Bool };
+    ac->params["Strafe"]      = { "Strafe",      "", 0.0f, 0, false, false, 0.0f, AnimParam::Type::Float };
+    ac->params["Forward"]     = { "Forward",     "", 0.0f, 0, false, false, 0.0f, AnimParam::Type::Float };
+    ac->params["IsCrouching"] = { "IsCrouching", "", 0.0f, 0, false, false, 0.0f, AnimParam::Type::Bool };
+    ac->params["IsGettingUp"] = { "IsGettingUp", "", 0.0f, 0, false, false, 0.0f, AnimParam::Type::Bool };
 
     AnimState stLoco; stLoco.name = "Locomotion"; stLoco.SetBlendSpaceHandle(bsHandle); stLoco.editorPos = { 120.0f, 120.0f };
     AnimState stCrouch; stCrouch.name = "CrouchCover"; stCrouch.SetAnimationHandle(clipHandles.at("pistol_kneeling_idle")); stCrouch.editorPos = { 380.0f, 60.0f };

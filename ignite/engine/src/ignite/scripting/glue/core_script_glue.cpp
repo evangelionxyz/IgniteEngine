@@ -16,6 +16,10 @@
 #include "ignite/graphics/window.hpp"
 #include "ignite/net/network_manager.hpp"
 #include "ignite/net/net_replication.hpp"
+#include "ignite/ai/nav_mesh.hpp"
+#include "ignite/scene/component.hpp"
+#include "ignite/physics/3d/physics_3d.hpp"
+#include <cmath>
 
 namespace ignite
 {
@@ -529,6 +533,475 @@ namespace ignite
                 nm->SetSimulationSettings(lagMs, lossPercent);
         }
 
+        // M0.3 Scene Time & State
+        static float Scene_GetTime()
+        {
+            Scene *s = GetSceneContext();
+            return s ? s->timeInSeconds : 0.0f;
+        }
+
+        static float Scene_GetTimeScale()
+        {
+            Scene *s = GetSceneContext();
+            return s ? s->GetTimeScale() : 1.0f;
+        }
+
+        static void Scene_SetTimeScale(float scale)
+        {
+            if (Scene *s = GetSceneContext())
+                s->SetTimeScale(scale);
+        }
+
+        static bool Scene_IsPlaying()
+        {
+            Scene *s = GetSceneContext();
+            return s && s->IsPlaying();
+        }
+
+        static bool Scene_IsSimulating()
+        {
+            Scene *s = GetSceneContext();
+            return s && s->IsSimulating();
+        }
+
+        static bool Scene_IsPaused()
+        {
+            Scene *s = GetSceneContext();
+            return s && s->IsPaused();
+        }
+
+        // M0.3 Debug Draw
+        static void Debug_DrawLine(const glm::vec3 *p0, const glm::vec3 *p1, const glm::vec4 *color)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !p0 || !p1) return;
+            DebugLineItem item;
+            item.p0 = *p0;
+            item.p1 = *p1;
+            item.color = color ? *color : glm::vec4(0.2f, 0.9f, 0.4f, 1.0f);
+            s->AddDebugLine(item);
+        }
+
+        static void Debug_DrawWireSphere(const glm::vec3 *center, float radius, const glm::vec4 *color, int32_t segments)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !center) return;
+            const int seg = std::max(6, segments);
+            const glm::vec4 col = color ? *color : glm::vec4(0.2f, 0.9f, 0.4f, 1.0f);
+            constexpr float kTwoPi = 6.28318530718f;
+            for (int i = 0; i < seg; ++i)
+            {
+                const float a0 = (static_cast<float>(i) / seg) * kTwoPi;
+                const float a1 = (static_cast<float>(i + 1) / seg) * kTwoPi;
+                const float c0 = std::cos(a0) * radius, s0 = std::sin(a0) * radius;
+                const float c1 = std::cos(a1) * radius, s1 = std::sin(a1) * radius;
+                s->AddDebugLine({ *center + glm::vec3(c0, s0, 0.0f), *center + glm::vec3(c1, s1, 0.0f), col });
+                s->AddDebugLine({ *center + glm::vec3(c0, 0.0f, s0), *center + glm::vec3(c1, 0.0f, s1), col });
+                s->AddDebugLine({ *center + glm::vec3(0.0f, c0, s0), *center + glm::vec3(0.0f, c1, s1), col });
+            }
+        }
+
+        static void Debug_DrawWireBox(const glm::vec3 *center, const glm::vec3 *halfExtents, const glm::quat *rotation, const glm::vec4 *color)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !center || !halfExtents) return;
+            const glm::quat q = rotation ? *rotation : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+            const glm::vec4 col = color ? *color : glm::vec4(0.2f, 0.9f, 0.4f, 1.0f);
+            const glm::vec3 h = *halfExtents;
+            const glm::vec3 corners[8] = {
+                *center + q * glm::vec3(-h.x, -h.y, -h.z),
+                *center + q * glm::vec3( h.x, -h.y, -h.z),
+                *center + q * glm::vec3( h.x,  h.y, -h.z),
+                *center + q * glm::vec3(-h.x,  h.y, -h.z),
+                *center + q * glm::vec3(-h.x, -h.y,  h.z),
+                *center + q * glm::vec3( h.x, -h.y,  h.z),
+                *center + q * glm::vec3( h.x,  h.y,  h.z),
+                *center + q * glm::vec3(-h.x,  h.y,  h.z),
+            };
+            static constexpr int kEdges[12][2] = {
+                {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}
+            };
+            for (const auto &e : kEdges)
+                s->AddDebugLine({ corners[e[0]], corners[e[1]], col });
+        }
+
+        static void Debug_DrawCapsule(const glm::vec3 *center, float radius, float halfHeight, const glm::vec4 *color, int32_t segments)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !center) return;
+            const int seg = std::max(8, segments);
+            const glm::vec4 col = color ? *color : glm::vec4(0.2f, 0.9f, 0.4f, 1.0f);
+            const glm::vec3 top = *center + glm::vec3(0.0f, halfHeight, 0.0f);
+            const glm::vec3 bot = *center - glm::vec3(0.0f, halfHeight, 0.0f);
+            constexpr float kTwoPi = 6.28318530718f;
+            for (int i = 0; i < seg; ++i)
+            {
+                const float a0 = (static_cast<float>(i) / seg) * kTwoPi;
+                const float a1 = (static_cast<float>(i + 1) / seg) * kTwoPi;
+                const glm::vec3 r0(std::cos(a0) * radius, 0.0f, std::sin(a0) * radius);
+                const glm::vec3 r1(std::cos(a1) * radius, 0.0f, std::sin(a1) * radius);
+                s->AddDebugLine({ top + r0, top + r1, col });
+                s->AddDebugLine({ bot + r0, bot + r1, col });
+            }
+            s->AddDebugLine({ top + glm::vec3( radius, 0, 0), bot + glm::vec3( radius, 0, 0), col });
+            s->AddDebugLine({ top + glm::vec3(-radius, 0, 0), bot + glm::vec3(-radius, 0, 0), col });
+            s->AddDebugLine({ top + glm::vec3(0, 0,  radius), bot + glm::vec3(0, 0,  radius), col });
+            s->AddDebugLine({ top + glm::vec3(0, 0, -radius), bot + glm::vec3(0, 0, -radius), col });
+        }
+
+        static void Debug_DrawTextWorld(const glm::vec3 *position, const char *text, const glm::vec4 *color, float fontSize)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !position || !text) return;
+            DebugTextWorldItem item;
+            item.position = *position;
+            item.text = text;
+            item.color = color ? *color : glm::vec4(1.0f);
+            item.scale = (fontSize > 0.0f) ? (fontSize / 20.0f) * 0.35f : 0.35f;
+            s->AddDebugTextWorld(item);
+        }
+
+        // M0.3 ScriptScheduler Timers
+        static uint64_t Timer_ScheduleAfter(float delaySeconds, uint64_t ownerEntityId)
+        {
+            Scene *s = GetSceneContext();
+            if (!s) return 0;
+            auto idBox = std::make_shared<ScheduledTaskId>(0);
+            ScheduledTaskId id = s->GetScriptScheduler().ScheduleAfter(delaySeconds, [s, idBox]()
+            {
+                s->QueueFiredScriptTimer(*idBox, true);
+            }, ownerEntityId);
+            *idBox = id;
+            return static_cast<uint64_t>(id);
+        }
+
+        static uint64_t Timer_ScheduleEvery(float intervalSeconds, uint32_t maxRepeats, uint64_t ownerEntityId)
+        {
+            Scene *s = GetSceneContext();
+            if (!s) return 0;
+            auto idBox = std::make_shared<ScheduledTaskId>(0);
+            auto countBox = std::make_shared<uint32_t>(0);
+            ScheduledTaskId id = s->GetScriptScheduler().ScheduleEvery(intervalSeconds, [s, idBox, countBox, maxRepeats]()
+            {
+                ++(*countBox);
+                const bool finished = (maxRepeats > 0 && *countBox >= maxRepeats);
+                s->QueueFiredScriptTimer(*idBox, finished);
+            }, maxRepeats, ownerEntityId);
+            *idBox = id;
+            return static_cast<uint64_t>(id);
+        }
+
+        static uint64_t Timer_ScheduleNextFrame(uint64_t ownerEntityId)
+        {
+            Scene *s = GetSceneContext();
+            if (!s) return 0;
+            auto idBox = std::make_shared<ScheduledTaskId>(0);
+            ScheduledTaskId id = s->GetScriptScheduler().ScheduleNextFrame([s, idBox]()
+            {
+                s->QueueFiredScriptTimer(*idBox, true);
+            }, ownerEntityId);
+            *idBox = id;
+            return static_cast<uint64_t>(id);
+        }
+
+        static bool Timer_Cancel(uint64_t taskId)
+        {
+            Scene *s = GetSceneContext();
+            return s && s->GetScriptScheduler().Cancel(static_cast<ScheduledTaskId>(taskId));
+        }
+
+        static bool Timer_Pause(uint64_t taskId)
+        {
+            Scene *s = GetSceneContext();
+            return s && s->GetScriptScheduler().Pause(static_cast<ScheduledTaskId>(taskId));
+        }
+
+        static bool Timer_Resume(uint64_t taskId)
+        {
+            Scene *s = GetSceneContext();
+            return s && s->GetScriptScheduler().Resume(static_cast<ScheduledTaskId>(taskId));
+        }
+
+        static void Timer_CancelAllForEntity(uint64_t ownerEntityId)
+        {
+            if (Scene *s = GetSceneContext())
+                s->GetScriptScheduler().CancelAllForEntity(ownerEntityId);
+        }
+
+        static uint32_t Timer_DrainFired(uint64_t *outTaskIds, uint8_t *outFinishedFlags, uint32_t maxCount)
+        {
+            Scene *s = GetSceneContext();
+            return s ? s->DrainFiredScriptTimers(outTaskIds, outFinishedFlags, maxCount) : 0;
+        }
+
+        // M0.3 AI Global & NavMesh
+        static Ref<NavMesh> GetFirstSceneNavMesh(Scene *s)
+        {
+            if (!s || !s->registry) return nullptr;
+            for (entt::entity e : s->registry->view<NavMeshComponent>())
+            {
+                auto &nmc = s->registry->get<NavMeshComponent>(e);
+                if (nmc.navMesh && nmc.navMesh->IsBuilt())
+                    return nmc.navMesh;
+            }
+            return nullptr;
+        }
+
+        static void AI_EmitNoiseStimulus(const glm::vec3 *pos, float radius, uint64_t sourceUUID)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !pos) return;
+            s->EmitNoiseStimulus(*pos, radius, sourceUUID);
+        }
+
+        static bool NavMesh_Bake()
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !s->registry) return false;
+            bool ok = false;
+            for (entt::entity e : s->registry->view<NavMeshComponent>())
+                ok = s->BakeNavMesh(Entity{ e, s }) || ok;
+            return ok;
+        }
+
+        static uint32_t NavMesh_FindPath(const glm::vec3 *start, const glm::vec3 *goal, glm::vec3 *outPoints, uint32_t maxPoints)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !start || !goal || !outPoints || maxPoints == 0) return 0;
+            Ref<NavMesh> nm = GetFirstSceneNavMesh(s);
+            if (!nm) return 0;
+            std::vector<glm::vec3> path;
+            if (!nm->FindPath(*start, *goal, path)) return 0;
+            const uint32_t count = static_cast<uint32_t>(std::min<size_t>(path.size(), maxPoints));
+            for (uint32_t i = 0; i < count; ++i) outPoints[i] = path[i];
+            return count;
+        }
+
+        static bool NavMesh_FindRandomPointInRadius(const glm::vec3 *center, float radius, glm::vec3 *outPoint)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !center || !outPoint) return false;
+            Ref<NavMesh> nm = GetFirstSceneNavMesh(s);
+            return nm && nm->FindRandomPointInRadius(*center, radius, *outPoint);
+        }
+
+        static bool NavMesh_FindCoverPoint(const glm::vec3 *agentPos, const glm::vec3 *threatPos, float searchRadius, glm::vec3 *outCoverPos)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !agentPos || !threatPos || !outCoverPos) return false;
+            Ref<NavMesh> nm = GetFirstSceneNavMesh(s);
+            if (!nm) return false;
+            physics::Physics3D *phys = s->GetPhysics3D();
+            auto coverFn = [phys](const glm::vec3 &cand, const glm::vec3 &threat) -> bool
+            {
+                if (!phys) return true;
+                const glm::vec3 from = cand + glm::vec3(0.0f, 1.1f, 0.0f);
+                const glm::vec3 to = threat + glm::vec3(0.0f, 1.2f, 0.0f);
+                const glm::vec3 diff = to - from;
+                const float len = glm::length(diff);
+                if (len < 0.6f) return false;
+                RaycastHit hit;
+                return phys->Raycast(Ray{ from, diff / len }, hit, len - 0.5f);
+            };
+            return nm->FindCoverPoint(*agentPos, *threatPos, searchRadius, *outCoverPos, coverFn);
+        }
+
+        static bool NavMesh_Raycast2D(const glm::vec3 *start, const glm::vec3 *end, glm::vec3 *outHitPos)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !start || !end || !outHitPos) return false;
+            Ref<NavMesh> nm = GetFirstSceneNavMesh(s);
+            return nm && nm->Raycast2D(*start, *end, *outHitPos);
+        }
+
+        static bool NavMesh_SampleNearestPoint(const glm::vec3 *worldPos, float maxRadius, glm::vec3 *outNearest)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !worldPos || !outNearest) return false;
+            Ref<NavMesh> nm = GetFirstSceneNavMesh(s);
+            return nm && nm->SampleNearestPoint(*worldPos, *outNearest, maxRadius);
+        }
+
+        static uint32_t NavMesh_AddObstacleAABB(const glm::vec3 *minBounds, const glm::vec3 *maxBounds)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !minBounds || !maxBounds) return 0;
+            Ref<NavMesh> nm = GetFirstSceneNavMesh(s);
+            return nm ? nm->AddDynamicObstacleAABB(*minBounds, *maxBounds) : 0;
+        }
+
+        static uint32_t NavMesh_AddObstacleCircle(const glm::vec3 *center, float radius)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !center) return 0;
+            Ref<NavMesh> nm = GetFirstSceneNavMesh(s);
+            return nm ? nm->AddDynamicObstacleCircle(*center, radius) : 0;
+        }
+
+        static bool NavMesh_RemoveObstacle(uint32_t obstacleId)
+        {
+            Scene *s = GetSceneContext();
+            if (!s) return false;
+            Ref<NavMesh> nm = GetFirstSceneNavMesh(s);
+            return nm && nm->RemoveDynamicObstacle(obstacleId);
+        }
+
+        // M1.2 Frame-Edge Input, Gamepad & Enhanced Input
+        static bool Input_WasKeyPressedThisFrame(uint32_t keyCode) { return InputSystem::WasKeyPressedThisFrame(static_cast<KeyCode>(keyCode)); }
+        static bool Input_WasKeyReleasedThisFrame(uint32_t keyCode) { return InputSystem::WasKeyReleasedThisFrame(static_cast<KeyCode>(keyCode)); }
+        static bool Input_WasMouseButtonPressedThisFrame(uint8_t button) { return InputSystem::WasMouseButtonPressedThisFrame(static_cast<MouseCode>(button)); }
+        static bool Input_WasMouseButtonReleasedThisFrame(uint8_t button) { return InputSystem::WasMouseButtonReleasedThisFrame(static_cast<MouseCode>(button)); }
+        static float Input_GetMouseWheelDelta() { return InputSystem::GetMouseWheelDelta(); }
+        static bool Input_IsGamepadButtonPressed(uint8_t button) { return InputSystem::IsGamepadButtonPressed(button); }
+        static float Input_GetGamepadAxis(uint8_t axis) { return InputSystem::GetGamepadAxis(axis); }
+        static int32_t Input_GetActiveDeviceType() { return static_cast<int32_t>(InputSystem::GetActiveDeviceType()); }
+        static bool Input_SetGamepadRumble(float lowFreq, float highFreq, uint32_t durationMs) { return InputSystem::SetGamepadRumble(lowFreq, highFreq, durationMs); }
+
+        static void EnhancedInput_PushContext(uint64_t contextHandle, int32_t priority)
+        {
+            InputSystem::GetEnhancedInput().PushContextHandle(AssetHandle(contextHandle), priority);
+        }
+
+        static void EnhancedInput_PushContextByPath(const char *pathOrName, int32_t priority)
+        {
+            if (!pathOrName || pathOrName[0] == '\0') return;
+            auto *am = AssetManager::GetInstance();
+            if (!am) return;
+            const AssetHandle h = am->GetAssetHandle(std::filesystem::path(pathOrName));
+            if (h != AssetHandle(0))
+                InputSystem::GetEnhancedInput().PushContextHandle(h, priority);
+        }
+
+        static void EnhancedInput_PopContext(uint64_t contextHandle)
+        {
+            InputSystem::GetEnhancedInput().PopContext(AssetHandle(contextHandle));
+        }
+
+        static void EnhancedInput_PopContextByName(const char *contextName)
+        {
+            if (!contextName) return;
+            InputSystem::GetEnhancedInput().PopContextByName(contextName);
+        }
+
+        static void EnhancedInput_ClearContexts()
+        {
+            InputSystem::GetEnhancedInput().ClearContexts();
+        }
+
+        static bool EnhancedInput_GetBool(const char *actionName)
+        {
+            return actionName && InputSystem::GetEnhancedInput().GetBool(actionName);
+        }
+
+        static float EnhancedInput_GetAxis1D(const char *actionName)
+        {
+            return actionName ? InputSystem::GetEnhancedInput().GetAxis1D(actionName) : 0.0f;
+        }
+
+        static void EnhancedInput_GetAxis2D(const char *actionName, glm::vec2 *result)
+        {
+            if (!result) return;
+            *result = actionName ? InputSystem::GetEnhancedInput().GetAxis2D(actionName) : glm::vec2(0.0f);
+        }
+
+        static float EnhancedInput_GetHoldProgress(const char *actionName)
+        {
+            return actionName ? InputSystem::GetEnhancedInput().GetHoldProgress(actionName) : 0.0f;
+        }
+
+        static std::vector<std::string> s_EIDrainNames;
+        static uint32_t EnhancedInput_DrainEvents(const char **outNames, uint8_t *outEventTypes, glm::vec2 *outValues, float *outElapsed, float *outHoldProgress, uint32_t maxCount)
+        {
+            auto events = InputSystem::GetEnhancedInput().DrainEvents();
+            const uint32_t count = std::min<uint32_t>(static_cast<uint32_t>(events.size()), maxCount);
+            s_EIDrainNames.resize(count);
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                s_EIDrainNames[i] = events[i].actionName;
+                if (outNames) outNames[i] = s_EIDrainNames[i].c_str();
+                if (outEventTypes) outEventTypes[i] = static_cast<uint8_t>(events[i].eventType);
+                if (outValues) outValues[i] = events[i].value;
+                if (outElapsed) outElapsed[i] = events[i].elapsedSec;
+                if (outHoldProgress) outHoldProgress[i] = events[i].holdProgress;
+            }
+            return count;
+        }
+
+        static void EnhancedInput_BeginRebind(const char *actionName, uint32_t bindingIndex)
+        {
+            if (!actionName) return;
+            InputSystem::GetEnhancedInput().BeginRebindListen(actionName, static_cast<size_t>(bindingIndex));
+        }
+
+        static void EnhancedInput_CancelRebind()
+        {
+            InputSystem::GetEnhancedInput().CancelRebindListen();
+        }
+
+        // M2 Camera Manager & Time / Hit-Stop
+        static void Camera_AddTrauma(float amount, float decay)
+        {
+            if (Scene *s = GetSceneContext())
+                s->GetCameraManager().AddTrauma(amount, decay);
+        }
+
+        static void Camera_AddImpulse(const glm::vec3 *dir, float strength)
+        {
+            if (Scene *s = GetSceneContext(); s && dir)
+                s->GetCameraManager().AddImpulse(*dir, strength);
+        }
+
+        static uint64_t Camera_GetActiveVirtualCamera()
+        {
+            Scene *s = GetSceneContext();
+            return s ? static_cast<uint64_t>(s->GetCameraManager().GetActiveVirtualCamera()) : 0ULL;
+        }
+
+        static void Camera_SetActiveVirtualCamera(uint64_t entityID, int32_t priority)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || entityID == 0) return;
+            Entity e = SceneManager::GetEntity(s, UUID(entityID));
+            if (e.IsValid() && e.HasComponent<VirtualCameraComponent>())
+            {
+                auto &vc = e.GetComponent<VirtualCameraComponent>();
+                vc.active = true;
+                vc.priority = priority;
+            }
+        }
+
+        static float Scene_GetRawDeltaTime()
+        {
+            Scene *s = GetSceneContext();
+            return s ? s->GetRawDeltaTime() : 0.0f;
+        }
+
+        static float Scene_GetEffectiveDeltaTime()
+        {
+            Scene *s = GetSceneContext();
+            return s ? s->GetEffectiveDeltaTime() : 0.0f;
+        }
+
+        static bool Scene_IsHitStopActive()
+        {
+            Scene *s = GetSceneContext();
+            return s && s->IsHitStopActive();
+        }
+
+        static void Scene_TriggerHitStop(float durationSec, float scale, uint32_t groupMask, const uint64_t *entityIds, uint32_t entityCount)
+        {
+            Scene *s = GetSceneContext();
+            if (!s) return;
+            std::vector<UUID> filter;
+            if (entityIds && entityCount > 0)
+            {
+                filter.reserve(entityCount);
+                for (uint32_t i = 0; i < entityCount; ++i)
+                    filter.emplace_back(entityIds[i]);
+            }
+            s->TriggerHitStop(durationSec, scale, groupMask, std::move(filter));
+        }
+
         static const CoreScriptGlueAPI s_CoreScriptGlueAPI =
         {
             &Debug_Log,
@@ -593,6 +1066,71 @@ namespace ignite
             &Scene_SetGameplayPaused,
             &Scene_IsGameplayPaused,
             &Scene_ToggleGameplayPause,
+
+            &Scene_GetTime,
+            &Scene_GetTimeScale,
+            &Scene_SetTimeScale,
+            &Scene_IsPlaying,
+            &Scene_IsSimulating,
+            &Scene_IsPaused,
+
+            &Debug_DrawLine,
+            &Debug_DrawWireSphere,
+            &Debug_DrawWireBox,
+            &Debug_DrawCapsule,
+            &Debug_DrawTextWorld,
+
+            &Timer_ScheduleAfter,
+            &Timer_ScheduleEvery,
+            &Timer_ScheduleNextFrame,
+            &Timer_Cancel,
+            &Timer_Pause,
+            &Timer_Resume,
+            &Timer_CancelAllForEntity,
+            &Timer_DrainFired,
+
+            &AI_EmitNoiseStimulus,
+            &NavMesh_Bake,
+            &NavMesh_FindPath,
+            &NavMesh_FindRandomPointInRadius,
+            &NavMesh_FindCoverPoint,
+            &NavMesh_Raycast2D,
+            &NavMesh_SampleNearestPoint,
+            &NavMesh_AddObstacleAABB,
+            &NavMesh_AddObstacleCircle,
+            &NavMesh_RemoveObstacle,
+
+            &Input_WasKeyPressedThisFrame,
+            &Input_WasKeyReleasedThisFrame,
+            &Input_WasMouseButtonPressedThisFrame,
+            &Input_WasMouseButtonReleasedThisFrame,
+            &Input_GetMouseWheelDelta,
+            &Input_IsGamepadButtonPressed,
+            &Input_GetGamepadAxis,
+            &Input_GetActiveDeviceType,
+            &Input_SetGamepadRumble,
+
+            &EnhancedInput_PushContext,
+            &EnhancedInput_PushContextByPath,
+            &EnhancedInput_PopContext,
+            &EnhancedInput_PopContextByName,
+            &EnhancedInput_ClearContexts,
+            &EnhancedInput_GetBool,
+            &EnhancedInput_GetAxis1D,
+            &EnhancedInput_GetAxis2D,
+            &EnhancedInput_GetHoldProgress,
+            &EnhancedInput_DrainEvents,
+            &EnhancedInput_BeginRebind,
+            &EnhancedInput_CancelRebind,
+
+            &Camera_AddTrauma,
+            &Camera_AddImpulse,
+            &Camera_GetActiveVirtualCamera,
+            &Camera_SetActiveVirtualCamera,
+            &Scene_GetRawDeltaTime,
+            &Scene_GetEffectiveDeltaTime,
+            &Scene_IsHitStopActive,
+            &Scene_TriggerHitStop,
         };
     }
 

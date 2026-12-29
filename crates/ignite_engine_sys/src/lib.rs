@@ -69,8 +69,12 @@ mod tests {
         assert_eq!(offset_of!(IgniteAssetRegistryEntry, assetType), 8);
         assert_eq!(offset_of!(IgniteAssetRegistryEntry, loaded), 12);
         assert_eq!(offset_of!(IgniteAssetRegistryEntry, pathLength), 16);
+        assert_eq!(IgniteAssetType::SoundCue as u32, 6);
         assert_eq!(IgniteAssetType::Texture as u32, 9);
         assert_eq!(IgniteAssetType::RmlStyleSheet as u32, 37);
+        assert_eq!(IgniteAssetType::CSharpScript as u32, 38);
+        assert_eq!(IgniteAssetType::InputAction as u32, 39);
+        assert_eq!(IgniteAssetType::InputMappingContext as u32, 40);
         assert_eq!(IgniteAssetType::try_from(26), Ok(IgniteAssetType::Scene));
     }
 

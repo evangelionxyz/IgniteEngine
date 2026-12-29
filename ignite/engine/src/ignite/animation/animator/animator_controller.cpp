@@ -198,6 +198,7 @@ namespace ignite
             out << YAML::Key << "HasExitTime" << YAML::Value << tr.hasExitTime;
             out << YAML::Key << "ExitTime" << YAML::Value << tr.exitTime;
             out << YAML::Key << "TransitionDuration" << YAML::Value << tr.transitionDuration;
+            out << YAML::Key << "AllowSelfTransition" << YAML::Value << tr.allowSelfTransition;
 
             out << YAML::Key << "Conditions" << YAML::Value << YAML::BeginSeq;
             for (const auto &cond : tr.conditions)
@@ -351,6 +352,7 @@ namespace ignite
                 if (auto n = tn["HasExitTime"]) tr.hasExitTime = n.as<bool>();
                 if (auto n = tn["ExitTime"]) tr.exitTime = n.as<float>();
                 if (auto n = tn["TransitionDuration"]) tr.transitionDuration = n.as<float>();
+                if (auto n = tn["AllowSelfTransition"]) tr.allowSelfTransition = n.as<bool>();
 
                 if (YAML::Node condsNode = tn["Conditions"]; condsNode && condsNode.IsSequence())
                 {
@@ -519,40 +521,84 @@ namespace ignite
         }
 
 
-        // Trigger Animation Events (e.g., Audio actions)
-        const float prevNorm = runtime.previousStateNormalized;
-        const float currNorm = runtime.stateNormalized;
-        for (const auto &contrib : sourceContribs)
+        // Tick Trigger input-buffer timers before evaluating transitions
+        for (auto &[_, param] : params)
         {
-            if (!contrib.first)
-                continue;
-
-            for (const auto &evt : contrib.first->timelineEvents)
+            if (param.type == AnimParam::Type::Trigger && param.triggerPending && param.triggerRemainingSec > 0.0f)
             {
-                bool triggered = false;
-                if (currNorm >= prevNorm)
+                param.triggerRemainingSec -= deltaTime;
+                if (param.triggerRemainingSec <= 0.0f)
                 {
-                    triggered = (evt.normalizedTime >= prevNorm && evt.normalizedTime <= currNorm && prevNorm != currNorm);
-                }
-                else
-                {
-                    triggered = (evt.normalizedTime >= prevNorm || evt.normalizedTime <= currNorm);
-                }
-
-                if (triggered)
-                {
-                    if (evt.action == AnimationTimelineEvent::Action::Audio && evt.GetAudioHandle() != AssetHandle(0))
-                    {
-                        if (auto sound = assetManager->GetAsset<FmodSound>(evt.GetAudioHandle()))
-                        {
-                            sound->Play();
-                        }
-                    }
+                    param.triggerPending = false;
+                    param.triggerRemainingSec = 0.0f;
                 }
             }
         }
 
+        // Clear per-frame notify outputs
+        runtime.firedPointNotifies.clear();
+        runtime.firedNotifyStateEvents.clear();
+        runtime.triggeredEventIndices.clear();
+        runtime.eventSourceAnimation = AssetHandle(0);
+
+        auto CrossedNormalizedInterval = [](float marker, float prevNorm, float currNorm, bool wrapped, bool isFirstStep) -> bool
+        {
+            marker = std::clamp(marker, 0.0f, 1.0f);
+            if (!wrapped)
+            {
+                if (isFirstStep && marker <= 1e-6f && currNorm > 0.0f)
+                    return true;
+                return (marker > prevNorm && marker <= currNorm);
+            }
+            return (marker > prevNorm && marker <= 1.0f) || (marker >= 0.0f && marker <= currNorm);
+        };
+
+        auto EvaluateRangeNotifies = [&](const std::unordered_map<std::string, AnimNotif> &ranges,
+                                         float prevN, float currN, bool wrapped,
+                                         std::unordered_map<std::string, ActiveAnimNotifyState> &outNextActive)
+        {
+            for (const auto &[nsName, ns] : ranges)
+            {
+                const float s = std::clamp(ns.startTime, 0.0f, 1.0f);
+                const float e = std::clamp(ns.endTime, s, 1.0f);
+                if (e <= s) continue;
+
+                const bool inRangeNow = (currN >= s && currN <= e);
+                const bool hitchSkipped = (!wrapped && prevN < s && currN > e)
+                    || (wrapped && ((prevN < s && 1.0f > e) || (0.0f < s && currN > e)));
+
+                if (inRangeNow)
+                {
+                    const float progress = std::clamp((currN - s) / std::max(1e-5f, e - s), 0.0f, 1.0f);
+                    outNextActive[nsName] = ActiveAnimNotifyState{ nsName, s, e, progress };
+                }
+                else if (hitchSkipped && !runtime.activeNotifyStates.contains(nsName))
+                {
+                    runtime.firedNotifyStateEvents.push_back({ FiredAnimNotifyStateEvent::Phase::Begin, nsName, deltaTime, 0.0f });
+                    runtime.firedNotifyStateEvents.push_back({ FiredAnimNotifyStateEvent::Phase::Tick, nsName, deltaTime, 1.0f });
+                    runtime.firedNotifyStateEvents.push_back({ FiredAnimNotifyStateEvent::Phase::End, nsName, deltaTime, 1.0f });
+                }
+            }
+        };
+
+        const bool isFirstClipStep = (runtime.stateElapsed <= deltaTime + 1e-6f);
+        const float prevNorm = runtime.previousStateNormalized;
+        const float currNorm = runtime.stateNormalized;
+        const bool clipWrapped = (currNorm < prevNorm);
+
         // State Transition Handling
+        auto consumeTriggersFor = [&](const AnimTransition &tr)
+        {
+            for (const auto &cond : tr.conditions)
+            {
+                if (AnimParam *p = GetParam(cond.paramName); p && p->type == AnimParam::Type::Trigger)
+                {
+                    p->triggerPending = false;
+                    p->triggerRemainingSec = 0.0f;
+                }
+            }
+        };
+
         if (runtime.isTransitioning)
         {
             runtime.transitionElapsed += deltaTime;
@@ -573,14 +619,16 @@ namespace ignite
         }
         else
         {
-			IGN_PROFILE_SCOPE_COLOR("Animator - Matching Transition", tracy::Color::Aqua);
+            IGN_PROFILE_SCOPE_COLOR("Animator - Matching Transition", tracy::Color::Aqua);
 
             const AnimTransition *matchingTr = FindMatchingTransition(runtime.currentStateName, runtime.stateNormalized);
-            if (matchingTr && matchingTr->toState != runtime.currentStateName)
+            if (matchingTr && (matchingTr->toState != runtime.currentStateName || matchingTr->allowSelfTransition))
             {
                 if (const AnimState *nextState = FindState(matchingTr->toState); nextState && nextState->GetMotionHandle() != AssetHandle(0))
                 {
-                    if (matchingTr->transitionDuration > 0.0001f)
+                    const bool isSelf = (matchingTr->toState == runtime.currentStateName);
+                    consumeTriggersFor(*matchingTr);
+                    if (matchingTr->transitionDuration > 0.0001f && !isSelf)
                     {
                         runtime.isTransitioning = true;
                         runtime.transitionTargetState = matchingTr->toState;
@@ -591,7 +639,15 @@ namespace ignite
                     {
                         runtime.currentStateName = matchingTr->toState;
                         runtime.stateElapsed = 0.0f;
-                        runtime.previousStateNormalized = runtime.stateNormalized;
+                        if (isSelf)
+                        {
+                            runtime.stateNormalized = 0.0f;
+                            runtime.previousStateNormalized = 0.0f;
+                        }
+                        else
+                        {
+                            runtime.previousStateNormalized = runtime.stateNormalized;
+                        }
                         state = nextState;
                         if (!resolveMotion(state, sourceContribs))
                             return false;
@@ -608,25 +664,52 @@ namespace ignite
             resolveMotion(targetState, targetContribs);
         }
 
-        // Timeline events are evaluated from dominant clip
-        runtime.triggeredEventIndices.clear();
-        runtime.eventSourceAnimation = AssetHandle(0);
+        // Dominant-clip notify evaluation (eliminates duplicate BlendSpace footsteps and channel stealing)
+        std::unordered_map<std::string, ActiveAnimNotifyState> nextActiveNotifyStates;
         if (!sourceContribs.empty())
         {
-			IGN_PROFILE_SCOPE_COLOR("Animator - Event Evaluation", tracy::Color::Aqua);
+            IGN_PROFILE_SCOPE_COLOR("Animator - Event Evaluation", tracy::Color::Aqua);
 
-            const Ref<SkeletalAnimation> &eventAnimation = sourceContribs.front().first;
-            runtime.eventSourceAnimation = eventAnimation->handle;
-            const float previous = runtime.previousStateNormalized;
-            const float current = runtime.stateNormalized;
-            for (uint32_t i = 0; i < static_cast<uint32_t>(eventAnimation->timelineEvents.size()); ++i)
+            size_t bestIdx = 0;
+            float bestWeight = sourceContribs[0].second;
+            for (size_t i = 1; i < sourceContribs.size(); ++i)
             {
-                const float marker = eventAnimation->timelineEvents[i].normalizedTime;
-                const bool crossed = current >= previous
-                    ? (marker > previous && marker <= current)
-                    : (marker > previous || marker <= current);
-                if (crossed)
-                    runtime.triggeredEventIndices.push_back(i);
+                if (sourceContribs[i].second > bestWeight)
+                {
+                    bestWeight = sourceContribs[i].second;
+                    bestIdx = i;
+                }
+            }
+
+            if (sourceContribs.size() == 1 || bestWeight >= 0.35f)
+            {
+                const Ref<SkeletalAnimation> &eventAnimation = sourceContribs[bestIdx].first;
+                if (eventAnimation)
+                {
+                    runtime.eventSourceAnimation = eventAnimation->handle;
+                    for (uint32_t i = 0; i < static_cast<uint32_t>(eventAnimation->timelineEvents.size()); ++i)
+                    {
+                        const auto &evt = eventAnimation->timelineEvents[i];
+                        if (CrossedNormalizedInterval(evt.normalizedTime, prevNorm, currNorm, clipWrapped, isFirstClipStep))
+                        {
+                            runtime.triggeredEventIndices.push_back(i);
+                            runtime.firedPointNotifies.push_back(FiredAnimPointNotify{
+                                evt.name,
+                                evt.action,
+                                evt.GetAudioHandle(),
+                                evt.socketOrBoneName,
+                                evt.volumeMultiplier,
+                                evt.pitchVariance,
+                                evt.surfaceLookup
+                            });
+                        }
+                    }
+
+                    if (!eventAnimation->notifyStates.empty())
+                    {
+                        EvaluateRangeNotifies(eventAnimation->notifyStates, prevNorm, currNorm, clipWrapped, nextActiveNotifyStates);
+                    }
+                }
             }
         }
 
@@ -993,30 +1076,59 @@ namespace ignite
                 {
                     if (mAnim->duration > 0.0f)
                     {
-                        const float tps = mAnim->ticksPerSeconds > 0.0f ? mAnim->ticksPerSeconds : 25.0f;
+                        const float tps = mAnim->GetTicksPerSecond();
                         const float durSec = mAnim->duration / tps;
                         const float prevTime = runtime.montageElapsed;
                         runtime.montageElapsed += deltaTime;
 
-                        const float prevNorm = durSec > 0.0f ? (prevTime / durSec) : 0.0f;
-                        const float curNorm = durSec > 0.0f ? (runtime.montageElapsed / durSec) : 0.0f;
-                        for (const auto &cb : montage->GetNotifyCallbacks())
-                        {
-                            if (cb.timestep >= prevNorm && cb.timestep < curNorm)
-                            {
-                                runtime.triggeredMontageNotifies.push_back(cb.callbackName);
-                            }
-                        }
+                        const float mPrevNorm = durSec > 0.0f ? std::clamp(prevTime / durSec, 0.0f, 1.0f) : 0.0f;
+                        const bool isFirstMontageStep = (prevTime <= 1e-6f);
+                        bool mWrapped = false;
+                        float mCurNorm = durSec > 0.0f ? (runtime.montageElapsed / durSec) : 0.0f;
+                        bool montageFinished = false;
 
                         if (runtime.montageElapsed >= durSec)
                         {
                             if (runtime.montageLoop)
+                            {
                                 runtime.montageElapsed = std::fmod(runtime.montageElapsed, durSec);
+                                mCurNorm = durSec > 0.0f ? std::clamp(runtime.montageElapsed / durSec, 0.0f, 1.0f) : 0.0f;
+                                mWrapped = true;
+                            }
                             else
-                                runtime.StopMontage();
+                            {
+                                mCurNorm = 1.0f;
+                                montageFinished = true;
+                            }
+                        }
+                        else
+                        {
+                            mCurNorm = std::clamp(mCurNorm, 0.0f, 1.0f);
                         }
 
-                        if (runtime.activeMontageHandle != AssetHandle(0))
+                        for (const auto &cb : montage->GetNotifyCallbacks())
+                        {
+                            if (CrossedNormalizedInterval(cb.timestep, mPrevNorm, mCurNorm, mWrapped, isFirstMontageStep))
+                            {
+                                runtime.triggeredMontageNotifies.push_back(cb.callbackName);
+                                runtime.firedPointNotifies.push_back(FiredAnimPointNotify{
+                                    cb.callbackName,
+                                    cb.actionType,
+                                    cb.audioHandle,
+                                    cb.socketOrBoneName,
+                                    cb.volumeMultiplier,
+                                    cb.pitchVariance,
+                                    cb.surfaceLookup
+                                });
+                            }
+                        }
+
+                        if (!montageFinished && !montage->GetAnimNotifies().empty())
+                        {
+                            EvaluateRangeNotifies(montage->GetAnimNotifies(), mPrevNorm, mCurNorm, mWrapped, nextActiveNotifyStates);
+                        }
+
+                        if (!montageFinished && runtime.activeMontageHandle != AssetHandle(0))
                         {
                             float fadeW = runtime.montageWeight;
                             if (runtime.montageBlendIn > 0.001f && runtime.montageElapsed < runtime.montageBlendIn)
@@ -1042,11 +1154,83 @@ namespace ignite
                                 runtime.localPoses[j].rotation = glm::normalize(glm::slerp(runtime.localPoses[j].rotation, targetRot, fadeW));
                                 runtime.localPoses[j].scale = glm::mix(runtime.localPoses[j].scale, sampled.scale, fadeW);
                             }
+
+                            // Montage root motion extraction (respects blend weight)
+                            if (mAnim->rootMotion && fadeW > 0.001f && rootIndex < mChMap.size() && mChMap[rootIndex] != nullptr)
+                            {
+                                const AnimationChannel *mRootCh = mChMap[rootIndex];
+                                const Transform &bindRoot = skeleton->joints[rootIndex].defaultTransform;
+                                auto sampleMontageRoot = [&](float normT) -> Transform
+                                {
+                                    const float ticks = std::clamp(normT, 0.0f, 1.0f) * mAnim->duration;
+                                    return mRootCh->Calculate(ticks, bindRoot);
+                                };
+                                glm::vec3 rawDelta(0.0f);
+                                glm::quat rawRotDelta(1.0f, 0.0f, 0.0f, 0.0f);
+                                if (!mWrapped)
+                                {
+                                    const Transform p0 = sampleMontageRoot(mPrevNorm);
+                                    const Transform p1 = sampleMontageRoot(mCurNorm);
+                                    rawDelta = p1.translation - p0.translation;
+                                    rawRotDelta = p1.rotation * glm::inverse(p0.rotation);
+                                }
+                                else
+                                {
+                                    const Transform p0 = sampleMontageRoot(mPrevNorm);
+                                    const Transform pEnd = sampleMontageRoot(1.0f);
+                                    const Transform pStart = sampleMontageRoot(0.0f);
+                                    const Transform p1 = sampleMontageRoot(mCurNorm);
+                                    rawDelta = (pEnd.translation - p0.translation) + (p1.translation - pStart.translation);
+                                    rawRotDelta = (pEnd.rotation * glm::inverse(p0.rotation)) * (p1.rotation * glm::inverse(pStart.rotation));
+                                }
+
+                                auto extractYaw = [](const glm::quat &q) -> glm::quat
+                                {
+                                    glm::quat twistY(q.w, 0.0f, q.y, 0.0f);
+                                    const float len = glm::length(twistY);
+                                    return (len > 1e-5f) ? (twistY / len) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                                };
+
+                                const glm::quat yawDelta = glm::normalize(glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), extractYaw(rawRotDelta), fadeW));
+                                runtime.hasRootMotion = true;
+                                runtime.rootMotionDelta = glm::vec3(rawDelta.x, 0.0f, rawDelta.z) * fadeW;
+                                runtime.rootMotionRotationDelta = yawDelta;
+
+                                const Transform startRoot = sampleMontageRoot(0.0f);
+                                const Transform currRoot = sampleMontageRoot(mCurNorm);
+                                runtime.localPoses[rootIndex].translation.x = glm::mix(runtime.localPoses[rootIndex].translation.x, startRoot.translation.x, fadeW);
+                                runtime.localPoses[rootIndex].translation.z = glm::mix(runtime.localPoses[rootIndex].translation.z, startRoot.translation.z, fadeW);
+                                const glm::quat accumYaw = extractYaw(currRoot.rotation * glm::inverse(startRoot.rotation));
+                                runtime.localPoses[rootIndex].rotation = glm::normalize(glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), glm::inverse(accumYaw), fadeW) * runtime.localPoses[rootIndex].rotation);
+                            }
+                        }
+
+                        if (montageFinished)
+                        {
+                            runtime.StopMontage();
                         }
                     }
                 }
             }
         }
+
+        // Diff AnimNotifyState lifecycle (Begin / Tick / End, including forced End on stop/interrupt)
+        for (const auto &[prevName, prevState] : runtime.activeNotifyStates)
+        {
+            if (!nextActiveNotifyStates.contains(prevName))
+            {
+                runtime.firedNotifyStateEvents.push_back({ FiredAnimNotifyStateEvent::Phase::End, prevName, deltaTime, 1.0f });
+            }
+        }
+        for (const auto &[curName, curState] : nextActiveNotifyStates)
+        {
+            if (!runtime.activeNotifyStates.contains(curName))
+            {
+                runtime.firedNotifyStateEvents.push_back({ FiredAnimNotifyStateEvent::Phase::Begin, curName, deltaTime, curState.normalizedProgress });
+            }
+            runtime.firedNotifyStateEvents.push_back({ FiredAnimNotifyStateEvent::Phase::Tick, curName, deltaTime, curState.normalizedProgress });
+        }
+        runtime.activeNotifyStates = std::move(nextActiveNotifyStates);
 
         std::vector<glm::mat4> globalMats(jointCount, glm::mat4(1.0f));
         {

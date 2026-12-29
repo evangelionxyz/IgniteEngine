@@ -101,6 +101,10 @@ namespace ignite
         { "Nav Agent", CompType_NavAgent },
         { "Behavior Tree", CompType_BehaviorTree },
         { "Decal", CompType_Decal },
+        { "Virtual Camera", CompType_VirtualCamera },
+        { "Spring Arm", CompType_SpringArm },
+        { "Time Dilation", CompType_TimeDilation },
+        { "Gameplay Tag", CompType_GameplayTag },
     };
 
     enum EntityType : uint16_t
@@ -242,6 +246,10 @@ namespace ignite
             case CompType_NavAgent: return "CompType_NavAgent";
             case CompType_BehaviorTree: return "CompType_BehaviorTree";
             case CompType_Decal: return "CompType_Decal";
+            case CompType_VirtualCamera: return "CompType_VirtualCamera";
+            case CompType_SpringArm: return "CompType_SpringArm";
+            case CompType_TimeDilation: return "CompType_TimeDilation";
+            case CompType_GameplayTag: return "CompType_GameplayTag";
             case CompType_Invalid:
             default: return "Invalid Component";
         }
@@ -341,6 +349,7 @@ namespace ignite
         bool receiveShadow = true;
         bool contributeGI = true;
         bool receiveGI = true;
+        float cameraDitherOpacity = 1.0f; // Driven by SpringArmComponent proximity dither (runtime)
 
         bool IsStaticForGI() const { return mobility == EntityMobility::Static && contributeGI; }
 
@@ -738,6 +747,7 @@ namespace ignite
 			this->transitionElapsed = 0.0f;
 			this->blendSpaceSmoothedInput = glm::vec2(0.0f);
 			this->blendSpaceVelocity = glm::vec2(0.0f);
+			this->activeNotifyStates.clear();
         }
 
         glm::mat4 GetSocketWorldTransform(const glm::mat4 &meshWorldMatrix, const Skeleton &skeleton, const std::string &socketName) const
@@ -782,6 +792,7 @@ namespace ignite
         bool montageLoop = false;
         std::vector<float> layerElapsedTimes;
         std::vector<std::string> triggeredMontageNotifies;
+        std::unordered_map<std::string, ActiveAnimNotifyState> activeNotifyStates;
 
         void PlayMontage(AssetHandle montageHandle, float blendIn = 0.12f, float blendOut = 0.15f, float weight = 1.0f, bool loop = false)
         {
@@ -976,20 +987,54 @@ namespace ignite
         COMPONENT_CLASS_TYPE(CompType_CapsuleCollider)
     };
 
+    enum class CharacterRootMotionMode : uint8_t
+    {
+        VelocityOnly = 0,
+        RootMotionFull = 1,
+        RootMotionXYGravity = 2
+    };
+
     class CharacterControllerComponent : public PhysicsColliderComponent, public IComponent
     {
     public:
         float radius = 0.5f;
         float height = 2.0f;
         float maxStepHeight = 0.4f;
+        float stickToFloorStepDown = 0.4f;
         float maxSlopeAngle = 45.0f; // in degrees
         float mass = 80.0f;
         float friction = 0.2f;
         float gravityFactor = 1.0f;
+        uint32_t layer = 3; // Default Player layer
+
+        // M1.3 Action-feel parameters (serialized)
+        float coyoteTime = 0.12f;
+        float jumpBufferTime = 0.12f;
+        float airControlFactor = 0.45f;
+        float slopeSlideSpeed = 3.5f;
+        bool inheritMovingPlatformRotation = true;
+        CharacterRootMotionMode rootMotionMode = CharacterRootMotionMode::RootMotionXYGravity;
 
         glm::vec3 up = { 0.0f, 1.0f, 0.0f };
         glm::vec3 linearVelocity = { 0.0f, 0.0f, 0.0f };
         glm::vec3 desiredVelocity = { 0.0f, 0.0f, 0.0f };
+
+        // Runtime action-feel state (not serialized)
+        float timeSinceGrounded = 999.0f;
+        float jumpBufferRemaining = 0.0f;
+        float pendingJumpSpeed = 0.0f;
+        physics::GroundState groundState = physics::GroundState::InAir;
+
+        void RequestJump(float jumpSpeed)
+        {
+            jumpBufferRemaining = std::max(0.01f, jumpBufferTime);
+            pendingJumpSpeed = jumpSpeed;
+        }
+
+        bool CanJump() const
+        {
+            return (groundState == physics::GroundState::OnGround) || (timeSinceGrounded <= coyoteTime);
+        }
 
         WeakRef<physics::PhysicsCharacterController> character;
 
@@ -999,13 +1044,25 @@ namespace ignite
             , radius(other.radius)
             , height(other.height)
             , maxStepHeight(other.maxStepHeight)
+            , stickToFloorStepDown(other.stickToFloorStepDown)
             , maxSlopeAngle(other.maxSlopeAngle)
             , mass(other.mass)
             , friction(other.friction)
             , gravityFactor(other.gravityFactor)
+            , layer(other.layer)
+            , coyoteTime(other.coyoteTime)
+            , jumpBufferTime(other.jumpBufferTime)
+            , airControlFactor(other.airControlFactor)
+            , slopeSlideSpeed(other.slopeSlideSpeed)
+            , inheritMovingPlatformRotation(other.inheritMovingPlatformRotation)
+            , rootMotionMode(other.rootMotionMode)
             , up(other.up)
             , linearVelocity(other.linearVelocity)
             , desiredVelocity(other.desiredVelocity)
+            , timeSinceGrounded(other.timeSinceGrounded)
+            , jumpBufferRemaining(other.jumpBufferRemaining)
+            , pendingJumpSpeed(other.pendingJumpSpeed)
+            , groundState(other.groundState)
             , character(other.character)
         {
         }
@@ -1018,13 +1075,25 @@ namespace ignite
                 radius = other.radius;
                 height = other.height;
                 maxStepHeight = other.maxStepHeight;
+                stickToFloorStepDown = other.stickToFloorStepDown;
                 maxSlopeAngle = other.maxSlopeAngle;
                 mass = other.mass;
                 friction = other.friction;
                 gravityFactor = other.gravityFactor;
+                layer = other.layer;
+                coyoteTime = other.coyoteTime;
+                jumpBufferTime = other.jumpBufferTime;
+                airControlFactor = other.airControlFactor;
+                slopeSlideSpeed = other.slopeSlideSpeed;
+                inheritMovingPlatformRotation = other.inheritMovingPlatformRotation;
+                rootMotionMode = other.rootMotionMode;
                 up = other.up;
                 linearVelocity = other.linearVelocity;
                 desiredVelocity = other.desiredVelocity;
+                timeSinceGrounded = other.timeSinceGrounded;
+                jumpBufferRemaining = other.jumpBufferRemaining;
+                pendingJumpSpeed = other.pendingJumpSpeed;
+                groundState = other.groundState;
                 character = other.character;
             }
             return *this;
@@ -1460,13 +1529,16 @@ namespace ignite
     {
     public:
         bool enabled = true;
+        bool autoUpdatePerception = true;
         float tickInterval = 0.0f; // 0 = every frame
         std::string treeName = "DefaultAI";
+        UUID perceptionTargetUUID = UUID(0); // 0 = auto-discover Player / first CharacterController
 
         // Runtime transient state
         Ref<BehaviorTreeRunner> runner = CreateRef<BehaviorTreeRunner>();
         AIPerception perception;
         float runtimeTimer = 0.0f;
+        bool prevCanSeeTarget = false;
 
         BehaviorTreeComponent() = default;
         COMPONENT_CLASS_TYPE(CompType_BehaviorTree)
@@ -1490,6 +1562,148 @@ namespace ignite
 
         DecalComponent() = default;
         COMPONENT_CLASS_TYPE(CompType_Decal)
+    };
+
+    enum class VirtualCameraMode : uint8_t
+    {
+        ThirdPersonOrbit = 0,
+        FirstPerson = 1,
+        LockOn = 2,
+        FixedCutscene = 3,
+        RailDolly = 4
+    };
+
+    enum class CameraBlendCurve : uint8_t
+    {
+        Linear = 0,
+        EaseInOut = 1,
+        CubicOut = 2,
+        SmoothStep = 3
+    };
+
+    class VirtualCameraComponent : public IComponent
+    {
+    public:
+        int32_t priority = 0;
+        bool active = true;
+        VirtualCameraMode mode = VirtualCameraMode::ThirdPersonOrbit;
+        float fov = 60.0f;
+        float nearClip = 0.1f;
+        float farClip = 1000.0f;
+        float blendDuration = 0.3f;
+        CameraBlendCurve blendCurve = CameraBlendCurve::EaseInOut;
+        UUID followTargetUUID = UUID(0);
+        UUID lookAtTargetUUID = UUID(0);
+        glm::vec3 followOffset = glm::vec3(0.0f, 1.6f, 0.0f);
+        float softZoneDeadband = 0.0f;
+        float leadAheadFactor = 0.0f;
+        float damping = 10.0f;
+        float dynamicFovOffset = 0.0f;
+        float yaw = 0.0f;   // degrees
+        float pitch = -15.0f; // degrees
+
+        VirtualCameraComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_VirtualCamera)
+    };
+
+    class SpringArmComponent : public IComponent
+    {
+    public:
+        float targetArmLength = 4.0f;
+        float probeRadius = 0.22f;
+        uint32_t collisionLayerMask = 0xFFFFFFFFu;
+        float pullInSpeed = 28.0f;
+        float easeOutSpeed = 6.0f;
+        float minDitherDistance = 1.2f;
+        glm::vec3 socketOffset = glm::vec3(0.0f, 0.2f, 0.0f);
+
+        // Runtime transient state (not serialized)
+        float currentArmLength = 4.0f;
+
+        SpringArmComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_SpringArm)
+    };
+
+    enum class TimeGroup : uint8_t
+    {
+        Default = 0,
+        Player = 1,
+        Enemy = 2,
+        VFX = 3,
+        UI = 4,
+        Camera = 5
+    };
+
+    static constexpr uint32_t kAllCombatTimeMask =
+        (1u << static_cast<uint32_t>(TimeGroup::Default)) |
+        (1u << static_cast<uint32_t>(TimeGroup::Player)) |
+        (1u << static_cast<uint32_t>(TimeGroup::Enemy));
+
+    class TimeDilationComponent : public IComponent
+    {
+    public:
+        float localTimeScale = 1.0f;
+        TimeGroup group = TimeGroup::Default;
+
+        TimeDilationComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_TimeDilation)
+    };
+
+    class GameplayTagComponent : public IComponent
+    {
+    public:
+        std::vector<std::string> tags;
+
+        void AddTag(const std::string &tag)
+        {
+            if (tag.empty()) return;
+            if (std::find(tags.begin(), tags.end(), tag) == tags.end())
+                tags.push_back(tag);
+        }
+
+        void RemoveTag(const std::string &tag)
+        {
+            std::erase(tags, tag);
+        }
+
+        void ClearTags() { tags.clear(); }
+
+        static bool TagMatches(const std::string &candidate, const std::string &query)
+        {
+            if (candidate == query) return true;
+            if (candidate.size() > query.size() &&
+                candidate.compare(0, query.size(), query) == 0 &&
+                candidate[query.size()] == '.')
+            {
+                return true;
+            }
+            return false;
+        }
+
+        bool HasTag(const std::string &query) const
+        {
+            if (query.empty()) return false;
+            for (const auto &t : tags)
+                if (TagMatches(t, query)) return true;
+            return false;
+        }
+
+        bool HasAny(const std::vector<std::string> &queries) const
+        {
+            for (const auto &q : queries)
+                if (HasTag(q)) return true;
+            return false;
+        }
+
+        bool HasAll(const std::vector<std::string> &queries) const
+        {
+            for (const auto &q : queries)
+                if (!HasTag(q)) return false;
+            return true;
+        }
+
+        GameplayTagComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_GameplayTag)
     };
 
 }

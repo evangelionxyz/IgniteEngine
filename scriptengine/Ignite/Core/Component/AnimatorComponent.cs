@@ -64,6 +64,18 @@ public class AnimatorComponent : IComponent
         ComponentInternalCalls.AnimatorComponent_SetState(Entity.ID, stateName);
     }
 
+    public void SetTrigger(string paramName, float bufferSeconds = 0.12f)
+    {
+        if (Entity == null || string.IsNullOrEmpty(paramName)) return;
+        ComponentInternalCalls.AnimatorComponent_SetTrigger(Entity.ID, paramName, bufferSeconds);
+    }
+
+    public void ResetTrigger(string paramName)
+    {
+        if (Entity == null || string.IsNullOrEmpty(paramName)) return;
+        ComponentInternalCalls.AnimatorComponent_ResetTrigger(Entity.ID, paramName);
+    }
+
     public string CurrentStateName
     {
         get

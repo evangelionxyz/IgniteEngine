@@ -143,6 +143,19 @@ namespace ignite
         return m_EditorHostLayer ? m_EditorHostLayer->SceneGetState() : static_cast<int>(ESceneState::Stop);
     }
 
+    void NativeEmbeddedApp::SetPieEjected(bool ejected)
+    {
+        if (m_EditorHostLayer)
+        {
+            m_EditorHostLayer->SetPieEjected(ejected);
+        }
+    }
+
+    bool NativeEmbeddedApp::IsPieEjected() const
+    {
+        return m_EditorHostLayer ? m_EditorHostLayer->IsPieEjected() : false;
+    }
+
     bool NativeEmbeddedApp::ProjectSave()
     {
         return m_EditorHostLayer ? m_EditorHostLayer->ProjectSave() : false;

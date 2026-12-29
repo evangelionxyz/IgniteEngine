@@ -35,6 +35,8 @@ namespace ignite
 
         static void SetSceneContext(Scene *scene);
         static void ClearSceneContext();
+        static void PumpTimers();
+        static void PumpEnhancedInput();
 
         // Entity script
         static bool IsEntityClassExists(const std::string &fullClassName);

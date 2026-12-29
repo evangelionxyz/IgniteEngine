@@ -541,6 +541,14 @@ function Ignite.Scene.GetTime() end
 function Ignite.Scene.SetTimeScale(scale) end
 ---@return number
 function Ignite.Scene.GetTimeScale() end
+---@param durationSec number
+---@param scale? number
+---@param groupMask? integer
+function Ignite.Scene.TriggerHitStop(durationSec, scale, groupMask) end
+---@return number
+function Ignite.Scene.GetUnscaledDeltaTime() end
+---@return boolean
+function Ignite.Scene.IsHitStopActive() end
 ---@return boolean
 function Ignite.Scene.IsPlaying() end
 ---@return boolean
@@ -832,5 +840,194 @@ function Ignite.UI.OnEvent(model, eventName, callback) end
 ---@field on_collision_stay? fun(entity: Entity, other: Entity, contactPoint: Vec3, contactNormal: Vec3)
 ---@field on_collision_exit? fun(entity: Entity, other: Entity, contactPoint: Vec3, contactNormal: Vec3)
 ---@field on_destroy? fun(entity: Entity)
+
+---@class BehaviorTreeComponent : Component
+---@field enabled boolean
+---@field auto_update_perception boolean
+---@field tick_interval number
+---@field tree_name string
+---@field sight_range number
+---@field sight_half_angle number
+---@field hearing_range number
+---@field can_see_target boolean
+---@field has_alert boolean
+---@field has_heard_sound boolean
+---@field last_known_pos Vec3
+---@field last_heard_pos Vec3
+local BehaviorTreeComponent = {}
+---@param root any
+function BehaviorTreeComponent:set_root(root) end
+function BehaviorTreeComponent:reset() end
+---@param pos Vec3
+---@param radius number
+function BehaviorTreeComponent:notify_sound(pos, radius) end
+---@param targetPos Vec3
+---@param targetId integer
+---@param dt number
+function BehaviorTreeComponent:update_perception(targetPos, targetId, dt) end
+---@param key string
+---@param value boolean
+function BehaviorTreeComponent:set_bb_bool(key, value) end
+---@param key string
+---@param default? boolean
+---@return boolean
+function BehaviorTreeComponent:get_bb_bool(key, default) end
+---@param key string
+---@param value number
+function BehaviorTreeComponent:set_bb_float(key, value) end
+---@param key string
+---@param default? number
+---@return number
+function BehaviorTreeComponent:get_bb_float(key, default) end
+---@param key string
+---@param value Vec3
+function BehaviorTreeComponent:set_bb_vec3(key, value) end
+---@param key string
+---@param default? Vec3
+---@return Vec3
+function BehaviorTreeComponent:get_bb_vec3(key, default) end
+
+---@class IgniteAI
+Ignite.AI = {}
+---@param pos Vec3
+---@param radius? number
+---@param sourceEntity? Entity|integer
+function Ignite.AI.EmitNoiseStimulus(pos, radius, sourceEntity) end
+
+---@class IgniteTimer
+Ignite.Timer = {}
+---@param delay number
+---@param callback fun()
+---@param owner? Entity
+---@return integer
+function Ignite.Timer.After(delay, callback, owner) end
+---@param interval number
+---@param callback fun()
+---@param maxRepeats? integer
+---@param owner? Entity
+---@return integer
+function Ignite.Timer.Every(interval, callback, maxRepeats, owner) end
+---@param callback fun()
+---@param owner? Entity
+---@return integer
+function Ignite.Timer.NextFrame(callback, owner) end
+---@param taskId integer
+---@return boolean
+function Ignite.Timer.Cancel(taskId) end
+---@param taskId integer
+---@return boolean
+function Ignite.Timer.Pause(taskId) end
+---@param taskId integer
+---@return boolean
+function Ignite.Timer.Resume(taskId) end
+---@param owner Entity|integer
+function Ignite.Timer.CancelAllForEntity(owner) end
+
+---@param name string
+---@param children any[]
+---@return any
+function Ignite.BT.Parallel(name, children) end
+---@param name string
+---@param child any
+---@return any
+function Ignite.BT.Inverter(name, child) end
+---@param name string
+---@param child any
+---@param maxCount? integer
+---@return any
+function Ignite.BT.Repeater(name, child, maxCount) end
+---@param name string
+---@param child any
+---@param cooldownSeconds? number
+---@return any
+function Ignite.BT.Cooldown(name, child, cooldownSeconds) end
+
+---@param worldPos Vec3
+---@param maxRadius? number
+---@return Vec3|nil
+function Ignite.NavMesh.SampleNearestPoint(worldPos, maxRadius) end
+
+---@param origin Vec3
+---@param dir Vec3
+---@param maxDistance? number
+---@param layerMask? integer
+---@return table[]
+function Ignite.Physics.RaycastAll(origin, dir, maxDistance, layerMask) end
+---@param origin Vec3
+---@param radius number
+---@param dir Vec3
+---@param maxDistance? number
+---@param layerMask? integer
+---@return table|nil
+function Ignite.Physics.SphereCast(origin, radius, dir, maxDistance, layerMask) end
+---@param center Vec3
+---@param radius number
+---@param layerMask? integer
+---@return Entity[]
+function Ignite.Physics.OverlapSphere(center, radius, layerMask) end
+---@param center Vec3
+---@param halfExtents Vec3
+---@param layerMask? integer
+---@return Entity[]
+function Ignite.Physics.OverlapBox(center, halfExtents, layerMask) end
+
+---@param center Vec3
+---@param radius number
+---@param color? Vec4
+---@param segments? integer
+function Ignite.Debug.DrawWireSphere(center, radius, color, segments) end
+---@param center Vec3
+---@param halfExtents Vec3
+---@param color? Vec4
+function Ignite.Debug.DrawWireBox(center, halfExtents, color) end
+---@param center Vec3
+---@param radius number
+---@param halfHeight number
+---@param color? Vec4
+---@param segments? integer
+function Ignite.Debug.DrawCapsule(center, radius, halfHeight, color, segments) end
+
+---@class IgniteEnhancedInput
+Ignite.EnhancedInput = {}
+---@param pathOrHandle string|integer
+---@param priority? integer
+function Ignite.EnhancedInput.PushContext(pathOrHandle, priority) end
+---@param nameOrHandle string|integer
+function Ignite.EnhancedInput.PopContext(nameOrHandle) end
+function Ignite.EnhancedInput.ClearContexts() end
+---@param actionName string
+---@return boolean
+function Ignite.EnhancedInput.GetBool(actionName) end
+---@param actionName string
+---@return number
+function Ignite.EnhancedInput.GetAxis1D(actionName) end
+---@param actionName string
+---@return Vec2
+function Ignite.EnhancedInput.GetAxis2D(actionName) end
+---@param actionName string
+---@return number
+function Ignite.EnhancedInput.GetHoldProgress(actionName) end
+---@return string
+function Ignite.EnhancedInput.GetActiveDevice() end
+---@param lowFreq number
+---@param highFreq number
+---@param durationMs integer
+---@return boolean
+function Ignite.EnhancedInput.Rumble(lowFreq, highFreq, durationMs) end
+
+---@class IgniteCamera
+Ignite.Camera = {}
+---@param amount number
+---@param decay? number
+function Ignite.Camera.AddTrauma(amount, decay) end
+---@param direction Vec3
+---@param strength? number
+function Ignite.Camera.AddImpulse(direction, strength) end
+---@return integer
+function Ignite.Camera.GetActiveVirtualCamera() end
+---@param entityId integer
+---@param priority? integer
+function Ignite.Camera.SetActiveVirtualCamera(entityId, priority) end
+
 
 

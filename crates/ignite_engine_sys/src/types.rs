@@ -364,6 +364,9 @@ pub enum IgniteAssetType {
     World = 35,
     RmlDocument = 36,
     RmlStyleSheet = 37,
+    CSharpScript = 38,
+    InputAction = 39,
+    InputMappingContext = 40,
 }
 
 impl TryFrom<u32> for IgniteAssetType {
@@ -409,6 +412,9 @@ impl TryFrom<u32> for IgniteAssetType {
             35 => Self::World,
             36 => Self::RmlDocument,
             37 => Self::RmlStyleSheet,
+            38 => Self::CSharpScript,
+            39 => Self::InputAction,
+            40 => Self::InputMappingContext,
             _ => return Err(()),
         })
     }
@@ -455,6 +461,9 @@ impl IgniteAssetType {
             Self::World => "World",
             Self::RmlDocument => "RmlDocument",
             Self::RmlStyleSheet => "RmlStyleSheet",
+            Self::CSharpScript => "CSharpScript",
+            Self::InputAction => "InputAction",
+            Self::InputMappingContext => "InputMappingContext",
         }
     }
 }

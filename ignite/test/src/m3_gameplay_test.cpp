@@ -383,9 +383,9 @@ TEST(M3AnimationAndAITests, LocomotionPacksAndNavCrowdBehaviorTreeIKRagdoll)
 
     Ref<AnimatorController> ctrl = AnimatorController::Create();
     ctrl->SetSkeletonHandle(skelHandle);
-    ctrl->params["Speed"] = AnimParam{ "Speed", "", 0.0f, 0, false, AnimParam::Type::Float };
-    ctrl->params["Strafe"] = AnimParam{ "Strafe", "", 0.0f, 0, false, AnimParam::Type::Float };
-    ctrl->params["Alert"] = AnimParam{ "Alert", "", 0.0f, 0, false, AnimParam::Type::Bool };
+    ctrl->params["Speed"] = AnimParam{ "Speed", "", 0.0f, 0, false, false, 0.0f, AnimParam::Type::Float };
+    ctrl->params["Strafe"] = AnimParam{ "Strafe", "", 0.0f, 0, false, false, 0.0f, AnimParam::Type::Float };
+    ctrl->params["Alert"] = AnimParam{ "Alert", "", 0.0f, 0, false, false, 0.0f, AnimParam::Type::Bool };
 
     AnimState idleState;
     idleState.name = "Idle";

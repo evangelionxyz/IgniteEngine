@@ -65,7 +65,7 @@ namespace ignite
         static Ref<SoundCue> Deserialize(const std::filesystem::path &filepath);
 
         static Ref<SoundCue> Create();
-        static AssetType GetStaticType() { return AssetType::Audio; }
+        static AssetType GetStaticType() { return AssetType::SoundCue; }
         AssetType GetAssetType() override { return GetStaticType(); }
         void CollectDependencies(std::vector<AssetHandle> &outDeps) const override
         {

@@ -1309,31 +1309,75 @@ pub fn render_skeletal_animation_editor(
                     .child(ev_list)
                     .when(sel_ev < events.len(), |d| {
                         let audio_h = json_u64(&events[sel_ev], "audioHandle", 0);
+                        let ev_action = json_i64(&events[sel_ev], "action", 0);
+                        let ev_name = json_str(&events[sel_ev], "name", "Event");
+                        let ev_sock = json_str(&events[sel_ev], "socketOrBoneName", "");
+                        let ev_vol = json_f32(&events[sel_ev], "volumeMultiplier", 1.0);
+                        let ev_pvar = json_f32(&events[sel_ev], "pitchVariance", 0.0);
+                        let ev_surf = json_bool(&events[sel_ev], "surfaceLookup", false);
+                        let eng_act = engine.clone();
+                        let ev_act = events.clone();
                         let eng_au = engine.clone();
                         let ev_au = events.clone();
-                        d.child(crate::ui::asset_slot::ui_asset_slot(
-                            format!("ska-{handle}-ev-aud-{sel_ev}"),
-                            format!("Event {sel_ev} Audio"),
-                            audio_h,
-                            &["Audio", "SoundCue"],
-                            true,
-                            engine,
-                            overlay,
-                            move |new_h, cx| {
-                                let mut next = ev_au.clone();
-                                if let Some(obj) =
-                                    next.get_mut(sel_ev).and_then(|x| x.as_object_mut())
-                                {
-                                    obj.insert("audioHandle".to_string(), json!(new_h));
-                                    apply_asset_patch(
-                                        &eng_au,
-                                        handle,
-                                        json!({ "events": next }),
-                                        cx,
-                                    );
-                                }
-                            },
-                        ))
+                        d.child(ae_kv_row("Event Name", ev_name))
+                            .when(ev_action == 0, |d| {
+                                d.child(ae_kv_row(
+                                    "Bone/Audio",
+                                    format!(
+                                        "{} | vol {:.2} | pVar {:.2} | surf {}",
+                                        if ev_sock.is_empty() { "root" } else { ev_sock.as_str() },
+                                        ev_vol,
+                                        ev_pvar,
+                                        if ev_surf { "on" } else { "off" }
+                                    ),
+                                ))
+                            })
+                            .child(ae_pill_choice_row(
+                                "ska-ev-action",
+                                "Action",
+                                &[("Audio", 0), ("Script", 1)],
+                                ev_action,
+                                move |v, cx| {
+                                    let mut next = ev_act.clone();
+                                    if let Some(obj) =
+                                        next.get_mut(sel_ev).and_then(|x| x.as_object_mut())
+                                    {
+                                        obj.insert("action".to_string(), json!(v));
+                                        apply_asset_patch(
+                                            &eng_act,
+                                            handle,
+                                            json!({ "events": next }),
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
+                            .child(crate::ui::asset_slot::ui_asset_slot(
+                                format!("ska-{handle}-ev-aud-{sel_ev}"),
+                                format!("Event {sel_ev} Audio"),
+                                audio_h,
+                                &["Audio", "SoundCue"],
+                                true,
+                                engine,
+                                overlay,
+                                move |new_h, cx| {
+                                    let mut next = ev_au.clone();
+                                    if let Some(obj) =
+                                        next.get_mut(sel_ev).and_then(|x| x.as_object_mut())
+                                    {
+                                        obj.insert("audioHandle".to_string(), json!(new_h));
+                                        if new_h != 0 {
+                                            obj.insert("action".to_string(), json!(0));
+                                        }
+                                        apply_asset_patch(
+                                            &eng_au,
+                                            handle,
+                                            json!({ "events": next }),
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
                     })
                     .into_any_element(),
             ))
@@ -1441,6 +1485,7 @@ pub fn render_animation_montage_editor(
         1 => {
             let eng_add = engine.clone();
             let notifies_add = notifies.clone();
+            let data_for_dur = data.clone();
             // Montage notify entries.
             let mut n_list = div().flex().flex_col().gap_1();
             for (idx, n) in notifies.iter().enumerate() {
@@ -1517,8 +1562,10 @@ pub fn render_animation_montage_editor(
                         )
                         .on_click(move |_, _, cx| {
                             let mut next = notifies_add.clone();
+                            let dur = json_f32(&data_for_dur, "duration", 1.0).max(1e-4);
+                            let norm_t = (anim_time / dur).clamp(0.0, 1.0);
                             next.push(json!({
-                                "timestep": anim_time,
+                                "timestep": norm_t,
                                 "name": format!("Notify_{}", next.len()),
                                 "actionType": 0,
                                 "audioHandle": 0,
@@ -1529,31 +1576,56 @@ pub fn render_animation_montage_editor(
                     .child(n_list)
                     .when(sel_notif < notifies.len(), |d| {
                         let audio_h = json_u64(&notifies[sel_notif], "audioHandle", 0);
+                        let n_action = json_i64(&notifies[sel_notif], "actionType", 0);
+                        let n_name = json_str(&notifies[sel_notif], "name", "Notify");
+                        let eng_act = engine.clone();
+                        let n_act = notifies.clone();
                         let eng_au = engine.clone();
                         let n_au = notifies.clone();
-                        d.child(crate::ui::asset_slot::ui_asset_slot(
-                            format!("mont-{handle}-ntf-aud-{sel_notif}"),
-                            format!("Notify {sel_notif} Audio"),
-                            audio_h,
-                            &["Audio", "SoundCue"],
-                            true,
-                            engine,
-                            overlay,
-                            move |new_h, cx| {
-                                let mut next = n_au.clone();
-                                if let Some(obj) =
-                                    next.get_mut(sel_notif).and_then(|x| x.as_object_mut())
-                                {
-                                    obj.insert("audioHandle".to_string(), json!(new_h));
-                                    apply_asset_patch(
-                                        &eng_au,
-                                        handle,
-                                        json!({ "notifies": next }),
-                                        cx,
-                                    );
-                                }
-                            },
-                        ))
+                        d.child(ae_kv_row("Notify Name", n_name))
+                            .child(ae_pill_choice_row(
+                                "mont-ntf-action",
+                                "Action",
+                                &[("Audio", 0), ("Script", 1)],
+                                n_action,
+                                move |v, cx| {
+                                    let mut next = n_act.clone();
+                                    if let Some(obj) =
+                                        next.get_mut(sel_notif).and_then(|x| x.as_object_mut())
+                                    {
+                                        obj.insert("actionType".to_string(), json!(v));
+                                        apply_asset_patch(
+                                            &eng_act,
+                                            handle,
+                                            json!({ "notifies": next }),
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
+                            .child(crate::ui::asset_slot::ui_asset_slot(
+                                format!("mont-{handle}-ntf-aud-{sel_notif}"),
+                                format!("Notify {sel_notif} Audio"),
+                                audio_h,
+                                &["Audio", "SoundCue"],
+                                true,
+                                engine,
+                                overlay,
+                                move |new_h, cx| {
+                                    let mut next = n_au.clone();
+                                    if let Some(obj) =
+                                        next.get_mut(sel_notif).and_then(|x| x.as_object_mut())
+                                    {
+                                        obj.insert("audioHandle".to_string(), json!(new_h));
+                                        apply_asset_patch(
+                                            &eng_au,
+                                            handle,
+                                            json!({ "notifies": next }),
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
                     })
                     .into_any_element(),
             )

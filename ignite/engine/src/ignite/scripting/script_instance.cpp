@@ -34,10 +34,25 @@ namespace ignite
         m_OnFixedUpdateMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "OnFixedUpdate");
         m_OnHotReloadMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "OnHotReload");
 
-        // Bind internal collision callback
+        // Bind internal collision & trigger callbacks
         m_OnCollisionEnterMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnCollisionEnterNative");
         m_OnCollisionStayMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnCollisionStayNative");
         m_OnCollisionExitMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnCollisionExitNative");
+
+        m_OnTriggerEnterMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnTriggerEnterNative");
+        m_OnTriggerStayMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnTriggerStayNative");
+        m_OnTriggerExitMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnTriggerExitNative");
+
+        // Bind internal AI perception callbacks
+        m_OnTargetSpottedMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnTargetSpottedNative");
+        m_OnTargetLostMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnTargetLostNative");
+        m_OnSoundHeardMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnSoundHeardNative");
+
+        // Bind internal animation notify callbacks (M1.1)
+        m_OnAnimNotifyMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnAnimNotifyNative");
+        m_OnAnimNotifyBeginMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnAnimNotifyBeginNative");
+        m_OnAnimNotifyTickMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnAnimNotifyTickNative");
+        m_OnAnimNotifyEndMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnAnimNotifyEndNative");
 
         // Bind internal body activation callback
         m_OnBodyActivatedMethodId = scriptClass->BindInstanceMethod(m_InstanceId, "Internal_OnBodyActivatedNative");
@@ -373,13 +388,15 @@ namespace ignite
         }
     }
 
-	void ScriptInstance::InvokeOnCollisionEnter(uint64_t otherEntityId)
+	void ScriptInstance::InvokeOnCollisionEnter(uint64_t otherEntityId, const glm::vec3 &contactPoint, const glm::vec3 &contactNormal)
     {
         IGN_PROFILE_FUNCTION();
         if (m_OnCollisionEnterMethodId)
         {
-            void *args[] = { &otherEntityId };
-            if (!m_ScriptHost->Invoke(m_OnCollisionEnterMethodId, args, 1, nullptr))
+            float px = contactPoint.x, py = contactPoint.y, pz = contactPoint.z;
+            float nx = contactNormal.x, ny = contactNormal.y, nz = contactNormal.z;
+            void *args[] = { &otherEntityId, &px, &py, &pz, &nx, &ny, &nz };
+            if (!m_ScriptHost->Invoke(m_OnCollisionEnterMethodId, args, 7, nullptr))
             {
                 LOG_ERROR("[Script Instance] OnCollisionEnter invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
                 m_OnCollisionEnterMethodId = 0;
@@ -387,13 +404,15 @@ namespace ignite
         }
     }
 
-    void ScriptInstance::InvokeOnCollisionStay(uint64_t otherEntityId)
+    void ScriptInstance::InvokeOnCollisionStay(uint64_t otherEntityId, const glm::vec3 &contactPoint, const glm::vec3 &contactNormal)
     {
         IGN_PROFILE_FUNCTION();
         if (m_OnCollisionStayMethodId)
         {
-            void *args[] = { &otherEntityId };
-            if (!m_ScriptHost->Invoke(m_OnCollisionStayMethodId, args, 1, nullptr))
+            float px = contactPoint.x, py = contactPoint.y, pz = contactPoint.z;
+            float nx = contactNormal.x, ny = contactNormal.y, nz = contactNormal.z;
+            void *args[] = { &otherEntityId, &px, &py, &pz, &nx, &ny, &nz };
+            if (!m_ScriptHost->Invoke(m_OnCollisionStayMethodId, args, 7, nullptr))
             {
                 LOG_ERROR("[Script Instance] OnCollisionStay invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
                 m_OnCollisionStayMethodId = 0;
@@ -401,16 +420,163 @@ namespace ignite
         }
     }
 
-    void ScriptInstance::InvokeOnCollisionExit(uint64_t otherEntityId)
+    void ScriptInstance::InvokeOnCollisionExit(uint64_t otherEntityId, const glm::vec3 &contactPoint, const glm::vec3 &contactNormal)
     {
         IGN_PROFILE_FUNCTION();
         if (m_OnCollisionExitMethodId)
         {
-            void *args[] = { &otherEntityId };
-            if (!m_ScriptHost->Invoke(m_OnCollisionExitMethodId, args, 1, nullptr))
+            float px = contactPoint.x, py = contactPoint.y, pz = contactPoint.z;
+            float nx = contactNormal.x, ny = contactNormal.y, nz = contactNormal.z;
+            void *args[] = { &otherEntityId, &px, &py, &pz, &nx, &ny, &nz };
+            if (!m_ScriptHost->Invoke(m_OnCollisionExitMethodId, args, 7, nullptr))
             {
                 LOG_ERROR("[Script Instance] OnCollisionExit invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
                 m_OnCollisionExitMethodId = 0;
+            }
+        }
+    }
+
+    void ScriptInstance::InvokeOnTriggerEnter(uint64_t otherEntityId)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (m_OnTriggerEnterMethodId)
+        {
+            void *args[] = { &otherEntityId };
+            if (!m_ScriptHost->Invoke(m_OnTriggerEnterMethodId, args, 1, nullptr))
+            {
+                LOG_ERROR("[Script Instance] OnTriggerEnter invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
+                m_OnTriggerEnterMethodId = 0;
+            }
+        }
+    }
+
+    void ScriptInstance::InvokeOnTriggerStay(uint64_t otherEntityId)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (m_OnTriggerStayMethodId)
+        {
+            void *args[] = { &otherEntityId };
+            if (!m_ScriptHost->Invoke(m_OnTriggerStayMethodId, args, 1, nullptr))
+            {
+                LOG_ERROR("[Script Instance] OnTriggerStay invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
+                m_OnTriggerStayMethodId = 0;
+            }
+        }
+    }
+
+    void ScriptInstance::InvokeOnTriggerExit(uint64_t otherEntityId)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (m_OnTriggerExitMethodId)
+        {
+            void *args[] = { &otherEntityId };
+            if (!m_ScriptHost->Invoke(m_OnTriggerExitMethodId, args, 1, nullptr))
+            {
+                LOG_ERROR("[Script Instance] OnTriggerExit invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
+                m_OnTriggerExitMethodId = 0;
+            }
+        }
+    }
+
+    void ScriptInstance::InvokeOnTargetSpotted(uint64_t targetEntityId)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (m_OnTargetSpottedMethodId && m_ScriptHost)
+        {
+            void *args[] = { &targetEntityId };
+            if (!m_ScriptHost->Invoke(m_OnTargetSpottedMethodId, args, 1, nullptr))
+            {
+                LOG_ERROR("[Script Instance] OnTargetSpotted invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
+                m_OnTargetSpottedMethodId = 0;
+            }
+        }
+    }
+
+    void ScriptInstance::InvokeOnTargetLost(uint64_t targetEntityId)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (m_OnTargetLostMethodId && m_ScriptHost)
+        {
+            void *args[] = { &targetEntityId };
+            if (!m_ScriptHost->Invoke(m_OnTargetLostMethodId, args, 1, nullptr))
+            {
+                LOG_ERROR("[Script Instance] OnTargetLost invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
+                m_OnTargetLostMethodId = 0;
+            }
+        }
+    }
+
+    void ScriptInstance::InvokeOnSoundHeard(const glm::vec3 &soundPos, float radius, uint64_t sourceEntityId)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (m_OnSoundHeardMethodId && m_ScriptHost)
+        {
+            float sx = soundPos.x, sy = soundPos.y, sz = soundPos.z;
+            void *args[] = { &sx, &sy, &sz, &radius, &sourceEntityId };
+            if (!m_ScriptHost->Invoke(m_OnSoundHeardMethodId, args, 5, nullptr))
+            {
+                LOG_ERROR("[Script Instance] OnSoundHeard invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
+                m_OnSoundHeardMethodId = 0;
+            }
+        }
+    }
+
+    void ScriptInstance::InvokeOnAnimNotify(const std::string &notifyName)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (m_OnAnimNotifyMethodId && m_ScriptHost)
+        {
+            uint64_t namePtr = reinterpret_cast<uint64_t>(notifyName.c_str());
+            void *args[] = { &namePtr };
+            if (!m_ScriptHost->Invoke(m_OnAnimNotifyMethodId, args, 1, nullptr))
+            {
+                LOG_ERROR("[Script Instance] OnAnimNotify invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
+                m_OnAnimNotifyMethodId = 0;
+            }
+        }
+    }
+
+    void ScriptInstance::InvokeOnAnimNotifyBegin(const std::string &notifyName)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (m_OnAnimNotifyBeginMethodId && m_ScriptHost)
+        {
+            uint64_t namePtr = reinterpret_cast<uint64_t>(notifyName.c_str());
+            void *args[] = { &namePtr };
+            if (!m_ScriptHost->Invoke(m_OnAnimNotifyBeginMethodId, args, 1, nullptr))
+            {
+                LOG_ERROR("[Script Instance] OnAnimNotifyBegin invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
+                m_OnAnimNotifyBeginMethodId = 0;
+            }
+        }
+    }
+
+    void ScriptInstance::InvokeOnAnimNotifyTick(const std::string &notifyName, float deltaTime, float normalizedProgress)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (m_OnAnimNotifyTickMethodId && m_ScriptHost)
+        {
+            uint64_t namePtr = reinterpret_cast<uint64_t>(notifyName.c_str());
+            void *args[] = { &namePtr, &deltaTime, &normalizedProgress };
+            if (!m_ScriptHost->Invoke(m_OnAnimNotifyTickMethodId, args, 3, nullptr))
+            {
+                LOG_ERROR("[Script Instance] OnAnimNotifyTick invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
+                m_OnAnimNotifyTickMethodId = 0;
+            }
+        }
+    }
+
+    void ScriptInstance::InvokeOnAnimNotifyEnd(const std::string &notifyName)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (m_OnAnimNotifyEndMethodId && m_ScriptHost)
+        {
+            uint64_t namePtr = reinterpret_cast<uint64_t>(notifyName.c_str());
+            void *args[] = { &namePtr };
+            if (!m_ScriptHost->Invoke(m_OnAnimNotifyEndMethodId, args, 1, nullptr))
+            {
+                LOG_ERROR("[Script Instance] OnAnimNotifyEnd invocation failed (instanceId={}, type={})", m_InstanceId, m_ScriptClass->GetFullName());
+                m_OnAnimNotifyEndMethodId = 0;
             }
         }
     }

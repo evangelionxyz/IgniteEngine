@@ -144,6 +144,7 @@ PSOutput main(VSOut input)
     pvi.color         = v0.color * w.x + v1.color * w.y + v2.color * w.z;
     pvi.objectID      = obj.objectID;
     pvi.receiveShadow = obj.receiveShadow;
+    pvi.ditherOpacity = obj.ditherOpacity;
 
     Material mat = t_Materials[vis.materialIndex];
 

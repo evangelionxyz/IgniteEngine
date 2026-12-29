@@ -42,7 +42,15 @@ public class ComponentAndNetworkContractTests
         typeof(CapsuleColliderComponent),
         typeof(CharacterControllerComponent),
         typeof(BoxCollider2DComponent),
-        typeof(CircleCollider2DComponent)
+        typeof(CircleCollider2DComponent),
+        typeof(NavAgentComponent),
+        typeof(BehaviorTreeComponent),
+        typeof(RagdollComponent),
+        typeof(SkeletalMeshComponent),
+        typeof(VirtualCameraComponent),
+        typeof(SpringArmComponent),
+        typeof(TimeDilationComponent),
+        typeof(GameplayTagComponent)
     };
 
     private sealed class SampleNetworkBehaviour : Entity
@@ -194,18 +202,124 @@ public class ComponentAndNetworkContractTests
     {
         // Verify CoreNativeAPI.API and ComponentNativeAPI.API have only IntPtr sequential fields
         FieldInfo[] coreFields = typeof(CoreNativeAPI.API).GetFields(BindingFlags.Public | BindingFlags.Instance);
-        Assert.That(coreFields.Length, Is.EqualTo(48));
+        Assert.That(coreFields.Length, Is.EqualTo(109));
         Assert.That(coreFields.All(f => f.FieldType == typeof(IntPtr)), Is.True);
+
+        // Verify AssetManager_IsAssetLoaded sits immediately after AssetManager_IsAssetHandleValid (matches C++ CoreScriptGlueAPI)
+        int validIdx = Array.FindIndex(coreFields, f => f.Name == nameof(CoreNativeAPI.API.AssetManager_IsAssetHandleValid));
+        int loadedIdx = Array.FindIndex(coreFields, f => f.Name == nameof(CoreNativeAPI.API.AssetManager_IsAssetLoaded));
+        Assert.That(loadedIdx, Is.EqualTo(validIdx + 1));
 
         int coreExpectedBytes = coreFields.Length * IntPtr.Size;
         Assert.That(Marshal.SizeOf<CoreNativeAPI.API>(), Is.EqualTo(coreExpectedBytes));
 
         FieldInfo[] compFields = typeof(ComponentNativeAPI.API).GetFields(BindingFlags.Public | BindingFlags.Instance);
-        Assert.That(compFields.Length, Is.GreaterThanOrEqualTo(240));
+        Assert.That(compFields.Length, Is.GreaterThanOrEqualTo(330));
         Assert.That(compFields.All(f => f.FieldType == typeof(IntPtr)), Is.True);
 
         int compExpectedBytes = compFields.Length * IntPtr.Size;
         Assert.That(Marshal.SizeOf<ComponentNativeAPI.API>(), Is.EqualTo(compExpectedBytes));
+    }
+
+    [Test]
+    public void M0GameplayParityApiSurfaceExists()
+    {
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.TryGetComponent)), Is.Not.Null);
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.GetOrAddComponent)), Is.Not.Null);
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.OnTriggerEnter)), Is.Not.Null);
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.OnTriggerStay)), Is.Not.Null);
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.OnTriggerExit)), Is.Not.Null);
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.OnTargetSpotted)), Is.Not.Null);
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.OnTargetLost)), Is.Not.Null);
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.OnSoundHeard)), Is.Not.Null);
+        Assert.That(typeof(Collision).GetProperty(nameof(Collision.ContactPoint)), Is.Not.Null);
+        Assert.That(typeof(Collision).GetProperty(nameof(Collision.ContactNormal)), Is.Not.Null);
+        Assert.That(typeof(Physics).GetMethod(nameof(Physics.RaycastAll)), Is.Not.Null);
+        Assert.That(typeof(Physics).GetMethod(nameof(Physics.SphereCast)), Is.Not.Null);
+        Assert.That(typeof(Physics).GetMethod(nameof(Physics.OverlapSphere)), Is.Not.Null);
+        Assert.That(typeof(Physics).GetMethod(nameof(Physics.OverlapBox)), Is.Not.Null);
+        Assert.That(typeof(RigidbodyComponent).GetProperty(nameof(RigidbodyComponent.IsSensor)), Is.Not.Null);
+        Assert.That(typeof(CharacterControllerComponent).GetProperty(nameof(CharacterControllerComponent.GroundVelocity)), Is.Not.Null);
+        Assert.That(typeof(CharacterControllerComponent).GetProperty(nameof(CharacterControllerComponent.Layer)), Is.Not.Null);
+        Assert.That(typeof(CharacterControllerComponent).GetProperty(nameof(CharacterControllerComponent.StickToFloorStepDown)), Is.Not.Null);
+        Assert.That(typeof(Timer).GetMethod(nameof(Timer.After)), Is.Not.Null);
+        Assert.That(typeof(Timer).GetMethod(nameof(Timer.Every)), Is.Not.Null);
+        Assert.That(typeof(Prefab).GetMethods(BindingFlags.Public | BindingFlags.Static).Length, Is.GreaterThanOrEqualTo(2));
+        Assert.That(typeof(NavMesh).GetMethod(nameof(NavMesh.FindPath)), Is.Not.Null);
+        Assert.That(typeof(NavMesh).GetMethod(nameof(NavMesh.EmitNoiseStimulus)), Is.Not.Null);
+        Assert.That(typeof(BT).GetMethod(nameof(BT.ReactiveSelector)), Is.Not.Null);
+        Assert.That(typeof(BT).GetMethod(nameof(BT.Cooldown)), Is.Not.Null);
+        Assert.That(typeof(Scene).GetProperty(nameof(Scene.TimeScale)), Is.Not.Null);
+        Assert.That(typeof(Debug).GetMethod(nameof(Debug.DrawWireSphere)), Is.Not.Null);
+
+        // M1 API surface
+        Assert.That(typeof(AnimatorComponent).GetMethod(nameof(AnimatorComponent.SetTrigger)), Is.Not.Null);
+        Assert.That(typeof(AnimatorComponent).GetMethod(nameof(AnimatorComponent.ResetTrigger)), Is.Not.Null);
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.OnAnimNotify)), Is.Not.Null);
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.OnAnimNotifyBegin)), Is.Not.Null);
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.OnAnimNotifyTick)), Is.Not.Null);
+        Assert.That(typeof(Entity).GetMethod(nameof(Entity.OnAnimNotifyEnd)), Is.Not.Null);
+        Assert.That(typeof(CharacterControllerComponent).GetMethod(nameof(CharacterControllerComponent.RequestJump)), Is.Not.Null);
+        Assert.That(typeof(CharacterControllerComponent).GetProperty(nameof(CharacterControllerComponent.CoyoteTime)), Is.Not.Null);
+        Assert.That(typeof(CharacterControllerComponent).GetProperty(nameof(CharacterControllerComponent.RootMotionMode)), Is.Not.Null);
+        Assert.That(typeof(EnhancedInput).GetMethod(nameof(EnhancedInput.PushContext)), Is.Not.Null);
+        Assert.That(typeof(EnhancedInput).GetMethod(nameof(EnhancedInput.BindAction)), Is.Not.Null);
+        Assert.That(typeof(Input).GetMethod(nameof(Input.WasKeyPressedThisFrame)), Is.Not.Null);
+
+        // M2 API surface
+        Assert.That(typeof(CameraManager).GetMethod(nameof(CameraManager.AddTrauma)), Is.Not.Null);
+        Assert.That(typeof(CameraManager).GetMethod(nameof(CameraManager.AddImpulse)), Is.Not.Null);
+        Assert.That(typeof(CameraManager).GetMethod(nameof(CameraManager.GetActiveVirtualCamera)), Is.Not.Null);
+        Assert.That(typeof(Time).GetMethod(nameof(Time.TriggerHitStop)), Is.Not.Null);
+        Assert.That(typeof(Time).GetProperty(nameof(Time.UnscaledDeltaTime)), Is.Not.Null);
+        Assert.That(typeof(Time).GetProperty(nameof(Time.IsHitStopActive)), Is.Not.Null);
+        Assert.That(typeof(VirtualCameraComponent).GetProperty(nameof(VirtualCameraComponent.BlendCurve)), Is.Not.Null);
+        Assert.That(typeof(SpringArmComponent).GetProperty(nameof(SpringArmComponent.MinDitherDistance)), Is.Not.Null);
+        Assert.That(typeof(TimeDilationComponent).GetProperty(nameof(TimeDilationComponent.Group)), Is.Not.Null);
+        Assert.That(typeof(GameplayTagComponent).GetMethod(nameof(GameplayTagComponent.HasTag)), Is.Not.Null);
+    }
+
+    [Test]
+    public void M2GameplayKitContractsWorkStandalone()
+    {
+        var tags = new GameplayTagContainer();
+        tags.AddTag("State.Combat.Attacking");
+        tags.AddTag("Faction.Player");
+        Assert.That(tags.HasTag("State"), Is.True);
+        Assert.That(tags.HasTag("State.Combat"), Is.True);
+        Assert.That(tags.HasTag("State.Comb"), Is.False);
+        Assert.That(tags.HasAll("State.Combat", "Faction"), Is.True);
+        Assert.That(tags.HasAny("Faction.Enemy", "Faction.Player"), Is.True);
+        Assert.That(tags.RemoveTag("Faction.Player"), Is.True);
+        Assert.That(tags.HasTag("Faction"), Is.False);
+
+        var hp = new HealthComponent();
+        hp.Initialize(100.0f);
+        bool died = false;
+        hp.OnDied += _ => died = true;
+        Assert.That(hp.ApplyDamage(new DamageInfo(35.0f, damageTag: "Damage.Melee")), Is.True);
+        Assert.That(hp.CurrentHealth, Is.EqualTo(65.0f).Within(0.001f));
+        Assert.That(hp.Heal(20.0f), Is.EqualTo(20.0f).Within(0.001f));
+        Assert.That(hp.ApplyDamage(new DamageInfo(999.0f)), Is.True);
+        Assert.That(hp.IsAlive, Is.False);
+        Assert.That(died, Is.True);
+        Assert.That(hp.ApplyDamage(new DamageInfo(10.0f)), Is.False);
+
+        int created = 0;
+        var pool = new PrefabPool<object>(() => new object(), prewarmCount: 2, onRent: _ => created++);
+        Assert.That(pool.AvailableCount, Is.EqualTo(2));
+        var a = pool.Rent();
+        var b = pool.Rent();
+        var c = pool.Rent();
+        Assert.That(pool.ActiveCount, Is.EqualTo(3));
+        Assert.That(created, Is.EqualTo(3));
+        Assert.That(pool.Return(a), Is.True);
+        Assert.That(pool.AvailableCount, Is.EqualTo(1));
+        pool.ReturnAll();
+        Assert.That(pool.ActiveCount, Is.EqualTo(0));
+        Assert.That(pool.AvailableCount, Is.EqualTo(3));
+        Assert.That(b, Is.Not.Null);
+        Assert.That(c, Is.Not.Null);
     }
 }
 

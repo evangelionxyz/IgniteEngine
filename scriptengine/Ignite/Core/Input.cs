@@ -38,6 +38,16 @@ public static class Input
 
     public static bool IsMouseOverUI => CoreInternalCalls.Input_IsMouseOverUI();
 
+    public static bool WasKeyPressedThisFrame(KeyCode keyCode) => CoreInternalCalls.Input_WasKeyPressedThisFrame((uint)keyCode);
+    public static bool WasKeyReleasedThisFrame(KeyCode keyCode) => CoreInternalCalls.Input_WasKeyReleasedThisFrame((uint)keyCode);
+    public static bool WasMouseButtonPressedThisFrame(MouseCode button) => CoreInternalCalls.Input_WasMouseButtonPressedThisFrame((byte)button);
+    public static bool WasMouseButtonReleasedThisFrame(MouseCode button) => CoreInternalCalls.Input_WasMouseButtonReleasedThisFrame((byte)button);
+    public static float MouseWheelDelta => CoreInternalCalls.Input_GetMouseWheelDelta();
+    public static bool IsGamepadButtonPressed(byte button) => CoreInternalCalls.Input_IsGamepadButtonPressed(button);
+    public static float GetGamepadAxis(byte axis) => CoreInternalCalls.Input_GetGamepadAxis(axis);
+    public static InputDeviceType ActiveDevice => (InputDeviceType)CoreInternalCalls.Input_GetActiveDeviceType();
+    public static bool SetGamepadRumble(float lowFreq, float highFreq, uint durationMs) => CoreInternalCalls.Input_SetGamepadRumble(lowFreq, highFreq, durationMs);
+
     public static bool GetMouseButtonDown(int button)
     {
         MouseCode code = button switch
@@ -47,7 +57,7 @@ public static class Input
             2 => MouseCode.Middle,
             _ => MouseCode.Left
         };
-        return IsMouseButtonPressed(code);
+        return WasMouseButtonPressedThisFrame(code);
     }
 
     public static void SetMouseToCenter() => CoreInternalCalls.Input_SetMouseToCenter();

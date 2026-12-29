@@ -21,6 +21,7 @@
 namespace ignite
 {
     struct FmodSound;
+    class SoundCue;
 
     class IGN_API FmodAudio : public Subsystem
     {
@@ -44,6 +45,20 @@ namespace ignite
         static std::unordered_map<std::string, FMOD::ChannelGroup *> GetChannelGroupMap();
 
         static FMOD::ChannelGroup *GetChannelGroup(const std::string &name);
+        static FMOD::Channel *PlayOneShot3D(
+            const Ref<FmodSound> &sound,
+            const glm::vec3 &worldPos,
+            const std::string &busName = "SFX",
+            float volume = 1.0f,
+            float pitch = 1.0f,
+            float minDistance = 1.0f,
+            float maxDistance = 50.0f);
+        static FMOD::Channel *PlayOneShot3DCue(
+            const Ref<SoundCue> &cue,
+            const glm::vec3 &worldPos,
+            float currentTimeSec = 0.0f,
+            float volumeMul = 1.0f,
+            float pitchMul = 1.0f);
         static FmodAudio &GetInstance();
         static FMOD::System *GetFmodSystem();
         static FMOD::ChannelGroup *GetMasterChannel();

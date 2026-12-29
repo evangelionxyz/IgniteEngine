@@ -866,10 +866,18 @@ namespace ignite
                     sr.AddKeyValue("Radius", comp.radius);
                     sr.AddKeyValue("Height", comp.height);
                     sr.AddKeyValue("MaxStepHeight", comp.maxStepHeight);
+                    sr.AddKeyValue("StickToFloorStepDown", comp.stickToFloorStepDown);
                     sr.AddKeyValue("MaxSlopeAngle", comp.maxSlopeAngle);
                     sr.AddKeyValue("Mass", comp.mass);
                     sr.AddKeyValue("Friction", comp.friction);
                     sr.AddKeyValue("GravityFactor", comp.gravityFactor);
+                    sr.AddKeyValue("Layer", comp.layer);
+                    sr.AddKeyValue("CoyoteTime", comp.coyoteTime);
+                    sr.AddKeyValue("JumpBufferTime", comp.jumpBufferTime);
+                    sr.AddKeyValue("AirControlFactor", comp.airControlFactor);
+                    sr.AddKeyValue("SlopeSlideSpeed", comp.slopeSlideSpeed);
+                    sr.AddKeyValue("InheritMovingPlatformRotation", comp.inheritMovingPlatformRotation);
+                    sr.AddKeyValue("RootMotionMode", static_cast<int>(comp.rootMotionMode));
                     sr.AddKeyValue("Center", comp.center);
                     sr.AddKeyValue("Up", comp.up);
                     sr.AddKeyValue("LinearVelocity", comp.linearVelocity);
@@ -1322,8 +1330,21 @@ namespace ignite
                 sr.BeginMap("BehaviorTree");
                 {
                     sr.AddKeyValue("Enabled", comp.enabled);
+                    sr.AddKeyValue("AutoUpdatePerception", comp.autoUpdatePerception);
                     sr.AddKeyValue("TickInterval", comp.tickInterval);
                     sr.AddKeyValue("TreeName", comp.treeName);
+                    sr.AddKeyValue("PerceptionTargetUUID", static_cast<uint64_t>(comp.perceptionTargetUUID));
+                    sr.BeginMap("Perception");
+                    {
+                        sr.AddKeyValue("SightRange", comp.perception.config.sightRange);
+                        sr.AddKeyValue("SightHalfAngleDeg", comp.perception.config.sightHalfAngleDeg);
+                        sr.AddKeyValue("EyeHeight", comp.perception.config.eyeHeight);
+                        sr.AddKeyValue("TargetHeightOffset", comp.perception.config.targetHeightOffset);
+                        sr.AddKeyValue("HearingRange", comp.perception.config.hearingRange);
+                        sr.AddKeyValue("AlertDecaySeconds", comp.perception.config.alertDecaySeconds);
+                        sr.AddKeyValue("SoundDecaySeconds", comp.perception.config.soundDecaySeconds);
+                    }
+                    sr.EndMap();
                 }
                 sr.EndMap();
             }
@@ -1381,6 +1402,75 @@ namespace ignite
                     sr.AddKeyValue("AngleFadeThreshold", comp.angleFadeThreshold);
                     sr.AddKeyValue("SortPriority", comp.sortPriority);
                     sr.AddKeyValue("Visible", comp.visible);
+                }
+                sr.EndMap();
+            }
+
+            if (entity.HasComponent<VirtualCameraComponent>())
+            {
+                const auto &comp = entity.GetComponent<VirtualCameraComponent>();
+                sr.BeginMap("VirtualCamera");
+                {
+                    sr.AddKeyValue("Priority", comp.priority);
+                    sr.AddKeyValue("Active", comp.active);
+                    sr.AddKeyValue("Mode", static_cast<int>(comp.mode));
+                    sr.AddKeyValue("Fov", comp.fov);
+                    sr.AddKeyValue("NearClip", comp.nearClip);
+                    sr.AddKeyValue("FarClip", comp.farClip);
+                    sr.AddKeyValue("BlendDuration", comp.blendDuration);
+                    sr.AddKeyValue("BlendCurve", static_cast<int>(comp.blendCurve));
+                    sr.AddKeyValue("FollowTargetUUID", static_cast<uint64_t>(comp.followTargetUUID));
+                    sr.AddKeyValue("LookAtTargetUUID", static_cast<uint64_t>(comp.lookAtTargetUUID));
+                    sr.AddKeyValue("FollowOffset", comp.followOffset);
+                    sr.AddKeyValue("SoftZoneDeadband", comp.softZoneDeadband);
+                    sr.AddKeyValue("LeadAheadFactor", comp.leadAheadFactor);
+                    sr.AddKeyValue("Damping", comp.damping);
+                    sr.AddKeyValue("DynamicFovOffset", comp.dynamicFovOffset);
+                    sr.AddKeyValue("Yaw", comp.yaw);
+                    sr.AddKeyValue("Pitch", comp.pitch);
+                }
+                sr.EndMap();
+            }
+
+            if (entity.HasComponent<SpringArmComponent>())
+            {
+                const auto &comp = entity.GetComponent<SpringArmComponent>();
+                sr.BeginMap("SpringArm");
+                {
+                    sr.AddKeyValue("TargetArmLength", comp.targetArmLength);
+                    sr.AddKeyValue("ProbeRadius", comp.probeRadius);
+                    sr.AddKeyValue("CollisionLayerMask", comp.collisionLayerMask);
+                    sr.AddKeyValue("PullInSpeed", comp.pullInSpeed);
+                    sr.AddKeyValue("EaseOutSpeed", comp.easeOutSpeed);
+                    sr.AddKeyValue("MinDitherDistance", comp.minDitherDistance);
+                    sr.AddKeyValue("SocketOffset", comp.socketOffset);
+                }
+                sr.EndMap();
+            }
+
+            if (entity.HasComponent<TimeDilationComponent>())
+            {
+                const auto &comp = entity.GetComponent<TimeDilationComponent>();
+                sr.BeginMap("TimeDilation");
+                {
+                    sr.AddKeyValue("LocalTimeScale", comp.localTimeScale);
+                    sr.AddKeyValue("Group", static_cast<int>(comp.group));
+                }
+                sr.EndMap();
+            }
+
+            if (entity.HasComponent<GameplayTagComponent>())
+            {
+                const auto &comp = entity.GetComponent<GameplayTagComponent>();
+                sr.BeginMap("GameplayTag");
+                {
+                    std::string csv;
+                    for (size_t i = 0; i < comp.tags.size(); ++i)
+                    {
+                        if (i > 0) csv.push_back(',');
+                        csv += comp.tags[i];
+                    }
+                    sr.AddKeyValue("TagsCsv", csv);
                 }
                 sr.EndMap();
             }
@@ -1944,10 +2034,18 @@ namespace ignite
             if (auto n = node["Radius"]) comp.radius = n.as<float>();
             if (auto n = node["Height"]) comp.height = n.as<float>();
             if (auto n = node["MaxStepHeight"]) comp.maxStepHeight = n.as<float>();
+            if (auto n = node["StickToFloorStepDown"]) comp.stickToFloorStepDown = n.as<float>();
             if (auto n = node["MaxSlopeAngle"]) comp.maxSlopeAngle = n.as<float>();
             if (auto n = node["Mass"]) comp.mass = n.as<float>();
             if (auto n = node["Friction"]) comp.friction = n.as<float>();
             if (auto n = node["GravityFactor"]) comp.gravityFactor = n.as<float>();
+            if (auto n = node["Layer"]) comp.layer = n.as<uint32_t>();
+            if (auto n = node["CoyoteTime"]) comp.coyoteTime = n.as<float>();
+            if (auto n = node["JumpBufferTime"]) comp.jumpBufferTime = n.as<float>();
+            if (auto n = node["AirControlFactor"]) comp.airControlFactor = n.as<float>();
+            if (auto n = node["SlopeSlideSpeed"]) comp.slopeSlideSpeed = n.as<float>();
+            if (auto n = node["InheritMovingPlatformRotation"]) comp.inheritMovingPlatformRotation = n.as<bool>();
+            if (auto n = node["RootMotionMode"]) comp.rootMotionMode = static_cast<CharacterRootMotionMode>(n.as<int>());
             if (auto n = node["Center"]) comp.center = n.as<glm::vec3>();
             if (auto n = node["Up"]) comp.up = n.as<glm::vec3>();
             if (auto n = node["LinearVelocity"]) comp.linearVelocity = n.as<glm::vec3>();
@@ -2341,8 +2439,20 @@ namespace ignite
         {
             auto &comp = desEntity.AddComponent<BehaviorTreeComponent>();
             if (auto n = node["Enabled"]) comp.enabled = n.as<bool>();
+            if (auto n = node["AutoUpdatePerception"]) comp.autoUpdatePerception = n.as<bool>();
             if (auto n = node["TickInterval"]) comp.tickInterval = n.as<float>();
             if (auto n = node["TreeName"]) comp.treeName = n.as<std::string>();
+            if (auto n = node["PerceptionTargetUUID"]) comp.perceptionTargetUUID = UUID(n.as<uint64_t>());
+            if (JsonNode pNode = node["Perception"])
+            {
+                if (auto n = pNode["SightRange"]) comp.perception.config.sightRange = n.as<float>();
+                if (auto n = pNode["SightHalfAngleDeg"]) comp.perception.config.sightHalfAngleDeg = n.as<float>();
+                if (auto n = pNode["EyeHeight"]) comp.perception.config.eyeHeight = n.as<float>();
+                if (auto n = pNode["TargetHeightOffset"]) comp.perception.config.targetHeightOffset = n.as<float>();
+                if (auto n = pNode["HearingRange"]) comp.perception.config.hearingRange = n.as<float>();
+                if (auto n = pNode["AlertDecaySeconds"]) comp.perception.config.alertDecaySeconds = n.as<float>();
+                if (auto n = pNode["SoundDecaySeconds"]) comp.perception.config.soundDecaySeconds = n.as<float>();
+            }
         }
 
         // Ragdoll Component
@@ -2391,6 +2501,65 @@ namespace ignite
             if (auto n = node["AngleFadeThreshold"]) comp.angleFadeThreshold = n.as<float>();
             if (auto n = node["SortPriority"]) comp.sortPriority = n.as<int32_t>();
             if (auto n = node["Visible"]) comp.visible = n.as<bool>();
+        }
+
+        if (JsonNode node = entityNode["VirtualCamera"])
+        {
+            auto &comp = desEntity.AddComponent<VirtualCameraComponent>();
+            if (auto n = node["Priority"]) comp.priority = n.as<int32_t>();
+            if (auto n = node["Active"]) comp.active = n.as<bool>();
+            if (auto n = node["Mode"]) comp.mode = static_cast<VirtualCameraMode>(n.as<int>());
+            if (auto n = node["Fov"]) comp.fov = n.as<float>();
+            if (auto n = node["NearClip"]) comp.nearClip = n.as<float>();
+            if (auto n = node["FarClip"]) comp.farClip = n.as<float>();
+            if (auto n = node["BlendDuration"]) comp.blendDuration = n.as<float>();
+            if (auto n = node["BlendCurve"]) comp.blendCurve = static_cast<CameraBlendCurve>(n.as<int>());
+            if (auto n = node["FollowTargetUUID"]) comp.followTargetUUID = UUID(n.as<uint64_t>());
+            if (auto n = node["LookAtTargetUUID"]) comp.lookAtTargetUUID = UUID(n.as<uint64_t>());
+            if (auto n = node["FollowOffset"]) comp.followOffset = n.as<glm::vec3>();
+            if (auto n = node["SoftZoneDeadband"]) comp.softZoneDeadband = n.as<float>();
+            if (auto n = node["LeadAheadFactor"]) comp.leadAheadFactor = n.as<float>();
+            if (auto n = node["Damping"]) comp.damping = n.as<float>();
+            if (auto n = node["DynamicFovOffset"]) comp.dynamicFovOffset = n.as<float>();
+            if (auto n = node["Yaw"]) comp.yaw = n.as<float>();
+            if (auto n = node["Pitch"]) comp.pitch = n.as<float>();
+        }
+
+        if (JsonNode node = entityNode["SpringArm"])
+        {
+            auto &comp = desEntity.AddComponent<SpringArmComponent>();
+            if (auto n = node["TargetArmLength"]) { comp.targetArmLength = n.as<float>(); comp.currentArmLength = comp.targetArmLength; }
+            if (auto n = node["ProbeRadius"]) comp.probeRadius = n.as<float>();
+            if (auto n = node["CollisionLayerMask"]) comp.collisionLayerMask = n.as<uint32_t>();
+            if (auto n = node["PullInSpeed"]) comp.pullInSpeed = n.as<float>();
+            if (auto n = node["EaseOutSpeed"]) comp.easeOutSpeed = n.as<float>();
+            if (auto n = node["MinDitherDistance"]) comp.minDitherDistance = n.as<float>();
+            if (auto n = node["SocketOffset"]) comp.socketOffset = n.as<glm::vec3>();
+        }
+
+        if (JsonNode node = entityNode["TimeDilation"])
+        {
+            auto &comp = desEntity.AddComponent<TimeDilationComponent>();
+            if (auto n = node["LocalTimeScale"]) comp.localTimeScale = n.as<float>();
+            if (auto n = node["Group"]) comp.group = static_cast<TimeGroup>(n.as<int>());
+        }
+
+        if (JsonNode node = entityNode["GameplayTag"])
+        {
+            auto &comp = desEntity.AddComponent<GameplayTagComponent>();
+            if (auto n = node["TagsCsv"])
+            {
+                const std::string csv = n.as<std::string>();
+                size_t start = 0;
+                while (start < csv.size())
+                {
+                    const size_t comma = csv.find(',', start);
+                    const std::string tok = (comma == std::string::npos) ? csv.substr(start) : csv.substr(start, comma - start);
+                    if (!tok.empty()) comp.AddTag(tok);
+                    if (comma == std::string::npos) break;
+                    start = comma + 1;
+                }
+            }
         }
 
         // Vehicle Component

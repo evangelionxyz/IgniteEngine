@@ -21,6 +21,9 @@
 #include "ignite/physics/3d/physics_3d.hpp"
 #include "ignite/physics/2d/physics_2d.hpp"
 #include "ignite/animation/animation_montage.hpp"
+#include "ignite/animation/ragdoll_system.hpp"
+#include "ignite/ai/behavior_tree.hpp"
+#include "ignite/scene/prefab.hpp"
 #include "ignite/asset/asset_manager.hpp"
 
 #include <glm/gtx/quaternion.hpp>
@@ -676,6 +679,8 @@ namespace ignite
             return static_cast<uint64_t>(entity.GetParentUUID());
         }
 
+        static void SyncEntityWorldTransform(Entity entity, TransformComponent &transform);
+
         static uint64_t Entity_InstantiateWithName(const char *name, const glm::vec3 *value)
         {
             Scene *scene = GetSceneContext();
@@ -683,7 +688,10 @@ namespace ignite
                 return 0;
 
             Entity entity = SceneManager::CreateEmptyEntity(scene, name);
-            entity.GetComponent<TransformComponent>().world.translation = *value;
+            auto &tr = entity.GetComponent<TransformComponent>();
+            tr.local.translation = *value;
+            tr.dirty = true;
+            SyncEntityWorldTransform(entity, tr);
 
             if (scene->IsRunning())
             {
@@ -3899,49 +3907,15 @@ namespace ignite
             }
         }
 
-        static void CharacterControllerComponent_Move(uint64_t entityID, const glm::vec3 *displacement, float deltaTime)
+        static void CharacterControllerComponent_Move(uint64_t entityID, const glm::vec3 *displacement, float /*deltaTime*/)
         {
             if (!displacement) return;
             Entity entity = GetEntityByID(entityID);
             if (entity.IsValid() && entity.HasComponent<CharacterControllerComponent>())
             {
                 auto &cc = entity.GetComponent<CharacterControllerComponent>();
-                if (auto charCtrl = cc.character.lock())
-                {
-                    charCtrl->Move(*displacement, deltaTime);
-
-                    if (entity.HasComponent<TransformComponent>())
-                    {
-                        auto &transform = entity.GetTransform();
-                        const glm::vec3 worldPos = charCtrl->GetPosition();
-                        const glm::quat worldRot = charCtrl->GetRotation();
-                        Scene *scene = GetSceneContext();
-                        if (scene && entity.GetParentUUID() != UUID(0))
-                        {
-                            Entity parent = SceneManager::GetEntity(scene, entity.GetParentUUID());
-                            if (parent.IsValid() && parent.HasComponent<TransformComponent>())
-                            {
-                                const glm::mat4 worldMat = glm::translate(glm::mat4(1.0f), worldPos)
-                                    * glm::toMat4(worldRot) * glm::scale(glm::mat4(1.0f), transform.world.scale);
-                                const glm::mat4 localMat = glm::inverse(parent.GetComponent<TransformComponent>().world.GetMatrix()) * worldMat;
-                                const glm::vec3 savedLocalScale = transform.local.scale;
-                                Transform::Decompose(localMat, transform.local);
-                                transform.local.scale = savedLocalScale;
-                            }
-                            else
-                            {
-                                transform.local.translation = worldPos;
-                                transform.local.rotation = worldRot;
-                            }
-                        }
-                        else
-                        {
-                            transform.local.translation = worldPos;
-                            transform.local.rotation = worldRot;
-                        }
-                        SyncEntityWorldTransform(entity, transform);
-                    }
-                }
+                // Set desiredVelocity so Scene executes exactly one ExtendedUpdate per physics step.
+                cc.desiredVelocity = *displacement;
             }
         }
 
@@ -4048,7 +4022,7 @@ namespace ignite
             }
             else
             {
-                smc.runtimeParams[paramName] = { paramName, "", value, 0, false, AnimParam::Type::Float };
+                smc.runtimeParams[paramName] = { paramName, "", value, 0, false, false, 0.0f, AnimParam::Type::Float };
             }
         }
 
@@ -4103,7 +4077,7 @@ namespace ignite
             }
             else
             {
-                smc.runtimeParams[paramName] = { paramName, "", 0.0f, value, false, AnimParam::Type::Int };
+                smc.runtimeParams[paramName] = { paramName, "", 0.0f, value, false, false, 0.0f, AnimParam::Type::Int };
             }
         }
 
@@ -4158,7 +4132,7 @@ namespace ignite
             }
             else
             {
-                smc.runtimeParams[paramName] = { paramName, "", 0.0f, 0, value, AnimParam::Type::Bool };
+                smc.runtimeParams[paramName] = { paramName, "", 0.0f, 0, value, false, 0.0f, AnimParam::Type::Bool };
             }
         }
 
@@ -4208,7 +4182,7 @@ namespace ignite
             }
             else
             {
-                smc.runtimeParams[paramName] = { paramName, value, 0.0f, 0, false, AnimParam::Type::String };
+                smc.runtimeParams[paramName] = { paramName, value, 0.0f, 0, false, false, 0.0f, AnimParam::Type::String };
             }
         }
 
@@ -5260,6 +5234,1015 @@ namespace ignite
             if (e.IsValid() && e.HasComponent<TextComponent>()) e.GetComponent<TextComponent>().centerAlign = value;
         }
 
+        // ============================================================
+        // M0.2 Spatial Physics Queries
+        // ============================================================
+        static uint32_t Scene_RaycastAll(
+            const glm::vec3 *origin,
+            const glm::vec3 *direction,
+            float maxDistance,
+            uint32_t layerMask,
+            uint64_t *outEntityIds,
+            glm::vec3 *outPoints,
+            glm::vec3 *outNormals,
+            float *outFractions,
+            uint32_t maxHits)
+        {
+            Scene *scene = GetSceneContext();
+            if (!scene || !scene->GetPhysics3D() || !origin || !direction || maxHits == 0)
+                return 0;
+
+            const float len = glm::length(*direction);
+            if (len < 1e-6f) return 0;
+
+            std::vector<RaycastHit> hits;
+            if (!scene->GetPhysics3D()->RaycastAll(Ray{ *origin, *direction / len }, hits, maxDistance, layerMask))
+                return 0;
+
+            const uint32_t count = static_cast<uint32_t>(std::min<size_t>(hits.size(), maxHits));
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                if (outEntityIds) outEntityIds[i] = hits[i].userData;
+                if (outPoints)    outPoints[i] = hits[i].hitPoint;
+                if (outNormals)   outNormals[i] = hits[i].hitNormal;
+                if (outFractions) outFractions[i] = hits[i].fraction;
+            }
+            return count;
+        }
+
+        static uint64_t Scene_SphereCast(
+            const glm::vec3 *origin,
+            float radius,
+            const glm::vec3 *direction,
+            float maxDistance,
+            uint32_t layerMask,
+            glm::vec3 *outPoint,
+            glm::vec3 *outNormal,
+            float *outFraction)
+        {
+            if (outPoint)    *outPoint = glm::vec3(0.0f);
+            if (outNormal)   *outNormal = glm::vec3(0.0f, 1.0f, 0.0f);
+            if (outFraction) *outFraction = 0.0f;
+
+            Scene *scene = GetSceneContext();
+            if (!scene || !scene->GetPhysics3D() || !origin || !direction)
+                return 0;
+
+            const float len = glm::length(*direction);
+            if (len < 1e-6f) return 0;
+
+            RaycastHit hit;
+            if (!scene->GetPhysics3D()->SphereCast(*origin, radius, *direction / len, hit, maxDistance, layerMask))
+                return 0;
+
+            if (outPoint)    *outPoint = hit.hitPoint;
+            if (outNormal)   *outNormal = hit.hitNormal;
+            if (outFraction) *outFraction = hit.fraction;
+            return hit.userData;
+        }
+
+        static uint32_t Scene_OverlapSphere(const glm::vec3 *center, float radius, uint32_t layerMask, uint64_t *outEntityIds, uint32_t maxHits)
+        {
+            Scene *scene = GetSceneContext();
+            if (!scene || !scene->GetPhysics3D() || !center || !outEntityIds || maxHits == 0)
+                return 0;
+
+            std::vector<uint64_t> ids;
+            if (!scene->GetPhysics3D()->OverlapSphere(*center, radius, ids, layerMask))
+                return 0;
+
+            const uint32_t count = static_cast<uint32_t>(std::min<size_t>(ids.size(), maxHits));
+            for (uint32_t i = 0; i < count; ++i) outEntityIds[i] = ids[i];
+            return count;
+        }
+
+        static uint32_t Scene_OverlapBox(const glm::vec3 *center, const glm::vec3 *halfExtents, const glm::quat *rotation, uint32_t layerMask, uint64_t *outEntityIds, uint32_t maxHits)
+        {
+            Scene *scene = GetSceneContext();
+            if (!scene || !scene->GetPhysics3D() || !center || !halfExtents || !outEntityIds || maxHits == 0)
+                return 0;
+
+            const glm::quat rot = rotation ? *rotation : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+            std::vector<uint64_t> ids;
+            if (!scene->GetPhysics3D()->OverlapBox(*center, *halfExtents, rot, ids, layerMask))
+                return 0;
+
+            const uint32_t count = static_cast<uint32_t>(std::min<size_t>(ids.size(), maxHits));
+            for (uint32_t i = 0; i < count; ++i) outEntityIds[i] = ids[i];
+            return count;
+        }
+
+        // ============================================================
+        // M0.3 Prefab Instantiation
+        // ============================================================
+        static void InitPrefabScriptsRecursive(Entity ent, Scene *scene)
+        {
+            if (!ent.IsValid() || !scene || !scene->IsRunning())
+                return;
+            if (ent.HasComponent<ScriptComponent>())
+            {
+                auto &sc = ent.GetComponent<ScriptComponent>();
+                if (!sc.runtimeScriptInstance && !sc.className.empty())
+                {
+                    if (auto *se = ScriptEngine::GetInstance())
+                        sc.runtimeScriptInstance = se->OnCreateEntityInstance(ent.GetUUID(), sc.className);
+                }
+            }
+            if (ent.HasComponent<IDComponent>())
+            {
+                for (const UUID &childId : ent.GetComponent<IDComponent>().children)
+                    InitPrefabScriptsRecursive(SceneManager::GetEntity(scene, childId), scene);
+            }
+        }
+
+        static uint64_t Entity_InstantiatePrefabByHandle(uint64_t prefabHandle, const glm::vec3 *pos, const glm::quat *rot)
+        {
+            Scene *scene = GetSceneContext();
+            if (!scene || prefabHandle == 0) return 0;
+            AssetManager *am = scene->GetAssetManager();
+            if (!am) return 0;
+            Ref<Prefab> prefab = am->GetAssetImmediate<Prefab>(AssetHandle(prefabHandle));
+            if (!prefab) return 0;
+            Entity root = Prefab::Instantiate(prefab, scene);
+            if (!root.IsValid()) return 0;
+            auto &tr = root.GetTransform();
+            if (pos) tr.local.translation = *pos;
+            if (rot) tr.local.rotation = *rot;
+            tr.dirty = true;
+            SyncEntityWorldTransform(root, tr);
+            InitPrefabScriptsRecursive(root, scene);
+            return static_cast<uint64_t>(root.GetUUID());
+        }
+
+        static uint64_t Entity_InstantiatePrefabByPath(const char *prefabPath, const glm::vec3 *pos, const glm::quat *rot)
+        {
+            if (!prefabPath || prefabPath[0] == '\0') return 0;
+            Scene *scene = GetSceneContext();
+            if (!scene) return 0;
+            AssetManager *am = scene->GetAssetManager();
+            if (!am) return 0;
+            AssetHandle handle = am->GetAssetHandle(std::filesystem::path(prefabPath));
+            if (handle == AssetHandle(0)) return 0;
+            return Entity_InstantiatePrefabByHandle(static_cast<uint64_t>(handle), pos, rot);
+        }
+
+        // ============================================================
+        // M0.2 Rigidbody 3D Sensor & CharacterController Extras
+        // ============================================================
+        static void RigidbodyComponent_GetIsSensor(uint64_t entityID, bool *result)
+        {
+            if (!result) return;
+            *result = false;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RigidbodyComponent>())
+                *result = e.GetComponent<RigidbodyComponent>().isSensor;
+        }
+        static void RigidbodyComponent_SetIsSensor(uint64_t entityID, bool value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RigidbodyComponent>())
+            {
+                auto &rb = e.GetComponent<RigidbodyComponent>();
+                rb.isSensor = value;
+                rb.dirty = true;
+            }
+        }
+        static void CharacterControllerComponent_GetGroundVelocity(uint64_t entityID, glm::vec3 *result)
+        {
+            if (!result) return;
+            *result = glm::vec3(0.0f);
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<CharacterControllerComponent>())
+            {
+                if (auto actor = e.GetComponent<CharacterControllerComponent>().character.lock())
+                    *result = actor->GetGroundVelocity();
+            }
+        }
+        static void CharacterControllerComponent_GetLayer(uint64_t entityID, uint32_t *result)
+        {
+            if (!result) return;
+            *result = 3;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<CharacterControllerComponent>())
+                *result = e.GetComponent<CharacterControllerComponent>().layer;
+        }
+        static void CharacterControllerComponent_SetLayer(uint64_t entityID, uint32_t value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<CharacterControllerComponent>())
+            {
+                auto &cc = e.GetComponent<CharacterControllerComponent>();
+                cc.layer = std::min(value, physics::MAX_PHYSICS_LAYERS - 1);
+                cc.dirty = true;
+            }
+        }
+        static void CharacterControllerComponent_GetStickToFloorStepDown(uint64_t entityID, float *result)
+        {
+            if (!result) return;
+            *result = 0.4f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<CharacterControllerComponent>())
+                *result = e.GetComponent<CharacterControllerComponent>().stickToFloorStepDown;
+        }
+        static void CharacterControllerComponent_SetStickToFloorStepDown(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<CharacterControllerComponent>())
+            {
+                auto &cc = e.GetComponent<CharacterControllerComponent>();
+                cc.stickToFloorStepDown = std::max(0.0f, value);
+                cc.dirty = true;
+            }
+        }
+
+        // ============================================================
+        // M0.3 NavAgentComponent
+        // ============================================================
+        static void NavAgentComponent_SetTarget(uint64_t entityID, const glm::vec3 *target)
+        {
+            if (!target) return;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>())
+            {
+                auto &ag = e.GetComponent<NavAgentComponent>();
+                ag.targetPosition = *target;
+                ag.hasTarget = true;
+                ag.currentPath.clear();
+                ag.pathCursor = 0;
+            }
+        }
+        static void NavAgentComponent_ClearTarget(uint64_t entityID)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>())
+            {
+                auto &ag = e.GetComponent<NavAgentComponent>();
+                ag.hasTarget = false;
+                ag.currentPath.clear();
+                ag.pathCursor = 0;
+                ag.remainingDistance = 0.0f;
+            }
+        }
+        static void NavAgentComponent_GetMaxSpeed(uint64_t entityID, float *result)
+        {
+            if (!result) return; *result = 4.0f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>()) *result = e.GetComponent<NavAgentComponent>().maxSpeed;
+        }
+        static void NavAgentComponent_SetMaxSpeed(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>()) e.GetComponent<NavAgentComponent>().maxSpeed = std::max(0.0f, value);
+        }
+        static void NavAgentComponent_GetRemainingDistance(uint64_t entityID, float *result)
+        {
+            if (!result) return; *result = 0.0f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>()) *result = e.GetComponent<NavAgentComponent>().remainingDistance;
+        }
+        static void NavAgentComponent_GetHasTarget(uint64_t entityID, bool *result)
+        {
+            if (!result) return; *result = false;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>()) *result = e.GetComponent<NavAgentComponent>().hasTarget;
+        }
+        static void NavAgentComponent_GetVelocity(uint64_t entityID, glm::vec3 *result)
+        {
+            if (!result) return; *result = glm::vec3(0.0f);
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>()) *result = e.GetComponent<NavAgentComponent>().runtimeVelocity;
+        }
+        static void NavAgentComponent_GetDesiredVelocity(uint64_t entityID, glm::vec3 *result)
+        {
+            if (!result) return; *result = glm::vec3(0.0f);
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>()) *result = e.GetComponent<NavAgentComponent>().desiredVelocity;
+        }
+        static void NavAgentComponent_GetFacingMode(uint64_t entityID, int32_t *result)
+        {
+            if (!result) return; *result = 0;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>()) *result = static_cast<int32_t>(e.GetComponent<NavAgentComponent>().facingMode);
+        }
+        static void NavAgentComponent_SetFacingMode(uint64_t entityID, int32_t value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>()) e.GetComponent<NavAgentComponent>().facingMode = static_cast<NavFacingMode>(value);
+        }
+        static void NavAgentComponent_GetFaceTarget(uint64_t entityID, glm::vec3 *result)
+        {
+            if (!result) return; *result = glm::vec3(0.0f);
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>()) *result = e.GetComponent<NavAgentComponent>().faceTargetPosition;
+        }
+        static void NavAgentComponent_SetFaceTarget(uint64_t entityID, const glm::vec3 *value)
+        {
+            if (!value) return;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>()) e.GetComponent<NavAgentComponent>().faceTargetPosition = *value;
+        }
+        static void NavAgentComponent_GetWasStuck(uint64_t entityID, bool *result)
+        {
+            if (!result) return; *result = false;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<NavAgentComponent>()) *result = e.GetComponent<NavAgentComponent>().wasStuck;
+        }
+
+        // ============================================================
+        // M0.3 BehaviorTreeComponent & Managed BTNode Builder
+        // ============================================================
+        using ManagedBTCallbackFn = int32_t (*)(uint64_t callbackKey, float deltaTime, uint64_t entityId);
+        static ManagedBTCallbackFn s_ManagedBTCallback = nullptr;
+        static std::unordered_map<uint64_t, Ref<BTNode>> s_ManagedBTNodes;
+        static uint64_t s_NextBTNodeHandle = 1;
+        static thread_local std::string s_BTStrBuf;
+
+        static void BehaviorTreeComponent_GetTreeName(uint64_t entityID, const char **result)
+        {
+            if (!result) return; s_BTStrBuf.clear();
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) s_BTStrBuf = e.GetComponent<BehaviorTreeComponent>().treeName;
+            *result = s_BTStrBuf.c_str();
+        }
+        static void BehaviorTreeComponent_SetTreeName(uint64_t entityID, const char *value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) e.GetComponent<BehaviorTreeComponent>().treeName = value ? value : "";
+        }
+        static void BehaviorTreeComponent_GetEnabled(uint64_t entityID, bool *result)
+        {
+            if (!result) return; *result = false;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) *result = e.GetComponent<BehaviorTreeComponent>().enabled;
+        }
+        static void BehaviorTreeComponent_SetEnabled(uint64_t entityID, bool value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) e.GetComponent<BehaviorTreeComponent>().enabled = value;
+        }
+        static void BehaviorTreeComponent_GetTickInterval(uint64_t entityID, float *result)
+        {
+            if (!result) return; *result = 0.0f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) *result = e.GetComponent<BehaviorTreeComponent>().tickInterval;
+        }
+        static void BehaviorTreeComponent_SetTickInterval(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) e.GetComponent<BehaviorTreeComponent>().tickInterval = std::max(0.0f, value);
+        }
+        static void BehaviorTreeComponent_GetSightRange(uint64_t entityID, float *result)
+        {
+            if (!result) return; *result = 18.0f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) *result = e.GetComponent<BehaviorTreeComponent>().perception.config.sightRange;
+        }
+        static void BehaviorTreeComponent_SetSightRange(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) e.GetComponent<BehaviorTreeComponent>().perception.config.sightRange = std::max(0.0f, value);
+        }
+        static void BehaviorTreeComponent_GetSightHalfAngle(uint64_t entityID, float *result)
+        {
+            if (!result) return; *result = 55.0f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) *result = e.GetComponent<BehaviorTreeComponent>().perception.config.sightHalfAngleDeg;
+        }
+        static void BehaviorTreeComponent_SetSightHalfAngle(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) e.GetComponent<BehaviorTreeComponent>().perception.config.sightHalfAngleDeg = std::clamp(value, 1.0f, 180.0f);
+        }
+        static void BehaviorTreeComponent_GetHearingRange(uint64_t entityID, float *result)
+        {
+            if (!result) return; *result = 14.0f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) *result = e.GetComponent<BehaviorTreeComponent>().perception.config.hearingRange;
+        }
+        static void BehaviorTreeComponent_SetHearingRange(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) e.GetComponent<BehaviorTreeComponent>().perception.config.hearingRange = std::max(0.0f, value);
+        }
+        static void BehaviorTreeComponent_GetCanSeeTarget(uint64_t entityID, bool *result)
+        {
+            if (!result) return; *result = false;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) *result = e.GetComponent<BehaviorTreeComponent>().perception.state.canSeeTarget;
+        }
+        static void BehaviorTreeComponent_GetHasAlert(uint64_t entityID, bool *result)
+        {
+            if (!result) return; *result = false;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) *result = e.GetComponent<BehaviorTreeComponent>().perception.state.hasAlert;
+        }
+        static void BehaviorTreeComponent_GetHasHeardSound(uint64_t entityID, bool *result)
+        {
+            if (!result) return; *result = false;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) *result = e.GetComponent<BehaviorTreeComponent>().perception.state.hasHeardSound;
+        }
+        static void BehaviorTreeComponent_GetLastKnownTargetPos(uint64_t entityID, glm::vec3 *result)
+        {
+            if (!result) return; *result = glm::vec3(0.0f);
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) *result = e.GetComponent<BehaviorTreeComponent>().perception.state.lastKnownTargetPos;
+        }
+        static void BehaviorTreeComponent_GetLastHeardPos(uint64_t entityID, glm::vec3 *result)
+        {
+            if (!result) return; *result = glm::vec3(0.0f);
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) *result = e.GetComponent<BehaviorTreeComponent>().perception.state.lastHeardPos;
+        }
+        static void BehaviorTreeComponent_GetPerceivedTargetUUID(uint64_t entityID, uint64_t *result)
+        {
+            if (!result) return; *result = 0;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>()) *result = e.GetComponent<BehaviorTreeComponent>().perception.state.perceivedTargetUUID;
+        }
+        static void BehaviorTreeComponent_NotifySound(uint64_t entityID, const glm::vec3 *pos, float radius)
+        {
+            if (!pos) return;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.HasComponent<TransformComponent>())
+            {
+                auto &btc = e.GetComponent<BehaviorTreeComponent>();
+                Blackboard *bb = btc.runner ? &btc.runner->GetBlackboard() : nullptr;
+                btc.perception.NotifySound(e.GetTransform().world.translation, *pos, radius, bb);
+            }
+        }
+        static void BehaviorTreeComponent_SetBBBool(uint64_t entityID, const char *key, bool value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (key && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Set<bool>(key, value);
+        }
+        static bool BehaviorTreeComponent_GetBBBool(uint64_t entityID, const char *key, bool defaultValue)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (key && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                return e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Get<bool>(key, defaultValue);
+            return defaultValue;
+        }
+        static void BehaviorTreeComponent_SetBBInt(uint64_t entityID, const char *key, int32_t value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (key && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Set<int32_t>(key, value);
+        }
+        static int32_t BehaviorTreeComponent_GetBBInt(uint64_t entityID, const char *key, int32_t defaultValue)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (key && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                return e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Get<int32_t>(key, defaultValue);
+            return defaultValue;
+        }
+        static void BehaviorTreeComponent_SetBBFloat(uint64_t entityID, const char *key, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (key && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Set<float>(key, value);
+        }
+        static float BehaviorTreeComponent_GetBBFloat(uint64_t entityID, const char *key, float defaultValue)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (key && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                return e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Get<float>(key, defaultValue);
+            return defaultValue;
+        }
+        static void BehaviorTreeComponent_SetBBVec3(uint64_t entityID, const char *key, const glm::vec3 *value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (key && value && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Set<glm::vec3>(key, *value);
+        }
+        static void BehaviorTreeComponent_GetBBVec3(uint64_t entityID, const char *key, const glm::vec3 *defaultValue, glm::vec3 *outValue)
+        {
+            if (!outValue) return;
+            const glm::vec3 def = defaultValue ? *defaultValue : glm::vec3(0.0f);
+            *outValue = def;
+            Entity e = GetEntityByID(entityID);
+            if (key && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                *outValue = e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Get<glm::vec3>(key, def);
+        }
+        static void BehaviorTreeComponent_SetBBString(uint64_t entityID, const char *key, const char *value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (key && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Set<std::string>(key, value ? value : "");
+        }
+        static void BehaviorTreeComponent_GetBBString(uint64_t entityID, const char *key, const char **outValue)
+        {
+            if (!outValue) return; s_BTStrBuf.clear();
+            Entity e = GetEntityByID(entityID);
+            if (key && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                s_BTStrBuf = e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Get<std::string>(key, "");
+            *outValue = s_BTStrBuf.c_str();
+        }
+        static void BehaviorTreeComponent_SetBBUInt64(uint64_t entityID, const char *key, uint64_t value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (key && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Set<uint64_t>(key, value);
+        }
+        static uint64_t BehaviorTreeComponent_GetBBUInt64(uint64_t entityID, const char *key, uint64_t defaultValue)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (key && e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                return e.GetComponent<BehaviorTreeComponent>().runner->GetBlackboard().Get<uint64_t>(key, defaultValue);
+            return defaultValue;
+        }
+        static void BehaviorTreeComponent_Reset(uint64_t entityID)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<BehaviorTreeComponent>() && e.GetComponent<BehaviorTreeComponent>().runner)
+                e.GetComponent<BehaviorTreeComponent>().runner->Reset();
+        }
+        static void BehaviorTreeComponent_SetRootNode(uint64_t entityID, uint64_t nodeHandle)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (!e.IsValid() || !e.HasComponent<BehaviorTreeComponent>()) return;
+            auto &btc = e.GetComponent<BehaviorTreeComponent>();
+            if (!btc.runner) btc.runner = CreateRef<BehaviorTreeRunner>();
+            auto it = s_ManagedBTNodes.find(nodeHandle);
+            if (it != s_ManagedBTNodes.end())
+                btc.runner->SetRoot(it->second);
+            else if (nodeHandle == 0)
+                btc.runner->SetRoot(nullptr);
+        }
+        static void BT_SetManagedNodeCallback(ManagedBTCallbackFn callback)
+        {
+            s_ManagedBTCallback = callback;
+        }
+        static uint64_t BT_CreateCompositeNode(int32_t kind, const char *name, const uint64_t *childHandles, uint32_t childCount)
+        {
+            const std::string n = name ? name : "Composite";
+            Ref<BTCompositeNode> comp;
+            switch (kind)
+            {
+                case 0: comp = CreateRef<BTSelector>(n, false); break;
+                case 1: comp = CreateRef<BTReactiveSelector>(n); break;
+                case 2: comp = CreateRef<BTSequence>(n); break;
+                case 3: comp = CreateRef<BTParallel>(n, 1); break;
+                default: return 0;
+            }
+            if (childHandles)
+            {
+                for (uint32_t i = 0; i < childCount; ++i)
+                {
+                    auto it = s_ManagedBTNodes.find(childHandles[i]);
+                    if (it != s_ManagedBTNodes.end() && it->second)
+                        comp->AddChild(it->second);
+                }
+            }
+            const uint64_t id = s_NextBTNodeHandle++;
+            s_ManagedBTNodes[id] = comp;
+            return id;
+        }
+        static uint64_t BT_CreateDecoratorNode(int32_t kind, const char *name, uint64_t childHandle, float param)
+        {
+            auto it = s_ManagedBTNodes.find(childHandle);
+            if (it == s_ManagedBTNodes.end() || !it->second) return 0;
+            const std::string n = name ? name : "Decorator";
+            Ref<BTNode> node;
+            switch (kind)
+            {
+                case 0: node = CreateRef<BTInverter>(it->second, n); break;
+                case 1: node = CreateRef<BTRepeater>(it->second, static_cast<uint32_t>(std::max(0.0f, param)), n); break;
+                case 2: node = CreateRef<BTCooldown>(it->second, std::max(0.0f, param), n); break;
+                default: return 0;
+            }
+            const uint64_t id = s_NextBTNodeHandle++;
+            s_ManagedBTNodes[id] = node;
+            return id;
+        }
+        static uint64_t BT_CreateWaitNode(const char *name, float duration)
+        {
+            const uint64_t id = s_NextBTNodeHandle++;
+            s_ManagedBTNodes[id] = CreateRef<BTWait>(std::max(0.0f, duration), name ? name : "Wait");
+            return id;
+        }
+        static uint64_t BT_CreateLeafNode(int32_t kind, const char *name, uint64_t callbackKey)
+        {
+            const std::string n = name ? name : "Leaf";
+            Ref<BTNode> node;
+            if (kind == 0)
+            {
+                node = CreateRef<BTCondition>([callbackKey](BTContext &ctx) -> bool
+                {
+                    if (!s_ManagedBTCallback) return false;
+                    return s_ManagedBTCallback(callbackKey, ctx.deltaTime, ctx.entityUUID) != 0;
+                }, n);
+            }
+            else
+            {
+                node = CreateRef<BTAction>([callbackKey](BTContext &ctx) -> BTStatus
+                {
+                    if (!s_ManagedBTCallback) return BTStatus::Failure;
+                    const int32_t r = s_ManagedBTCallback(callbackKey, ctx.deltaTime, ctx.entityUUID);
+                    if (r == 0) return BTStatus::Success;
+                    if (r == 2) return BTStatus::Running;
+                    return BTStatus::Failure;
+                }, n);
+            }
+            const uint64_t id = s_NextBTNodeHandle++;
+            s_ManagedBTNodes[id] = node;
+            return id;
+        }
+
+        // ============================================================
+        // M0.3 RagdollComponent
+        // ============================================================
+        static void RagdollComponent_GetActive(uint64_t entityID, bool *result)
+        {
+            if (!result) return; *result = false;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RagdollComponent>()) *result = e.GetComponent<RagdollComponent>().active;
+        }
+        static void RagdollComponent_SetActive(uint64_t entityID, bool value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RagdollComponent>()) e.GetComponent<RagdollComponent>().active = value;
+        }
+        static void RagdollComponent_GetBlendWeight(uint64_t entityID, float *result)
+        {
+            if (!result) return; *result = 1.0f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RagdollComponent>()) *result = e.GetComponent<RagdollComponent>().blendWeight;
+        }
+        static void RagdollComponent_SetBlendWeight(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RagdollComponent>()) e.GetComponent<RagdollComponent>().blendWeight = glm::clamp(value, 0.0f, 1.0f);
+        }
+        static void RagdollComponent_GetTotalMass(uint64_t entityID, float *result)
+        {
+            if (!result) return; *result = 70.0f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RagdollComponent>()) *result = e.GetComponent<RagdollComponent>().totalMass;
+        }
+        static void RagdollComponent_AddImpulse(uint64_t entityID, const glm::vec3 *impulse, int32_t jointIndex)
+        {
+            if (!impulse) return;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RagdollComponent>())
+            {
+                if (auto r = e.GetComponent<RagdollComponent>().runtimeRagdoll)
+                    r->AddImpulse(*impulse, jointIndex);
+            }
+        }
+        static bool RagdollComponent_AddImpulseAtPosition(uint64_t entityID, const glm::vec3 *impulse, const glm::vec3 *worldPos)
+        {
+            if (!impulse || !worldPos) return false;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RagdollComponent>())
+            {
+                if (auto r = e.GetComponent<RagdollComponent>().runtimeRagdoll)
+                    return r->AddImpulseAtPosition(*impulse, *worldPos);
+            }
+            return false;
+        }
+        static void RagdollComponent_GetHipsPosition(uint64_t entityID, glm::vec3 *result)
+        {
+            if (!result) return; *result = glm::vec3(0.0f);
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RagdollComponent>())
+            {
+                if (auto r = e.GetComponent<RagdollComponent>().runtimeRagdoll)
+                    *result = r->GetHipsWorldPosition();
+                else if (e.HasComponent<TransformComponent>())
+                    *result = e.GetTransform().world.translation;
+            }
+        }
+        static void RagdollComponent_GetAverageSpeed(uint64_t entityID, float *result)
+        {
+            if (!result) return; *result = 0.0f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RagdollComponent>())
+            {
+                if (auto r = e.GetComponent<RagdollComponent>().runtimeRagdoll)
+                    *result = r->GetAverageSpeed();
+            }
+        }
+        static bool RagdollComponent_IsSettled(uint64_t entityID, float speedThreshold, float settledTime)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RagdollComponent>())
+            {
+                if (auto r = e.GetComponent<RagdollComponent>().runtimeRagdoll)
+                    return r->IsSettled(speedThreshold, settledTime);
+            }
+            return true;
+        }
+        static bool RagdollComponent_IsFaceUp(uint64_t entityID)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<RagdollComponent>())
+            {
+                if (auto r = e.GetComponent<RagdollComponent>().runtimeRagdoll)
+                    return r->IsFaceUp();
+            }
+            return true;
+        }
+
+        // ============================================================
+        // M0.3 SkeletalMeshComponent
+        // ============================================================
+        static bool SkeletalMeshComponent_PlayMontage(uint64_t entityID, const char *montagePathOrHandle, float blendIn, float blendOut, float /*playRate*/, bool loop)
+        {
+            if (!montagePathOrHandle || montagePathOrHandle[0] == '\0') return false;
+            Scene *scene = GetSceneContext();
+            Entity e = GetEntityByID(entityID);
+            if (!scene || !e.IsValid() || !e.HasComponent<SkeletalMeshComponent>()) return false;
+
+            AssetHandle handle(0);
+            char *endPtr = nullptr;
+            const uint64_t parsed = std::strtoull(montagePathOrHandle, &endPtr, 10);
+            if (endPtr && *endPtr == '\0' && parsed != 0)
+            {
+                handle = AssetHandle(parsed);
+            }
+            else if (AssetManager *am = scene->GetAssetManager())
+            {
+                handle = am->GetAssetHandle(std::filesystem::path(montagePathOrHandle));
+            }
+            if (handle == AssetHandle(0)) return false;
+
+            e.GetComponent<SkeletalMeshComponent>().PlayMontage(handle, blendIn, blendOut, 1.0f, loop);
+            return true;
+        }
+        static void SkeletalMeshComponent_StopMontage(uint64_t entityID, float /*blendOut*/)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>())
+                e.GetComponent<SkeletalMeshComponent>().StopMontage();
+        }
+        static void SkeletalMeshComponent_GetFootIKEnabled(uint64_t entityID, bool *result)
+        {
+            if (!result) return; *result = false;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>()) *result = e.GetComponent<SkeletalMeshComponent>().footIK.enabled;
+        }
+        static void SkeletalMeshComponent_SetFootIKEnabled(uint64_t entityID, bool value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>()) e.GetComponent<SkeletalMeshComponent>().footIK.enabled = value;
+        }
+        static void SkeletalMeshComponent_GetFootIKWeight(uint64_t entityID, float *result)
+        {
+            if (!result) return; *result = 0.0f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>()) *result = e.GetComponent<SkeletalMeshComponent>().footIK.weight;
+        }
+        static void SkeletalMeshComponent_SetFootIKWeight(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>()) e.GetComponent<SkeletalMeshComponent>().footIK.weight = glm::clamp(value, 0.0f, 1.0f);
+        }
+        static void SkeletalMeshComponent_GetLookAtEnabled(uint64_t entityID, bool *result)
+        {
+            if (!result) return; *result = false;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>()) *result = e.GetComponent<SkeletalMeshComponent>().lookAtIK.enabled;
+        }
+        static void SkeletalMeshComponent_SetLookAtEnabled(uint64_t entityID, bool value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>()) e.GetComponent<SkeletalMeshComponent>().lookAtIK.enabled = value;
+        }
+        static void SkeletalMeshComponent_GetLookAtWeight(uint64_t entityID, float *result)
+        {
+            if (!result) return; *result = 0.0f;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>()) *result = e.GetComponent<SkeletalMeshComponent>().lookAtIK.weight;
+        }
+        static void SkeletalMeshComponent_SetLookAtWeight(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>()) e.GetComponent<SkeletalMeshComponent>().lookAtIK.weight = glm::clamp(value, 0.0f, 1.0f);
+        }
+        static void SkeletalMeshComponent_GetLookAtTarget(uint64_t entityID, glm::vec3 *result)
+        {
+            if (!result) return; *result = glm::vec3(0.0f);
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>()) *result = e.GetComponent<SkeletalMeshComponent>().lookAtIK.targetWorldPos;
+        }
+        static void SkeletalMeshComponent_SetLookAtTarget(uint64_t entityID, const glm::vec3 *value)
+        {
+            if (!value) return;
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>()) e.GetComponent<SkeletalMeshComponent>().lookAtIK.targetWorldPos = *value;
+        }
+        static bool SkeletalMeshComponent_GetHasRootMotion(uint64_t entityID)
+        {
+            Entity e = GetEntityByID(entityID);
+            return e.IsValid() && e.HasComponent<SkeletalMeshComponent>() && e.GetComponent<SkeletalMeshComponent>().hasLastRootMotion;
+        }
+        static void SkeletalMeshComponent_GetRootMotionDelta(uint64_t entityID, glm::vec3 *result)
+        {
+            if (!result) return; *result = glm::vec3(0.0f);
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<SkeletalMeshComponent>()) *result = e.GetComponent<SkeletalMeshComponent>().lastRootMotionDelta;
+        }
+        static bool SkeletalMeshComponent_GetSocketWorldTransform(uint64_t entityID, const char *socketName, glm::vec3 *outPos, glm::quat *outRot)
+        {
+            if (!socketName || !outPos || !outRot) return false;
+            *outPos = glm::vec3(0.0f);
+            *outRot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+            Scene *scene = GetSceneContext();
+            Entity e = GetEntityByID(entityID);
+            if (!scene || !e.IsValid() || !e.HasComponent<SkeletalMeshComponent>() || !e.HasComponent<TransformComponent>())
+                return false;
+            const auto &smc = e.GetComponent<SkeletalMeshComponent>();
+            const auto &tr = e.GetTransform();
+            AssetManager *am = scene->GetAssetManager();
+            if (!am || smc.handle == AssetHandle(0)) return false;
+            Ref<SkeletalMesh> mesh = am->GetAsset<SkeletalMesh>(smc.handle);
+            if (!mesh) return false;
+            Ref<Skeleton> skel = am->GetAsset<Skeleton>(mesh->GetSkeletonHandle());
+            if (!skel) return false;
+            const glm::mat4 worldMat = smc.GetSocketWorldTransform(tr.world.GetMatrix(), *skel, socketName);
+            Transform decomposed;
+            Transform::Decompose(worldMat, decomposed);
+            *outPos = decomposed.translation;
+            *outRot = decomposed.rotation;
+            return true;
+        }
+
+        // M1.1 Animator Trigger & M1.3 CharacterController Action Feel
+        static void AnimatorComponent_SetTrigger(uint64_t entityID, const char *name, float bufferSeconds)
+        {
+            if (!name) return;
+            Entity e = GetEntityByID(entityID);
+            if (!e.IsValid() || !e.HasComponent<SkeletalMeshComponent>()) return;
+            auto &smc = e.GetComponent<SkeletalMeshComponent>();
+            if (auto *p = Animator::FindAnimParam(smc.runtimeParams, name); p && p->type == AnimParam::Type::Trigger)
+            {
+                p->triggerPending = true;
+                p->triggerRemainingSec = bufferSeconds;
+            }
+            if (smc.runtimeAnimatorInstance)
+                smc.runtimeAnimatorInstance->SetTrigger(name, bufferSeconds);
+        }
+        static void AnimatorComponent_ResetTrigger(uint64_t entityID, const char *name)
+        {
+            if (!name) return;
+            Entity e = GetEntityByID(entityID);
+            if (!e.IsValid() || !e.HasComponent<SkeletalMeshComponent>()) return;
+            auto &smc = e.GetComponent<SkeletalMeshComponent>();
+            if (auto *p = Animator::FindAnimParam(smc.runtimeParams, name); p && p->type == AnimParam::Type::Trigger)
+            {
+                p->triggerPending = false;
+                p->triggerRemainingSec = 0.0f;
+            }
+            if (smc.runtimeAnimatorInstance)
+                smc.runtimeAnimatorInstance->ResetTrigger(name);
+        }
+        static int32_t CharacterControllerComponent_GetGroundState(uint64_t entityID)
+        {
+            Entity e = GetEntityByID(entityID);
+            return (e.IsValid() && e.HasComponent<CharacterControllerComponent>()) ? static_cast<int32_t>(e.GetComponent<CharacterControllerComponent>().groundState) : 3;
+        }
+        static void CharacterControllerComponent_RequestJump(uint64_t entityID, float jumpSpeed)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<CharacterControllerComponent>())
+                e.GetComponent<CharacterControllerComponent>().RequestJump(jumpSpeed);
+        }
+        static bool CharacterControllerComponent_CanJump(uint64_t entityID)
+        {
+            Entity e = GetEntityByID(entityID);
+            return e.IsValid() && e.HasComponent<CharacterControllerComponent>() && e.GetComponent<CharacterControllerComponent>().CanJump();
+        }
+        static void CharacterControllerComponent_GetCoyoteTime(uint64_t entityID, float *result)
+        {
+            if (!result) return;
+            Entity e = GetEntityByID(entityID);
+            *result = (e.IsValid() && e.HasComponent<CharacterControllerComponent>()) ? e.GetComponent<CharacterControllerComponent>().coyoteTime : 0.12f;
+        }
+        static void CharacterControllerComponent_SetCoyoteTime(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<CharacterControllerComponent>())
+                e.GetComponent<CharacterControllerComponent>().coyoteTime = std::max(0.0f, value);
+        }
+        static void CharacterControllerComponent_GetJumpBufferTime(uint64_t entityID, float *result)
+        {
+            if (!result) return;
+            Entity e = GetEntityByID(entityID);
+            *result = (e.IsValid() && e.HasComponent<CharacterControllerComponent>()) ? e.GetComponent<CharacterControllerComponent>().jumpBufferTime : 0.12f;
+        }
+        static void CharacterControllerComponent_SetJumpBufferTime(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<CharacterControllerComponent>())
+                e.GetComponent<CharacterControllerComponent>().jumpBufferTime = std::max(0.0f, value);
+        }
+        static void CharacterControllerComponent_GetAirControlFactor(uint64_t entityID, float *result)
+        {
+            if (!result) return;
+            Entity e = GetEntityByID(entityID);
+            *result = (e.IsValid() && e.HasComponent<CharacterControllerComponent>()) ? e.GetComponent<CharacterControllerComponent>().airControlFactor : 0.45f;
+        }
+        static void CharacterControllerComponent_SetAirControlFactor(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<CharacterControllerComponent>())
+                e.GetComponent<CharacterControllerComponent>().airControlFactor = glm::clamp(value, 0.0f, 1.0f);
+        }
+        static void CharacterControllerComponent_GetSlopeSlideSpeed(uint64_t entityID, float *result)
+        {
+            if (!result) return;
+            Entity e = GetEntityByID(entityID);
+            *result = (e.IsValid() && e.HasComponent<CharacterControllerComponent>()) ? e.GetComponent<CharacterControllerComponent>().slopeSlideSpeed : 3.5f;
+        }
+        static void CharacterControllerComponent_SetSlopeSlideSpeed(uint64_t entityID, float value)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<CharacterControllerComponent>())
+                e.GetComponent<CharacterControllerComponent>().slopeSlideSpeed = std::max(0.0f, value);
+        }
+        static int32_t CharacterControllerComponent_GetRootMotionMode(uint64_t entityID)
+        {
+            Entity e = GetEntityByID(entityID);
+            return (e.IsValid() && e.HasComponent<CharacterControllerComponent>()) ? static_cast<int32_t>(e.GetComponent<CharacterControllerComponent>().rootMotionMode) : 2;
+        }
+        static void CharacterControllerComponent_SetRootMotionMode(uint64_t entityID, int32_t mode)
+        {
+            Entity e = GetEntityByID(entityID);
+            if (e.IsValid() && e.HasComponent<CharacterControllerComponent>())
+                e.GetComponent<CharacterControllerComponent>().rootMotionMode = static_cast<CharacterRootMotionMode>(std::clamp(mode, 0, 2));
+        }
+
+        // M2 VirtualCamera, SpringArm, TimeDilation, GameplayTag
+        static int32_t VirtualCameraComponent_GetPriority(uint64_t id) { Entity e = GetEntityByID(id); return (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? e.GetComponent<VirtualCameraComponent>().priority : 0; }
+        static void VirtualCameraComponent_SetPriority(uint64_t id, int32_t v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().priority = v; }
+        static bool VirtualCameraComponent_GetActive(uint64_t id) { Entity e = GetEntityByID(id); return e.IsValid() && e.HasComponent<VirtualCameraComponent>() && e.GetComponent<VirtualCameraComponent>().active; }
+        static void VirtualCameraComponent_SetActive(uint64_t id, bool v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().active = v; }
+        static int32_t VirtualCameraComponent_GetMode(uint64_t id) { Entity e = GetEntityByID(id); return (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? static_cast<int32_t>(e.GetComponent<VirtualCameraComponent>().mode) : 0; }
+        static void VirtualCameraComponent_SetMode(uint64_t id, int32_t v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().mode = static_cast<VirtualCameraMode>(std::clamp(v, 0, 4)); }
+        static void VirtualCameraComponent_GetFov(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? e.GetComponent<VirtualCameraComponent>().fov : 60.0f; }
+        static void VirtualCameraComponent_SetFov(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().fov = glm::clamp(v, 10.0f, 150.0f); }
+        static void VirtualCameraComponent_GetDynamicFovOffset(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? e.GetComponent<VirtualCameraComponent>().dynamicFovOffset : 0.0f; }
+        static void VirtualCameraComponent_SetDynamicFovOffset(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().dynamicFovOffset = glm::clamp(v, -45.0f, 45.0f); }
+        static void VirtualCameraComponent_GetBlendDuration(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? e.GetComponent<VirtualCameraComponent>().blendDuration : 0.3f; }
+        static void VirtualCameraComponent_SetBlendDuration(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().blendDuration = std::max(0.0f, v); }
+        static int32_t VirtualCameraComponent_GetBlendCurve(uint64_t id) { Entity e = GetEntityByID(id); return (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? static_cast<int32_t>(e.GetComponent<VirtualCameraComponent>().blendCurve) : 1; }
+        static void VirtualCameraComponent_SetBlendCurve(uint64_t id, int32_t v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().blendCurve = static_cast<CameraBlendCurve>(std::clamp(v, 0, 3)); }
+        static uint64_t VirtualCameraComponent_GetFollowTargetUUID(uint64_t id) { Entity e = GetEntityByID(id); return (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? static_cast<uint64_t>(e.GetComponent<VirtualCameraComponent>().followTargetUUID) : 0ULL; }
+        static void VirtualCameraComponent_SetFollowTargetUUID(uint64_t id, uint64_t v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().followTargetUUID = UUID(v); }
+        static uint64_t VirtualCameraComponent_GetLookAtTargetUUID(uint64_t id) { Entity e = GetEntityByID(id); return (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? static_cast<uint64_t>(e.GetComponent<VirtualCameraComponent>().lookAtTargetUUID) : 0ULL; }
+        static void VirtualCameraComponent_SetLookAtTargetUUID(uint64_t id, uint64_t v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().lookAtTargetUUID = UUID(v); }
+        static void VirtualCameraComponent_GetFollowOffset(uint64_t id, glm::vec3 *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? e.GetComponent<VirtualCameraComponent>().followOffset : glm::vec3(0.0f, 1.6f, 0.0f); }
+        static void VirtualCameraComponent_SetFollowOffset(uint64_t id, const glm::vec3 *v) { Entity e = GetEntityByID(id); if (v && e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().followOffset = *v; }
+        static void VirtualCameraComponent_GetYaw(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? e.GetComponent<VirtualCameraComponent>().yaw : 0.0f; }
+        static void VirtualCameraComponent_SetYaw(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().yaw = v; }
+        static void VirtualCameraComponent_GetPitch(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? e.GetComponent<VirtualCameraComponent>().pitch : -15.0f; }
+        static void VirtualCameraComponent_SetPitch(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().pitch = glm::clamp(v, -89.0f, 89.0f); }
+        static void VirtualCameraComponent_GetDamping(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) ? e.GetComponent<VirtualCameraComponent>().damping : 10.0f; }
+        static void VirtualCameraComponent_SetDamping(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VirtualCameraComponent>()) e.GetComponent<VirtualCameraComponent>().damping = std::max(0.0f, v); }
+
+        static void SpringArmComponent_GetTargetArmLength(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<SpringArmComponent>()) ? e.GetComponent<SpringArmComponent>().targetArmLength : 4.0f; }
+        static void SpringArmComponent_SetTargetArmLength(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<SpringArmComponent>()) e.GetComponent<SpringArmComponent>().targetArmLength = std::max(0.1f, v); }
+        static void SpringArmComponent_GetCurrentArmLength(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<SpringArmComponent>()) ? e.GetComponent<SpringArmComponent>().currentArmLength : 4.0f; }
+        static void SpringArmComponent_GetProbeRadius(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<SpringArmComponent>()) ? e.GetComponent<SpringArmComponent>().probeRadius : 0.22f; }
+        static void SpringArmComponent_SetProbeRadius(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<SpringArmComponent>()) e.GetComponent<SpringArmComponent>().probeRadius = std::max(0.02f, v); }
+        static void SpringArmComponent_GetPullInSpeed(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<SpringArmComponent>()) ? e.GetComponent<SpringArmComponent>().pullInSpeed : 28.0f; }
+        static void SpringArmComponent_SetPullInSpeed(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<SpringArmComponent>()) e.GetComponent<SpringArmComponent>().pullInSpeed = std::max(0.1f, v); }
+        static void SpringArmComponent_GetEaseOutSpeed(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<SpringArmComponent>()) ? e.GetComponent<SpringArmComponent>().easeOutSpeed : 6.0f; }
+        static void SpringArmComponent_SetEaseOutSpeed(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<SpringArmComponent>()) e.GetComponent<SpringArmComponent>().easeOutSpeed = std::max(0.1f, v); }
+        static void SpringArmComponent_GetMinDitherDistance(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<SpringArmComponent>()) ? e.GetComponent<SpringArmComponent>().minDitherDistance : 1.2f; }
+        static void SpringArmComponent_SetMinDitherDistance(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<SpringArmComponent>()) e.GetComponent<SpringArmComponent>().minDitherDistance = std::max(0.0f, v); }
+        static void SpringArmComponent_GetSocketOffset(uint64_t id, glm::vec3 *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<SpringArmComponent>()) ? e.GetComponent<SpringArmComponent>().socketOffset : glm::vec3(0.0f, 0.2f, 0.0f); }
+        static void SpringArmComponent_SetSocketOffset(uint64_t id, const glm::vec3 *v) { Entity e = GetEntityByID(id); if (v && e.IsValid() && e.HasComponent<SpringArmComponent>()) e.GetComponent<SpringArmComponent>().socketOffset = *v; }
+
+        static void TimeDilationComponent_GetLocalTimeScale(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<TimeDilationComponent>()) ? e.GetComponent<TimeDilationComponent>().localTimeScale : 1.0f; }
+        static void TimeDilationComponent_SetLocalTimeScale(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<TimeDilationComponent>()) e.GetComponent<TimeDilationComponent>().localTimeScale = glm::clamp(v, 0.0f, 4.0f); }
+        static int32_t TimeDilationComponent_GetGroup(uint64_t id) { Entity e = GetEntityByID(id); return (e.IsValid() && e.HasComponent<TimeDilationComponent>()) ? static_cast<int32_t>(e.GetComponent<TimeDilationComponent>().group) : 0; }
+        static void TimeDilationComponent_SetGroup(uint64_t id, int32_t v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<TimeDilationComponent>()) e.GetComponent<TimeDilationComponent>().group = static_cast<TimeGroup>(std::clamp(v, 0, 5)); }
+
+        static void GameplayTagComponent_AddTag(uint64_t id, const char *tag) { Entity e = GetEntityByID(id); if (tag && e.IsValid() && e.HasComponent<GameplayTagComponent>()) e.GetComponent<GameplayTagComponent>().AddTag(tag); }
+        static void GameplayTagComponent_RemoveTag(uint64_t id, const char *tag) { Entity e = GetEntityByID(id); if (tag && e.IsValid() && e.HasComponent<GameplayTagComponent>()) e.GetComponent<GameplayTagComponent>().RemoveTag(tag); }
+        static void GameplayTagComponent_ClearTags(uint64_t id) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<GameplayTagComponent>()) e.GetComponent<GameplayTagComponent>().ClearTags(); }
+        static bool GameplayTagComponent_HasTag(uint64_t id, const char *tag) { Entity e = GetEntityByID(id); return tag && e.IsValid() && e.HasComponent<GameplayTagComponent>() && e.GetComponent<GameplayTagComponent>().HasTag(tag); }
+        static thread_local std::string s_GameplayTagsCsvBuffer;
+        static void GameplayTagComponent_GetTagsCsv(uint64_t id, const char **result)
+        {
+            if (!result) return;
+            s_GameplayTagsCsvBuffer.clear();
+            Entity e = GetEntityByID(id);
+            if (e.IsValid() && e.HasComponent<GameplayTagComponent>())
+            {
+                const auto &tags = e.GetComponent<GameplayTagComponent>().tags;
+                for (size_t i = 0; i < tags.size(); ++i)
+                {
+                    if (i > 0) s_GameplayTagsCsvBuffer.push_back(',');
+                    s_GameplayTagsCsvBuffer += tags[i];
+                }
+            }
+            *result = s_GameplayTagsCsvBuffer.c_str();
+        }
+
         static const ComponentScriptGlueAPI s_ComponentScriptGlueAPI =
         {
             &Scene_GetScreenToWorldRay,
@@ -5699,7 +6682,172 @@ namespace ignite
             &AudioSourceComponent_GetMinDistance,
             &AudioSourceComponent_SetMinDistance,
             &AudioSourceComponent_GetMaxDistance,
-            &AudioSourceComponent_SetMaxDistance
+            &AudioSourceComponent_SetMaxDistance,
+
+            &Scene_RaycastAll,
+            &Scene_SphereCast,
+            &Scene_OverlapSphere,
+            &Scene_OverlapBox,
+
+            &Entity_InstantiatePrefabByHandle,
+            &Entity_InstantiatePrefabByPath,
+
+            &RigidbodyComponent_GetIsSensor,
+            &RigidbodyComponent_SetIsSensor,
+            &CharacterControllerComponent_GetGroundVelocity,
+            &CharacterControllerComponent_GetLayer,
+            &CharacterControllerComponent_SetLayer,
+            &CharacterControllerComponent_GetStickToFloorStepDown,
+            &CharacterControllerComponent_SetStickToFloorStepDown,
+
+            &NavAgentComponent_SetTarget,
+            &NavAgentComponent_ClearTarget,
+            &NavAgentComponent_GetMaxSpeed,
+            &NavAgentComponent_SetMaxSpeed,
+            &NavAgentComponent_GetRemainingDistance,
+            &NavAgentComponent_GetHasTarget,
+            &NavAgentComponent_GetVelocity,
+            &NavAgentComponent_GetDesiredVelocity,
+            &NavAgentComponent_GetFacingMode,
+            &NavAgentComponent_SetFacingMode,
+            &NavAgentComponent_GetFaceTarget,
+            &NavAgentComponent_SetFaceTarget,
+            &NavAgentComponent_GetWasStuck,
+
+            &BehaviorTreeComponent_GetTreeName,
+            &BehaviorTreeComponent_SetTreeName,
+            &BehaviorTreeComponent_GetEnabled,
+            &BehaviorTreeComponent_SetEnabled,
+            &BehaviorTreeComponent_GetTickInterval,
+            &BehaviorTreeComponent_SetTickInterval,
+            &BehaviorTreeComponent_GetSightRange,
+            &BehaviorTreeComponent_SetSightRange,
+            &BehaviorTreeComponent_GetSightHalfAngle,
+            &BehaviorTreeComponent_SetSightHalfAngle,
+            &BehaviorTreeComponent_GetHearingRange,
+            &BehaviorTreeComponent_SetHearingRange,
+            &BehaviorTreeComponent_GetCanSeeTarget,
+            &BehaviorTreeComponent_GetHasAlert,
+            &BehaviorTreeComponent_GetHasHeardSound,
+            &BehaviorTreeComponent_GetLastKnownTargetPos,
+            &BehaviorTreeComponent_GetLastHeardPos,
+            &BehaviorTreeComponent_GetPerceivedTargetUUID,
+            &BehaviorTreeComponent_NotifySound,
+            &BehaviorTreeComponent_SetBBBool,
+            &BehaviorTreeComponent_GetBBBool,
+            &BehaviorTreeComponent_SetBBInt,
+            &BehaviorTreeComponent_GetBBInt,
+            &BehaviorTreeComponent_SetBBFloat,
+            &BehaviorTreeComponent_GetBBFloat,
+            &BehaviorTreeComponent_SetBBVec3,
+            &BehaviorTreeComponent_GetBBVec3,
+            &BehaviorTreeComponent_SetBBString,
+            &BehaviorTreeComponent_GetBBString,
+            &BehaviorTreeComponent_SetBBUInt64,
+            &BehaviorTreeComponent_GetBBUInt64,
+            &BehaviorTreeComponent_Reset,
+            &BehaviorTreeComponent_SetRootNode,
+            &BT_SetManagedNodeCallback,
+            &BT_CreateCompositeNode,
+            &BT_CreateDecoratorNode,
+            &BT_CreateWaitNode,
+            &BT_CreateLeafNode,
+
+            &RagdollComponent_GetActive,
+            &RagdollComponent_SetActive,
+            &RagdollComponent_GetBlendWeight,
+            &RagdollComponent_SetBlendWeight,
+            &RagdollComponent_GetTotalMass,
+            &RagdollComponent_AddImpulse,
+            &RagdollComponent_AddImpulseAtPosition,
+            &RagdollComponent_GetHipsPosition,
+            &RagdollComponent_GetAverageSpeed,
+            &RagdollComponent_IsSettled,
+            &RagdollComponent_IsFaceUp,
+
+            &SkeletalMeshComponent_PlayMontage,
+            &SkeletalMeshComponent_StopMontage,
+            &SkeletalMeshComponent_GetFootIKEnabled,
+            &SkeletalMeshComponent_SetFootIKEnabled,
+            &SkeletalMeshComponent_GetFootIKWeight,
+            &SkeletalMeshComponent_SetFootIKWeight,
+            &SkeletalMeshComponent_GetLookAtEnabled,
+            &SkeletalMeshComponent_SetLookAtEnabled,
+            &SkeletalMeshComponent_GetLookAtWeight,
+            &SkeletalMeshComponent_SetLookAtWeight,
+            &SkeletalMeshComponent_GetLookAtTarget,
+            &SkeletalMeshComponent_SetLookAtTarget,
+            &SkeletalMeshComponent_GetHasRootMotion,
+            &SkeletalMeshComponent_GetRootMotionDelta,
+            &SkeletalMeshComponent_GetSocketWorldTransform,
+
+            &AnimatorComponent_SetTrigger,
+            &AnimatorComponent_ResetTrigger,
+            &CharacterControllerComponent_GetGroundState,
+            &CharacterControllerComponent_RequestJump,
+            &CharacterControllerComponent_CanJump,
+            &CharacterControllerComponent_GetCoyoteTime,
+            &CharacterControllerComponent_SetCoyoteTime,
+            &CharacterControllerComponent_GetJumpBufferTime,
+            &CharacterControllerComponent_SetJumpBufferTime,
+            &CharacterControllerComponent_GetAirControlFactor,
+            &CharacterControllerComponent_SetAirControlFactor,
+            &CharacterControllerComponent_GetSlopeSlideSpeed,
+            &CharacterControllerComponent_SetSlopeSlideSpeed,
+            &CharacterControllerComponent_GetRootMotionMode,
+            &CharacterControllerComponent_SetRootMotionMode,
+
+            &VirtualCameraComponent_GetPriority,
+            &VirtualCameraComponent_SetPriority,
+            &VirtualCameraComponent_GetActive,
+            &VirtualCameraComponent_SetActive,
+            &VirtualCameraComponent_GetMode,
+            &VirtualCameraComponent_SetMode,
+            &VirtualCameraComponent_GetFov,
+            &VirtualCameraComponent_SetFov,
+            &VirtualCameraComponent_GetDynamicFovOffset,
+            &VirtualCameraComponent_SetDynamicFovOffset,
+            &VirtualCameraComponent_GetBlendDuration,
+            &VirtualCameraComponent_SetBlendDuration,
+            &VirtualCameraComponent_GetBlendCurve,
+            &VirtualCameraComponent_SetBlendCurve,
+            &VirtualCameraComponent_GetFollowTargetUUID,
+            &VirtualCameraComponent_SetFollowTargetUUID,
+            &VirtualCameraComponent_GetLookAtTargetUUID,
+            &VirtualCameraComponent_SetLookAtTargetUUID,
+            &VirtualCameraComponent_GetFollowOffset,
+            &VirtualCameraComponent_SetFollowOffset,
+            &VirtualCameraComponent_GetYaw,
+            &VirtualCameraComponent_SetYaw,
+            &VirtualCameraComponent_GetPitch,
+            &VirtualCameraComponent_SetPitch,
+            &VirtualCameraComponent_GetDamping,
+            &VirtualCameraComponent_SetDamping,
+
+            &SpringArmComponent_GetTargetArmLength,
+            &SpringArmComponent_SetTargetArmLength,
+            &SpringArmComponent_GetCurrentArmLength,
+            &SpringArmComponent_GetProbeRadius,
+            &SpringArmComponent_SetProbeRadius,
+            &SpringArmComponent_GetPullInSpeed,
+            &SpringArmComponent_SetPullInSpeed,
+            &SpringArmComponent_GetEaseOutSpeed,
+            &SpringArmComponent_SetEaseOutSpeed,
+            &SpringArmComponent_GetMinDitherDistance,
+            &SpringArmComponent_SetMinDitherDistance,
+            &SpringArmComponent_GetSocketOffset,
+            &SpringArmComponent_SetSocketOffset,
+
+            &TimeDilationComponent_GetLocalTimeScale,
+            &TimeDilationComponent_SetLocalTimeScale,
+            &TimeDilationComponent_GetGroup,
+            &TimeDilationComponent_SetGroup,
+
+            &GameplayTagComponent_AddTag,
+            &GameplayTagComponent_RemoveTag,
+            &GameplayTagComponent_ClearTags,
+            &GameplayTagComponent_HasTag,
+            &GameplayTagComponent_GetTagsCsv
         };
     }
 

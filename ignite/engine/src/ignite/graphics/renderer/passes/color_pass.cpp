@@ -1173,6 +1173,9 @@ namespace ignite
             }
 
             gpuData.objectID = objectID;
+            gpuData.ditherOpacity = (m_Scene && m_Scene->registry && entity != entt::null && m_Scene->registry->valid(entity))
+                ? (m_Scene->registry->try_get<RenderingComponent>(entity) ? m_Scene->registry->get<RenderingComponent>(entity).cameraDitherOpacity : 1.0f)
+                : 1.0f;
 
             const uint32_t PushConstant_ObjectIndex = GetOrAllocateObjectIndex(cmd, frameContext, gpuData,
                 boneTransforms, isSkeletal, idx, entity, socketName);
@@ -1244,7 +1247,7 @@ namespace ignite
                 }
                 else
                 {
-                    const bool masked = (materialType == MaterialType::Masked);
+                    const bool masked = (materialType == MaterialType::Masked) || (gpuData.ditherOpacity < 0.99f);
                     auto meshPSO = isSkeletal
                         ? GetAnimatedPSO(framebuffer, sceneRenderSettings.fillMode, material ? material->GetCullMode() : nri::CullMode::FRONT, masked)
                         : GetStaticPSO(framebuffer, sceneRenderSettings.fillMode, material ? material->GetCullMode() : nri::CullMode::FRONT, masked);

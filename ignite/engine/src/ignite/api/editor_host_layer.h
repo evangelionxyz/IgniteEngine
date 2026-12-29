@@ -117,6 +117,8 @@ namespace ignite
         void ScenePause();
         void SceneStepFrame(int frames);
         int SceneGetState();
+        void SetPieEjected(bool ejected);
+        bool IsPieEjected() const { return m_PieEjected; }
         Ref<Scene> GetActiveScene();
 
         void OnEvent(Event &e) override;
@@ -324,6 +326,8 @@ namespace ignite
         bool m_UseGameCamera = true;
         bool m_EditorViewportActive = true;
         bool m_GameViewportActive = false;
+        bool m_PieEjected = false;
+        float m_FixedUpdateAccumulator = 0.0f;
         uint32_t m_GameWidth = 640;
         uint32_t m_GameHeight = 360;
         uint32_t m_GameCameraWidth = 640;

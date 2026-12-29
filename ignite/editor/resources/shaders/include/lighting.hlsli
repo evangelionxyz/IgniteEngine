@@ -175,6 +175,22 @@ static PSOutput EvaluateMeshPixelImpl(
     float finalAlpha = baseColorSample.a * material.baseColorFactor.a;
 
 #ifndef IGN_OPAQUE_NO_DISCARD
+    // 4x4 Bayer screen-door camera proximity dither (zero transparency sorting artifacts)
+    if (input.ditherOpacity > 0.0f && input.ditherOpacity < 0.99f)
+    {
+        static const float kBayer4x4[16] = {
+             0.0f/16.0f,  8.0f/16.0f,  2.0f/16.0f, 10.0f/16.0f,
+            12.0f/16.0f,  4.0f/16.0f, 14.0f/16.0f,  6.0f/16.0f,
+             3.0f/16.0f, 11.0f/16.0f,  1.0f/16.0f,  9.0f/16.0f,
+            15.0f/16.0f,  7.0f/16.0f, 13.0f/16.0f,  5.0f/16.0f
+        };
+        const uint2 pxCoord = uint2(input.position.xy) & 3u;
+        const float threshold = kBayer4x4[pxCoord.y * 4u + pxCoord.x];
+        if (input.ditherOpacity <= threshold)
+        {
+            discard;
+        }
+    }
     // Discard nearly transparent fragments in transparent mode, or below cutoff in masked mode
     float alphaCutoff = (material.alphaCutoff > 0.0f) ? material.alphaCutoff : 0.5f;
     if ((material.blendMode == 1 && finalAlpha < 0.001f) || (material.blendMode == 2 && finalAlpha < alphaCutoff))

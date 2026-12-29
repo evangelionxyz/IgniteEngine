@@ -73,5 +73,6 @@ PixelVertexInput main(VertexMesh input, uint instanceID : SV_InstanceID)
     output.color = float4(inst.terrainUVAndTint.xy, saturate(input.position.y), inst.rotYawTiltFade.z);
     output.objectID = 0xFFFFFFFFu;
     output.receiveShadow = 1u;
+    output.ditherOpacity = 1.0f;
     return output;
 }

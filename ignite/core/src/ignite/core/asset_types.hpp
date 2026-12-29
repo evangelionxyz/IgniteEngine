@@ -65,6 +65,8 @@ namespace ignite
         RmlDocument,
         RmlStyleSheet,
         CSharpScript,
+        InputAction,
+        InputMappingContext,
     };
 }
 
@@ -114,6 +116,8 @@ typedef enum Ignite_AssetType
     Ignite_AssetType_RmlDocument,
     Ignite_AssetType_RmlStyleSheet,
     Ignite_AssetType_CSharpScript,
+    Ignite_AssetType_InputAction,
+    Ignite_AssetType_InputMappingContext,
 } Ignite_AssetType;
 
 typedef Ignite_AssetType AssetType_RS;
@@ -124,7 +128,7 @@ typedef Ignite_AssetType AssetType_RS;
 #ifdef __cplusplus
 namespace ignite
 {
-    inline constexpr std::array<std::string_view, 39> kAssetTypeNames = {
+    inline constexpr std::array<std::string_view, 41> kAssetTypeNames = {
         "Invalid", "Metadata", "Auto", "Audio", "ScriptableObject", "AudioMixer",
         "SoundCue", "Model", "Project", "Texture", "SpriteSheet", "Shader",
         "Material", "Font", "TextureCube", "SkeletalAnimation", "AnimationMontage",
@@ -132,7 +136,7 @@ namespace ignite
         "Mesh", "StaticMesh", "SkeletalMesh", "InputMapping", "Scene", "Widget",
         "AnimatorController", "Material2D", "Animation2D", "AnimatorController2D",
         "Prefab", "Terrain", "LuaScript", "World", "RmlDocument", "RmlStyleSheet",
-        "CSharpScript",
+        "CSharpScript", "InputAction", "InputMappingContext",
     };
 
     static inline std::string AssetTypeToString(AssetType type)
@@ -181,6 +185,7 @@ namespace ignite
         { ".mp3", AssetType::Audio },
         { ".flac", AssetType::Audio },
         { ".wav", AssetType::Audio },
+        { ".ixcue", AssetType::SoundCue },
 
         // Meshes
         { ".fbx", AssetType::Mesh },
@@ -200,6 +205,8 @@ namespace ignite
         { ".ixenv", AssetType::Environment },
 
         { ".ixinput", AssetType::InputMapping },
+        { ".ixinputaction", AssetType::InputAction },
+        { ".ixinputctx", AssetType::InputMappingContext },
 
         { ".ixmat2d", AssetType::Material2D },
         { ".anim2d", AssetType::Animation2D },
@@ -231,7 +238,10 @@ namespace ignite
             case AssetType::SkeletalAnimation: return ".ixanim";
             case AssetType::BlendSpace: return ".bsp";
             case AssetType::LocomotionController: return ".ixloco";
+            case AssetType::SoundCue: return ".ixcue";
             case AssetType::InputMapping: return ".ixinput";
+            case AssetType::InputAction: return ".ixinputaction";
+            case AssetType::InputMappingContext: return ".ixinputctx";
             case AssetType::Scene: return ".ixscene";
             case AssetType::Prefab: return ".ixprefab";
             case AssetType::Project: return ".ixproj";

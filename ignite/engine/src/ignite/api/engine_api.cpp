@@ -1880,6 +1880,18 @@ IGN_API bool Ignite_Entity_AddComponent(uint64_t uuid, int componentType)
             added = true;
         }
         break;
+    case ignite::CompType_VirtualCamera:
+        if (!entity.HasComponent<ignite::VirtualCameraComponent>()) { entity.AddComponent<ignite::VirtualCameraComponent>(); added = true; }
+        break;
+    case ignite::CompType_SpringArm:
+        if (!entity.HasComponent<ignite::SpringArmComponent>()) { entity.AddComponent<ignite::SpringArmComponent>(); added = true; }
+        break;
+    case ignite::CompType_TimeDilation:
+        if (!entity.HasComponent<ignite::TimeDilationComponent>()) { entity.AddComponent<ignite::TimeDilationComponent>(); added = true; }
+        break;
+    case ignite::CompType_GameplayTag:
+        if (!entity.HasComponent<ignite::GameplayTagComponent>()) { entity.AddComponent<ignite::GameplayTagComponent>(); added = true; }
+        break;
     default:
         return false;
     }
@@ -2038,6 +2050,18 @@ IGN_API bool Ignite_Entity_RemoveComponent(uint64_t uuid, int componentType)
     case ignite::CompType_Decal:
         if (entity.HasComponent<ignite::DecalComponent>()) { entity.RemoveComponent<ignite::DecalComponent>(); removed = true; }
         break;
+    case ignite::CompType_VirtualCamera:
+        if (entity.HasComponent<ignite::VirtualCameraComponent>()) { entity.RemoveComponent<ignite::VirtualCameraComponent>(); removed = true; }
+        break;
+    case ignite::CompType_SpringArm:
+        if (entity.HasComponent<ignite::SpringArmComponent>()) { entity.RemoveComponent<ignite::SpringArmComponent>(); removed = true; }
+        break;
+    case ignite::CompType_TimeDilation:
+        if (entity.HasComponent<ignite::TimeDilationComponent>()) { entity.RemoveComponent<ignite::TimeDilationComponent>(); removed = true; }
+        break;
+    case ignite::CompType_GameplayTag:
+        if (entity.HasComponent<ignite::GameplayTagComponent>()) { entity.RemoveComponent<ignite::GameplayTagComponent>(); removed = true; }
+        break;
     default:
         return false;
     }
@@ -2087,6 +2111,17 @@ IGN_API int Ignite_Scene_GetState()
     if (s_EmbeddedApp)
         return s_EmbeddedApp->SceneGetState();
     return 1;
+}
+
+IGN_API void Ignite_Scene_SetPieEjected(bool ejected)
+{
+    if (s_EmbeddedApp)
+        s_EmbeddedApp->SetPieEjected(ejected);
+}
+
+IGN_API bool Ignite_Scene_IsPieEjected()
+{
+    return s_EmbeddedApp ? s_EmbeddedApp->IsPieEjected() : false;
 }
 
 IGN_API void Ignite_Scene_SetGameplayPaused(bool paused)
@@ -6154,6 +6189,10 @@ IGN_API bool Ignite_Entity_HasComponent(uint64_t uuid, int componentType)
     case ignite::CompType_NavAgent: return e.HasComponent<ignite::NavAgentComponent>();
     case ignite::CompType_BehaviorTree: return e.HasComponent<ignite::BehaviorTreeComponent>();
     case ignite::CompType_Decal: return e.HasComponent<ignite::DecalComponent>();
+    case ignite::CompType_VirtualCamera: return e.HasComponent<ignite::VirtualCameraComponent>();
+    case ignite::CompType_SpringArm: return e.HasComponent<ignite::SpringArmComponent>();
+    case ignite::CompType_TimeDilation: return e.HasComponent<ignite::TimeDilationComponent>();
+    case ignite::CompType_GameplayTag: return e.HasComponent<ignite::GameplayTagComponent>();
     default: return false;
     }
 }
@@ -6490,7 +6529,25 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::CharacterControllerComponent>())
         {
             const auto &c = e.GetComponent<ignite::CharacterControllerComponent>();
-            j = { { "center", Vec3Json(c.center) }, { "radius", c.radius }, { "height", c.height }, { "maxStepHeight", c.maxStepHeight }, { "maxSlopeAngle", c.maxSlopeAngle }, { "mass", c.mass }, { "friction", c.friction }, { "gravityFactor", c.gravityFactor }, { "editBounds", c.editBounds } };
+            j = {
+                { "center", Vec3Json(c.center) },
+                { "radius", c.radius },
+                { "height", c.height },
+                { "maxStepHeight", c.maxStepHeight },
+                { "stickToFloorStepDown", c.stickToFloorStepDown },
+                { "maxSlopeAngle", c.maxSlopeAngle },
+                { "mass", c.mass },
+                { "friction", c.friction },
+                { "gravityFactor", c.gravityFactor },
+                { "layer", c.layer },
+                { "coyoteTime", c.coyoteTime },
+                { "jumpBufferTime", c.jumpBufferTime },
+                { "airControlFactor", c.airControlFactor },
+                { "slopeSlideSpeed", c.slopeSlideSpeed },
+                { "inheritMovingPlatformRotation", c.inheritMovingPlatformRotation },
+                { "rootMotionMode", static_cast<int>(c.rootMotionMode) },
+                { "editBounds", c.editBounds }
+            };
         }
         break;
     case ignite::CompType_PhysicsJoint:
@@ -6836,7 +6893,20 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::BehaviorTreeComponent>())
         {
             const auto &c = e.GetComponent<ignite::BehaviorTreeComponent>();
-            j = { { "enabled", c.enabled }, { "tickInterval", c.tickInterval }, { "treeName", c.treeName } };
+            j = {
+                { "enabled", c.enabled },
+                { "autoUpdatePerception", c.autoUpdatePerception },
+                { "tickInterval", c.tickInterval },
+                { "treeName", c.treeName },
+                { "perceptionTargetUUID", static_cast<uint64_t>(c.perceptionTargetUUID) },
+                { "sightRange", c.perception.config.sightRange },
+                { "sightHalfAngleDeg", c.perception.config.sightHalfAngleDeg },
+                { "eyeHeight", c.perception.config.eyeHeight },
+                { "targetHeightOffset", c.perception.config.targetHeightOffset },
+                { "hearingRange", c.perception.config.hearingRange },
+                { "alertDecaySeconds", c.perception.config.alertDecaySeconds },
+                { "soundDecaySeconds", c.perception.config.soundDecaySeconds }
+            };
         }
         break;
     case ignite::CompType_Decal:
@@ -6844,6 +6914,49 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         {
             const auto &c = e.GetComponent<ignite::DecalComponent>();
             j = { { "albedoTexture", static_cast<uint64_t>(c.albedoTexture) }, { "normalTexture", static_cast<uint64_t>(c.normalTexture) }, { "roughnessTexture", static_cast<uint64_t>(c.roughnessTexture) }, { "tint", Vec4Json(c.tint) }, { "boxExtents", Vec3Json(c.boxExtents) }, { "opacity", c.opacity }, { "roughnessOverride", c.roughnessOverride }, { "metallicOverride", c.metallicOverride }, { "angleFadeThreshold", c.angleFadeThreshold }, { "sortPriority", c.sortPriority }, { "visible", c.visible } };
+        }
+        break;
+    case ignite::CompType_VirtualCamera:
+        if (e.HasComponent<ignite::VirtualCameraComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::VirtualCameraComponent>();
+            j = {
+                { "priority", c.priority }, { "active", c.active }, { "mode", static_cast<int>(c.mode) },
+                { "fov", c.fov }, { "nearClip", c.nearClip }, { "farClip", c.farClip },
+                { "blendDuration", c.blendDuration }, { "blendCurve", static_cast<int>(c.blendCurve) },
+                { "followTargetUUID", static_cast<uint64_t>(c.followTargetUUID) },
+                { "lookAtTargetUUID", static_cast<uint64_t>(c.lookAtTargetUUID) },
+                { "followOffset", Vec3Json(c.followOffset) }, { "damping", c.damping },
+                { "dynamicFovOffset", c.dynamicFovOffset }, { "yaw", c.yaw }, { "pitch", c.pitch }
+            };
+        }
+        break;
+    case ignite::CompType_SpringArm:
+        if (e.HasComponent<ignite::SpringArmComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::SpringArmComponent>();
+            j = {
+                { "targetArmLength", c.targetArmLength }, { "currentArmLength", c.currentArmLength },
+                { "probeRadius", c.probeRadius }, { "collisionLayerMask", c.collisionLayerMask },
+                { "pullInSpeed", c.pullInSpeed }, { "easeOutSpeed", c.easeOutSpeed },
+                { "minDitherDistance", c.minDitherDistance }, { "socketOffset", Vec3Json(c.socketOffset) }
+            };
+        }
+        break;
+    case ignite::CompType_TimeDilation:
+        if (e.HasComponent<ignite::TimeDilationComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::TimeDilationComponent>();
+            j = { { "localTimeScale", c.localTimeScale }, { "group", static_cast<int>(c.group) } };
+        }
+        break;
+    case ignite::CompType_GameplayTag:
+        if (e.HasComponent<ignite::GameplayTagComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::GameplayTagComponent>();
+            std::string csv;
+            for (size_t i = 0; i < c.tags.size(); ++i) { if (i > 0) csv.push_back(','); csv += c.tags[i]; }
+            j = { { "tagsCsv", csv } };
         }
         break;
     default:
@@ -7345,10 +7458,18 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("radius")) c.radius = j["radius"].get<float>();
                 if (j.contains("height")) c.height = j["height"].get<float>();
                 if (j.contains("maxStepHeight")) c.maxStepHeight = j["maxStepHeight"].get<float>();
+                if (j.contains("stickToFloorStepDown")) c.stickToFloorStepDown = j["stickToFloorStepDown"].get<float>();
                 if (j.contains("maxSlopeAngle")) c.maxSlopeAngle = j["maxSlopeAngle"].get<float>();
                 if (j.contains("mass")) c.mass = j["mass"].get<float>();
                 if (j.contains("friction")) c.friction = j["friction"].get<float>();
                 if (j.contains("gravityFactor")) c.gravityFactor = j["gravityFactor"].get<float>();
+                if (j.contains("layer")) c.layer = j["layer"].get<uint32_t>();
+                if (j.contains("coyoteTime")) c.coyoteTime = std::max(0.0f, j["coyoteTime"].get<float>());
+                if (j.contains("jumpBufferTime")) c.jumpBufferTime = std::max(0.0f, j["jumpBufferTime"].get<float>());
+                if (j.contains("airControlFactor")) c.airControlFactor = glm::clamp(j["airControlFactor"].get<float>(), 0.0f, 1.0f);
+                if (j.contains("slopeSlideSpeed")) c.slopeSlideSpeed = std::max(0.0f, j["slopeSlideSpeed"].get<float>());
+                if (j.contains("inheritMovingPlatformRotation")) c.inheritMovingPlatformRotation = j["inheritMovingPlatformRotation"].get<bool>();
+                if (j.contains("rootMotionMode")) c.rootMotionMode = static_cast<ignite::CharacterRootMotionMode>(std::clamp(j["rootMotionMode"].get<int>(), 0, 2));
                 if (j.contains("editBounds")) c.editBounds = j["editBounds"].get<bool>();
                 c.dirty = true;
             }
@@ -7767,8 +7888,17 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
             {
                 auto &c = e.GetComponent<ignite::BehaviorTreeComponent>();
                 if (j.contains("enabled")) c.enabled = j["enabled"].get<bool>();
+                if (j.contains("autoUpdatePerception")) c.autoUpdatePerception = j["autoUpdatePerception"].get<bool>();
                 if (j.contains("tickInterval")) c.tickInterval = j["tickInterval"].get<float>();
                 if (j.contains("treeName")) c.treeName = j["treeName"].get<std::string>();
+                if (j.contains("perceptionTargetUUID")) c.perceptionTargetUUID = ignite::UUID(j["perceptionTargetUUID"].get<uint64_t>());
+                if (j.contains("sightRange")) c.perception.config.sightRange = j["sightRange"].get<float>();
+                if (j.contains("sightHalfAngleDeg")) c.perception.config.sightHalfAngleDeg = j["sightHalfAngleDeg"].get<float>();
+                if (j.contains("eyeHeight")) c.perception.config.eyeHeight = j["eyeHeight"].get<float>();
+                if (j.contains("targetHeightOffset")) c.perception.config.targetHeightOffset = j["targetHeightOffset"].get<float>();
+                if (j.contains("hearingRange")) c.perception.config.hearingRange = j["hearingRange"].get<float>();
+                if (j.contains("alertDecaySeconds")) c.perception.config.alertDecaySeconds = j["alertDecaySeconds"].get<float>();
+                if (j.contains("soundDecaySeconds")) c.perception.config.soundDecaySeconds = j["soundDecaySeconds"].get<float>();
             }
             break;
         case ignite::CompType_Decal:
@@ -7786,6 +7916,65 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("angleFadeThreshold")) c.angleFadeThreshold = j["angleFadeThreshold"].get<float>();
                 if (j.contains("sortPriority")) c.sortPriority = j["sortPriority"].get<int32_t>();
                 if (j.contains("visible")) c.visible = j["visible"].get<bool>();
+            }
+            break;
+        case ignite::CompType_VirtualCamera:
+            if (e.HasComponent<ignite::VirtualCameraComponent>())
+            {
+                auto &c = e.GetComponent<ignite::VirtualCameraComponent>();
+                if (j.contains("priority")) c.priority = j["priority"].get<int32_t>();
+                if (j.contains("active")) c.active = j["active"].get<bool>();
+                if (j.contains("mode")) c.mode = static_cast<ignite::VirtualCameraMode>(std::clamp(j["mode"].get<int>(), 0, 4));
+                if (j.contains("fov")) c.fov = std::clamp(j["fov"].get<float>(), 10.0f, 150.0f);
+                if (j.contains("nearClip")) c.nearClip = std::max(0.01f, j["nearClip"].get<float>());
+                if (j.contains("farClip")) c.farClip = std::max(c.nearClip + 1.0f, j["farClip"].get<float>());
+                if (j.contains("blendDuration")) c.blendDuration = std::max(0.0f, j["blendDuration"].get<float>());
+                if (j.contains("blendCurve")) c.blendCurve = static_cast<ignite::CameraBlendCurve>(std::clamp(j["blendCurve"].get<int>(), 0, 3));
+                if (j.contains("followTargetUUID")) c.followTargetUUID = ignite::UUID(j["followTargetUUID"].get<uint64_t>());
+                if (j.contains("lookAtTargetUUID")) c.lookAtTargetUUID = ignite::UUID(j["lookAtTargetUUID"].get<uint64_t>());
+                ReadVec3(j, "followOffset", c.followOffset);
+                if (j.contains("damping")) c.damping = std::max(0.0f, j["damping"].get<float>());
+                if (j.contains("dynamicFovOffset")) c.dynamicFovOffset = j["dynamicFovOffset"].get<float>();
+                if (j.contains("yaw")) c.yaw = j["yaw"].get<float>();
+                if (j.contains("pitch")) c.pitch = glm::clamp(j["pitch"].get<float>(), -85.0f, 85.0f);
+            }
+            break;
+        case ignite::CompType_SpringArm:
+            if (e.HasComponent<ignite::SpringArmComponent>())
+            {
+                auto &c = e.GetComponent<ignite::SpringArmComponent>();
+                if (j.contains("targetArmLength")) c.targetArmLength = std::max(0.1f, j["targetArmLength"].get<float>());
+                if (j.contains("probeRadius")) c.probeRadius = std::max(0.01f, j["probeRadius"].get<float>());
+                if (j.contains("collisionLayerMask")) c.collisionLayerMask = j["collisionLayerMask"].get<uint32_t>();
+                if (j.contains("pullInSpeed")) c.pullInSpeed = std::max(0.1f, j["pullInSpeed"].get<float>());
+                if (j.contains("easeOutSpeed")) c.easeOutSpeed = std::max(0.1f, j["easeOutSpeed"].get<float>());
+                if (j.contains("minDitherDistance")) c.minDitherDistance = std::max(0.0f, j["minDitherDistance"].get<float>());
+                ReadVec3(j, "socketOffset", c.socketOffset);
+            }
+            break;
+        case ignite::CompType_TimeDilation:
+            if (e.HasComponent<ignite::TimeDilationComponent>())
+            {
+                auto &c = e.GetComponent<ignite::TimeDilationComponent>();
+                if (j.contains("localTimeScale")) c.localTimeScale = std::clamp(j["localTimeScale"].get<float>(), 0.0f, 4.0f);
+                if (j.contains("group")) c.group = static_cast<ignite::TimeGroup>(std::clamp(j["group"].get<int>(), 0, 5));
+            }
+            break;
+        case ignite::CompType_GameplayTag:
+            if (e.HasComponent<ignite::GameplayTagComponent>() && j.contains("tagsCsv"))
+            {
+                auto &c = e.GetComponent<ignite::GameplayTagComponent>();
+                c.ClearTags();
+                const std::string csv = j["tagsCsv"].get<std::string>();
+                size_t start = 0;
+                while (start < csv.size())
+                {
+                    const size_t comma = csv.find(',', start);
+                    const std::string tok = (comma == std::string::npos) ? csv.substr(start) : csv.substr(start, comma - start);
+                    if (!tok.empty()) c.AddTag(tok);
+                    if (comma == std::string::npos) break;
+                    start = comma + 1;
+                }
             }
             break;
         default:

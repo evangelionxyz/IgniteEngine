@@ -20,8 +20,11 @@ namespace ignite
         float       floatVal = 0.0f;
         int         intVal = 0;
         bool        boolVal = false;
+        // Trigger latch + optional input-buffer decay (<= 0 => infinite until consumed)
+        bool        triggerPending = false;
+        float       triggerRemainingSec = 0.0f;
 
-        enum class Type { Float, Bool, Int, String } type = Type::Float;
+        enum class Type { Float, Bool, Int, String, Trigger } type = Type::Float;
     };
 
     struct AnimCondition
@@ -45,6 +48,7 @@ namespace ignite
         bool  hasExitTime = false;
         float exitTime = 1.0f; // normalized [0..1]
         float transitionDuration = 0.2f; // transition cross-fade duration in seconds
+        bool  allowSelfTransition = false;
     };
 
     class IGN_API Animator
@@ -55,6 +59,8 @@ namespace ignite
         virtual void SetParamInt(const std::string &name, int v);
         virtual void SetParamBool(const std::string &name, bool v);
         virtual void SetParamString(const std::string &name, const std::string &v);
+        virtual void SetTrigger(const std::string &name, float bufferSeconds = 0.12f);
+        virtual void ResetTrigger(const std::string &name);
 
         virtual AnimParam *GetParam(const std::string &name);
         virtual const AnimParam *GetParam(const std::string &name) const;
@@ -80,6 +86,7 @@ namespace ignite
                 case AnimParam::Type::Int: return "Int";
                 case AnimParam::Type::Bool: return "Bool";
                 case AnimParam::Type::String: return "String";
+                case AnimParam::Type::Trigger: return "Trigger";
                 default: return "Float";
             }
         }
@@ -89,6 +96,7 @@ namespace ignite
             if (s == "Int") return AnimParam::Type::Int;
             if (s == "Bool") return AnimParam::Type::Bool;
             if (s == "String") return AnimParam::Type::String;
+            if (s == "Trigger") return AnimParam::Type::Trigger;
             return AnimParam::Type::Float;
         }
 
@@ -163,6 +171,9 @@ namespace ignite
                 return (op == AnimCondition::Op::Equals) ? (param->strVal == cond.strThreshold)
                     : (op == AnimCondition::Op::NotEquals) ? (param->strVal != cond.strThreshold)
                     : false;
+
+                case AnimParam::Type::Trigger:
+                return (op == AnimCondition::Op::NotEquals) ? !param->triggerPending : param->triggerPending;
 
                 default:
                 return false;

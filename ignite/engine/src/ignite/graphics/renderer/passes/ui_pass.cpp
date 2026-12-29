@@ -25,73 +25,74 @@ namespace ignite
         framebuffer->BeginRendering(cmd, true, framebuffer->HasDepthAttachment());
         framebuffer->EndRendering(cmd);
 
-        // Set root widget
-        if (auto rootWidget = m_Scene->GetRootWidget())
+        // Set root widget (only Game Viewport updates widget state/input so Editor Viewport
+        // never overwrites GameUISystem hover/pointer state during side-by-side renders).
+        if (!drawDebug)
         {
-            static bool s_LoggedFirstWidget = false;
-            if (!s_LoggedFirstWidget)
+            if (auto rootWidget = m_Scene->GetRootWidget())
             {
-                LOG_INFO("[UIPass] First rootWidget render: {} ({}x{})", rootWidget->GetRmlDocumentPath(), width, height);
-                s_LoggedFirstWidget = true;
-            }
-            m_WidgetRenderer->SetActiveWidget(rootWidget);
-
-            if (m_WidgetRenderer->GetWidth() != width || m_WidgetRenderer->GetHeight() != height)
-            {
-                m_WidgetRenderer->Resize(width, height);
-            }
-
-            uint32_t mouseX = 0;
-            uint32_t mouseY = 0;
-            bool isHovered = false;
-            bool useOverride = false;
-
-            // Check per-camera input map first
-            auto it = m_CameraInputStates.find(camera);
-            if (it != m_CameraInputStates.end() && it->second.useOverride)
-            {
-                mouseX = it->second.mouseX;
-                mouseY = it->second.mouseY;
-                isHovered = it->second.hovered;
-                useOverride = true;
-            }
-            else
-            {
-                // Non-debug views (including EditorHostLayer's m_EditorPlayCamera) are gameplay views
-                // and must always consume gameplay widget pointer state rather than editor viewport mouse.
-                const bool isGameCamera = !drawDebug;
-                useOverride = isGameCamera ? m_UseGameplayWidgetMouseOverride : m_UseEditorWidgetMouseOverride;
-                if (useOverride)
+                static bool s_LoggedFirstWidget = false;
+                if (!s_LoggedFirstWidget)
                 {
-                    mouseX = isGameCamera ? m_GameplayWidgetMouseX : m_EditorWidgetMouseX;
-                    mouseY = isGameCamera ? m_GameplayWidgetMouseY : m_EditorWidgetMouseY;
-                    isHovered = isGameCamera ? m_GameplayWidgetMouseHovered : m_EditorWidgetMouseHovered;
+                    LOG_INFO("[UIPass] First rootWidget render: {} ({}x{})", rootWidget->GetRmlDocumentPath(), width, height);
+                    s_LoggedFirstWidget = true;
                 }
-            }
+                m_WidgetRenderer->SetActiveWidget(rootWidget);
 
-            if (useOverride)
-            {
-                m_WidgetRenderer->SetMouseHovered(isHovered);
-                if (isHovered)
+                if (m_WidgetRenderer->GetWidth() != width || m_WidgetRenderer->GetHeight() != height)
                 {
-                    m_WidgetRenderer->SetMousePosition(mouseX, mouseY);
+                    m_WidgetRenderer->Resize(width, height);
+                }
+
+                uint32_t mouseX = 0;
+                uint32_t mouseY = 0;
+                bool isHovered = false;
+                bool useOverride = false;
+
+                // Check per-camera input map first
+                auto it = m_CameraInputStates.find(camera);
+                if (it != m_CameraInputStates.end() && it->second.useOverride)
+                {
+                    mouseX = it->second.mouseX;
+                    mouseY = it->second.mouseY;
+                    isHovered = it->second.hovered;
+                    useOverride = true;
                 }
                 else
                 {
-                    constexpr auto offscreen = std::numeric_limits<uint32_t>::max() / 2u;
-                    m_WidgetRenderer->SetMousePosition(offscreen, offscreen);
+                    useOverride = m_UseGameplayWidgetMouseOverride;
+                    if (useOverride)
+                    {
+                        mouseX = m_GameplayWidgetMouseX;
+                        mouseY = m_GameplayWidgetMouseY;
+                        isHovered = m_GameplayWidgetMouseHovered;
+                    }
                 }
-            }
-            else
-            {
-                m_WidgetRenderer->SetMouseHovered(true);
-                const glm::ivec2 mousePos = glm::max(InputSystem::GetMousePosition(), glm::ivec2(0));
-                m_WidgetRenderer->SetMousePosition(mousePos.x, mousePos.y);
-            }
 
-            m_WidgetRenderer->SetDpiScale(dpiScale);
-            m_WidgetRenderer->Update(Application::GetDeltaTime());
-            m_WidgetRenderer->Render(cmd, framebuffer);
+                if (useOverride)
+                {
+                    m_WidgetRenderer->SetMouseHovered(isHovered);
+                    if (isHovered)
+                    {
+                        m_WidgetRenderer->SetMousePosition(mouseX, mouseY);
+                    }
+                    else
+                    {
+                        constexpr auto offscreen = std::numeric_limits<uint32_t>::max() / 2u;
+                        m_WidgetRenderer->SetMousePosition(offscreen, offscreen);
+                    }
+                }
+                else
+                {
+                    m_WidgetRenderer->SetMouseHovered(true);
+                    const glm::ivec2 mousePos = glm::max(InputSystem::GetMousePosition(), glm::ivec2(0));
+                    m_WidgetRenderer->SetMousePosition(mousePos.x, mousePos.y);
+                }
+
+                m_WidgetRenderer->SetDpiScale(dpiScale);
+                m_WidgetRenderer->Update(Application::GetDeltaTime());
+                m_WidgetRenderer->Render(cmd, framebuffer);
+            }
         }
 
         // Screen-space TextComponents and queued debug screen texts

@@ -17,27 +17,6 @@ namespace ignite
 {
     class SkeletalAnimation;
 
-    struct IGN_API AnimNotif
-    {
-        AnimNotif() = default;
-        AnimNotif(float startTime, float endTime)
-            : startTime(startTime), endTime(endTime)
-        { }
-
-        float startTime = -1.0f;
-        float endTime = -1.0f;
-
-        void OnUpdate(float currentTime)
-        {
-            m_InRange = currentTime >= startTime && currentTime <= endTime;
-        }
-
-        [[nodiscard]] bool IsInRange() const { return m_InRange; }
-
-    private:
-        bool m_InRange = false;
-    };
-
     // Notify callback fired at a specific timestep during montage playback
     struct IGN_API AnimNotifyCallback
     {
@@ -50,6 +29,10 @@ namespace ignite
         AnimationTimelineEvent::Action actionType = AnimationTimelineEvent::Action::ScriptCallback;
         std::string callbackName;                                   // function name for script callbacks
         AssetHandle audioHandle = AssetHandle(0);                   // optional audio asset for Action::Audio
+        std::string socketOrBoneName;
+        float volumeMultiplier = 1.0f;
+        float pitchVariance = 0.0f;
+        bool surfaceLookup = false;
 
         // Runtime state - not serialized
         void OnUpdate(float normalizedTime, float tolerance = 0.01f)

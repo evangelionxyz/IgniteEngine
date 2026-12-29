@@ -211,6 +211,10 @@ pub fn comp_type_from_str(kind: &str) -> Option<i32> {
         "NavAgent" => 43,
         "BehaviorTree" => 44,
         "Decal" => 45,
+        "VirtualCamera" => 46,
+        "SpringArm" => 47,
+        "TimeDilation" => 48,
+        "GameplayTag" => 49,
         _ => return None,
     })
 }
@@ -223,6 +227,10 @@ pub const ADDABLE_COMPONENTS: &[(&str, &str, i32)] = &[
     ("Rendering", "Core", 2),
     ("Arrow", "Core", 3),
     ("Camera", "Camera", 5),
+    ("Virtual Camera", "Camera", 46),
+    ("Spring Arm", "Camera", 47),
+    ("Time Dilation", "Gameplay", 48),
+    ("Gameplay Tag", "Gameplay", 49),
     ("Widget", "UI", 6),
     // Lighting & Environment
     ("Directional Light", "Lighting", 13),
@@ -1364,6 +1372,22 @@ impl EngineBridge {
     pub fn scene_step(&self) {
         if self.initialized {
             unsafe { Ignite_Scene_StepFrame(1) };
+        }
+    }
+
+    /// Toggles PIE ejected editor camera inspection during Play/Pause.
+    pub fn scene_set_pie_ejected(&self, ejected: bool) {
+        if self.initialized {
+            unsafe { Ignite_Scene_SetPieEjected(ejected) };
+        }
+    }
+
+    /// Reports whether PIE camera inspection is currently ejected.
+    pub fn scene_is_pie_ejected(&self) -> bool {
+        if self.initialized {
+            unsafe { Ignite_Scene_IsPieEjected() }
+        } else {
+            false
         }
     }
 

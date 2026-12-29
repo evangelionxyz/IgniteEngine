@@ -37,6 +37,8 @@ namespace ignite
         void ScenePause();
         void SceneStepFrame(int frames);
         int SceneGetState() const;
+        void SetPieEjected(bool ejected);
+        bool IsPieEjected() const;
 
         // Project
         bool ProjectSave();

@@ -58,6 +58,10 @@ namespace ignite
         CompType_NavAgent,
         CompType_BehaviorTree,
         CompType_Decal,
+        CompType_VirtualCamera,
+        CompType_SpringArm,
+        CompType_TimeDilation,
+        CompType_GameplayTag,
 
         CompType_COUNT
     };

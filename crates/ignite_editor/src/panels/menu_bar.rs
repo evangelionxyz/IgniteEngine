@@ -458,6 +458,8 @@ pub fn render_menu_bar_overlay(
     let disp_sim = dispatch.clone();
     let eng_pause = engine.clone();
     let eng_step = engine.clone();
+    let eng_eject = engine.clone();
+    let pie_ejected = engine.borrow().scene_is_pie_ejected();
     let disp_stop = dispatch.clone();
     let disp_close = dispatch.clone();
 
@@ -704,6 +706,42 @@ pub fn render_menu_bar_overlay(
                             notify_overlay_views(cx);
                         })
                         .with_tooltip("tb-step", "Step One Frame Forward"),
+                    )
+                    .child(
+                        div()
+                            .id("tb-eject")
+                            .h(px(20.0))
+                            .px_2()
+                            .rounded(px(RADIUS_SM))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .bg(c(if pie_ejected { PRIMARY_BG } else { BTN_BG }))
+                            .text_color(c(if pie_ejected {
+                                PRIMARY_FG
+                            } else {
+                                TEXT_SECONDARY
+                            }))
+                            .text_size(font_xs())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BTN_HOVER)))
+                            .on_click(move |_, _, cx| {
+                                let next = !eng_eject.borrow().scene_is_pie_ejected();
+                                eng_eject.borrow().scene_set_pie_ejected(next);
+                                notify_editor_views(EditorViewKind::Workspace, cx);
+                                notify_overlay_views(cx);
+                            })
+                            .child(lucide_icon(
+                                Icon::Camera,
+                                11.0,
+                                if pie_ejected {
+                                    PRIMARY_FG
+                                } else {
+                                    TEXT_SECONDARY
+                                },
+                            ))
+                            .child(if pie_ejected { "Possess" } else { "Eject" })
+                            .with_tooltip("tb-eject", "Eject / Possess PIE Camera for Live Inspection"),
                     )
                     .child(
                         ui_button(

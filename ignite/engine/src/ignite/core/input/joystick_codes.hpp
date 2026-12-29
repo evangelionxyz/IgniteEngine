@@ -16,7 +16,7 @@ typedef uint8_t JButton;
         enum : JState
         {
             CONNECTED    = 0x00040001,
-            DISCONNECTED = 0x00040002ED
+            DISCONNECTED = 0x00040002
         };
     }
 

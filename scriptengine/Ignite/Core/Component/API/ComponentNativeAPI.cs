@@ -468,6 +468,180 @@ public static class ComponentNativeAPI
         public IntPtr AudioSourceComponent_SetMinDistance;
         public IntPtr AudioSourceComponent_GetMaxDistance;
         public IntPtr AudioSourceComponent_SetMaxDistance;
+
+        // M0.2 Spatial Physics Queries
+        public IntPtr Scene_RaycastAll;
+        public IntPtr Scene_SphereCast;
+        public IntPtr Scene_OverlapSphere;
+        public IntPtr Scene_OverlapBox;
+
+        // M0.3 Prefab Instantiation
+        public IntPtr Entity_InstantiatePrefabByHandle;
+        public IntPtr Entity_InstantiatePrefabByPath;
+
+        // M0.2 Rigidbody 3D Sensor & CharacterController extras
+        public IntPtr RigidbodyComponent_GetIsSensor;
+        public IntPtr RigidbodyComponent_SetIsSensor;
+        public IntPtr CharacterControllerComponent_GetGroundVelocity;
+        public IntPtr CharacterControllerComponent_GetLayer;
+        public IntPtr CharacterControllerComponent_SetLayer;
+        public IntPtr CharacterControllerComponent_GetStickToFloorStepDown;
+        public IntPtr CharacterControllerComponent_SetStickToFloorStepDown;
+
+        // M0.3 NavAgentComponent
+        public IntPtr NavAgentComponent_SetTarget;
+        public IntPtr NavAgentComponent_ClearTarget;
+        public IntPtr NavAgentComponent_GetMaxSpeed;
+        public IntPtr NavAgentComponent_SetMaxSpeed;
+        public IntPtr NavAgentComponent_GetRemainingDistance;
+        public IntPtr NavAgentComponent_GetHasTarget;
+        public IntPtr NavAgentComponent_GetVelocity;
+        public IntPtr NavAgentComponent_GetDesiredVelocity;
+        public IntPtr NavAgentComponent_GetFacingMode;
+        public IntPtr NavAgentComponent_SetFacingMode;
+        public IntPtr NavAgentComponent_GetFaceTarget;
+        public IntPtr NavAgentComponent_SetFaceTarget;
+        public IntPtr NavAgentComponent_GetWasStuck;
+
+        // M0.3 BehaviorTreeComponent & Managed BTNode Builder
+        public IntPtr BehaviorTreeComponent_GetTreeName;
+        public IntPtr BehaviorTreeComponent_SetTreeName;
+        public IntPtr BehaviorTreeComponent_GetEnabled;
+        public IntPtr BehaviorTreeComponent_SetEnabled;
+        public IntPtr BehaviorTreeComponent_GetTickInterval;
+        public IntPtr BehaviorTreeComponent_SetTickInterval;
+        public IntPtr BehaviorTreeComponent_GetSightRange;
+        public IntPtr BehaviorTreeComponent_SetSightRange;
+        public IntPtr BehaviorTreeComponent_GetSightHalfAngle;
+        public IntPtr BehaviorTreeComponent_SetSightHalfAngle;
+        public IntPtr BehaviorTreeComponent_GetHearingRange;
+        public IntPtr BehaviorTreeComponent_SetHearingRange;
+        public IntPtr BehaviorTreeComponent_GetCanSeeTarget;
+        public IntPtr BehaviorTreeComponent_GetHasAlert;
+        public IntPtr BehaviorTreeComponent_GetHasHeardSound;
+        public IntPtr BehaviorTreeComponent_GetLastKnownTargetPos;
+        public IntPtr BehaviorTreeComponent_GetLastHeardPos;
+        public IntPtr BehaviorTreeComponent_GetPerceivedTargetUUID;
+        public IntPtr BehaviorTreeComponent_NotifySound;
+        public IntPtr BehaviorTreeComponent_SetBBBool;
+        public IntPtr BehaviorTreeComponent_GetBBBool;
+        public IntPtr BehaviorTreeComponent_SetBBInt;
+        public IntPtr BehaviorTreeComponent_GetBBInt;
+        public IntPtr BehaviorTreeComponent_SetBBFloat;
+        public IntPtr BehaviorTreeComponent_GetBBFloat;
+        public IntPtr BehaviorTreeComponent_SetBBVec3;
+        public IntPtr BehaviorTreeComponent_GetBBVec3;
+        public IntPtr BehaviorTreeComponent_SetBBString;
+        public IntPtr BehaviorTreeComponent_GetBBString;
+        public IntPtr BehaviorTreeComponent_SetBBUInt64;
+        public IntPtr BehaviorTreeComponent_GetBBUInt64;
+        public IntPtr BehaviorTreeComponent_Reset;
+        public IntPtr BehaviorTreeComponent_SetRootNode;
+        public IntPtr BT_SetManagedNodeCallback;
+        public IntPtr BT_CreateCompositeNode;
+        public IntPtr BT_CreateDecoratorNode;
+        public IntPtr BT_CreateWaitNode;
+        public IntPtr BT_CreateLeafNode;
+
+        // M0.3 RagdollComponent
+        public IntPtr RagdollComponent_GetActive;
+        public IntPtr RagdollComponent_SetActive;
+        public IntPtr RagdollComponent_GetBlendWeight;
+        public IntPtr RagdollComponent_SetBlendWeight;
+        public IntPtr RagdollComponent_GetTotalMass;
+        public IntPtr RagdollComponent_AddImpulse;
+        public IntPtr RagdollComponent_AddImpulseAtPosition;
+        public IntPtr RagdollComponent_GetHipsPosition;
+        public IntPtr RagdollComponent_GetAverageSpeed;
+        public IntPtr RagdollComponent_IsSettled;
+        public IntPtr RagdollComponent_IsFaceUp;
+
+        // M0.3 SkeletalMeshComponent
+        public IntPtr SkeletalMeshComponent_PlayMontage;
+        public IntPtr SkeletalMeshComponent_StopMontage;
+        public IntPtr SkeletalMeshComponent_GetFootIKEnabled;
+        public IntPtr SkeletalMeshComponent_SetFootIKEnabled;
+        public IntPtr SkeletalMeshComponent_GetFootIKWeight;
+        public IntPtr SkeletalMeshComponent_SetFootIKWeight;
+        public IntPtr SkeletalMeshComponent_GetLookAtEnabled;
+        public IntPtr SkeletalMeshComponent_SetLookAtEnabled;
+        public IntPtr SkeletalMeshComponent_GetLookAtWeight;
+        public IntPtr SkeletalMeshComponent_SetLookAtWeight;
+        public IntPtr SkeletalMeshComponent_GetLookAtTarget;
+        public IntPtr SkeletalMeshComponent_SetLookAtTarget;
+        public IntPtr SkeletalMeshComponent_GetHasRootMotion;
+        public IntPtr SkeletalMeshComponent_GetRootMotionDelta;
+        public IntPtr SkeletalMeshComponent_GetSocketWorldTransform;
+
+        // M1.1 Animator Trigger & M1.3 CharacterController Action Feel
+        public IntPtr AnimatorComponent_SetTrigger;
+        public IntPtr AnimatorComponent_ResetTrigger;
+        public IntPtr CharacterControllerComponent_GetGroundState;
+        public IntPtr CharacterControllerComponent_RequestJump;
+        public IntPtr CharacterControllerComponent_CanJump;
+        public IntPtr CharacterControllerComponent_GetCoyoteTime;
+        public IntPtr CharacterControllerComponent_SetCoyoteTime;
+        public IntPtr CharacterControllerComponent_GetJumpBufferTime;
+        public IntPtr CharacterControllerComponent_SetJumpBufferTime;
+        public IntPtr CharacterControllerComponent_GetAirControlFactor;
+        public IntPtr CharacterControllerComponent_SetAirControlFactor;
+        public IntPtr CharacterControllerComponent_GetSlopeSlideSpeed;
+        public IntPtr CharacterControllerComponent_SetSlopeSlideSpeed;
+        public IntPtr CharacterControllerComponent_GetRootMotionMode;
+        public IntPtr CharacterControllerComponent_SetRootMotionMode;
+
+        // M2 VirtualCamera, SpringArm, TimeDilation, GameplayTag
+        public IntPtr VirtualCameraComponent_GetPriority;
+        public IntPtr VirtualCameraComponent_SetPriority;
+        public IntPtr VirtualCameraComponent_GetActive;
+        public IntPtr VirtualCameraComponent_SetActive;
+        public IntPtr VirtualCameraComponent_GetMode;
+        public IntPtr VirtualCameraComponent_SetMode;
+        public IntPtr VirtualCameraComponent_GetFov;
+        public IntPtr VirtualCameraComponent_SetFov;
+        public IntPtr VirtualCameraComponent_GetDynamicFovOffset;
+        public IntPtr VirtualCameraComponent_SetDynamicFovOffset;
+        public IntPtr VirtualCameraComponent_GetBlendDuration;
+        public IntPtr VirtualCameraComponent_SetBlendDuration;
+        public IntPtr VirtualCameraComponent_GetBlendCurve;
+        public IntPtr VirtualCameraComponent_SetBlendCurve;
+        public IntPtr VirtualCameraComponent_GetFollowTargetUUID;
+        public IntPtr VirtualCameraComponent_SetFollowTargetUUID;
+        public IntPtr VirtualCameraComponent_GetLookAtTargetUUID;
+        public IntPtr VirtualCameraComponent_SetLookAtTargetUUID;
+        public IntPtr VirtualCameraComponent_GetFollowOffset;
+        public IntPtr VirtualCameraComponent_SetFollowOffset;
+        public IntPtr VirtualCameraComponent_GetYaw;
+        public IntPtr VirtualCameraComponent_SetYaw;
+        public IntPtr VirtualCameraComponent_GetPitch;
+        public IntPtr VirtualCameraComponent_SetPitch;
+        public IntPtr VirtualCameraComponent_GetDamping;
+        public IntPtr VirtualCameraComponent_SetDamping;
+
+        public IntPtr SpringArmComponent_GetTargetArmLength;
+        public IntPtr SpringArmComponent_SetTargetArmLength;
+        public IntPtr SpringArmComponent_GetCurrentArmLength;
+        public IntPtr SpringArmComponent_GetProbeRadius;
+        public IntPtr SpringArmComponent_SetProbeRadius;
+        public IntPtr SpringArmComponent_GetPullInSpeed;
+        public IntPtr SpringArmComponent_SetPullInSpeed;
+        public IntPtr SpringArmComponent_GetEaseOutSpeed;
+        public IntPtr SpringArmComponent_SetEaseOutSpeed;
+        public IntPtr SpringArmComponent_GetMinDitherDistance;
+        public IntPtr SpringArmComponent_SetMinDitherDistance;
+        public IntPtr SpringArmComponent_GetSocketOffset;
+        public IntPtr SpringArmComponent_SetSocketOffset;
+
+        public IntPtr TimeDilationComponent_GetLocalTimeScale;
+        public IntPtr TimeDilationComponent_SetLocalTimeScale;
+        public IntPtr TimeDilationComponent_GetGroup;
+        public IntPtr TimeDilationComponent_SetGroup;
+
+        public IntPtr GameplayTagComponent_AddTag;
+        public IntPtr GameplayTagComponent_RemoveTag;
+        public IntPtr GameplayTagComponent_ClearTags;
+        public IntPtr GameplayTagComponent_HasTag;
+        public IntPtr GameplayTagComponent_GetTagsCsv;
     }
 
     public struct Funcs
@@ -706,5 +880,119 @@ public static class ComponentNativeAPI
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void StaticMeshGetOverrideMaterialFn(ulong entityID, int slot, out ulong result);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate uint SceneRaycastAllFn(ref NativeObject.Vector3 origin, ref NativeObject.Vector3 direction, float maxDistance, uint layerMask, IntPtr outEntityIds, IntPtr outPoints, IntPtr outNormals, IntPtr outFractions, uint maxHits);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong SceneSphereCastFn(ref NativeObject.Vector3 origin, float radius, ref NativeObject.Vector3 direction, float maxDistance, uint layerMask, out NativeObject.Vector3 outPoint, out NativeObject.Vector3 outNormal, out float outFraction);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate uint SceneOverlapSphereFn(ref NativeObject.Vector3 center, float radius, uint layerMask, IntPtr outEntityIds, uint maxHits);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate uint SceneOverlapBoxFn(ref NativeObject.Vector3 center, ref NativeObject.Vector3 halfExtents, ref NativeObject.Quaternion rotation, uint layerMask, IntPtr outEntityIds, uint maxHits);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong InstantiatePrefabByHandleFn(ulong prefabHandle, ref NativeObject.Vector3 pos, ref NativeObject.Quaternion rot);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong InstantiatePrefabByPathFn(IntPtr prefabPath, ref NativeObject.Vector3 pos, ref NativeObject.Quaternion rot);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void ActionEntityFn(ulong entityID);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntitySetVec3FloatFn(ulong entityID, ref NativeObject.Vector3 pos, float value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntitySetKeyBoolFn(ulong entityID, IntPtr key, [MarshalAs(UnmanagedType.I1)] bool value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool EntityGetKeyBoolFn(ulong entityID, IntPtr key, [MarshalAs(UnmanagedType.I1)] bool defaultValue);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntitySetKeyIntFn(ulong entityID, IntPtr key, int value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate int EntityGetKeyIntFn(ulong entityID, IntPtr key, int defaultValue);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntitySetKeyFloatFn(ulong entityID, IntPtr key, float value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate float EntityGetKeyFloatFn(ulong entityID, IntPtr key, float defaultValue);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntitySetKeyVec3Fn(ulong entityID, IntPtr key, ref NativeObject.Vector3 value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntityGetKeyVec3Fn(ulong entityID, IntPtr key, ref NativeObject.Vector3 defaultValue, out NativeObject.Vector3 outValue);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntitySetKeyStringFn(ulong entityID, IntPtr key, IntPtr value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntityGetKeyStringFn(ulong entityID, IntPtr key, out IntPtr outValue);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntitySetKeyU64Fn(ulong entityID, IntPtr key, ulong value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong EntityGetKeyU64Fn(ulong entityID, IntPtr key, ulong defaultValue);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate int ManagedBTCallbackFn(ulong callbackKey, float deltaTime, ulong entityId);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void BTSetManagedNodeCallbackFn(ManagedBTCallbackFn callback);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong BTCreateCompositeNodeFn(int kind, IntPtr name, IntPtr childHandles, uint childCount);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong BTCreateDecoratorNodeFn(int kind, IntPtr name, ulong childHandle, float param);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong BTCreateWaitNodeFn(IntPtr name, float duration);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong BTCreateLeafNodeFn(int kind, IntPtr name, ulong callbackKey);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void RagdollAddImpulseFn(ulong entityID, ref NativeObject.Vector3 impulse, int jointIndex);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool RagdollAddImpulseAtPosFn(ulong entityID, ref NativeObject.Vector3 impulse, ref NativeObject.Vector3 worldPos);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void AnimatorSetTriggerFn(ulong entityID, IntPtr name, float bufferSeconds);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void AnimatorResetTriggerFn(ulong entityID, IntPtr name);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate int EntityReturnIntFn(ulong entityID);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntitySetIntFn(ulong entityID, int value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntityPassFloatFn(ulong entityID, float value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool RagdollIsSettledFn(ulong entityID, float speedThreshold, float settledTime);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool EntityBoolQueryFn(ulong entityID);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool PlayMontageFn(ulong entityID, IntPtr pathOrHandle, float blendIn, float blendOut, float playRate, [MarshalAs(UnmanagedType.I1)] bool loop);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void StopMontageFn(ulong entityID, float blendOut);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool GetSocketWorldTransformFn(ulong entityID, IntPtr socketName, out NativeObject.Vector3 outPos, out NativeObject.Quaternion outRot);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntitySetBoolFn(ulong entityID, [MarshalAs(UnmanagedType.I1)] bool value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong EntityReturnU64Fn(ulong entityID);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntitySetU64Fn(ulong entityID, ulong value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntityStrFn(ulong entityID, IntPtr str);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool EntityStrBoolFn(ulong entityID, IntPtr str);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntityVoidFn(ulong entityID);
     }
 }

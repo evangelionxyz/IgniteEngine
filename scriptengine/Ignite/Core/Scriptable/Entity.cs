@@ -67,7 +67,7 @@ public class Entity : IgniteObject
     public T AddComponent<T>() where T : IComponent, new()
     {
         if (HasComponent<T>())
-            return GetComponent<T>();
+            return GetComponent<T>()!;
 
         T component = new() { Entity = this };
         Type componentType = typeof(T);
@@ -87,14 +87,36 @@ public class Entity : IgniteObject
         ComponentInternalCalls.Entity_RemoveComponent(ID, componentType);
     }
 
-    public T GetComponent<T>() where T : IComponent, new()
+    public T? GetComponent<T>() where T : IComponent, new()
     {
         if (!HasComponent<T>())
-            return AddComponent<T>();
+            return default;
 
-        T component = new() { Entity = this };
-        return component;
+        return new T { Entity = this };
     }
+
+    public bool TryGetComponent<T>(out T? component) where T : IComponent, new()
+    {
+        if (!HasComponent<T>())
+        {
+            component = default;
+            return false;
+        }
+
+        component = new T { Entity = this };
+        return true;
+    }
+
+    public T GetOrAddComponent<T>() where T : IComponent, new()
+    {
+        if (HasComponent<T>())
+            return new T { Entity = this };
+
+        return AddComponent<T>();
+    }
+
+    public ulong Delay(float seconds, Action callback) => Timer.After(seconds, callback, ID);
+    public ulong Every(float interval, Action callback, uint maxRepeats = 0) => Timer.Every(interval, callback, maxRepeats, ID);
 
     public string GetName()
     {
@@ -159,6 +181,19 @@ public class Entity : IgniteObject
     public virtual void OnCollisionStay(Collision collision) { }
     public virtual void OnCollisionExit(Collision collision) { }
 
+    public virtual void OnTriggerEnter(Entity other) { }
+    public virtual void OnTriggerStay(Entity other) { }
+    public virtual void OnTriggerExit(Entity other) { }
+
+    public virtual void OnTargetSpotted(Entity target) { }
+    public virtual void OnTargetLost(Entity target) { }
+    public virtual void OnSoundHeard(Vector3 position, float radius, Entity? source) { }
+
+    public virtual void OnAnimNotify(string notifyName) { }
+    public virtual void OnAnimNotifyBegin(string notifyName) { }
+    public virtual void OnAnimNotifyTick(string notifyName, float deltaTime, float normalizedProgress) { }
+    public virtual void OnAnimNotifyEnd(string notifyName) { }
+
     public virtual void OnBodyActivated() { }
     public virtual void OnBodyDeactivated() { }
 
@@ -168,11 +203,31 @@ public class Entity : IgniteObject
     public virtual void OnNetworkDisconnected(uint clientId) { }
     public virtual void OnNetworkInput(uint clientId, float moveX, float moveY, ushort buttons, float yaw, float deltaTime) { }
 
-    // Internal entry-points called by ScriptInstance::InvokeOnCollision*
-    // Named distinctly to avoid overload ambiguity with the public virtual methods.
-    internal void Internal_OnCollisionEnterNative(ulong otherID) => OnCollisionEnter(new Collision(new Entity(otherID)));
-    internal void Internal_OnCollisionStayNative (ulong otherID) => OnCollisionStay (new Collision(new Entity(otherID)));
-    internal void Internal_OnCollisionExitNative (ulong otherID) => OnCollisionExit (new Collision(new Entity(otherID)));
+    // Internal entry-points called by ScriptInstance::InvokeOnCollision* / Trigger* / Perception*
+    internal void Internal_OnCollisionEnterNative(ulong otherID, float px, float py, float pz, float nx, float ny, float nz)
+        => OnCollisionEnter(new Collision(new Entity(otherID), new Vector3(px, py, pz), new Vector3(nx, ny, nz)));
+    internal void Internal_OnCollisionStayNative(ulong otherID, float px, float py, float pz, float nx, float ny, float nz)
+        => OnCollisionStay(new Collision(new Entity(otherID), new Vector3(px, py, pz), new Vector3(nx, ny, nz)));
+    internal void Internal_OnCollisionExitNative(ulong otherID, float px, float py, float pz, float nx, float ny, float nz)
+        => OnCollisionExit(new Collision(new Entity(otherID), new Vector3(px, py, pz), new Vector3(nx, ny, nz)));
+
+    internal void Internal_OnTriggerEnterNative(ulong otherID) => OnTriggerEnter(new Entity(otherID));
+    internal void Internal_OnTriggerStayNative(ulong otherID) => OnTriggerStay(new Entity(otherID));
+    internal void Internal_OnTriggerExitNative(ulong otherID) => OnTriggerExit(new Entity(otherID));
+
+    internal void Internal_OnTargetSpottedNative(ulong targetID) => OnTargetSpotted(new Entity(targetID));
+    internal void Internal_OnTargetLostNative(ulong targetID) => OnTargetLost(new Entity(targetID));
+    internal void Internal_OnSoundHeardNative(float sx, float sy, float sz, float radius, ulong sourceID)
+        => OnSoundHeard(new Vector3(sx, sy, sz), radius, sourceID != 0 ? new Entity(sourceID) : null);
+
+    internal void Internal_OnAnimNotifyNative(ulong nameUtf8Ptr)
+        => OnAnimNotify(Ignite.Core.NativeObject.Utf8ToString((IntPtr)(long)nameUtf8Ptr) ?? string.Empty);
+    internal void Internal_OnAnimNotifyBeginNative(ulong nameUtf8Ptr)
+        => OnAnimNotifyBegin(Ignite.Core.NativeObject.Utf8ToString((IntPtr)(long)nameUtf8Ptr) ?? string.Empty);
+    internal void Internal_OnAnimNotifyTickNative(ulong nameUtf8Ptr, float deltaTime, float normalizedProgress)
+        => OnAnimNotifyTick(Ignite.Core.NativeObject.Utf8ToString((IntPtr)(long)nameUtf8Ptr) ?? string.Empty, deltaTime, normalizedProgress);
+    internal void Internal_OnAnimNotifyEndNative(ulong nameUtf8Ptr)
+        => OnAnimNotifyEnd(Ignite.Core.NativeObject.Utf8ToString((IntPtr)(long)nameUtf8Ptr) ?? string.Empty);
 
     // Internal entry-points called by ScriptInstance::InvokeOnBodyActivated/Deactivated
     // Named distinctly to avoid overload ambiguity with the public virtual methods.

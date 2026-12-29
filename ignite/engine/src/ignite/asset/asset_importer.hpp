@@ -17,6 +17,9 @@ namespace ignite
 {
     struct TextureCreateInfo;
     struct FmodSound;
+    class SoundCue;
+    class InputAction;
+    class InputMappingContext;
     class Environment;
     class Mesh;
     class Skeleton;
@@ -152,6 +155,9 @@ namespace ignite
         static Ref<Texture> ImportTexture(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<Texture> ImportTexture(AssetHandle handle, const AssetMetaData &metadata, const TextureCreateInfo &createInfo, AssetManager *assetManager);
         static Ref<FmodSound> ImportAudio(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
+        static Ref<SoundCue> ImportSoundCue(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
+        static Ref<InputAction> ImportInputAction(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
+        static Ref<InputMappingContext> ImportInputMappingContext(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
         static Ref<TerrainData> ImportTerrain(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager);
 
         static std::string SanitizeAssetName(const std::string &name, const std::string &fallback = "Asset");

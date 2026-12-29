@@ -57,6 +57,10 @@ namespace ignite
         : normalizedTime(other.normalizedTime)
         , name(other.name)
         , action(other.action)
+        , socketOrBoneName(other.socketOrBoneName)
+        , volumeMultiplier(other.volumeMultiplier)
+        , pitchVariance(other.pitchVariance)
+        , surfaceLookup(other.surfaceLookup)
     {
         SetAudioHandle(other.m_AudioHandle);
         SetCallbackAsset(other.m_CallbackAsset);
@@ -69,6 +73,10 @@ namespace ignite
             normalizedTime = other.normalizedTime;
             name = other.name;
             action = other.action;
+            socketOrBoneName = other.socketOrBoneName;
+            volumeMultiplier = other.volumeMultiplier;
+            pitchVariance = other.pitchVariance;
+            surfaceLookup = other.surfaceLookup;
             SetAudioHandle(other.m_AudioHandle);
             SetCallbackAsset(other.m_CallbackAsset);
         }
@@ -79,6 +87,10 @@ namespace ignite
         : normalizedTime(other.normalizedTime)
         , name(std::move(other.name))
         , action(other.action)
+        , socketOrBoneName(std::move(other.socketOrBoneName))
+        , volumeMultiplier(other.volumeMultiplier)
+        , pitchVariance(other.pitchVariance)
+        , surfaceLookup(other.surfaceLookup)
         , m_UUID(other.m_UUID)
         , m_AudioHandle(other.m_AudioHandle)
         , m_CallbackAsset(other.m_CallbackAsset)
@@ -94,6 +106,10 @@ namespace ignite
             normalizedTime = other.normalizedTime;
             name = std::move(other.name);
             action = other.action;
+            socketOrBoneName = std::move(other.socketOrBoneName);
+            volumeMultiplier = other.volumeMultiplier;
+            pitchVariance = other.pitchVariance;
+            surfaceLookup = other.surfaceLookup;
             m_UUID = other.m_UUID;
             m_AudioHandle = other.m_AudioHandle;
             m_CallbackAsset = other.m_CallbackAsset;

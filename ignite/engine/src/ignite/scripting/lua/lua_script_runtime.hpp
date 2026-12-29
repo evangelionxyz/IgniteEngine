@@ -45,6 +45,7 @@ namespace ignite::lua
         void Update(float deltaTime);
         void FixedUpdate(float fixedDeltaTime = 1.0f / 60.0f);
         void InvokeCollision(UUID entityId, UUID otherEntityId, const char *callback, const glm::vec3 &contactPoint, const glm::vec3 &contactNormal);
+        void InvokeAnimNotify(UUID entityId, const char *callback, const std::string &notifyName, float deltaTime = 0.0f, float normalizedProgress = 0.0f, bool hasTickArgs = false);
         void InvokeNetworkEvent(const char *callback, uint32_t clientId, const std::string &clientName);
         void InvokeNetworkInput(UUID entityId, uint32_t clientId, float moveX, float moveY, uint16_t buttons, float yaw, float deltaTime);
 

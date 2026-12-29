@@ -45,6 +45,8 @@ pub enum AssetType {
     RmlDocument,
     RmlStyleSheet,
     CSharpScript,
+    InputAction,
+    InputMappingContext,
 }
 
 impl AssetType {
@@ -89,6 +91,8 @@ impl AssetType {
             AssetType::RmlDocument => "RmlDocument",
             AssetType::RmlStyleSheet => "RmlStyleSheet",
             AssetType::CSharpScript => "CSharpScript",
+            AssetType::InputAction => "InputAction",
+            AssetType::InputMappingContext => "InputMappingContext",
         }
     }
 
@@ -132,6 +136,8 @@ impl AssetType {
             "RmlDocument" => AssetType::RmlDocument,
             "RmlStyleSheet" => AssetType::RmlStyleSheet,
             "CSharpScript" => AssetType::CSharpScript,
+            "InputAction" => AssetType::InputAction,
+            "InputMappingContext" => AssetType::InputMappingContext,
             _ => AssetType::Invalid,
         }
     }

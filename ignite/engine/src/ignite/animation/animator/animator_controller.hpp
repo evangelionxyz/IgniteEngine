@@ -7,6 +7,7 @@
 #include "ignite/asset/asset.hpp"
 
 #include "animator.hpp"
+#include "ignite/animation/skeletal_animation.hpp"
 #include "ignite/math/transform.hpp"
 
 namespace ignite
@@ -57,6 +58,26 @@ namespace ignite
         AssetHandle m_MotionHandle = AssetHandle(0);
     };
 
+    struct IGN_API FiredAnimPointNotify
+    {
+        std::string name;
+        AnimationTimelineEvent::Action action = AnimationTimelineEvent::Action::ScriptCallback;
+        AssetHandle audioHandle = AssetHandle(0);
+        std::string socketOrBoneName;
+        float volumeMultiplier = 1.0f;
+        float pitchVariance = 0.0f;
+        bool surfaceLookup = false;
+    };
+
+    struct IGN_API FiredAnimNotifyStateEvent
+    {
+        enum class Phase : uint8_t { Begin = 0, Tick = 1, End = 2 };
+        Phase phase = Phase::Begin;
+        std::string name;
+        float deltaTime = 0.0f;
+        float normalizedProgress = 0.0f;
+    };
+
     struct IGN_API AnimatorControllerRuntime
     {
         std::string currentStateName;
@@ -72,6 +93,9 @@ namespace ignite
 
         AssetHandle eventSourceAnimation = AssetHandle(0);
         std::vector<uint32_t> triggeredEventIndices;
+        std::vector<FiredAnimPointNotify> firedPointNotifies;
+        std::unordered_map<std::string, ActiveAnimNotifyState> activeNotifyStates;
+        std::vector<FiredAnimNotifyStateEvent> firedNotifyStateEvents;
 
         std::vector<Transform> localPoses;
         std::vector<Transform> globalPoses;

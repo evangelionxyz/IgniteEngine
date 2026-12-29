@@ -17,6 +17,35 @@ namespace ignite
 {
     class Skeleton;
 
+    struct IGN_API AnimNotif
+    {
+        AnimNotif() = default;
+        AnimNotif(float startTime, float endTime)
+            : startTime(startTime), endTime(endTime)
+        { }
+
+        float startTime = -1.0f;
+        float endTime = -1.0f;
+
+        void OnUpdate(float currentTime)
+        {
+            m_InRange = currentTime >= startTime && currentTime <= endTime;
+        }
+
+        [[nodiscard]] bool IsInRange() const { return m_InRange; }
+
+    private:
+        bool m_InRange = false;
+    };
+
+    struct IGN_API ActiveAnimNotifyState
+    {
+        std::string name;
+        float startTime = 0.0f;
+        float endTime = 1.0f;
+        float normalizedProgress = 0.0f;
+    };
+
     struct IGN_API AnimationTimelineEvent
     {
         enum class Action : uint8_t { Audio, ScriptCallback };
@@ -24,6 +53,11 @@ namespace ignite
         float normalizedTime = 0.0f;
         std::string name = "Event";
         Action action = Action::ScriptCallback;
+        // Optional bone/socket attachment & variation for 3D audio notifies
+        std::string socketOrBoneName;
+        float volumeMultiplier = 1.0f;
+        float pitchVariance = 0.0f;
+        bool surfaceLookup = false;
 
         AnimationTimelineEvent();
         ~AnimationTimelineEvent();
@@ -82,6 +116,7 @@ namespace ignite
         bool isPlaying = false;
         std::unordered_map<int, AnimationChannel> channels;
         std::vector<AnimationTimelineEvent> timelineEvents;
+        std::unordered_map<std::string, AnimNotif> notifyStates;
 
         float GetTicksPerSecond() const { return ticksPerSeconds > 0.0f ? ticksPerSeconds : 30.0f; }
         float GetDurationSeconds() const { return duration > 0.0f ? (duration / GetTicksPerSecond()) : 0.0f; }

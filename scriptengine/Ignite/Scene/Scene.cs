@@ -58,4 +58,16 @@ public static class Scene
     {
         CoreInternalCalls.Scene_ToggleGameplayPause();
     }
+
+    public static float Time => CoreInternalCalls.Scene_GetTime();
+
+    public static float TimeScale
+    {
+        get => CoreInternalCalls.Scene_GetTimeScale();
+        set => CoreInternalCalls.Scene_SetTimeScale(value);
+    }
+
+    public static bool IsPlaying => CoreInternalCalls.Scene_IsPlaying();
+    public static bool IsSimulating => CoreInternalCalls.Scene_IsSimulating();
+    public static bool IsPaused => CoreInternalCalls.Scene_IsPaused();
 }

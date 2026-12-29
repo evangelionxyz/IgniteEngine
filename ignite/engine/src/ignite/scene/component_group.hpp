@@ -77,6 +77,10 @@ namespace ignite
         NavMeshComponent,
         NavAgentComponent,
         BehaviorTreeComponent,
-        DecalComponent
+        DecalComponent,
+        VirtualCameraComponent,
+        SpringArmComponent,
+        TimeDilationComponent,
+        GameplayTagComponent
     >; 
 }

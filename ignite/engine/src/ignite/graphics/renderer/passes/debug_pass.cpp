@@ -166,9 +166,16 @@ namespace ignite
             || sceneRenderSettings.showIKTargets
             || sceneRenderSettings.showRagdollColliders
             || sceneRenderSettings.showSkeletons;
+        const bool hasPlayDebugOverlays = m_FramePacket.drawDebug && (
+            sceneRenderSettings.showPhysicsCollider
+            || sceneRenderSettings.showBoundingBox
+            || sceneRenderSettings.showGIProbes);
+        const bool hasCameraDebug = m_FramePacket.drawDebug
+            && (!m_Scene->registry->view<VirtualCameraComponent>().empty()
+                || !m_Scene->registry->view<SpringArmComponent>().empty());
         const bool hasPlayQueuedDebug = !m_Scene->GetDebugLines().empty() || !m_Scene->GetDebugWorldTexts().empty();
 
-        if (!hasAIDebug && !hasPlayQueuedDebug && (!m_FramePacket.drawDebug || isPlaying))
+        if (!hasAIDebug && !hasPlayDebugOverlays && !hasPlayQueuedDebug && !hasCameraDebug && (!m_FramePacket.drawDebug || isPlaying))
             return;
 
         const bool allowEditorDebug = m_FramePacket.drawDebug && !isPlaying;
@@ -228,8 +235,8 @@ namespace ignite
         }
 
         const bool drawSelectedGI = allowEditorDebug && HasSelectedGIEntity();
-        const bool drawWireDebug = allowEditorDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider || anyEditableCollider || sceneRenderSettings.showGIProbes || drawSelectedGI);
-        const bool drawEntityNames = (allowEditorDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
+        const bool drawWireDebug = m_FramePacket.drawDebug && (sceneRenderSettings.showBoundingBox || sceneRenderSettings.showPhysicsCollider || anyEditableCollider || sceneRenderSettings.showGIProbes || drawSelectedGI);
+        const bool drawEntityNames = (m_FramePacket.drawDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames;
         const bool hasQueuedDebug = !m_Scene->GetDebugWorldTexts().empty() || !m_Scene->GetDebugLines().empty()
             || m_DebugRenderer.GetLineCount() > 0 || m_DebugRenderer.GetTextCount() > 0;
 
@@ -239,7 +246,7 @@ namespace ignite
         const bool hasArrowsOrDecals = allowEditorDebug
             && (!m_Scene->registry->view<ArrowComponent>().empty() || !m_Scene->registry->view<DecalComponent>().empty());
 
-        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavMesh || drawCrowdVelocities || hasArrowsOrDecals || hasAIDebug)
+        if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavMesh || drawCrowdVelocities || hasArrowsOrDecals || hasAIDebug || hasCameraDebug)
         {
             m_DebugRenderer2D->Begin(cmd);
         }
@@ -712,7 +719,7 @@ namespace ignite
         }
 
         DebugRenderer passDebug;
-        if (allowEditorDebug && sceneRenderSettings.showPhysicsCollider && m_Scene->IsRunning() && m_Scene->GetPhysics3D())
+        if (m_FramePacket.drawDebug && sceneRenderSettings.showPhysicsCollider && m_Scene->IsRunning() && m_Scene->GetPhysics3D())
         {
             physics::PhysicsDebugDrawSettings physDbg;
             physDbg.drawShapes = true;
@@ -991,7 +998,42 @@ namespace ignite
             }
         }
 
-        if (drawWireDebug || hasQueuedDebug || drawNavMesh || drawCrowdVelocities || hasArrowsOrDecals || hasAIDebug)
+        if (hasCameraDebug)
+        {
+            const glm::vec4 kCamArmColor(0.95f, 0.85f, 0.25f, 0.9f);
+            const glm::vec4 kCamProbeColor(1.0f, 0.55f, 0.2f, 0.9f);
+            const glm::vec4 kCamLockColor(0.35f, 0.95f, 0.85f, 0.9f);
+            for (entt::entity e : m_Scene->registry->view<TransformComponent, VirtualCameraComponent>())
+            {
+                const auto &[tr, vc] = m_Scene->registry->get<TransformComponent, VirtualCameraComponent>(e);
+                if (!vc.active)
+                    continue;
+                glm::vec3 pivot = tr.world.translation;
+                if (vc.followTargetUUID != UUID(0))
+                {
+                    if (Entity follow = SceneManager::GetEntity(m_Scene.get(), vc.followTargetUUID); follow.IsValid() && follow.HasComponent<TransformComponent>())
+                        pivot = follow.GetTransform().world.translation + vc.followOffset;
+                }
+                if (const auto *arm = m_Scene->registry->try_get<SpringArmComponent>(e))
+                {
+                    const glm::vec3 armPivot = pivot + tr.world.rotation * arm->socketOffset;
+                    const glm::vec3 rayDir = tr.world.rotation * glm::vec3(0.0f, 0.0f, 1.0f);
+                    const glm::vec3 endPt = armPivot + rayDir * arm->currentArmLength;
+                    m_DebugRenderer2D->DrawLine(armPivot, endPt, kCamArmColor);
+                    const float r = std::max(0.05f, arm->probeRadius);
+                    m_DebugRenderer2D->DrawLine(endPt - glm::vec3(r, 0.0f, 0.0f), endPt + glm::vec3(r, 0.0f, 0.0f), kCamProbeColor);
+                    m_DebugRenderer2D->DrawLine(endPt - glm::vec3(0.0f, r, 0.0f), endPt + glm::vec3(0.0f, r, 0.0f), kCamProbeColor);
+                    m_DebugRenderer2D->DrawLine(endPt - glm::vec3(0.0f, 0.0f, r), endPt + glm::vec3(0.0f, 0.0f, r), kCamProbeColor);
+                }
+                if (vc.lookAtTargetUUID != UUID(0))
+                {
+                    if (Entity look = SceneManager::GetEntity(m_Scene.get(), vc.lookAtTargetUUID); look.IsValid() && look.HasComponent<TransformComponent>())
+                        m_DebugRenderer2D->DrawLine(pivot, look.GetTransform().world.translation + glm::vec3(0.0f, 1.2f, 0.0f), kCamLockColor);
+                }
+            }
+        }
+
+        if (drawWireDebug || hasQueuedDebug || drawNavMesh || drawCrowdVelocities || hasArrowsOrDecals || hasAIDebug || hasCameraDebug)
         {
             m_DebugRenderer2D->Flush(framebuffer, frameContext->cameraBuffer, true);
             m_DebugRenderer2D->End();
@@ -1126,7 +1168,7 @@ namespace ignite
 
         const bool isPlayMode = m_FramePacket.isGameCamera || m_Scene->IsPlaying();
         const bool allowEditorDebug = m_FramePacket.drawDebug && !isPlayMode;
-        const bool drawEntityNames = !m_FramePacket.isGameCamera && ((allowEditorDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames);
+        const bool drawEntityNames = !m_FramePacket.isGameCamera && ((m_FramePacket.drawDebug && sceneRenderSettings.showEntityNames) || m_Scene->showDebugEntityNames);
         const bool drawBTLabels = !m_FramePacket.isGameCamera && sceneRenderSettings.showBTLabels;
         const bool drawGizmoOverlay = allowEditorDebug && m_GizmoOverlayInfo.active;
 

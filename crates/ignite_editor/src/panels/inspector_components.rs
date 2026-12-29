@@ -36,6 +36,10 @@ pub const ALL_INSPECTABLE_COMPONENTS: &[(&str, &str, i32)] = &[
     ("IrradianceVolume", "Irradiance Volume", 37),
     ("ReflectionProbe", "Reflection Probe", 38),
     ("Decal", "Decal", 45),
+    ("VirtualCamera", "Virtual Camera", 46),
+    ("SpringArm", "Spring Arm", 47),
+    ("TimeDilation", "Time Dilation", 48),
+    ("GameplayTag", "Gameplay Tag", 49),
     ("Animator2D", "Animator 2D", 26),
     ("PlaneCollider", "Plane Collider", 18),
     ("MeshCollider", "Mesh Collider", 22),
@@ -1634,6 +1638,7 @@ pub fn render_extended_component_body(
                 .flex_col()
                 .gap_1()
                 .child(sw("enabled", "Enabled"))
+                .child(sw("autoUpdatePerception", "Auto Perception"))
                 .child(text_row(
                     text_inputs,
                     format!("{uuid}-{cid}-treeName"),
@@ -1686,6 +1691,134 @@ pub fn render_extended_component_body(
                         ),
                 )
                 .child(flt("tickInterval", "Tick Interval", 0.05, 0.0, 10.0))
+                .child(flt("sightRange", "Sight Range", 0.5, 0.0, 200.0))
+                .child(flt("sightHalfAngleDeg", "Sight Half Angle", 1.0, 1.0, 180.0))
+                .child(flt("eyeHeight", "Eye Height", 0.05, 0.0, 10.0))
+                .child(flt("targetHeightOffset", "Target Height Offset", 0.05, 0.0, 10.0))
+                .child(flt("hearingRange", "Hearing Range", 0.5, 0.0, 200.0))
+                .child(flt("alertDecaySeconds", "Alert Decay (s)", 0.2, 0.1, 60.0))
+                .child(flt("soundDecaySeconds", "Sound Decay (s)", 0.2, 0.1, 60.0))
+                .into_any_element()
+        }
+        "VirtualCamera" => {
+            let mode = j.get("mode").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
+            let curve = j.get("blendCurve").and_then(|v| v.as_i64()).unwrap_or(1) as usize;
+            let follow_id = j.get("followTargetUUID").and_then(|v| v.as_u64()).unwrap_or(0);
+            let look_id = j.get("lookAtTargetUUID").and_then(|v| v.as_u64()).unwrap_or(0);
+            let sf_mode = set_field.clone();
+            let sf_curve = set_field.clone();
+            let sf_follow = set_field.clone();
+            let sf_look = set_field.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(sw("active", "Active"))
+                .child(int_r("priority", "Priority", 1, -1000, 1000))
+                .child(enum_row(
+                    format!("{uuid}-vcam-mode"),
+                    "Mode",
+                    &["Orbit", "FP", "LockOn", "Fixed", "Rail"],
+                    mode,
+                    move |idx, cx| {
+                        sf_mode(serde_json::json!({ "mode": idx as i32 }), cx);
+                    },
+                ))
+                .child(flt("fov", "FOV", 1.0, 10.0, 150.0))
+                .child(flt("dynamicFovOffset", "FOV Offset", 0.5, -45.0, 45.0))
+                .child(flt("nearClip", "Near Clip", 0.05, 0.01, 50.0))
+                .child(flt("farClip", "Far Clip", 10.0, 1.0, 100000.0))
+                .child(flt("blendDuration", "Blend (s)", 0.05, 0.0, 10.0))
+                .child(enum_row(
+                    format!("{uuid}-vcam-curve"),
+                    "Blend Curve",
+                    &["Linear", "EaseIO", "CubicOut", "Smooth"],
+                    curve,
+                    move |idx, cx| {
+                        sf_curve(serde_json::json!({ "blendCurve": idx as i32 }), cx);
+                    },
+                ))
+                .child(entity_picker_row(
+                    format!("{uuid}-vcam-follow"),
+                    "Follow",
+                    follow_id,
+                    Some(uuid),
+                    hierarchy,
+                    move |next_id, cx| {
+                        sf_follow(serde_json::json!({ "followTargetUUID": next_id }), cx);
+                    },
+                ))
+                .child(entity_picker_row(
+                    format!("{uuid}-vcam-look"),
+                    "Look At",
+                    look_id,
+                    Some(uuid),
+                    hierarchy,
+                    move |next_id, cx| {
+                        sf_look(serde_json::json!({ "lookAtTargetUUID": next_id }), cx);
+                    },
+                ))
+                .child(v3("followOffset", "Follow Offset", 0.1))
+                .child(flt("damping", "Damping", 0.5, 0.0, 100.0))
+                .child(flt("yaw", "Yaw", 1.0, -3600.0, 3600.0))
+                .child(flt("pitch", "Pitch", 1.0, -89.0, 89.0))
+                .into_any_element()
+        }
+        "SpringArm" => {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(flt("targetArmLength", "Target Length", 0.1, 0.1, 50.0))
+                .child(flt("probeRadius", "Probe Radius", 0.02, 0.02, 2.0))
+                .child(flt("pullInSpeed", "Pull-In Speed", 1.0, 0.1, 100.0))
+                .child(flt("easeOutSpeed", "Ease-Out Speed", 0.5, 0.1, 100.0))
+                .child(flt("minDitherDistance", "Dither Dist", 0.1, 0.0, 10.0))
+                .child(v3("socketOffset", "Socket Offset", 0.05))
+                .into_any_element()
+        }
+        "TimeDilation" => {
+            let grp = j.get("group").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
+            let sf_grp = set_field.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(flt("localTimeScale", "Time Scale", 0.05, 0.0, 4.0))
+                .child(enum_row(
+                    format!("{uuid}-td-group"),
+                    "Time Group",
+                    &["Default", "Player", "Enemy", "VFX", "UI", "Camera"],
+                    grp,
+                    move |idx, cx| {
+                        sf_grp(serde_json::json!({ "group": idx as i32 }), cx);
+                    },
+                ))
+                .into_any_element()
+        }
+        "GameplayTag" => {
+            let csv = j
+                .get("tagsCsv")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let sf_tags = set_field.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(text_row(
+                    text_inputs,
+                    format!("{uuid}-gtag-csv"),
+                    "Tags (CSV)",
+                    &csv,
+                    "State.Grounded,Faction.Player",
+                    window,
+                    cx,
+                    move |next, cx| {
+                        sf_tags(serde_json::json!({ "tagsCsv": next }), cx);
+                    },
+                ))
                 .into_any_element()
         }
         _ => return None,
