@@ -139,6 +139,58 @@ public static class CoreNativeAPI
         public IntPtr Scene_GetEffectiveDeltaTime;
         public IntPtr Scene_IsHitStopActive;
         public IntPtr Scene_TriggerHitStop;
+
+        // M3 RmlUI DataModel, Element Helpers, Spatial Nav & WorldToScreenEx
+        public IntPtr UI_CreateDataModel;
+        public IntPtr UI_RemoveDataModel;
+        public IntPtr UI_SetDataModelString;
+        public IntPtr UI_SetDataModelInt;
+        public IntPtr UI_SetDataModelFloat;
+        public IntPtr UI_SetDataModelBool;
+        public IntPtr UI_SetDataModelStringList;
+        public IntPtr UI_BindDataModelEvent;
+        public IntPtr UI_DrainDataModelEvents;
+        public IntPtr UI_SetElementText;
+        public IntPtr UI_SetElementStyle;
+        public IntPtr UI_SetElementClass;
+        public IntPtr UI_SetElementAttribute;
+        public IntPtr UI_IsTextInputFocused;
+        public IntPtr UI_ToggleDebugger;
+        public IntPtr UI_SetDebuggerVisible;
+        public IntPtr UI_ProcessGamepadNav;
+        public IntPtr Camera_WorldToScreenEx;
+
+        // M4 AudioMixer, DecalPool & Effekseer VFX
+        public IntPtr AudioMixer_SetBusVolume;
+        public IntPtr AudioMixer_GetBusVolume;
+        public IntPtr AudioMixer_SetBusLowPass;
+        public IntPtr AudioMixer_TransitionToSnapshot;
+        public IntPtr AudioMixer_GetActiveSnapshot;
+        public IntPtr Decal_Spawn;
+        public IntPtr Vfx_PlayAtPosition;
+        public IntPtr Vfx_StopHandle;
+
+        // M5 SaveGame, PersistentGameStore & Async Scene Loading (18 slots)
+        public IntPtr SaveGame_SaveSlot;
+        public IntPtr SaveGame_LoadSlot;
+        public IntPtr SaveGame_DeleteSlot;
+        public IntPtr SaveGame_SlotExists;
+        public IntPtr SaveGame_ListSlotsJson;
+        public IntPtr SaveGame_GetSlotMetaJson;
+
+        public IntPtr GameStore_SetString;
+        public IntPtr GameStore_GetString;
+        public IntPtr GameStore_SetInt;
+        public IntPtr GameStore_GetInt;
+        public IntPtr GameStore_SetFloat;
+        public IntPtr GameStore_GetFloat;
+        public IntPtr GameStore_SetBool;
+        public IntPtr GameStore_GetBool;
+        public IntPtr GameStore_Clear;
+
+        public IntPtr Scene_LoadAsync;
+        public IntPtr Scene_GetTransitionProgress;
+        public IntPtr Scene_GetTransitionStage;
     }
 
     public struct Funcs
@@ -472,5 +524,97 @@ public static class CoreNativeAPI
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void SceneTriggerHitStopFn(float durationSec, float scale, uint groupMask, IntPtr entityIds, uint entityCount);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void UICreateOrBindFn(IntPtr a);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void UIModelKeyStrFn(IntPtr model, IntPtr key, IntPtr value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void UIModelKeyIntFn(IntPtr model, IntPtr key, long value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void UIModelKeyDoubleFn(IntPtr model, IntPtr key, double value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void UIModelKeyBoolFn(IntPtr model, IntPtr key, [MarshalAs(UnmanagedType.I1)] bool value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void UIModelKeyStrListFn(IntPtr model, IntPtr key, IntPtr items, uint count);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void UITwoStrFn(IntPtr a, IntPtr b);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate uint UIDrainEventsFn(IntPtr outModels, IntPtr outEvents, IntPtr outArgsCsv, uint maxCount);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool UITwoStrBoolRetFn(IntPtr a, IntPtr b);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool UIThreeStrBoolRetFn(IntPtr a, IntPtr b, IntPtr c);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool UITwoStrBoolArgBoolRetFn(IntPtr a, IntPtr b, [MarshalAs(UnmanagedType.I1)] bool c);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool UIIntBoolRetFn(int value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool CameraWorldToScreenExFn(
+            ref NativeObject.Vector3 worldPos,
+            out NativeObject.Vector2 outDp,
+            out float outDepth,
+            [MarshalAs(UnmanagedType.I1)] out bool outBehind,
+            [MarshalAs(UnmanagedType.I1)] out bool outOnScreen,
+            out NativeObject.Vector2 outClampedDp,
+            out float outEdgeAngleRad,
+            out float outDistance);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void AudioStrFloatFn(IntPtr name, float value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate float AudioStrRetFloatFn(IntPtr name);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool AudioStrFloatRetBoolFn(IntPtr name, float value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void AudioOutStrFn(out IntPtr outStr);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate ulong DecalSpawnFn(ref NativeObject.Vector3 pos, ref NativeObject.Vector3 normal, ref NativeObject.Vector3 extents, ulong albedoTex, ref NativeObject.Vector4 tint, float lifetime, float fadeOut);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate int VfxPlayAtPosFn(IntPtr path, ref NativeObject.Vector3 pos, ref NativeObject.Vector3 rotEuler, float scale, float speed);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void VfxStopHandleFn(int handle);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool SaveGameSaveSlotFn(IntPtr slotId, IntPtr label, IntPtr customJson, [MarshalAs(UnmanagedType.I1)] bool compress);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool SaveGameLoadSlotFn(IntPtr slotId, out IntPtr outCustomJson);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool StrRetBoolFn(IntPtr s);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void StrOutStrFn(IntPtr s, out IntPtr outStr);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void TwoStrOutStrFn(IntPtr a, IntPtr b, out IntPtr outStr);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void TwoStrVoidFn(IntPtr a, IntPtr b);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void StrI64Fn(IntPtr k, long v);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate long StrI64RetI64Fn(IntPtr k, long def);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void StrDoubleFn(IntPtr k, double v);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate double StrDoubleRetDoubleFn(IntPtr k, double def);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void StrBoolFn(IntPtr k, [MarshalAs(UnmanagedType.I1)] bool v);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool StrBoolRetBoolFn(IntPtr k, [MarshalAs(UnmanagedType.I1)] bool def);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool SceneLoadAsyncFn(ulong sceneHandle, IntPtr loadingDocPath, float fadeOut, float fadeIn, float minDisplay);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate float RetFloatFn();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate int RetIntFn();
     }
 }

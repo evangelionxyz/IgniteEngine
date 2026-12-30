@@ -27,6 +27,7 @@ namespace ignite
         bool includeScripts = true;                 // Scripts/ directory (Lua + C#)
         bool includeBaked = true;                   // Baked/ directory (GI bakes)
         bool includeScriptBinaries = false;         // Project Bin/ directory (compiled C# assemblies)
+        bool stripDevFiles = true;                  // Omit .meta, .csproj, .slnx, .pdb, .luarc.json, .vscode, .zed, .ignite, obj, build
         int compressionLevel = 6;                   // zlib level 1..9
         std::vector<std::pair<std::string, std::filesystem::path>> extraDirectories; // virtualRoot -> diskPath
     };

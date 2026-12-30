@@ -10,7 +10,7 @@
 
 namespace ignite
 {
-    struct FmodDsp
+    struct IGN_API FmodDsp
     {
         FmodDsp(): m_Dsp(nullptr) {}
 
@@ -24,13 +24,13 @@ namespace ignite
         FMOD::DSP* m_Dsp;
     };
 
-    struct FmodDelay : public FmodDsp
+    struct IGN_API FmodDelay : public FmodDsp
     {
         FmodDelay();
         static Ref<FmodDelay> Create();
     };
         
-    struct FmodReverb : FmodDsp
+    struct IGN_API FmodReverb : FmodDsp
     {
         FmodReverb();
 
@@ -99,7 +99,7 @@ namespace ignite
         static Ref<FmodReverb> Create();
     };
 
-    struct FmodDistortion : FmodDsp
+    struct IGN_API FmodDistortion : FmodDsp
     {
         FmodDistortion();
 
@@ -111,7 +111,7 @@ namespace ignite
         static Ref<FmodDistortion> Create();
     };
 
-    struct FmodChorus : FmodDsp
+    struct IGN_API FmodChorus : FmodDsp
     {
         FmodChorus();
 
@@ -136,7 +136,7 @@ namespace ignite
         static Ref<FmodChorus> Create();
     };
 
-    struct FmodCompressor : FmodDsp
+    struct IGN_API FmodCompressor : FmodDsp
     {
         FmodCompressor();
 
@@ -177,6 +177,21 @@ namespace ignite
         [[nodiscard]] bool IsSidechainLinked() const;
         
         static Ref<FmodCompressor> Create();
+    };
+
+    struct IGN_API FmodLowPass : FmodDsp
+    {
+        FmodLowPass();
+
+        /// @param hertz Cutoff frequency in Hz [10, 22000], default 22000
+        void SetCutoff(float hertz) const;
+        [[nodiscard]] float GetCutoff() const;
+
+        /// @param resonance Resonance Q factor [1.0, 10.0], default 1.0
+        void SetResonance(float resonance) const;
+        [[nodiscard]] float GetResonance() const;
+
+        static Ref<FmodLowPass> Create();
     };
 }
 

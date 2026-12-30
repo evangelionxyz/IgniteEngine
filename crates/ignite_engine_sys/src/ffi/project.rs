@@ -46,6 +46,72 @@ impl Default for IgniteAsyncProjectOpStatus {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct IgniteExportConfig {
+    pub target_platform: i32,
+    pub configuration: i32,
+    pub pack_assets: u8,
+    pub include_dedicated_server: u8,
+    pub include_pdbs: u8,
+    pub build_script_assembly: u8,
+    pub overwrite_existing: u8,
+    pub _pad: [u8; 3],
+    pub output_dir: [c_char; 512],
+    pub executable_name: [c_char; 128],
+}
+
+impl Default for IgniteExportConfig {
+    fn default() -> Self {
+        Self {
+            target_platform: 0,
+            configuration: 1,
+            pack_assets: 1,
+            include_dedicated_server: 0,
+            include_pdbs: 0,
+            build_script_assembly: 1,
+            overwrite_existing: 1,
+            _pad: [0; 3],
+            output_dir: [0; 512],
+            executable_name: [0; 128],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct IgniteExportProgress {
+    pub state: i32,
+    pub progress: f32,
+    pub revision: u64,
+    pub files_copied: u64,
+    pub total_bytes_copied: u64,
+    pub broken_reference_count: u32,
+    pub _pad: u32,
+    pub status: [c_char; 256],
+    pub error: [c_char; 256],
+    pub output_executable: [c_char; 512],
+    pub output_pack_path: [c_char; 512],
+}
+
+impl Default for IgniteExportProgress {
+    fn default() -> Self {
+        Self {
+            state: 0,
+            progress: 0.0,
+            revision: 0,
+            files_copied: 0,
+            total_bytes_copied: 0,
+            broken_reference_count: 0,
+            _pad: 0,
+            status: [0; 256],
+            error: [0; 256],
+            output_executable: [0; 512],
+            output_pack_path: [0; 512],
+        }
+    }
+}
+
 unsafe extern "C" {
     /// Creates a project with the supplied name under the supplied parent directory.
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
@@ -130,4 +196,16 @@ unsafe extern "C" {
 
     /// Invalidates the Lua field cache and reloads the matching `lua::Script` asset in place.
     pub fn Ignite_Script_ReloadLuaFile(file_path: *const c_char) -> bool;
+
+    /// Starts an asynchronous standalone game export using `GamePackager::PackageProject`.
+    pub fn Ignite_Export_Start(config: *const IgniteExportConfig) -> bool;
+
+    /// Polls progress of the active or most recent standalone export job.
+    pub fn Ignite_Export_PollProgress(out_progress: *mut IgniteExportProgress) -> bool;
+
+    /// Returns the accumulated log text from the active or most recent export job.
+    pub fn Ignite_Export_GetLog() -> *const c_char;
+
+    /// Requests cooperative cancellation of the active export job.
+    pub fn Ignite_Export_Cancel();
 }

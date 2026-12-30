@@ -1402,6 +1402,8 @@ namespace ignite
                     sr.AddKeyValue("AngleFadeThreshold", comp.angleFadeThreshold);
                     sr.AddKeyValue("SortPriority", comp.sortPriority);
                     sr.AddKeyValue("Visible", comp.visible);
+                    sr.AddKeyValue("Lifetime", comp.lifetime);
+                    sr.AddKeyValue("FadeOutDuration", comp.fadeOutDuration);
                 }
                 sr.EndMap();
             }
@@ -1471,6 +1473,92 @@ namespace ignite
                         csv += comp.tags[i];
                     }
                     sr.AddKeyValue("TagsCsv", csv);
+                }
+                sr.EndMap();
+            }
+
+            if (entity.HasComponent<VfxEffectComponent>())
+            {
+                const auto &comp = entity.GetComponent<VfxEffectComponent>();
+                sr.BeginMap("VfxEffect");
+                {
+                    sr.AddKeyValue("EffectHandle", static_cast<uint64_t>(comp.effectHandle));
+                    sr.AddKeyValue("PlayOnStart", comp.playOnStart);
+                    sr.AddKeyValue("Loop", comp.loop);
+                    sr.AddKeyValue("Speed", comp.speed);
+                    sr.AddKeyValue("Scale", comp.scale);
+                    sr.AddKeyValue("Tint", comp.tint);
+                    sr.AddKeyValue("DynamicInput", comp.dynamicInput);
+                    sr.AddKeyValue("AutoDestroy", comp.autoDestroy);
+                }
+                sr.EndMap();
+            }
+
+            if (entity.HasComponent<TrailRendererComponent>())
+            {
+                const auto &comp = entity.GetComponent<TrailRendererComponent>();
+                sr.BeginMap("TrailRenderer");
+                {
+                    sr.AddKeyValue("Emitting", comp.emitting);
+                    sr.AddKeyValue("Lifetime", comp.lifetime);
+                    sr.AddKeyValue("MinVertexDistance", comp.minVertexDistance);
+                    sr.AddKeyValue("StartWidth", comp.startWidth);
+                    sr.AddKeyValue("EndWidth", comp.endWidth);
+                    sr.AddKeyValue("StartColor", comp.startColor);
+                    sr.AddKeyValue("EndColor", comp.endColor);
+                    sr.AddKeyValue("TextureHandle", static_cast<uint64_t>(comp.textureHandle));
+                    sr.AddKeyValue("SocketName", comp.socketName);
+                    sr.AddKeyValue("Offset", comp.offset);
+                    sr.AddKeyValue("MaxPoints", comp.maxPoints);
+                    sr.AddKeyValue("Additive", comp.additive);
+                }
+                sr.EndMap();
+            }
+
+            if (entity.HasComponent<AudioReverbZoneComponent>())
+            {
+                const auto &comp = entity.GetComponent<AudioReverbZoneComponent>();
+                sr.BeginMap("AudioReverbZone");
+                {
+                    sr.AddKeyValue("Enabled", comp.enabled);
+                    sr.AddKeyValue("MinDistance", comp.minDistance);
+                    sr.AddKeyValue("MaxDistance", comp.maxDistance);
+                    sr.AddKeyValue("DecayTime", comp.decayTime);
+                    sr.AddKeyValue("EarlyDelay", comp.earlyDelay);
+                    sr.AddKeyValue("LateDelay", comp.lateDelay);
+                    sr.AddKeyValue("HighCut", comp.highCut);
+                    sr.AddKeyValue("Diffusion", comp.diffusion);
+                    sr.AddKeyValue("Density", comp.density);
+                    sr.AddKeyValue("WetLevel", comp.wetLevel);
+                    sr.AddKeyValue("DryLevel", comp.dryLevel);
+                    sr.AddKeyValue("Priority", comp.priority);
+                }
+                sr.EndMap();
+            }
+
+            if (entity.HasComponent<SaveableEntityComponent>())
+            {
+                const auto &comp = entity.GetComponent<SaveableEntityComponent>();
+                sr.BeginMap("SaveableEntity");
+                {
+                    sr.AddKeyValue("SaveKey", comp.saveKey);
+                    sr.AddKeyValue("SaveTransform", comp.saveTransform);
+                    sr.AddKeyValue("SaveVisibility", comp.saveVisibility);
+                    sr.AddKeyValue("SaveTags", comp.saveTags);
+                    sr.AddKeyValue("CustomStateJson", comp.customStateJson);
+                }
+                sr.EndMap();
+            }
+
+            if (entity.HasComponent<StreamingVolumeComponent>())
+            {
+                const auto &comp = entity.GetComponent<StreamingVolumeComponent>();
+                sr.BeginMap("StreamingVolume");
+                {
+                    sr.AddKeyValue("TargetCellId", static_cast<uint64_t>(comp.targetCellId));
+                    sr.AddKeyValue("LoadOnEnter", comp.loadOnEnter);
+                    sr.AddKeyValue("UnloadOnExit", comp.unloadOnExit);
+                    sr.AddKeyValue("TriggerRadius", comp.triggerRadius);
                 }
                 sr.EndMap();
             }
@@ -2501,6 +2589,8 @@ namespace ignite
             if (auto n = node["AngleFadeThreshold"]) comp.angleFadeThreshold = n.as<float>();
             if (auto n = node["SortPriority"]) comp.sortPriority = n.as<int32_t>();
             if (auto n = node["Visible"]) comp.visible = n.as<bool>();
+            if (auto n = node["Lifetime"]) comp.lifetime = n.as<float>();
+            if (auto n = node["FadeOutDuration"]) comp.fadeOutDuration = n.as<float>();
         }
 
         if (JsonNode node = entityNode["VirtualCamera"])
@@ -2560,6 +2650,72 @@ namespace ignite
                     start = comma + 1;
                 }
             }
+        }
+
+        if (JsonNode node = entityNode["VfxEffect"])
+        {
+            auto &comp = desEntity.AddComponent<VfxEffectComponent>();
+            if (auto n = node["EffectHandle"]) comp.effectHandle = AssetHandle(n.as<uint64_t>());
+            if (auto n = node["PlayOnStart"]) comp.playOnStart = n.as<bool>();
+            if (auto n = node["Loop"]) comp.loop = n.as<bool>();
+            if (auto n = node["Speed"]) comp.speed = n.as<float>();
+            if (auto n = node["Scale"]) comp.scale = n.as<float>();
+            if (auto n = node["Tint"]) comp.tint = n.as<glm::vec4>();
+            if (auto n = node["DynamicInput"]) comp.dynamicInput = n.as<glm::vec4>();
+            if (auto n = node["AutoDestroy"]) comp.autoDestroy = n.as<bool>();
+        }
+
+        if (JsonNode node = entityNode["TrailRenderer"])
+        {
+            auto &comp = desEntity.AddComponent<TrailRendererComponent>();
+            if (auto n = node["Emitting"]) comp.emitting = n.as<bool>();
+            if (auto n = node["Lifetime"]) comp.lifetime = n.as<float>();
+            if (auto n = node["MinVertexDistance"]) comp.minVertexDistance = n.as<float>();
+            if (auto n = node["StartWidth"]) comp.startWidth = n.as<float>();
+            if (auto n = node["EndWidth"]) comp.endWidth = n.as<float>();
+            if (auto n = node["StartColor"]) comp.startColor = n.as<glm::vec4>();
+            if (auto n = node["EndColor"]) comp.endColor = n.as<glm::vec4>();
+            if (auto n = node["TextureHandle"]) comp.textureHandle = AssetHandle(n.as<uint64_t>());
+            if (auto n = node["SocketName"]) comp.socketName = n.as<std::string>();
+            if (auto n = node["Offset"]) comp.offset = n.as<glm::vec3>();
+            if (auto n = node["MaxPoints"]) comp.maxPoints = n.as<uint32_t>();
+            if (auto n = node["Additive"]) comp.additive = n.as<bool>();
+        }
+
+        if (JsonNode node = entityNode["AudioReverbZone"])
+        {
+            auto &comp = desEntity.AddComponent<AudioReverbZoneComponent>();
+            if (auto n = node["Enabled"]) comp.enabled = n.as<bool>();
+            if (auto n = node["MinDistance"]) comp.minDistance = n.as<float>();
+            if (auto n = node["MaxDistance"]) comp.maxDistance = n.as<float>();
+            if (auto n = node["DecayTime"]) comp.decayTime = n.as<float>();
+            if (auto n = node["EarlyDelay"]) comp.earlyDelay = n.as<float>();
+            if (auto n = node["LateDelay"]) comp.lateDelay = n.as<float>();
+            if (auto n = node["HighCut"]) comp.highCut = n.as<float>();
+            if (auto n = node["Diffusion"]) comp.diffusion = n.as<float>();
+            if (auto n = node["Density"]) comp.density = n.as<float>();
+            if (auto n = node["WetLevel"]) comp.wetLevel = n.as<float>();
+            if (auto n = node["DryLevel"]) comp.dryLevel = n.as<float>();
+            if (auto n = node["Priority"]) comp.priority = n.as<int32_t>();
+        }
+
+        if (JsonNode node = entityNode["SaveableEntity"])
+        {
+            auto &comp = desEntity.AddComponent<SaveableEntityComponent>();
+            if (auto n = node["SaveKey"]) comp.saveKey = n.as<std::string>();
+            if (auto n = node["SaveTransform"]) comp.saveTransform = n.as<bool>();
+            if (auto n = node["SaveVisibility"]) comp.saveVisibility = n.as<bool>();
+            if (auto n = node["SaveTags"]) comp.saveTags = n.as<bool>();
+            if (auto n = node["CustomStateJson"]) comp.customStateJson = n.as<std::string>();
+        }
+
+        if (JsonNode node = entityNode["StreamingVolume"])
+        {
+            auto &comp = desEntity.AddComponent<StreamingVolumeComponent>();
+            if (auto n = node["TargetCellId"]) comp.targetCellId = UUID(n.as<uint64_t>());
+            if (auto n = node["LoadOnEnter"]) comp.loadOnEnter = n.as<bool>();
+            if (auto n = node["UnloadOnExit"]) comp.unloadOnExit = n.as<bool>();
+            if (auto n = node["TriggerRadius"]) comp.triggerRadius = n.as<float>();
         }
 
         // Vehicle Component

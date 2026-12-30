@@ -120,6 +120,7 @@ namespace ignite
         Scene *scene = nullptr;
         int timerPumpMethodId = 0;
         int enhancedInputPumpMethodId = 0;
+        int uiDataModelPumpMethodId = 0;
 
         std::recursive_mutex loadMutex;
         std::thread::id mainThreadId = std::this_thread::get_id();
@@ -301,6 +302,7 @@ namespace ignite
 
         scriptEngineData->timerPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.Timer", "Internal_Pump");
         scriptEngineData->enhancedInputPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.EnhancedInput", "Internal_Pump");
+        scriptEngineData->uiDataModelPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.UIDataModel", "Internal_Pump");
 
 #ifndef IGN_PLATFORM_ANDROID
         // Create App Assembly File-watcher
@@ -382,6 +384,7 @@ namespace ignite
 
         scriptEngineData->timerPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.Timer", "Internal_Pump");
         scriptEngineData->enhancedInputPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.EnhancedInput", "Internal_Pump");
+        scriptEngineData->uiDataModelPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.UIDataModel", "Internal_Pump");
 
         // Reload app assembly (MochiSharp handles unloading through collectible context)
         EnsureAppAssembly();
@@ -577,8 +580,19 @@ namespace ignite
             return;
         if (scriptEngineData->enhancedInputPumpMethodId == 0)
             scriptEngineData->enhancedInputPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.EnhancedInput", "Internal_Pump");
+        scriptEngineData->uiDataModelPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.UIDataModel", "Internal_Pump");
         if (scriptEngineData->enhancedInputPumpMethodId != 0)
             scriptEngineData->scriptHost->Invoke(scriptEngineData->enhancedInputPumpMethodId, nullptr, 0, nullptr);
+    }
+
+    void ScriptEngine::PumpUIDataModelEvents()
+    {
+        if (!scriptEngineData || !scriptEngineData->scriptHost || !scriptEngineData->scene)
+            return;
+        if (scriptEngineData->uiDataModelPumpMethodId == 0)
+            scriptEngineData->uiDataModelPumpMethodId = scriptEngineData->scriptHost->BindStaticMethod("Ignite.UIDataModel", "Internal_Pump");
+        if (scriptEngineData->uiDataModelPumpMethodId != 0)
+            scriptEngineData->scriptHost->Invoke(scriptEngineData->uiDataModelPumpMethodId, nullptr, 0, nullptr);
     }
 
     void ScriptEngine::ClearSceneContext()
@@ -887,6 +901,24 @@ namespace ignite
         };
 
         auto modulePath = scriptEngineData->project->GetScriptModulePath();
+        if (scriptEngineData->project->IsRuntimeMode())
+        {
+            std::error_code ec;
+            if (!std::filesystem::exists(modulePath, ec))
+            {
+                const std::filesystem::path flatFallback = scriptEngineData->project->GetScriptBinDirectory() / modulePath.filename();
+                if (std::filesystem::exists(flatFallback, ec))
+                    modulePath = flatFallback;
+            }
+            if (std::filesystem::exists(modulePath, ec))
+            {
+                scriptEngineData->appAssemblyLoaded = LoadAppAssembly(modulePath);
+                return scriptEngineData->appAssemblyLoaded ? FileStatus::Success : FileStatus::Failure;
+            }
+            LOG_WARN("[Script Engine] Runtime mode: prebuilt app assembly not found at '{}' (skipping dotnet build).", modulePath.generic_string());
+            return FileStatus::Failure;
+        }
+
         const bool depsUpToDate = scriptEngineData->project->IsCoreDependenciesUpToDate();
         bool scriptsModifiedAfterDll = false;
         if (std::filesystem::exists(modulePath))

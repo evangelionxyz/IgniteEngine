@@ -74,6 +74,29 @@ namespace ignite
         static bool GetDataModelVariant(const std::string &modelName, const std::string &key, Rml::Variant &outValue);
         static void SetDataModelEventCallback(const std::string &modelName, const std::string &eventName, std::function<void(const std::vector<std::string> &)> callback);
 
+        // Managed (C#) UI DataModel event queue & element manipulation
+        struct ManagedDataModelEvent
+        {
+            std::string modelName;
+            std::string eventName;
+            std::string argsCsv;
+        };
+        static void BindManagedDataModelEvent(const std::string &modelName, const std::string &eventName);
+        static uint32_t DrainManagedDataModelEvents(ManagedDataModelEvent *outEvents, uint32_t maxCount);
+        static bool SetElementText(const std::string &elementId, const std::string &text);
+        static bool SetElementStyle(const std::string &elementId, const std::string &property, const std::string &value);
+        static bool SetElementClass(const std::string &elementId, const std::string &className, bool active);
+        static bool SetElementAttribute(const std::string &elementId, const std::string &attr, const std::string &value);
+        static bool FocusElement(const std::string &elementId);
+        static bool ClickElement(const std::string &elementId);
+        static std::string GetFocusedElementId();
+        static bool HasElementClass(const std::string &elementId, const std::string &className);
+        static std::string GetElementAttribute(const std::string &elementId, const std::string &attr);
+        static bool GetDataModelBool(const std::string &modelName, const std::string &key, bool &outValue);
+        static bool GetDataModelFloat(const std::string &modelName, const std::string &key, double &outValue);
+        static std::string GetLastTriggeredSfx();
+        static void ClearLastTriggeredSfx();
+
         // RmlUi Debugger
         static void SetDebuggerContext(Rml::Context *context);
         static void SetDebuggerVisible(bool visible);

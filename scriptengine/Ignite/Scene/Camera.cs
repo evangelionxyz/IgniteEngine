@@ -30,4 +30,7 @@ public class Camera : Entity
     {
         return Physics.ScreenToWorldRay(new Vector2(screenPosition.X, screenPosition.Y));
     }
+
+    public UIWorldMarkerProjection WorldToScreenEx(Vector3 worldPos, float minScale = 0.6f, float maxScale = 1.25f, float maxDist = 40.0f) =>
+        UI.WorldToScreenEx(worldPos, minScale, maxScale, maxDist);
 }

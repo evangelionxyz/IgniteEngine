@@ -65,6 +65,21 @@ namespace ignite::vfs
     // the extracted root directory (or empty if no pack was found).
     IGN_API std::filesystem::path BootstrapGamePack(const std::filesystem::path &searchDir = {});
 
+    class PackFileSystem;
+
+    // Global thread-safe VFS mount registry for direct in-memory / file-stream .ignpak reads
+    // without extracting a .ignpak_cache directory to disk.
+    IGN_API bool MountPack(const std::filesystem::path &packPath, const std::filesystem::path &virtualRoot = {});
+    IGN_API bool MountPackInstance(Ref<PackFileSystem> pack, const std::filesystem::path &virtualRoot = {});
+    IGN_API void UnmountAllPacks();
+    IGN_API bool HasMountedPacks();
+    IGN_API bool VfsFileExists(const std::filesystem::path &path);
+    IGN_API Buffer VfsReadFile(const std::filesystem::path &path);
+    IGN_API bool VfsReadFileBytes(const std::filesystem::path &path, std::vector<uint8_t> &outBytes);
+    IGN_API bool VfsReadTextFile(const std::filesystem::path &path, std::string &outText);
+    IGN_API std::vector<std::string> VfsListFiles(const std::filesystem::path &dir, const std::vector<std::string> &extensions = {});
+    IGN_API bool MountGamePack(const std::filesystem::path &searchDir = {});
+
     // Read-only file system backed by a .ignpak archive (file on disk, in-memory blob,
     // or a stream callback such as an SDL_IOStream asset on Android).
     class IGN_API PackFileSystem : public IFileSystem

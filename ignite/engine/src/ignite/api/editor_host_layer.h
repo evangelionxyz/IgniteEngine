@@ -283,6 +283,8 @@ namespace ignite
         std::string UIStudioGetDomTreeJson() const;
         std::string UIStudioGetDiagnosticsJson() const;
         void UIStudioClearDiagnostics();
+        std::string UIStudioGetMockBindingsJson() const;
+        void UIStudioSetMockValueJson(const char *jsonStr);
 
     private:
 

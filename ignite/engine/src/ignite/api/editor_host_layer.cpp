@@ -4661,6 +4661,8 @@ namespace ignite
             case AssetType::AnimatorController2D: return "AnimatorController2D";
             case AssetType::InputAction: return "InputAction";
             case AssetType::InputMappingContext: return "InputMappingContext";
+            case AssetType::VfxEffect: return "VfxEffect";
+            case AssetType::SurfaceAudioTable: return "SurfaceAudioTable";
             case AssetType::SoundCue: return "SoundCue";
             case AssetType::Animation2D: return "Animation2D";
             case AssetType::SpriteSheet: return "SpriteSheet";
@@ -7079,6 +7081,17 @@ namespace ignite
     {
         if (m_UiStudioSession)
             m_UiStudioSession->ClearDiagnostics();
+    }
+
+    std::string EditorHostLayer::UIStudioGetMockBindingsJson() const
+    {
+        return m_UiStudioSession ? m_UiStudioSession->GetMockBindingsJson() : "[]";
+    }
+
+    void EditorHostLayer::UIStudioSetMockValueJson(const char *jsonStr)
+    {
+        if (m_UiStudioSession && jsonStr)
+            m_UiStudioSession->SetMockValueJson(jsonStr);
     }
 
     void EditorHostLayer::HandleAssetEditorPreviewInput(uint64_t handle, int eventType, float x, float y, float dx, float dy, int buttons)

@@ -2,6 +2,7 @@
 
 #include "ignite_pch.hpp"
 #include "scene_manager.hpp"
+#include "ignite/core/game_instance.hpp"
 #include "ignite/scripting/lua/lua_script_runtime.hpp"
 #include "ignite/scripting/script_engine.hpp"
 #include "scene.hpp"
@@ -1207,12 +1208,160 @@ namespace ignite
         currentScene.reset();
         loadedScene.reset();
 
+        GameInstanceRuntime::Get().NotifyBeforeSceneUnload(nextSceneHandle);
         transitionScene->OnStart(previousState);
+        GameInstanceRuntime::Get().NotifyAfterSceneLoad(nextSceneHandle);
 
         assetManager->CollectGarbage(AssetGCMode::HardPurge);
         // assetManager->UnloadUnusedAssets();
 
         // LOG_INFO("[Scene Manager] Successfully transitioned to scene {}", project->GetAssetDisplayName(nextSceneHandle));
+    }
+
+    namespace
+    {
+        static SceneManager::TransitionStatus s_AsyncStatus{};
+        static SceneManager::TransitionOptions s_AsyncOpts{};
+        static float s_AsyncStageElapsed = 0.0f;
+        static float s_AsyncLoadElapsed = 0.0f;
+
+        static void PublishLoadingDataModel(const SceneManager::TransitionStatus &st)
+        {
+            if (!GameUISystem::IsRmlInitialized())
+                return;
+            GameUISystem::CreateDataModel("loading");
+            GameUISystem::SetDataModelBool("loading", "active", st.stage != SceneManager::TransitionStage::Idle);
+            GameUISystem::SetDataModelFloat("loading", "progress", st.progress);
+            GameUISystem::SetDataModelFloat("loading", "fade_alpha", st.fadeAlpha);
+            const char *stageName = "idle";
+            switch (st.stage)
+            {
+                case SceneManager::TransitionStage::FadeOut: stageName = "fade_out"; break;
+                case SceneManager::TransitionStage::LoadingAssets: stageName = "loading"; break;
+                case SceneManager::TransitionStage::Swapping: stageName = "swapping"; break;
+                case SceneManager::TransitionStage::FadeIn: stageName = "fade_in"; break;
+                default: break;
+            }
+            GameUISystem::SetDataModelString("loading", "stage", stageName);
+        }
+    }
+
+    bool SceneManager::LoadSceneAsync(AssetHandle nextSceneHandle, const TransitionOptions &opts)
+    {
+        if (nextSceneHandle == AssetHandle(0))
+            return false;
+        s_AsyncOpts = opts;
+        s_AsyncStatus.targetScene = nextSceneHandle;
+        s_AsyncStatus.loadingDocumentPath = opts.loadingDocumentPath;
+        s_AsyncStatus.progress = 0.0f;
+        s_AsyncStatus.fadeAlpha = 0.0f;
+        s_AsyncStatus.stage = (opts.fadeOutSec > 0.001f) ? TransitionStage::FadeOut : TransitionStage::LoadingAssets;
+        s_AsyncStageElapsed = 0.0f;
+        s_AsyncLoadElapsed = 0.0f;
+        s_TransitionPending = true;
+        s_PendingSceneHandle = nextSceneHandle;
+        PublishLoadingDataModel(s_AsyncStatus);
+        return true;
+    }
+
+    void SceneManager::UpdateTransition(float deltaTime)
+    {
+        if (s_AsyncStatus.stage == TransitionStage::Idle)
+        {
+            ExecutePendingTransition();
+            return;
+        }
+
+        const float dt = std::max(0.0f, deltaTime);
+        s_AsyncStageElapsed += dt;
+
+        switch (s_AsyncStatus.stage)
+        {
+            case TransitionStage::FadeOut:
+            {
+                const float dur = std::max(0.001f, s_AsyncOpts.fadeOutSec);
+                s_AsyncStatus.fadeAlpha = std::clamp(s_AsyncStageElapsed / dur, 0.0f, 1.0f);
+                if (s_AsyncStageElapsed >= dur)
+                {
+                    s_AsyncStatus.stage = TransitionStage::LoadingAssets;
+                    s_AsyncStageElapsed = 0.0f;
+                    s_AsyncLoadElapsed = 0.0f;
+                }
+                break;
+            }
+            case TransitionStage::LoadingAssets:
+            {
+                s_AsyncLoadElapsed += dt;
+                s_AsyncStatus.fadeAlpha = 1.0f;
+                float prog = 1.0f;
+                bool ready = true;
+                if (auto *am = AssetManager::GetInstance())
+                {
+                    if (Ref<Scene> incoming = am->GetAsset<Scene>(s_AsyncStatus.targetScene))
+                    {
+                        incoming->PreloadReferencedAssets();
+                        const auto p = incoming->GetAssetLoadProgress();
+                        prog = p.progress;
+                        ready = incoming->IsReadyToPlay();
+                    }
+                    else
+                    {
+                        prog = 0.0f;
+                        ready = false;
+                    }
+                }
+                s_AsyncStatus.progress = std::clamp(prog, 0.0f, 1.0f);
+                if (ready && s_AsyncLoadElapsed >= s_AsyncOpts.minDisplaySec)
+                {
+                    s_AsyncStatus.stage = TransitionStage::Swapping;
+                    s_AsyncStageElapsed = 0.0f;
+                }
+                break;
+            }
+            case TransitionStage::Swapping:
+            {
+                s_AsyncStatus.progress = 1.0f;
+                s_AsyncStatus.fadeAlpha = 1.0f;
+                ExecutePendingTransition();
+                s_AsyncStatus.stage = (s_AsyncOpts.fadeInSec > 0.001f) ? TransitionStage::FadeIn : TransitionStage::Idle;
+                s_AsyncStageElapsed = 0.0f;
+                break;
+            }
+            case TransitionStage::FadeIn:
+            {
+                const float dur = std::max(0.001f, s_AsyncOpts.fadeInSec);
+                s_AsyncStatus.fadeAlpha = 1.0f - std::clamp(s_AsyncStageElapsed / dur, 0.0f, 1.0f);
+                if (s_AsyncStageElapsed >= dur)
+                {
+                    s_AsyncStatus.stage = TransitionStage::Idle;
+                    s_AsyncStatus.fadeAlpha = 0.0f;
+                    s_AsyncStatus.targetScene = AssetHandle(0);
+                }
+                break;
+            }
+            default:
+                break;
+        }
+
+        PublishLoadingDataModel(s_AsyncStatus);
+    }
+
+    SceneManager::TransitionStatus SceneManager::GetTransitionStatus()
+    {
+        return s_AsyncStatus;
+    }
+
+    bool SceneManager::IsTransitionActive()
+    {
+        return s_AsyncStatus.stage != TransitionStage::Idle || s_TransitionPending;
+    }
+
+    void SceneManager::CancelTransition()
+    {
+        s_AsyncStatus = {};
+        s_TransitionPending = false;
+        s_PendingSceneHandle = AssetHandle(0);
+        PublishLoadingDataModel(s_AsyncStatus);
     }
 
     Entity SceneManager::CloneEntityTree(Scene *destScene, Scene *srcScene, Entity srcRoot)

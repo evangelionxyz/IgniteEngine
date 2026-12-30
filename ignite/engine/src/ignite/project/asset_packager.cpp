@@ -37,6 +37,33 @@ namespace ignite
             return kExts.contains(ext);
         }
 
+        bool IsDevOnlyPackFile(const std::filesystem::path &path)
+        {
+            const std::string ext = Lower(path.extension().string());
+            const std::string name = Lower(path.filename().string());
+            if (ext == ".meta" || ext == ".csproj" || ext == ".slnx" || ext == ".pdb" ||
+                ext == ".xml" || ext == ".idb" || ext == ".lib" || ext == ".exp" ||
+                ext == ".tmp" || ext == ".bak")
+            {
+                return true;
+            }
+            if (name == ".luarc.json" || name == "directory.build.props" || name == "imgui.ini" ||
+                name == "xmlgoogletestresults.xml")
+            {
+                return true;
+            }
+            for (const auto &part : path)
+            {
+                const std::string seg = Lower(part.string());
+                if (seg == ".vscode" || seg == ".zed" || seg == ".ignite" || seg == ".cache" ||
+                    seg == ".vs" || seg == ".git" || seg == "obj" || seg == "objs" || seg == "build")
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         bool ReadWholeFile(const std::filesystem::path &path, std::vector<uint8_t> &out)
         {
             std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -255,8 +282,12 @@ namespace ignite
         addProjectFile(projectDir / "GameSettings.ign");
 
         // Project content (Assets/, Scripts/, Baked/)
+        const auto devFilter = config.stripDevFiles
+            ? std::function<bool(const std::filesystem::path &)>([](const std::filesystem::path &p) { return !IsDevOnlyPackFile(p); })
+            : std::function<bool(const std::filesystem::path &)>{};
+
         const size_t assetsBegin = files.size();
-        CollectDirectory(project->GetAssetDirectory(), info.assetDirectory.generic_string(), config.outputPackPath, nullptr, files);
+        CollectDirectory(project->GetAssetDirectory(), info.assetDirectory.generic_string(), config.outputPackPath, devFilter, files);
         for (size_t i = assetsBegin; i < files.size(); ++i)
         {
             if (auto it = registryLookup.find(files[i].virtualPath); it != registryLookup.end())
@@ -266,9 +297,9 @@ namespace ignite
             }
         }
         if (config.includeScripts)
-            CollectDirectory(project->GetScriptsDirectory(), info.scriptsDirectory.generic_string(), config.outputPackPath, nullptr, files);
+            CollectDirectory(project->GetScriptsDirectory(), info.scriptsDirectory.generic_string(), config.outputPackPath, devFilter, files);
         if (config.includeBaked)
-            CollectDirectory(projectDir / "Baked", "Baked", config.outputPackPath, nullptr, files);
+            CollectDirectory(projectDir / "Baked", "Baked", config.outputPackPath, devFilter, files);
 
         // Optional extra directories (e.g. staged .NET BCL + MochiSharp.Managed + Ignite.ScriptEngine under "Bin")
         for (const auto &[virtualRoot, diskPath] : config.extraDirectories)

@@ -188,12 +188,39 @@ namespace ignite
             exeDir = std::filesystem::current_path();
         }
         {
+            bool extractPack = false;
+            for (int i = 1; i < m_CreateInfo.cmdLineArgs.count; ++i)
+            {
+                if (m_CreateInfo.cmdLineArgs.args && std::string_view(m_CreateInfo.cmdLineArgs[i]) == "--extract-pack")
+                {
+                    extractPack = true;
+                    break;
+                }
+            }
+
+#ifdef IGN_PLATFORM_ANDROID
             const std::filesystem::path packedRoot = vfs::BootstrapGamePack(exeDir);
             if (!packedRoot.empty())
             {
                 exeDir = packedRoot;
             }
+#else
+            bool mounted = false;
+            if (extractPack)
+            {
+                const std::filesystem::path packedRoot = vfs::BootstrapGamePack(exeDir);
+                if (!packedRoot.empty())
+                {
+                    exeDir = packedRoot;
+                    mounted = true;
+                }
+            }
             else
+            {
+                mounted = vfs::MountGamePack(exeDir);
+            }
+
+            if (!mounted)
             {
                 std::error_code ec;
                 if (!std::filesystem::exists("resources", ec) && std::filesystem::exists(exeDir / "resources", ec))
@@ -201,6 +228,7 @@ namespace ignite
                     std::filesystem::current_path(exeDir, ec);
                 }
             }
+#endif
         }
         m_AppNativeFileSystem = CreateRef<vfs::NativeFileSystem>();
         m_AppRelativeFilesystem = CreateRef<vfs::RelativeFileSystem>(m_AppNativeFileSystem, exeDir);
@@ -290,6 +318,18 @@ namespace ignite
         {
             StartRenderThread();
         }
+    }
+
+    static int s_HeadlessCliExitCode = 0;
+
+    void Application::SetHeadlessCliExitCode(int code)
+    {
+        s_HeadlessCliExitCode = code;
+    }
+
+    int Application::GetHeadlessCliExitCode()
+    {
+        return s_HeadlessCliExitCode;
     }
 
     Application *Application::GetInstance()

@@ -67,6 +67,8 @@ namespace ignite
         CSharpScript,
         InputAction,
         InputMappingContext,
+        VfxEffect,
+        SurfaceAudioTable,
     };
 }
 
@@ -118,6 +120,8 @@ typedef enum Ignite_AssetType
     Ignite_AssetType_CSharpScript,
     Ignite_AssetType_InputAction,
     Ignite_AssetType_InputMappingContext,
+    Ignite_AssetType_VfxEffect,
+    Ignite_AssetType_SurfaceAudioTable,
 } Ignite_AssetType;
 
 typedef Ignite_AssetType AssetType_RS;
@@ -128,7 +132,7 @@ typedef Ignite_AssetType AssetType_RS;
 #ifdef __cplusplus
 namespace ignite
 {
-    inline constexpr std::array<std::string_view, 41> kAssetTypeNames = {
+    inline constexpr std::array<std::string_view, 43> kAssetTypeNames = {
         "Invalid", "Metadata", "Auto", "Audio", "ScriptableObject", "AudioMixer",
         "SoundCue", "Model", "Project", "Texture", "SpriteSheet", "Shader",
         "Material", "Font", "TextureCube", "SkeletalAnimation", "AnimationMontage",
@@ -136,7 +140,7 @@ namespace ignite
         "Mesh", "StaticMesh", "SkeletalMesh", "InputMapping", "Scene", "Widget",
         "AnimatorController", "Material2D", "Animation2D", "AnimatorController2D",
         "Prefab", "Terrain", "LuaScript", "World", "RmlDocument", "RmlStyleSheet",
-        "CSharpScript", "InputAction", "InputMappingContext",
+        "CSharpScript", "InputAction", "InputMappingContext", "VfxEffect", "SurfaceAudioTable",
     };
 
     static inline std::string AssetTypeToString(AssetType type)
@@ -220,6 +224,13 @@ namespace ignite
         { ".htm", AssetType::RmlDocument },
         { ".rcss", AssetType::RmlStyleSheet },
         { ".css", AssetType::RmlStyleSheet },
+
+        // VFX & Audio Mix/Surface tables
+        { ".efkefc", AssetType::VfxEffect },
+        { ".efk", AssetType::VfxEffect },
+        { ".ixvfx", AssetType::VfxEffect },
+        { ".ixsurface", AssetType::SurfaceAudioTable },
+        { ".ixmixer", AssetType::AudioMixer },
     };
 
     // Binary Extensions
@@ -258,6 +269,9 @@ namespace ignite
             case AssetType::World: return ".ixworld";
             case AssetType::RmlDocument: return ".rml";
             case AssetType::RmlStyleSheet: return ".rcss";
+            case AssetType::VfxEffect: return ".ixvfx";
+            case AssetType::SurfaceAudioTable: return ".ixsurface";
+            case AssetType::AudioMixer: return ".ixmixer";
             default: return ".invalid";
         }
     }

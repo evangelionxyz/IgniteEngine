@@ -8,7 +8,11 @@
 
 #include "device_manager_vk.hpp"
 #include "device_manager.hpp"
+#include "ignite/core/vfs/pack_file_system.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
+
+#include <cstring>
+#include <fstream>
 
 #include <SDL3/SDL_vulkan.h>
 
@@ -417,6 +421,12 @@ namespace ignite
 
         if (m_VulkanDevice)
         {
+            if (m_PipelineCache)
+            {
+                SavePipelineCache();
+                m_VulkanDevice.destroyPipelineCache(m_PipelineCache);
+                m_PipelineCache = nullptr;
+            }
             m_VulkanDevice.destroy();
             m_VulkanDevice = nullptr;
         }
@@ -1767,6 +1777,157 @@ namespace ignite
 
         LOG_INFO("Created Vulkan device: {}", m_RendererString.c_str());
 
+        InitPipelineCache();
+
+        return true;
+    }
+
+    std::filesystem::path DeviceManager_VK::GetDefaultPipelineCachePath()
+    {
+        return std::filesystem::path(".cache") / "pso_vk.bin";
+    }
+
+    bool DeviceManager_VK::ValidatePipelineCacheHeader(
+        const std::vector<uint8_t> &bytes,
+        uint32_t expectedVendorId,
+        uint32_t expectedDeviceId,
+        const uint8_t expectedUuid[VK_UUID_SIZE])
+    {
+        if (bytes.size() < sizeof(VkPipelineCacheHeaderVersionOne))
+            return false;
+
+        VkPipelineCacheHeaderVersionOne header{};
+        std::memcpy(&header, bytes.data(), sizeof(header));
+        if (header.headerSize < sizeof(VkPipelineCacheHeaderVersionOne))
+            return false;
+        if (header.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE)
+            return false;
+        if (header.vendorID != expectedVendorId || header.deviceID != expectedDeviceId)
+            return false;
+        if (std::memcmp(header.pipelineCacheUUID, expectedUuid, VK_UUID_SIZE) != 0)
+            return false;
+        return true;
+    }
+
+    bool DeviceManager_VK::InitPipelineCache(const std::filesystem::path &cachePath)
+    {
+        if (!m_VulkanDevice || !m_VulkanPhysicalDevice)
+            return false;
+
+        if (m_PipelineCache)
+        {
+            m_VulkanDevice.destroyPipelineCache(m_PipelineCache);
+            m_PipelineCache = nullptr;
+        }
+
+        m_PipelineCachePath = cachePath.empty() ? GetDefaultPipelineCachePath() : cachePath;
+
+        std::vector<uint8_t> initialData;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(m_PipelineCachePath, ec) && !ec)
+        {
+            std::ifstream in(m_PipelineCachePath, std::ios::binary | std::ios::ate);
+            if (in.is_open())
+            {
+                const std::streamsize sz = in.tellg();
+                if (sz > 0)
+                {
+                    in.seekg(0, std::ios::beg);
+                    initialData.resize(static_cast<size_t>(sz));
+                    if (!in.read(reinterpret_cast<char *>(initialData.data()), sz))
+                        initialData.clear();
+                }
+            }
+        }
+        else
+        {
+            vfs::VfsReadFileBytes(m_PipelineCachePath, initialData);
+        }
+
+        const vk::PhysicalDeviceProperties props = m_VulkanPhysicalDevice.getProperties();
+        if (!initialData.empty() &&
+            !ValidatePipelineCacheHeader(initialData, props.vendorID, props.deviceID, props.pipelineCacheUUID.data()))
+        {
+            LOG_WARN("[Vulkan PSO Cache] Header mismatch or corrupt cache '{}'; starting fresh.", m_PipelineCachePath.string());
+            initialData.clear();
+        }
+
+        vk::PipelineCacheCreateInfo cacheInfo{};
+        if (!initialData.empty())
+        {
+            cacheInfo.initialDataSize = initialData.size();
+            cacheInfo.pInitialData = initialData.data();
+        }
+
+        vk::PipelineCache cache;
+        const vk::Result res = m_VulkanDevice.createPipelineCache(&cacheInfo, nullptr, &cache);
+        if (res != vk::Result::eSuccess)
+        {
+            // Fallback to empty cache if driver rejected initial blob
+            cacheInfo.initialDataSize = 0;
+            cacheInfo.pInitialData = nullptr;
+            if (m_VulkanDevice.createPipelineCache(&cacheInfo, nullptr, &cache) != vk::Result::eSuccess)
+            {
+                LOG_WARN("[Vulkan PSO Cache] Failed to create vk::PipelineCache.");
+                return false;
+            }
+            initialData.clear();
+        }
+
+        m_PipelineCache = cache;
+        if (!initialData.empty())
+        {
+            LOG_INFO("[Vulkan PSO Cache] Loaded {} bytes from '{}'.", initialData.size(), m_PipelineCachePath.string());
+        }
+        return true;
+    }
+
+    bool DeviceManager_VK::SavePipelineCache(const std::filesystem::path &cachePath) const
+    {
+        if (!m_VulkanDevice || !m_PipelineCache)
+            return false;
+
+        const std::filesystem::path targetPath = cachePath.empty()
+            ? (m_PipelineCachePath.empty() ? GetDefaultPipelineCachePath() : m_PipelineCachePath)
+            : cachePath;
+
+        size_t dataSize = 0;
+        if (m_VulkanDevice.getPipelineCacheData(m_PipelineCache, &dataSize, nullptr) != vk::Result::eSuccess || dataSize == 0)
+            return false;
+
+        std::vector<uint8_t> data(dataSize);
+        if (m_VulkanDevice.getPipelineCacheData(m_PipelineCache, &dataSize, data.data()) != vk::Result::eSuccess || dataSize == 0)
+            return false;
+        data.resize(dataSize);
+
+        std::error_code ec;
+        if (targetPath.has_parent_path())
+            std::filesystem::create_directories(targetPath.parent_path(), ec);
+
+        const std::filesystem::path tmpPath = targetPath.string() + ".tmp";
+        {
+            std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+            if (!out.is_open())
+                return false;
+            out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+            if (!out.good())
+                return false;
+        }
+
+        std::filesystem::rename(tmpPath, targetPath, ec);
+        if (ec)
+        {
+            std::filesystem::remove(targetPath, ec);
+            ec.clear();
+            std::filesystem::rename(tmpPath, targetPath, ec);
+            if (ec)
+            {
+                std::filesystem::remove(tmpPath, ec);
+                return false;
+            }
+        }
+
+        LOG_INFO("[Vulkan PSO Cache] Saved {} bytes to '{}'.", data.size(), targetPath.string());
         return true;
     }
 

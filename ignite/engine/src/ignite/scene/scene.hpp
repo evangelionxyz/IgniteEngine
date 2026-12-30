@@ -101,6 +101,8 @@ namespace ignite
         float progress = 1.0f;
     };
 
+    class WorldPartition;
+
     class IGN_API Scene final : public Asset
     {
     public:
@@ -154,6 +156,7 @@ namespace ignite
         Entity GetPrimaryCamera();
         Entity GetPrimaryAudioListener();
         void UpdateAudio(float deltaTime);
+        void UpdateVfx(float deltaTime);
         inline Project *GetProject() { return m_Project; }
         lua::ScriptRuntime * GetLuaScriptRuntime() const { return m_LuaScriptRuntime.get(); }
         inline AssetManager *GetAssetManager() { return m_AssetManager; }
@@ -206,6 +209,9 @@ namespace ignite
         std::vector<UUID> MergeSubScene(const Ref<Scene> &subScene, UUID cellId);
         uint32_t UnloadSubScene(UUID cellId);
         bool IsCellMounted(UUID cellId) const;
+        void SetWorldPartition(const Ref<WorldPartition> &partition);
+        Ref<WorldPartition> GetWorldPartition() const { return m_WorldPartition; }
+        void UpdateWorldPartition();
 
         float timeInSeconds = 0.0f;
         bool showDebugEntityNames = false;
@@ -258,6 +264,7 @@ namespace ignite
         SignalToken m_AssetChangeToken = kInvalidSignalToken;
         ESceneState m_State = ESceneState::Stop;
         std::unordered_map<UUID, std::vector<UUID>> m_StreamedCellEntities;
+        Ref<WorldPartition> m_WorldPartition;
         ESceneState m_PreviousState = ESceneState::Stop;
 
         std::unordered_map<AssetHandle, Ref<Asset>> m_LoadedAssets;

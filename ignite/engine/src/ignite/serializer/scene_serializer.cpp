@@ -1275,6 +1275,69 @@ namespace ignite
                 c["visible"] = comp.visible;
                 c["opacity"] = comp.opacity;
                 c["sortPriority"] = comp.sortPriority;
+                c["lifetime"] = comp.lifetime;
+                c["fadeOutDuration"] = comp.fadeOutDuration;
+                entry.components.push_back(c);
+            }
+
+            if (entity.HasComponent<VfxEffectComponent>())
+            {
+                const auto &comp = entity.GetComponent<VfxEffectComponent>();
+                json c;
+                c["type"] = "VfxEffect";
+                c["displayName"] = "VFX Effect";
+                c["effectHandle"] = static_cast<uint64_t>(comp.effectHandle);
+                c["playOnStart"] = comp.playOnStart;
+                c["loop"] = comp.loop;
+                c["speed"] = comp.speed;
+                c["scale"] = comp.scale;
+                entry.components.push_back(c);
+            }
+
+            if (entity.HasComponent<TrailRendererComponent>())
+            {
+                const auto &comp = entity.GetComponent<TrailRendererComponent>();
+                json c;
+                c["type"] = "TrailRenderer";
+                c["displayName"] = "Trail Renderer";
+                c["emitting"] = comp.emitting;
+                c["lifetime"] = comp.lifetime;
+                c["startWidth"] = comp.startWidth;
+                c["endWidth"] = comp.endWidth;
+                entry.components.push_back(c);
+            }
+
+            if (entity.HasComponent<AudioReverbZoneComponent>())
+            {
+                const auto &comp = entity.GetComponent<AudioReverbZoneComponent>();
+                json c;
+                c["type"] = "AudioReverbZone";
+                c["displayName"] = "Audio Reverb Zone";
+                c["enabled"] = comp.enabled;
+                c["minDistance"] = comp.minDistance;
+                c["maxDistance"] = comp.maxDistance;
+                entry.components.push_back(c);
+            }
+
+            if (entity.HasComponent<SaveableEntityComponent>())
+            {
+                const auto &comp = entity.GetComponent<SaveableEntityComponent>();
+                json c;
+                c["type"] = "SaveableEntity";
+                c["displayName"] = "Saveable Entity";
+                c["saveKey"] = comp.saveKey;
+                c["saveTransform"] = comp.saveTransform;
+                entry.components.push_back(c);
+            }
+
+            if (entity.HasComponent<StreamingVolumeComponent>())
+            {
+                const auto &comp = entity.GetComponent<StreamingVolumeComponent>();
+                json c;
+                c["type"] = "StreamingVolume";
+                c["displayName"] = "Streaming Volume";
+                c["targetCellId"] = static_cast<uint64_t>(comp.targetCellId);
+                c["triggerRadius"] = comp.triggerRadius;
                 entry.components.push_back(c);
             }
 

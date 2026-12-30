@@ -9,6 +9,11 @@
 #include "ignite/core/input/input_system.hpp"
 #include "ignite/asset/asset_manager.hpp"
 #include "ignite/audio/fmod_sound.hpp"
+#include "ignite/audio/audio_mixer.hpp"
+#include "ignite/graphics/vfx/effekseer_system.hpp"
+#include "ignite/graphics/renderer/decal_pool.hpp"
+#include "ignite/core/save_game.hpp"
+#include "ignite/core/game_instance.hpp"
 #include "ignite/graphics/renderer.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
 #include "ignite/graphics/ui/widget_canvas.hpp"
@@ -6057,6 +6062,137 @@ namespace ignite::lua
         lua_setfield(state, -2, "Mouse");
 
         RegisterUIBindings(state, scene);
+
+        // Ignite.Vfx
+        lua_newtable(state);
+        lua_pushlightuserdata(state, scene);
+        lua_pushcclosure(state, [](lua_State *L) -> int {
+            const char *path = luaL_checkstring(L, 1);
+            glm::vec3 pos = ReadVector(L, 2);
+            const float scale = static_cast<float>(luaL_optnumber(L, 3, 1.0));
+            const float speed = static_cast<float>(luaL_optnumber(L, 4, 1.0));
+            std::filesystem::path p(path);
+            if (p.is_relative()) { if (auto proj = Project::GetActive()) p = proj->GetProjectFilepath(p); }
+            lua_pushinteger(L, EffekseerSystem::Get().Play(p, pos, glm::vec3(0.0f), scale, speed));
+            return 1;
+        }, 1);
+        lua_setfield(state, -2, "Play");
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            EffekseerSystem::Get().Stop(static_cast<int32_t>(luaL_checkinteger(L, 1)));
+            return 0;
+        });
+        lua_setfield(state, -2, "Stop");
+        lua_setfield(state, -2, "Vfx");
+
+        // Ignite.Decal
+        lua_newtable(state);
+        lua_pushlightuserdata(state, scene);
+        lua_pushcclosure(state, [](lua_State *L) -> int {
+            Scene *s = static_cast<Scene *>(lua_touserdata(L, lua_upvalueindex(1)));
+            if (!s) { lua_pushinteger(L, 0); return 1; }
+            glm::vec3 pos = ReadVector(L, 1);
+            glm::vec3 norm = ReadVector(L, 2);
+            glm::vec3 ext = ReadVector(L, 3);
+            const float life = static_cast<float>(luaL_optnumber(L, 4, 15.0));
+            lua_pushinteger(L, static_cast<lua_Integer>(DecalPool::Get().SpawnDecal(s, pos, norm, ext, AssetHandle(0), glm::vec4(1.0f), life, 1.0f)));
+            return 1;
+        }, 1);
+        lua_setfield(state, -2, "Spawn");
+        lua_setfield(state, -2, "Decal");
+
+        // Ignite.AudioMixer
+        lua_newtable(state);
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            lua_pushboolean(L, AudioMixer::Get().TransitionToSnapshot(luaL_checkstring(L, 1), static_cast<float>(luaL_optnumber(L, 2, 0.5))));
+            return 1;
+        });
+        lua_setfield(state, -2, "TransitionSnapshot");
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            AudioMixer::Get().SetBusVolume(luaL_checkstring(L, 1), static_cast<float>(luaL_checknumber(L, 2)));
+            return 0;
+        });
+        lua_setfield(state, -2, "SetBusVolume");
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            AudioMixer::Get().SetBusLowPass(luaL_checkstring(L, 1), static_cast<float>(luaL_checknumber(L, 2)));
+            return 0;
+        });
+        lua_setfield(state, -2, "SetBusLowPass");
+        lua_setfield(state, -2, "AudioMixer");
+
+        // Ignite.SaveGame
+        lua_newtable(state);
+        lua_pushlightuserdata(state, scene);
+        lua_pushcclosure(state, [](lua_State *L) -> int {
+            Scene *s = static_cast<Scene *>(lua_touserdata(L, lua_upvalueindex(1)));
+            const char *slot = luaL_checkstring(L, 1);
+            const char *lbl = luaL_optstring(L, 2, "");
+            const char *custom = luaL_optstring(L, 3, "{}");
+            lua_pushboolean(L, SaveGameManager::Get().SaveSlot(slot, lbl, s, custom, true));
+            return 1;
+        }, 1);
+        lua_setfield(state, -2, "Save");
+        lua_pushlightuserdata(state, scene);
+        lua_pushcclosure(state, [](lua_State *L) -> int {
+            Scene *s = static_cast<Scene *>(lua_touserdata(L, lua_upvalueindex(1)));
+            SaveSlotHeader hdr;
+            std::string custom;
+            const bool ok = SaveGameManager::Get().LoadSlot(luaL_checkstring(L, 1), hdr, custom, s);
+            lua_pushboolean(L, ok);
+            lua_pushstring(L, custom.c_str());
+            return 2;
+        }, 1);
+        lua_setfield(state, -2, "Load");
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            lua_pushboolean(L, SaveGameManager::Get().DeleteSlot(luaL_checkstring(L, 1)));
+            return 1;
+        });
+        lua_setfield(state, -2, "Delete");
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            lua_pushboolean(L, SaveGameManager::Get().SlotExists(luaL_checkstring(L, 1)));
+            return 1;
+        });
+        lua_setfield(state, -2, "Exists");
+        lua_setfield(state, -2, "SaveGame");
+
+        // Ignite.GameInstance (PersistentGameStore)
+        lua_newtable(state);
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            PersistentGameStore::Get().SetString(luaL_checkstring(L, 1), luaL_checkstring(L, 2));
+            return 0;
+        });
+        lua_setfield(state, -2, "SetString");
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            const std::string v = PersistentGameStore::Get().GetString(luaL_checkstring(L, 1), luaL_optstring(L, 2, ""));
+            lua_pushstring(L, v.c_str());
+            return 1;
+        });
+        lua_setfield(state, -2, "GetString");
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            PersistentGameStore::Get().SetFloat(luaL_checkstring(L, 1), luaL_checknumber(L, 2));
+            return 0;
+        });
+        lua_setfield(state, -2, "SetNumber");
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            lua_pushnumber(L, PersistentGameStore::Get().GetFloat(luaL_checkstring(L, 1), luaL_optnumber(L, 2, 0.0)));
+            return 1;
+        });
+        lua_setfield(state, -2, "GetNumber");
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            PersistentGameStore::Get().SetBool(luaL_checkstring(L, 1), lua_toboolean(L, 2) != 0);
+            return 0;
+        });
+        lua_setfield(state, -2, "SetBool");
+        lua_pushcfunction(state, [](lua_State *L) -> int {
+            lua_pushboolean(L, PersistentGameStore::Get().GetBool(luaL_checkstring(L, 1), lua_toboolean(L, 2) != 0));
+            return 1;
+        });
+        lua_setfield(state, -2, "GetBool");
+        lua_pushcfunction(state, [](lua_State *) -> int {
+            PersistentGameStore::Get().Clear();
+            return 0;
+        });
+        lua_setfield(state, -2, "Clear");
+        lua_setfield(state, -2, "GameInstance");
 
         lua_setglobal(state, "Ignite");
     }

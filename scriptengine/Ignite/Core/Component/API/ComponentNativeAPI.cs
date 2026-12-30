@@ -642,6 +642,48 @@ public static class ComponentNativeAPI
         public IntPtr GameplayTagComponent_ClearTags;
         public IntPtr GameplayTagComponent_HasTag;
         public IntPtr GameplayTagComponent_GetTagsCsv;
+
+        // M4 VfxEffect, TrailRenderer, Decal & AudioReverbZone (37 slots)
+        public IntPtr VfxEffectComponent_GetEffectHandle;
+        public IntPtr VfxEffectComponent_SetEffectHandle;
+        public IntPtr VfxEffectComponent_Play;
+        public IntPtr VfxEffectComponent_Stop;
+        public IntPtr VfxEffectComponent_IsPlaying;
+        public IntPtr VfxEffectComponent_GetLoop;
+        public IntPtr VfxEffectComponent_SetLoop;
+        public IntPtr VfxEffectComponent_GetSpeed;
+        public IntPtr VfxEffectComponent_SetSpeed;
+        public IntPtr VfxEffectComponent_GetScale;
+        public IntPtr VfxEffectComponent_SetScale;
+        public IntPtr VfxEffectComponent_SetDynamicInput;
+
+        public IntPtr TrailRendererComponent_GetEmitting;
+        public IntPtr TrailRendererComponent_SetEmitting;
+        public IntPtr TrailRendererComponent_GetLifetime;
+        public IntPtr TrailRendererComponent_SetLifetime;
+        public IntPtr TrailRendererComponent_GetStartWidth;
+        public IntPtr TrailRendererComponent_SetStartWidth;
+        public IntPtr TrailRendererComponent_GetEndWidth;
+        public IntPtr TrailRendererComponent_SetEndWidth;
+        public IntPtr TrailRendererComponent_Clear;
+
+        public IntPtr DecalComponent_GetOpacity;
+        public IntPtr DecalComponent_SetOpacity;
+        public IntPtr DecalComponent_GetLifetime;
+        public IntPtr DecalComponent_SetLifetime;
+        public IntPtr DecalComponent_GetFadeOutDuration;
+        public IntPtr DecalComponent_SetFadeOutDuration;
+
+        public IntPtr AudioReverbZoneComponent_GetEnabled;
+        public IntPtr AudioReverbZoneComponent_SetEnabled;
+        public IntPtr AudioReverbZoneComponent_GetMinDistance;
+        public IntPtr AudioReverbZoneComponent_SetMinDistance;
+        public IntPtr AudioReverbZoneComponent_GetMaxDistance;
+        public IntPtr AudioReverbZoneComponent_SetMaxDistance;
+        public IntPtr AudioReverbZoneComponent_GetDecayTime;
+        public IntPtr AudioReverbZoneComponent_SetDecayTime;
+        public IntPtr AudioReverbZoneComponent_GetWetLevel;
+        public IntPtr AudioReverbZoneComponent_SetWetLevel;
     }
 
     public struct Funcs
@@ -994,5 +1036,7 @@ public static class ComponentNativeAPI
         public delegate bool EntityStrBoolFn(ulong entityID, IntPtr str);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void EntityVoidFn(ulong entityID);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void EntityIntFloatFn(ulong entityID, int index, float value);
     }
 }

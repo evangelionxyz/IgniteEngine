@@ -17,11 +17,12 @@ namespace ignite {
 
     void FmodDsp::SetActive(const bool active) const
     {
-        m_Dsp->setActive(active);    
+        if (m_Dsp) m_Dsp->setActive(active);
     }
 
     bool FmodDsp::IsActive() const
     {
+        if (!m_Dsp) return false;
         bool active = false;
         m_Dsp->getActive(&active);
         return active;
@@ -107,37 +108,43 @@ namespace ignite {
 
     void FmodReverb::SetLowShelfGain(const float decibels) const
     {
-        FMOD_CHECK(m_Dsp->setParameterFloat(FMOD_DSP_SFXREVERB_LOWSHELFFREQUENCY, decibels));
+        if (!m_Dsp) return;
+        FMOD_CHECK(m_Dsp->setParameterFloat(FMOD_DSP_SFXREVERB_LOWSHELFGAIN, decibels));
     }
 
     float FmodReverb::GetLowShelfGain() const
     {
+        if (!m_Dsp) return 0.0f;
         float v = 0.0f;
-        m_Dsp->getParameterFloat(FMOD_DSP_SFXREVERB_LOWSHELFFREQUENCY, &v, nullptr, 0);
+        m_Dsp->getParameterFloat(FMOD_DSP_SFXREVERB_LOWSHELFGAIN, &v, nullptr, 0);
         return v;
     }
 
     void FmodReverb::SetHighCut(const float hertz) const
     {
+        if (!m_Dsp) return;
         FMOD_CHECK(m_Dsp->setParameterFloat(FMOD_DSP_SFXREVERB_HIGHCUT, hertz));
     }
 
     float FmodReverb::GetHighCut() const
     {
+        if (!m_Dsp) return 0.0f;
         float v = 0.0f;
-        m_Dsp->getParameterFloat(FMOD_DSP_SFXREVERB_DRYLEVEL, &v, nullptr, 0);
+        m_Dsp->getParameterFloat(FMOD_DSP_SFXREVERB_HIGHCUT, &v, nullptr, 0);
         return v;
     }
 
     void FmodReverb::SetDryLevel(const float decibels) const
     {
+        if (!m_Dsp) return;
         FMOD_CHECK(m_Dsp->setParameterFloat(FMOD_DSP_SFXREVERB_DRYLEVEL, decibels));
     }
 
     float FmodReverb::GetDryLevel() const
     {
+        if (!m_Dsp) return 0.0f;
         float v = 0.0f;
-        m_Dsp->getParameterFloat(FMOD_DSP_SFXREVERB_EARLYLATEMIX, &v, nullptr, 0);
+        m_Dsp->getParameterFloat(FMOD_DSP_SFXREVERB_DRYLEVEL, &v, nullptr, 0);
         return v;
     }
 
@@ -315,10 +322,62 @@ namespace ignite {
     // ====================================
     FmodDelay::FmodDelay()
     {
+        if (auto *sys = FmodAudio::GetFmodSystem())
+        {
+            FMOD_RESULT result = sys->createDSPByType(FMOD_DSP_TYPE_DELAY, &m_Dsp);
+            FMOD_CHECK(result);
+        }
     }
 
     Ref<FmodDelay> FmodDelay::Create()
     {
         return CreateRef<FmodDelay>();
+    }
+
+    // ====================================
+    // LowPass
+    // ====================================
+    FmodLowPass::FmodLowPass()
+    {
+        if (auto *sys = FmodAudio::GetFmodSystem())
+        {
+            FMOD_RESULT result = sys->createDSPByType(FMOD_DSP_TYPE_LOWPASS, &m_Dsp);
+            FMOD_CHECK(result);
+            if (m_Dsp)
+                m_Dsp->setParameterFloat(FMOD_DSP_LOWPASS_CUTOFF, 22000.0f);
+        }
+    }
+
+    void FmodLowPass::SetCutoff(float hertz) const
+    {
+        if (!m_Dsp) return;
+        FMOD_CHECK(m_Dsp->setParameterFloat(FMOD_DSP_LOWPASS_CUTOFF, std::clamp(hertz, 10.0f, 22000.0f)));
+    }
+
+    float FmodLowPass::GetCutoff() const
+    {
+        if (!m_Dsp) return 22000.0f;
+        float v = 22000.0f;
+        m_Dsp->getParameterFloat(FMOD_DSP_LOWPASS_CUTOFF, &v, nullptr, 0);
+        return v;
+    }
+
+    void FmodLowPass::SetResonance(float resonance) const
+    {
+        if (!m_Dsp) return;
+        FMOD_CHECK(m_Dsp->setParameterFloat(FMOD_DSP_LOWPASS_RESONANCE, std::clamp(resonance, 1.0f, 10.0f)));
+    }
+
+    float FmodLowPass::GetResonance() const
+    {
+        if (!m_Dsp) return 1.0f;
+        float v = 1.0f;
+        m_Dsp->getParameterFloat(FMOD_DSP_LOWPASS_RESONANCE, &v, nullptr, 0);
+        return v;
+    }
+
+    Ref<FmodLowPass> FmodLowPass::Create()
+    {
+        return CreateRef<FmodLowPass>();
     }
 }

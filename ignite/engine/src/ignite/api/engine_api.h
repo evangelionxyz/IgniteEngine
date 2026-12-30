@@ -68,6 +68,37 @@ struct IgniteAsyncProjectOpStatus
     char error[256];
 };
 
+struct IgniteExportConfig
+{
+    int32_t targetPlatform;       // 0 = Windows, 1 = Android
+    int32_t configuration;        // 0 = Debug, 1 = Release, 2 = Shipping
+    uint8_t packAssets;           // 1 = bundle game.ignpak
+    uint8_t includeDedicatedServer;
+    uint8_t includePdbs;
+    uint8_t buildScriptAssembly;
+    uint8_t overwriteExisting;
+    uint8_t _pad[3];
+    char outputDir[512];
+    char executableName[128];
+};
+static_assert(sizeof(IgniteExportConfig) == 656, "Unexpected IgniteExportConfig ABI layout");
+
+struct IgniteExportProgress
+{
+    int32_t state;                // 0 = idle, 1 = running, 2 = succeeded, 3 = failed, 4 = cancelled
+    float progress;               // 0.0 .. 1.0
+    uint64_t revision;
+    uint64_t filesCopied;
+    uint64_t totalBytesCopied;
+    uint32_t brokenReferenceCount;
+    uint32_t _pad;
+    char status[256];
+    char error[256];
+    char outputExecutable[512];
+    char outputPackPath[512];
+};
+static_assert(sizeof(IgniteExportProgress) == 1576, "Unexpected IgniteExportProgress ABI layout");
+
 // ======================================
 // Project API
 // ======================================
@@ -83,6 +114,14 @@ IGN_API const char *Ignite_Project_GetName();
 IGN_API const char *Ignite_Project_GetDirectory();
 IGN_API const char *Ignite_Project_GetFilePath();
 IGN_API const char *Ignite_Project_GetAssetDirectory();
+
+// ======================================
+// Export & Packaging API
+// ======================================
+IGN_API bool Ignite_Export_Start(const IgniteExportConfig *config);
+IGN_API bool Ignite_Export_PollProgress(IgniteExportProgress *outProgress);
+IGN_API const char *Ignite_Export_GetLog();
+IGN_API void Ignite_Export_Cancel();
 
 // ======================================
 // Asset Manager API
@@ -698,6 +737,8 @@ IGN_API const char *Ignite_UIStudio_PickElementJson(float x, float y);
 IGN_API const char *Ignite_UIStudio_GetDomTreeJson();
 IGN_API const char *Ignite_UIStudio_GetDiagnosticsJson();
 IGN_API void        Ignite_UIStudio_ClearDiagnostics();
+IGN_API const char *Ignite_UIStudio_GetMockBindingsJson();
+IGN_API void        Ignite_UIStudio_SetMockValueJson(const char *jsonStr);
 
 #ifdef __cplusplus
 }

@@ -53,6 +53,8 @@ namespace ignite
         bool hasTerrain = false;
         bool hasEnvironment = false;
         bool hasParticles = false;
+        bool hasVfx = false;
+        bool hasTrails = false;
         bool hasWidgets = false;
         bool hasScreenText = false;
         bool hasActiveShadows = false;
@@ -66,7 +68,7 @@ namespace ignite
 
         bool HasRenderables() const
         {
-            return hasMeshes || has2D || hasTerrain || hasEnvironment || hasParticles;
+            return hasMeshes || has2D || hasTerrain || hasEnvironment || hasParticles || hasVfx || hasTrails;
         }
 
         bool IsEmptyScene() const
@@ -250,13 +252,16 @@ namespace ignite
         void UpdateSkyIBL(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext);
         void RenderDebugProbes(nri::CommandBuffer *cmd, RenderTarget *framebuffer, FrameContext *frameContext);
         void ColorPass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, RenderTarget *framebuffer, RenderTarget *selectionFramebuffer, bool drawDebug, bool has2D, bool drawSky, bool &sceneColorCleared, bool &sceneDepthCleared);
-        void UIPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext, bool drawDebug);
+        void DecalPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, Ref<Texture> depthTexture, Ref<Texture> normalTexture);
+        void TrailPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer);
+        void UIPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext, bool drawDebug, Ref<Texture> sceneBackdropTex = nullptr, Ref<Texture> sceneBackdropBlurredTex = nullptr);
         void DebugPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext);
         void RenderGizmoOverlayText(nri::CommandBuffer *cmd, ICamera *camera, Ref<CameraRenderTarget> target, RenderTarget *nativeFramebuffer, FrameContext *frameContext);
         void CompositePass(nri::CommandBuffer *cmd, ICamera *camera, FrameContext *frameContext, Ref<CameraRenderTarget> target, const CameraLens &lens, const PostProcessing &postProcessing, Ref<Texture> edgeTexture = nullptr, Ref<Texture> bloomTexture = nullptr, Ref<Texture> ssaoTexture = nullptr, Ref<Texture> gizmoTexture = nullptr, bool msaaResolved = false, RenderTarget *targetFramebuffer = nullptr, bool enableOutline = true, bool hasUI = false, bool hasDebug = false, Ref<Texture> sceneColorOverride = nullptr, Ref<Texture> autoExposureTexture = nullptr, Ref<Texture> volumetricFogTexture = nullptr, Ref<Texture> volumetricCloudTexture = nullptr);
         void OverlayCompositePass(nri::CommandBuffer *cmd, Ref<CameraRenderTarget> target, RenderTarget *targetFramebuffer, Ref<Texture> baseTexture, Ref<Texture> uiTexture, Ref<Texture> edgeTexture, Ref<Texture> debugTexture, Ref<Texture> gizmoTexture, bool hasDebug, bool hasUI, bool enableOutline, bool hasGizmo);
         void TAAResolvePass(nri::CommandBuffer *cmd, Ref<CameraRenderTarget> target, RenderTarget *destHistoryRT, Ref<Texture> sceneColorTex, Ref<Texture> depthTex, Ref<Texture> prevHistoryTex, float blendFactor, bool historyValid);
         void FXAAPass(nri::CommandBuffer *cmd, RenderTarget *framebuffer, Ref<Texture> inputTexture, bool bypass = false);
+        void KawaseBlurPass(nri::CommandBuffer *cmd, RenderTarget *framebuffer, Ref<Texture> inputTexture, bool isUpsample, float offsetScale = 1.0f);
         void ObjectIdResolvePass(nri::CommandBuffer *cmd, Ref<CameraRenderTarget> target);
 
         void DrawDebugGrid(nri::CommandBuffer *cmd, RenderTarget *framebuffer, FrameContext *frameContext, const DebugGridStyle &style, int planeMode);
@@ -364,6 +369,7 @@ namespace ignite
         Ref<GraphicsPipeline> GetOverlayCompositePSO(RenderTarget *framebuffer);
         Ref<GraphicsPipeline> GetTAAResolvePSO(RenderTarget *framebuffer);
         Ref<GraphicsPipeline> GetFXAAPSO(RenderTarget *framebuffer);
+        Ref<GraphicsPipeline> GetKawasePSO(RenderTarget *framebuffer, bool isUpsample);
         Ref<GraphicsPipeline> GetObjectIdResolvePSO(RenderTarget *framebuffer);
         Ref<GraphicsPipeline> GetDebugProbePSO(RenderTarget *framebuffer, nri::FillMode fillMode);
         void EnsureSkySHBuffers();
@@ -426,13 +432,28 @@ namespace ignite
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_OverlayCompositePSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_TAAResolvePSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_FXAAPSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_KawaseDownPSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_KawaseUpPSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_DecalPSOCache;
+        std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_TrailPSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_ObjectIdResolvePSOCache;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_DebugGridPSOCache;
+
+        Ref<VertexBuffer> m_DecalUnitCubeVB;
+        Ref<IndexBuffer> m_DecalUnitCubeIB;
+        Ref<ConstantBuffer> m_DecalCameraCB;
+        std::vector<Ref<ConstantBuffer>> m_DecalBoxCBs;
+
+        Ref<ConstantBuffer> m_TrailCameraCB;
+        Ref<VertexBuffer> m_TrailVB;
+        Ref<IndexBuffer> m_TrailIB;
 
         std::unordered_map<CompositeBindingKey, Ref<BindingSet>, CompositeBindingKeyHash> m_CompositeBindingSetCache;
         std::unordered_map<OverlayCompositeBindingKey, Ref<BindingSet>, OverlayCompositeBindingKeyHash> m_OverlayCompositeBindingSetCache;
         std::unordered_map<DebugGridBindingKey, Ref<BindingSet>, DebugGridBindingKeyHash> m_DebugGridBindingSetCache;
         std::unordered_map<FXAABindingKey, Ref<BindingSet>, FXAABindingKeyHash> m_FXAABindingSetCache;
+        std::array<Ref<ConstantBuffer>, 8> m_KawaseBuffers;
+        uint32_t m_KawaseBufferSlot = 0;
 
         std::unordered_map<ICamera *, CameraWidgetInputState> m_CameraInputStates;
 

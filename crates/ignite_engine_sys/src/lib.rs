@@ -75,6 +75,8 @@ mod tests {
         assert_eq!(IgniteAssetType::CSharpScript as u32, 38);
         assert_eq!(IgniteAssetType::InputAction as u32, 39);
         assert_eq!(IgniteAssetType::InputMappingContext as u32, 40);
+        assert_eq!(IgniteAssetType::VfxEffect as u32, 41);
+        assert_eq!(IgniteAssetType::SurfaceAudioTable as u32, 42);
         assert_eq!(IgniteAssetType::try_from(26), Ok(IgniteAssetType::Scene));
     }
 
@@ -106,5 +108,29 @@ mod tests {
         assert_eq!(size_of::<IgniteAIDebugFlags>(), 8);
         assert_eq!(size_of::<IgniteGizmoOverlayInfo>(), 576);
         assert_eq!(align_of::<IgniteGizmoOverlayInfo>(), 4);
+    }
+
+    #[test]
+    fn export_structs_match_cpp_layout() {
+        assert_eq!(size_of::<IgniteExportConfig>(), 656);
+        assert_eq!(align_of::<IgniteExportConfig>(), 4);
+        assert_eq!(offset_of!(IgniteExportConfig, target_platform), 0);
+        assert_eq!(offset_of!(IgniteExportConfig, configuration), 4);
+        assert_eq!(offset_of!(IgniteExportConfig, pack_assets), 8);
+        assert_eq!(offset_of!(IgniteExportConfig, output_dir), 16);
+        assert_eq!(offset_of!(IgniteExportConfig, executable_name), 528);
+
+        assert_eq!(size_of::<IgniteExportProgress>(), 1576);
+        assert_eq!(align_of::<IgniteExportProgress>(), 8);
+        assert_eq!(offset_of!(IgniteExportProgress, state), 0);
+        assert_eq!(offset_of!(IgniteExportProgress, progress), 4);
+        assert_eq!(offset_of!(IgniteExportProgress, revision), 8);
+        assert_eq!(offset_of!(IgniteExportProgress, files_copied), 16);
+        assert_eq!(offset_of!(IgniteExportProgress, total_bytes_copied), 24);
+        assert_eq!(offset_of!(IgniteExportProgress, broken_reference_count), 32);
+        assert_eq!(offset_of!(IgniteExportProgress, status), 40);
+        assert_eq!(offset_of!(IgniteExportProgress, error), 296);
+        assert_eq!(offset_of!(IgniteExportProgress, output_executable), 552);
+        assert_eq!(offset_of!(IgniteExportProgress, output_pack_path), 1064);
     }
 }

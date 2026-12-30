@@ -62,6 +62,11 @@ namespace ignite
         CompType_SpringArm,
         CompType_TimeDilation,
         CompType_GameplayTag,
+        CompType_VfxEffect,
+        CompType_TrailRenderer,
+        CompType_AudioReverbZone,
+        CompType_SaveableEntity,
+        CompType_StreamingVolume,
 
         CompType_COUNT
     };

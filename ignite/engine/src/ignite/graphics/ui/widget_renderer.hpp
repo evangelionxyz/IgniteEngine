@@ -22,6 +22,7 @@ namespace ignite
 {
     class WidgetCanvas;
     class RenderTarget;
+    class Texture;
     enum class WidgetScaleMode : uint8_t;
 
     class IGN_API WidgetRenderer
@@ -47,7 +48,7 @@ namespace ignite
         std::vector<Rml::ElementDocument *> GetRmlDocuments() const;
 
         void Update(float deltaTime);
-        void Render(nri::CommandBuffer *cmd, RenderTarget *fb);
+        void Render(nri::CommandBuffer *cmd, RenderTarget *fb, Texture *sceneBackdropTex = nullptr, Texture *sceneBackdropBlurredTex = nullptr);
         void Resize(uint32_t width, uint32_t height);
 
         static Ref<WidgetRenderer> Create(uint32_t width, uint32_t height);

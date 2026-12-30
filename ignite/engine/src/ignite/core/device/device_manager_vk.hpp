@@ -84,6 +84,16 @@ namespace ignite
         const nri::RayTracingInterface &GetRayTracingInterface() const override { return m_RayTracingNRI; }
         bool IsRayTracingPipelineSupported() const override { return m_RayTracingPipelineSupported; }
 
+        static std::filesystem::path GetDefaultPipelineCachePath();
+        static bool ValidatePipelineCacheHeader(
+            const std::vector<uint8_t> &bytes,
+            uint32_t expectedVendorId,
+            uint32_t expectedDeviceId,
+            const uint8_t expectedUuid[VK_UUID_SIZE]);
+        bool InitPipelineCache(const std::filesystem::path &cachePath = {});
+        bool SavePipelineCache(const std::filesystem::path &cachePath = {}) const;
+        vk::PipelineCache GetPipelineCache() const { return m_PipelineCache; }
+
         bool IsVulkanInstanceExtensionEnabled(const char *extensionName) const override;
         bool IsVulkanDeviceExtensionEnabled(const char *extensionName) const override;
         bool IsVulkanLayerEnabled(const char *layerName) const override;
@@ -220,6 +230,7 @@ namespace ignite
         vk::RenderPass m_RenderPass;
 
         vk::PipelineCache m_PipelineCache;
+        std::filesystem::path m_PipelineCachePath;
         vk::DescriptorPool m_DescriptorPool;
 
         bool m_SwapChainMutableFormatSupported = false;

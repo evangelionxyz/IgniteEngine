@@ -27,6 +27,10 @@
 #include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/graphics/renderer.hpp"
 #include "ignite/graphics/ui/widget_renderer.hpp"
+#include "ignite/graphics/ui/game_ui_system.hpp"
+#include "ignite/graphics/ui/rmlui_nri_backend.hpp"
+#include "ignite/graphics/vfx/effekseer_system.hpp"
+#include "ignite/graphics/vfx/trail_renderer.hpp"
 #include "ignite/scene/entity.hpp"
 #include "ignite/scene/component.hpp"
 #include "ignite/scene/scene.hpp"
@@ -269,6 +273,7 @@ namespace ignite
             m_CompositeBindingSetCache.clear();
             m_OverlayCompositeBindingSetCache.clear();
             m_FXAABindingSetCache.clear();
+            for (auto &kb : m_KawaseBuffers) kb.reset();
             BindingCache::Clear();
         }
         m_Has2DPreRenderCache = false;
@@ -290,6 +295,7 @@ namespace ignite
     {
         m_SelectedEntities.clear();
         m_Has2DPreRenderCache = false;
+        EffekseerSystem::Get().Shutdown();
 
         m_AnimatedPSOCache.clear();
         m_AnimatedMaskedPSOCache.clear();
@@ -306,6 +312,17 @@ namespace ignite
         m_OverlayCompositePSOCache.clear();
         m_TAAResolvePSOCache.clear();
         m_FXAAPSOCache.clear();
+        m_KawaseDownPSOCache.clear();
+        m_KawaseUpPSOCache.clear();
+        m_DecalPSOCache.clear();
+        m_TrailPSOCache.clear();
+        m_DecalBoxCBs.clear();
+        m_DecalUnitCubeVB.reset();
+        m_DecalUnitCubeIB.reset();
+        m_DecalCameraCB.reset();
+        m_TrailCameraCB.reset();
+        m_TrailVB.reset();
+        m_TrailIB.reset();
         m_ObjectIdResolvePSOCache.clear();
         m_DebugGridPSOCache.clear();
         m_CompositeBindingSetCache.clear();
@@ -532,6 +549,8 @@ namespace ignite
                 }
             }
         }
+        plan.hasVfx = EffekseerSystem::Get().GetActiveInstanceCount() > 0 || !registry->view<VfxEffectComponent>().empty();
+        plan.hasTrails = TrailRenderer::Get().GetActiveTrailCount() > 0;
 
         // 4. Check for World Environment / Sky
         if (m_WorldEnvironment && m_WorldEnvironment->environment && !m_WorldEnvironment->dirtyEnvironment)
@@ -1663,6 +1682,49 @@ namespace ignite
                     m_ColorPassDepthReadOnly = false;
                 });
 
+            // 7b. Decal Pass (screen-space OBB decals projected onto scene depth)
+            if (!m_FramePacket.decals.empty() && !msaaActive && target->sceneRT && target->sceneRT->GetDepthAttachment())
+            {
+                m_RenderGraph.AddPass("DecalPass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("DecalPass");
+                        b.WriteColor(sceneColorH);
+                        if (sceneDepthH.IsValid())
+                            b.ReadDepthTexture(sceneDepthH, nri::StageBits::FRAGMENT_SHADER);
+                    },
+                    [&](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        RenderTarget *sceneFB = target->sceneRT->GetFramebuffer();
+                        Ref<Texture> depthTex = target->sceneRT->GetDepthAttachment();
+                        Ref<Texture> normTex = (target->depthPrepassRT && target->depthPrepassRT->GetColorAttachmentCount() > 0)
+                            ? target->depthPrepassRT->GetColorAttachment(0)
+                            : nullptr;
+                        DecalPass(c, camera, sceneFB, depthTex, normTex);
+                    });
+            }
+
+            // 7c. Effekseer VFX + Weapon Ribbon Trails
+            if ((plan.hasVfx || plan.hasTrails) && !msaaActive && target->sceneRT)
+            {
+                m_RenderGraph.AddPass("VfxAndTrailsPass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("VfxAndTrailsPass");
+                        b.WriteColor(sceneColorH);
+                        if (sceneDepthH.IsValid())
+                            b.ReadDepthAttachment(sceneDepthH);
+                    },
+                    [&, renderWidth, renderHeight](nri::CommandBuffer *c, const RGPassResources &)
+                    {
+                        RenderTarget *sceneFB = target->sceneRT->GetFramebuffer();
+                        if (plan.hasTrails)
+                            TrailPass(c, camera, sceneFB);
+                        if (plan.hasVfx && EffekseerSystem::Get().GetActiveInstanceCount() > 0)
+                            EffekseerSystem::Get().RenderVulkan(c, sceneFB, camera, renderWidth, renderHeight);
+                    });
+            }
+
             if (!depthPrepassEnabled && vgeomActiveThisFrame && sceneRenderSettings.vgeomEnableHiZ && m_ActiveGPUCuller && m_ActiveGPUCuller->IsSupported())
             {
                 Ref<Texture> hiZDepthTex = (vgeomOwnsSceneDepth && target->sceneRT)
@@ -1686,8 +1748,10 @@ namespace ignite
                 }
             }
 
-            // 8. UI Pass (RmlUi + screen-space text)
-            if ((plan.hasWidgets || plan.hasScreenText) && target->widgetRT)
+            // 8. UI Pass (RmlUi + screen-space text). For Game Viewport with widgets, schedule
+            // UIPass after 3D scene tonemap so live backdrop-filter: blur(...) can sample the scene.
+            const bool deferGameUIPass = plan.hasWidgets && !drawDebug && target->widgetRT != nullptr;
+            if ((plan.hasWidgets || plan.hasScreenText) && target->widgetRT && !deferGameUIPass)
             {
                 m_RenderGraph.AddPass("UIPass", RGPassType::Graphics,
                     [&](RGPassBuilder &b)
@@ -2240,6 +2304,87 @@ namespace ignite
                 compositeVCloud = nullptr;
             }
 
+            auto addDeferredGameUIWithBackdrop = [&](RGTextureHandle sceneLdrTexH)
+            {
+                RGTextureHandle blurredHalfH;
+                RmlUiRenderInterface *rmlRI = GameUISystem::GetRenderInterface();
+                const bool runBackdropBlur = rmlRI && rmlRI->HadBackdropFilterLastFrame() && width >= 4 && height >= 4;
+                if (runBackdropBlur)
+                {
+                    RGTextureDesc halfDesc;
+                    halfDesc.width = std::max(1u, width / 2u);
+                    halfDesc.height = std::max(1u, height / 2u);
+                    halfDesc.format = nri::Format::RGBA8_UNORM;
+                    halfDesc.isRenderTarget = true;
+                    halfDesc.isUAV = false;
+                    RGTextureHandle downHalfH = m_RenderGraph.CreateTexture("UI.BackdropHalf", halfDesc);
+
+                    RGTextureDesc qtrDesc = halfDesc;
+                    qtrDesc.width = std::max(1u, width / 4u);
+                    qtrDesc.height = std::max(1u, height / 4u);
+                    RGTextureHandle downQtrH = m_RenderGraph.CreateTexture("UI.BackdropQuarter", qtrDesc);
+
+                    blurredHalfH = m_RenderGraph.CreateTexture("UI.BackdropBlurredHalf", halfDesc);
+
+                    m_RenderGraph.AddPass("UIBackdropBlur", RGPassType::Graphics,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.SetGPUTimerZone("UIBackdropBlur");
+                            b.ReadTexture(sceneLdrTexH, nri::StageBits::FRAGMENT_SHADER);
+                            b.WriteColor(downHalfH);
+                        },
+                        [&, sceneLdrTexH, downHalfH](nri::CommandBuffer *c, const RGPassResources &res)
+                        {
+                            Ref<RenderTarget> rt = m_RenderGraphPool.AcquireTransientRenderTarget(res.GetTexture(downHalfH), nullptr, "[RG] UI Backdrop Half");
+                            KawaseBlurPass(c, rt.get(), res.GetTexture(sceneLdrTexH), false, 1.0f);
+                        });
+
+                    m_RenderGraph.AddPass("UIBackdropBlurQtr", RGPassType::Graphics,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.ReadTexture(downHalfH, nri::StageBits::FRAGMENT_SHADER);
+                            b.WriteColor(downQtrH);
+                        },
+                        [&, downHalfH, downQtrH](nri::CommandBuffer *c, const RGPassResources &res)
+                        {
+                            Ref<RenderTarget> rt = m_RenderGraphPool.AcquireTransientRenderTarget(res.GetTexture(downQtrH), nullptr, "[RG] UI Backdrop Quarter");
+                            KawaseBlurPass(c, rt.get(), res.GetTexture(downHalfH), false, 1.5f);
+                        });
+
+                    m_RenderGraph.AddPass("UIBackdropBlurUp", RGPassType::Graphics,
+                        [&](RGPassBuilder &b)
+                        {
+                            b.ReadTexture(downQtrH, nri::StageBits::FRAGMENT_SHADER);
+                            b.WriteColor(blurredHalfH);
+                        },
+                        [&, downQtrH, blurredHalfH](nri::CommandBuffer *c, const RGPassResources &res)
+                        {
+                            Ref<RenderTarget> rt = m_RenderGraphPool.AcquireTransientRenderTarget(res.GetTexture(blurredHalfH), nullptr, "[RG] UI Backdrop Blur Out");
+                            KawaseBlurPass(c, rt.get(), res.GetTexture(downQtrH), true, 1.5f);
+                        });
+                }
+
+                m_RenderGraph.AddPass("UIPass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("UIPass");
+                        b.ReadTexture(sceneLdrTexH, nri::StageBits::FRAGMENT_SHADER);
+                        if (blurredHalfH.IsValid())
+                            b.ReadTexture(blurredHalfH, nri::StageBits::FRAGMENT_SHADER);
+                        b.WriteColor(widgetColorH);
+                        if (widgetDepthH.IsValid())
+                            b.WriteDepth(widgetDepthH);
+                    },
+                    [&, sceneLdrTexH, blurredHalfH](nri::CommandBuffer *c, const RGPassResources &res)
+                    {
+                        Ref<Texture> sceneTex = res.GetTexture(sceneLdrTexH);
+                        Ref<Texture> blurTex = blurredHalfH.IsValid() ? res.GetTexture(blurredHalfH) : nullptr;
+                        UIPass(c, camera, target->widgetRT->GetFramebuffer(), frameContext, false, sceneTex, blurTex);
+                    });
+            };
+
+            const bool deferGameUIPassLocal = plan.hasWidgets && !drawDebug && target->widgetRT != nullptr;
+
             if (sceneRenderSettings.sampleMethod == SampleMethod::FXAA && !fsr3Active && !bypassDebugPost)
             {
                 RGTextureDesc fxaaLdrDesc;
@@ -2307,6 +2452,9 @@ namespace ignite
                             FXAAPass(c, transientFxaaOutRT.get(), ldrInput);
                         });
 
+                    if (deferGameUIPassLocal)
+                        addDeferredGameUIWithBackdrop(fxaaOutH);
+
                     m_RenderGraph.AddPass("OverlayCompositePass", RGPassType::Graphics,
                         [&](RGPassBuilder &b)
                         {
@@ -2332,6 +2480,58 @@ namespace ignite
                             }
                         });
                 }
+            }
+            else if (deferGameUIPassLocal)
+            {
+                RGTextureDesc sceneLdrDesc;
+                sceneLdrDesc.width = std::max(1u, width);
+                sceneLdrDesc.height = std::max(1u, height);
+                sceneLdrDesc.format = nri::Format::RGBA8_UNORM;
+                sceneLdrDesc.isRenderTarget = true;
+                sceneLdrDesc.isUAV = false;
+                RGTextureHandle sceneLdrH = m_RenderGraph.CreateTexture("Scene.LDRForUI", sceneLdrDesc);
+
+                m_RenderGraph.AddPass("CompositePass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("CompositePass");
+                        addSceneOnlyCompositeReads(b);
+                        b.WriteColor(sceneLdrH);
+                    },
+                    [&, compositeLens, compositePP, compositeBloom, compositeAutoExp, compositeVFog, compositeVCloud, msaaActive, sceneColorOverridden, resolvedSceneColorH](nri::CommandBuffer *c, const RGPassResources &res)
+                    {
+                        IGN_PROFILE_SCOPE("SceneRenderer::CompositePass");
+                        Ref<RenderTarget> transientLdrRT = m_RenderGraphPool.AcquireTransientRenderTarget(res.GetTexture(sceneLdrH), nullptr, "[RG] Scene LDR For UI");
+                        Ref<Texture> sceneOverride = sceneColorOverridden ? res.GetTexture(resolvedSceneColorH) : nullptr;
+                        CompositePass(c, camera, frameContext, target, compositeLens, compositePP, nullptr, compositeBloom, rgState.ssaoTexture, nullptr, msaaActive, transientLdrRT.get(), false, false, false, sceneOverride, compositeAutoExp, compositeVFog, compositeVCloud);
+                    });
+
+                addDeferredGameUIWithBackdrop(sceneLdrH);
+
+                m_RenderGraph.AddPass("OverlayCompositePass", RGPassType::Graphics,
+                    [&](RGPassBuilder &b)
+                    {
+                        b.SetGPUTimerZone("OverlayCompositePass");
+                        b.ReadTexture(sceneLdrH, nri::StageBits::FRAGMENT_SHADER);
+                        addOverlayReads(b);
+                        if (finalOutH.IsValid())
+                            b.WriteColor(finalOutH);
+                        if (mirrorOutH.IsValid())
+                            b.WriteColor(mirrorOutH);
+                        b.HasSideEffects();
+                    },
+                    [&, target, finalCompositeFB, mirrorOutH, sceneLdrH, hasDebug, hasUI, enableOutline, hasGizmoOverlay](nri::CommandBuffer *c, const RGPassResources &res)
+                    {
+                        IGN_PROFILE_SCOPE("SceneRenderer::OverlayCompositePass");
+                        Ref<Texture> baseTex = res.GetTexture(sceneLdrH);
+                        Ref<Texture> uiTex = target->widgetRT ? target->widgetRT->GetColorAttachment(0) : nullptr;
+                        Ref<Texture> dbgTex = target->debugRT ? target->debugRT->GetColorAttachment(0) : nullptr;
+                        OverlayCompositePass(c, target, finalCompositeFB, baseTex, uiTex, rgState.edgeTexture, dbgTex, rgState.gizmoTexture, hasDebug, hasUI, enableOutline, hasGizmoOverlay);
+                        if (mirrorOutH.IsValid())
+                        {
+                            OverlayCompositePass(c, target, target->compositeRT->GetFramebuffer(), baseTex, uiTex, rgState.edgeTexture, dbgTex, rgState.gizmoTexture, hasDebug, hasUI, enableOutline, hasGizmoOverlay);
+                        }
+                    });
             }
             else
             {

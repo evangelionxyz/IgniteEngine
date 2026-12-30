@@ -31,6 +31,12 @@ namespace ignite
         Shipping
     };
 
+    enum class ProjectOpenMode
+    {
+        Editor = 0,
+        Runtime = 1
+    };
+
     struct ServerSettings
     {
         uint16_t port = 8192;
@@ -57,6 +63,8 @@ namespace ignite
     {
         std::string name;
         AssetHandle defaultSceneHandle = AssetHandle(0);
+        AssetHandle defaultWorldHandle = AssetHandle(0);
+        std::string gameInstanceClass;
 
         std::filesystem::path filepath; // the actual project file (.ixproj)
         std::filesystem::path rootDirectory; // project directory
@@ -70,6 +78,7 @@ namespace ignite
         EditorSettings editorSettings;
         NavigationSettings navigationSettings;
         ProjectConfiguration configuration = ProjectConfiguration::Debug;
+        ProjectOpenMode openMode = ProjectOpenMode::Editor;
     };
 
     using ProjectCallbackFn = std::function<void(bool)>;
@@ -128,7 +137,7 @@ namespace ignite
         const std::string GetAssetDisplayName(AssetHandle handle) const;
 
         virtual bool Serialize(const std::filesystem::path &filepath) override;
-        static Ref<Project> Deserialize(const std::filesystem::path &filepath);
+        static Ref<Project> Deserialize(const std::filesystem::path &filepath, ProjectOpenMode openMode = ProjectOpenMode::Editor);
 
         MaterialManager &GetMaterialManager() { return m_MaterialManager; }
 
@@ -145,13 +154,15 @@ namespace ignite
         ServerSettings &GetServerSettings() { return m_Info.serverSettings; }
 
         ProjectConfiguration GetConfiguration() const { return m_Info.configuration; }
+        ProjectOpenMode GetOpenMode() const { return m_Info.openMode; }
+        bool IsRuntimeMode() const { return m_Info.openMode == ProjectOpenMode::Runtime; }
 
         static Ref<Project> Create(const ProjectInfo &info);
 
         static Ref<Project> GetActive();
         static void SetActive(const Ref<Project> &project);
         static Ref<Project> New(const std::string &name, const std::filesystem::path &parentDirectory);
-        static Ref<Project> Open(const std::filesystem::path &filepath);
+        static Ref<Project> Open(const std::filesystem::path &filepath, ProjectOpenMode openMode = ProjectOpenMode::Editor);
         static bool ParseProjectInfo(const std::filesystem::path &filepath, ProjectInfo &outInfo);
         static Ref<Project> LoadProjectCoreOnWorker(
             const ProjectInfo &info,

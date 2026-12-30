@@ -23,6 +23,8 @@ namespace nri
 namespace ignite
 {
     class RenderTarget;
+    class Texture;
+    class UIDataModelManager;
     class WidgetRenderer;
 
     /// Isolated offscreen RmlUi live preview session for the UI Studio editor panel.
@@ -43,7 +45,7 @@ namespace ignite
             float matchWidthOrHeight = 0.5f;
             float minUiScale = 0.85f;
             float maxUiScale = 2.0f;
-            int backdrop = 0; // 0 = Dark, 1 = Slate, 2 = Light, 3 = Mid
+            int backdrop = 0; // 0 = Dark, 1 = Slate, 2 = Light, 3 = Mid, 4 = Checkerboard, 5 = Live Scene
             bool debuggerVisible = false;
         };
 
@@ -72,6 +74,10 @@ namespace ignite
         std::string GetDiagnosticsJson() const;
         void ClearDiagnostics();
 
+        void SetLiveSceneBackdropTexture(Texture *tex) { m_LiveSceneBackdropTex = tex; }
+        std::string GetMockBindingsJson() const;
+        void SetMockValueJson(const std::string &jsonStr);
+
         const Ref<WidgetRenderer> &GetWidgetRenderer() const { return m_Renderer; }
         const std::vector<RmlUiDiagnostic> &GetLastDiagnostics() const { return m_LastDiagnostics; }
 
@@ -96,6 +102,8 @@ namespace ignite
         bool m_NeedsReload = false;
 
         std::vector<RmlUiDiagnostic> m_LastDiagnostics;
+        std::unique_ptr<UIDataModelManager> m_MockDataModels;
+        Texture *m_LiveSceneBackdropTex = nullptr;
 
         static constexpr uint32_t kCmdSlots = 4;
         struct CmdSlot

@@ -6,6 +6,11 @@
 #include "ignite/scene/scene_manager.hpp"
 #include "ignite/core/input/input_system.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
+#include "ignite/audio/audio_mixer.hpp"
+#include "ignite/graphics/renderer/decal_pool.hpp"
+#include "ignite/graphics/vfx/effekseer_system.hpp"
+#include "ignite/core/save_game.hpp"
+#include "ignite/core/game_instance.hpp"
 #include "ignite/core/logger.hpp"
 #include "ignite/scripting/script_engine.hpp"
 #include "ignite/scripting/scriptable_object.hpp"
@@ -1002,6 +1007,195 @@ namespace ignite
             s->TriggerHitStop(durationSec, scale, groupMask, std::move(filter));
         }
 
+        // M3 RmlUI DataModel, Element Helpers, Spatial Nav & WorldToScreenEx
+        static bool UI_CreateDataModel(const char *modelName) { return modelName && GameUISystem::CreateDataModel(modelName); }
+        static void UI_RemoveDataModel(const char *modelName) { if (modelName) GameUISystem::RemoveDataModel(modelName); }
+        static void UI_SetDataModelString(const char *modelName, const char *key, const char *value) { if (modelName && key && value) GameUISystem::SetDataModelString(modelName, key, value); }
+        static void UI_SetDataModelInt(const char *modelName, const char *key, int64_t value) { if (modelName && key) GameUISystem::SetDataModelInt(modelName, key, value); }
+        static void UI_SetDataModelFloat(const char *modelName, const char *key, double value) { if (modelName && key) GameUISystem::SetDataModelFloat(modelName, key, value); }
+        static void UI_SetDataModelBool(const char *modelName, const char *key, bool value) { if (modelName && key) GameUISystem::SetDataModelBool(modelName, key, value); }
+        static void UI_SetDataModelStringList(const char *modelName, const char *key, const char **items, uint32_t count)
+        {
+            if (!modelName || !key) return;
+            std::vector<std::string> vec;
+            if (items && count > 0)
+            {
+                vec.reserve(count);
+                for (uint32_t i = 0; i < count; ++i)
+                    vec.emplace_back(items[i] ? items[i] : "");
+            }
+            GameUISystem::SetDataModelStringList(modelName, key, vec);
+        }
+        static void UI_BindDataModelEvent(const char *modelName, const char *eventName) { if (modelName && eventName) GameUISystem::BindManagedDataModelEvent(modelName, eventName); }
+        static std::vector<GameUISystem::ManagedDataModelEvent> s_UIDrainCache;
+        static uint32_t UI_DrainDataModelEvents(const char **outModels, const char **outEvents, const char **outArgsCsv, uint32_t maxCount)
+        {
+            s_UIDrainCache.resize(maxCount);
+            const uint32_t count = GameUISystem::DrainManagedDataModelEvents(s_UIDrainCache.data(), maxCount);
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                if (outModels) outModels[i] = s_UIDrainCache[i].modelName.c_str();
+                if (outEvents) outEvents[i] = s_UIDrainCache[i].eventName.c_str();
+                if (outArgsCsv) outArgsCsv[i] = s_UIDrainCache[i].argsCsv.c_str();
+            }
+            return count;
+        }
+        static bool UI_SetElementText(const char *elementId, const char *text) { return elementId && text && GameUISystem::SetElementText(elementId, text); }
+        static bool UI_SetElementStyle(const char *elementId, const char *property, const char *value) { return elementId && property && value && GameUISystem::SetElementStyle(elementId, property, value); }
+        static bool UI_SetElementClass(const char *elementId, const char *className, bool active) { return elementId && className && GameUISystem::SetElementClass(elementId, className, active); }
+        static bool UI_SetElementAttribute(const char *elementId, const char *attr, const char *value) { return elementId && attr && value && GameUISystem::SetElementAttribute(elementId, attr, value); }
+        static bool UI_IsTextInputFocused() { return GameUISystem::IsTextInputFocused(); }
+        static void UI_ToggleDebugger() { GameUISystem::ToggleDebugger(); }
+        static void UI_SetDebuggerVisible(bool visible) { GameUISystem::SetDebuggerVisible(visible); }
+        static bool UI_ProcessGamepadNav(int32_t navAction) { return GameUISystem::ProcessGamepadNav(navAction); }
+
+        static bool Camera_WorldToScreenEx(
+            const glm::vec3 *worldPos,
+            glm::vec2 *outDp,
+            float *outDepth,
+            bool *outBehind,
+            bool *outOnScreen,
+            glm::vec2 *outClampedDp,
+            float *outEdgeAngleRad,
+            float *outDistance)
+        {
+            if (!worldPos) return false;
+            Scene *s = GetSceneContext();
+            if (!s) return false;
+            Entity camEnt = s->GetPrimaryCamera();
+            if (!camEnt.IsValid() || !camEnt.HasComponent<CameraComponent>()) return false;
+            auto &cc = camEnt.GetComponent<CameraComponent>();
+            const glm::uvec2 vp = cc.camera.GetViewportSize();
+            const float w = static_cast<float>(std::max(1u, vp.x));
+            const float h = static_cast<float>(std::max(1u, vp.y));
+            const glm::mat4 vpMat = cc.camera.GetProjection() * cc.camera.GetView();
+            const glm::vec4 clip = vpMat * glm::vec4(*worldPos, 1.0f);
+            const float dist = glm::length(*worldPos - cc.camera.position);
+            const bool behind = clip.w <= 1e-4f;
+            glm::vec2 ndc(0.0f);
+            if (!behind)
+            {
+                ndc = glm::vec2(clip.x / clip.w, clip.y / clip.w);
+            }
+            else
+            {
+                const glm::vec3 rel = *worldPos - cc.camera.position;
+                const float invW = 1.0f / std::max(1e-4f, std::abs(clip.w));
+                ndc = -glm::vec2(clip.x * invW, clip.y * invW);
+                if (glm::length(ndc) < 1e-4f) ndc = glm::vec2(rel.x, -1.0f);
+            }
+            const glm::vec2 screen((ndc.x * 0.5f + 0.5f) * w, (0.5f - ndc.y * 0.5f) * h);
+            const bool onScreen = !behind && ndc.x >= -1.0f && ndc.x <= 1.0f && ndc.y >= -1.0f && ndc.y <= 1.0f && clip.z >= 0.0f && clip.z <= clip.w;
+            const float margin = 24.0f;
+            const glm::vec2 clamped(
+                std::clamp(screen.x, margin, std::max(margin, w - margin)),
+                std::clamp(screen.y, margin, std::max(margin, h - margin)));
+            const glm::vec2 fromCenter = screen - glm::vec2(w * 0.5f, h * 0.5f);
+            const float angle = std::atan2(fromCenter.y, fromCenter.x);
+            if (outDp) *outDp = screen;
+            if (outDepth) *outDepth = behind ? -dist : (clip.z / std::max(1e-4f, clip.w));
+            if (outBehind) *outBehind = behind;
+            if (outOnScreen) *outOnScreen = onScreen;
+            if (outClampedDp) *outClampedDp = clamped;
+            if (outEdgeAngleRad) *outEdgeAngleRad = angle;
+            if (outDistance) *outDistance = dist;
+            return true;
+        }
+
+        static thread_local std::string s_ActiveSnapshotBuffer;
+        static void AudioMixer_SetBusVolume(const char *bus, float vol) { if (bus) AudioMixer::Get().SetBusVolume(bus, vol); }
+        static float AudioMixer_GetBusVolume(const char *bus) { return bus ? AudioMixer::Get().GetBusVolume(bus) : 1.0f; }
+        static void AudioMixer_SetBusLowPass(const char *bus, float cutoffHz) { if (bus) AudioMixer::Get().SetBusLowPass(bus, cutoffHz); }
+        static bool AudioMixer_TransitionToSnapshot(const char *name, float blendSec) { return name && AudioMixer::Get().TransitionToSnapshot(name, blendSec); }
+        static void AudioMixer_GetActiveSnapshot(const char **outSnapshot)
+        {
+            if (!outSnapshot) return;
+            s_ActiveSnapshotBuffer = AudioMixer::Get().GetActiveSnapshotName();
+            *outSnapshot = s_ActiveSnapshotBuffer.c_str();
+        }
+        static uint64_t Decal_Spawn(const glm::vec3 *pos, const glm::vec3 *normal, const glm::vec3 *extents, uint64_t albedoTex, const glm::vec4 *tint, float lifetime, float fadeOut)
+        {
+            Scene *s = GetSceneContext();
+            if (!s || !pos || !normal || !extents) return 0ULL;
+            const glm::vec4 t = tint ? *tint : glm::vec4(1.0f);
+            return static_cast<uint64_t>(DecalPool::Get().SpawnDecal(s, *pos, *normal, *extents, AssetHandle(albedoTex), t, lifetime, fadeOut));
+        }
+        static int32_t Vfx_PlayAtPosition(const char *path, const glm::vec3 *pos, const glm::vec3 *rotEuler, float scale, float speed)
+        {
+            if (!path || !pos) return -1;
+            std::filesystem::path fxPath(path);
+            if (fxPath.is_relative())
+            {
+                if (auto proj = Project::GetActive())
+                    fxPath = proj->GetProjectFilepath(fxPath);
+            }
+            const glm::vec3 rot = rotEuler ? *rotEuler : glm::vec3(0.0f);
+            return EffekseerSystem::Get().Play(fxPath, *pos, rot, scale, speed);
+        }
+        static void Vfx_StopHandle(int32_t handle) { EffekseerSystem::Get().Stop(handle); }
+
+        // M5 SaveGame, PersistentGameStore & Async Scene Loading
+        static thread_local std::string s_SaveCustomJsonBuf;
+        static thread_local std::string s_SaveListJsonBuf;
+        static thread_local std::string s_SaveMetaJsonBuf;
+        static thread_local std::string s_GameStoreStrBuf;
+
+        static bool SaveGame_SaveSlot(const char *slotId, const char *label, const char *customJson, bool compress)
+        {
+            if (!slotId) return false;
+            return SaveGameManager::Get().SaveSlot(slotId, label ? label : "", GetSceneContext(), customJson ? customJson : "{}", compress);
+        }
+        static bool SaveGame_LoadSlot(const char *slotId, const char **outCustomJson)
+        {
+            if (!slotId) return false;
+            SaveSlotHeader hdr;
+            s_SaveCustomJsonBuf.clear();
+            const bool ok = SaveGameManager::Get().LoadSlot(slotId, hdr, s_SaveCustomJsonBuf, GetSceneContext());
+            if (outCustomJson) *outCustomJson = s_SaveCustomJsonBuf.c_str();
+            return ok;
+        }
+        static bool SaveGame_DeleteSlot(const char *slotId) { return slotId && SaveGameManager::Get().DeleteSlot(slotId); }
+        static bool SaveGame_SlotExists(const char *slotId) { return slotId && SaveGameManager::Get().SlotExists(slotId); }
+        static void SaveGame_ListSlotsJson(const char **outJson)
+        {
+            if (!outJson) return;
+            s_SaveListJsonBuf = SaveGameManager::Get().ListSlotsJson();
+            *outJson = s_SaveListJsonBuf.c_str();
+        }
+        static void SaveGame_GetSlotMetaJson(const char *slotId, const char **outJson)
+        {
+            if (!outJson) return;
+            s_SaveMetaJsonBuf = slotId ? SaveGameManager::Get().GetSlotMetaJson(slotId) : "{}";
+            *outJson = s_SaveMetaJsonBuf.c_str();
+        }
+
+        static void GameStore_SetString(const char *key, const char *value) { if (key) PersistentGameStore::Get().SetString(key, value ? value : ""); }
+        static void GameStore_GetString(const char *key, const char *defaultValue, const char **outValue)
+        {
+            if (!outValue) return;
+            s_GameStoreStrBuf = key ? PersistentGameStore::Get().GetString(key, defaultValue ? defaultValue : "") : (defaultValue ? defaultValue : "");
+            *outValue = s_GameStoreStrBuf.c_str();
+        }
+        static void GameStore_SetInt(const char *key, int64_t value) { if (key) PersistentGameStore::Get().SetInt(key, value); }
+        static int64_t GameStore_GetInt(const char *key, int64_t defaultValue) { return key ? PersistentGameStore::Get().GetInt(key, defaultValue) : defaultValue; }
+        static void GameStore_SetFloat(const char *key, double value) { if (key) PersistentGameStore::Get().SetFloat(key, value); }
+        static double GameStore_GetFloat(const char *key, double defaultValue) { return key ? PersistentGameStore::Get().GetFloat(key, defaultValue) : defaultValue; }
+        static void GameStore_SetBool(const char *key, bool value) { if (key) PersistentGameStore::Get().SetBool(key, value); }
+        static bool GameStore_GetBool(const char *key, bool defaultValue) { return key ? PersistentGameStore::Get().GetBool(key, defaultValue) : defaultValue; }
+        static void GameStore_Clear() { PersistentGameStore::Get().Clear(); }
+
+        static bool Scene_LoadAsync(uint64_t sceneHandle, const char *loadingDocPath, float fadeOutSec, float fadeInSec, float minDisplaySec)
+        {
+            SceneManager::TransitionOptions opts;
+            if (loadingDocPath) opts.loadingDocumentPath = loadingDocPath;
+            opts.fadeOutSec = fadeOutSec;
+            opts.fadeInSec = fadeInSec;
+            opts.minDisplaySec = minDisplaySec;
+            return SceneManager::LoadSceneAsync(AssetHandle(sceneHandle), opts);
+        }
+        static float Scene_GetTransitionProgress() { return SceneManager::GetTransitionStatus().progress; }
+        static int32_t Scene_GetTransitionStage() { return static_cast<int32_t>(SceneManager::GetTransitionStatus().stage); }
+
         static const CoreScriptGlueAPI s_CoreScriptGlueAPI =
         {
             &Debug_Log,
@@ -1131,6 +1325,53 @@ namespace ignite
             &Scene_GetEffectiveDeltaTime,
             &Scene_IsHitStopActive,
             &Scene_TriggerHitStop,
+
+            &UI_CreateDataModel,
+            &UI_RemoveDataModel,
+            &UI_SetDataModelString,
+            &UI_SetDataModelInt,
+            &UI_SetDataModelFloat,
+            &UI_SetDataModelBool,
+            &UI_SetDataModelStringList,
+            &UI_BindDataModelEvent,
+            &UI_DrainDataModelEvents,
+            &UI_SetElementText,
+            &UI_SetElementStyle,
+            &UI_SetElementClass,
+            &UI_SetElementAttribute,
+            &UI_IsTextInputFocused,
+            &UI_ToggleDebugger,
+            &UI_SetDebuggerVisible,
+            &UI_ProcessGamepadNav,
+            &Camera_WorldToScreenEx,
+
+            &AudioMixer_SetBusVolume,
+            &AudioMixer_GetBusVolume,
+            &AudioMixer_SetBusLowPass,
+            &AudioMixer_TransitionToSnapshot,
+            &AudioMixer_GetActiveSnapshot,
+            &Decal_Spawn,
+            &Vfx_PlayAtPosition,
+            &Vfx_StopHandle,
+
+            &SaveGame_SaveSlot,
+            &SaveGame_LoadSlot,
+            &SaveGame_DeleteSlot,
+            &SaveGame_SlotExists,
+            &SaveGame_ListSlotsJson,
+            &SaveGame_GetSlotMetaJson,
+            &GameStore_SetString,
+            &GameStore_GetString,
+            &GameStore_SetInt,
+            &GameStore_GetInt,
+            &GameStore_SetFloat,
+            &GameStore_GetFloat,
+            &GameStore_SetBool,
+            &GameStore_GetBool,
+            &GameStore_Clear,
+            &Scene_LoadAsync,
+            &Scene_GetTransitionProgress,
+            &Scene_GetTransitionStage,
         };
     }
 

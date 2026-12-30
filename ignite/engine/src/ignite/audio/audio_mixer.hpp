@@ -20,14 +20,17 @@ namespace ignite
         float volume = 1.0f;
         float pitch = 1.0f;
         float duckGain = 1.0f;
+        float lowPassCutoff = 22000.0f;
         bool muted = false;
         FMOD::ChannelGroup *group = nullptr;
+        FMOD::DSP *lowPassDsp = nullptr;
     };
 
     struct AudioMixerSnapshot
     {
         std::string name;
         std::unordered_map<std::string, float> busVolumes;
+        std::unordered_map<std::string, float> busLowPassCutoffs;
         std::unordered_map<std::string, bool> busMuted;
     };
 
@@ -57,6 +60,8 @@ namespace ignite
         void SetBusMuted(const std::string &name, bool muted);
         bool IsBusMuted(const std::string &name) const;
         void SetBusDuckGain(const std::string &name, float duckGain);
+        void SetBusLowPass(const std::string &name, float cutoffHz);
+        float GetBusLowPass(const std::string &name) const;
 
         FMOD::ChannelGroup *GetBusChannelGroup(const std::string &name);
         std::vector<std::string> GetBusNames() const;
@@ -74,6 +79,9 @@ namespace ignite
 
         void Update(float deltaTime);
 
+        bool SaveToFile(const std::filesystem::path &filepath) const;
+        bool LoadFromFile(const std::filesystem::path &filepath);
+
     private:
         AudioMixer() = default;
         void ApplyBusToFmod(AudioBusState &bus);
@@ -88,6 +96,8 @@ namespace ignite
         float m_TransitionDuration = 0.0f;
         std::unordered_map<std::string, float> m_TransitionStartVolumes;
         std::unordered_map<std::string, float> m_TransitionTargetVolumes;
+        std::unordered_map<std::string, float> m_TransitionStartLowPass;
+        std::unordered_map<std::string, float> m_TransitionTargetLowPass;
         bool m_DefaultBusesInitialized = false;
     };
 }

@@ -12,6 +12,8 @@
 #include "ignite/audio/fmod_sound.hpp"
 #include "ignite/audio/sound_cue.hpp"
 #include "ignite/core/input/enhanced_input.hpp"
+#include "ignite/graphics/vfx/vfx_effect.hpp"
+#include "ignite/audio/surface_audio_table.hpp"
 
 #include "ignite/project/project.hpp"
 #include "ignite/serializer/serializer.hpp"
@@ -565,6 +567,8 @@ namespace ignite
         { AssetType::SoundCue, AssetImporter::ImportSoundCue },
         { AssetType::InputAction, AssetImporter::ImportInputAction },
         { AssetType::InputMappingContext, AssetImporter::ImportInputMappingContext },
+        { AssetType::VfxEffect, AssetImporter::ImportVfxEffect },
+        { AssetType::SurfaceAudioTable, AssetImporter::ImportSurfaceAudioTable },
         { AssetType::Scene, AssetImporter::ImportScene },
         { AssetType::World, AssetImporter::ImportWorld },
         { AssetType::Prefab, AssetImporter::ImportPrefab },
@@ -1881,6 +1885,32 @@ namespace ignite
             ctx->SetDirtyFlag(false);
         }
         return ctx;
+    }
+
+    Ref<VfxEffect> AssetImporter::ImportVfxEffect(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
+    {
+        (void)assetManager;
+        Ref<VfxEffect> vfx = VfxEffect::CreateFromFile(metadata.filepath);
+        if (vfx)
+        {
+            vfx->handle = handle;
+            vfx->SetReadyFlag(true);
+            vfx->SetDirtyFlag(false);
+        }
+        return vfx;
+    }
+
+    Ref<SurfaceAudioTable> AssetImporter::ImportSurfaceAudioTable(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
+    {
+        (void)assetManager;
+        Ref<SurfaceAudioTable> table = SurfaceAudioTable::CreateFromFile(metadata.filepath);
+        if (table)
+        {
+            table->handle = handle;
+            table->SetReadyFlag(true);
+            table->SetDirtyFlag(false);
+        }
+        return table;
     }
 
     Ref<Scene> AssetImporter::ImportScene(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)

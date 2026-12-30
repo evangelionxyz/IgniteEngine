@@ -617,6 +617,46 @@ public static class ComponentInternalCalls
     private static ComponentNativeAPI.Funcs.EntityVoidFn? s_TagClear;
     private static ComponentNativeAPI.Funcs.EntityStrBoolFn? s_TagHas;
     private static CoreNativeAPI.Funcs.GetStringFn? s_TagGetCsv;
+    private static ComponentNativeAPI.Funcs.EntityReturnU64Fn? s_VfxGetHandle;
+    private static ComponentNativeAPI.Funcs.EntitySetU64Fn? s_VfxSetHandle;
+    private static ComponentNativeAPI.Funcs.EntityVoidFn? s_VfxPlay;
+    private static ComponentNativeAPI.Funcs.EntityVoidFn? s_VfxStop;
+    private static ComponentNativeAPI.Funcs.EntityBoolQueryFn? s_VfxIsPlaying;
+    private static ComponentNativeAPI.Funcs.EntityBoolQueryFn? s_VfxGetLoop;
+    private static ComponentNativeAPI.Funcs.EntitySetBoolFn? s_VfxSetLoop;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_VfxGetSpeed;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_VfxSetSpeed;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_VfxGetScale;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_VfxSetScale;
+    private static ComponentNativeAPI.Funcs.EntityIntFloatFn? s_VfxSetDynInput;
+
+    private static ComponentNativeAPI.Funcs.EntityBoolQueryFn? s_TrailGetEmitting;
+    private static ComponentNativeAPI.Funcs.EntitySetBoolFn? s_TrailSetEmitting;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_TrailGetLifetime;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_TrailSetLifetime;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_TrailGetStartWidth;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_TrailSetStartWidth;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_TrailGetEndWidth;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_TrailSetEndWidth;
+    private static ComponentNativeAPI.Funcs.EntityVoidFn? s_TrailClear;
+
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_DecalGetOpacity;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_DecalSetOpacity;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_DecalGetLifetime;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_DecalSetLifetime;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_DecalGetFadeOut;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_DecalSetFadeOut;
+
+    private static ComponentNativeAPI.Funcs.EntityBoolQueryFn? s_RevGetEnabled;
+    private static ComponentNativeAPI.Funcs.EntitySetBoolFn? s_RevSetEnabled;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_RevGetMinDist;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_RevSetMinDist;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_RevGetMaxDist;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_RevSetMaxDist;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_RevGetDecay;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_RevSetDecay;
+    private static CoreNativeAPI.Funcs.GetFloatFn? s_RevGetWet;
+    private static CoreNativeAPI.Funcs.SetFloatFn? s_RevSetWet;
 
     public static void Initialize(ulong apiPtr)
     {
@@ -1220,6 +1260,47 @@ public static class ComponentInternalCalls
         s_TagClear = BindOpt<ComponentNativeAPI.Funcs.EntityVoidFn>(api.GameplayTagComponent_ClearTags);
         s_TagHas = BindOpt<ComponentNativeAPI.Funcs.EntityStrBoolFn>(api.GameplayTagComponent_HasTag);
         s_TagGetCsv = BindOpt<CoreNativeAPI.Funcs.GetStringFn>(api.GameplayTagComponent_GetTagsCsv);
+
+        s_VfxGetHandle = BindOpt<ComponentNativeAPI.Funcs.EntityReturnU64Fn>(api.VfxEffectComponent_GetEffectHandle);
+        s_VfxSetHandle = BindOpt<ComponentNativeAPI.Funcs.EntitySetU64Fn>(api.VfxEffectComponent_SetEffectHandle);
+        s_VfxPlay = BindOpt<ComponentNativeAPI.Funcs.EntityVoidFn>(api.VfxEffectComponent_Play);
+        s_VfxStop = BindOpt<ComponentNativeAPI.Funcs.EntityVoidFn>(api.VfxEffectComponent_Stop);
+        s_VfxIsPlaying = BindOpt<ComponentNativeAPI.Funcs.EntityBoolQueryFn>(api.VfxEffectComponent_IsPlaying);
+        s_VfxGetLoop = BindOpt<ComponentNativeAPI.Funcs.EntityBoolQueryFn>(api.VfxEffectComponent_GetLoop);
+        s_VfxSetLoop = BindOpt<ComponentNativeAPI.Funcs.EntitySetBoolFn>(api.VfxEffectComponent_SetLoop);
+        s_VfxGetSpeed = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.VfxEffectComponent_GetSpeed);
+        s_VfxSetSpeed = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.VfxEffectComponent_SetSpeed);
+        s_VfxGetScale = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.VfxEffectComponent_GetScale);
+        s_VfxSetScale = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.VfxEffectComponent_SetScale);
+        s_VfxSetDynInput = BindOpt<ComponentNativeAPI.Funcs.EntityIntFloatFn>(api.VfxEffectComponent_SetDynamicInput);
+
+        s_TrailGetEmitting = BindOpt<ComponentNativeAPI.Funcs.EntityBoolQueryFn>(api.TrailRendererComponent_GetEmitting);
+        s_TrailSetEmitting = BindOpt<ComponentNativeAPI.Funcs.EntitySetBoolFn>(api.TrailRendererComponent_SetEmitting);
+        s_TrailGetLifetime = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.TrailRendererComponent_GetLifetime);
+        s_TrailSetLifetime = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.TrailRendererComponent_SetLifetime);
+        s_TrailGetStartWidth = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.TrailRendererComponent_GetStartWidth);
+        s_TrailSetStartWidth = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.TrailRendererComponent_SetStartWidth);
+        s_TrailGetEndWidth = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.TrailRendererComponent_GetEndWidth);
+        s_TrailSetEndWidth = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.TrailRendererComponent_SetEndWidth);
+        s_TrailClear = BindOpt<ComponentNativeAPI.Funcs.EntityVoidFn>(api.TrailRendererComponent_Clear);
+
+        s_DecalGetOpacity = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.DecalComponent_GetOpacity);
+        s_DecalSetOpacity = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.DecalComponent_SetOpacity);
+        s_DecalGetLifetime = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.DecalComponent_GetLifetime);
+        s_DecalSetLifetime = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.DecalComponent_SetLifetime);
+        s_DecalGetFadeOut = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.DecalComponent_GetFadeOutDuration);
+        s_DecalSetFadeOut = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.DecalComponent_SetFadeOutDuration);
+
+        s_RevGetEnabled = BindOpt<ComponentNativeAPI.Funcs.EntityBoolQueryFn>(api.AudioReverbZoneComponent_GetEnabled);
+        s_RevSetEnabled = BindOpt<ComponentNativeAPI.Funcs.EntitySetBoolFn>(api.AudioReverbZoneComponent_SetEnabled);
+        s_RevGetMinDist = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.AudioReverbZoneComponent_GetMinDistance);
+        s_RevSetMinDist = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.AudioReverbZoneComponent_SetMinDistance);
+        s_RevGetMaxDist = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.AudioReverbZoneComponent_GetMaxDistance);
+        s_RevSetMaxDist = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.AudioReverbZoneComponent_SetMaxDistance);
+        s_RevGetDecay = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.AudioReverbZoneComponent_GetDecayTime);
+        s_RevSetDecay = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.AudioReverbZoneComponent_SetDecayTime);
+        s_RevGetWet = BindOpt<CoreNativeAPI.Funcs.GetFloatFn>(api.AudioReverbZoneComponent_GetWetLevel);
+        s_RevSetWet = BindOpt<CoreNativeAPI.Funcs.SetFloatFn>(api.AudioReverbZoneComponent_SetWetLevel);
 
         s_Initialized = true;
     }
@@ -3506,4 +3587,45 @@ public static class ComponentInternalCalls
     internal static void GameplayTagComponent_ClearTags(ulong id) { EnsureInitialized(); s_TagClear?.Invoke(id); }
     internal static bool GameplayTagComponent_HasTag(ulong id, string tag) { EnsureInitialized(); if (s_TagHas == null || string.IsNullOrEmpty(tag)) return false; IntPtr p = NativeObject.StringToUtf8(tag); try { return s_TagHas(id, p); } finally { Marshal.FreeCoTaskMem(p); } }
     internal static string GameplayTagComponent_GetTagsCsv(ulong id) { EnsureInitialized(); if (s_TagGetCsv == null) return ""; s_TagGetCsv(id, out IntPtr p); return NativeObject.Utf8ToString(p) ?? ""; }
+
+    internal static ulong VfxEffectComponent_GetEffectHandle(ulong id) { EnsureInitialized(); return s_VfxGetHandle != null ? s_VfxGetHandle(id) : 0UL; }
+    internal static void VfxEffectComponent_SetEffectHandle(ulong id, ulong h) { EnsureInitialized(); s_VfxSetHandle?.Invoke(id, h); }
+    internal static void VfxEffectComponent_Play(ulong id) { EnsureInitialized(); s_VfxPlay?.Invoke(id); }
+    internal static void VfxEffectComponent_Stop(ulong id) { EnsureInitialized(); s_VfxStop?.Invoke(id); }
+    internal static bool VfxEffectComponent_IsPlaying(ulong id) { EnsureInitialized(); return s_VfxIsPlaying != null && s_VfxIsPlaying(id); }
+    internal static bool VfxEffectComponent_GetLoop(ulong id) { EnsureInitialized(); return s_VfxGetLoop != null && s_VfxGetLoop(id); }
+    internal static void VfxEffectComponent_SetLoop(ulong id, bool v) { EnsureInitialized(); s_VfxSetLoop?.Invoke(id, v); }
+    internal static float VfxEffectComponent_GetSpeed(ulong id) { EnsureInitialized(); float r = 1f; s_VfxGetSpeed?.Invoke(id, out r); return r; }
+    internal static void VfxEffectComponent_SetSpeed(ulong id, float v) { EnsureInitialized(); s_VfxSetSpeed?.Invoke(id, v); }
+    internal static float VfxEffectComponent_GetScale(ulong id) { EnsureInitialized(); float r = 1f; s_VfxGetScale?.Invoke(id, out r); return r; }
+    internal static void VfxEffectComponent_SetScale(ulong id, float v) { EnsureInitialized(); s_VfxSetScale?.Invoke(id, v); }
+    internal static void VfxEffectComponent_SetDynamicInput(ulong id, int idx, float v) { EnsureInitialized(); s_VfxSetDynInput?.Invoke(id, idx, v); }
+
+    internal static bool TrailRendererComponent_GetEmitting(ulong id) { EnsureInitialized(); return s_TrailGetEmitting != null && s_TrailGetEmitting(id); }
+    internal static void TrailRendererComponent_SetEmitting(ulong id, bool v) { EnsureInitialized(); s_TrailSetEmitting?.Invoke(id, v); }
+    internal static float TrailRendererComponent_GetLifetime(ulong id) { EnsureInitialized(); float r = 0.35f; s_TrailGetLifetime?.Invoke(id, out r); return r; }
+    internal static void TrailRendererComponent_SetLifetime(ulong id, float v) { EnsureInitialized(); s_TrailSetLifetime?.Invoke(id, v); }
+    internal static float TrailRendererComponent_GetStartWidth(ulong id) { EnsureInitialized(); float r = 0.25f; s_TrailGetStartWidth?.Invoke(id, out r); return r; }
+    internal static void TrailRendererComponent_SetStartWidth(ulong id, float v) { EnsureInitialized(); s_TrailSetStartWidth?.Invoke(id, v); }
+    internal static float TrailRendererComponent_GetEndWidth(ulong id) { EnsureInitialized(); float r = 0.02f; s_TrailGetEndWidth?.Invoke(id, out r); return r; }
+    internal static void TrailRendererComponent_SetEndWidth(ulong id, float v) { EnsureInitialized(); s_TrailSetEndWidth?.Invoke(id, v); }
+    internal static void TrailRendererComponent_Clear(ulong id) { EnsureInitialized(); s_TrailClear?.Invoke(id); }
+
+    internal static float DecalComponent_GetOpacity(ulong id) { EnsureInitialized(); float r = 1f; s_DecalGetOpacity?.Invoke(id, out r); return r; }
+    internal static void DecalComponent_SetOpacity(ulong id, float v) { EnsureInitialized(); s_DecalSetOpacity?.Invoke(id, v); }
+    internal static float DecalComponent_GetLifetime(ulong id) { EnsureInitialized(); float r = 0f; s_DecalGetLifetime?.Invoke(id, out r); return r; }
+    internal static void DecalComponent_SetLifetime(ulong id, float v) { EnsureInitialized(); s_DecalSetLifetime?.Invoke(id, v); }
+    internal static float DecalComponent_GetFadeOutDuration(ulong id) { EnsureInitialized(); float r = 0.5f; s_DecalGetFadeOut?.Invoke(id, out r); return r; }
+    internal static void DecalComponent_SetFadeOutDuration(ulong id, float v) { EnsureInitialized(); s_DecalSetFadeOut?.Invoke(id, v); }
+
+    internal static bool AudioReverbZoneComponent_GetEnabled(ulong id) { EnsureInitialized(); return s_RevGetEnabled != null && s_RevGetEnabled(id); }
+    internal static void AudioReverbZoneComponent_SetEnabled(ulong id, bool v) { EnsureInitialized(); s_RevSetEnabled?.Invoke(id, v); }
+    internal static float AudioReverbZoneComponent_GetMinDistance(ulong id) { EnsureInitialized(); float r = 3f; s_RevGetMinDist?.Invoke(id, out r); return r; }
+    internal static void AudioReverbZoneComponent_SetMinDistance(ulong id, float v) { EnsureInitialized(); s_RevSetMinDist?.Invoke(id, v); }
+    internal static float AudioReverbZoneComponent_GetMaxDistance(ulong id) { EnsureInitialized(); float r = 15f; s_RevGetMaxDist?.Invoke(id, out r); return r; }
+    internal static void AudioReverbZoneComponent_SetMaxDistance(ulong id, float v) { EnsureInitialized(); s_RevSetMaxDist?.Invoke(id, v); }
+    internal static float AudioReverbZoneComponent_GetDecayTime(ulong id) { EnsureInitialized(); float r = 1500f; s_RevGetDecay?.Invoke(id, out r); return r; }
+    internal static void AudioReverbZoneComponent_SetDecayTime(ulong id, float v) { EnsureInitialized(); s_RevSetDecay?.Invoke(id, v); }
+    internal static float AudioReverbZoneComponent_GetWetLevel(ulong id) { EnsureInitialized(); float r = -6f; s_RevGetWet?.Invoke(id, out r); return r; }
+    internal static void AudioReverbZoneComponent_SetWetLevel(ulong id, float v) { EnsureInitialized(); s_RevSetWet?.Invoke(id, v); }
 }

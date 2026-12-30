@@ -7,6 +7,9 @@
 #include "ui_data_model.hpp"
 
 #include "ignite/asset/asset_manager.hpp"
+#include "ignite/audio/fmod_audio.hpp"
+#include "ignite/audio/fmod_sound.hpp"
+#include "ignite/audio/sound_cue.hpp"
 #include "ignite/core/application.hpp"
 #include "ignite/core/file_watcher.hpp"
 #include "ignite/core/input/input_system.hpp"
@@ -17,10 +20,13 @@
 #include "ignite/scene/scene.hpp"
 #include "ignite/scripting/lua/lua_engine.hpp"
 
+#include <RmlUi/Core/Box.h>
 #include <RmlUi/Core/Context.h>
 #include <RmlUi/Core/Core.h>
 #include <RmlUi/Core/Element.h>
 #include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/Event.h>
+#include <RmlUi/Core/EventListener.h>
 #include <RmlUi/Core/Input.h>
 #include <RmlUi/Core/StyleTypes.h>
 #include <RmlUi/Core/Variant.h>
@@ -86,6 +92,138 @@ namespace ignite
     namespace
     {
         static UIDataModelManager s_DataModels;
+        static std::mutex s_ManagedEventMutex;
+        static std::vector<GameUISystem::ManagedDataModelEvent> s_ManagedEventQueue;
+        static std::mutex s_LastSfxMutex;
+        static std::string s_LastTriggeredSfx;
+
+        static void TriggerUiSfxFromPath(const std::string &sfxSpec)
+        {
+            if (sfxSpec.empty())
+                return;
+            {
+                std::lock_guard<std::mutex> lock(s_LastSfxMutex);
+                s_LastTriggeredSfx = sfxSpec;
+            }
+            if (auto *am = AssetManager::GetInstance())
+            {
+                AssetHandle handle = am->GetAssetHandle(std::filesystem::path(sfxSpec));
+                if (handle == AssetHandle(0))
+                {
+                    try { handle = AssetHandle(std::stoull(sfxSpec)); } catch (...) {}
+                }
+                if (handle != AssetHandle(0))
+                {
+                    if (auto cue = am->GetAsset<SoundCue>(handle))
+                        FmodAudio::PlayOneShot2DCue(cue, 0.0f);
+                    else if (auto snd = am->GetAsset<FmodSound>(handle))
+                        FmodAudio::PlayOneShot2D(snd, "UI");
+                }
+            }
+        }
+
+        static std::string FindSfxAttribute(Rml::Element *el, const char *attrName)
+        {
+            int depth = 0;
+            for (Rml::Element *cur = el; cur && depth < 5; cur = cur->GetParentNode(), ++depth)
+            {
+                const Rml::String val = cur->GetAttribute<Rml::String>(attrName, "");
+                if (!val.empty())
+                    return std::string(val.c_str(), val.size());
+            }
+            return {};
+        }
+
+        class RmlUiSfxEventListener final : public Rml::EventListener
+        {
+        public:
+            void ProcessEvent(Rml::Event &ev) override
+            {
+                Rml::Element *target = ev.GetTargetElement();
+                if (!target)
+                    return;
+                const Rml::EventId id = ev.GetId();
+                if (id == Rml::EventId::Mouseover || id == Rml::EventId::Focus)
+                {
+                    const std::string sfx = FindSfxAttribute(target, "data-sfx-hover");
+                    if (!sfx.empty())
+                        TriggerUiSfxFromPath(sfx);
+                }
+                else if (id == Rml::EventId::Click)
+                {
+                    const std::string sfx = FindSfxAttribute(target, "data-sfx-click");
+                    if (!sfx.empty())
+                        TriggerUiSfxFromPath(sfx);
+                }
+                else if (id == Rml::EventId::Keydown)
+                {
+                    const int keyId = ev.GetParameter<int>("key_identifier", static_cast<int>(Rml::Input::KI_UNKNOWN));
+                    if (keyId == static_cast<int>(Rml::Input::KI_ESCAPE))
+                    {
+                        const std::string sfx = FindSfxAttribute(target, "data-sfx-back");
+                        if (!sfx.empty())
+                            TriggerUiSfxFromPath(sfx);
+                    }
+                }
+            }
+        };
+
+        static RmlUiSfxEventListener s_GlobalSfxListener;
+
+        static bool IsElementFocusableForSpatialNav(Rml::Element *el)
+        {
+            if (!el || !el->IsVisible())
+                return false;
+            const Rml::String &tag = el->GetTagName();
+            if (tag == "button" || tag == "input" || tag == "select" || tag == "textarea" || tag == "a" || tag == "option")
+                return !el->HasAttribute("disabled");
+            if (el->HasAttribute("data-focusable") || el->HasAttribute("tab-index"))
+                return !el->HasAttribute("disabled");
+            return false;
+        }
+
+        static void CollectFocusableElements(Rml::Element *root, std::vector<Rml::Element *> &out)
+        {
+            if (!root)
+                return;
+            if (IsElementFocusableForSpatialNav(root))
+                out.push_back(root);
+            const int n = root->GetNumChildren();
+            for (int i = 0; i < n; ++i)
+                CollectFocusableElements(root->GetChild(i), out);
+        }
+
+        static void PublishFocusRectToDataModel(Rml::Element *el)
+        {
+            if (!el)
+            {
+                s_DataModels.SetBool("ui", "focus_visible", false);
+                return;
+            }
+            const Rml::Vector2f pos = el->GetAbsoluteOffset(Rml::BoxArea::Border);
+            const Rml::Vector2f sz = el->GetBox().GetSize(Rml::BoxArea::Border);
+            s_DataModels.SetFloat("ui", "focus_x", static_cast<double>(pos.x));
+            s_DataModels.SetFloat("ui", "focus_y", static_cast<double>(pos.y));
+            s_DataModels.SetFloat("ui", "focus_w", static_cast<double>(sz.x));
+            s_DataModels.SetFloat("ui", "focus_h", static_cast<double>(sz.y));
+            s_DataModels.SetBool("ui", "focus_visible", sz.x > 0.0f && sz.y > 0.0f);
+        }
+
+        static Rml::Element *FindElementInPrimaryContext(const std::string &elementId)
+        {
+            if (!s_GameUIData.primaryContext || elementId.empty())
+                return nullptr;
+            const int numDocs = s_GameUIData.primaryContext->GetNumDocuments();
+            for (int i = numDocs - 1; i >= 0; --i)
+            {
+                if (Rml::ElementDocument *doc = s_GameUIData.primaryContext->GetDocument(i))
+                {
+                    if (Rml::Element *el = doc->GetElementById(elementId))
+                        return el;
+                }
+            }
+            return nullptr;
+        }
 
         static bool IsRmlElementInteractive(Rml::Element *el)
         {
@@ -397,8 +535,28 @@ namespace ignite
     void GameUISystem::RegisterPrimaryContext(Rml::Context *context)
     {
         std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        if (s_GameUIData.primaryContext && s_GameUIData.primaryContext != context)
+        {
+            if (Rml::Element *oldRoot = s_GameUIData.primaryContext->GetRootElement())
+            {
+                oldRoot->RemoveEventListener(Rml::EventId::Mouseover, &s_GlobalSfxListener, true);
+                oldRoot->RemoveEventListener(Rml::EventId::Focus, &s_GlobalSfxListener, true);
+                oldRoot->RemoveEventListener(Rml::EventId::Click, &s_GlobalSfxListener, true);
+                oldRoot->RemoveEventListener(Rml::EventId::Keydown, &s_GlobalSfxListener, true);
+            }
+        }
         s_GameUIData.primaryContext = context;
         s_DataModels.BindToContext(context);
+        if (context)
+        {
+            if (Rml::Element *root = context->GetRootElement())
+            {
+                root->AddEventListener(Rml::EventId::Mouseover, &s_GlobalSfxListener, true);
+                root->AddEventListener(Rml::EventId::Focus, &s_GlobalSfxListener, true);
+                root->AddEventListener(Rml::EventId::Click, &s_GlobalSfxListener, true);
+                root->AddEventListener(Rml::EventId::Keydown, &s_GlobalSfxListener, true);
+            }
+        }
     }
 
     void GameUISystem::OnContextDestroyed(Rml::Context *context)
@@ -412,6 +570,16 @@ namespace ignite
         }
         if (s_GameUIData.primaryContext == context)
         {
+            if (context)
+            {
+                if (Rml::Element *root = context->GetRootElement())
+                {
+                    root->RemoveEventListener(Rml::EventId::Mouseover, &s_GlobalSfxListener, true);
+                    root->RemoveEventListener(Rml::EventId::Focus, &s_GlobalSfxListener, true);
+                    root->RemoveEventListener(Rml::EventId::Click, &s_GlobalSfxListener, true);
+                    root->RemoveEventListener(Rml::EventId::Keydown, &s_GlobalSfxListener, true);
+                }
+            }
             s_DataModels.UnbindContext(context);
             s_GameUIData.primaryContext = nullptr;
         }
@@ -585,8 +753,79 @@ namespace ignite
         if (!s_GameUIData.primaryContext)
             return false;
 
+        Rml::Element *focusBefore = s_GameUIData.primaryContext->GetFocusElement();
         const bool propagated = s_GameUIData.primaryContext->ProcessKeyDown(key, 0);
         s_GameUIData.primaryContext->ProcessKeyUp(key, 0);
+        Rml::Element *focusAfter = s_GameUIData.primaryContext->GetFocusElement();
+
+        // Spatial cone nearest-neighbor fallback for directional gamepad navigation (0..3)
+        if (navAction >= 0 && navAction <= 3 && focusAfter == focusBefore)
+        {
+            glm::vec2 dir(0.0f);
+            if (navAction == 0) dir = glm::vec2(0.0f, -1.0f);
+            else if (navAction == 1) dir = glm::vec2(0.0f, 1.0f);
+            else if (navAction == 2) dir = glm::vec2(-1.0f, 0.0f);
+            else if (navAction == 3) dir = glm::vec2(1.0f, 0.0f);
+
+            std::vector<Rml::Element *> candidates;
+            const int numDocs = s_GameUIData.primaryContext->GetNumDocuments();
+            for (int i = 0; i < numDocs; ++i)
+                CollectFocusableElements(s_GameUIData.primaryContext->GetDocument(i), candidates);
+
+            if (!focusBefore)
+            {
+                if (!candidates.empty())
+                {
+                    candidates[0]->Focus();
+                    candidates[0]->ScrollIntoView(false);
+                    PublishFocusRectToDataModel(candidates[0]);
+                    return true;
+                }
+            }
+            else
+            {
+                const Rml::Vector2f p0 = focusBefore->GetAbsoluteOffset(Rml::BoxArea::Border);
+                const Rml::Vector2f s0 = focusBefore->GetBox().GetSize(Rml::BoxArea::Border);
+                const glm::vec2 c0(p0.x + s0.x * 0.5f, p0.y + s0.y * 0.5f);
+
+                Rml::Element *bestEl = nullptr;
+                float bestScore = FLT_MAX;
+                for (Rml::Element *cand : candidates)
+                {
+                    if (cand == focusBefore)
+                        continue;
+                    const Rml::Vector2f pc = cand->GetAbsoluteOffset(Rml::BoxArea::Border);
+                    const Rml::Vector2f sc = cand->GetBox().GetSize(Rml::BoxArea::Border);
+                    const glm::vec2 cc(pc.x + sc.x * 0.5f, pc.y + sc.y * 0.5f);
+                    const glm::vec2 delta = cc - c0;
+                    const float dist = glm::length(delta);
+                    if (dist < 1.0f)
+                        continue;
+                    const float dot = glm::dot(delta / dist, dir);
+                    if (dot <= 0.35f)
+                        continue;
+                    const float along = glm::dot(delta, dir);
+                    const float perp = glm::length(delta - dir * along);
+                    const float score = along + perp * 2.5f;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestEl = cand;
+                    }
+                }
+                if (bestEl)
+                {
+                    bestEl->Focus();
+                    bestEl->ScrollIntoView(false);
+                    PublishFocusRectToDataModel(bestEl);
+                    return true;
+                }
+            }
+        }
+
+        if (focusAfter != focusBefore)
+            PublishFocusRectToDataModel(focusAfter);
+
         return !propagated;
     }
 
@@ -662,6 +901,139 @@ namespace ignite
     {
         std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
         s_DataModels.SetEventCallback(modelName, eventName, std::move(callback));
+    }
+
+    void GameUISystem::BindManagedDataModelEvent(const std::string &modelName, const std::string &eventName)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        s_DataModels.SetEventCallback(modelName, eventName, [modelName, eventName](const std::vector<std::string> &args)
+        {
+            std::string csv;
+            for (size_t i = 0; i < args.size(); ++i)
+            {
+                if (i > 0) csv.push_back('\x1F');
+                csv += args[i];
+            }
+            std::lock_guard<std::mutex> ql(s_ManagedEventMutex);
+            s_ManagedEventQueue.push_back({ modelName, eventName, std::move(csv) });
+        });
+    }
+
+    uint32_t GameUISystem::DrainManagedDataModelEvents(ManagedDataModelEvent *outEvents, uint32_t maxCount)
+    {
+        std::lock_guard<std::mutex> ql(s_ManagedEventMutex);
+        const uint32_t count = std::min<uint32_t>(static_cast<uint32_t>(s_ManagedEventQueue.size()), maxCount);
+        for (uint32_t i = 0; i < count; ++i)
+            outEvents[i] = std::move(s_ManagedEventQueue[i]);
+        if (count > 0)
+            s_ManagedEventQueue.erase(s_ManagedEventQueue.begin(), s_ManagedEventQueue.begin() + count);
+        return count;
+    }
+
+    bool GameUISystem::SetElementText(const std::string &elementId, const std::string &text)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        Rml::Element *el = FindElementInPrimaryContext(elementId);
+        if (!el) return false;
+        el->SetInnerRML(text);
+        return true;
+    }
+
+    bool GameUISystem::SetElementStyle(const std::string &elementId, const std::string &property, const std::string &value)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        Rml::Element *el = FindElementInPrimaryContext(elementId);
+        if (!el) return false;
+        return el->SetProperty(property, value);
+    }
+
+    bool GameUISystem::SetElementClass(const std::string &elementId, const std::string &className, bool active)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        Rml::Element *el = FindElementInPrimaryContext(elementId);
+        if (!el) return false;
+        el->SetClass(className, active);
+        return true;
+    }
+
+    bool GameUISystem::SetElementAttribute(const std::string &elementId, const std::string &attr, const std::string &value)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        Rml::Element *el = FindElementInPrimaryContext(elementId);
+        if (!el) return false;
+        el->SetAttribute(attr, value);
+        return true;
+    }
+
+    bool GameUISystem::FocusElement(const std::string &elementId)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        Rml::Element *el = FindElementInPrimaryContext(elementId);
+        if (!el) return false;
+        return el->Focus();
+    }
+
+    bool GameUISystem::ClickElement(const std::string &elementId)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        Rml::Element *el = FindElementInPrimaryContext(elementId);
+        if (!el) return false;
+        el->Click();
+        return true;
+    }
+
+    std::string GameUISystem::GetFocusedElementId()
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        if (!s_GameUIData.primaryContext) return {};
+        Rml::Element *focused = s_GameUIData.primaryContext->GetFocusElement();
+        return focused ? focused->GetId() : std::string{};
+    }
+
+    bool GameUISystem::HasElementClass(const std::string &elementId, const std::string &className)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        Rml::Element *el = FindElementInPrimaryContext(elementId);
+        return el ? el->IsClassSet(className) : false;
+    }
+
+    std::string GameUISystem::GetElementAttribute(const std::string &elementId, const std::string &attr)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        Rml::Element *el = FindElementInPrimaryContext(elementId);
+        return el ? el->GetAttribute<Rml::String>(attr, "") : std::string{};
+    }
+
+    bool GameUISystem::GetDataModelBool(const std::string &modelName, const std::string &key, bool &outValue)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        Rml::Variant v;
+        if (!s_DataModels.GetVariant(modelName, key, v))
+            return false;
+        outValue = v.Get<bool>(false);
+        return true;
+    }
+
+    bool GameUISystem::GetDataModelFloat(const std::string &modelName, const std::string &key, double &outValue)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_GameUIData.rmlMutex);
+        Rml::Variant v;
+        if (!s_DataModels.GetVariant(modelName, key, v))
+            return false;
+        outValue = v.Get<double>(0.0);
+        return true;
+    }
+
+    std::string GameUISystem::GetLastTriggeredSfx()
+    {
+        std::lock_guard<std::mutex> lock(s_LastSfxMutex);
+        return s_LastTriggeredSfx;
+    }
+
+    void GameUISystem::ClearLastTriggeredSfx()
+    {
+        std::lock_guard<std::mutex> lock(s_LastSfxMutex);
+        s_LastTriggeredSfx.clear();
     }
 
     bool GameUISystem::ProcessViewportMouseWheel(float wheelX, float wheelY)

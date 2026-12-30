@@ -27,6 +27,18 @@ namespace ignite
             if (!dc.visible || dc.opacity <= 0.001f)
                 continue;
 
+            float effectiveOpacity = glm::clamp(dc.opacity, 0.0f, 1.0f);
+            if (dc.lifetime > 0.0f)
+            {
+                const float remaining = dc.lifetime - dc.runtimeAge;
+                if (remaining <= 0.0f)
+                    continue;
+                if (dc.fadeOutDuration > 0.001f && remaining < dc.fadeOutDuration)
+                    effectiveOpacity *= glm::clamp(remaining / dc.fadeOutDuration, 0.0f, 1.0f);
+            }
+            if (effectiveOpacity <= 0.001f)
+                continue;
+
             const glm::vec3 safeExtents = glm::max(glm::abs(dc.boxExtents), glm::vec3(0.01f));
             const glm::mat4 worldMat = tr.world.GetMatrix() * glm::scale(glm::mat4(1.0f), safeExtents);
 
@@ -35,7 +47,7 @@ namespace ignite
             gpu.invWorldMatrix = glm::inverse(worldMat);
             gpu.tint = dc.tint;
             gpu.params = glm::vec4(
-                glm::clamp(dc.opacity, 0.0f, 1.0f),
+                effectiveOpacity,
                 glm::clamp(dc.angleFadeThreshold, 0.0f, 1.0f),
                 dc.roughnessOverride,
                 dc.metallicOverride);

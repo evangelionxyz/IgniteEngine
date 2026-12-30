@@ -9,6 +9,7 @@
 #include <ignite/core/input/app_event.hpp>
 #include <ignite/core/input/key_event.hpp>
 #include <ignite/core/application.hpp>
+#include <array>
 
 namespace ignite
 {
@@ -63,6 +64,11 @@ namespace ignite
         char m_PlayerName[64] = "RuntimeClient";
         bool m_AutoConnect = false;
         bool m_DiagnosticsOpen = false;
+        bool m_ShowPerfOverlay = false;
+        std::array<float, 120> m_FrameTimesMs{};
+        size_t m_FrameTimeWriteIdx = 0;
+        size_t m_FrameTimeCount = 0;
+        float m_LastDeltaTimeMs = 0.0f;
         bool m_RenderedToBackBuffer = false;
         std::filesystem::path m_InitialProjectPath;
     };

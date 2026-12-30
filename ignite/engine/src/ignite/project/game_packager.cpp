@@ -1579,7 +1579,7 @@ namespace ignite
             const std::filesystem::path msbuildExe = FindMSBuildExecutable();
             if (!slnxPath.empty() && !msbuildExe.empty())
             {
-                const std::string buildCmd = std::format("\"{}\" \"{}\" /p:Configuration={} /p:Platform=x64 /m /v:minimal",
+                const std::string buildCmd = std::format("\"{}\" \"{}\" /p:Configuration={} /p:Platform=x64 /m:6 /p:CL_MPCount=6 /v:minimal",
                     msbuildExe.string(), slnxPath.string(), configStr);
                 EmitProgress(effectiveConfig, std::format("Building '{}' native runtime via MSBuild...", configStr), 0.08f);
                 EmitLog(effectiveConfig, PackageLogLevel::Info, std::format("[GamePackager] Building '{}' native runtime binaries via MSBuild...", configStr));
@@ -1709,7 +1709,22 @@ namespace ignite
             packCfg.outputPackPath = outDir / "game.ignpak";
             packCfg.engineResourcesDir = resourcesSrc;
             packCfg.includeEngineResources = std::filesystem::exists(resourcesSrc, ec);
-            packCfg.includeShaderSources = true; // Keep HLSL fallback on desktop
+            packCfg.stripDevFiles = true;
+            // Omit HLSL sources when precompiled SPIR-V shaders are already present.
+            const std::filesystem::path spvDir = resourcesSrc / "shaders" / "bin";
+            bool hasSpirv = false;
+            if (std::filesystem::is_directory(spvDir, ec))
+            {
+                for (const auto &spvEntry : std::filesystem::directory_iterator(spvDir, ec))
+                {
+                    if (!ec && spvEntry.is_regular_file(ec) && CaseInsensitiveEqual(spvEntry.path().extension().string(), ".spirv"))
+                    {
+                        hasSpirv = true;
+                        break;
+                    }
+                }
+            }
+            packCfg.includeShaderSources = !hasSpirv;
             packCfg.compress = true;
 
             const AssetPackBuildResult packRes = AssetPackager::BuildPack(project, packCfg);
@@ -1784,11 +1799,41 @@ namespace ignite
                 CopySingleFile(entry.path(), outDir / "Bin" / entry.path().filename(), result, ec);
             }
 
-            // Copy compiled script assembly for the active configuration (plus Bin/ root dll fallback if present)
+            // Copy compiled script assembly for the active configuration (plus Bin/ root fallback if present)
             const std::filesystem::path configScriptBin = scriptBinDir / configStr;
             if (std::filesystem::exists(configScriptBin, ec))
             {
-                CopyDirectoryFiltered(configScriptBin, outDir / "Bin" / configStr, outDir, result, ec);
+                for (const auto &entry : std::filesystem::recursive_directory_iterator(configScriptBin, std::filesystem::directory_options::skip_permission_denied, ec))
+                {
+                    if (ec) break;
+                    if (!entry.is_regular_file())
+                        continue;
+                    if (!effectiveConfig.includePdbs && CaseInsensitiveEqual(entry.path().extension().string(), ".pdb"))
+                        continue;
+                    const std::filesystem::path rel = std::filesystem::relative(entry.path(), configScriptBin, ec);
+                    if (ec) continue;
+                    CopySingleFile(entry.path(), outDir / "Bin" / configStr / rel, result, ec);
+                }
+            }
+        }
+
+        // Ensure core managed host dependencies exist in outDir/Bin/ (fallback to runtime binDir if missing in project Bin/).
+        static constexpr std::array<const char *, 5> kCoreManagedDeps = {
+            "Ignite.ScriptEngine.dll",
+            "Ignite.ScriptEngine.deps.json",
+            "MochiSharp.Managed.dll",
+            "MochiSharp.Managed.deps.json",
+            "MochiSharp.Managed.runtimeconfig.json"
+        };
+        for (const char *dep : kCoreManagedDeps)
+        {
+            const std::filesystem::path dstDep = outDir / "Bin" / dep;
+            if (std::filesystem::exists(dstDep, ec))
+                continue;
+            const std::filesystem::path srcDep = binDir / dep;
+            if (std::filesystem::exists(srcDep, ec))
+            {
+                CopySingleFile(srcDep, dstDep, result, ec);
             }
         }
 

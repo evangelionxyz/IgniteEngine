@@ -30,6 +30,15 @@ struct VSOutput
     float4 screenPos : TEXCOORD0;
 };
 
+float3 DecodeOctNormal(float2 e)
+{
+    float2 f = e * 2.0f - 1.0f;
+    float3 n = float3(f.x, f.y, 1.0f - abs(f.x) - abs(f.y));
+    float t = saturate(-n.z);
+    n.xy += (n.xy >= 0.0f) ? -t : t;
+    return normalize(n);
+}
+
 float4 main(VSOutput input) : SV_Target
 {
     float2 uv = input.clipPos.xy * invScreenSize;
@@ -47,9 +56,16 @@ float4 main(VSOutput input) : SV_Target
 
     float2 decalUV = float2(localPos.x + 0.5f, 0.5f - localPos.z);
 
+    // Angle fade against surface normal (prefer oct-encoded scene normal if valid, else screen-space derivative)
+    float3 geoNormal = normalize(cross(ddx(worldPos), ddy(worldPos)) + float3(0.0f, 1e-6f, 0.0f));
+    float2 octSample = g_SceneNormals.SampleLevel(g_LinearSampler, uv, 0.0f);
+    float3 surfaceNormal = (dot(octSample, octSample) > 1e-5f) ? DecodeOctNormal(octSample) : geoNormal;
+    float3 decalAxis = normalize(float3(worldMatrix[0].y, worldMatrix[1].y, worldMatrix[2].y) + float3(0.0f, 1e-6f, 0.0f));
+    float angleFactor = smoothstep(params.y, min(params.y + 0.25f, 0.99f), abs(dot(surfaceNormal, decalAxis)));
+
     // Edge falloff along projection Y axis
     float edgeFade = saturate(1.0f - abs(localPos.y) * 2.0f);
-    float alpha = tint.a * params.x * smoothstep(0.0f, 0.15f, edgeFade);
+    float alpha = tint.a * params.x * smoothstep(0.0f, 0.15f, edgeFade) * angleFactor;
 
     float4 albedo = tint;
     if (textureIndices.x > 0u)

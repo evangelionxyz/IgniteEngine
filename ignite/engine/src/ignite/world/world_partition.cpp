@@ -193,6 +193,33 @@ namespace ignite
             }
         }
 
+        // 4. Evaluate StreamingVolumeComponent triggers
+        if (m_TargetScene && m_TargetScene->registry)
+        {
+            auto volView = m_TargetScene->registry->view<TransformComponent, StreamingVolumeComponent>();
+            for (entt::entity e : volView)
+            {
+                const auto &tr = volView.get<TransformComponent>(e);
+                auto &sv = volView.get<StreamingVolumeComponent>(e);
+                if (sv.targetCellId == UUID(0))
+                    continue;
+                const float dist = glm::length(streamingOrigin - tr.world.translation);
+                const bool inside = dist <= std::max(0.1f, sv.triggerRadius);
+                if (inside && !sv.runtimeInside)
+                {
+                    sv.runtimeInside = true;
+                    if (sv.loadOnEnter)
+                        ForceLoadCell(sv.targetCellId);
+                }
+                else if (!inside && sv.runtimeInside)
+                {
+                    sv.runtimeInside = false;
+                    if (sv.unloadOnExit)
+                        ForceUnloadCell(sv.targetCellId);
+                }
+            }
+        }
+
         SyncTerrainStreaming(streamingOrigin);
     }
 

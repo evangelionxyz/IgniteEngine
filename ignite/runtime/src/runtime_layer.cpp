@@ -6,6 +6,7 @@
 #include <ignite/core/agent_controller.hpp>
 #include <ignite/core/application.hpp>
 #include <ignite/core/input/input_system.hpp>
+#include <ignite/core/vfs/pack_file_system.hpp>
 
 #include <ignite/graphics/renderer.hpp>
 #include <ignite/graphics/renderer/scene_renderer.hpp>
@@ -69,7 +70,7 @@ namespace ignite
         std::filesystem::path DiscoverProjectPath(const std::filesystem::path &explicitPath)
         {
             std::error_code ec;
-            if (!explicitPath.empty() && std::filesystem::exists(explicitPath, ec))
+            if (!explicitPath.empty() && (std::filesystem::exists(explicitPath, ec) || vfs::VfsFileExists(explicitPath)))
                 return explicitPath;
 
             if (auto found = FindProjectInDirectory(std::filesystem::current_path(ec)); !found.empty())
@@ -78,9 +79,12 @@ namespace ignite
             if (auto found = FindProjectInDirectory(GetExecutableDirectory()); !found.empty())
                 return found;
 
-            const std::filesystem::path devFallback = "D:/Dev/IgniteProject/Hello/Hello.ixproj";
-            if (std::filesystem::exists(devFallback, ec))
-                return devFallback;
+            if (vfs::HasMountedPacks())
+            {
+                const std::vector<std::string> packedProjects = vfs::VfsListFiles("", { ".ixproj" });
+                if (!packedProjects.empty())
+                    return std::filesystem::path(packedProjects.front());
+            }
 
             return {};
         }
@@ -93,8 +97,6 @@ namespace ignite
             }
 
             ImGuiContext *sharedContext = Application::GetImGuiContext();
-            LOG_ASSERT(sharedContext, "Engine ImGui context has not been created");
-
             if (sharedContext && ImGui::GetCurrentContext() != sharedContext)
             {
                 ImGui::SetCurrentContext(sharedContext);
@@ -179,10 +181,17 @@ namespace ignite
 
     void RuntimeLayer::OnUpdate(float deltaTime)
     {
+        m_LastDeltaTimeMs = deltaTime * 1000.0f;
+        m_FrameTimesMs[m_FrameTimeWriteIdx] = m_LastDeltaTimeMs;
+        m_FrameTimeWriteIdx = (m_FrameTimeWriteIdx + 1) % m_FrameTimesMs.size();
+        if (m_FrameTimeCount < m_FrameTimesMs.size())
+            ++m_FrameTimeCount;
+
         if (auto *assetManager = AssetManager::GetInstance())
         {
             assetManager->OnUpdate(deltaTime);
         }
+        SceneManager::UpdateTransition(deltaTime);
 
         SyncActiveSceneFromProject();
 
@@ -394,7 +403,7 @@ namespace ignite
             CloseCurrentProject();
         }
 
-        if (const Ref<Project> openedProject = Project::Open(filepath))
+        if (const Ref<Project> openedProject = Project::Open(filepath, ProjectOpenMode::Runtime))
         {
             m_ActiveProject = openedProject;
             OnOpenProject();
@@ -437,7 +446,10 @@ namespace ignite
                 if (auto *net = NetworkManager::GetInstance()) net->SetActiveScene(m_ActiveScene.get());
             }
         }
-        LOG_ASSERT(m_ActiveScene, "[Runtime] Failed to load default scene!");
+        if (!m_ActiveScene)
+        {
+            LOG_ERROR("[Runtime] Failed to load default scene!");
+        }
     }
 
     void RuntimeLayer::CloseCurrentProject()
@@ -483,6 +495,11 @@ namespace ignite
         if (event.GetKeyCode() == Key::F1 || event.GetKeyCode() == Key::GraveAccent)
         {
             m_ShowNetworkOverlay = !m_ShowNetworkOverlay;
+            return true;
+        }
+        if (event.GetKeyCode() == Key::F3)
+        {
+            m_ShowPerfOverlay = !m_ShowPerfOverlay;
             return true;
         }
         return false;
@@ -554,7 +571,57 @@ namespace ignite
 
     void RuntimeLayer::OnGuiRender()
     {
-        BindSharedImGuiContext();
+        if (!BindSharedImGuiContext())
+            return;
+
+        if (m_ShowPerfOverlay)
+        {
+            float sumMs = 0.0f;
+            float minMs = (m_FrameTimeCount > 0) ? m_FrameTimesMs[0] : 0.0f;
+            float maxMs = minMs;
+            for (size_t i = 0; i < m_FrameTimeCount; ++i)
+            {
+                const float t = m_FrameTimesMs[i];
+                sumMs += t;
+                if (t < minMs) minMs = t;
+                if (t > maxMs) maxMs = t;
+            }
+            const float avgMs = (m_FrameTimeCount > 0) ? (sumMs / static_cast<float>(m_FrameTimeCount)) : 0.0f;
+            const float fps = (avgMs > 0.001f) ? (1000.0f / avgMs) : 0.0f;
+
+            const ImGuiViewport *vp = ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 14.0f, vp->WorkPos.y + 14.0f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+            ImGui::SetNextWindowBgAlpha(0.72f);
+            constexpr ImGuiWindowFlags kHudFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+            if (ImGui::Begin("Runtime Diagnostics [F3]", &m_ShowPerfOverlay, kHudFlags))
+            {
+                ImGui::Text("FPS: %.1f  (%.2f ms)", fps, m_LastDeltaTimeMs);
+                ImGui::TextDisabled("Avg %.2f | Min %.2f | Max %.2f ms", avgMs, minMs, maxMs);
+                if (m_ActiveScene && m_ActiveScene->registry)
+                {
+                    const size_t entities = m_ActiveScene->registry->storage<entt::entity>().size();
+                    const size_t vfxCount = m_ActiveScene->registry->view<VfxEffectComponent>().size();
+                    const size_t trailCount = m_ActiveScene->registry->view<TrailRendererComponent>().size();
+                    const size_t decalCount = m_ActiveScene->registry->view<DecalComponent>().size();
+                    ImGui::Separator();
+                    ImGui::Text("Entities: %zu | VFX: %zu | Trails: %zu | Decals: %zu", entities, vfxCount, trailCount, decalCount);
+                }
+                if (m_SceneRenderer)
+                {
+                    const auto &gpuTimings = m_SceneRenderer->GetLastGPUTimingsMs();
+                    if (!gpuTimings.empty())
+                    {
+                        ImGui::Separator();
+                        for (const auto &[passName, ms] : gpuTimings)
+                        {
+                            ImGui::Text("%s: %.2f ms", passName.c_str(), ms);
+                        }
+                    }
+                }
+            }
+            ImGui::End();
+        }
 
         if (m_HideOverlay)
             return;

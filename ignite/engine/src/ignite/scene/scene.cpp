@@ -8,6 +8,12 @@
 #include "ignite/audio/sound_cue.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
 #include "ignite/audio/audio_mixer.hpp"
+#include "ignite/audio/surface_audio_table.hpp"
+#include "ignite/graphics/vfx/vfx_effect.hpp"
+#include "ignite/graphics/vfx/effekseer_system.hpp"
+#include "ignite/graphics/vfx/trail_renderer.hpp"
+#include "ignite/graphics/renderer/decal_pool.hpp"
+#include "ignite/world/world_partition.hpp"
 #include "ignite/animation/ik_solver.hpp"
 #include "ignite/animation/ragdoll_system.hpp"
 #include "ignite/graphics/renderer/debug/debug_renderer.hpp"
@@ -811,6 +817,30 @@ namespace ignite
             rc.runtimeWasActive = false;
         });
 
+        registry->view<AudioReverbZoneComponent>().each([](entt::entity, AudioReverbZoneComponent &rz)
+        {
+            if (rz.runtimeReverb3D)
+            {
+                static_cast<FMOD::Reverb3D *>(rz.runtimeReverb3D)->release();
+                rz.runtimeReverb3D = nullptr;
+            }
+        });
+
+        registry->view<VfxEffectComponent>().each([](entt::entity, VfxEffectComponent &vc)
+        {
+            if (vc.runtimeHandle >= 0)
+            {
+                EffekseerSystem::Get().Stop(vc.runtimeHandle);
+                vc.runtimeHandle = -1;
+            }
+            vc.runtimePlaying = false;
+            vc.runtimeStartedOnce = false;
+            vc.runtimePlayRequested = false;
+            vc.runtimeStopRequested = false;
+        });
+        TrailRenderer::Get().ClearAll();
+        DecalPool::Get().Clear(this);
+
         m_LuaScriptRuntime.reset();
 
         registry->view<AudioSourceComponent>().each([this](entt::entity e, AudioSourceComponent &as)
@@ -1116,6 +1146,7 @@ namespace ignite
         AudioMixer::Get().Update(deltaTime);
 
         glm::vec3 listenerPos(0.0f);
+        uint64_t listenerUUID = 0ULL;
         bool hasListener = false;
         if (Entity listener = GetPrimaryAudioListener())
         {
@@ -1123,6 +1154,7 @@ namespace ignite
             auto &al = listener.GetComponent<AudioListenerComponent>();
 
             listenerPos = tr.world.translation;
+            listenerUUID = static_cast<uint64_t>(listener.GetUUID());
             hasListener = true;
             const glm::vec3 fwd = tr.world.rotation * glm::vec3(0.0f, 0.0f, -1.0f);
             const glm::vec3 up = tr.world.rotation * glm::vec3(0.0f, 1.0f, 0.0f);
@@ -1208,7 +1240,7 @@ namespace ignite
                             {
                                 const uint64_t selfUUID = registry->any_of<IDComponent>(e)
                                     ? static_cast<uint64_t>(registry->get<IDComponent>(e).uuid) : 0ULL;
-                                if (hit.userData != selfUUID)
+                                if (hit.userData != selfUUID && hit.userData != listenerUUID)
                                 {
                                     targetOcclusion = glm::clamp(as.occlusionStrength, 0.0f, 1.0f);
                                 }
@@ -1226,6 +1258,159 @@ namespace ignite
             {
                 sound->Update(deltaTime);
             }
+        }
+
+        // Update 3D Reverb Zones
+        if (FMOD::System *fmodSys = FmodAudio::GetFmodSystem())
+        {
+            auto rzView = registry->view<TransformComponent, AudioReverbZoneComponent>();
+            for (entt::entity e : rzView)
+            {
+                const auto &tr = rzView.get<TransformComponent>(e);
+                auto &rz = rzView.get<AudioReverbZoneComponent>(e);
+                FMOD::Reverb3D *rev = static_cast<FMOD::Reverb3D *>(rz.runtimeReverb3D);
+                if (!rev)
+                {
+                    if (fmodSys->createReverb3D(&rev) == FMOD_OK && rev)
+                        rz.runtimeReverb3D = rev;
+                }
+                if (rev)
+                {
+                    FMOD_VECTOR pos{ tr.world.translation.x, tr.world.translation.y, tr.world.translation.z };
+                    rev->set3DAttributes(&pos, std::max(0.0f, rz.minDistance), std::max(rz.minDistance + 0.1f, rz.maxDistance));
+                    FMOD_REVERB_PROPERTIES props = FMOD_PRESET_GENERIC;
+                    props.DecayTime = rz.decayTime;
+                    props.EarlyDelay = rz.earlyDelay;
+                    props.LateDelay = rz.lateDelay;
+                    props.HighCut = rz.highCut;
+                    props.Diffusion = rz.diffusion;
+                    props.Density = rz.density;
+                    props.WetLevel = rz.wetLevel;
+                    rev->setProperties(&props);
+                    rev->setActive(rz.enabled);
+                }
+            }
+        }
+    }
+
+    void Scene::UpdateVfx(float deltaTime)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (!registry)
+            return;
+
+        // Advance pooled decals
+        DecalPool::Get().Update(this, deltaTime);
+
+        // Sync Effekseer VFX effect components
+        auto vfxView = registry->view<TransformComponent, VfxEffectComponent>();
+        bool anyActive = false;
+        for (entt::entity e : vfxView)
+        {
+            const auto &tr = vfxView.get<TransformComponent>(e);
+            auto &vc = vfxView.get<VfxEffectComponent>(e);
+
+            if (vc.runtimeStopRequested)
+            {
+                vc.runtimeStopRequested = false;
+                if (vc.runtimeHandle >= 0)
+                {
+                    EffekseerSystem::Get().Stop(vc.runtimeHandle);
+                    vc.runtimeHandle = -1;
+                }
+                vc.runtimePlaying = false;
+            }
+
+            const bool shouldStart = vc.runtimePlayRequested || (vc.playOnStart && !vc.runtimeStartedOnce && IsRunning());
+            if (shouldStart && vc.effectHandle != AssetHandle(0) && m_AssetManager)
+            {
+                vc.runtimePlayRequested = false;
+                vc.runtimeStartedOnce = true;
+                if (Ref<VfxEffect> asset = m_AssetManager->GetAsset<VfxEffect>(vc.effectHandle))
+                {
+                    const std::filesystem::path &fxPath = asset->GetEffectPath();
+                    if (!fxPath.empty())
+                    {
+                        if (vc.runtimeHandle >= 0)
+                            EffekseerSystem::Get().Stop(vc.runtimeHandle);
+                        const float effSpeed = vc.speed * asset->GetDefaultSpeed();
+                        vc.runtimeHandle = EffekseerSystem::Get().Play(fxPath, tr.world.translation, glm::eulerAngles(tr.world.rotation), vc.scale, effSpeed);
+                        vc.runtimePlaying = (vc.runtimeHandle >= 0);
+                    }
+                }
+            }
+
+            if (vc.runtimeHandle >= 0)
+            {
+                if (!EffekseerSystem::Get().Exists(vc.runtimeHandle))
+                {
+                    if (vc.loop && IsRunning() && vc.effectHandle != AssetHandle(0) && m_AssetManager)
+                    {
+                        if (Ref<VfxEffect> asset = m_AssetManager->GetAsset<VfxEffect>(vc.effectHandle))
+                        {
+                            vc.runtimeHandle = EffekseerSystem::Get().Play(asset->GetEffectPath(), tr.world.translation, glm::eulerAngles(tr.world.rotation), vc.scale, vc.speed * asset->GetDefaultSpeed());
+                            vc.runtimePlaying = (vc.runtimeHandle >= 0);
+                        }
+                    }
+                    else
+                    {
+                        vc.runtimeHandle = -1;
+                        vc.runtimePlaying = false;
+                    }
+                }
+                else
+                {
+                    anyActive = true;
+                    glm::mat4 worldM = tr.world.GetMatrix() * glm::scale(glm::mat4(1.0f), glm::vec3(vc.scale));
+                    EffekseerSystem::Get().SetTransform(vc.runtimeHandle, worldM);
+                    EffekseerSystem::Get().SetSpeed(vc.runtimeHandle, vc.speed);
+                    EffekseerSystem::Get().SetAllColor(vc.runtimeHandle, vc.tint);
+                    for (int i = 0; i < 4; ++i)
+                        EffekseerSystem::Get().SetDynamicInput(vc.runtimeHandle, i, vc.dynamicInput[i]);
+                }
+            }
+        }
+
+        if (anyActive || EffekseerSystem::Get().GetActiveInstanceCount() > 0)
+            EffekseerSystem::Get().Update(deltaTime);
+
+        // Update TrailRenderer components (resolving optional socket on self or parent SkeletalMeshComponent)
+        auto trailView = registry->view<IDComponent, TransformComponent, TrailRendererComponent>();
+        for (entt::entity e : trailView)
+        {
+            const auto &idComp = trailView.get<IDComponent>(e);
+            const auto &tr = trailView.get<TransformComponent>(e);
+            const auto &tc = trailView.get<TrailRendererComponent>(e);
+
+            glm::mat4 attachMat = tr.world.GetMatrix();
+            if (!tc.socketName.empty() && m_AssetManager)
+            {
+                auto resolveSocket = [&](entt::entity candidate) -> bool
+                {
+                    if (!registry->all_of<SkeletalMeshComponent, TransformComponent>(candidate))
+                        return false;
+                    const auto &smc = registry->get<SkeletalMeshComponent>(candidate);
+                    const auto &str = registry->get<TransformComponent>(candidate);
+                    if (Ref<SkeletalMesh> mesh = m_AssetManager->GetAsset<SkeletalMesh>(smc.handle))
+                    {
+                        if (Ref<Skeleton> skel = m_AssetManager->GetAsset<Skeleton>(mesh->GetSkeletonHandle()))
+                        {
+                            attachMat = smc.GetSocketWorldTransform(str.world.GetMatrix(), *skel, tc.socketName);
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                if (!resolveSocket(e) && idComp.parent != UUID(0))
+                {
+                    if (auto it = entities.find(idComp.parent); it != entities.end())
+                        resolveSocket(it->second);
+                }
+            }
+
+            const glm::vec3 worldPos = glm::vec3(attachMat * glm::vec4(tc.offset, 1.0f));
+            const glm::vec3 worldUp = glm::mat3(attachMat) * glm::vec3(0.0f, 1.0f, 0.0f);
+            TrailRenderer::Get().UpdateEntityTrail(idComp.uuid, worldPos, worldUp, tc, deltaTime);
         }
     }
 
@@ -1873,6 +2058,8 @@ namespace ignite
             SyncPostPhysicsTransforms();
 
             UpdateAudio(deltaTime);
+            UpdateVfx(deltaTime);
+            UpdateWorldPartition();
 
             // Dispatch Jolt collision events to C# scripts
             {
@@ -2003,6 +2190,8 @@ namespace ignite
                 }
                 ScriptEngine::PumpEnhancedInput();
             }
+
+            ScriptEngine::PumpUIDataModelEvents();
 
             m_ScriptScheduler.Update(deltaTime);
             if (!m_FiredScriptTimers.empty())
@@ -3656,6 +3845,49 @@ namespace ignite
                                     const float r = static_cast<float>(rand()) / static_cast<float>(RAND_MAX);
                                     pitch = 1.0f + (r * 2.0f - 1.0f) * pn.pitchVariance;
                                 }
+                                if (pn.surfaceLookup && m_Physics3D)
+                                {
+                                    if (Ref<SurfaceAudioTable> table = SurfaceAudioTable::GetActive())
+                                    {
+                                        std::string surfaceName = "Default";
+                                        Ray footRay(tr.world.translation + glm::vec3(0.0f, 0.5f, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f));
+                                        RaycastHit hit;
+                                        if (m_Physics3D->Raycast(footRay, hit, 1.5f) && hit.userData != 0ULL)
+                                        {
+                                            if (auto it = entities.find(UUID(hit.userData)); it != entities.end())
+                                            {
+                                                Entity ground{ it->second, this };
+                                                if (ground.HasComponent<GameplayTagComponent>())
+                                                {
+                                                    for (const auto &tag : ground.GetComponent<GameplayTagComponent>().tags)
+                                                    {
+                                                        if (tag.rfind("Surface.", 0) == 0 && tag.size() > 8)
+                                                        {
+                                                            surfaceName = tag.substr(8);
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (const SurfaceAudioEntry *entry = table->Resolve(surfaceName))
+                                        {
+                                            if (!entry->cuePath.empty())
+                                            {
+                                                std::filesystem::path cueFile = entry->cuePath;
+                                                if (cueFile.is_relative() && m_Project)
+                                                    cueFile = m_Project->GetProjectFilepath(cueFile);
+                                                if (auto surfCue = SoundCue::Deserialize(cueFile))
+                                                {
+                                                    const float span = std::max(0.0f, entry->pitchMax - entry->pitchMin);
+                                                    const float r = static_cast<float>(rand()) / static_cast<float>(RAND_MAX);
+                                                    const float surfPitch = entry->pitchMin + r * span;
+                                                    FmodAudio::PlayOneShot3DCue(surfCue, worldPos, timeInSeconds, entry->volume * pn.volumeMultiplier, surfPitch);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 if (auto cue = m_AssetManager->GetAsset<SoundCue>(pn.audioHandle))
                                     FmodAudio::PlayOneShot3DCue(cue, worldPos, timeInSeconds, pn.volumeMultiplier, pitch);
                                 else if (auto snd = m_AssetManager->GetAsset<FmodSound>(pn.audioHandle))
@@ -4287,6 +4519,31 @@ namespace ignite
     }
 
     template<>
+    IGN_API void Scene::OnComponentAdded<VfxEffectComponent>(Entity entity, VfxEffectComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<TrailRendererComponent>(Entity entity, TrailRendererComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<AudioReverbZoneComponent>(Entity entity, AudioReverbZoneComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<SaveableEntityComponent>(Entity entity, SaveableEntityComponent &comp)
+    {
+    }
+
+    template<>
+    IGN_API void Scene::OnComponentAdded<StreamingVolumeComponent>(Entity entity, StreamingVolumeComponent &comp)
+    {
+    }
+
+    template<>
     IGN_API void Scene::OnComponentAdded<ArrowComponent>(Entity entity, ArrowComponent &comp)
     {
     }
@@ -4324,8 +4581,98 @@ namespace ignite
                     if (IsRunning())
                     {
                         Entity dstEnt = SceneManager::GetEntity(this, dstId);
-                        if (dstEnt.IsValid() && dstEnt.HasComponent<BoxCollider2DComponent>())
-                            CreatePhysics2DBody(dstEnt);
+                        if (dstEnt.IsValid())
+                        {
+                            if (dstEnt.HasComponent<BoxCollider2DComponent>())
+                                CreatePhysics2DBody(dstEnt);
+
+                            if (m_Physics3D && dstEnt.HasComponent<TransformComponent>())
+                            {
+                                auto &tr = dstEnt.GetComponent<TransformComponent>();
+                                tr.world = tr.local;
+                                Ref<physics::PhysicsCollider> col;
+                                if (dstEnt.HasComponent<BoxColliderComponent>())
+                                {
+                                    auto &bc = dstEnt.GetComponent<BoxColliderComponent>();
+                                    physics::BoxColliderDesc d;
+                                    d.center = bc.center * tr.world.scale;
+                                    d.halfExtents = glm::abs(bc.scale * tr.world.scale);
+                                    col = m_Physics3D->CreateBoxCollider(d);
+                                    bc.collider = col;
+                                }
+                                else if (dstEnt.HasComponent<SphereColliderComponent>())
+                                {
+                                    auto &sc = dstEnt.GetComponent<SphereColliderComponent>();
+                                    physics::SphereColliderDesc d;
+                                    d.center = sc.center * tr.world.scale;
+                                    d.radius = sc.radius * glm::compMax(glm::abs(tr.world.scale));
+                                    col = m_Physics3D->CreateSphereCollider(d);
+                                    sc.collider = col;
+                                }
+                                else if (dstEnt.HasComponent<CapsuleColliderComponent>())
+                                {
+                                    auto &cc = dstEnt.GetComponent<CapsuleColliderComponent>();
+                                    const float ms = glm::compMax(glm::abs(tr.world.scale));
+                                    physics::CapsuleColliderDesc d;
+                                    d.center = cc.center * tr.world.scale;
+                                    d.radius = cc.radius * ms;
+                                    d.halfHeight = glm::max(cc.height * 0.5f - cc.radius, 0.0f) * ms;
+                                    col = m_Physics3D->CreateCapsuleCollider(d);
+                                    cc.collider = col;
+                                }
+                                else if (dstEnt.HasComponent<PlaneColliderComponent>())
+                                {
+                                    auto &pc = dstEnt.GetComponent<PlaneColliderComponent>();
+                                    physics::PlaneColliderDesc d;
+                                    d.center = pc.center * tr.world.scale;
+                                    d.scale = glm::abs(pc.scale * tr.world.scale);
+                                    col = m_Physics3D->CreatePlaneCollider(d);
+                                    pc.collider = col;
+                                }
+
+                                if (col)
+                                {
+                                    physics::PhysicsTransformData td{ tr.world.translation, tr.world.rotation };
+                                    const uint64_t ud = static_cast<uint64_t>(dstId);
+                                    if (dstEnt.HasComponent<RigidbodyComponent>())
+                                    {
+                                        auto &rb = dstEnt.GetComponent<RigidbodyComponent>();
+                                        physics::RigidBodyDesc rbd;
+                                        rbd.bodyType = rb.bodyType;
+                                        rbd.motionQuality = rb.motionQuality;
+                                        rbd.layer = rb.layer;
+                                        rbd.useGravity = rb.useGravity;
+                                        rbd.mass = rb.mass;
+                                        rbd.friction = rb.friction;
+                                        rbd.restitution = rb.restitution;
+                                        if (rb.bodyType == physics::BodyType::Dynamic || rb.bodyType == physics::BodyType::Kinematic)
+                                            rb.dynamicActor = m_Physics3D->CreateDynamicBody(rbd, td, ud, col);
+                                        else
+                                            rb.staticActor = m_Physics3D->CreateStaticBody(rbd, td, ud, col);
+                                    }
+                                    else
+                                    {
+                                        physics::RigidBodyDesc rbd;
+                                        rbd.bodyType = physics::BodyType::Static;
+                                        auto sa = m_Physics3D->CreateStaticBody(rbd, td, ud, col);
+                                        (void)sa;
+                                    }
+                                }
+                            }
+
+                            if (m_LuaScriptRuntime && dstEnt.HasComponent<LuaScriptComponent>())
+                            {
+                                auto &lc = dstEnt.GetComponent<LuaScriptComponent>();
+                                std::filesystem::path path = lc.scriptPath;
+                                if (lc.scriptHandle != AssetHandle(0) && m_AssetManager)
+                                {
+                                    const auto &meta = m_AssetManager->GetMetaData(lc.scriptHandle);
+                                    if (!meta.filepath.empty()) path = meta.filepath;
+                                }
+                                if (!path.empty())
+                                    m_LuaScriptRuntime->CreateInstance(dstId, path, lc.scriptHandle);
+                            }
+                        }
                     }
                 }
             }
@@ -4351,7 +4698,26 @@ namespace ignite
             if (ent.IsValid())
             {
                 if (IsRunning())
+                {
                     DestroyPhysics2DBody(ent);
+                    if (m_Physics3D && ent.HasComponent<RigidbodyComponent>())
+                    {
+                        auto &rb = ent.GetComponent<RigidbodyComponent>();
+                        if (auto da = rb.dynamicActor.lock()) { m_Physics3D->DestroyDynamicBody(da); rb.dynamicActor.reset(); }
+                        if (auto sa = rb.staticActor.lock()) { m_Physics3D->DestroyStaticBody(sa); rb.staticActor.reset(); }
+                    }
+                    if (ent.HasComponent<AudioReverbZoneComponent>())
+                    {
+                        auto &rz = ent.GetComponent<AudioReverbZoneComponent>();
+                        if (rz.runtimeReverb3D) { static_cast<FMOD::Reverb3D *>(rz.runtimeReverb3D)->release(); rz.runtimeReverb3D = nullptr; }
+                    }
+                    if (ent.HasComponent<VfxEffectComponent>())
+                    {
+                        auto &vc = ent.GetComponent<VfxEffectComponent>();
+                        if (vc.runtimeHandle >= 0) { EffekseerSystem::Get().Stop(vc.runtimeHandle); vc.runtimeHandle = -1; }
+                    }
+                    TrailRenderer::Get().ClearTrail(id);
+                }
                 SceneManager::DestroyEntity(this, ent);
                 ++destroyedCount;
             }
@@ -4362,5 +4728,24 @@ namespace ignite
     bool Scene::IsCellMounted(UUID cellId) const
     {
         return m_StreamedCellEntities.find(cellId) != m_StreamedCellEntities.end();
+    }
+
+    void Scene::SetWorldPartition(const Ref<WorldPartition> &partition)
+    {
+        m_WorldPartition = partition;
+    }
+
+    void Scene::UpdateWorldPartition()
+    {
+        if (!m_WorldPartition)
+            return;
+
+        glm::vec3 origin(0.0f);
+        if (Entity cam = GetPrimaryCamera(); cam.IsValid() && cam.HasComponent<TransformComponent>())
+            origin = cam.GetComponent<TransformComponent>().world.translation;
+        else if (Entity listener = GetPrimaryAudioListener(); listener.IsValid() && listener.HasComponent<TransformComponent>())
+            origin = listener.GetComponent<TransformComponent>().world.translation;
+
+        m_WorldPartition->Update(origin);
     }
 }

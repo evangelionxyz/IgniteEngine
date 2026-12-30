@@ -16,6 +16,7 @@
 
 #include "ignite/audio/fmod_sound.hpp"
 #include "ignite/audio/fmod_audio.hpp"
+#include "ignite/graphics/vfx/trail_renderer.hpp"
 #include "ignite/core/application.hpp"
 
 #include "ignite/physics/3d/physics_3d.hpp"
@@ -6243,6 +6244,51 @@ namespace ignite
             *result = s_GameplayTagsCsvBuffer.c_str();
         }
 
+        // M4 VfxEffectComponent
+        static uint64_t VfxEffectComponent_GetEffectHandle(uint64_t id) { Entity e = GetEntityByID(id); return (e.IsValid() && e.HasComponent<VfxEffectComponent>()) ? static_cast<uint64_t>(e.GetComponent<VfxEffectComponent>().effectHandle) : 0ULL; }
+        static void VfxEffectComponent_SetEffectHandle(uint64_t id, uint64_t h) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VfxEffectComponent>()) e.GetComponent<VfxEffectComponent>().effectHandle = AssetHandle(h); }
+        static void VfxEffectComponent_Play(uint64_t id) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VfxEffectComponent>()) e.GetComponent<VfxEffectComponent>().runtimePlayRequested = true; }
+        static void VfxEffectComponent_Stop(uint64_t id) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VfxEffectComponent>()) e.GetComponent<VfxEffectComponent>().runtimeStopRequested = true; }
+        static bool VfxEffectComponent_IsPlaying(uint64_t id) { Entity e = GetEntityByID(id); return e.IsValid() && e.HasComponent<VfxEffectComponent>() && e.GetComponent<VfxEffectComponent>().runtimePlaying; }
+        static bool VfxEffectComponent_GetLoop(uint64_t id) { Entity e = GetEntityByID(id); return e.IsValid() && e.HasComponent<VfxEffectComponent>() && e.GetComponent<VfxEffectComponent>().loop; }
+        static void VfxEffectComponent_SetLoop(uint64_t id, bool v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VfxEffectComponent>()) e.GetComponent<VfxEffectComponent>().loop = v; }
+        static void VfxEffectComponent_GetSpeed(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<VfxEffectComponent>()) ? e.GetComponent<VfxEffectComponent>().speed : 1.0f; }
+        static void VfxEffectComponent_SetSpeed(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VfxEffectComponent>()) e.GetComponent<VfxEffectComponent>().speed = std::max(0.0f, v); }
+        static void VfxEffectComponent_GetScale(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<VfxEffectComponent>()) ? e.GetComponent<VfxEffectComponent>().scale : 1.0f; }
+        static void VfxEffectComponent_SetScale(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<VfxEffectComponent>()) e.GetComponent<VfxEffectComponent>().scale = std::max(0.01f, v); }
+        static void VfxEffectComponent_SetDynamicInput(uint64_t id, int32_t idx, float v) { Entity e = GetEntityByID(id); if (idx >= 0 && idx < 4 && e.IsValid() && e.HasComponent<VfxEffectComponent>()) e.GetComponent<VfxEffectComponent>().dynamicInput[idx] = v; }
+
+        // M4 TrailRendererComponent
+        static bool TrailRendererComponent_GetEmitting(uint64_t id) { Entity e = GetEntityByID(id); return e.IsValid() && e.HasComponent<TrailRendererComponent>() && e.GetComponent<TrailRendererComponent>().emitting; }
+        static void TrailRendererComponent_SetEmitting(uint64_t id, bool v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<TrailRendererComponent>()) e.GetComponent<TrailRendererComponent>().emitting = v; }
+        static void TrailRendererComponent_GetLifetime(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<TrailRendererComponent>()) ? e.GetComponent<TrailRendererComponent>().lifetime : 0.35f; }
+        static void TrailRendererComponent_SetLifetime(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<TrailRendererComponent>()) e.GetComponent<TrailRendererComponent>().lifetime = std::max(0.01f, v); }
+        static void TrailRendererComponent_GetStartWidth(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<TrailRendererComponent>()) ? e.GetComponent<TrailRendererComponent>().startWidth : 0.25f; }
+        static void TrailRendererComponent_SetStartWidth(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<TrailRendererComponent>()) e.GetComponent<TrailRendererComponent>().startWidth = std::max(0.0f, v); }
+        static void TrailRendererComponent_GetEndWidth(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<TrailRendererComponent>()) ? e.GetComponent<TrailRendererComponent>().endWidth : 0.02f; }
+        static void TrailRendererComponent_SetEndWidth(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<TrailRendererComponent>()) e.GetComponent<TrailRendererComponent>().endWidth = std::max(0.0f, v); }
+        static void TrailRendererComponent_Clear(uint64_t id) { TrailRenderer::Get().ClearTrail(UUID(id)); }
+
+        // M4 DecalComponent
+        static void DecalComponent_GetOpacity(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<DecalComponent>()) ? e.GetComponent<DecalComponent>().opacity : 1.0f; }
+        static void DecalComponent_SetOpacity(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<DecalComponent>()) e.GetComponent<DecalComponent>().opacity = std::clamp(v, 0.0f, 1.0f); }
+        static void DecalComponent_GetLifetime(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<DecalComponent>()) ? e.GetComponent<DecalComponent>().lifetime : 0.0f; }
+        static void DecalComponent_SetLifetime(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<DecalComponent>()) e.GetComponent<DecalComponent>().lifetime = std::max(0.0f, v); }
+        static void DecalComponent_GetFadeOutDuration(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<DecalComponent>()) ? e.GetComponent<DecalComponent>().fadeOutDuration : 0.5f; }
+        static void DecalComponent_SetFadeOutDuration(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<DecalComponent>()) e.GetComponent<DecalComponent>().fadeOutDuration = std::max(0.0f, v); }
+
+        // M4 AudioReverbZoneComponent
+        static bool AudioReverbZoneComponent_GetEnabled(uint64_t id) { Entity e = GetEntityByID(id); return e.IsValid() && e.HasComponent<AudioReverbZoneComponent>() && e.GetComponent<AudioReverbZoneComponent>().enabled; }
+        static void AudioReverbZoneComponent_SetEnabled(uint64_t id, bool v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<AudioReverbZoneComponent>()) e.GetComponent<AudioReverbZoneComponent>().enabled = v; }
+        static void AudioReverbZoneComponent_GetMinDistance(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<AudioReverbZoneComponent>()) ? e.GetComponent<AudioReverbZoneComponent>().minDistance : 3.0f; }
+        static void AudioReverbZoneComponent_SetMinDistance(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<AudioReverbZoneComponent>()) e.GetComponent<AudioReverbZoneComponent>().minDistance = std::max(0.0f, v); }
+        static void AudioReverbZoneComponent_GetMaxDistance(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<AudioReverbZoneComponent>()) ? e.GetComponent<AudioReverbZoneComponent>().maxDistance : 15.0f; }
+        static void AudioReverbZoneComponent_SetMaxDistance(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<AudioReverbZoneComponent>()) e.GetComponent<AudioReverbZoneComponent>().maxDistance = std::max(0.1f, v); }
+        static void AudioReverbZoneComponent_GetDecayTime(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<AudioReverbZoneComponent>()) ? e.GetComponent<AudioReverbZoneComponent>().decayTime : 1500.0f; }
+        static void AudioReverbZoneComponent_SetDecayTime(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<AudioReverbZoneComponent>()) e.GetComponent<AudioReverbZoneComponent>().decayTime = v; }
+        static void AudioReverbZoneComponent_GetWetLevel(uint64_t id, float *r) { if (!r) return; Entity e = GetEntityByID(id); *r = (e.IsValid() && e.HasComponent<AudioReverbZoneComponent>()) ? e.GetComponent<AudioReverbZoneComponent>().wetLevel : -6.0f; }
+        static void AudioReverbZoneComponent_SetWetLevel(uint64_t id, float v) { Entity e = GetEntityByID(id); if (e.IsValid() && e.HasComponent<AudioReverbZoneComponent>()) e.GetComponent<AudioReverbZoneComponent>().wetLevel = v; }
+
         static const ComponentScriptGlueAPI s_ComponentScriptGlueAPI =
         {
             &Scene_GetScreenToWorldRay,
@@ -6847,7 +6893,48 @@ namespace ignite
             &GameplayTagComponent_RemoveTag,
             &GameplayTagComponent_ClearTags,
             &GameplayTagComponent_HasTag,
-            &GameplayTagComponent_GetTagsCsv
+            &GameplayTagComponent_GetTagsCsv,
+
+            &VfxEffectComponent_GetEffectHandle,
+            &VfxEffectComponent_SetEffectHandle,
+            &VfxEffectComponent_Play,
+            &VfxEffectComponent_Stop,
+            &VfxEffectComponent_IsPlaying,
+            &VfxEffectComponent_GetLoop,
+            &VfxEffectComponent_SetLoop,
+            &VfxEffectComponent_GetSpeed,
+            &VfxEffectComponent_SetSpeed,
+            &VfxEffectComponent_GetScale,
+            &VfxEffectComponent_SetScale,
+            &VfxEffectComponent_SetDynamicInput,
+
+            &TrailRendererComponent_GetEmitting,
+            &TrailRendererComponent_SetEmitting,
+            &TrailRendererComponent_GetLifetime,
+            &TrailRendererComponent_SetLifetime,
+            &TrailRendererComponent_GetStartWidth,
+            &TrailRendererComponent_SetStartWidth,
+            &TrailRendererComponent_GetEndWidth,
+            &TrailRendererComponent_SetEndWidth,
+            &TrailRendererComponent_Clear,
+
+            &DecalComponent_GetOpacity,
+            &DecalComponent_SetOpacity,
+            &DecalComponent_GetLifetime,
+            &DecalComponent_SetLifetime,
+            &DecalComponent_GetFadeOutDuration,
+            &DecalComponent_SetFadeOutDuration,
+
+            &AudioReverbZoneComponent_GetEnabled,
+            &AudioReverbZoneComponent_SetEnabled,
+            &AudioReverbZoneComponent_GetMinDistance,
+            &AudioReverbZoneComponent_SetMinDistance,
+            &AudioReverbZoneComponent_GetMaxDistance,
+            &AudioReverbZoneComponent_SetMaxDistance,
+            &AudioReverbZoneComponent_GetDecayTime,
+            &AudioReverbZoneComponent_SetDecayTime,
+            &AudioReverbZoneComponent_GetWetLevel,
+            &AudioReverbZoneComponent_SetWetLevel
         };
     }
 

@@ -10,6 +10,7 @@
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/logger.hpp"
 #include "ignite/core/file_watcher.hpp"
+#include "ignite/core/vfs/pack_file_system.hpp"
 
 #include <cctype>
 #include <mutex>
@@ -171,25 +172,34 @@ namespace ignite
 
         auto readCachedBytecode = [&]() -> std::vector<uint8_t>
         {
-            std::ifstream file(cacheFilepath, std::ios::binary);
-            if (!file.is_open())
-                return {};
-            file.seekg(0, std::ios::end);
-            const std::streampos endPos = file.tellg();
-            if (endPos <= 0)
-                return {};
-            const size_t fileSize = static_cast<size_t>(endPos);
-            file.seekg(0, std::ios::beg);
-            std::vector<uint8_t> code(fileSize);
-            file.read(reinterpret_cast<char *>(code.data()), static_cast<std::streamsize>(fileSize));
-            return code;
+            if (cacheExists)
+            {
+                std::ifstream file(cacheFilepath, std::ios::binary);
+                if (file.is_open())
+                {
+                    file.seekg(0, std::ios::end);
+                    const std::streampos endPos = file.tellg();
+                    if (endPos > 0)
+                    {
+                        const size_t fileSize = static_cast<size_t>(endPos);
+                        file.seekg(0, std::ios::beg);
+                        std::vector<uint8_t> code(fileSize);
+                        file.read(reinterpret_cast<char *>(code.data()), static_cast<std::streamsize>(fileSize));
+                        return code;
+                    }
+                }
+            }
+            std::vector<uint8_t> vfsCode;
+            if (vfs::VfsReadFileBytes(cacheFilepath, vfsCode))
+                return vfsCode;
+            return {};
         };
 
 #ifdef IGN_PLATFORM_ANDROID
         (void)shaderType;
         (void)recompile;
         (void)entryName;
-        if (cacheExists)
+        if (cacheExists || vfs::VfsFileExists(cacheFilepath))
             return readCachedBytecode();
         LOG_ERROR("[Shader] Pre-compiled shader missing on Android: '{}'", cacheFilepath.generic_string());
         return {};
@@ -197,7 +207,7 @@ namespace ignite
         // In packed builds (.ignpak), HLSL source files may be omitted while pre-compiled .spirv is bundled.
         if (!sourceExists)
         {
-            if (cacheExists)
+            if (cacheExists || vfs::VfsFileExists(cacheFilepath))
                 return readCachedBytecode();
             LOG_ASSERT(false, "[Shader] Neither source '{}' nor cached bytecode '{}' exists!",
                 filepath.generic_string().c_str(), cacheFilepath.generic_string().c_str());

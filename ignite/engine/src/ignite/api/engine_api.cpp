@@ -10,6 +10,8 @@
 #include "ignite/graphics/window.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/project/project.hpp"
+#include "ignite/project/asset_cooker.hpp"
+#include "ignite/project/game_packager.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_camera.hpp"
 #include "ignite/scene/scene_manager.hpp"
@@ -1892,6 +1894,21 @@ IGN_API bool Ignite_Entity_AddComponent(uint64_t uuid, int componentType)
     case ignite::CompType_GameplayTag:
         if (!entity.HasComponent<ignite::GameplayTagComponent>()) { entity.AddComponent<ignite::GameplayTagComponent>(); added = true; }
         break;
+    case ignite::CompType_VfxEffect:
+        if (!entity.HasComponent<ignite::VfxEffectComponent>()) { entity.AddComponent<ignite::VfxEffectComponent>(); added = true; }
+        break;
+    case ignite::CompType_TrailRenderer:
+        if (!entity.HasComponent<ignite::TrailRendererComponent>()) { entity.AddComponent<ignite::TrailRendererComponent>(); added = true; }
+        break;
+    case ignite::CompType_AudioReverbZone:
+        if (!entity.HasComponent<ignite::AudioReverbZoneComponent>()) { entity.AddComponent<ignite::AudioReverbZoneComponent>(); added = true; }
+        break;
+    case ignite::CompType_SaveableEntity:
+        if (!entity.HasComponent<ignite::SaveableEntityComponent>()) { entity.AddComponent<ignite::SaveableEntityComponent>(); added = true; }
+        break;
+    case ignite::CompType_StreamingVolume:
+        if (!entity.HasComponent<ignite::StreamingVolumeComponent>()) { entity.AddComponent<ignite::StreamingVolumeComponent>(); added = true; }
+        break;
     default:
         return false;
     }
@@ -2061,6 +2078,21 @@ IGN_API bool Ignite_Entity_RemoveComponent(uint64_t uuid, int componentType)
         break;
     case ignite::CompType_GameplayTag:
         if (entity.HasComponent<ignite::GameplayTagComponent>()) { entity.RemoveComponent<ignite::GameplayTagComponent>(); removed = true; }
+        break;
+    case ignite::CompType_VfxEffect:
+        if (entity.HasComponent<ignite::VfxEffectComponent>()) { entity.RemoveComponent<ignite::VfxEffectComponent>(); removed = true; }
+        break;
+    case ignite::CompType_TrailRenderer:
+        if (entity.HasComponent<ignite::TrailRendererComponent>()) { entity.RemoveComponent<ignite::TrailRendererComponent>(); removed = true; }
+        break;
+    case ignite::CompType_AudioReverbZone:
+        if (entity.HasComponent<ignite::AudioReverbZoneComponent>()) { entity.RemoveComponent<ignite::AudioReverbZoneComponent>(); removed = true; }
+        break;
+    case ignite::CompType_SaveableEntity:
+        if (entity.HasComponent<ignite::SaveableEntityComponent>()) { entity.RemoveComponent<ignite::SaveableEntityComponent>(); removed = true; }
+        break;
+    case ignite::CompType_StreamingVolume:
+        if (entity.HasComponent<ignite::StreamingVolumeComponent>()) { entity.RemoveComponent<ignite::StreamingVolumeComponent>(); removed = true; }
         break;
     default:
         return false;
@@ -6193,6 +6225,11 @@ IGN_API bool Ignite_Entity_HasComponent(uint64_t uuid, int componentType)
     case ignite::CompType_SpringArm: return e.HasComponent<ignite::SpringArmComponent>();
     case ignite::CompType_TimeDilation: return e.HasComponent<ignite::TimeDilationComponent>();
     case ignite::CompType_GameplayTag: return e.HasComponent<ignite::GameplayTagComponent>();
+    case ignite::CompType_VfxEffect: return e.HasComponent<ignite::VfxEffectComponent>();
+    case ignite::CompType_TrailRenderer: return e.HasComponent<ignite::TrailRendererComponent>();
+    case ignite::CompType_AudioReverbZone: return e.HasComponent<ignite::AudioReverbZoneComponent>();
+    case ignite::CompType_SaveableEntity: return e.HasComponent<ignite::SaveableEntityComponent>();
+    case ignite::CompType_StreamingVolume: return e.HasComponent<ignite::StreamingVolumeComponent>();
     default: return false;
     }
 }
@@ -6913,7 +6950,7 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
         if (e.HasComponent<ignite::DecalComponent>())
         {
             const auto &c = e.GetComponent<ignite::DecalComponent>();
-            j = { { "albedoTexture", static_cast<uint64_t>(c.albedoTexture) }, { "normalTexture", static_cast<uint64_t>(c.normalTexture) }, { "roughnessTexture", static_cast<uint64_t>(c.roughnessTexture) }, { "tint", Vec4Json(c.tint) }, { "boxExtents", Vec3Json(c.boxExtents) }, { "opacity", c.opacity }, { "roughnessOverride", c.roughnessOverride }, { "metallicOverride", c.metallicOverride }, { "angleFadeThreshold", c.angleFadeThreshold }, { "sortPriority", c.sortPriority }, { "visible", c.visible } };
+            j = { { "albedoTexture", static_cast<uint64_t>(c.albedoTexture) }, { "normalTexture", static_cast<uint64_t>(c.normalTexture) }, { "roughnessTexture", static_cast<uint64_t>(c.roughnessTexture) }, { "tint", Vec4Json(c.tint) }, { "boxExtents", Vec3Json(c.boxExtents) }, { "opacity", c.opacity }, { "roughnessOverride", c.roughnessOverride }, { "metallicOverride", c.metallicOverride }, { "angleFadeThreshold", c.angleFadeThreshold }, { "sortPriority", c.sortPriority }, { "visible", c.visible }, { "lifetime", c.lifetime }, { "fadeOutDuration", c.fadeOutDuration } };
         }
         break;
     case ignite::CompType_VirtualCamera:
@@ -6957,6 +6994,41 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
             std::string csv;
             for (size_t i = 0; i < c.tags.size(); ++i) { if (i > 0) csv.push_back(','); csv += c.tags[i]; }
             j = { { "tagsCsv", csv } };
+        }
+        break;
+    case ignite::CompType_VfxEffect:
+        if (e.HasComponent<ignite::VfxEffectComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::VfxEffectComponent>();
+            j = { { "effectHandle", static_cast<uint64_t>(c.effectHandle) }, { "playOnStart", c.playOnStart }, { "loop", c.loop }, { "speed", c.speed }, { "scale", c.scale }, { "tint", Vec4Json(c.tint) }, { "dynamicInput", Vec4Json(c.dynamicInput) }, { "autoDestroy", c.autoDestroy } };
+        }
+        break;
+    case ignite::CompType_TrailRenderer:
+        if (e.HasComponent<ignite::TrailRendererComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::TrailRendererComponent>();
+            j = { { "emitting", c.emitting }, { "lifetime", c.lifetime }, { "minVertexDistance", c.minVertexDistance }, { "startWidth", c.startWidth }, { "endWidth", c.endWidth }, { "startColor", Vec4Json(c.startColor) }, { "endColor", Vec4Json(c.endColor) }, { "textureHandle", static_cast<uint64_t>(c.textureHandle) }, { "socketName", c.socketName }, { "offset", Vec3Json(c.offset) }, { "maxPoints", c.maxPoints }, { "additive", c.additive } };
+        }
+        break;
+    case ignite::CompType_AudioReverbZone:
+        if (e.HasComponent<ignite::AudioReverbZoneComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::AudioReverbZoneComponent>();
+            j = { { "enabled", c.enabled }, { "minDistance", c.minDistance }, { "maxDistance", c.maxDistance }, { "decayTime", c.decayTime }, { "earlyDelay", c.earlyDelay }, { "lateDelay", c.lateDelay }, { "highCut", c.highCut }, { "diffusion", c.diffusion }, { "density", c.density }, { "wetLevel", c.wetLevel }, { "dryLevel", c.dryLevel }, { "priority", c.priority } };
+        }
+        break;
+    case ignite::CompType_SaveableEntity:
+        if (e.HasComponent<ignite::SaveableEntityComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::SaveableEntityComponent>();
+            j = { { "saveKey", c.saveKey }, { "saveTransform", c.saveTransform }, { "saveVisibility", c.saveVisibility }, { "saveTags", c.saveTags }, { "customStateJson", c.customStateJson } };
+        }
+        break;
+    case ignite::CompType_StreamingVolume:
+        if (e.HasComponent<ignite::StreamingVolumeComponent>())
+        {
+            const auto &c = e.GetComponent<ignite::StreamingVolumeComponent>();
+            j = { { "targetCellId", static_cast<uint64_t>(c.targetCellId) }, { "loadOnEnter", c.loadOnEnter }, { "unloadOnExit", c.unloadOnExit }, { "triggerRadius", c.triggerRadius } };
         }
         break;
     default:
@@ -7916,6 +7988,8 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                 if (j.contains("angleFadeThreshold")) c.angleFadeThreshold = j["angleFadeThreshold"].get<float>();
                 if (j.contains("sortPriority")) c.sortPriority = j["sortPriority"].get<int32_t>();
                 if (j.contains("visible")) c.visible = j["visible"].get<bool>();
+                if (j.contains("lifetime")) c.lifetime = std::max(0.0f, j["lifetime"].get<float>());
+                if (j.contains("fadeOutDuration")) c.fadeOutDuration = std::max(0.0f, j["fadeOutDuration"].get<float>());
             }
             break;
         case ignite::CompType_VirtualCamera:
@@ -7975,6 +8049,77 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
                     if (comma == std::string::npos) break;
                     start = comma + 1;
                 }
+            }
+            break;
+        case ignite::CompType_VfxEffect:
+            if (e.HasComponent<ignite::VfxEffectComponent>())
+            {
+                auto &c = e.GetComponent<ignite::VfxEffectComponent>();
+                if (j.contains("effectHandle")) c.effectHandle = ignite::AssetHandle(j["effectHandle"].get<uint64_t>());
+                if (j.contains("playOnStart")) c.playOnStart = j["playOnStart"].get<bool>();
+                if (j.contains("loop")) c.loop = j["loop"].get<bool>();
+                if (j.contains("speed")) c.speed = std::max(0.0f, j["speed"].get<float>());
+                if (j.contains("scale")) c.scale = std::max(0.01f, j["scale"].get<float>());
+                ReadVec4(j, "tint", c.tint);
+                ReadVec4(j, "dynamicInput", c.dynamicInput);
+                if (j.contains("autoDestroy")) c.autoDestroy = j["autoDestroy"].get<bool>();
+            }
+            break;
+        case ignite::CompType_TrailRenderer:
+            if (e.HasComponent<ignite::TrailRendererComponent>())
+            {
+                auto &c = e.GetComponent<ignite::TrailRendererComponent>();
+                if (j.contains("emitting")) c.emitting = j["emitting"].get<bool>();
+                if (j.contains("lifetime")) c.lifetime = std::max(0.01f, j["lifetime"].get<float>());
+                if (j.contains("minVertexDistance")) c.minVertexDistance = std::max(0.001f, j["minVertexDistance"].get<float>());
+                if (j.contains("startWidth")) c.startWidth = std::max(0.0f, j["startWidth"].get<float>());
+                if (j.contains("endWidth")) c.endWidth = std::max(0.0f, j["endWidth"].get<float>());
+                ReadVec4(j, "startColor", c.startColor);
+                ReadVec4(j, "endColor", c.endColor);
+                if (j.contains("textureHandle")) c.textureHandle = ignite::AssetHandle(j["textureHandle"].get<uint64_t>());
+                if (j.contains("socketName")) c.socketName = j["socketName"].get<std::string>();
+                ReadVec3(j, "offset", c.offset);
+                if (j.contains("maxPoints")) c.maxPoints = std::clamp(j["maxPoints"].get<uint32_t>(), 2u, 256u);
+                if (j.contains("additive")) c.additive = j["additive"].get<bool>();
+            }
+            break;
+        case ignite::CompType_AudioReverbZone:
+            if (e.HasComponent<ignite::AudioReverbZoneComponent>())
+            {
+                auto &c = e.GetComponent<ignite::AudioReverbZoneComponent>();
+                if (j.contains("enabled")) c.enabled = j["enabled"].get<bool>();
+                if (j.contains("minDistance")) c.minDistance = std::max(0.0f, j["minDistance"].get<float>());
+                if (j.contains("maxDistance")) c.maxDistance = std::max(c.minDistance + 0.1f, j["maxDistance"].get<float>());
+                if (j.contains("decayTime")) c.decayTime = j["decayTime"].get<float>();
+                if (j.contains("earlyDelay")) c.earlyDelay = j["earlyDelay"].get<float>();
+                if (j.contains("lateDelay")) c.lateDelay = j["lateDelay"].get<float>();
+                if (j.contains("highCut")) c.highCut = j["highCut"].get<float>();
+                if (j.contains("diffusion")) c.diffusion = j["diffusion"].get<float>();
+                if (j.contains("density")) c.density = j["density"].get<float>();
+                if (j.contains("wetLevel")) c.wetLevel = j["wetLevel"].get<float>();
+                if (j.contains("dryLevel")) c.dryLevel = j["dryLevel"].get<float>();
+                if (j.contains("priority")) c.priority = j["priority"].get<int32_t>();
+            }
+            break;
+        case ignite::CompType_SaveableEntity:
+            if (e.HasComponent<ignite::SaveableEntityComponent>())
+            {
+                auto &c = e.GetComponent<ignite::SaveableEntityComponent>();
+                if (j.contains("saveKey")) c.saveKey = j["saveKey"].get<std::string>();
+                if (j.contains("saveTransform")) c.saveTransform = j["saveTransform"].get<bool>();
+                if (j.contains("saveVisibility")) c.saveVisibility = j["saveVisibility"].get<bool>();
+                if (j.contains("saveTags")) c.saveTags = j["saveTags"].get<bool>();
+                if (j.contains("customStateJson")) c.customStateJson = j["customStateJson"].get<std::string>();
+            }
+            break;
+        case ignite::CompType_StreamingVolume:
+            if (e.HasComponent<ignite::StreamingVolumeComponent>())
+            {
+                auto &c = e.GetComponent<ignite::StreamingVolumeComponent>();
+                if (j.contains("targetCellId")) c.targetCellId = ignite::UUID(j["targetCellId"].get<uint64_t>());
+                if (j.contains("loadOnEnter")) c.loadOnEnter = j["loadOnEnter"].get<bool>();
+                if (j.contains("unloadOnExit")) c.unloadOnExit = j["unloadOnExit"].get<bool>();
+                if (j.contains("triggerRadius")) c.triggerRadius = std::max(0.1f, j["triggerRadius"].get<float>());
             }
             break;
         default:
@@ -9088,6 +9233,250 @@ IGN_API void Ignite_UIStudio_ClearDiagnostics()
 {
     if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
         s_EmbeddedApp->GetEditorHostLayer()->UIStudioClearDiagnostics();
+}
+
+IGN_API const char *Ignite_UIStudio_GetMockBindingsJson()
+{
+    s_JsonResultBuffer = (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        ? s_EmbeddedApp->GetEditorHostLayer()->UIStudioGetMockBindingsJson() : "[]";
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API void Ignite_UIStudio_SetMockValueJson(const char *jsonStr)
+{
+    if (s_EmbeddedApp && s_EmbeddedApp->GetEditorHostLayer())
+        s_EmbeddedApp->GetEditorHostLayer()->UIStudioSetMockValueJson(jsonStr);
+}
+
+// ======================================
+// Export & Packaging API
+// ======================================
+namespace
+{
+    struct AsyncExportState
+    {
+        std::mutex mutex;
+        std::thread worker;
+        std::atomic<bool> cancelRequested{ false };
+        int32_t state = 0; // 0 = idle, 1 = running, 2 = succeeded, 3 = failed, 4 = cancelled
+        float progress = 0.0f;
+        uint64_t revision = 0;
+        uint64_t filesCopied = 0;
+        uint64_t totalBytesCopied = 0;
+        uint32_t brokenReferenceCount = 0;
+        std::string status = "Idle";
+        std::string error;
+        std::string outputExecutable;
+        std::string outputPackPath;
+        std::string logBuffer;
+
+        ~AsyncExportState()
+        {
+            cancelRequested.store(true);
+            if (worker.joinable())
+                worker.join();
+        }
+    };
+
+    AsyncExportState s_AsyncExport;
+
+    void CopyFixedCStr(char *dst, size_t dstSize, const std::string &src)
+    {
+        if (!dst || dstSize == 0)
+            return;
+        const size_t n = std::min(src.size(), dstSize - 1);
+        if (n > 0)
+            std::memcpy(dst, src.data(), n);
+        dst[n] = '\0';
+    }
+}
+
+IGN_API bool Ignite_Export_Start(const IgniteExportConfig *config)
+{
+    if (!config)
+        return false;
+
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    if (!project)
+    {
+        std::lock_guard<std::mutex> lock(s_AsyncExport.mutex);
+        s_AsyncExport.state = 3;
+        s_AsyncExport.progress = 0.0f;
+        ++s_AsyncExport.revision;
+        s_AsyncExport.status = "No active project.";
+        s_AsyncExport.error = "Cannot export: no project is currently open.";
+        s_AsyncExport.logBuffer = "[Error] Cannot export: no project is currently open.\n";
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(s_AsyncExport.mutex);
+        if (s_AsyncExport.state == 1)
+            return false;
+    }
+
+    if (s_AsyncExport.worker.joinable())
+        s_AsyncExport.worker.join();
+
+    ignite::PackageBuildConfig pkgCfg;
+    pkgCfg.targetPlatform = (config->targetPlatform == 1)
+        ? ignite::PackageTargetPlatform::Android
+        : ignite::PackageTargetPlatform::Windows;
+    pkgCfg.packAssets = (config->packAssets != 0);
+    pkgCfg.includeDedicatedServer = (config->includeDedicatedServer != 0);
+    pkgCfg.includePdbs = (config->includePdbs != 0);
+    pkgCfg.buildScriptAssembly = (config->buildScriptAssembly != 0);
+    pkgCfg.overwriteExisting = (config->overwriteExisting != 0);
+    pkgCfg.autoBuildMissingRuntime = false;
+
+    std::string outDirStr(config->outputDir, strnlen(config->outputDir, sizeof(config->outputDir)));
+    if (!outDirStr.empty())
+        pkgCfg.outputDirectory = outDirStr;
+    std::string exeNameStr(config->executableName, strnlen(config->executableName, sizeof(config->executableName)));
+    if (!exeNameStr.empty())
+        pkgCfg.executableName = exeNameStr;
+
+    const int32_t cfgIndex = config->configuration;
+    const ignite::ProjectConfiguration prevConfig = project->GetInfo().configuration;
+    ignite::ProjectConfiguration targetConfig = ignite::ProjectConfiguration::Release;
+    if (cfgIndex == 0) targetConfig = ignite::ProjectConfiguration::Debug;
+    else if (cfgIndex == 2) targetConfig = ignite::ProjectConfiguration::Shipping;
+
+    pkgCfg.android.releaseBuild = (targetConfig != ignite::ProjectConfiguration::Debug);
+
+    {
+        std::lock_guard<std::mutex> lock(s_AsyncExport.mutex);
+        s_AsyncExport.cancelRequested.store(false);
+        s_AsyncExport.state = 1;
+        s_AsyncExport.progress = 0.02f;
+        ++s_AsyncExport.revision;
+        s_AsyncExport.filesCopied = 0;
+        s_AsyncExport.totalBytesCopied = 0;
+        s_AsyncExport.brokenReferenceCount = 0;
+        s_AsyncExport.status = "Analyzing asset dependencies...";
+        s_AsyncExport.error.clear();
+        s_AsyncExport.outputExecutable.clear();
+        s_AsyncExport.outputPackPath.clear();
+        s_AsyncExport.logBuffer = "[Info] Starting standalone export...\n";
+    }
+
+    s_AsyncExport.worker = std::thread([project, pkgCfg, targetConfig, prevConfig]() mutable
+    {
+        auto appendLog = [](const char *tag, const std::string &msg)
+        {
+            std::lock_guard<std::mutex> lock(s_AsyncExport.mutex);
+            s_AsyncExport.logBuffer += "[";
+            s_AsyncExport.logBuffer += tag;
+            s_AsyncExport.logBuffer += "] ";
+            s_AsyncExport.logBuffer += msg;
+            s_AsyncExport.logBuffer += "\n";
+            ++s_AsyncExport.revision;
+        };
+
+        const ignite::AssetCookReport depReport = ignite::AssetCooker::AnalyzeDependencies(project.get());
+        {
+            std::lock_guard<std::mutex> lock(s_AsyncExport.mutex);
+            s_AsyncExport.brokenReferenceCount = static_cast<uint32_t>(depReport.brokenReferences.size());
+            s_AsyncExport.progress = 0.06f;
+            ++s_AsyncExport.revision;
+        }
+        appendLog("Info", std::format("Dependency walk complete: {} reachable / {} indexed ({} broken ref(s)).",
+            depReport.reachableAssetCount, depReport.totalRegistryAssets, depReport.brokenReferences.size()));
+        for (const std::string &broken : depReport.brokenReferences)
+            appendLog("Warn", broken);
+
+        if (s_AsyncExport.cancelRequested.load())
+        {
+            std::lock_guard<std::mutex> lock(s_AsyncExport.mutex);
+            s_AsyncExport.state = 4;
+            s_AsyncExport.status = "Cancelled";
+            ++s_AsyncExport.revision;
+            return;
+        }
+
+        pkgCfg.progressCallback = [](std::string_view status, float progress)
+        {
+            std::lock_guard<std::mutex> lock(s_AsyncExport.mutex);
+            s_AsyncExport.status.assign(status.data(), status.size());
+            s_AsyncExport.progress = std::clamp(progress, 0.0f, 1.0f);
+            ++s_AsyncExport.revision;
+        };
+        pkgCfg.logCallback = [](ignite::PackageLogLevel level, std::string_view message)
+        {
+            const char *tag = (level == ignite::PackageLogLevel::Error) ? "Error"
+                            : (level == ignite::PackageLogLevel::Warning) ? "Warn" : "Info";
+            std::lock_guard<std::mutex> lock(s_AsyncExport.mutex);
+            s_AsyncExport.logBuffer += "[";
+            s_AsyncExport.logBuffer += tag;
+            s_AsyncExport.logBuffer += "] ";
+            s_AsyncExport.logBuffer.append(message.data(), message.size());
+            s_AsyncExport.logBuffer += "\n";
+            ++s_AsyncExport.revision;
+        };
+
+        project->GetInfo().configuration = targetConfig;
+        const ignite::PackageBuildResult res = ignite::GamePackager::PackageProject(project.get(), pkgCfg);
+        project->GetInfo().configuration = prevConfig;
+
+        std::lock_guard<std::mutex> lock(s_AsyncExport.mutex);
+        if (s_AsyncExport.cancelRequested.load())
+        {
+            s_AsyncExport.state = 4;
+            s_AsyncExport.status = "Cancelled";
+        }
+        else if (res.success)
+        {
+            s_AsyncExport.state = 2;
+            s_AsyncExport.progress = 1.0f;
+            s_AsyncExport.status = "Export complete.";
+            s_AsyncExport.filesCopied = static_cast<uint64_t>(res.filesCopied);
+            s_AsyncExport.totalBytesCopied = res.totalBytesCopied;
+            s_AsyncExport.outputExecutable = res.executablePath.generic_string();
+            s_AsyncExport.outputPackPath = res.assetPackPath.generic_string();
+            s_AsyncExport.logBuffer += "[Info] Export succeeded: " + s_AsyncExport.outputExecutable + "\n";
+        }
+        else
+        {
+            s_AsyncExport.state = 3;
+            s_AsyncExport.status = "Export failed.";
+            s_AsyncExport.error = res.errorMessage;
+            s_AsyncExport.logBuffer += "[Error] " + res.errorMessage + "\n";
+        }
+        ++s_AsyncExport.revision;
+    });
+
+    return true;
+}
+
+IGN_API bool Ignite_Export_PollProgress(IgniteExportProgress *outProgress)
+{
+    if (!outProgress)
+        return false;
+    std::memset(outProgress, 0, sizeof(*outProgress));
+    std::lock_guard<std::mutex> lock(s_AsyncExport.mutex);
+    outProgress->state = s_AsyncExport.state;
+    outProgress->progress = s_AsyncExport.progress;
+    outProgress->revision = s_AsyncExport.revision;
+    outProgress->filesCopied = s_AsyncExport.filesCopied;
+    outProgress->totalBytesCopied = s_AsyncExport.totalBytesCopied;
+    outProgress->brokenReferenceCount = s_AsyncExport.brokenReferenceCount;
+    CopyFixedCStr(outProgress->status, sizeof(outProgress->status), s_AsyncExport.status);
+    CopyFixedCStr(outProgress->error, sizeof(outProgress->error), s_AsyncExport.error);
+    CopyFixedCStr(outProgress->outputExecutable, sizeof(outProgress->outputExecutable), s_AsyncExport.outputExecutable);
+    CopyFixedCStr(outProgress->outputPackPath, sizeof(outProgress->outputPackPath), s_AsyncExport.outputPackPath);
+    return true;
+}
+
+IGN_API const char *Ignite_Export_GetLog()
+{
+    std::lock_guard<std::mutex> lock(s_AsyncExport.mutex);
+    s_JsonResultBuffer = s_AsyncExport.logBuffer;
+    return s_JsonResultBuffer.c_str();
+}
+
+IGN_API void Ignite_Export_Cancel()
+{
+    s_AsyncExport.cancelRequested.store(true);
 }
 
 }

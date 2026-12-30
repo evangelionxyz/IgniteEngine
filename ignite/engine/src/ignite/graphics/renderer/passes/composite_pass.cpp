@@ -461,6 +461,119 @@ namespace ignite
             framebuffer->EndRendering(cmd);
     }
 
+    Ref<GraphicsPipeline> SceneRenderer::GetKawasePSO(RenderTarget *framebuffer, bool isUpsample)
+    {
+        auto &cache = isUpsample ? m_KawaseUpPSOCache : m_KawaseDownPSOCache;
+        auto key = MakeFramebufferKey(framebuffer, nri::FillMode::SOLID, nri::CullMode::NONE);
+        auto it = cache.find(key);
+        if (it != cache.end())
+            return it->second;
+
+        BindingLayoutDesc layoutDesc = {};
+        layoutDesc.SetVisibility(nri::StageBits::ALL);
+        layoutDesc.AddItem(BindingLayoutItem::TextureSRV(0));
+        layoutDesc.AddItem(BindingLayoutItem::Sampler(0));
+        layoutDesc.AddItem(BindingLayoutItem::VolatileConstantBuffer(0));
+
+        GraphicsPipelineParams params;
+        params.enableBlend = false;
+        params.enableDepthWrite = false;
+        params.enableDepthTest = false;
+        params.enableDepthStencil = false;
+        params.fillMode = nri::FillMode::SOLID;
+        params.cullMode = nri::CullMode::NONE;
+
+        Ref<Shader> vertexShader = Shader::Create("resources/shaders/fxaa.vertex.hlsl", UMBRA_SHADER_TYPE_VERTEX, false);
+        Ref<Shader> pixelShader = Shader::Create(
+            isUpsample ? "resources/shaders/kawase_upsample.pixel.hlsl" : "resources/shaders/kawase_downsample.pixel.hlsl",
+            UMBRA_SHADER_TYPE_PIXEL, false);
+
+        Ref<GraphicsPipeline> gp = GraphicsPipeline::Create(isUpsample ? "KawaseUpsamplePass" : "KawaseDownsamplePass");
+        gp->SetShaders({ vertexShader, pixelShader })
+            .AddBindingLayout(layoutDesc)
+            .Build(framebuffer, params);
+
+        cache.emplace(key, gp);
+        return gp;
+    }
+
+    void SceneRenderer::KawaseBlurPass(nri::CommandBuffer *cmd, RenderTarget *framebuffer, Ref<Texture> inputTexture, bool isUpsample, float offsetScale)
+    {
+        IGN_PROFILE_FUNCTION();
+        if (!cmd || !framebuffer || !inputTexture || !inputTexture->GetHandle())
+            return;
+
+        if (inputTexture->GetCurrentLayout() != nri::Layout::UNDEFINED
+            && inputTexture->GetCurrentLayout() != nri::Layout::SHADER_RESOURCE)
+        {
+            nri::TextureBarrierDesc b = {};
+            b.texture = inputTexture->GetHandle();
+            b.before = { inputTexture->GetCurrentAccess(), inputTexture->GetCurrentLayout(), inputTexture->GetCurrentStages() };
+            b.after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::FRAGMENT_SHADER };
+            b.mipOffset = 0;
+            b.mipNum = nri::REMAINING;
+            b.layerOffset = 0;
+            b.layerNum = nri::REMAINING;
+            b.planes = nri::PlaneBits::ALL;
+
+            nri::BarrierDesc bd = {};
+            bd.textures = &b;
+            bd.textureNum = 1;
+            DeviceManager::GetInstance()->GetCoreInterface().CmdBarrier(*cmd, bd);
+            inputTexture->SetCurrentState(b.after.layout, b.after.access, b.after.stages);
+        }
+
+        const uint32_t slot = m_KawaseBufferSlot;
+        m_KawaseBufferSlot = (m_KawaseBufferSlot + 1u) % static_cast<uint32_t>(m_KawaseBuffers.size());
+        if (!m_KawaseBuffers[slot])
+            m_KawaseBuffers[slot] = ConstantBuffer::Create(sizeof(glm::vec4), true, 1, "Kawase Blur Buffer");
+
+        const glm::vec4 paramsData(
+            1.0f / static_cast<float>(std::max<uint32_t>(static_cast<uint32_t>(inputTexture->GetWidth()), 1u)),
+            1.0f / static_cast<float>(std::max<uint32_t>(static_cast<uint32_t>(inputTexture->GetHeight()), 1u)),
+            offsetScale,
+            0.0f);
+        m_KawaseBuffers[slot]->SetData(&paramsData, sizeof(paramsData));
+
+        Ref<GraphicsPipeline> pso = GetKawasePSO(framebuffer, isUpsample);
+        if (!pso || !pso->GetHandle())
+            return;
+
+        BindingSetDesc desc = BindingSetDesc()
+            .AddItem(BindingSetItem::TextureSRV(0, inputTexture->GetShaderResourceView()))
+            .AddItem(BindingSetItem::Sampler(0, m_CompositeSampler))
+            .AddItem(BindingSetItem::ConstantBuffer(0, m_KawaseBuffers[slot]->GetDescriptor()));
+
+        Ref<BindingSet> bindingSet = BindingSet::Create("Kawase Binding Set", BindingSet::AllocateAndUpdate(pso->GetPipelineLayout(), 0, desc));
+        if (!bindingSet || !bindingSet->GetHandle())
+            return;
+
+        const bool startedRendering = !framebuffer->IsRendering();
+        if (startedRendering)
+            framebuffer->BeginRendering(cmd, false, false, true);
+
+        const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
+        nri.CmdSetPipelineLayout(*cmd, nri::BindPoint::GRAPHICS, *pso->GetPipelineLayout());
+        nri.CmdSetPipeline(*cmd, *pso->GetHandle());
+
+        nri::SetDescriptorSetDesc setDesc = { 0, bindingSet->GetHandle(), nri::BindPoint::GRAPHICS };
+        nri.CmdSetDescriptorSet(*cmd, setDesc);
+
+        nri::VertexBufferDesc vbDesc = {};
+        vbDesc.buffer = m_CompositeVertexBuffer->GetHandle();
+        vbDesc.offset = 0;
+        vbDesc.stride = sizeof(VertexScreen);
+        nri.CmdSetVertexBuffers(*cmd, 0, &vbDesc, 1);
+
+        nri::DrawDesc drawDesc = {};
+        drawDesc.instanceNum = 1;
+        drawDesc.vertexNum = 6;
+        nri.CmdDraw(*cmd, drawDesc);
+
+        if (startedRendering)
+            framebuffer->EndRendering(cmd);
+    }
+
     Ref<BindingSet> SceneRenderer::GetOrCreateCompositeBindingSet(nri::PipelineLayout *pipelineLayout, Ref<CameraRenderTarget> target, Ref<Texture> edgeTexture,
             Ref<Texture> bloomTexture, Ref<Texture> ssaoTexture, Ref<Texture> taaHistoryTexture, Ref<Texture> gizmoTexture, const ConstantBuffer &postProcessBuffer, nri::Descriptor *sampler, bool useResolvedScene, Ref<Texture> sceneColorOverride, Ref<Texture> autoExposureTexture,
             Ref<Texture> volumetricFogTexture, Ref<Texture> volumetricCloudTexture)

@@ -830,6 +830,11 @@ function Ignite.UI.SetList(model, key, items) end
 ---@param eventName string
 ---@param callback fun(args: string[])
 function Ignite.UI.OnEvent(model, eventName, callback) end
+---@param x number
+---@param y number
+---@param z number
+---@return { x: number, y: number, isBehind: boolean, isOnScreen: boolean, distance: number }?
+function Ignite.UI.WorldToScreenEx(x, y, z) end
 
 ---Callback table a gameplay script returns.
 ---@class ScriptCallbacks

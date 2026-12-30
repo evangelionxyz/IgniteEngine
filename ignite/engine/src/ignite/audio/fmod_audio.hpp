@@ -59,6 +59,16 @@ namespace ignite
             float currentTimeSec = 0.0f,
             float volumeMul = 1.0f,
             float pitchMul = 1.0f);
+        static FMOD::Channel *PlayOneShot2D(
+            const Ref<FmodSound> &sound,
+            const std::string &busName = "UI",
+            float volume = 1.0f,
+            float pitch = 1.0f);
+        static FMOD::Channel *PlayOneShot2DCue(
+            const Ref<SoundCue> &cue,
+            float currentTimeSec = 0.0f,
+            float volumeMul = 1.0f,
+            float pitchMul = 1.0f);
         static FmodAudio &GetInstance();
         static FMOD::System *GetFmodSystem();
         static FMOD::ChannelGroup *GetMasterChannel();

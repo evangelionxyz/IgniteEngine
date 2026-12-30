@@ -95,6 +95,9 @@ namespace ignite
         void BeginFrame(nri::CommandBuffer *cmd, RenderTarget *framebuffer, const glm::mat4 &projection, const glm::mat4 &view);
         void EndFrame();
 
+        void SetSceneBackdropTextures(Texture *sceneColor, Texture *blurredSceneColor);
+        bool HadBackdropFilterLastFrame() const { return m_UsedBackdropFilterLastFrame; }
+
         // Rml::RenderInterface - required
         Rml::CompiledGeometryHandle CompileGeometry(Rml::Span<const Rml::Vertex> vertices, Rml::Span<const int> indices) override;
         void RenderGeometry(Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation, Rml::TextureHandle texture) override;
@@ -248,6 +251,10 @@ namespace ignite
         uint32_t m_CurrentSlot = 0;
 
         uint64_t m_NextGeometryHandle = 1;
+        uint32_t m_SceneBackdropTexIndex = 0;
+        uint32_t m_SceneBackdropBlurredTexIndex = 0;
+        bool m_UsedBackdropFilterThisFrame = false;
+        bool m_UsedBackdropFilterLastFrame = false;
         uint64_t m_NextTextureHandle = 1;
         std::unordered_map<Rml::CompiledGeometryHandle, CompiledGeometryData> m_Geometries;
         std::unordered_map<Rml::TextureHandle, Ref<Texture>> m_Textures;

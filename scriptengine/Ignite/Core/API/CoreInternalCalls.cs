@@ -129,6 +129,52 @@ public static class CoreInternalCalls
     private static CoreNativeAPI.Funcs.SceneGetBoolFn? s_SceneIsHitStopActive;
     private static CoreNativeAPI.Funcs.SceneTriggerHitStopFn? s_SceneTriggerHitStop;
 
+    // M3 RmlUI DataModel, Element Helpers, Spatial Nav & WorldToScreenEx
+    private static CoreNativeAPI.Funcs.InputIsActionPressedFn? s_UICreateDataModel;
+    private static CoreNativeAPI.Funcs.UICreateOrBindFn? s_UIRemoveDataModel;
+    private static CoreNativeAPI.Funcs.UIModelKeyStrFn? s_UISetDataModelString;
+    private static CoreNativeAPI.Funcs.UIModelKeyIntFn? s_UISetDataModelInt;
+    private static CoreNativeAPI.Funcs.UIModelKeyDoubleFn? s_UISetDataModelFloat;
+    private static CoreNativeAPI.Funcs.UIModelKeyBoolFn? s_UISetDataModelBool;
+    private static CoreNativeAPI.Funcs.UIModelKeyStrListFn? s_UISetDataModelStringList;
+    private static CoreNativeAPI.Funcs.UITwoStrFn? s_UIBindDataModelEvent;
+    private static CoreNativeAPI.Funcs.UIDrainEventsFn? s_UIDrainDataModelEvents;
+    private static CoreNativeAPI.Funcs.UITwoStrBoolRetFn? s_UISetElementText;
+    private static CoreNativeAPI.Funcs.UIThreeStrBoolRetFn? s_UISetElementStyle;
+    private static CoreNativeAPI.Funcs.UITwoStrBoolArgBoolRetFn? s_UISetElementClass;
+    private static CoreNativeAPI.Funcs.UIThreeStrBoolRetFn? s_UISetElementAttribute;
+    private static CoreNativeAPI.Funcs.SceneGetBoolFn? s_UIIsTextInputFocused;
+    private static Action? s_UIToggleDebugger;
+    private static CoreNativeAPI.Funcs.SceneSetBoolFn? s_UISetDebuggerVisible;
+    private static CoreNativeAPI.Funcs.UIIntBoolRetFn? s_UIProcessGamepadNav;
+    private static CoreNativeAPI.Funcs.CameraWorldToScreenExFn? s_CameraWorldToScreenEx;
+    private static CoreNativeAPI.Funcs.AudioStrFloatFn? s_AudioMixerSetBusVolume;
+    private static CoreNativeAPI.Funcs.AudioStrRetFloatFn? s_AudioMixerGetBusVolume;
+    private static CoreNativeAPI.Funcs.AudioStrFloatFn? s_AudioMixerSetBusLowPass;
+    private static CoreNativeAPI.Funcs.AudioStrFloatRetBoolFn? s_AudioMixerTransitionSnapshot;
+    private static CoreNativeAPI.Funcs.AudioOutStrFn? s_AudioMixerGetActiveSnapshot;
+    private static CoreNativeAPI.Funcs.DecalSpawnFn? s_DecalSpawn;
+    private static CoreNativeAPI.Funcs.VfxPlayAtPosFn? s_VfxPlayAtPosition;
+    private static CoreNativeAPI.Funcs.VfxStopHandleFn? s_VfxStopHandle;
+    private static CoreNativeAPI.Funcs.SaveGameSaveSlotFn? s_SaveGameSaveSlot;
+    private static CoreNativeAPI.Funcs.SaveGameLoadSlotFn? s_SaveGameLoadSlot;
+    private static CoreNativeAPI.Funcs.StrRetBoolFn? s_SaveGameDeleteSlot;
+    private static CoreNativeAPI.Funcs.StrRetBoolFn? s_SaveGameSlotExists;
+    private static CoreNativeAPI.Funcs.AudioOutStrFn? s_SaveGameListSlotsJson;
+    private static CoreNativeAPI.Funcs.StrOutStrFn? s_SaveGameGetSlotMetaJson;
+    private static CoreNativeAPI.Funcs.TwoStrVoidFn? s_GameStoreSetString;
+    private static CoreNativeAPI.Funcs.TwoStrOutStrFn? s_GameStoreGetString;
+    private static CoreNativeAPI.Funcs.StrI64Fn? s_GameStoreSetInt;
+    private static CoreNativeAPI.Funcs.StrI64RetI64Fn? s_GameStoreGetInt;
+    private static CoreNativeAPI.Funcs.StrDoubleFn? s_GameStoreSetFloat;
+    private static CoreNativeAPI.Funcs.StrDoubleRetDoubleFn? s_GameStoreGetFloat;
+    private static CoreNativeAPI.Funcs.StrBoolFn? s_GameStoreSetBool;
+    private static CoreNativeAPI.Funcs.StrBoolRetBoolFn? s_GameStoreGetBool;
+    private static Action? s_GameStoreClear;
+    private static CoreNativeAPI.Funcs.SceneLoadAsyncFn? s_SceneLoadAsync;
+    private static CoreNativeAPI.Funcs.RetFloatFn? s_SceneGetTransitionProgress;
+    private static CoreNativeAPI.Funcs.RetIntFn? s_SceneGetTransitionStage;
+
     public static void Initialize(ulong apiPtr)
     {
         if (apiPtr == 0)
@@ -285,6 +331,51 @@ public static class CoreInternalCalls
             if (api.Scene_GetEffectiveDeltaTime != IntPtr.Zero) s_SceneGetEffectiveDeltaTime = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.ReturnFloatNoArgsFn>(api.Scene_GetEffectiveDeltaTime);
             if (api.Scene_IsHitStopActive != IntPtr.Zero) s_SceneIsHitStopActive = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SceneGetBoolFn>(api.Scene_IsHitStopActive);
             if (api.Scene_TriggerHitStop != IntPtr.Zero) s_SceneTriggerHitStop = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SceneTriggerHitStopFn>(api.Scene_TriggerHitStop);
+
+            if (api.UI_CreateDataModel != IntPtr.Zero) s_UICreateDataModel = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.InputIsActionPressedFn>(api.UI_CreateDataModel);
+            if (api.UI_RemoveDataModel != IntPtr.Zero) s_UIRemoveDataModel = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UICreateOrBindFn>(api.UI_RemoveDataModel);
+            if (api.UI_SetDataModelString != IntPtr.Zero) s_UISetDataModelString = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UIModelKeyStrFn>(api.UI_SetDataModelString);
+            if (api.UI_SetDataModelInt != IntPtr.Zero) s_UISetDataModelInt = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UIModelKeyIntFn>(api.UI_SetDataModelInt);
+            if (api.UI_SetDataModelFloat != IntPtr.Zero) s_UISetDataModelFloat = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UIModelKeyDoubleFn>(api.UI_SetDataModelFloat);
+            if (api.UI_SetDataModelBool != IntPtr.Zero) s_UISetDataModelBool = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UIModelKeyBoolFn>(api.UI_SetDataModelBool);
+            if (api.UI_SetDataModelStringList != IntPtr.Zero) s_UISetDataModelStringList = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UIModelKeyStrListFn>(api.UI_SetDataModelStringList);
+            if (api.UI_BindDataModelEvent != IntPtr.Zero) s_UIBindDataModelEvent = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UITwoStrFn>(api.UI_BindDataModelEvent);
+            if (api.UI_DrainDataModelEvents != IntPtr.Zero) s_UIDrainDataModelEvents = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UIDrainEventsFn>(api.UI_DrainDataModelEvents);
+            if (api.UI_SetElementText != IntPtr.Zero) s_UISetElementText = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UITwoStrBoolRetFn>(api.UI_SetElementText);
+            if (api.UI_SetElementStyle != IntPtr.Zero) s_UISetElementStyle = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UIThreeStrBoolRetFn>(api.UI_SetElementStyle);
+            if (api.UI_SetElementClass != IntPtr.Zero) s_UISetElementClass = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UITwoStrBoolArgBoolRetFn>(api.UI_SetElementClass);
+            if (api.UI_SetElementAttribute != IntPtr.Zero) s_UISetElementAttribute = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UIThreeStrBoolRetFn>(api.UI_SetElementAttribute);
+            if (api.UI_IsTextInputFocused != IntPtr.Zero) s_UIIsTextInputFocused = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SceneGetBoolFn>(api.UI_IsTextInputFocused);
+            if (api.UI_ToggleDebugger != IntPtr.Zero) s_UIToggleDebugger = Marshal.GetDelegateForFunctionPointer<Action>(api.UI_ToggleDebugger);
+            if (api.UI_SetDebuggerVisible != IntPtr.Zero) s_UISetDebuggerVisible = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SceneSetBoolFn>(api.UI_SetDebuggerVisible);
+            if (api.UI_ProcessGamepadNav != IntPtr.Zero) s_UIProcessGamepadNav = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.UIIntBoolRetFn>(api.UI_ProcessGamepadNav);
+            if (api.Camera_WorldToScreenEx != IntPtr.Zero) s_CameraWorldToScreenEx = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.CameraWorldToScreenExFn>(api.Camera_WorldToScreenEx);
+            if (api.AudioMixer_SetBusVolume != IntPtr.Zero) s_AudioMixerSetBusVolume = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.AudioStrFloatFn>(api.AudioMixer_SetBusVolume);
+            if (api.AudioMixer_GetBusVolume != IntPtr.Zero) s_AudioMixerGetBusVolume = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.AudioStrRetFloatFn>(api.AudioMixer_GetBusVolume);
+            if (api.AudioMixer_SetBusLowPass != IntPtr.Zero) s_AudioMixerSetBusLowPass = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.AudioStrFloatFn>(api.AudioMixer_SetBusLowPass);
+            if (api.AudioMixer_TransitionToSnapshot != IntPtr.Zero) s_AudioMixerTransitionSnapshot = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.AudioStrFloatRetBoolFn>(api.AudioMixer_TransitionToSnapshot);
+            if (api.AudioMixer_GetActiveSnapshot != IntPtr.Zero) s_AudioMixerGetActiveSnapshot = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.AudioOutStrFn>(api.AudioMixer_GetActiveSnapshot);
+            if (api.Decal_Spawn != IntPtr.Zero) s_DecalSpawn = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.DecalSpawnFn>(api.Decal_Spawn);
+            if (api.Vfx_PlayAtPosition != IntPtr.Zero) s_VfxPlayAtPosition = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.VfxPlayAtPosFn>(api.Vfx_PlayAtPosition);
+            if (api.Vfx_StopHandle != IntPtr.Zero) s_VfxStopHandle = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.VfxStopHandleFn>(api.Vfx_StopHandle);
+            if (api.SaveGame_SaveSlot != IntPtr.Zero) s_SaveGameSaveSlot = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SaveGameSaveSlotFn>(api.SaveGame_SaveSlot);
+            if (api.SaveGame_LoadSlot != IntPtr.Zero) s_SaveGameLoadSlot = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SaveGameLoadSlotFn>(api.SaveGame_LoadSlot);
+            if (api.SaveGame_DeleteSlot != IntPtr.Zero) s_SaveGameDeleteSlot = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.StrRetBoolFn>(api.SaveGame_DeleteSlot);
+            if (api.SaveGame_SlotExists != IntPtr.Zero) s_SaveGameSlotExists = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.StrRetBoolFn>(api.SaveGame_SlotExists);
+            if (api.SaveGame_ListSlotsJson != IntPtr.Zero) s_SaveGameListSlotsJson = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.AudioOutStrFn>(api.SaveGame_ListSlotsJson);
+            if (api.SaveGame_GetSlotMetaJson != IntPtr.Zero) s_SaveGameGetSlotMetaJson = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.StrOutStrFn>(api.SaveGame_GetSlotMetaJson);
+            if (api.GameStore_SetString != IntPtr.Zero) s_GameStoreSetString = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.TwoStrVoidFn>(api.GameStore_SetString);
+            if (api.GameStore_GetString != IntPtr.Zero) s_GameStoreGetString = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.TwoStrOutStrFn>(api.GameStore_GetString);
+            if (api.GameStore_SetInt != IntPtr.Zero) s_GameStoreSetInt = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.StrI64Fn>(api.GameStore_SetInt);
+            if (api.GameStore_GetInt != IntPtr.Zero) s_GameStoreGetInt = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.StrI64RetI64Fn>(api.GameStore_GetInt);
+            if (api.GameStore_SetFloat != IntPtr.Zero) s_GameStoreSetFloat = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.StrDoubleFn>(api.GameStore_SetFloat);
+            if (api.GameStore_GetFloat != IntPtr.Zero) s_GameStoreGetFloat = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.StrDoubleRetDoubleFn>(api.GameStore_GetFloat);
+            if (api.GameStore_SetBool != IntPtr.Zero) s_GameStoreSetBool = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.StrBoolFn>(api.GameStore_SetBool);
+            if (api.GameStore_GetBool != IntPtr.Zero) s_GameStoreGetBool = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.StrBoolRetBoolFn>(api.GameStore_GetBool);
+            if (api.GameStore_Clear != IntPtr.Zero) s_GameStoreClear = Marshal.GetDelegateForFunctionPointer<Action>(api.GameStore_Clear);
+            if (api.Scene_LoadAsync != IntPtr.Zero) s_SceneLoadAsync = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.SceneLoadAsyncFn>(api.Scene_LoadAsync);
+            if (api.Scene_GetTransitionProgress != IntPtr.Zero) s_SceneGetTransitionProgress = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.RetFloatFn>(api.Scene_GetTransitionProgress);
+            if (api.Scene_GetTransitionStage != IntPtr.Zero) s_SceneGetTransitionStage = Marshal.GetDelegateForFunctionPointer<CoreNativeAPI.Funcs.RetIntFn>(api.Scene_GetTransitionStage);
         }
         catch { /* optional binding */ }
 
@@ -1028,4 +1119,146 @@ public static class CoreInternalCalls
         fixed (ulong* p = entityIds)
             s_SceneTriggerHitStop(durationSec, scale, groupMask, (IntPtr)p, (uint)entityIds.Length);
     }
+
+    // M3 RmlUI DataModel, Element Helpers, Spatial Nav & WorldToScreenEx
+    internal static bool UI_CreateDataModel(string model) { EnsureInitialized(); if (s_UICreateDataModel == null || string.IsNullOrEmpty(model)) return false; IntPtr m = NativeObject.StringToUtf8(model); try { return s_UICreateDataModel(m); } finally { Marshal.FreeCoTaskMem(m); } }
+    internal static void UI_RemoveDataModel(string model) { EnsureInitialized(); if (s_UIRemoveDataModel == null || string.IsNullOrEmpty(model)) return; IntPtr m = NativeObject.StringToUtf8(model); try { s_UIRemoveDataModel(m); } finally { Marshal.FreeCoTaskMem(m); } }
+    internal static void UI_SetDataModelString(string model, string key, string value) { EnsureInitialized(); if (s_UISetDataModelString == null) return; IntPtr m = NativeObject.StringToUtf8(model), k = NativeObject.StringToUtf8(key), v = NativeObject.StringToUtf8(value); try { s_UISetDataModelString(m, k, v); } finally { Marshal.FreeCoTaskMem(m); Marshal.FreeCoTaskMem(k); Marshal.FreeCoTaskMem(v); } }
+    internal static void UI_SetDataModelInt(string model, string key, long value) { EnsureInitialized(); if (s_UISetDataModelInt == null) return; IntPtr m = NativeObject.StringToUtf8(model), k = NativeObject.StringToUtf8(key); try { s_UISetDataModelInt(m, k, value); } finally { Marshal.FreeCoTaskMem(m); Marshal.FreeCoTaskMem(k); } }
+    internal static void UI_SetDataModelFloat(string model, string key, double value) { EnsureInitialized(); if (s_UISetDataModelFloat == null) return; IntPtr m = NativeObject.StringToUtf8(model), k = NativeObject.StringToUtf8(key); try { s_UISetDataModelFloat(m, k, value); } finally { Marshal.FreeCoTaskMem(m); Marshal.FreeCoTaskMem(k); } }
+    internal static void UI_SetDataModelBool(string model, string key, bool value) { EnsureInitialized(); if (s_UISetDataModelBool == null) return; IntPtr m = NativeObject.StringToUtf8(model), k = NativeObject.StringToUtf8(key); try { s_UISetDataModelBool(m, k, value); } finally { Marshal.FreeCoTaskMem(m); Marshal.FreeCoTaskMem(k); } }
+    internal static unsafe void UI_SetDataModelStringList(string model, string key, string[] items)
+    {
+        EnsureInitialized();
+        if (s_UISetDataModelStringList == null) return;
+        IntPtr m = NativeObject.StringToUtf8(model), k = NativeObject.StringToUtf8(key);
+        IntPtr[] ptrs = new IntPtr[items.Length];
+        try
+        {
+            for (int i = 0; i < items.Length; i++) ptrs[i] = NativeObject.StringToUtf8(items[i]);
+            if (ptrs.Length == 0) { s_UISetDataModelStringList(m, k, IntPtr.Zero, 0); return; }
+            fixed (IntPtr* p = ptrs) s_UISetDataModelStringList(m, k, (IntPtr)p, (uint)ptrs.Length);
+        }
+        finally
+        {
+            for (int i = 0; i < ptrs.Length; i++) if (ptrs[i] != IntPtr.Zero) Marshal.FreeCoTaskMem(ptrs[i]);
+            Marshal.FreeCoTaskMem(m); Marshal.FreeCoTaskMem(k);
+        }
+    }
+    internal static void UI_BindDataModelEvent(string model, string ev) { EnsureInitialized(); if (s_UIBindDataModelEvent == null) return; IntPtr m = NativeObject.StringToUtf8(model), e = NativeObject.StringToUtf8(ev); try { s_UIBindDataModelEvent(m, e); } finally { Marshal.FreeCoTaskMem(m); Marshal.FreeCoTaskMem(e); } }
+    internal readonly struct UIDrainedEvent
+    {
+        public readonly string Model;
+        public readonly string Event;
+        public readonly string[] Args;
+        public UIDrainedEvent(string model, string ev, string[] args) { Model = model; Event = ev; Args = args; }
+    }
+    internal static unsafe UIDrainedEvent[] UI_DrainDataModelEvents(int maxCount)
+    {
+        EnsureInitialized();
+        if (s_UIDrainDataModelEvents == null || maxCount <= 0) return Array.Empty<UIDrainedEvent>();
+        var mPtrs = new IntPtr[maxCount]; var ePtrs = new IntPtr[maxCount]; var aPtrs = new IntPtr[maxCount];
+        uint count;
+        fixed (IntPtr* pm = mPtrs) fixed (IntPtr* pe = ePtrs) fixed (IntPtr* pa = aPtrs)
+            count = s_UIDrainDataModelEvents((IntPtr)pm, (IntPtr)pe, (IntPtr)pa, (uint)maxCount);
+        if (count == 0) return Array.Empty<UIDrainedEvent>();
+        var res = new UIDrainedEvent[count];
+        for (int i = 0; i < count; i++)
+        {
+            string csv = NativeObject.Utf8ToString(aPtrs[i]) ?? string.Empty;
+            string[] args = string.IsNullOrEmpty(csv) ? Array.Empty<string>() : csv.Split('\x1F');
+            res[i] = new UIDrainedEvent(NativeObject.Utf8ToString(mPtrs[i]) ?? string.Empty, NativeObject.Utf8ToString(ePtrs[i]) ?? string.Empty, args);
+        }
+        return res;
+    }
+    internal static bool UI_SetElementText(string id, string text) { EnsureInitialized(); if (s_UISetElementText == null) return false; IntPtr a = NativeObject.StringToUtf8(id), b = NativeObject.StringToUtf8(text); try { return s_UISetElementText(a, b); } finally { Marshal.FreeCoTaskMem(a); Marshal.FreeCoTaskMem(b); } }
+    internal static bool UI_SetElementStyle(string id, string prop, string val) { EnsureInitialized(); if (s_UISetElementStyle == null) return false; IntPtr a = NativeObject.StringToUtf8(id), b = NativeObject.StringToUtf8(prop), c = NativeObject.StringToUtf8(val); try { return s_UISetElementStyle(a, b, c); } finally { Marshal.FreeCoTaskMem(a); Marshal.FreeCoTaskMem(b); Marshal.FreeCoTaskMem(c); } }
+    internal static bool UI_SetElementClass(string id, string cls, bool active) { EnsureInitialized(); if (s_UISetElementClass == null) return false; IntPtr a = NativeObject.StringToUtf8(id), b = NativeObject.StringToUtf8(cls); try { return s_UISetElementClass(a, b, active); } finally { Marshal.FreeCoTaskMem(a); Marshal.FreeCoTaskMem(b); } }
+    internal static bool UI_SetElementAttribute(string id, string attr, string val) { EnsureInitialized(); if (s_UISetElementAttribute == null) return false; IntPtr a = NativeObject.StringToUtf8(id), b = NativeObject.StringToUtf8(attr), c = NativeObject.StringToUtf8(val); try { return s_UISetElementAttribute(a, b, c); } finally { Marshal.FreeCoTaskMem(a); Marshal.FreeCoTaskMem(b); Marshal.FreeCoTaskMem(c); } }
+    internal static bool UI_IsTextInputFocused() { EnsureInitialized(); return s_UIIsTextInputFocused != null && s_UIIsTextInputFocused(); }
+    internal static void UI_ToggleDebugger() { EnsureInitialized(); s_UIToggleDebugger?.Invoke(); }
+    internal static void UI_SetDebuggerVisible(bool visible) { EnsureInitialized(); s_UISetDebuggerVisible?.Invoke(visible); }
+    internal static bool UI_ProcessGamepadNav(int navAction) { EnsureInitialized(); return s_UIProcessGamepadNav != null && s_UIProcessGamepadNav(navAction); }
+    internal static bool Camera_WorldToScreenEx(
+        Mathf.Vector3 worldPos, out Mathf.Vector2 screenDp, out float depth,
+        out bool isBehind, out bool isOnScreen, out Mathf.Vector2 clampedDp, out float edgeAngleRad, out float distance)
+    {
+        EnsureInitialized();
+        if (s_CameraWorldToScreenEx == null)
+        {
+            screenDp = Mathf.Vector2.Zero; clampedDp = Mathf.Vector2.Zero;
+            depth = 0f; isBehind = true; isOnScreen = false; edgeAngleRad = 0f; distance = 0f;
+            return false;
+        }
+        var wp = NativeObject.ToNative(worldPos);
+        bool ok = s_CameraWorldToScreenEx(ref wp, out var nDp, out depth, out isBehind, out isOnScreen, out var nClamped, out edgeAngleRad, out distance);
+        screenDp = NativeObject.ToManaged(nDp);
+        clampedDp = NativeObject.ToManaged(nClamped);
+        return ok;
+    }
+
+    internal static void AudioMixer_SetBusVolume(string bus, float vol) { EnsureInitialized(); if (s_AudioMixerSetBusVolume == null) return; IntPtr p = NativeObject.StringToUtf8(bus); try { s_AudioMixerSetBusVolume(p, vol); } finally { Marshal.FreeCoTaskMem(p); } }
+    internal static float AudioMixer_GetBusVolume(string bus) { EnsureInitialized(); if (s_AudioMixerGetBusVolume == null) return 1f; IntPtr p = NativeObject.StringToUtf8(bus); try { return s_AudioMixerGetBusVolume(p); } finally { Marshal.FreeCoTaskMem(p); } }
+    internal static void AudioMixer_SetBusLowPass(string bus, float hz) { EnsureInitialized(); if (s_AudioMixerSetBusLowPass == null) return; IntPtr p = NativeObject.StringToUtf8(bus); try { s_AudioMixerSetBusLowPass(p, hz); } finally { Marshal.FreeCoTaskMem(p); } }
+    internal static bool AudioMixer_TransitionToSnapshot(string name, float blendSec) { EnsureInitialized(); if (s_AudioMixerTransitionSnapshot == null) return false; IntPtr p = NativeObject.StringToUtf8(name); try { return s_AudioMixerTransitionSnapshot(p, blendSec); } finally { Marshal.FreeCoTaskMem(p); } }
+    internal static string AudioMixer_GetActiveSnapshot() { EnsureInitialized(); if (s_AudioMixerGetActiveSnapshot == null) return ""; s_AudioMixerGetActiveSnapshot(out IntPtr p); return NativeObject.Utf8ToString(p) ?? ""; }
+    internal static ulong Decal_Spawn(Mathf.Vector3 pos, Mathf.Vector3 normal, Mathf.Vector3 extents, ulong albedoTex, Mathf.Vector4 tint, float lifetime, float fadeOut)
+    {
+        EnsureInitialized();
+        if (s_DecalSpawn == null) return 0UL;
+        var np = NativeObject.ToNative(pos); var nn = NativeObject.ToNative(normal); var ne = NativeObject.ToNative(extents); var nt = NativeObject.ToNative(tint);
+        return s_DecalSpawn(ref np, ref nn, ref ne, albedoTex, ref nt, lifetime, fadeOut);
+    }
+    internal static int Vfx_PlayAtPosition(string path, Mathf.Vector3 pos, Mathf.Vector3 rotEuler, float scale, float speed)
+    {
+        EnsureInitialized();
+        if (s_VfxPlayAtPosition == null || string.IsNullOrEmpty(path)) return -1;
+        IntPtr p = NativeObject.StringToUtf8(path);
+        try { var np = NativeObject.ToNative(pos); var nr = NativeObject.ToNative(rotEuler); return s_VfxPlayAtPosition(p, ref np, ref nr, scale, speed); }
+        finally { Marshal.FreeCoTaskMem(p); }
+    }
+    internal static void Vfx_StopHandle(int handle) { EnsureInitialized(); s_VfxStopHandle?.Invoke(handle); }
+
+    internal static bool SaveGame_SaveSlot(string slotId, string label, string customJson, bool compress)
+    {
+        EnsureInitialized();
+        if (s_SaveGameSaveSlot == null || string.IsNullOrEmpty(slotId)) return false;
+        IntPtr pId = NativeObject.StringToUtf8(slotId), pLbl = NativeObject.StringToUtf8(label ?? ""), pJ = NativeObject.StringToUtf8(customJson ?? "{}");
+        try { return s_SaveGameSaveSlot(pId, pLbl, pJ, compress); }
+        finally { Marshal.FreeCoTaskMem(pId); Marshal.FreeCoTaskMem(pLbl); Marshal.FreeCoTaskMem(pJ); }
+    }
+    internal static bool SaveGame_LoadSlot(string slotId, out string customJson)
+    {
+        EnsureInitialized();
+        customJson = "{}";
+        if (s_SaveGameLoadSlot == null || string.IsNullOrEmpty(slotId)) return false;
+        IntPtr pId = NativeObject.StringToUtf8(slotId);
+        try { bool ok = s_SaveGameLoadSlot(pId, out IntPtr pOut); customJson = NativeObject.Utf8ToString(pOut) ?? "{}"; return ok; }
+        finally { Marshal.FreeCoTaskMem(pId); }
+    }
+    internal static bool SaveGame_DeleteSlot(string slotId) { EnsureInitialized(); if (s_SaveGameDeleteSlot == null || string.IsNullOrEmpty(slotId)) return false; IntPtr p = NativeObject.StringToUtf8(slotId); try { return s_SaveGameDeleteSlot(p); } finally { Marshal.FreeCoTaskMem(p); } }
+    internal static bool SaveGame_SlotExists(string slotId) { EnsureInitialized(); if (s_SaveGameSlotExists == null || string.IsNullOrEmpty(slotId)) return false; IntPtr p = NativeObject.StringToUtf8(slotId); try { return s_SaveGameSlotExists(p); } finally { Marshal.FreeCoTaskMem(p); } }
+    internal static string SaveGame_ListSlotsJson() { EnsureInitialized(); if (s_SaveGameListSlotsJson == null) return "[]"; s_SaveGameListSlotsJson(out IntPtr p); return NativeObject.Utf8ToString(p) ?? "[]"; }
+    internal static string SaveGame_GetSlotMetaJson(string slotId) { EnsureInitialized(); if (s_SaveGameGetSlotMetaJson == null || string.IsNullOrEmpty(slotId)) return "{}"; IntPtr p = NativeObject.StringToUtf8(slotId); try { s_SaveGameGetSlotMetaJson(p, out IntPtr pOut); return NativeObject.Utf8ToString(pOut) ?? "{}"; } finally { Marshal.FreeCoTaskMem(p); } }
+
+    internal static void GameStore_SetString(string k, string v) { EnsureInitialized(); if (s_GameStoreSetString == null) return; IntPtr pk = NativeObject.StringToUtf8(k), pv = NativeObject.StringToUtf8(v ?? ""); try { s_GameStoreSetString(pk, pv); } finally { Marshal.FreeCoTaskMem(pk); Marshal.FreeCoTaskMem(pv); } }
+    internal static string GameStore_GetString(string k, string def) { EnsureInitialized(); if (s_GameStoreGetString == null) return def ?? ""; IntPtr pk = NativeObject.StringToUtf8(k), pd = NativeObject.StringToUtf8(def ?? ""); try { s_GameStoreGetString(pk, pd, out IntPtr po); return NativeObject.Utf8ToString(po) ?? def ?? ""; } finally { Marshal.FreeCoTaskMem(pk); Marshal.FreeCoTaskMem(pd); } }
+    internal static void GameStore_SetInt(string k, long v) { EnsureInitialized(); if (s_GameStoreSetInt == null) return; IntPtr pk = NativeObject.StringToUtf8(k); try { s_GameStoreSetInt(pk, v); } finally { Marshal.FreeCoTaskMem(pk); } }
+    internal static long GameStore_GetInt(string k, long def) { EnsureInitialized(); if (s_GameStoreGetInt == null) return def; IntPtr pk = NativeObject.StringToUtf8(k); try { return s_GameStoreGetInt(pk, def); } finally { Marshal.FreeCoTaskMem(pk); } }
+    internal static void GameStore_SetFloat(string k, double v) { EnsureInitialized(); if (s_GameStoreSetFloat == null) return; IntPtr pk = NativeObject.StringToUtf8(k); try { s_GameStoreSetFloat(pk, v); } finally { Marshal.FreeCoTaskMem(pk); } }
+    internal static double GameStore_GetFloat(string k, double def) { EnsureInitialized(); if (s_GameStoreGetFloat == null) return def; IntPtr pk = NativeObject.StringToUtf8(k); try { return s_GameStoreGetFloat(pk, def); } finally { Marshal.FreeCoTaskMem(pk); } }
+    internal static void GameStore_SetBool(string k, bool v) { EnsureInitialized(); if (s_GameStoreSetBool == null) return; IntPtr pk = NativeObject.StringToUtf8(k); try { s_GameStoreSetBool(pk, v); } finally { Marshal.FreeCoTaskMem(pk); } }
+    internal static bool GameStore_GetBool(string k, bool def) { EnsureInitialized(); if (s_GameStoreGetBool == null) return def; IntPtr pk = NativeObject.StringToUtf8(k); try { return s_GameStoreGetBool(pk, def); } finally { Marshal.FreeCoTaskMem(pk); } }
+    internal static void GameStore_Clear() { EnsureInitialized(); s_GameStoreClear?.Invoke(); }
+
+    internal static bool Scene_LoadAsync(ulong sceneHandle, string loadingDocPath, float fadeOut, float fadeIn, float minDisplay)
+    {
+        EnsureInitialized();
+        if (s_SceneLoadAsync == null) return false;
+        IntPtr p = NativeObject.StringToUtf8(loadingDocPath ?? "");
+        try { return s_SceneLoadAsync(sceneHandle, p, fadeOut, fadeIn, minDisplay); }
+        finally { Marshal.FreeCoTaskMem(p); }
+    }
+    internal static float Scene_GetTransitionProgress() { EnsureInitialized(); return s_SceneGetTransitionProgress != null ? s_SceneGetTransitionProgress() : 0f; }
+    internal static int Scene_GetTransitionStage() { EnsureInitialized(); return s_SceneGetTransitionStage != null ? s_SceneGetTransitionStage() : 0; }
 }

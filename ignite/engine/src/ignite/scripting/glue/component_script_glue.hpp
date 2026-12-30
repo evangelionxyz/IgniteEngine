@@ -648,6 +648,48 @@ namespace ignite
         void (*GameplayTagComponent_ClearTags)(uint64_t entityID);
         bool (*GameplayTagComponent_HasTag)(uint64_t entityID, const char *tag);
         void (*GameplayTagComponent_GetTagsCsv)(uint64_t entityID, const char **result);
+
+        // M4 VfxEffect, TrailRenderer, Decal & AudioReverbZone (37 slots)
+        uint64_t (*VfxEffectComponent_GetEffectHandle)(uint64_t entityID);
+        void (*VfxEffectComponent_SetEffectHandle)(uint64_t entityID, uint64_t handle);
+        void (*VfxEffectComponent_Play)(uint64_t entityID);
+        void (*VfxEffectComponent_Stop)(uint64_t entityID);
+        bool (*VfxEffectComponent_IsPlaying)(uint64_t entityID);
+        bool (*VfxEffectComponent_GetLoop)(uint64_t entityID);
+        void (*VfxEffectComponent_SetLoop)(uint64_t entityID, bool value);
+        void (*VfxEffectComponent_GetSpeed)(uint64_t entityID, float *result);
+        void (*VfxEffectComponent_SetSpeed)(uint64_t entityID, float value);
+        void (*VfxEffectComponent_GetScale)(uint64_t entityID, float *result);
+        void (*VfxEffectComponent_SetScale)(uint64_t entityID, float value);
+        void (*VfxEffectComponent_SetDynamicInput)(uint64_t entityID, int32_t index, float value);
+
+        bool (*TrailRendererComponent_GetEmitting)(uint64_t entityID);
+        void (*TrailRendererComponent_SetEmitting)(uint64_t entityID, bool value);
+        void (*TrailRendererComponent_GetLifetime)(uint64_t entityID, float *result);
+        void (*TrailRendererComponent_SetLifetime)(uint64_t entityID, float value);
+        void (*TrailRendererComponent_GetStartWidth)(uint64_t entityID, float *result);
+        void (*TrailRendererComponent_SetStartWidth)(uint64_t entityID, float value);
+        void (*TrailRendererComponent_GetEndWidth)(uint64_t entityID, float *result);
+        void (*TrailRendererComponent_SetEndWidth)(uint64_t entityID, float value);
+        void (*TrailRendererComponent_Clear)(uint64_t entityID);
+
+        void (*DecalComponent_GetOpacity)(uint64_t entityID, float *result);
+        void (*DecalComponent_SetOpacity)(uint64_t entityID, float value);
+        void (*DecalComponent_GetLifetime)(uint64_t entityID, float *result);
+        void (*DecalComponent_SetLifetime)(uint64_t entityID, float value);
+        void (*DecalComponent_GetFadeOutDuration)(uint64_t entityID, float *result);
+        void (*DecalComponent_SetFadeOutDuration)(uint64_t entityID, float value);
+
+        bool (*AudioReverbZoneComponent_GetEnabled)(uint64_t entityID);
+        void (*AudioReverbZoneComponent_SetEnabled)(uint64_t entityID, bool value);
+        void (*AudioReverbZoneComponent_GetMinDistance)(uint64_t entityID, float *result);
+        void (*AudioReverbZoneComponent_SetMinDistance)(uint64_t entityID, float value);
+        void (*AudioReverbZoneComponent_GetMaxDistance)(uint64_t entityID, float *result);
+        void (*AudioReverbZoneComponent_SetMaxDistance)(uint64_t entityID, float value);
+        void (*AudioReverbZoneComponent_GetDecayTime)(uint64_t entityID, float *result);
+        void (*AudioReverbZoneComponent_SetDecayTime)(uint64_t entityID, float value);
+        void (*AudioReverbZoneComponent_GetWetLevel)(uint64_t entityID, float *result);
+        void (*AudioReverbZoneComponent_SetWetLevel)(uint64_t entityID, float value);
     };
 
     class ComponentScriptGlue

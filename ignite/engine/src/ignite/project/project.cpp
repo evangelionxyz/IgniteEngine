@@ -12,6 +12,7 @@
 #include "ignite/core/platform_utils.hpp"
 #include "ignite/core/application.hpp"
 #include "ignite/core/path_validator.hpp"
+#include "ignite/core/vfs/pack_file_system.hpp"
 
 #include "ignite/core/time.hpp"
 #include "ignite/physics/3d/physics_3d.hpp"
@@ -285,7 +286,10 @@ R"(<Project>
     Project::Project(const ProjectInfo &info)
         : m_Info(info)
     {
-        GenerateProject();
+        if (m_Info.openMode == ProjectOpenMode::Editor)
+        {
+            GenerateProject();
+        }
         m_Physics2D = CreateScope<physics::Physics2D>();
         m_Physics3D = physics::Physics3D::Create(m_Info.physics3DType);
     }
@@ -553,6 +557,9 @@ R"(<Project>
             projectSr.AddKeyValue("ScriptsPath", m_Info.scriptsDirectory.generic_string());
             projectSr.AddKeyValue("AssetRegistry", m_Info.assetRegistryFilepath.generic_string());
             projectSr.AddKeyValue("DefaultSceneHandle", m_Info.defaultSceneHandle);
+            projectSr.AddKeyValue("DefaultWorldHandle", m_Info.defaultWorldHandle);
+            if (!m_Info.gameInstanceClass.empty())
+                projectSr.AddKeyValue("GameInstanceClass", m_Info.gameInstanceClass);
 
             std::string configStr = "Debug";
             if (m_Info.configuration == ProjectConfiguration::Release) configStr = "Release";
@@ -634,7 +641,8 @@ R"(<Project>
 
     bool Project::ParseProjectInfo(const std::filesystem::path &filepath, ProjectInfo &outInfo)
     {
-        if (!std::filesystem::exists(filepath))
+        std::error_code ec;
+        if ((!std::filesystem::exists(filepath, ec) || ec) && !vfs::VfsFileExists(filepath))
         {
             LOG_ERROR("[Project Serializer] File does not exists {}", filepath.string());
             return false;
@@ -666,6 +674,10 @@ R"(<Project>
             : "Scripts";
         info.assetRegistryFilepath = projectNode["AssetRegistry"].as<std::string>();
         info.defaultSceneHandle = AssetHandle(projectNode["DefaultSceneHandle"].as<uint64_t>());
+        if (projectNode["DefaultWorldHandle"])
+            info.defaultWorldHandle = AssetHandle(projectNode["DefaultWorldHandle"].as<uint64_t>());
+        if (projectNode["GameInstanceClass"])
+            info.gameInstanceClass = projectNode["GameInstanceClass"].as<std::string>();
 
         if (projectNode["Configuration"])
         {
@@ -916,11 +928,12 @@ R"(<Project>
         return project;
     }
 
-    Ref<Project> Project::Deserialize(const std::filesystem::path &filepath)
+    Ref<Project> Project::Deserialize(const std::filesystem::path &filepath, ProjectOpenMode openMode)
     {
         ProjectInfo info;
         if (!ParseProjectInfo(filepath, info))
             return nullptr;
+        info.openMode = openMode;
 
         // Now safe to unload previous project
         CloseActive();
@@ -1053,9 +1066,9 @@ R"(<Project>
         return project;
     }
 
-    Ref<Project> Project::Open(const std::filesystem::path &filepath)
+    Ref<Project> Project::Open(const std::filesystem::path &filepath, ProjectOpenMode openMode)
     {
-        Ref<Project> project = Project::Deserialize(filepath);
+        Ref<Project> project = Project::Deserialize(filepath, openMode);
 
         if (!project)
         {
@@ -1065,7 +1078,10 @@ R"(<Project>
 
         SetActive(project);
         project->InitScriptEngine();
-        project->ValidateAssetRegistry();
+        if (openMode == ProjectOpenMode::Editor)
+        {
+            project->ValidateAssetRegistry();
+        }
 
         AssetHandle defSceneHandle = project->GetInfo().defaultSceneHandle;
         Ref<Scene> activeScene = nullptr;

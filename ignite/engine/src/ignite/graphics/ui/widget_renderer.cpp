@@ -662,7 +662,7 @@ td { box-sizing: border-box; display: table-cell; }
         m_RmlContext->Update();
     }
 
-    void WidgetRenderer::Render(nri::CommandBuffer *cmd, RenderTarget *fb)
+    void WidgetRenderer::Render(nri::CommandBuffer *cmd, RenderTarget *fb, Texture *sceneBackdropTex, Texture *sceneBackdropBlurredTex)
     {
         if (!cmd || !fb || !GameUISystem::IsRmlInitialized() || !m_RmlContext)
             return;
@@ -673,6 +673,7 @@ td { box-sizing: border-box; display: table-cell; }
         std::lock_guard<std::recursive_mutex> lock(GameUISystem::GetRmlMutex());
         if (RmlUiRenderInterface *rmlRenderer = GameUISystem::GetRenderInterface())
         {
+            rmlRenderer->SetSceneBackdropTextures(sceneBackdropTex, sceneBackdropBlurredTex);
             rmlRenderer->BeginFrame(cmd, fb, m_RmlProjection, m_View);
             m_RmlContext->Render();
             rmlRenderer->EndFrame();

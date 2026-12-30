@@ -14,6 +14,12 @@ inline int Main(const int argc, char **argv)
 {
     ignite::Logger::Init();
     ignite::Application *app = ignite::CreateApplication({argc, argv});
+    if (!app)
+    {
+        const int exitCode = ignite::Application::GetHeadlessCliExitCode();
+        ignite::Logger::Shutdown();
+        return exitCode;
+    }
     app->Run();
     delete app;
     ignite::Logger::Shutdown();

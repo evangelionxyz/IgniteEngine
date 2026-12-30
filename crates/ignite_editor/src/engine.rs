@@ -1252,6 +1252,117 @@ impl EngineBridge {
         self.initialized && unsafe { Ignite_Project_Save() }
     }
 
+    /// Starts an asynchronous native standalone game export.
+    pub fn export_start(
+        &self,
+        target_platform: i32,
+        configuration: i32,
+        pack_assets: bool,
+        include_dedicated_server: bool,
+        include_pdbs: bool,
+        build_script_assembly: bool,
+        output_dir: &str,
+        executable_name: &str,
+    ) -> bool {
+        if !self.initialized {
+            return false;
+        }
+        let mut cfg = IgniteExportConfig {
+            target_platform,
+            configuration,
+            pack_assets: u8::from(pack_assets),
+            include_dedicated_server: u8::from(include_dedicated_server),
+            include_pdbs: u8::from(include_pdbs),
+            build_script_assembly: u8::from(build_script_assembly),
+            overwrite_existing: 1,
+            _pad: [0; 3],
+            output_dir: [0; 512],
+            executable_name: [0; 128],
+        };
+        let out_bytes = output_dir.as_bytes();
+        let out_len = out_bytes.len().min(cfg.output_dir.len().saturating_sub(1));
+        for (i, &b) in out_bytes[..out_len].iter().enumerate() {
+            cfg.output_dir[i] = b as std::ffi::c_char;
+        }
+        let exe_bytes = executable_name.as_bytes();
+        let exe_len = exe_bytes.len().min(cfg.executable_name.len().saturating_sub(1));
+        for (i, &b) in exe_bytes[..exe_len].iter().enumerate() {
+            cfg.executable_name[i] = b as std::ffi::c_char;
+        }
+        unsafe { Ignite_Export_Start(&cfg) }
+    }
+
+    /// Polls progress of the native standalone export worker.
+    /// Returns `(state, progress, files_copied, total_bytes, broken_refs, status, error, out_exe, out_pack)`.
+    pub fn export_poll_progress(
+        &self,
+    ) -> (i32, f32, u64, u64, u32, String, String, String, String) {
+        if !self.initialized {
+            return (
+                0,
+                0.0,
+                0,
+                0,
+                0,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            );
+        }
+        let mut st = IgniteExportProgress::default();
+        let ok = unsafe { Ignite_Export_PollProgress(&mut st) };
+        if !ok {
+            return (
+                0,
+                0.0,
+                0,
+                0,
+                0,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            );
+        }
+        let cstr = |buf: &[std::ffi::c_char]| -> String {
+            unsafe { CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned() }
+        };
+        (
+            st.state,
+            st.progress,
+            st.files_copied,
+            st.total_bytes_copied,
+            st.broken_reference_count,
+            cstr(&st.status),
+            cstr(&st.error),
+            cstr(&st.output_executable),
+            cstr(&st.output_pack_path),
+        )
+    }
+
+    /// Returns the accumulated log text from the native export worker.
+    pub fn export_get_log(&self) -> String {
+        if !self.initialized {
+            return String::new();
+        }
+        unsafe {
+            let ptr = Ignite_Export_GetLog();
+            if ptr.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(ptr).to_string_lossy().into_owned()
+            }
+        }
+    }
+
+    /// Requests cancellation of the active native export worker.
+    pub fn export_cancel(&self) {
+        if self.initialized {
+            unsafe { Ignite_Export_Cancel() };
+        }
+    }
+
     /// Closes the project and clears cached selection and asset state.
     pub fn project_close(&mut self) {
         if self.initialized {
@@ -3837,6 +3948,22 @@ impl EngineBridge {
     /// Clears captured studio diagnostics.
     pub fn ui_studio_clear_diagnostics(&self) {
         if self.initialized { unsafe { Ignite_UIStudio_ClearDiagnostics() }; }
+    }
+
+    /// Returns discovered data-model mock bindings from the active studio document.
+    pub fn ui_studio_mock_bindings_json(&self) -> serde_json::Value {
+        if !self.initialized { return serde_json::json!([]); }
+        cstr_to_string(unsafe { Ignite_UIStudio_GetMockBindingsJson() })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!([]))
+    }
+
+    /// Updates a mock data-model binding value inside the isolated studio preview.
+    pub fn ui_studio_set_mock_value(&self, payload: &serde_json::Value) {
+        if !self.initialized { return; }
+        if let Ok(c) = CString::new(payload.to_string()) {
+            unsafe { Ignite_UIStudio_SetMockValueJson(c.as_ptr()) };
+        }
     }
 
     /// Forwards pointer and button input to an asset's native preview viewport.

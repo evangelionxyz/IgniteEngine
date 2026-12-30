@@ -3347,8 +3347,8 @@ impl EditorWorkspace {
                                 "Open a Material (.ixmat) from the Content Browser or Asset Registry to edit it here.",
                             ),
                             EditorStage::Vfx => (
-                                "VFX Stage",
-                                "Open a Particle System asset from the Content Browser or Asset Registry to tune emitters here.",
+                                "VFX Stage (Effekseer + Ribbon Trails)",
+                                "Assign an Effekseer (.efkefc / .efk / .ixvfx) asset on a VfxEffect component, tune GPU Particle Systems, or attach weapon TrailRenderer ribbons.",
                             ),
                             EditorStage::Animation => (
                                 "Animation Stage",

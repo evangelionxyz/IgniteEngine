@@ -5,6 +5,7 @@
 #include "serializer.hpp"
 
 #include "ignite/asset/asset_importer.hpp"
+#include "ignite/core/vfs/pack_file_system.hpp"
 #include "ignite/scene/scene.hpp"
 
 namespace ignite
@@ -118,28 +119,43 @@ namespace ignite
 
     JsonNode Serializer::Deserialize(const std::filesystem::path &filepath)
     {
-        if (!std::filesystem::exists(filepath))
+        std::error_code ec;
+        if (std::filesystem::exists(filepath, ec) && !ec)
         {
-            LOG_ERROR("[Serializer] File does not exist: {}", filepath.string());
-            return JsonNode();
-        }
-
-        std::ifstream inFile(filepath);
-        if (!inFile.is_open())
-        {
+            std::ifstream inFile(filepath);
+            if (inFile.is_open())
+            {
+                try
+                {
+                    auto storage = std::make_shared<nlohmann::ordered_json>(nlohmann::ordered_json::parse(inFile));
+                    return JsonNode(std::move(storage));
+                }
+                catch (const std::exception &e)
+                {
+                    LOG_ERROR("[Serializer] Failed to parse JSON file '{}': {}", filepath.string(), e.what());
+                    return JsonNode();
+                }
+            }
             LOG_ERROR("[Serializer] Could not open file: {}", filepath.string());
             return JsonNode();
         }
 
-        try
+        std::string vfsContent;
+        if (vfs::VfsReadTextFile(filepath, vfsContent))
         {
-            auto storage = std::make_shared<nlohmann::ordered_json>(nlohmann::ordered_json::parse(inFile));
-            return JsonNode(std::move(storage));
+            try
+            {
+                auto storage = std::make_shared<nlohmann::ordered_json>(nlohmann::ordered_json::parse(vfsContent));
+                return JsonNode(std::move(storage));
+            }
+            catch (const std::exception &e)
+            {
+                LOG_ERROR("[Serializer] Failed to parse VFS JSON file '{}': {}", filepath.string(), e.what());
+                return JsonNode();
+            }
         }
-        catch (const std::exception &e)
-        {
-            LOG_ERROR("[Serializer] Failed to parse JSON file '{}': {}", filepath.string(), e.what());
-            return JsonNode();
-        }
+
+        LOG_ERROR("[Serializer] File does not exist: {}", filepath.string());
+        return JsonNode();
     }
 }

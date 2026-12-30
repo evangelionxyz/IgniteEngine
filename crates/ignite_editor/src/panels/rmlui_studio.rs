@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 
 use crate::engine::EngineBridge;
 use crate::ui::context_menu::MenuItem;
-use crate::ui::controls::{ButtonSize, ButtonVariant, segmented_pill, ui_badge, ui_button};
+use crate::ui::controls::{ButtonSize, ButtonVariant, segmented_pill, ui_badge, ui_button, ui_switch};
+use crate::ui::drag_number::ui_drag_number;
 use crate::ui::icons::Icon;
 use crate::ui::overlay::{OverlayState, notify_overlay_views};
 use crate::ui::popover::{
@@ -217,6 +218,8 @@ pub fn resolve_paired_rcss_path(doc_path: &Path, rml_source: &str) -> Option<Pat
 pub struct UiStudioSharedState {
     pub dom_tree: Vec<Value>,
     pub diagnostics: Vec<Value>,
+    pub mock_bindings: Vec<Value>,
+    pub pending_diagnostic_jump: Option<(String, u32)>,
     pub picked: Option<Value>,
     pub inspect_mode: bool,
     pub active_doc_label: String,
@@ -229,6 +232,8 @@ impl Default for UiStudioSharedState {
         Self {
             dom_tree: Vec::new(),
             diagnostics: Vec::new(),
+            mock_bindings: Vec::new(),
+            pending_diagnostic_jump: None,
             picked: None,
             inspect_mode: false,
             active_doc_label: "No UI Document".to_string(),
@@ -256,6 +261,7 @@ pub struct RmlUiStudioPanel {
     pub debugger_visible: bool,
     pub auto_reload: bool,
     pub diagnostics_expanded: bool,
+    pub mock_drawer_expanded: bool,
 
     pub shared: Rc<RefCell<UiStudioSharedState>>,
     inspector_entity: Option<gpui::WeakEntity<UiInspectorPanel>>,
@@ -283,6 +289,7 @@ impl RmlUiStudioPanel {
             debugger_visible: false,
             auto_reload: true,
             diagnostics_expanded: false,
+            mock_drawer_expanded: false,
             shared,
             inspector_entity: None,
         }
@@ -336,9 +343,11 @@ impl RmlUiStudioPanel {
     pub fn refresh_inspection_data(&mut self) {
         let dom = self.engine.borrow().ui_studio_dom_tree_json();
         let diags = self.engine.borrow().ui_studio_diagnostics_json();
+        let mocks = self.engine.borrow().ui_studio_mock_bindings_json();
         let mut st = self.shared.borrow_mut();
         st.dom_tree = dom.as_array().cloned().unwrap_or_default();
         st.diagnostics = diags.as_array().cloned().unwrap_or_default();
+        st.mock_bindings = mocks.as_array().cloned().unwrap_or_default();
     }
 
     pub fn push_settings(&self) {
@@ -671,6 +680,8 @@ impl gpui::Render for RmlUiStudioPanel {
             1 => "Slate",
             2 => "Light",
             3 => "Mid",
+            4 => "Checkerboard",
+            5 => "Live Scene",
             _ => "Dark",
         };
 
@@ -886,7 +897,14 @@ impl gpui::Render for RmlUiStudioPanel {
                                 )
                                 .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                                     let bounds = get_trigger_bounds(&this.trigger_bounds, "uist-bg", ev.position());
-                                    let items = [(0, "Dark"), (1, "Slate"), (2, "Light"), (3, "Mid")]
+                                    let items = [
+                                        (0, "Dark"),
+                                        (1, "Slate"),
+                                        (2, "Light"),
+                                        (3, "Mid"),
+                                        (4, "Checkerboard"),
+                                        (5, "Live Scene"),
+                                    ]
                                         .into_iter()
                                         .map(|(b, lbl)| {
                                             let v = view_bg.clone();
@@ -1060,6 +1078,149 @@ impl gpui::Render for RmlUiStudioPanel {
                         .inset_0(),
                     ),
             )
+            // Collapsible monochrome Data Model Mock drawer
+            .child({
+                let mocks = self.shared.borrow().mock_bindings.clone();
+                let mcount = mocks.len();
+                let m_expanded = self.mock_drawer_expanded;
+                let eng_mock = self.engine.clone();
+                let shared_mock = self.shared.clone();
+                div()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .bg(c(HEADER_BG))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("uist-mock-toggle")
+                            .h(px(22.0))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(SURFACE)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.mock_drawer_expanded = !this.mock_drawer_expanded;
+                                this.refresh_inspection_data();
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(format!("Data Model Mock ({mcount})")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(if m_expanded { "Hide" } else { "Show" }),
+                            ),
+                    )
+                    .when(m_expanded, |el| {
+                        let mut list = div()
+                            .w_full()
+                            .max_h(px(140.0))
+                            .overflow_hidden()
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .bg(c(BG));
+                        if mocks.is_empty() {
+                            list = list.child(
+                                div()
+                                    .text_size(font_xs())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("No {{var}} or data-value bindings found."),
+                            );
+                        } else {
+                            for (idx, item) in mocks.iter().take(16).enumerate() {
+                                let model = item.get("model").and_then(|v| v.as_str()).unwrap_or("hud").to_string();
+                                let key = item.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("string").to_string();
+                                let label = format!("{model}.{key}");
+                                let eng_c = eng_mock.clone();
+                                let sh_c = shared_mock.clone();
+                                let m_c = model.clone();
+                                let k_c = key.clone();
+                                let ctrl: AnyElement = match kind.as_str() {
+                                    "bool" => {
+                                        let cur = item.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+                                        ui_switch(ElementId::Name(format!("uist-mk-{idx}").into()), cur, move |_, cx| {
+                                            let next = !cur;
+                                            eng_c.borrow().ui_studio_set_mock_value(&json!({
+                                                "model": m_c, "key": k_c, "type": "bool", "value": next
+                                            }));
+                                            let m_list = eng_c.borrow().ui_studio_mock_bindings_json();
+                                            sh_c.borrow_mut().mock_bindings = m_list.as_array().cloned().unwrap_or_default();
+                                            cx.refresh_windows();
+                                        })
+                                    }
+                                    "float" => {
+                                        let cur = item.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                                        ui_drag_number(
+                                            format!("uist-mk-{idx}"),
+                                            cur,
+                                            1.0,
+                                            -10000.0,
+                                            10000.0,
+                                            "",
+                                            Some(88.0),
+                                            false,
+                                            move |next, cx| {
+                                                eng_c.borrow().ui_studio_set_mock_value(&json!({
+                                                    "model": m_c, "key": k_c, "type": "float", "value": next
+                                                }));
+                                                let m_list = eng_c.borrow().ui_studio_mock_bindings_json();
+                                                sh_c.borrow_mut().mock_bindings = m_list.as_array().cloned().unwrap_or_default();
+                                                cx.refresh_windows();
+                                            },
+                                        )
+                                    }
+                                    _ => {
+                                        let cur = item.get("value").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                        ui_button(
+                                            ElementId::Name(format!("uist-mk-{idx}").into()),
+                                            if cur.is_empty() { "Set 100".to_string() } else { cur.clone() },
+                                            ButtonVariant::Secondary,
+                                            ButtonSize::Xs,
+                                            None,
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            eng_c.borrow().ui_studio_set_mock_value(&json!({
+                                                "model": m_c, "key": k_c, "type": "float", "value": 100.0
+                                            }));
+                                            let m_list = eng_c.borrow().ui_studio_mock_bindings_json();
+                                            sh_c.borrow_mut().mock_bindings = m_list.as_array().cloned().unwrap_or_default();
+                                            cx.refresh_windows();
+                                        })
+                                        .into_any_element()
+                                    }
+                                };
+                                list = list.child(
+                                    div()
+                                        .h(px(22.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .text_size(font_xs())
+                                        .child(div().text_color(c(TEXT_MUTED)).truncate().child(label))
+                                        .child(ctrl),
+                                );
+                            }
+                        }
+                        el.child(list)
+                    })
+            })
             // Collapsible monochrome diagnostics drawer
             .child({
                 let diags = self.shared.borrow().diagnostics.clone();
@@ -1122,15 +1283,33 @@ impl gpui::Render for RmlUiStudioPanel {
                                     .child("No RmlUi diagnostics."),
                             );
                         } else {
-                            for d in diags.iter().rev().take(24) {
+                            for (idx, d) in diags.iter().rev().take(24).enumerate() {
                                 let sev = d.get("level").or_else(|| d.get("severity")).and_then(|v| v.as_str()).unwrap_or("info");
                                 let msg = d.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                                let file = d.get("file").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let file_click = file.clone();
+                                let line = d.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                                let sh_jump = self.shared.clone();
                                 list = list.child(
                                     div()
+                                        .id(ElementId::Name(format!("uist-diag-row-{idx}").into()))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(SURFACE)))
+                                        .px_1()
+                                        .rounded(px(RADIUS_SM))
                                         .text_size(font_xs())
                                         .font_family(FONT_MONO)
                                         .text_color(c(if sev.eq_ignore_ascii_case("error") { TEXT } else { TEXT_SECONDARY }))
-                                        .child(format!("[{sev}] {msg}")),
+                                        .on_click(move |_, _, _| {
+                                            if !file_click.is_empty() {
+                                                sh_jump.borrow_mut().pending_diagnostic_jump = Some((file_click.clone(), line));
+                                            }
+                                        })
+                                        .child(if line > 0 {
+                                            format!("[{sev}] {msg} ({file}:{line})")
+                                        } else {
+                                            format!("[{sev}] {msg}")
+                                        }),
                                 );
                             }
                         }

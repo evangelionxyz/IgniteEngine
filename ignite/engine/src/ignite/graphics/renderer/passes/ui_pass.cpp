@@ -6,7 +6,7 @@
 
 namespace ignite
 {
-    void SceneRenderer::UIPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext, bool drawDebug)
+    void SceneRenderer::UIPass(nri::CommandBuffer *cmd, ICamera *camera, RenderTarget *framebuffer, FrameContext *frameContext, bool drawDebug, Ref<Texture> sceneBackdropTex, Ref<Texture> sceneBackdropBlurredTex)
     {
         IGN_PROFILE_FUNCTION();
         (void)frameContext;
@@ -91,7 +91,7 @@ namespace ignite
 
                 m_WidgetRenderer->SetDpiScale(dpiScale);
                 m_WidgetRenderer->Update(Application::GetDeltaTime());
-                m_WidgetRenderer->Render(cmd, framebuffer);
+                m_WidgetRenderer->Render(cmd, framebuffer, sceneBackdropTex.get(), sceneBackdropBlurredTex.get());
             }
         }
 

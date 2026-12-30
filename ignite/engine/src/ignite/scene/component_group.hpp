@@ -81,6 +81,11 @@ namespace ignite
         VirtualCameraComponent,
         SpringArmComponent,
         TimeDilationComponent,
-        GameplayTagComponent
+        GameplayTagComponent,
+        VfxEffectComponent,
+        TrailRendererComponent,
+        AudioReverbZoneComponent,
+        SaveableEntityComponent,
+        StreamingVolumeComponent
     >; 
 }

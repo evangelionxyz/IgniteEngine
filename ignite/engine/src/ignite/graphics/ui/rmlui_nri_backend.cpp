@@ -671,6 +671,12 @@ namespace ignite
         m_FrameCommands.push_back(std::move(cmd));
     }
 
+    void RmlUiRenderInterface::SetSceneBackdropTextures(Texture *sceneColor, Texture *blurredSceneColor)
+    {
+        m_SceneBackdropTexIndex = (sceneColor && sceneColor->GetHandle()) ? sceneColor->GetBindlessIndex() : 0u;
+        m_SceneBackdropBlurredTexIndex = (blurredSceneColor && blurredSceneColor->GetHandle()) ? blurredSceneColor->GetBindlessIndex() : 0u;
+    }
+
     void RmlUiRenderInterface::BeginFrame(nri::CommandBuffer *cmd, RenderTarget *framebuffer, const glm::mat4 &projection, const glm::mat4 &view)
     {
         m_CurrentSlot = (m_CurrentSlot + 1u) % kFrameSlots;
@@ -686,6 +692,7 @@ namespace ignite
         m_ScissorRect = {};
         m_ClipMaskEnabled = false;
         m_StencilTestRef = 0;
+        m_UsedBackdropFilterThisFrame = false;
 
         m_LayerStack.clear();
         m_LayerStack.push_back(0); // base framebuffer
@@ -700,6 +707,11 @@ namespace ignite
 
     void RmlUiRenderInterface::EndFrame()
     {
+        m_UsedBackdropFilterLastFrame = m_UsedBackdropFilterThisFrame;
+        m_UsedBackdropFilterThisFrame = false;
+        m_SceneBackdropTexIndex = 0;
+        m_SceneBackdropBlurredTexIndex = 0;
+
         if (!m_Cmd || !m_Framebuffer || m_FrameCommands.empty())
         {
             m_Cmd = nullptr;
@@ -1434,8 +1446,12 @@ namespace ignite
         };
 
         // Never read and write the exact same layer simultaneously
+        size_t firstFilterIndex = 0;
         if (currentSrcSlot == dstSlot && !filters.empty())
         {
+            if (currentSrcSlot == 0 && dstSlot == 0)
+                m_UsedBackdropFilterThisFrame = true;
+
             const uint32_t copySlot = AcquireLayerSlot();
             tempSlots.push_back(copySlot);
 
@@ -1445,20 +1461,70 @@ namespace ignite
             clearCmd.clearColor = true;
             m_FrameCommands.push_back(std::move(clearCmd));
 
-            RmlDrawUniform u;
-            u.transform = layerOrtho;
-            u.clipOrColor0.x = 1.0f;
-            uint32_t idxOff = 0;
-            const uint32_t idxCnt = AppendFullscreenQuadGeometry({ 0.0f, 0.0f }, { w, h }, { 0.0f, 0.0f }, { 1.0f, 1.0f }, idxOff);
-            const uint32_t uIdx = AppendUniform(u);
-            RecordDraw(RmlShaderProgram::Passthrough, RmlPipelineBlend::Replace, RmlStencilMode::Off, 0, copySlot, idxOff, idxCnt, uIdx, getSlotTexIndex(currentSrcSlot));
+            const auto *firstFilter = reinterpret_cast<const CompiledFilter *>(filters[0]);
+            const bool canUsePreBlurredBackdrop =
+                currentSrcSlot == 0 &&
+                m_SceneBackdropBlurredTexIndex != 0 &&
+                firstFilter &&
+                firstFilter->type == FilterType::Blur &&
+                firstFilter->sigma >= 3.0f;
+
+            if (canUsePreBlurredBackdrop)
+            {
+                RmlDrawUniform uBg;
+                uBg.transform = layerOrtho;
+                uBg.clipOrColor0.x = 1.0f;
+                uint32_t bgIdxOff = 0;
+                const uint32_t bgIdxCnt = AppendFullscreenQuadGeometry({ 0.0f, 0.0f }, { w, h }, { 0.0f, 0.0f }, { 1.0f, 1.0f }, bgIdxOff);
+                const uint32_t bgUIdx = AppendUniform(uBg);
+                RecordDraw(RmlShaderProgram::Passthrough, RmlPipelineBlend::Replace, RmlStencilMode::Off, 0, copySlot, bgIdxOff, bgIdxCnt, bgUIdx, m_SceneBackdropBlurredTexIndex);
+
+                RmlDrawUniform uUi;
+                uUi.transform = layerOrtho;
+                uUi.clipOrColor0.x = 1.0f;
+                uint32_t uiIdxOff = 0;
+                const uint32_t uiIdxCnt = AppendFullscreenQuadGeometry({ 0.0f, 0.0f }, { w, h }, { 0.0f, 0.0f }, { 1.0f, 1.0f }, uiIdxOff);
+                const uint32_t uiUIdx = AppendUniform(uUi);
+                RecordDraw(RmlShaderProgram::Passthrough, RmlPipelineBlend::PremultipliedAlpha, RmlStencilMode::Off, 0, copySlot, uiIdxOff, uiIdxCnt, uiUIdx, getSlotTexIndex(currentSrcSlot));
+
+                if (firstFilter->sigma <= 10.0f)
+                    firstFilterIndex = 1;
+            }
+            else if (currentSrcSlot == 0 && m_SceneBackdropTexIndex != 0)
+            {
+                RmlDrawUniform uBg;
+                uBg.transform = layerOrtho;
+                uBg.clipOrColor0.x = 1.0f;
+                uint32_t bgIdxOff = 0;
+                const uint32_t bgIdxCnt = AppendFullscreenQuadGeometry({ 0.0f, 0.0f }, { w, h }, { 0.0f, 0.0f }, { 1.0f, 1.0f }, bgIdxOff);
+                const uint32_t bgUIdx = AppendUniform(uBg);
+                RecordDraw(RmlShaderProgram::Passthrough, RmlPipelineBlend::Replace, RmlStencilMode::Off, 0, copySlot, bgIdxOff, bgIdxCnt, bgUIdx, m_SceneBackdropTexIndex);
+
+                RmlDrawUniform uUi;
+                uUi.transform = layerOrtho;
+                uUi.clipOrColor0.x = 1.0f;
+                uint32_t uiIdxOff = 0;
+                const uint32_t uiIdxCnt = AppendFullscreenQuadGeometry({ 0.0f, 0.0f }, { w, h }, { 0.0f, 0.0f }, { 1.0f, 1.0f }, uiIdxOff);
+                const uint32_t uiUIdx = AppendUniform(uUi);
+                RecordDraw(RmlShaderProgram::Passthrough, RmlPipelineBlend::PremultipliedAlpha, RmlStencilMode::Off, 0, copySlot, uiIdxOff, uiIdxCnt, uiUIdx, getSlotTexIndex(currentSrcSlot));
+            }
+            else
+            {
+                RmlDrawUniform u;
+                u.transform = layerOrtho;
+                u.clipOrColor0.x = 1.0f;
+                uint32_t idxOff = 0;
+                const uint32_t idxCnt = AppendFullscreenQuadGeometry({ 0.0f, 0.0f }, { w, h }, { 0.0f, 0.0f }, { 1.0f, 1.0f }, idxOff);
+                const uint32_t uIdx = AppendUniform(u);
+                RecordDraw(RmlShaderProgram::Passthrough, RmlPipelineBlend::Replace, RmlStencilMode::Off, 0, copySlot, idxOff, idxCnt, uIdx, getSlotTexIndex(currentSrcSlot));
+            }
             currentSrcSlot = copySlot;
         }
 
         const Rml::Rectanglei fbScissor = m_ScissorEnabled ? ProjectScissorToFramebuffer(m_ScissorRect) : Rml::Rectanglei::FromCorners({ 0, 0 }, { static_cast<int>(m_FramebufferWidth), static_cast<int>(m_FramebufferHeight) });
         const bool hasFbScissor = m_ScissorEnabled && fbScissor.Width() > 0 && fbScissor.Height() > 0;
 
-        for (size_t i = 0; i < filters.size(); ++i)
+        for (size_t i = firstFilterIndex; i < filters.size(); ++i)
         {
             const auto *filter = reinterpret_cast<const CompiledFilter *>(filters[i]);
             if (!filter || filter->type == FilterType::Invalid)

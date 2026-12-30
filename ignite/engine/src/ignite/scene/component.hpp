@@ -105,6 +105,11 @@ namespace ignite
         { "Spring Arm", CompType_SpringArm },
         { "Time Dilation", CompType_TimeDilation },
         { "Gameplay Tag", CompType_GameplayTag },
+        { "VFX Effect", CompType_VfxEffect },
+        { "Trail Renderer", CompType_TrailRenderer },
+        { "Audio Reverb Zone", CompType_AudioReverbZone },
+        { "Saveable Entity", CompType_SaveableEntity },
+        { "Streaming Volume", CompType_StreamingVolume },
     };
 
     enum EntityType : uint16_t
@@ -250,6 +255,11 @@ namespace ignite
             case CompType_SpringArm: return "CompType_SpringArm";
             case CompType_TimeDilation: return "CompType_TimeDilation";
             case CompType_GameplayTag: return "CompType_GameplayTag";
+            case CompType_VfxEffect: return "CompType_VfxEffect";
+            case CompType_TrailRenderer: return "CompType_TrailRenderer";
+            case CompType_AudioReverbZone: return "CompType_AudioReverbZone";
+            case CompType_SaveableEntity: return "CompType_SaveableEntity";
+            case CompType_StreamingVolume: return "CompType_StreamingVolume";
             case CompType_Invalid:
             default: return "Invalid Component";
         }
@@ -1559,6 +1569,9 @@ namespace ignite
         float angleFadeThreshold = 0.25f;
         int32_t sortPriority = 0;
         bool visible = true;
+        float lifetime = 0.0f;        // 0 = infinite
+        float fadeOutDuration = 0.5f;
+        float runtimeAge = 0.0f;
 
         DecalComponent() = default;
         COMPONENT_CLASS_TYPE(CompType_Decal)
@@ -1704,6 +1717,98 @@ namespace ignite
 
         GameplayTagComponent() = default;
         COMPONENT_CLASS_TYPE(CompType_GameplayTag)
+    };
+
+    class VfxEffectComponent : public IComponent
+    {
+    public:
+        AssetHandle effectHandle = AssetHandle(0);
+        bool playOnStart = true;
+        bool loop = false;
+        float speed = 1.0f;
+        float scale = 1.0f;
+        glm::vec4 tint = glm::vec4(1.0f);
+        glm::vec4 dynamicInput = glm::vec4(0.0f);
+        bool autoDestroy = false;
+
+        // Runtime state (not serialized)
+        int32_t runtimeHandle = -1;
+        bool runtimePlaying = false;
+        bool runtimePlayRequested = false;
+        bool runtimeStopRequested = false;
+        bool runtimeStartedOnce = false;
+
+        VfxEffectComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_VfxEffect)
+    };
+
+    class TrailRendererComponent : public IComponent
+    {
+    public:
+        bool emitting = true;
+        float lifetime = 0.35f;
+        float minVertexDistance = 0.04f;
+        float startWidth = 0.25f;
+        float endWidth = 0.02f;
+        glm::vec4 startColor = glm::vec4(1.0f, 0.9f, 0.6f, 0.95f);
+        glm::vec4 endColor = glm::vec4(1.0f, 0.3f, 0.1f, 0.0f);
+        AssetHandle textureHandle = AssetHandle(0);
+        std::string socketName;
+        glm::vec3 offset = glm::vec3(0.0f);
+        uint32_t maxPoints = 64;
+        bool additive = true;
+
+        TrailRendererComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_TrailRenderer)
+    };
+
+    class AudioReverbZoneComponent : public IComponent
+    {
+    public:
+        bool enabled = true;
+        float minDistance = 3.0f;
+        float maxDistance = 15.0f;
+        float decayTime = 1500.0f;
+        float earlyDelay = 20.0f;
+        float lateDelay = 40.0f;
+        float highCut = 5000.0f;
+        float diffusion = 100.0f;
+        float density = 100.0f;
+        float wetLevel = -6.0f;
+        float dryLevel = 0.0f;
+        int32_t priority = 0;
+
+        // Runtime opaque handle to FMOD::Reverb3D (not serialized)
+        void *runtimeReverb3D = nullptr;
+
+        AudioReverbZoneComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_AudioReverbZone)
+    };
+
+    class SaveableEntityComponent : public IComponent
+    {
+    public:
+        std::string saveKey;
+        bool saveTransform = true;
+        bool saveVisibility = true;
+        bool saveTags = true;
+        std::string customStateJson;
+
+        SaveableEntityComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_SaveableEntity)
+    };
+
+    class StreamingVolumeComponent : public IComponent
+    {
+    public:
+        UUID targetCellId = UUID(0);
+        bool loadOnEnter = true;
+        bool unloadOnExit = true;
+        float triggerRadius = 15.0f;
+        bool runtimeInside = false;
+
+        StreamingVolumeComponent() = default;
+        COMPONENT_CLASS_TYPE(CompType_StreamingVolume)
     };
 
 }

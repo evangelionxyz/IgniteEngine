@@ -11,6 +11,7 @@
 #include "ignite/graphics/texture.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
 #include "ignite/graphics/ui/rmlui_nri_backend.hpp"
+#include "ignite/graphics/ui/ui_data_model.hpp"
 #include "ignite/graphics/ui/widget_renderer.hpp"
 
 #include <RmlUi/Core/Box.h>
@@ -82,12 +83,16 @@ namespace ignite
     {
         m_Canvas = CreateRef<WidgetCanvas>();
         m_Canvas->SetName("UIStudioPreview");
+        m_MockDataModels = std::make_unique<UIDataModelManager>();
         SyncCanvasSettings();
     }
 
     RmlUiPreviewSession::~RmlUiPreviewSession()
     {
         DestroyCommandResources();
+        if (m_MockDataModels && m_Renderer && m_Renderer->GetRmlContext())
+            m_MockDataModels->UnbindContext(m_Renderer->GetRmlContext());
+        m_MockDataModels.reset();
         m_Renderer.reset();
         m_Canvas.reset();
         m_FallbackRT.reset();
@@ -327,7 +332,7 @@ namespace ignite
             if (j.contains("matchWidthOrHeight")) m_Settings.matchWidthOrHeight = std::clamp(j["matchWidthOrHeight"].get<float>(), 0.0f, 1.0f);
             if (j.contains("minUiScale")) m_Settings.minUiScale = std::clamp(j["minUiScale"].get<float>(), 0.25f, 4.0f);
             if (j.contains("maxUiScale")) m_Settings.maxUiScale = std::clamp(j["maxUiScale"].get<float>(), m_Settings.minUiScale, 4.0f);
-            if (j.contains("backdrop")) m_Settings.backdrop = std::clamp(j["backdrop"].get<int>(), 0, 3);
+            if (j.contains("backdrop")) m_Settings.backdrop = std::clamp(j["backdrop"].get<int>(), 0, 5);
             if (j.contains("debuggerVisible"))
             {
                 const bool wantDbg = j["debuggerVisible"].get<bool>();
@@ -408,7 +413,10 @@ namespace ignite
         renderTarget->BeginRendering(cmd, true, renderTarget->HasDepthAttachment());
         renderTarget->EndRendering(cmd);
 
-        m_Renderer->Render(cmd, renderTarget);
+        if (m_Settings.backdrop == 5 && m_LiveSceneBackdropTex)
+            m_Renderer->Render(cmd, renderTarget, m_LiveSceneBackdropTex, nullptr);
+        else
+            m_Renderer->Render(cmd, renderTarget);
 
         if (needsFallback && renderTarget == m_FallbackRT.get())
         {
@@ -567,5 +575,96 @@ namespace ignite
     {
         m_LastDiagnostics.clear();
         RmlUiSystemInterface::ClearDiagnostics();
+    }
+
+    std::string RmlUiPreviewSession::GetMockBindingsJson() const
+    {
+        nlohmann::json arr = nlohmann::json::array();
+        if (m_RawRml.empty())
+            return arr.dump();
+
+        std::string activeModel = "hud";
+        static const std::regex kModelRegex(R"(data-model\s*=\s*["']([A-Za-z0-9_]+)["'])");
+        std::smatch mMatch;
+        if (std::regex_search(m_RawRml, mMatch, kModelRegex) && mMatch.size() > 1)
+            activeModel = mMatch[1].str();
+
+        std::unordered_set<std::string> seen;
+        auto pushVar = [&](const std::string &rawKey)
+        {
+            std::string key = rawKey;
+            key.erase(std::remove_if(key.begin(), key.end(), [](unsigned char ch) { return std::isspace(ch); }), key.end());
+            if (key.empty() || !seen.insert(key).second)
+                return;
+            std::string model = activeModel;
+            std::string field = key;
+            const size_t dot = key.find('.');
+            if (dot != std::string::npos)
+            {
+                model = key.substr(0, dot);
+                field = key.substr(dot + 1);
+            }
+            std::string kind = "string";
+            nlohmann::json val = "";
+            if (m_MockDataModels)
+            {
+                Rml::Variant v;
+                if (m_MockDataModels->GetVariant(model, field, v))
+                {
+                    if (v.GetType() == Rml::Variant::BOOL) { kind = "bool"; val = v.Get<bool>(); }
+                    else if (v.GetType() == Rml::Variant::DOUBLE || v.GetType() == Rml::Variant::FLOAT || v.GetType() == Rml::Variant::INT || v.GetType() == Rml::Variant::INT64) { kind = "float"; val = v.Get<double>(); }
+                    else { kind = "string"; val = v.Get<Rml::String>(); }
+                }
+            }
+            arr.push_back({ { "model", model }, { "key", field }, { "kind", kind }, { "value", val } });
+        };
+
+        static const std::regex kMustacheRegex(R"(\{\{\s*([A-Za-z0-9_\.]+)\s*\}\})");
+        for (std::sregex_iterator it(m_RawRml.begin(), m_RawRml.end(), kMustacheRegex), end; it != end; ++it)
+            pushVar((*it)[1].str());
+
+        static const std::regex kDataValRegex(R"(data-value\s*=\s*["']([A-Za-z0-9_\.]+)["'])");
+        for (std::sregex_iterator it(m_RawRml.begin(), m_RawRml.end(), kDataValRegex), end; it != end; ++it)
+            pushVar((*it)[1].str());
+
+        return arr.dump();
+    }
+
+    void RmlUiPreviewSession::SetMockValueJson(const std::string &jsonStr)
+    {
+        if (jsonStr.empty())
+            return;
+        EnsureInitialized();
+        if (!m_MockDataModels || !m_Renderer || !m_Renderer->GetRmlContext())
+            return;
+
+        try
+        {
+            const auto j = nlohmann::json::parse(jsonStr);
+            const std::string model = j.value("model", std::string("hud"));
+            const std::string key = j.value("key", std::string(""));
+            const std::string type = j.value("type", std::string("string"));
+            if (key.empty() || !j.contains("value"))
+                return;
+
+            std::lock_guard<std::recursive_mutex> lock(GameUISystem::GetRmlMutex());
+            Rml::Context *ctx = m_Renderer->GetRmlContext();
+            if (!m_MockDataModels->HasModel(model))
+                m_MockDataModels->CreateModel(model, ctx);
+
+            if (type == "bool")
+                m_MockDataModels->SetBool(model, key, j["value"].get<bool>());
+            else if (type == "float" || type == "number")
+                m_MockDataModels->SetFloat(model, key, j["value"].get<double>());
+            else if (type == "int")
+                m_MockDataModels->SetInt(model, key, j["value"].get<int64_t>());
+            else
+                m_MockDataModels->SetString(model, key, j["value"].is_string() ? j["value"].get<std::string>() : j["value"].dump());
+
+            m_Renderer->Update(0.0f);
+        }
+        catch (...)
+        {
+        }
     }
 }

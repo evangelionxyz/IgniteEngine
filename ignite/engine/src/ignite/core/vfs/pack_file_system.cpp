@@ -338,6 +338,219 @@ namespace ignite::vfs
         return static_cast<int>(it->second.size());
     }
 
+    namespace
+    {
+        struct MountedPackEntry
+        {
+            std::string virtualRoot;
+            Ref<PackFileSystem> pack;
+        };
+
+        std::mutex s_MountedPacksMutex;
+        std::vector<MountedPackEntry> s_MountedPacks;
+
+        std::string StripPrefixIfPresent(const std::string &pathNorm, const std::filesystem::path &prefix)
+        {
+            if (prefix.empty())
+                return {};
+            std::string prefixNorm = NormalizePackPath(prefix);
+            if (prefixNorm.empty())
+                return {};
+            if (pathNorm.size() > prefixNorm.size() &&
+                pathNorm.compare(0, prefixNorm.size(), prefixNorm) == 0 &&
+                pathNorm[prefixNorm.size()] == '/')
+            {
+                return pathNorm.substr(prefixNorm.size() + 1);
+            }
+            return {};
+        }
+
+        std::vector<std::string> BuildCandidatePaths(const std::filesystem::path &path)
+        {
+            std::vector<std::string> candidates;
+            const std::string direct = NormalizePackPath(path);
+            if (!direct.empty())
+                candidates.push_back(direct);
+
+            if (path.is_absolute())
+            {
+                std::error_code ec;
+                const std::filesystem::path cwd = std::filesystem::current_path(ec);
+                if (!ec)
+                {
+                    if (std::string rel = StripPrefixIfPresent(direct, cwd); !rel.empty())
+                        candidates.push_back(std::move(rel));
+                }
+                const std::filesystem::path exeDir = vfs::GetExecutableDirectory();
+                if (!exeDir.empty())
+                {
+                    if (std::string rel = StripPrefixIfPresent(direct, exeDir); !rel.empty())
+                        candidates.push_back(std::move(rel));
+                }
+            }
+            return candidates;
+        }
+
+        bool ResolveMountedEntry(const std::filesystem::path &path, Ref<PackFileSystem> &outPack, std::string &outRelativePath)
+        {
+            const std::vector<std::string> candidates = BuildCandidatePaths(path);
+            if (candidates.empty())
+                return false;
+
+            std::lock_guard<std::mutex> lock(s_MountedPacksMutex);
+            // Search in reverse mount order so later mounts override earlier ones.
+            for (auto it = s_MountedPacks.rbegin(); it != s_MountedPacks.rend(); ++it)
+            {
+                if (!it->pack)
+                    continue;
+                for (const std::string &cand : candidates)
+                {
+                    std::string rel = cand;
+                    if (!it->virtualRoot.empty())
+                    {
+                        if (cand.size() > it->virtualRoot.size() &&
+                            cand.compare(0, it->virtualRoot.size(), it->virtualRoot) == 0 &&
+                            cand[it->virtualRoot.size()] == '/')
+                        {
+                            rel = cand.substr(it->virtualRoot.size() + 1);
+                        }
+                        else
+                        {
+                            continue;
+                        }
+                    }
+                    if (it->pack->FindEntry(rel) != nullptr)
+                    {
+                        outPack = it->pack;
+                        outRelativePath = std::move(rel);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    }
+
+    bool MountPack(const std::filesystem::path &packPath, const std::filesystem::path &virtualRoot)
+    {
+        Ref<PackFileSystem> pack = PackFileSystem::OpenFromFile(packPath);
+        if (!pack)
+            return false;
+        return MountPackInstance(std::move(pack), virtualRoot);
+    }
+
+    bool MountPackInstance(Ref<PackFileSystem> pack, const std::filesystem::path &virtualRoot)
+    {
+        if (!pack)
+            return false;
+        std::lock_guard<std::mutex> lock(s_MountedPacksMutex);
+        s_MountedPacks.push_back({ NormalizePackPath(virtualRoot), std::move(pack) });
+        return true;
+    }
+
+    void UnmountAllPacks()
+    {
+        std::lock_guard<std::mutex> lock(s_MountedPacksMutex);
+        s_MountedPacks.clear();
+    }
+
+    bool HasMountedPacks()
+    {
+        std::lock_guard<std::mutex> lock(s_MountedPacksMutex);
+        return !s_MountedPacks.empty();
+    }
+
+    bool VfsFileExists(const std::filesystem::path &path)
+    {
+        Ref<PackFileSystem> pack;
+        std::string rel;
+        return ResolveMountedEntry(path, pack, rel);
+    }
+
+    Buffer VfsReadFile(const std::filesystem::path &path)
+    {
+        Ref<PackFileSystem> pack;
+        std::string rel;
+        if (!ResolveMountedEntry(path, pack, rel) || !pack)
+            return {};
+        return pack->ReadFile(rel);
+    }
+
+    bool VfsReadFileBytes(const std::filesystem::path &path, std::vector<uint8_t> &outBytes)
+    {
+        outBytes.clear();
+        Buffer buf = VfsReadFile(path);
+        if (!buf.Data() || buf.Size() == 0)
+            return false;
+        outBytes.resize(buf.Size());
+        std::memcpy(outBytes.data(), buf.Data(), buf.Size());
+        return true;
+    }
+
+    bool VfsReadTextFile(const std::filesystem::path &path, std::string &outText)
+    {
+        outText.clear();
+        Buffer buf = VfsReadFile(path);
+        if (!buf.Data())
+            return false;
+        if (buf.Size() == 0)
+            return true;
+        outText.assign(reinterpret_cast<const char *>(buf.Data()), buf.Size());
+        return true;
+    }
+
+    std::vector<std::string> VfsListFiles(const std::filesystem::path &dir, const std::vector<std::string> &extensions)
+    {
+        std::vector<std::string> results;
+        std::unordered_set<std::string> seen;
+        const std::string dirNorm = NormalizePackPath(dir);
+
+        std::lock_guard<std::mutex> lock(s_MountedPacksMutex);
+        for (const auto &mount : s_MountedPacks)
+        {
+            if (!mount.pack)
+                continue;
+            std::string relDir = dirNorm;
+            if (!mount.virtualRoot.empty())
+            {
+                if (dirNorm == mount.virtualRoot)
+                    relDir.clear();
+                else if (dirNorm.size() > mount.virtualRoot.size() &&
+                         dirNorm.compare(0, mount.virtualRoot.size(), mount.virtualRoot) == 0 &&
+                         dirNorm[mount.virtualRoot.size()] == '/')
+                    relDir = dirNorm.substr(mount.virtualRoot.size() + 1);
+                else
+                    continue;
+            }
+            mount.pack->EnumerateFiles(relDir, extensions, [&](std::string_view name)
+            {
+                std::string s(name);
+                if (seen.insert(s).second)
+                    results.push_back(std::move(s));
+            });
+        }
+        return results;
+    }
+
+    bool MountGamePack(const std::filesystem::path &searchDir)
+    {
+        std::error_code ec;
+        std::filesystem::path packPath;
+        if (std::filesystem::is_regular_file("game.ignpak", ec))
+            packPath = std::filesystem::absolute("game.ignpak", ec);
+        else if (!searchDir.empty() && std::filesystem::is_regular_file(searchDir / "game.ignpak", ec))
+            packPath = searchDir / "game.ignpak";
+
+        if (packPath.empty())
+            return false;
+
+        if (!MountPack(packPath))
+            return false;
+
+        LOG_INFO("[PackFileSystem] Mounted '{}' directly into VFS (no disk extraction).", packPath.string());
+        return true;
+    }
+
     std::filesystem::path BootstrapGamePack(const std::filesystem::path &searchDir)
     {
         std::error_code ec;

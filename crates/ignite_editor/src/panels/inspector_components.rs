@@ -20,7 +20,7 @@ use crate::ui::overlay::{
 };
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
-    AXIS_W, AXIS_X, AXIS_Y, AXIS_Z, BORDER, BTN_BG, BTN_HOVER, RADIUS_SM, STATUS_INFO,
+    AXIS_W, AXIS_X, AXIS_Y, AXIS_Z, BORDER, BTN_BG, RADIUS_SM, STATUS_INFO,
     STATUS_SUCCESS, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, font_xs,
 };
 
@@ -40,6 +40,11 @@ pub const ALL_INSPECTABLE_COMPONENTS: &[(&str, &str, i32)] = &[
     ("SpringArm", "Spring Arm", 47),
     ("TimeDilation", "Time Dilation", 48),
     ("GameplayTag", "Gameplay Tag", 49),
+    ("VfxEffect", "VFX Effect", 50),
+    ("TrailRenderer", "Trail Renderer", 51),
+    ("AudioReverbZone", "Audio Reverb Zone", 52),
+    ("SaveableEntity", "Saveable Entity", 53),
+    ("StreamingVolume", "Streaming Volume", 54),
     ("Animator2D", "Animator 2D", 26),
     ("PlaneCollider", "Plane Collider", 18),
     ("MeshCollider", "Mesh Collider", 22),
@@ -603,6 +608,8 @@ pub fn render_extended_component_body(
                 .child(flt("metallicOverride", "Metallic Override", 0.1, -1.0, 1.0))
                 .child(flt("angleFadeThreshold", "Angle Fade", 0.05, 0.0, 1.0))
                 .child(int_r("sortPriority", "Sort Priority", 1, -100, 100))
+                .child(flt("lifetime", "Lifetime (0=inf)", 0.5, 0.0, 600.0))
+                .child(flt("fadeOutDuration", "Fade Out (s)", 0.1, 0.0, 30.0))
                 .into_any_element()
         }
         "Animator2D" => {
@@ -726,16 +733,25 @@ pub fn render_extended_component_body(
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(small_btn(format!("{uuid}-jt-prev"), "<", move |cx| {
-                                    let next = (joint_idx + joint_labels.len() - 1)
-                                        % joint_labels.len();
-                                    eng_prev.borrow().component_set_json(
-                                        uuid,
-                                        cid,
-                                        &serde_json::json!({ "type": next }),
-                                    );
-                                    notify_editor_views(EditorViewKind::Inspector, cx);
-                                }))
+                                .child(
+                                    ui_button(
+                                        ElementId::Name(format!("{uuid}-jt-prev").into()),
+                                        "<",
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Xs,
+                                        None,
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        let next = (joint_idx + joint_labels.len() - 1)
+                                            % joint_labels.len();
+                                        eng_prev.borrow().component_set_json(
+                                            uuid,
+                                            cid,
+                                            &serde_json::json!({ "type": next }),
+                                        );
+                                        notify_editor_views(EditorViewKind::Inspector, cx);
+                                    }),
+                                )
                                 .child(
                                     div()
                                         .min_w(px(68.0))
@@ -743,15 +759,24 @@ pub fn render_extended_component_body(
                                         .text_color(c(TEXT))
                                         .child(joint_labels[joint_idx]),
                                 )
-                                .child(small_btn(format!("{uuid}-jt-next"), ">", move |cx| {
-                                    let next = (joint_idx + 1) % joint_labels.len();
-                                    eng_next.borrow().component_set_json(
-                                        uuid,
-                                        cid,
-                                        &serde_json::json!({ "type": next }),
-                                    );
-                                    notify_editor_views(EditorViewKind::Inspector, cx);
-                                })),
+                                .child(
+                                    ui_button(
+                                        ElementId::Name(format!("{uuid}-jt-next").into()),
+                                        ">",
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Xs,
+                                        None,
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        let next = (joint_idx + 1) % joint_labels.len();
+                                        eng_next.borrow().component_set_json(
+                                            uuid,
+                                            cid,
+                                            &serde_json::json!({ "type": next }),
+                                        );
+                                        notify_editor_views(EditorViewKind::Inspector, cx);
+                                    }),
+                                ),
                         ),
                 )
                 .child(sw("autoConfigureConnected", "Auto-Configure Anchor"))
@@ -1087,10 +1112,19 @@ pub fn render_extended_component_body(
                                 .text_color(c(TEXT_MUTED))
                                 .child(format!("Classes ({})", class_list.len())),
                         )
-                        .child(small_btn(format!("{uuid}-cs-next"), ">", move |cx| {
-                            let next_name = &cl_next[(cls_idx + 1) % cl_next.len()];
-                            sf_cls_cycle(serde_json::json!({ "className": next_name }), cx);
-                        })),
+                        .child(
+                            ui_button(
+                                ElementId::Name(format!("{uuid}-cs-next").into()),
+                                ">",
+                                ButtonVariant::Secondary,
+                                ButtonSize::Xs,
+                                None,
+                            )
+                            .on_click(move |_, _, cx| {
+                                let next_name = &cl_next[(cls_idx + 1) % cl_next.len()];
+                                sf_cls_cycle(serde_json::json!({ "className": next_name }), cx);
+                            }),
+                        ),
                 );
             }
             let defs = j
@@ -1121,9 +1155,18 @@ pub fn render_extended_component_body(
                             .text_color(c(TEXT_SECONDARY))
                             .child(format!("Exposed Fields ({field_count})")),
                     )
-                    .child(small_btn(format!("{uuid}-cs-refresh"), "Reload", |cx| {
-                        notify_editor_views(EditorViewKind::Inspector, cx);
-                    })),
+                    .child(
+                        ui_button(
+                            ElementId::Name(format!("{uuid}-cs-refresh").into()),
+                            "Reload",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Xs,
+                            Some(Icon::RefreshCw),
+                        )
+                        .on_click(|_, _, cx| {
+                            notify_editor_views(EditorViewKind::Inspector, cx);
+                        }),
+                    ),
             );
             if !defs.is_empty() || !vals.is_empty() {
                 body = body.child(render_script_fields(
@@ -1212,10 +1255,19 @@ pub fn render_extended_component_body(
                             .child(format!("Exposed Fields ({lua_field_count})")),
                     )
                     .when(!scr_path.is_empty(), |d| {
-                        d.child(small_btn(format!("{uuid}-lua-reload"), "Reload", move |cx| {
-                            eng_reload.borrow().script_reload_lua_file(&reload_path);
-                            notify_editor_views(EditorViewKind::Inspector, cx);
-                        }))
+                        d.child(
+                            ui_button(
+                                ElementId::Name(format!("{uuid}-lua-reload").into()),
+                                "Reload",
+                                ButtonVariant::Secondary,
+                                ButtonSize::Xs,
+                                Some(Icon::RefreshCw),
+                            )
+                            .on_click(move |_, _, cx| {
+                                eng_reload.borrow().script_reload_lua_file(&reload_path);
+                                notify_editor_views(EditorViewKind::Inspector, cx);
+                            }),
+                        )
                     }),
             );
             if !defs.is_empty() || !vals.is_empty() {
@@ -1821,6 +1873,166 @@ pub fn render_extended_component_body(
                 ))
                 .into_any_element()
         }
+        "VfxEffect" => {
+            let fx_h = j.get("effectHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let eng = engine.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-vfx-fx"),
+                    "Effekseer (.efkefc)",
+                    fx_h,
+                    &["VfxEffect"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        eng.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "effectHandle": new_h }),
+                        );
+                        notify_editor_views(EditorViewKind::Inspector, cx);
+                    },
+                ))
+                .child(sw("playOnStart", "Play On Start"))
+                .child(sw("loop", "Loop"))
+                .child(sw("autoDestroy", "Auto Destroy"))
+                .child(flt("speed", "Speed", 0.05, 0.0, 10.0))
+                .child(flt("scale", "Scale", 0.05, 0.01, 50.0))
+                .child(col("tint", "Tint"))
+                .into_any_element()
+        }
+        "TrailRenderer" => {
+            let tex_h = j.get("textureHandle").and_then(|v| v.as_u64()).unwrap_or(0);
+            let sock = j
+                .get("socketName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let eng = engine.clone();
+            let sf_sock = set_field.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(sw("emitting", "Emitting"))
+                .child(sw("additive", "Additive Blend"))
+                .child(flt("lifetime", "Lifetime (s)", 0.02, 0.01, 5.0))
+                .child(flt("minVertexDistance", "Min Vertex Dist", 0.01, 0.001, 2.0))
+                .child(flt("startWidth", "Start Width", 0.02, 0.0, 5.0))
+                .child(flt("endWidth", "End Width", 0.02, 0.0, 5.0))
+                .child(col("startColor", "Start Color"))
+                .child(col("endColor", "End Color"))
+                .child(int_r("maxPoints", "Max Points", 1, 2, 256))
+                .child(text_row(
+                    text_inputs,
+                    format!("{uuid}-trail-sock"),
+                    "Socket Name",
+                    &sock,
+                    "weapon_tip",
+                    window,
+                    cx,
+                    move |next, cx| {
+                        sf_sock(serde_json::json!({ "socketName": next }), cx);
+                    },
+                ))
+                .child(v3("offset", "Local Offset", 0.05))
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-trail-tex"),
+                    "Texture",
+                    tex_h,
+                    &["Texture"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        eng.borrow().component_set_json(
+                            uuid,
+                            cid,
+                            &serde_json::json!({ "textureHandle": new_h }),
+                        );
+                        notify_editor_views(EditorViewKind::Inspector, cx);
+                    },
+                ))
+                .into_any_element()
+        }
+        "AudioReverbZone" => div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(sw("enabled", "Enabled"))
+            .child(flt("minDistance", "Min Distance", 0.5, 0.0, 500.0))
+            .child(flt("maxDistance", "Max Distance", 0.5, 0.1, 1000.0))
+            .child(flt("decayTime", "Decay Time (ms)", 50.0, 100.0, 20000.0))
+            .child(flt("earlyDelay", "Early Delay (ms)", 5.0, 0.0, 300.0))
+            .child(flt("lateDelay", "Late Delay (ms)", 5.0, 0.0, 100.0))
+            .child(flt("highCut", "High Cut (Hz)", 100.0, 20.0, 20000.0))
+            .child(flt("diffusion", "Diffusion (%)", 2.0, 0.0, 100.0))
+            .child(flt("density", "Density (%)", 2.0, 0.0, 100.0))
+            .child(flt("wetLevel", "Wet Level (dB)", 1.0, -80.0, 20.0))
+            .child(flt("dryLevel", "Dry Level (dB)", 1.0, -80.0, 20.0))
+            .child(int_r("priority", "Priority", 1, -100, 100))
+            .into_any_element(),
+        "SaveableEntity" => {
+            let key = j
+                .get("saveKey")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let sf_key = set_field.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(text_row(
+                    text_inputs,
+                    format!("{uuid}-save-key"),
+                    "Save Key",
+                    &key,
+                    "(auto UUID)",
+                    window,
+                    cx,
+                    move |next, cx| {
+                        sf_key(serde_json::json!({ "saveKey": next }), cx);
+                    },
+                ))
+                .child(sw("saveTransform", "Save Transform"))
+                .child(sw("saveVisibility", "Save Visibility"))
+                .child(sw("saveTags", "Save Tags"))
+                .into_any_element()
+        }
+        "StreamingVolume" => {
+            let cell_str = j
+                .get("targetCellId")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                .to_string();
+            let sf_cell = set_field.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(text_row(
+                    text_inputs,
+                    format!("{uuid}-stream-cell"),
+                    "Target Cell ID",
+                    &cell_str,
+                    "0",
+                    window,
+                    cx,
+                    move |next, cx| {
+                        let parsed = next.trim().parse::<u64>().unwrap_or(0);
+                        sf_cell(serde_json::json!({ "targetCellId": parsed }), cx);
+                    },
+                ))
+                .child(sw("loadOnEnter", "Load On Enter"))
+                .child(sw("unloadOnExit", "Unload On Exit"))
+                .child(flt("triggerRadius", "Trigger Radius", 0.5, 0.1, 500.0))
+                .into_any_element()
+        }
         _ => return None,
     };
 
@@ -2000,28 +2212,6 @@ fn enum_row(
         .into_any_element()
 }
 
-fn small_btn(
-    id: String,
-    lbl: &'static str,
-    on_click: impl Fn(&mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(ElementId::Name(id.into()))
-        .w(px(16.0))
-        .h(px(18.0))
-        .rounded(px(RADIUS_SM))
-        .bg(c(BTN_BG))
-        .hover(|s| s.bg(c(BTN_HOVER)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(font_xs())
-        .text_color(c(TEXT))
-        .cursor_pointer()
-        .on_click(move |_, _, cx| on_click(cx))
-        .child(lbl)
-}
-
 fn extract_vec3(v: &Value, key: &str, default: [f32; 3]) -> [f32; 3] {
     let Some(a) = v.get(key).and_then(|x| x.as_array()) else {
         return default;
@@ -2140,10 +2330,19 @@ fn entity_picker_row(
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(small_btn(format!("{id}-prev"), "<", move |cx| {
-                    let next = (cur_idx + choices_prev.len() - 1) % choices_prev.len();
-                    on_prev(choices_prev[next].0, cx);
-                }))
+                .child(
+                    ui_button(
+                        ElementId::Name(format!("{id}-prev").into()),
+                        "<",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Xs,
+                        None,
+                    )
+                    .on_click(move |_, _, cx| {
+                        let next = (cur_idx + choices_prev.len() - 1) % choices_prev.len();
+                        on_prev(choices_prev[next].0, cx);
+                    }),
+                )
                 .child(
                     div()
                         .max_w(px(110.0))
@@ -2151,10 +2350,19 @@ fn entity_picker_row(
                         .text_color(c(TEXT_SECONDARY))
                         .child(cur_label),
                 )
-                .child(small_btn(format!("{id}-next"), ">", move |cx| {
-                    let next = (cur_idx + 1) % choices_next.len();
-                    on_next(choices_next[next].0, cx);
-                })),
+                .child(
+                    ui_button(
+                        ElementId::Name(format!("{id}-next").into()),
+                        ">",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Xs,
+                        None,
+                    )
+                    .on_click(move |_, _, cx| {
+                        let next = (cur_idx + 1) % choices_next.len();
+                        on_next(choices_next[next].0, cx);
+                    }),
+                ),
         )
         .into_any_element()
 }
@@ -2613,15 +2821,24 @@ pub fn render_script_fields(
                                         .truncate()
                                         .child(cur_lbl),
                                 )
-                                .child(small_btn(format!("{field_id}-nx"), ">", move |cx| {
-                                    let ni = (active_idx + 1) % en_next.len();
-                                    let val = if is_str {
-                                        Value::String(en_next[ni].clone())
-                                    } else {
-                                        serde_json::json!(ni as i64)
-                                    };
-                                    emit_field(val, cx);
-                                })),
+                                .child(
+                                    ui_button(
+                                        ElementId::Name(format!("{field_id}-nx").into()),
+                                        ">",
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Xs,
+                                        None,
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        let ni = (active_idx + 1) % en_next.len();
+                                        let val = if is_str {
+                                            Value::String(en_next[ni].clone())
+                                        } else {
+                                            serde_json::json!(ni as i64)
+                                        };
+                                        emit_field(val, cx);
+                                    }),
+                                ),
                         )
                         .into_any_element()
                 }

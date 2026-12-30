@@ -68,6 +68,11 @@ project "Ignite.Engine"
         "%{IncludeDir.FASTSIMD_CONFIG}",
         "%{IncludeDir.RMLUI}",
         "%{IncludeDir.RMLUI_BACKENDS}",
+        "%{IncludeDir.EFFEKSEER}",
+        "%{IncludeDir.EFFEKSEER_RENDERER_COMMON}",
+        "%{IncludeDir.EFFEKSEER_RENDERER_LLGI}",
+        "%{IncludeDir.EFFEKSEER_RENDERER_VULKAN}",
+        "%{IncludeDir.LLGI}",
         "%{IncludeDir.MESHOPTIMIZER}"
     }
 
@@ -94,6 +99,7 @@ project "Ignite.Engine"
         "MochiSharp.Native",
         "UmbraShaderCompiler",
         "RmlUi",
+        "Effekseer",
         "meshoptimizer",
     }
 

@@ -123,6 +123,39 @@ namespace ignite
         static void SetStopCallback(std::function<void()> callback);
         static void ExecutePendingTransition();
 
+        // M5 Async Loading Screen Transition API
+        enum class TransitionStage : uint8_t
+        {
+            Idle = 0,
+            FadeOut,
+            LoadingAssets,
+            Swapping,
+            FadeIn
+        };
+
+        struct TransitionOptions
+        {
+            std::string loadingDocumentPath;
+            float fadeOutSec = 0.25f;
+            float fadeInSec = 0.25f;
+            float minDisplaySec = 0.0f;
+        };
+
+        struct TransitionStatus
+        {
+            TransitionStage stage = TransitionStage::Idle;
+            float progress = 0.0f;
+            float fadeAlpha = 0.0f;
+            AssetHandle targetScene = AssetHandle(0);
+            std::string loadingDocumentPath;
+        };
+
+        static bool LoadSceneAsync(AssetHandle nextSceneHandle, const TransitionOptions &opts = {});
+        static void UpdateTransition(float deltaTime);
+        static TransitionStatus GetTransitionStatus();
+        static bool IsTransitionActive();
+        static void CancelTransition();
+
     private:
         static bool s_TransitionPending;
         static AssetHandle s_PendingSceneHandle;

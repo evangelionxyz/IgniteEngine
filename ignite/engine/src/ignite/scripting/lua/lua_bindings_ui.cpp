@@ -246,6 +246,32 @@ namespace ignite::lua
                 });
             return 0;
         }
+        int LuaUIWorldToScreenEx(lua_State *state)
+        {
+            const float x = static_cast<float>(luaL_checknumber(state, 1));
+            const float y = static_cast<float>(luaL_checknumber(state, 2));
+            const float z = static_cast<float>(luaL_checknumber(state, 3));
+            Scene *scene = static_cast<Scene *>(lua_touserdata(state, lua_upvalueindex(1)));
+            if (!scene) { lua_pushnil(state); return 1; }
+            Entity camEnt = scene->GetPrimaryCamera();
+            if (!camEnt.IsValid() || !camEnt.HasComponent<CameraComponent>()) { lua_pushnil(state); return 1; }
+            auto &cc = camEnt.GetComponent<CameraComponent>();
+            const glm::uvec2 vp = cc.camera.GetViewportSize();
+            const float w = static_cast<float>(std::max(1u, vp.x));
+            const float h = static_cast<float>(std::max(1u, vp.y));
+            const glm::vec3 worldPos(x, y, z);
+            const glm::vec4 clip = (cc.camera.GetProjection() * cc.camera.GetView()) * glm::vec4(worldPos, 1.0f);
+            const bool behind = clip.w <= 1e-4f;
+            const glm::vec2 ndc = !behind ? glm::vec2(clip.x / clip.w, clip.y / clip.w) : glm::vec2(0.0f);
+            const bool onScreen = !behind && ndc.x >= -1.0f && ndc.x <= 1.0f && ndc.y >= -1.0f && ndc.y <= 1.0f;
+            lua_newtable(state);
+            lua_pushnumber(state, (ndc.x * 0.5f + 0.5f) * w); lua_setfield(state, -2, "x");
+            lua_pushnumber(state, (0.5f - ndc.y * 0.5f) * h); lua_setfield(state, -2, "y");
+            lua_pushboolean(state, behind); lua_setfield(state, -2, "isBehind");
+            lua_pushboolean(state, onScreen); lua_setfield(state, -2, "isOnScreen");
+            lua_pushnumber(state, glm::length(worldPos - cc.camera.position)); lua_setfield(state, -2, "distance");
+            return 1;
+        }
     }
 
     void ClearUIEventRefs()
@@ -280,6 +306,9 @@ namespace ignite::lua
         lua_pushcfunction(state, LuaUIGetValue); lua_setfield(state, -2, "GetValue");
         lua_pushcfunction(state, LuaUISetList); lua_setfield(state, -2, "SetList");
         lua_pushcfunction(state, LuaUIOnEvent); lua_setfield(state, -2, "OnEvent");
+        lua_pushlightuserdata(state, scene);
+        lua_pushcclosure(state, LuaUIWorldToScreenEx, 1);
+        lua_setfield(state, -2, "WorldToScreenEx");
         lua_setfield(state, -2, "UI");
     }
 }

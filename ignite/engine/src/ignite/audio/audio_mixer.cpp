@@ -3,7 +3,9 @@
 #include "ignite_pch.hpp"
 #include "audio_mixer.hpp"
 
+#include <nlohmann/json.hpp>
 #include <algorithm>
+#include <fstream>
 
 namespace ignite
 {
@@ -40,10 +42,50 @@ namespace ignite
         EnsureBus("Voice", "Master");
         EnsureBus("Ambient", "Master");
         EnsureBus("UI", "Master");
+
+        if (m_Snapshots.empty())
+        {
+            AudioMixerSnapshot normal;
+            normal.name = "Normal";
+            normal.busVolumes = { {"Master", 1.0f}, {"SFX", 1.0f}, {"Music", 1.0f}, {"Voice", 1.0f}, {"Ambient", 1.0f}, {"UI", 1.0f} };
+            normal.busLowPassCutoffs = { {"Master", 22000.0f}, {"SFX", 22000.0f}, {"Music", 22000.0f}, {"Ambient", 22000.0f} };
+            RegisterSnapshot(normal);
+
+            AudioMixerSnapshot paused;
+            paused.name = "Paused";
+            paused.busVolumes = { {"Master", 1.0f}, {"SFX", 0.15f}, {"Music", 0.35f}, {"Voice", 0.0f}, {"Ambient", 0.25f}, {"UI", 1.0f} };
+            paused.busLowPassCutoffs = { {"SFX", 900.0f}, {"Music", 1100.0f}, {"Ambient", 800.0f} };
+            RegisterSnapshot(paused);
+
+            AudioMixerSnapshot lowHp;
+            lowHp.name = "LowHealth";
+            lowHp.busVolumes = { {"SFX", 0.7f}, {"Music", 0.55f}, {"Ambient", 0.4f}, {"UI", 1.0f} };
+            lowHp.busLowPassCutoffs = { {"SFX", 1800.0f}, {"Music", 1400.0f} };
+            RegisterSnapshot(lowHp);
+
+            AudioMixerSnapshot dialogue;
+            dialogue.name = "Dialogue";
+            dialogue.busVolumes = { {"SFX", 0.45f}, {"Music", 0.35f}, {"Voice", 1.0f}, {"Ambient", 0.4f}, {"UI", 1.0f} };
+            dialogue.busLowPassCutoffs = { {"SFX", 22000.0f}, {"Music", 22000.0f} };
+            RegisterSnapshot(dialogue);
+
+            m_ActiveSnapshotName = "Normal";
+        }
     }
 
     void AudioMixer::Shutdown()
     {
+        for (auto &[name, bus] : m_Buses)
+        {
+            if (bus.lowPassDsp)
+            {
+                if (bus.group)
+                    bus.group->removeDSP(bus.lowPassDsp);
+                bus.lowPassDsp->release();
+                bus.lowPassDsp = nullptr;
+            }
+            bus.group = nullptr;
+        }
         for (auto &[name, bank] : m_Banks)
             bank.Release();
         m_Banks.clear();
@@ -89,6 +131,17 @@ namespace ignite
                     }
                 }
             }
+            if (bus.group && !bus.lowPassDsp)
+            {
+                if (FMOD::System *sys = FmodAudio::GetFmodSystem())
+                {
+                    if (sys->createDSPByType(FMOD_DSP_TYPE_LOWPASS, &bus.lowPassDsp) == FMOD_OK && bus.lowPassDsp)
+                    {
+                        bus.lowPassDsp->setParameterFloat(FMOD_DSP_LOWPASS_CUTOFF, bus.lowPassCutoff);
+                        bus.group->addDSP(FMOD_CHANNELCONTROL_DSP_TAIL, bus.lowPassDsp);
+                    }
+                }
+            }
             ApplyBusToFmod(bus);
         }
     }
@@ -100,6 +153,12 @@ namespace ignite
         bus.group->setVolume(std::clamp(bus.volume * bus.duckGain, 0.0f, 4.0f));
         bus.group->setPitch(std::clamp(bus.pitch, 0.1f, 4.0f));
         bus.group->setMute(bus.muted);
+        if (bus.lowPassDsp)
+        {
+            const float hz = std::clamp(bus.lowPassCutoff, 10.0f, 22000.0f);
+            bus.lowPassDsp->setBypass(hz >= 21900.0f);
+            bus.lowPassDsp->setParameterFloat(FMOD_DSP_LOWPASS_CUTOFF, hz);
+        }
     }
 
     void AudioMixer::SetBusVolume(const std::string &name, float volume)
@@ -152,6 +211,22 @@ namespace ignite
         ApplyBusToFmod(bus);
     }
 
+    void AudioMixer::SetBusLowPass(const std::string &name, float cutoffHz)
+    {
+        InitDefaultBuses();
+        EnsureBus(name);
+        auto &bus = m_Buses[name];
+        bus.lowPassCutoff = std::clamp(cutoffHz, 10.0f, 22000.0f);
+        ApplyBusToFmod(bus);
+    }
+
+    float AudioMixer::GetBusLowPass(const std::string &name) const
+    {
+        if (auto it = m_Buses.find(name); it != m_Buses.end())
+            return it->second.lowPassCutoff;
+        return 22000.0f;
+    }
+
     FMOD::ChannelGroup *AudioMixer::GetBusChannelGroup(const std::string &name)
     {
         InitDefaultBuses();
@@ -197,9 +272,9 @@ namespace ignite
         {
             m_Transitioning = false;
             for (const auto &[busName, targetVol] : snap.busVolumes)
-            {
                 SetBusVolume(busName, targetVol);
-            }
+            for (const auto &[busName, targetLp] : snap.busLowPassCutoffs)
+                SetBusLowPass(busName, targetLp);
             return true;
         }
 
@@ -210,6 +285,15 @@ namespace ignite
             EnsureBus(busName);
             m_TransitionStartVolumes[busName] = m_Buses[busName].volume;
             m_TransitionTargetVolumes[busName] = std::clamp(targetVol, 0.0f, 4.0f);
+        }
+
+        m_TransitionStartLowPass.clear();
+        m_TransitionTargetLowPass.clear();
+        for (const auto &[busName, targetLp] : snap.busLowPassCutoffs)
+        {
+            EnsureBus(busName);
+            m_TransitionStartLowPass[busName] = m_Buses[busName].lowPassCutoff;
+            m_TransitionTargetLowPass[busName] = std::clamp(targetLp, 10.0f, 22000.0f);
         }
 
         m_TransitionElapsed = 0.0f;
@@ -312,9 +396,100 @@ namespace ignite
             SetBusVolume(busName, curVol);
         }
 
+        for (const auto &[busName, targetLp] : m_TransitionTargetLowPass)
+        {
+            const float startLp = m_TransitionStartLowPass[busName];
+            const float curLp = startLp + (targetLp - startLp) * t;
+            SetBusLowPass(busName, curLp);
+        }
+
         if (t >= 1.0f)
         {
             m_Transitioning = false;
         }
+    }
+
+    bool AudioMixer::SaveToFile(const std::filesystem::path &filepath) const
+    {
+        try
+        {
+            nlohmann::json root;
+            nlohmann::json buses = nlohmann::json::object();
+            for (const auto &[name, b] : m_Buses)
+            {
+                buses[name] = {
+                    { "parent", b.parentName },
+                    { "volume", b.volume },
+                    { "pitch", b.pitch },
+                    { "lowPassCutoff", b.lowPassCutoff },
+                    { "muted", b.muted }
+                };
+            }
+            root["buses"] = std::move(buses);
+
+            nlohmann::json snaps = nlohmann::json::object();
+            for (const auto &[name, s] : m_Snapshots)
+            {
+                snaps[name] = {
+                    { "volumes", s.busVolumes },
+                    { "lowPassCutoffs", s.busLowPassCutoffs },
+                    { "muted", s.busMuted }
+                };
+            }
+            root["snapshots"] = std::move(snaps);
+
+            std::error_code ec;
+            if (filepath.has_parent_path())
+                std::filesystem::create_directories(filepath.parent_path(), ec);
+            std::ofstream ofs(filepath);
+            if (!ofs.is_open()) return false;
+            ofs << root.dump(2);
+            return true;
+        }
+        catch (...) { return false; }
+    }
+
+    bool AudioMixer::LoadFromFile(const std::filesystem::path &filepath)
+    {
+        std::ifstream ifs(filepath);
+        if (!ifs.is_open()) return false;
+        try
+        {
+            InitDefaultBuses();
+            const nlohmann::json root = nlohmann::json::parse(ifs);
+            if (root.contains("buses") && root["buses"].is_object())
+            {
+                for (auto &[name, v] : root["buses"].items())
+                {
+                    if (!v.is_object()) continue;
+                    EnsureBus(name, v.value("parent", "Master"));
+                    SetBusVolume(name, v.value("volume", 1.0f));
+                    SetBusPitch(name, v.value("pitch", 1.0f));
+                    SetBusLowPass(name, v.value("lowPassCutoff", 22000.0f));
+                    SetBusMuted(name, v.value("muted", false));
+                }
+            }
+            if (root.contains("snapshots") && root["snapshots"].is_object())
+            {
+                for (auto &[name, v] : root["snapshots"].items())
+                {
+                    if (!v.is_object()) continue;
+                    AudioMixerSnapshot snap;
+                    snap.name = name;
+                    if (v.contains("volumes") && v["volumes"].is_object())
+                        for (auto &[bk, bv] : v["volumes"].items())
+                            if (bv.is_number()) snap.busVolumes[bk] = bv.get<float>();
+                    if (v.contains("lowPassCutoffs") && v["lowPassCutoffs"].is_object())
+                        for (auto &[bk, bv] : v["lowPassCutoffs"].items())
+                            if (bv.is_number()) snap.busLowPassCutoffs[bk] = bv.get<float>();
+                    if (v.contains("muted") && v["muted"].is_object())
+                        for (auto &[bk, bv] : v["muted"].items())
+                            if (bv.is_boolean()) snap.busMuted[bk] = bv.get<bool>();
+                    RegisterSnapshot(snap);
+                }
+            }
+            return true;
+        }
+        catch (...) { return false; }
     }
 }

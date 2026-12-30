@@ -123,6 +123,8 @@ namespace ignite
 
         static void SetWindowTitle(const std::string &title);
         static void Shutdown();
+        static void SetHeadlessCliExitCode(int code);
+        static int GetHeadlessCliExitCode();
 
         static void WindowIconify();
         static void WindowMaximize();

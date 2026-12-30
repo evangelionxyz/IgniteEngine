@@ -125,4 +125,10 @@ unsafe extern "C" {
 
     /// Clears captured studio diagnostics.
     pub fn Ignite_UIStudio_ClearDiagnostics();
+
+    /// Returns discovered `data-model` / `{{var}}` bindings as JSON.
+    pub fn Ignite_UIStudio_GetMockBindingsJson() -> *const c_char;
+
+    /// Pushes a mock value JSON payload (`{model,key,type,value}`) to the studio preview.
+    pub fn Ignite_UIStudio_SetMockValueJson(json_str: *const c_char);
 }

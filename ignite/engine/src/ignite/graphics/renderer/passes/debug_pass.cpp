@@ -244,7 +244,10 @@ namespace ignite
         const bool drawCrowdVelocities = sceneRenderSettings.showCrowdVelocities;
 
         const bool hasArrowsOrDecals = allowEditorDebug
-            && (!m_Scene->registry->view<ArrowComponent>().empty() || !m_Scene->registry->view<DecalComponent>().empty());
+            && (!m_Scene->registry->view<ArrowComponent>().empty()
+                || !m_Scene->registry->view<DecalComponent>().empty()
+                || !m_Scene->registry->view<AudioReverbZoneComponent>().empty()
+                || !m_Scene->registry->view<StreamingVolumeComponent>().empty());
 
         if (drawWireDebug || drawEntityNames || hasQueuedDebug || drawNavMesh || drawCrowdVelocities || hasArrowsOrDecals || hasAIDebug || hasCameraDebug)
         {
@@ -1030,6 +1033,43 @@ namespace ignite
                     if (Entity look = SceneManager::GetEntity(m_Scene.get(), vc.lookAtTargetUUID); look.IsValid() && look.HasComponent<TransformComponent>())
                         m_DebugRenderer2D->DrawLine(pivot, look.GetTransform().world.translation + glm::vec3(0.0f, 1.2f, 0.0f), kCamLockColor);
                 }
+            }
+        }
+
+        if (allowEditorDebug)
+        {
+            const glm::vec4 kReverbInnerColor(0.2f, 0.92f, 0.95f, 0.9f);
+            const glm::vec4 kReverbOuterColor(0.18f, 0.52f, 0.85f, 0.65f);
+            for (entt::entity e : m_Scene->registry->view<TransformComponent, AudioReverbZoneComponent>())
+            {
+                const auto &[tr, rz] = m_Scene->registry->get<TransformComponent, AudioReverbZoneComponent>(e);
+                if (!rz.enabled)
+                    continue;
+                if (!IsEntitySelected(e) && !sceneRenderSettings.showBoundingBox)
+                    continue;
+                const glm::vec3 center = tr.world.translation;
+                const glm::vec3 x(1.0f, 0.0f, 0.0f), y(0.0f, 1.0f, 0.0f), z(0.0f, 0.0f, 1.0f);
+                const float rMin = std::max(0.05f, rz.minDistance);
+                const float rMax = std::max(rMin, rz.maxDistance);
+                DrawCircleRing(center, x * rMin, z * rMin, kCircleSegments, kReverbInnerColor);
+                DrawCircleRing(center, x * rMin, y * rMin, kCircleSegments, kReverbInnerColor);
+                DrawCircleRing(center, x * rMax, z * rMax, kCircleSegments, kReverbOuterColor);
+                DrawCircleRing(center, y * rMax, z * rMax, kCircleSegments, kReverbOuterColor);
+            }
+
+            const glm::vec4 kStreamLoadedColor(0.95f, 0.72f, 0.15f, 0.95f);
+            const glm::vec4 kStreamIdleColor(0.75f, 0.70f, 0.30f, 0.65f);
+            for (entt::entity e : m_Scene->registry->view<TransformComponent, StreamingVolumeComponent>())
+            {
+                const auto &[tr, sv] = m_Scene->registry->get<TransformComponent, StreamingVolumeComponent>(e);
+                if (!IsEntitySelected(e) && !sceneRenderSettings.showBoundingBox)
+                    continue;
+                const glm::vec4 col = sv.runtimeInside ? kStreamLoadedColor : kStreamIdleColor;
+                const float r = std::max(0.1f, sv.triggerRadius);
+                const glm::vec3 x(1.0f, 0.0f, 0.0f), y(0.0f, 1.0f, 0.0f), z(0.0f, 0.0f, 1.0f);
+                DrawCircleRing(tr.world.translation, x * r, z * r, kCircleSegments, col);
+                DrawCircleRing(tr.world.translation, x * r, y * r, kCircleSegments, col);
+                DrawCircleRing(tr.world.translation, y * r, z * r, kCircleSegments, col);
             }
         }
 

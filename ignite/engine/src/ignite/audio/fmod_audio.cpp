@@ -3,6 +3,7 @@
 #include "ignite_pch.hpp"
 
 #include "fmod_audio.hpp"
+#include "audio_mixer.hpp"
 #include "fmod_sound.hpp"
 #include "sound_cue.hpp"
 #include "audio_mixer.hpp"
@@ -115,7 +116,7 @@ namespace ignite {
         result = FMOD::System_Create(&s_FmodAudio->m_System);
         FMOD_CHECK(result);
 
-        result = s_FmodAudio->m_System->init(64, FMOD_INIT_NORMAL | FMOD_INIT_3D_RIGHTHANDED, nullptr);
+        result = s_FmodAudio->m_System->init(64, FMOD_INIT_NORMAL | FMOD_INIT_3D_RIGHTHANDED | FMOD_INIT_CHANNEL_LOWPASS, nullptr);
         FMOD_CHECK(result);
 
         s_FmodAudio->m_MasterGroup = FmodAudio::CreateChannelGroup("Master");
@@ -139,6 +140,8 @@ namespace ignite {
         {
             return;
         }
+
+        AudioMixer::Get().Shutdown();
 
         if (s_FmodAudio->m_System)
         {
@@ -256,6 +259,63 @@ namespace ignite {
         cue->pitchMax *= pitchMul;
 
         FMOD::Channel *ch = cue->Play(currentTimeSec, nullptr, &worldPos, nullptr);
+
+        cue->spatial = prevSpatial;
+        cue->volumeMin = prevVolMin;
+        cue->volumeMax = prevVolMax;
+        cue->pitchMin = prevPitchMin;
+        cue->pitchMax = prevPitchMax;
+        return ch;
+    }
+
+    FMOD::Channel *FmodAudio::PlayOneShot2D(
+        const Ref<FmodSound> &sound,
+        const std::string &busName,
+        float volume,
+        float pitch)
+    {
+        if (!s_FmodAudio || !s_FmodAudio->m_System || !sound || !sound->GetFmodSound())
+            return nullptr;
+
+        FMOD::ChannelGroup *bus = AudioMixer::Get().GetBusChannelGroup(busName);
+        if (!bus)
+            bus = GetChannelGroup(busName);
+        if (!bus)
+            bus = s_FmodAudio->m_MasterGroup;
+
+        FMOD::Channel *ch = nullptr;
+        if (s_FmodAudio->m_System->playSound(sound->GetFmodSound(), bus, true, &ch) != FMOD_OK || !ch)
+            return nullptr;
+
+        ch->setMode(FMOD_2D);
+        ch->setVolume(std::clamp(volume, 0.0f, 4.0f));
+        ch->setPitch(std::clamp(pitch, 0.05f, 8.0f));
+        ch->setPaused(false);
+        return ch;
+    }
+
+    FMOD::Channel *FmodAudio::PlayOneShot2DCue(
+        const Ref<SoundCue> &cue,
+        float currentTimeSec,
+        float volumeMul,
+        float pitchMul)
+    {
+        if (!s_FmodAudio || !s_FmodAudio->m_System || !cue)
+            return nullptr;
+
+        const bool prevSpatial = cue->spatial;
+        const float prevVolMin = cue->volumeMin;
+        const float prevVolMax = cue->volumeMax;
+        const float prevPitchMin = cue->pitchMin;
+        const float prevPitchMax = cue->pitchMax;
+
+        cue->spatial = false;
+        cue->volumeMin *= volumeMul;
+        cue->volumeMax *= volumeMul;
+        cue->pitchMin *= pitchMul;
+        cue->pitchMax *= pitchMul;
+
+        FMOD::Channel *ch = cue->Play(currentTimeSec, nullptr, nullptr, nullptr);
 
         cue->spatial = prevSpatial;
         cue->volumeMin = prevVolMin;

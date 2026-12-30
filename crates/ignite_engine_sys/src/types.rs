@@ -367,6 +367,8 @@ pub enum IgniteAssetType {
     CSharpScript = 38,
     InputAction = 39,
     InputMappingContext = 40,
+    VfxEffect = 41,
+    SurfaceAudioTable = 42,
 }
 
 impl TryFrom<u32> for IgniteAssetType {
@@ -415,6 +417,8 @@ impl TryFrom<u32> for IgniteAssetType {
             38 => Self::CSharpScript,
             39 => Self::InputAction,
             40 => Self::InputMappingContext,
+            41 => Self::VfxEffect,
+            42 => Self::SurfaceAudioTable,
             _ => return Err(()),
         })
     }
@@ -464,6 +468,8 @@ impl IgniteAssetType {
             Self::CSharpScript => "CSharpScript",
             Self::InputAction => "InputAction",
             Self::InputMappingContext => "InputMappingContext",
+            Self::VfxEffect => "VfxEffect",
+            Self::SurfaceAudioTable => "SurfaceAudioTable",
         }
     }
 }

@@ -57,6 +57,10 @@ Use this skill when modifying asset import naming, FileWatcher hot-reload, GPU t
 - **Gizmo First-Click Guard**: Clicking an entity in the viewport while a gizmo operation is active sets `m_Data.blockGizmoUntilMouseRelease = true` until mouse release so the initial selection click never accidentally translates/rotates/scales the entity.
 
 ## 6. Rust GPUI Editor, Flat FFI Structs & Input Pipeline
+- **Reusable UI Components First (`crates/ignite_editor/src/ui/controls.rs`)**:
+  - Always use the shared controls in `crates/ignite_editor/src/ui/controls.rs` (`ui_button`, `icon_button`, `segmented_pill`, `ui_checkbox`, `ui_switch`, `ui_badge`, `color_swatch`, `collapsible_card`, `progress_bar`) and sibling modules in `crates/ignite_editor/src/ui/` (`drag_number`, `text_input`, `asset_slot`, `popover`, `modal`, `scroll_area`, `tree_view`).
+  - Never hand-roll ad-hoc local button/toggle/badge helpers (such as `fn small_btn(...)` with hardcoded `.w(px(...))`) inside panel files — fixing or tuning a control in `controls.rs` must automatically propagate to every panel.
+  - Reserve fixed square widths (`icon_button`, `mini_button`) strictly for single-icon or single-glyph controls; labeled buttons must always use `ui_button(...)` so padding adapts to text width with zero overflow. If a new variant or size is needed, add it to `controls.rs`.
 - **Reusable UI Modules (`crates/ignite_editor/src/ui/`)**:
   - `motion.rs`: snappy entrance/exit-only springs (`SPRING_SNAPPY`, `SPRING_PANEL`, `SPRING_POPUP`).
   - `sidebar_dock.rs` & `dock.rs`: Left/Right/Bottom VSCode/VS pin-unpin flyout sidebars, recursive split docking with globally unique `group_id`s, cross-sidebar drag-and-drop, and `DockNode::open_side_by_side_with`.

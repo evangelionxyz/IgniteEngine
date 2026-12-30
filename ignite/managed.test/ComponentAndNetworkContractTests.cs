@@ -50,7 +50,11 @@ public class ComponentAndNetworkContractTests
         typeof(VirtualCameraComponent),
         typeof(SpringArmComponent),
         typeof(TimeDilationComponent),
-        typeof(GameplayTagComponent)
+        typeof(GameplayTagComponent),
+        typeof(VfxEffectComponent),
+        typeof(TrailRendererComponent),
+        typeof(DecalComponent),
+        typeof(AudioReverbZoneComponent)
     };
 
     private sealed class SampleNetworkBehaviour : Entity
@@ -202,7 +206,7 @@ public class ComponentAndNetworkContractTests
     {
         // Verify CoreNativeAPI.API and ComponentNativeAPI.API have only IntPtr sequential fields
         FieldInfo[] coreFields = typeof(CoreNativeAPI.API).GetFields(BindingFlags.Public | BindingFlags.Instance);
-        Assert.That(coreFields.Length, Is.EqualTo(109));
+        Assert.That(coreFields.Length, Is.EqualTo(127));
         Assert.That(coreFields.All(f => f.FieldType == typeof(IntPtr)), Is.True);
 
         // Verify AssetManager_IsAssetLoaded sits immediately after AssetManager_IsAssetHandleValid (matches C++ CoreScriptGlueAPI)
@@ -320,6 +324,69 @@ public class ComponentAndNetworkContractTests
         Assert.That(pool.AvailableCount, Is.EqualTo(3));
         Assert.That(b, Is.Not.Null);
         Assert.That(c, Is.Not.Null);
+    }
+
+    [Test]
+    public void M3UISpringTweenAndApiContractsWorkStandalone()
+    {
+        float lastVal = 0.0f;
+        bool done = false;
+        UITween.Clear();
+        UITween.To(0.0f, 100.0f, 0.2f, UIEase.EaseOutCubic, v => lastVal = v, () => done = true);
+        UITween.Update(0.1f);
+        Assert.That(lastVal, Is.GreaterThan(50.0f).And.LessThan(100.0f));
+        Assert.That(done, Is.False);
+        UITween.Update(0.15f);
+        Assert.That(lastVal, Is.EqualTo(100.0f).Within(0.001f));
+        Assert.That(done, Is.True);
+        Assert.That(UITween.ActiveCount, Is.EqualTo(0));
+
+        var spring = new UISpring(100.0f, stiffness: 180.0f, damping: 24.0f);
+        for (int i = 0; i < 60; i++)
+            spring.Step(50.0f, 1.0f / 60.0f);
+        Assert.That(spring.Value, Is.EqualTo(50.0f).Within(0.5f));
+
+        var tilt = UISpring.ParallaxTilt2D(new Mathf.Vector2(1.0f, -1.0f), 8.0f);
+        Assert.That(tilt.X, Is.EqualTo(8.0f).Within(0.001f));
+        Assert.That(tilt.Y, Is.EqualTo(8.0f).Within(0.001f));
+
+        Assert.That(typeof(UIDataModel).GetMethod(nameof(UIDataModel.Create)), Is.Not.Null);
+        Assert.That(typeof(UIDataModel).GetMethod(nameof(UIDataModel.OnEvent)), Is.Not.Null);
+        Assert.That(typeof(UI).GetMethod(nameof(UI.WorldToScreenEx)), Is.Not.Null);
+        Assert.That(typeof(UI).GetMethod(nameof(UI.ProcessGamepadNav)), Is.Not.Null);
+        Assert.That(typeof(Camera).GetMethod(nameof(Camera.WorldToScreenEx)), Is.Not.Null);
+    }
+
+    [Test]
+    public void M4VfxTrailDecalAndAudioMixerContractsExist()
+    {
+        Assert.That(typeof(VfxEffectComponent).GetMethod(nameof(VfxEffectComponent.Play)), Is.Not.Null);
+        Assert.That(typeof(VfxEffectComponent).GetMethod(nameof(VfxEffectComponent.Stop)), Is.Not.Null);
+        Assert.That(typeof(VfxEffectComponent).GetMethod(nameof(VfxEffectComponent.SetDynamicInput)), Is.Not.Null);
+        Assert.That(typeof(TrailRendererComponent).GetProperty(nameof(TrailRendererComponent.Emitting)), Is.Not.Null);
+        Assert.That(typeof(TrailRendererComponent).GetMethod(nameof(TrailRendererComponent.Clear)), Is.Not.Null);
+        Assert.That(typeof(DecalComponent).GetProperty(nameof(DecalComponent.Lifetime)), Is.Not.Null);
+        Assert.That(typeof(DecalComponent).GetProperty(nameof(DecalComponent.FadeOutDuration)), Is.Not.Null);
+        Assert.That(typeof(AudioReverbZoneComponent).GetProperty(nameof(AudioReverbZoneComponent.DecayTime)), Is.Not.Null);
+        Assert.That(typeof(AudioMixer).GetMethod(nameof(AudioMixer.TransitionToSnapshot)), Is.Not.Null);
+        Assert.That(typeof(AudioMixer).GetMethod(nameof(AudioMixer.SetBusLowPass)), Is.Not.Null);
+        Assert.That(typeof(Vfx).GetMethod(nameof(Vfx.Play)), Is.Not.Null);
+        Assert.That(typeof(Decal).GetMethod(nameof(Decal.Spawn)), Is.Not.Null);
+    }
+
+    [Test]
+    public void M5SaveGameGameInstanceAndSceneLoaderContractsExist()
+    {
+        Assert.That(typeof(SaveGame).GetMethod(nameof(SaveGame.SaveSlot)), Is.Not.Null);
+        Assert.That(typeof(SaveGame).GetMethod(nameof(SaveGame.LoadSlot)), Is.Not.Null);
+        Assert.That(typeof(SaveGame).GetMethod(nameof(SaveGame.ListSlotsJson)), Is.Not.Null);
+        Assert.That(typeof(ISaveable).GetMethod(nameof(ISaveable.CaptureState)), Is.Not.Null);
+        Assert.That(typeof(ISaveable).GetMethod(nameof(ISaveable.RestoreState)), Is.Not.Null);
+        Assert.That(typeof(PersistentStore).GetMethod(nameof(PersistentStore.SetString)), Is.Not.Null);
+        Assert.That(typeof(PersistentStore).GetMethod(nameof(PersistentStore.GetInt)), Is.Not.Null);
+        Assert.That(typeof(GameInstance).GetMethod(nameof(GameInstance.OnAfterSceneLoad)), Is.Not.Null);
+        Assert.That(typeof(SceneLoader).GetMethod(nameof(SceneLoader.LoadAsync)), Is.Not.Null);
+        Assert.That(typeof(SceneLoader).GetProperty(nameof(SceneLoader.Progress)), Is.Not.Null);
     }
 }
 

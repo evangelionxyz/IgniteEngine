@@ -142,6 +142,58 @@ namespace ignite
         float (*Scene_GetEffectiveDeltaTime)();
         bool (*Scene_IsHitStopActive)();
         void (*Scene_TriggerHitStop)(float durationSec, float scale, uint32_t groupMask, const uint64_t *entityIds, uint32_t entityCount);
+
+        // M3 RmlUI DataModel, Element Helpers, Spatial Nav & WorldToScreenEx
+        bool (*UI_CreateDataModel)(const char *modelName);
+        void (*UI_RemoveDataModel)(const char *modelName);
+        void (*UI_SetDataModelString)(const char *modelName, const char *key, const char *value);
+        void (*UI_SetDataModelInt)(const char *modelName, const char *key, int64_t value);
+        void (*UI_SetDataModelFloat)(const char *modelName, const char *key, double value);
+        void (*UI_SetDataModelBool)(const char *modelName, const char *key, bool value);
+        void (*UI_SetDataModelStringList)(const char *modelName, const char *key, const char **items, uint32_t count);
+        void (*UI_BindDataModelEvent)(const char *modelName, const char *eventName);
+        uint32_t (*UI_DrainDataModelEvents)(const char **outModels, const char **outEvents, const char **outArgsCsv, uint32_t maxCount);
+        bool (*UI_SetElementText)(const char *elementId, const char *text);
+        bool (*UI_SetElementStyle)(const char *elementId, const char *property, const char *value);
+        bool (*UI_SetElementClass)(const char *elementId, const char *className, bool active);
+        bool (*UI_SetElementAttribute)(const char *elementId, const char *attr, const char *value);
+        bool (*UI_IsTextInputFocused)();
+        void (*UI_ToggleDebugger)();
+        void (*UI_SetDebuggerVisible)(bool visible);
+        bool (*UI_ProcessGamepadNav)(int32_t navAction);
+        bool (*Camera_WorldToScreenEx)(const glm::vec3 *worldPos, glm::vec2 *outDp, float *outDepth, bool *outBehind, bool *outOnScreen, glm::vec2 *outClampedDp, float *outEdgeAngleRad, float *outDistance);
+
+        // M4 AudioMixer, DecalPool & Effekseer VFX
+        void (*AudioMixer_SetBusVolume)(const char *bus, float vol);
+        float (*AudioMixer_GetBusVolume)(const char *bus);
+        void (*AudioMixer_SetBusLowPass)(const char *bus, float cutoffHz);
+        bool (*AudioMixer_TransitionToSnapshot)(const char *name, float blendSec);
+        void (*AudioMixer_GetActiveSnapshot)(const char **outSnapshot);
+        uint64_t (*Decal_Spawn)(const glm::vec3 *pos, const glm::vec3 *normal, const glm::vec3 *extents, uint64_t albedoTex, const glm::vec4 *tint, float lifetime, float fadeOut);
+        int32_t (*Vfx_PlayAtPosition)(const char *path, const glm::vec3 *pos, const glm::vec3 *rotEuler, float scale, float speed);
+        void (*Vfx_StopHandle)(int32_t handle);
+
+        // M5 SaveGame, PersistentGameStore & Async Scene Loading (18 slots)
+        bool (*SaveGame_SaveSlot)(const char *slotId, const char *label, const char *customJson, bool compress);
+        bool (*SaveGame_LoadSlot)(const char *slotId, const char **outCustomJson);
+        bool (*SaveGame_DeleteSlot)(const char *slotId);
+        bool (*SaveGame_SlotExists)(const char *slotId);
+        void (*SaveGame_ListSlotsJson)(const char **outJson);
+        void (*SaveGame_GetSlotMetaJson)(const char *slotId, const char **outJson);
+
+        void (*GameStore_SetString)(const char *key, const char *value);
+        void (*GameStore_GetString)(const char *key, const char *defaultValue, const char **outValue);
+        void (*GameStore_SetInt)(const char *key, int64_t value);
+        int64_t (*GameStore_GetInt)(const char *key, int64_t defaultValue);
+        void (*GameStore_SetFloat)(const char *key, double value);
+        double (*GameStore_GetFloat)(const char *key, double defaultValue);
+        void (*GameStore_SetBool)(const char *key, bool value);
+        bool (*GameStore_GetBool)(const char *key, bool defaultValue);
+        void (*GameStore_Clear)();
+
+        bool (*Scene_LoadAsync)(uint64_t sceneHandle, const char *loadingDocPath, float fadeOutSec, float fadeInSec, float minDisplaySec);
+        float (*Scene_GetTransitionProgress)();
+        int32_t (*Scene_GetTransitionStage)();
     };
 
     class CoreScriptGlue
