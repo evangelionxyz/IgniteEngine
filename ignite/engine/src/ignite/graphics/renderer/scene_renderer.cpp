@@ -3532,7 +3532,12 @@ namespace ignite
                 staticItem.castShadow = c.rc->castShadow;
                 staticItem.receiveShadow = c.rc->receiveShadow;
                 m_FramePacket.staticMeshes.push_back(staticItem);
-                m_FramePacket.staticMeshAABBs.push_back(c.smc->worldAABB);
+                AABB meshWorldAABB = c.smc->worldAABB;
+                if (meshWorldAABB.min.x > meshWorldAABB.max.x && c.mesh->localAABB.min.x <= c.mesh->localAABB.max.x)
+                {
+                    meshWorldAABB = c.mesh->localAABB.Transform(staticItem.worldMatrix);
+                }
+                m_FramePacket.staticMeshAABBs.push_back(meshWorldAABB);
             }
         }
         m_FramePacket.stats.totalStaticMeshes = static_cast<uint32_t>(m_FramePacket.staticMeshes.size());

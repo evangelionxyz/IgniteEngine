@@ -667,6 +667,31 @@ namespace ignite
             ? "[SceneRenderer StaticLocalShadow] Cam"
             : "[SceneRenderer DynamicLocalShadow] Cam";
 
+        // Ensure all static shadow caster primitives have GPU VB/IB uploaded BEFORE opening any render pass
+        if (staticCount > 0)
+        {
+            for (size_t cIdx = 0; cIdx < staticCount; ++cIdx)
+            {
+                const StaticMeshPacketItem &item = m_FramePacket.staticMeshes[cIdx];
+                if (!item.mesh || !item.castShadow)
+                    continue;
+                if (staticOnly && !item.isStatic)
+                    continue;
+                if (includeMovableOnly && item.isStatic)
+                    continue;
+
+                const auto &instances = item.mesh->GetMeshInstances();
+                for (size_t idx = 0; idx < instances.size() && idx < item.instanceCount; ++idx)
+                {
+                    auto &primitive = instances[idx]->GetPrimitive();
+                    if (primitive && (!primitive->vertexBuffer || !primitive->indexBuffer))
+                    {
+                        primitive->WriteBuffer(cmd);
+                    }
+                }
+            }
+        }
+
         for (const LocalShadowLightItem &light : lights)
         {
             if (light.slot >= m_ActiveMaxLocalShadowLights)
@@ -775,11 +800,7 @@ namespace ignite
                             {
                                 auto &meshInstance = instances[idx];
                                 auto &primitive = meshInstance->GetPrimitive();
-                                if (!primitive)
-                                    continue;
-                                if (!primitive->vertexBuffer || !primitive->indexBuffer)
-                                    primitive->WriteBuffer(cmd);
-                                if (!primitive->vertexBuffer || !primitive->indexBuffer)
+                                if (!primitive || !primitive->vertexBuffer || !primitive->indexBuffer)
                                     continue;
 
                                 if (item.instanceCount > 1 && (item.firstObjectIndexOffset + idx) < m_FramePacket.staticSubmeshAABBs.size())
@@ -1095,6 +1116,9 @@ namespace ignite
             }
         };
 
+        mixBytes(&m_LocalShadowResolution, sizeof(m_LocalShadowResolution));
+        mixBytes(&m_ActiveMaxLocalShadowLights, sizeof(m_ActiveMaxLocalShadowLights));
+
         for (const LocalShadowLightItem &l : m_FramePacket.localShadowLights)
         {
             mixBytes(&l.slot, sizeof(l.slot));
@@ -1108,13 +1132,41 @@ namespace ignite
                 mixBytes(&l.cosOuterAngle, sizeof(l.cosOuterAngle));
             }
         }
-        for (const auto &item : m_FramePacket.staticMeshes)
+        bool hasUninitializedStaticCaster = false;
+        for (size_t i = 0; i < m_FramePacket.staticMeshes.size(); ++i)
         {
+            const auto &item = m_FramePacket.staticMeshes[i];
             if (!item.castShadow || !item.isStatic) continue;
             mixBytes(&item.objectID, sizeof(item.objectID));
             mixBytes(&item.worldMatrix, sizeof(item.worldMatrix));
             const void *meshPtr = item.mesh;
             mixBytes(&meshPtr, sizeof(meshPtr));
+            if (i < m_FramePacket.staticMeshAABBs.size())
+            {
+                const AABB &aabb = m_FramePacket.staticMeshAABBs[i];
+                mixBytes(&aabb.min, sizeof(aabb.min));
+                mixBytes(&aabb.max, sizeof(aabb.max));
+                if (aabb.min.x > aabb.max.x)
+                    hasUninitializedStaticCaster = true;
+            }
+            else
+            {
+                hasUninitializedStaticCaster = true;
+            }
+            uint32_t readyPrimitives = 0;
+            if (item.mesh)
+            {
+                const auto &instances = item.mesh->GetMeshInstances();
+                for (size_t idx = 0; idx < instances.size() && idx < item.instanceCount; ++idx)
+                {
+                    if (auto &prim = instances[idx]->GetPrimitive())
+                    {
+                        if ((prim->vertexBuffer && prim->indexBuffer) || (!prim->vertices.empty() && !prim->indices.empty()))
+                            ++readyPrimitives;
+                    }
+                }
+            }
+            mixBytes(&readyPrimitives, sizeof(readyPrimitives));
         }
         for (const auto &item : m_FramePacket.terrains)
         {
@@ -1153,8 +1205,15 @@ namespace ignite
                 m_StaticLocalShadowStaticBindingSets, m_StaticLocalShadowAnimBindingSets,
                 staticPSO, animPSO);
 
-            m_StaticLocalShadowHash = staticHash;
-            m_StaticLocalShadowValid = true;
+            if (staticPSO && staticPSO->GetHandle() && !hasUninitializedStaticCaster)
+            {
+                m_StaticLocalShadowHash = staticHash;
+                m_StaticLocalShadowValid = true;
+            }
+            else
+            {
+                m_StaticLocalShadowValid = false;
+            }
         }
         else if (staticBakedLights.empty())
         {
