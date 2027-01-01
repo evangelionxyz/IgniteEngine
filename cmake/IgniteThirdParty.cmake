@@ -116,6 +116,15 @@ set(NRI_ENABLE_WGPU_SUPPORT OFF CACHE BOOL "" FORCE)
 set(NRI_ENABLE_NIS_SDK OFF CACHE BOOL "" FORCE)
 set(NRI_STREAMER_THREAD_SAFE ON CACHE BOOL "" FORCE)
 add_subdirectory("${IGNITE_THIRDPARTY_ROOT}/NRI" "${PROJECT_BINARY_DIR}/thirdparty/nri" EXCLUDE_FROM_ALL)
+if(TARGET NRI_Shared AND _ignite_is_clang_cl)
+    # Upstream NRI puts -Wno-missing-field-initializers before /W4 /WX; on clang-cl, /W4 re-enables
+    # -Wextra warnings after the suppression. Append suppressions and disable /WX on NRI targets.
+    target_compile_options(NRI_Shared PUBLIC
+        /WX-
+        -Wno-missing-field-initializers
+        -Wno-unused-private-field
+    )
+endif()
 if(TARGET NRI_D3D12)
     # Match Premake's NRI include order so its D3D12 backend uses the vendored headers.
     target_include_directories(NRI_D3D12 BEFORE PRIVATE
@@ -377,26 +386,26 @@ if(WIN32)
         target_link_directories(UmbraShaderCompiler PRIVATE "${IGNITE_VULKAN_SDK_ROOT}/Lib")
     endif()
     target_link_libraries(UmbraShaderCompiler PRIVATE
-        "$<${IGNITE_CONFIG_IS_DEBUG}:shaderc_sharedd>"
-        "$<${IGNITE_CONFIG_IS_DEBUG}:spirv-cross-cd>"
-        "$<${IGNITE_CONFIG_IS_DEBUG}:spirv-cross-cored>"
-        "$<${IGNITE_CONFIG_IS_DEBUG}:spirv-cross-cppd>"
-        "$<${IGNITE_CONFIG_IS_DEBUG}:spirv-cross-msld>"
-        "$<${IGNITE_CONFIG_IS_DEBUG}:spirv-cross-glsld>"
-        "$<${IGNITE_CONFIG_IS_DEBUG}:spirv-cross-hlsld>"
-        "$<${IGNITE_CONFIG_IS_DEBUG}:spirv-cross-reflectd>"
-        "$<${IGNITE_CONFIG_IS_DEBUG}:spirv-cross-utild>"
-        "$<${IGNITE_CONFIG_IS_DEBUG}:SPIRV-Toolsd>"
-        "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:shaderc_shared>"
-        "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:spirv-cross-c>"
-        "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:spirv-cross-core>"
-        "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:spirv-cross-cpp>"
-        "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:spirv-cross-msl>"
-        "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:spirv-cross-glsl>"
-        "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:spirv-cross-hlsl>"
-        "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:spirv-cross-reflect>"
-        "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:spirv-cross-util>"
-        "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:SPIRV-Tools>"
+        "$<${IGNITE_USE_DEBUG_CRT}:shaderc_sharedd>"
+        "$<${IGNITE_USE_DEBUG_CRT}:spirv-cross-cd>"
+        "$<${IGNITE_USE_DEBUG_CRT}:spirv-cross-cored>"
+        "$<${IGNITE_USE_DEBUG_CRT}:spirv-cross-cppd>"
+        "$<${IGNITE_USE_DEBUG_CRT}:spirv-cross-msld>"
+        "$<${IGNITE_USE_DEBUG_CRT}:spirv-cross-glsld>"
+        "$<${IGNITE_USE_DEBUG_CRT}:spirv-cross-hlsld>"
+        "$<${IGNITE_USE_DEBUG_CRT}:spirv-cross-reflectd>"
+        "$<${IGNITE_USE_DEBUG_CRT}:spirv-cross-utild>"
+        "$<${IGNITE_USE_DEBUG_CRT}:SPIRV-Toolsd>"
+        "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:shaderc_shared>"
+        "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:spirv-cross-c>"
+        "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:spirv-cross-core>"
+        "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:spirv-cross-cpp>"
+        "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:spirv-cross-msl>"
+        "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:spirv-cross-glsl>"
+        "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:spirv-cross-hlsl>"
+        "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:spirv-cross-reflect>"
+        "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:spirv-cross-util>"
+        "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:SPIRV-Tools>"
     )
 elseif(UNIX)
     if(IGNITE_VULKAN_SDK_ROOT)
@@ -423,8 +432,8 @@ if(WIN32)
     set(_gns_debug "${IGNITE_THIRDPARTY_ROOT}/Ignite-Server/ThirdParty/GameNetworkingSockets/lib/Windows/Debug/GameNetworkingSockets.lib")
     set(_gns_release "${IGNITE_THIRDPARTY_ROOT}/Ignite-Server/ThirdParty/GameNetworkingSockets/lib/Windows/Release/GameNetworkingSockets.lib")
     target_link_libraries(Ignite.Server PRIVATE
-        "$<${IGNITE_CONFIG_IS_DEBUG}:${_gns_debug}>"
-        "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:${_gns_release}>"
+        "$<${IGNITE_USE_DEBUG_CRT}:${_gns_debug}>"
+        "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:${_gns_release}>"
     )
 elseif(UNIX)
     set(_gns_linux "${IGNITE_THIRDPARTY_ROOT}/Ignite-Server/ThirdParty/GameNetworkingSockets/lib/Linux")
@@ -451,3 +460,55 @@ endif()
 target_precompile_headers(MochiSharp.Native PRIVATE "${_mochi_root}/Source/PCH.hpp")
 set_target_properties(MochiSharp.Native PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
 ignite_set_output_directories(MochiSharp.Native)
+
+set(_effekseer_root "${IGNITE_THIRDPARTY_ROOT}/Effekseer/Dev/Cpp")
+ignite_collect_sources(_effekseer_core_sources "${_effekseer_root}/Effekseer")
+ignite_collect_sources(_effekseer_common_sources "${_effekseer_root}/EffekseerRendererCommon")
+ignite_collect_sources(_effekseer_llgi_renderer_sources "${_effekseer_root}/EffekseerRendererLLGI")
+ignite_collect_sources(_effekseer_vk_renderer_sources "${_effekseer_root}/EffekseerRendererVulkan")
+file(GLOB _effekseer_llgi_core_sources CONFIGURE_DEPENDS
+    "${_effekseer_root}/3rdParty/LLGI/src/*.cpp"
+    "${_effekseer_root}/3rdParty/LLGI/src/PC/*.cpp"
+    "${_effekseer_root}/3rdParty/LLGI/src/Vulkan/*.cpp"
+)
+if(WIN32)
+    file(GLOB _effekseer_llgi_platform_sources CONFIGURE_DEPENDS
+        "${_effekseer_root}/3rdParty/LLGI/src/Win/*.cpp"
+    )
+elseif(UNIX)
+    file(GLOB _effekseer_llgi_platform_sources CONFIGURE_DEPENDS
+        "${_effekseer_root}/3rdParty/LLGI/src/Linux/*.cpp"
+    )
+endif()
+add_library(Effekseer STATIC
+    ${_effekseer_core_sources}
+    ${_effekseer_common_sources}
+    ${_effekseer_llgi_renderer_sources}
+    ${_effekseer_vk_renderer_sources}
+    "${_effekseer_root}/EffekseerMaterialCompiler/GLSLGenerator/ShaderGenerator.cpp"
+    "${_effekseer_root}/EffekseerMaterialCompiler/Common/ShaderGeneratorCommon.cpp"
+    ${_effekseer_llgi_core_sources}
+    ${_effekseer_llgi_platform_sources}
+)
+target_include_directories(Effekseer PUBLIC
+    "${_effekseer_root}/Effekseer"
+    "${_effekseer_root}/EffekseerRendererCommon"
+    "${_effekseer_root}/EffekseerRendererLLGI"
+    "${_effekseer_root}/EffekseerRendererVulkan"
+    "${_effekseer_root}/3rdParty/LLGI/src"
+    "${IGNITE_THIRDPARTY_ROOT}/Vulkan-Headers/include"
+)
+if(IGNITE_VULKAN_SDK_ROOT)
+    target_include_directories(Effekseer PUBLIC "${IGNITE_VULKAN_SDK_ROOT}/Include")
+endif()
+target_compile_definitions(Effekseer PRIVATE ENABLE_VULKAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(Effekseer PUBLIC Vulkan::Vulkan)
+if(MSVC)
+    target_compile_options(Effekseer PRIVATE /utf-8 /bigobj)
+endif()
+set_target_properties(Effekseer PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    POSITION_INDEPENDENT_CODE ON
+)
+ignite_set_output_directories(Effekseer)

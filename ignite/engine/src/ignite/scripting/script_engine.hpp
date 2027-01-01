@@ -41,6 +41,8 @@ namespace ignite
 
         // Entity script
         static bool IsEntityClassExists(const std::string &fullClassName);
+        static std::string ResolveClassNameFromScriptAsset(AssetHandle scriptHandle);
+        static AssetHandle FindScriptAssetHandleForClass(const std::string &className);
         static Ref<ScriptInstance> OnCreateEntityInstance(ScriptInstanceID instanceId, const std::string &className, bool invokeOnCreate = true);
         static void OnDestroyEntityInstance(ScriptInstanceID instanceId);
 

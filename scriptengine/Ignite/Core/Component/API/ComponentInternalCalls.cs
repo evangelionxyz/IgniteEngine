@@ -1726,9 +1726,34 @@ public static class ComponentInternalCalls
         s_AudioSourceClearDsps!(entityID);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, WeakReference<object>> s_ScriptInstances = new();
+
+    internal static void RegisterScriptInstance(ulong entityID, object instance)
+    {
+        if (entityID == 0 || entityID == ulong.MaxValue || instance == null)
+            return;
+        if (instance.GetType() == typeof(Ignite.Entity))
+            return;
+        s_ScriptInstances[entityID] = new WeakReference<object>(instance);
+    }
+
+    internal static void UnregisterScriptInstance(ulong entityID, object instance)
+    {
+        if (entityID == 0)
+            return;
+        if (s_ScriptInstances.TryGetValue(entityID, out var existing) &&
+            (!existing.TryGetTarget(out var target) || ReferenceEquals(target, instance)))
+        {
+            s_ScriptInstances.TryRemove(entityID, out _);
+        }
+    }
+
     internal static object? GetScriptInstance(ulong entityID)
     {
-        _ = entityID;
+        if (entityID == 0)
+            return null;
+        if (s_ScriptInstances.TryGetValue(entityID, out var weakRef) && weakRef.TryGetTarget(out var inst))
+            return inst;
         return null;
     }
 

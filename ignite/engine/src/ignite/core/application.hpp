@@ -95,6 +95,7 @@ namespace ignite
         static Application *GetInstance();
         static CommandManager *GetCommandManager();
         static bool IsRenderThreadRunning();
+        static bool IsOnRenderThread();
         static std::thread::id GetMainThreadId();
         static ImGuiContext *GetImGuiContext();
         ImGuiLayer *GetImGuiLayer() { return m_ImGuiLayer; }

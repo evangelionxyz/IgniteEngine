@@ -1074,58 +1074,130 @@ pub fn render_extended_component_body(
             .child(flt("rolloffScale", "Rolloff Scale", 0.1, 0.0, 5.0))
             .into_any_element(),
         "Script" => {
+            let cur_handle = j.get("scriptHandle").and_then(|v| v.as_u64()).unwrap_or(0);
             let cur_cls = j
                 .get("className")
                 .and_then(|v| v.as_str())
                 .unwrap_or("EMPTY")
                 .to_string();
-            let class_list = engine.borrow().script_class_list();
-            let sf_cls = set_field.clone();
-            let sf_cls_cycle = set_field.clone();
-            let mut body = div().flex().flex_col().gap_1().child(text_row(
-                text_inputs,
-                format!("{uuid}-{cid}-className"),
-                "C# Class",
-                &cur_cls,
-                "Namespace.ClassName",
-                window,
-                cx,
-                move |next, cx| {
-                    sf_cls(serde_json::json!({ "className": next }), cx);
-                },
-            ));
-            if !class_list.is_empty() {
-                let cls_idx = class_list
-                    .iter()
-                    .position(|n| n == &cur_cls)
-                    .unwrap_or(0);
-                let cl_next = class_list.clone();
-                body = body.child(
-                    div()
-                        .h(px(20.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_size(font_xs())
-                        .child(
-                            div()
-                                .text_color(c(TEXT_MUTED))
-                                .child(format!("Classes ({})", class_list.len())),
-                        )
-                        .child(
-                            ui_button(
-                                ElementId::Name(format!("{uuid}-cs-next").into()),
-                                ">",
-                                ButtonVariant::Secondary,
-                                ButtonSize::Xs,
-                                None,
-                            )
-                            .on_click(move |_, _, cx| {
-                                let next_name = &cl_next[(cls_idx + 1) % cl_next.len()];
-                                sf_cls_cycle(serde_json::json!({ "className": next_name }), cx);
-                            }),
-                        ),
-                );
+            let available: Vec<(u64, String, String)> = j
+                .get("availableScripts")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let cls = item.get("className")?.as_str()?.to_string();
+                            let h = item.get("handle").and_then(|v| v.as_u64()).unwrap_or(0);
+                            let path = item
+                                .get("path")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            Some((h, cls, path))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let sf_slot = set_field.clone();
+            let sf_dd = set_field.clone();
+            let dd_key = format!("{uuid}-{cid}-cs-class-dd");
+            let dd_bounds = crate::ui::popover::new_trigger_bounds_map();
+            let dd_overlay = overlay.clone();
+            let active_label = if cur_cls.is_empty() || cur_cls == "EMPTY" {
+                "(Select C# Script)".to_string()
+            } else {
+                cur_cls.clone()
+            };
+            let cur_cls_for_dd = cur_cls.clone();
+
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("{uuid}-{cid}-cs-asset"),
+                    "C# Script",
+                    cur_handle,
+                    &["CSharpScript"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        sf_slot(serde_json::json!({ "scriptHandle": new_h }), cx);
+                        notify_editor_views(EditorViewKind::Inspector, cx);
+                    },
+                ))
+                .child(crate::ui::property_row::property_row(
+                    "Script Class",
+                    crate::ui::popover::ui_combo_box(
+                        format!("{dd_key}-btn"),
+                        active_label,
+                        Some(Icon::Code),
+                        false,
+                        Some(160.0),
+                        dd_key.clone(),
+                        dd_bounds.clone(),
+                    )
+                    .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                        let bounds = crate::ui::popover::get_trigger_bounds(
+                            &dd_bounds,
+                            &dd_key,
+                            ev.position(),
+                        );
+                        let mut items: Vec<crate::ui::context_menu::MenuItem> = Vec::new();
+                        let sf_clear = sf_dd.clone();
+                        items.push(crate::ui::context_menu::MenuItem::toggle(
+                            "(None)",
+                            cur_handle == 0 && (cur_cls_for_dd.is_empty() || cur_cls_for_dd == "EMPTY"),
+                            move |_, cx| {
+                                sf_clear(
+                                    serde_json::json!({ "scriptHandle": 0, "className": "EMPTY" }),
+                                    cx,
+                                );
+                                notify_editor_views(EditorViewKind::Inspector, cx);
+                            },
+                        ));
+                        for (h, cls, path) in &available {
+                            let h = *h;
+                            let cls_c = cls.clone();
+                            let sf_pick = sf_dd.clone();
+                            let display = if !path.is_empty() {
+                                let file = std::path::Path::new(path)
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or(path);
+                                format!("{cls}  ({file})")
+                            } else {
+                                cls.clone()
+                            };
+                            let selected = (cur_handle != 0 && cur_handle == h)
+                                || (cur_handle == 0 && cur_cls_for_dd == *cls);
+                            items.push(crate::ui::context_menu::MenuItem::toggle(
+                                display,
+                                selected,
+                                move |_, cx| {
+                                    sf_pick(
+                                        serde_json::json!({
+                                            "scriptHandle": h,
+                                            "className": cls_c
+                                        }),
+                                        cx,
+                                    );
+                                    notify_editor_views(EditorViewKind::Inspector, cx);
+                                },
+                            ));
+                        }
+                        dd_overlay.borrow_mut().open_anchored_menu(
+                            bounds,
+                            crate::ui::popover::PopoverPlacement::BottomStart,
+                            items,
+                        );
+                        notify_overlay_views(cx);
+                    }),
+                ));
+            if cur_cls != "EMPTY" && !cur_cls.is_empty() {
+                body = body.child(info_kv("Resolved Class", cur_cls.clone()));
             }
             let defs = j
                 .get("fieldDefs")
@@ -1882,7 +1954,7 @@ pub fn render_extended_component_body(
                 .gap_1()
                 .child(crate::ui::asset_slot::ui_asset_slot(
                     format!("{uuid}-vfx-fx"),
-                    "Effekseer (.efkefc)",
+                    "Effekseer (.efk / .efkefc / .ixvfx)",
                     fx_h,
                     &["VfxEffect"],
                     true,

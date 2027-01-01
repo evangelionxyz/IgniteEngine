@@ -45,6 +45,7 @@ pub struct InlineNumericEditor {
     pub text: String,
     pub cursor: usize,
     pub selected_all: bool,
+    pub selection_anchor: Option<usize>,
     pub focus_handle: FocusHandle,
     pub integer_mode: bool,
     pub range: Option<NumericRange>,
@@ -75,11 +76,52 @@ impl InlineNumericEditor {
             text,
             cursor,
             selected_all: true,
+            selection_anchor: Some(0),
             focus_handle,
             integer_mode,
             range,
             on_commit,
         }
+    }
+
+    fn selected_range(&self) -> Option<std::ops::Range<usize>> {
+        if self.selected_all && !self.text.is_empty() {
+            return Some(0..self.text.len());
+        }
+        let anchor = self.selection_anchor?;
+        if anchor == self.cursor {
+            return None;
+        }
+        let start = anchor.min(self.cursor).min(self.text.len());
+        let end = anchor.max(self.cursor).min(self.text.len());
+        Some(start..end)
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        if let Some(r) = self.selected_range() {
+            self.text.replace_range(r.clone(), "");
+            self.cursor = r.start;
+            self.selected_all = false;
+            self.selection_anchor = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn move_cursor(&mut self, next: usize, extend: bool) {
+        if extend {
+            if self.selected_all {
+                self.selection_anchor = Some(0);
+                self.selected_all = false;
+            } else if self.selection_anchor.is_none() {
+                self.selection_anchor = Some(self.cursor);
+            }
+        } else {
+            self.selected_all = false;
+            self.selection_anchor = None;
+        }
+        self.cursor = next.min(self.text.len());
     }
 
     /// Parses the current text and clamps valid input to the configured range.
@@ -118,50 +160,57 @@ impl InlineNumericEditor {
                 on_done(false, cx);
             }
             "backspace" => {
-                if self.selected_all {
-                    self.text.clear();
-                    self.cursor = 0;
-                    self.selected_all = false;
-                } else if self.cursor > 0 {
-                    let mut prev = self.cursor - 1;
-                    while prev > 0 && !self.text.is_char_boundary(prev) {
-                        prev -= 1;
-                    }
+                if !self.delete_selection() && self.cursor > 0 {
+                    let prev = if mods.control {
+                        crate::ui::text_input::prev_word_boundary(&self.text, self.cursor)
+                    } else {
+                        crate::ui::text_input::prev_char_boundary_str(&self.text, self.cursor)
+                    };
                     self.text.replace_range(prev..self.cursor, "");
                     self.cursor = prev;
                 }
                 cx.notify();
             }
             "delete" => {
-                if self.selected_all {
-                    self.text.clear();
-                    self.cursor = 0;
-                    self.selected_all = false;
-                } else if self.cursor < self.text.len() {
-                    let mut next = self.cursor + 1;
-                    while next < self.text.len() && !self.text.is_char_boundary(next) {
-                        next += 1;
-                    }
+                if !self.delete_selection() && self.cursor < self.text.len() {
+                    let next = if mods.control {
+                        crate::ui::text_input::next_word_boundary(&self.text, self.cursor)
+                    } else {
+                        crate::ui::text_input::next_char_boundary_str(&self.text, self.cursor)
+                    };
                     self.text.replace_range(self.cursor..next, "");
                 }
                 cx.notify();
             }
             "left" => {
-                self.selected_all = false;
-                if self.cursor > 0 {
-                    self.cursor -= 1;
-                }
+                let next = if mods.control {
+                    crate::ui::text_input::prev_word_boundary(&self.text, self.cursor)
+                } else {
+                    crate::ui::text_input::prev_char_boundary_str(&self.text, self.cursor)
+                };
+                self.move_cursor(next, mods.shift);
                 cx.notify();
             }
             "right" => {
-                self.selected_all = false;
-                if self.cursor < self.text.len() {
-                    self.cursor += 1;
-                }
+                let next = if mods.control {
+                    crate::ui::text_input::next_word_boundary(&self.text, self.cursor)
+                } else {
+                    crate::ui::text_input::next_char_boundary_str(&self.text, self.cursor)
+                };
+                self.move_cursor(next, mods.shift);
+                cx.notify();
+            }
+            "home" => {
+                self.move_cursor(0, mods.shift);
+                cx.notify();
+            }
+            "end" => {
+                self.move_cursor(self.text.len(), mods.shift);
                 cx.notify();
             }
             "a" if mods.control => {
                 self.selected_all = true;
+                self.selection_anchor = Some(0);
                 self.cursor = self.text.len();
                 cx.notify();
             }
@@ -175,11 +224,7 @@ impl InlineNumericEditor {
                                 || (!self.integer_mode && ch == '.')
                         });
                         if !ch_str.is_empty() && valid {
-                            if self.selected_all {
-                                self.text.clear();
-                                self.cursor = 0;
-                                self.selected_all = false;
-                            }
+                            self.delete_selection();
                             self.text.insert_str(self.cursor, ch_str);
                             self.cursor += ch_str.len();
                             cx.notify();

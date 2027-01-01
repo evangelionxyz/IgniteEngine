@@ -215,6 +215,11 @@ pub fn comp_type_from_str(kind: &str) -> Option<i32> {
         "SpringArm" => 47,
         "TimeDilation" => 48,
         "GameplayTag" => 49,
+        "VfxEffect" => 50,
+        "TrailRenderer" => 51,
+        "AudioReverbZone" => 52,
+        "SaveableEntity" => 53,
+        "StreamingVolume" => 54,
         _ => return None,
     })
 }
@@ -231,6 +236,7 @@ pub const ADDABLE_COMPONENTS: &[(&str, &str, i32)] = &[
     ("Spring Arm", "Camera", 47),
     ("Time Dilation", "Gameplay", 48),
     ("Gameplay Tag", "Gameplay", 49),
+    ("Saveable Entity", "Gameplay", 53),
     ("Widget", "UI", 6),
     // Lighting & Environment
     ("Directional Light", "Lighting", 13),
@@ -244,7 +250,10 @@ pub const ADDABLE_COMPONENTS: &[(&str, &str, i32)] = &[
     ("Static Mesh", "Mesh", 12),
     ("Skeletal Mesh", "Mesh", 11),
     ("Terrain", "World", 30),
+    ("Streaming Volume", "World", 54),
     ("Particle System", "VFX", 33),
+    ("VFX Effect (Effekseer)", "VFX", 50),
+    ("Trail Renderer", "VFX", 51),
     // 2D
     ("Sprite 2D", "2D", 7),
     ("Circle 2D", "2D", 8),
@@ -269,6 +278,7 @@ pub const ADDABLE_COMPONENTS: &[(&str, &str, i32)] = &[
     // Audio & AI & Networking & Scripting
     ("Audio Source", "Audio", 23),
     ("Audio Listener", "Audio", 39),
+    ("Audio Reverb Zone", "Audio", 52),
     ("NavMesh", "AI", 42),
     ("NavAgent", "AI", 43),
     ("Behavior Tree", "AI", 44),

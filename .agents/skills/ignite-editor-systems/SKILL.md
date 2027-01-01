@@ -17,6 +17,15 @@ Use this skill when modifying asset import naming, FileWatcher hot-reload, GPU t
   - Interactive imports (`AssetImporterPanel`) keep `StaticMeshImportPayload::overwriteExisting = false` and mutex-guard `PrepareAssetForImport`.
   - In-place source reimports (`AssetManager::OnMeshSourceFileChanged`) set `overwriteExisting = true` so `BuildUniqueAssetPath(..., checkExisting=false)` updates existing assets in place while `reservedLowerPaths` still prevents intra-import collisions.
   - Hot-reload and lifetime APIs on `AssetManager`: `ReloadAssetAsync`, `ReloadAssetImmediate`, `TrackMeshSourceAsset`, `UntrackMeshSourceAsset`, `SuppressWatchPath`, `DeferReleaseResource`.
+- **Render-Thread `GetAssetImmediate` Rule (Critical)**:
+  - **Never** call `AssetManager::GetAssetImmediate`, `LoadAssetImmediate`, or `ImportAssetImmedate` directly on the Render Thread (`OnRender`, `OnGuiRender`, render passes, `ParticleSystem::Render`, `SceneCaptureRenderer`, etc.). Doing so causes stuttering, deadlocks, and triggers `[Asset Manager] GetAssetImmediate called on the Render Thread!`.
+  - On the Render Thread, always use non-blocking `TryGetAsset(handle)` / `GetAsset<T>(handle)` (which triggers async loading on misses), **or** wrap any required synchronous `GetAssetImmediate` call inside `Application::SubmitToMainThread([...]() { ... })`.
+  - Guard shared helper paths with `Application::IsOnRenderThread()` before falling back to `GetAssetImmediate`. `AssetManager::GetAssetImmediateInternal` also enforces this safety net by deferring render-thread misses via `Application::SubmitToMainThread`.
+- **C# `ScriptComponent` Asset-Handle Rule**:
+  - `ScriptComponent` stores both `scriptHandle` (`AssetHandle` pointing to the `.cs` asset) and `className` (resolved from the actual class inside the `.cs` source via `CSharpScript::ExtractClassNameFromSource` / `ScriptEngine::ResolveClassNameFromScriptAsset`).
+  - The Inspector displays a `.cs` Asset Slot (drag-and-drop from Content Browser) + class dropdown (`availableScripts`) — never a raw manual text input for `className`.
+- **Asset Registry Window Rule**:
+  - `PanelId::AssetRegistry` must **not** be docked by default in any stage (`Material`, `Vfx`, `Scripting`, `Animation`, `Export`); open it exclusively from the top Menu bar (`Window -> Asset Registry`).
 
 ## 2. GPU Thumbnail Generation & Binary Cache
 - `ThumbnailGenerator` (`ignite/engine/src/ignite/graphics/thumbnail_generator.hpp`):

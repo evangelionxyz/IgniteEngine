@@ -575,9 +575,16 @@ impl AssetEditorPanel {
                     handle,
                     data,
                     &self.engine,
+                    &self.overlay,
                     scroll,
                 )
             }
+            "VfxEffect" => crate::panels::asset_editors::input_editors::render_vfx_effect_editor(
+                handle,
+                data,
+                &self.engine,
+                scroll,
+            ),
             "SpriteSheet" => render_sprite_sheet_editor(
                 handle,
                 data,

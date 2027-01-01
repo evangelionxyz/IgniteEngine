@@ -1168,6 +1168,7 @@ namespace ignite
                 const auto &comp = entity.GetComponent<ScriptComponent>();
                 sr.BeginMap("Script");
                 {
+                    sr.AddKeyValue("ScriptHandle", static_cast<uint64_t>(comp.scriptHandle));
                     sr.AddKeyValue("ClassName", comp.className);
                     ScriptEngine *scriptEngine = ScriptEngine::GetInstance();
                     if (scriptEngine && scriptEngine->IsEntityClassExists(comp.className))
@@ -2386,8 +2387,20 @@ namespace ignite
         if (JsonNode node = entityNode["Script"])
         {
             auto &comp = desEntity.AddComponent<ScriptComponent>();
+            if (auto h = node["ScriptHandle"]) comp.scriptHandle = AssetHandle(h.as<uint64_t>());
             if (auto n = node["ClassName"]) comp.className = n.as<std::string>();
             else if (auto n = node["Class"]) comp.className = n.as<std::string>();
+
+            if (comp.scriptHandle != AssetHandle(0) && (comp.className.empty() || comp.className == "EMPTY"))
+            {
+                const std::string resolved = ScriptEngine::ResolveClassNameFromScriptAsset(comp.scriptHandle);
+                if (!resolved.empty())
+                    comp.className = resolved;
+            }
+            else if (comp.scriptHandle == AssetHandle(0) && !comp.className.empty() && comp.className != "EMPTY")
+            {
+                comp.scriptHandle = ScriptEngine::FindScriptAssetHandleForClass(comp.className);
+            }
 
             ScriptEngine *scriptEngine = ScriptEngine::GetInstance();
             if (scriptEngine && scriptEngine->IsEntityClassExists(comp.className))

@@ -23,6 +23,12 @@
 #include "ignite/core/input/key_event.hpp"
 #include "ignite/core/input/mouse_event.hpp"
 #include "ignite/core/input/input_system.hpp"
+#include "ignite/core/input/enhanced_input.hpp"
+#include "ignite/graphics/vfx/vfx_effect.hpp"
+#include "ignite/audio/audio_mixer.hpp"
+#include "ignite/audio/sound_cue.hpp"
+#include "ignite/audio/surface_audio_table.hpp"
+#include "ignite/scripting/csharp_script.hpp"
 #include "ignite/graphics/ui/game_ui_system.hpp"
 #include "ignite/serializer/scene_serializer.hpp"
 #include "ignite/scene/prefab.hpp"
@@ -78,17 +84,17 @@ static bool s_HasLastGameMouse = false;
 static float s_LastGameMouseX = 0.0f;
 static float s_LastGameMouseY = 0.0f;
 
-// Static string buffers for returning strings to host
-static std::string s_ProjectNameBuffer;
-static std::string s_ProjectDirBuffer;
-static std::string s_ProjectFilePathBuffer;
-static std::string s_ProjectAssetDirBuffer;
-static std::string s_SceneHierarchyBuffer;
-static std::string s_SceneFilePathBuffer;
-static std::string s_UndoNameBuffer;
-static std::string s_RedoNameBuffer;
-static std::string s_JsonResultBuffer;
-static std::string s_PrefabPathBuffer;
+// Thread-local string buffers for returning strings to host safely across FFI
+static thread_local std::string s_ProjectNameBuffer;
+static thread_local std::string s_ProjectDirBuffer;
+static thread_local std::string s_ProjectFilePathBuffer;
+static thread_local std::string s_ProjectAssetDirBuffer;
+static thread_local std::string s_SceneHierarchyBuffer;
+static thread_local std::string s_SceneFilePathBuffer;
+static thread_local std::string s_UndoNameBuffer;
+static thread_local std::string s_RedoNameBuffer;
+static thread_local std::string s_JsonResultBuffer;
+static thread_local std::string s_PrefabPathBuffer;
 static thread_local std::string s_LastErrorBuffer;
 
 // Shared state for asynchronous C# builds and project open/create jobs.
@@ -3520,6 +3526,17 @@ IGN_API uint64_t Ignite_Viewport_DropAsset(const char *assetPath, float /*screen
         ignite::EditorHostLayer::BumpSceneRevision();
         return static_cast<uint64_t>(e.GetUUID());
     }
+    if (meta.type == ignite::AssetType::VfxEffect)
+    {
+        ignite::Entity e = ignite::SceneManager::CreateEmptyEntity(scene.get(), meta.filepath.stem().string());
+        auto &vfx = e.AddOrReplaceComponent<ignite::VfxEffectComponent>();
+        vfx.effectHandle = handle;
+        vfx.playOnStart = true;
+        vfx.loop = true;
+        scene->SetDirtyFlag(true);
+        ignite::EditorHostLayer::BumpSceneRevision();
+        return static_cast<uint64_t>(e.GetUUID());
+    }
     if (meta.type == ignite::AssetType::Scene)
     {
         if (s_EmbeddedApp)
@@ -4358,6 +4375,26 @@ IGN_API uint64_t Ignite_Asset_Create(const char *assetType, const char *destDir,
     if (kind == "BlendSpace") return finalizeAsset(CreateRef<ignite::BlendSpace>(), ignite::AssetType::BlendSpace);
     if (kind == "AnimationMontage") return finalizeAsset(CreateRef<ignite::AnimationMontage>(), ignite::AssetType::AnimationMontage);
     if (kind == "LocomotionController") return finalizeAsset(CreateRef<ignite::LocomotionController>(), ignite::AssetType::LocomotionController);
+    if (kind == "InputAction") return finalizeAsset(ignite::InputAction::Create(fallbackStem), ignite::AssetType::InputAction);
+    if (kind == "InputMappingContext") return finalizeAsset(ignite::InputMappingContext::Create(fallbackStem), ignite::AssetType::InputMappingContext);
+    if (kind == "VfxEffect") return finalizeAsset(CreateRef<ignite::VfxEffect>(), ignite::AssetType::VfxEffect);
+    if (kind == "SoundCue") return finalizeAsset(ignite::SoundCue::Create(), ignite::AssetType::SoundCue);
+    if (kind == "SurfaceAudioTable") return finalizeAsset(CreateRef<ignite::SurfaceAudioTable>(), ignite::AssetType::SurfaceAudioTable);
+    if (kind == "AudioMixer")
+    {
+        const std::string ext = ignite::GetAssetExtensionFromType(ignite::AssetType::AudioMixer);
+        const std::filesystem::path fullPath = ignite::AssetImporter::BuildUniqueAssetPath(targetDir, fallbackStem, ext, am);
+        std::filesystem::create_directories(fullPath.parent_path());
+        ignite::AudioMixer::Get().InitDefaultBuses();
+        if (!ignite::AudioMixer::Get().SaveToFile(fullPath))
+            return 0;
+        ignite::AssetHandle h;
+        ignite::AssetMetaData meta;
+        meta.filepath = project->GetProjectRelativeFilepath(fullPath);
+        meta.type = ignite::AssetType::AudioMixer;
+        am->AssignMetaData(h, meta);
+        return static_cast<uint64_t>(h);
+    }
     if (kind == "Terrain")
     {
         auto ter = CreateRef<ignite::TerrainData>();
@@ -6794,8 +6831,58 @@ IGN_API const char *Ignite_Component_GetJson(uint64_t uuid, int componentType)
                 }
             }
 
+            ignite::AssetHandle effectiveHandle = c.scriptHandle;
+            if (effectiveHandle == ignite::AssetHandle(0) && !c.className.empty() && c.className != "EMPTY")
+            {
+                effectiveHandle = ignite::ScriptEngine::FindScriptAssetHandleForClass(c.className);
+            }
+
+            Json availableScripts = Json::array();
+            std::unordered_set<std::string> seenClasses;
+            if (auto *am = ignite::AssetManager::GetInstance())
+            {
+                const ignite::AssetRegistrySnapshotData snap = am->GetAssetRegistrySnapshot();
+                for (const auto &entry : snap.entries)
+                {
+                    if (entry.type != ignite::AssetType::CSharpScript || entry.filepath.empty())
+                        continue;
+                    std::string resolvedClass = ignite::ScriptEngine::ResolveClassNameFromScriptAsset(entry.handle);
+                    if (resolvedClass.empty())
+                        resolvedClass = std::filesystem::path(entry.filepath).stem().string();
+                    // Only list scripts that are known Entity classes (when assembly is loaded) or derive from Entity/source fallback.
+                    const bool include = (!ignite::ScriptEngine::GetInstance() || ignite::ScriptEngine::GetEntityClasses().empty())
+                        || ignite::ScriptEngine::IsEntityClassExists(resolvedClass);
+                    if (!include)
+                        continue;
+                    seenClasses.insert(resolvedClass);
+                    availableScripts.push_back({
+                        { "handle", static_cast<uint64_t>(entry.handle) },
+                        { "className", resolvedClass },
+                        { "path", entry.filepath }
+                    });
+                }
+            }
+            if (ignite::ScriptEngine *se = ignite::ScriptEngine::GetInstance())
+            {
+                for (const auto &[clsName, _] : se->GetEntityClasses())
+                {
+                    if (seenClasses.contains(clsName))
+                        continue;
+                    availableScripts.push_back({
+                        { "handle", static_cast<uint64_t>(0) },
+                        { "className", clsName },
+                        { "path", "" }
+                    });
+                }
+            }
+            std::sort(availableScripts.begin(), availableScripts.end(), [](const Json &a, const Json &b) {
+                return a.value("className", std::string{}) < b.value("className", std::string{});
+            });
+
             j = {
+                { "scriptHandle", static_cast<uint64_t>(effectiveHandle) },
                 { "className", c.className },
+                { "availableScripts", availableScripts },
                 { "fieldDefs", fieldDefs },
                 { "fields", fieldsObj }
             };
@@ -7720,7 +7807,30 @@ IGN_API bool Ignite_Component_SetJson(uint64_t uuid, int componentType, const ch
             if (e.HasComponent<ignite::ScriptComponent>())
             {
                 auto &c = e.GetComponent<ignite::ScriptComponent>();
-                if (j.contains("className")) c.className = j["className"].get<std::string>();
+                const bool hasHandle = j.contains("scriptHandle");
+                const bool hasClassName = j.contains("className");
+                if (hasHandle)
+                {
+                    c.scriptHandle = ignite::AssetHandle(j["scriptHandle"].get<uint64_t>());
+                    if (c.scriptHandle == ignite::AssetHandle(0))
+                    {
+                        if (!hasClassName)
+                            c.className = "EMPTY";
+                    }
+                    else if (!hasClassName)
+                    {
+                        const std::string resolved = ignite::ScriptEngine::ResolveClassNameFromScriptAsset(c.scriptHandle);
+                        c.className = resolved.empty() ? "EMPTY" : resolved;
+                    }
+                }
+                if (hasClassName)
+                {
+                    c.className = j["className"].get<std::string>();
+                    if (!hasHandle)
+                    {
+                        c.scriptHandle = ignite::ScriptEngine::FindScriptAssetHandleForClass(c.className);
+                    }
+                }
                 if (j.contains("fields") && j["fields"].is_object())
                 {
                     if (ignite::ScriptEngine *se = ignite::ScriptEngine::GetInstance(); se && se->IsEntityClassExists(c.className))
@@ -8746,27 +8856,64 @@ IGN_API bool Ignite_Script_OpenInVisualStudio(const char *filePath, int line)
         }
 
         std::error_code ec;
-        if (!devenvPath.empty() && std::filesystem::exists(devenvPath, ec))
+        const std::filesystem::path devenvExe(devenvPath);
+        if (!devenvPath.empty() && std::filesystem::exists(devenvExe, ec))
         {
-            std::string cmd = "\"" + devenvPath + "\"";
+            auto quoteWinArg = [](const std::wstring &arg) -> std::wstring
+            {
+                std::wstring out;
+                out.reserve(arg.size() + 2);
+                out.push_back(L'"');
+                size_t backslashes = 0;
+                for (wchar_t ch : arg)
+                {
+                    if (ch == L'\\')
+                    {
+                        ++backslashes;
+                    }
+                    else if (ch == L'"')
+                    {
+                        out.append(backslashes * 2 + 1, L'\\');
+                        out.push_back(L'"');
+                        backslashes = 0;
+                    }
+                    else
+                    {
+                        if (backslashes > 0)
+                        {
+                            out.append(backslashes, L'\\');
+                            backslashes = 0;
+                        }
+                        out.push_back(ch);
+                    }
+                }
+                if (backslashes > 0)
+                {
+                    out.append(backslashes * 2, L'\\');
+                }
+                out.push_back(L'"');
+                return out;
+            };
+
+            std::wstring cmd = quoteWinArg(devenvExe.wstring());
             if (!slnxPath.empty() && std::filesystem::exists(slnxPath, ec))
             {
-                cmd += " \"" + slnxPath.string() + "\"";
+                cmd += L" " + quoteWinArg(slnxPath.wstring());
             }
             if (!targetFile.empty() && std::filesystem::exists(targetFile, ec))
             {
-                cmd += " /Edit \"" + targetFile.string() + "\"";
+                cmd += L" /Edit " + quoteWinArg(targetFile.wstring());
                 if (line > 0)
                 {
-                    cmd += " /Command \"Edit.GoTo " + std::to_string(line) + "\"";
+                    cmd += L" /Command " + quoteWinArg(L"Edit.GoTo " + std::to_wstring(line));
                 }
             }
-            STARTUPINFOA si{};
+            STARTUPINFOW si{};
             si.cb = sizeof(si);
             PROCESS_INFORMATION pi{};
-            std::vector<char> mutableCmd(cmd.begin(), cmd.end());
-            mutableCmd.push_back('\0');
-            if (CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi))
+            std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
+            mutableCmd.push_back(L'\0');
+            if (CreateProcessW(devenvExe.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi))
             {
                 CloseHandle(pi.hThread);
                 CloseHandle(pi.hProcess);

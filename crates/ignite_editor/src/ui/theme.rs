@@ -62,7 +62,7 @@ pub const ACCENT_ENVIRONMENT: u32 = 0x22d3ee;
 pub const ACCENT_PREFAB: u32 = 0x38ccfa;
 pub const ACCENT_WIDGET: u32 = 0xe879f9;
 pub const ACCENT_NETWORK: u32 = 0x2dd4bf;
-pub const ACCENT_UNKONW_FILES: u32 = 0xf3f6f4;
+pub const ACCENT_UNKNOWN_FILES: u32 = 0xf3f6f4;
 
 // Status colors
 pub const STATUS_SUCCESS: u32 = 0x22c55e;

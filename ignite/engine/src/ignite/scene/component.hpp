@@ -1269,6 +1269,7 @@ namespace ignite
     class ScriptComponent : public IComponent
     {
     public:
+        AssetHandle scriptHandle = AssetHandle(0);
         std::string className = "EMPTY";
         Ref<ScriptInstance> runtimeScriptInstance = nullptr;
 

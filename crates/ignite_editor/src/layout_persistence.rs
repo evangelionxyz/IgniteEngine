@@ -96,6 +96,28 @@ pub fn load_editor_layout(project_dir: Option<&str>) -> EditorLayoutConfig {
                 }
                 cfg.version = 4;
             }
+            if cfg.version < 5 {
+                let remove_ar = |ws: &mut crate::ui::dock::WorkspaceLayout| {
+                    ws.root.remove_panel(crate::ui::dock::PanelId::AssetRegistry);
+                    for edge in [
+                        &mut ws.sidebars.left,
+                        &mut ws.sidebars.right,
+                        &mut ws.sidebars.bottom,
+                    ] {
+                        edge.remove_panel(crate::ui::dock::PanelId::AssetRegistry);
+                        if edge.panels.is_empty() && edge.dock.is_none() {
+                            edge.collapsed = true;
+                        }
+                    }
+                };
+                for ws in &mut cfg.workspaces {
+                    remove_ar(ws);
+                }
+                for ws in cfg.stage_layouts.values_mut() {
+                    remove_ar(ws);
+                }
+                cfg.version = 5;
+            }
             cfg
         }
         Err(e) => {

@@ -231,25 +231,19 @@ impl TextInput {
     }
 
     fn prev_char_boundary(&self, idx: usize) -> usize {
-        if idx == 0 {
-            return 0;
-        }
-        let mut p = idx.saturating_sub(1).min(self.value.len());
-        while p > 0 && !self.value.is_char_boundary(p) {
-            p -= 1;
-        }
-        p
+        prev_char_boundary_str(&self.value, idx)
     }
 
     fn next_char_boundary(&self, idx: usize) -> usize {
-        if idx >= self.value.len() {
-            return self.value.len();
-        }
-        let mut p = idx + 1;
-        while p < self.value.len() && !self.value.is_char_boundary(p) {
-            p += 1;
-        }
-        p
+        next_char_boundary_str(&self.value, idx)
+    }
+
+    fn prev_word_boundary(&self, idx: usize) -> usize {
+        prev_word_boundary(&self.value, idx)
+    }
+
+    fn next_word_boundary(&self, idx: usize) -> usize {
+        next_word_boundary(&self.value, idx)
     }
 
     fn move_cursor(&mut self, next: usize, extend: bool) {
@@ -312,6 +306,37 @@ impl TextInput {
                             }
                         }
                     }
+                    return;
+                }
+                "left" => {
+                    let next = self.prev_word_boundary(self.cursor);
+                    self.move_cursor(next, mods.shift);
+                    cx.notify();
+                    return;
+                }
+                "right" => {
+                    let next = self.next_word_boundary(self.cursor);
+                    self.move_cursor(next, mods.shift);
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    if !self.delete_selection() && self.cursor > 0 {
+                        let prev = self.prev_word_boundary(self.cursor);
+                        self.value.replace_range(prev..self.cursor, "");
+                        self.cursor = prev;
+                    }
+                    self.emit_change(window, cx);
+                    cx.notify();
+                    return;
+                }
+                "delete" => {
+                    if !self.delete_selection() && self.cursor < self.value.len() {
+                        let next = self.next_word_boundary(self.cursor);
+                        self.value.replace_range(self.cursor..next, "");
+                    }
+                    self.emit_change(window, cx);
+                    cx.notify();
                     return;
                 }
                 _ => {}
@@ -533,5 +558,143 @@ impl Focusable for TextInput {
 impl gpui::Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_input(window, cx)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordClass {
+    Whitespace,
+    Word,
+    Punct,
+}
+
+fn classify_word_char(ch: char) -> WordClass {
+    if ch.is_whitespace() {
+        WordClass::Whitespace
+    } else if ch.is_alphanumeric() || ch == '_' {
+        WordClass::Word
+    } else {
+        WordClass::Punct
+    }
+}
+
+/// Steps one UTF-8 character boundary backward from `idx` within `s`.
+pub fn prev_char_boundary_str(s: &str, idx: usize) -> usize {
+    if idx == 0 {
+        return 0;
+    }
+    let mut p = idx.saturating_sub(1).min(s.len());
+    while p > 0 && !s.is_char_boundary(p) {
+        p -= 1;
+    }
+    p
+}
+
+/// Steps one UTF-8 character boundary forward from `idx` within `s`.
+pub fn next_char_boundary_str(s: &str, idx: usize) -> usize {
+    if idx >= s.len() {
+        return s.len();
+    }
+    let mut p = idx + 1;
+    while p < s.len() && !s.is_char_boundary(p) {
+        p += 1;
+    }
+    p
+}
+
+/// Computes the previous word boundary strictly before `idx` (matching `code_view.rs` semantics).
+pub fn prev_word_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    if i == 0 {
+        return 0;
+    }
+    // Skip whitespace before cursor.
+    while i > 0 {
+        let prev = prev_char_boundary_str(s, i);
+        let ch = s[prev..i].chars().next().unwrap_or(' ');
+        if !ch.is_whitespace() {
+            break;
+        }
+        i = prev;
+    }
+    if i == 0 {
+        return 0;
+    }
+    let prev = prev_char_boundary_str(s, i);
+    let cls = classify_word_char(s[prev..i].chars().next().unwrap_or(' '));
+    while i > 0 {
+        let p = prev_char_boundary_str(s, i);
+        let ch = s[p..i].chars().next().unwrap_or(' ');
+        if classify_word_char(ch) != cls {
+            break;
+        }
+        i = p;
+    }
+    i
+}
+
+/// Computes the next word boundary strictly after `idx` (matching `code_view.rs` semantics).
+pub fn next_word_boundary(s: &str, idx: usize) -> usize {
+    let len = s.len();
+    let mut i = idx.min(len);
+    while i < len && !s.is_char_boundary(i) {
+        i += 1;
+    }
+    if i >= len {
+        return len;
+    }
+    let next = next_char_boundary_str(s, i);
+    let first_cls = classify_word_char(s[i..next].chars().next().unwrap_or(' '));
+    if first_cls != WordClass::Whitespace {
+        while i < len {
+            let n = next_char_boundary_str(s, i);
+            let ch = s[i..n].chars().next().unwrap_or(' ');
+            if classify_word_char(ch) != first_cls {
+                break;
+            }
+            i = n;
+        }
+    }
+    while i < len {
+        let n = next_char_boundary_str(s, i);
+        let ch = s[i..n].chars().next().unwrap_or(' ');
+        if !ch.is_whitespace() {
+            break;
+        }
+        i = n;
+    }
+    i
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_boundaries_handle_spaces_paths_and_utf8() {
+        let s = "hello world_two/foo.cs";
+        assert_eq!(next_word_boundary(s, 0), 6); // after "hello "
+        assert_eq!(next_word_boundary(s, 6), 15); // after "world_two"
+        assert_eq!(next_word_boundary(s, 15), 16); // after "/"
+        assert_eq!(next_word_boundary(s, 16), 19); // after "foo"
+        assert_eq!(next_word_boundary(s, 19), 20); // after "."
+        assert_eq!(next_word_boundary(s, 20), s.len());
+
+        assert_eq!(prev_word_boundary(s, s.len()), 20); // start of "cs"
+        assert_eq!(prev_word_boundary(s, 20), 19); // start of "."
+        assert_eq!(prev_word_boundary(s, 19), 16); // start of "foo"
+        assert_eq!(prev_word_boundary(s, 16), 15); // start of "/"
+        assert_eq!(prev_word_boundary(s, 15), 6); // start of "world_two"
+        assert_eq!(prev_word_boundary(s, 6), 0); // start of "hello"
+
+        let u = "café bar";
+        let end = u.len();
+        assert_eq!(prev_word_boundary(u, end), 6);
+        assert_eq!(prev_word_boundary(u, 6), 0);
+        assert_eq!(next_word_boundary(u, 0), 6);
+        assert_eq!(next_word_boundary(u, 6), end);
     }
 }

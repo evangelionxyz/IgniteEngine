@@ -481,7 +481,7 @@ pub fn render_menu_bar_overlay(
         .border_b_1()
         .border_color(c(BORDER_SUBTLE))
         .font_family(FONT_UI)
-        // Left: App badge + top-level menus
+        // Left: top-level menus
         .child(
             div()
                 .flex()
@@ -489,26 +489,6 @@ pub fn render_menu_bar_overlay(
                 .items_center()
                 .gap_1()
                 .flex_shrink_0()
-                .child(
-                    div()
-                        .id("titlebar-brand")
-                        .mr_1()
-                        .px_1p5()
-                        .h(px(20.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(c_alpha(STATUS_WARNING, 0x22))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .window_control_area(WindowControlArea::Drag)
-                        .child(
-                            div()
-                                .text_size(font_xs())
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(c(TEXT))
-                                .child("IGNITE"),
-                        ),
-                )
                 .children(TopMenu::ALL.into_iter().map(|menu| {
                     let is_open = menu_is_open && current_top == Some(menu);
                     let idx = menu.index();
@@ -884,7 +864,7 @@ pub fn render_menu_bar_overlay(
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(c(0xC42B1CFF)))
+                                .hover(|s| s.bg(c(0xFFC42B1C)))
                                 .on_click(move |_, window, cx| {
                                     disp_close(MenuCommand::Exit, window, cx);
                                 })

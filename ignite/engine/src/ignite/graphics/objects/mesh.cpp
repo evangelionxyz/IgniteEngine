@@ -545,7 +545,7 @@ namespace ignite
                     createInfo.mipLevels = 4;
 
                     Ref<Texture> texture = Texture::Create(texturePath, createInfo, nullptr);
-                    if (!texture)
+                    if (!texture || texture->GetWidth() == 0 || texture->GetHeight() == 0)
                     {
                         continue;
                     }
@@ -3751,9 +3751,10 @@ namespace ignite
             }
         }
 
+        const glm::mat4 nodeGlobal = outScene.nodes[nodeIndex].global;
         for (int i = 0; i < node->GetChildCount(); ++i)
         {
-            BuildNode(node->GetChild(i), fbxScene, outScene, materialLoader, jointLoader, sourceDir, meshStem, nodeIndex, meshNode.global, scaleFactor, importSkinningData, options);
+            BuildNode(node->GetChild(i), fbxScene, outScene, materialLoader, jointLoader, sourceDir, meshStem, nodeIndex, nodeGlobal, scaleFactor, importSkinningData, options);
         }
     }
 

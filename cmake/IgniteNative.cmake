@@ -38,12 +38,12 @@ function(ignite_link_external_dependencies target)
         endif()
         if(IGNITE_FBX_SDK_ROOT)
             target_link_libraries(${target} PRIVATE
-                "$<${IGNITE_CONFIG_IS_DEBUG}:${IGNITE_FBX_SDK_ROOT}/lib/x64/debug/libfbxsdk-md.lib>"
-                "$<${IGNITE_CONFIG_IS_DEBUG}:${IGNITE_FBX_SDK_ROOT}/lib/x64/debug/libxml2.lib>"
-                "$<${IGNITE_CONFIG_IS_DEBUG}:${IGNITE_FBX_SDK_ROOT}/lib/x64/debug/alembic.lib>"
-                "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:${IGNITE_FBX_SDK_ROOT}/lib/x64/release/libfbxsdk-md.lib>"
-                "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:${IGNITE_FBX_SDK_ROOT}/lib/x64/release/libxml2.lib>"
-                "$<$<NOT:${IGNITE_CONFIG_IS_DEBUG}>:${IGNITE_FBX_SDK_ROOT}/lib/x64/release/alembic.lib>"
+                "$<${IGNITE_USE_DEBUG_CRT}:${IGNITE_FBX_SDK_ROOT}/lib/x64/debug/libfbxsdk-md.lib>"
+                "$<${IGNITE_USE_DEBUG_CRT}:${IGNITE_FBX_SDK_ROOT}/lib/x64/debug/libxml2.lib>"
+                "$<${IGNITE_USE_DEBUG_CRT}:${IGNITE_FBX_SDK_ROOT}/lib/x64/debug/alembic.lib>"
+                "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:${IGNITE_FBX_SDK_ROOT}/lib/x64/release/libfbxsdk-md.lib>"
+                "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:${IGNITE_FBX_SDK_ROOT}/lib/x64/release/libxml2.lib>"
+                "$<$<NOT:${IGNITE_USE_DEBUG_CRT}>:${IGNITE_FBX_SDK_ROOT}/lib/x64/release/alembic.lib>"
             )
         endif()
     elseif(UNIX)
@@ -89,7 +89,7 @@ function(ignite_stage_config_runtime_file target debug_file release_file)
     if(EXISTS "${debug_file}" AND EXISTS "${release_file}")
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "$<IF:${IGNITE_CONFIG_IS_DEBUG},${debug_file},${release_file}>"
+                "$<IF:${IGNITE_USE_DEBUG_CRT},${debug_file},${release_file}>"
                 "$<TARGET_FILE_DIR:${target}>"
             VERBATIM
         )
@@ -174,7 +174,7 @@ target_precompile_headers(Ignite.Engine PRIVATE "${_engine_root}/src/ignite_pch.
 target_link_libraries(Ignite.Engine PRIVATE
     Ignite.Server Ignite.Physics Ignite.Core IMGUI BOX2D STB JOLT SPDLOG TINYGLTF
     NRI ZLIB Lua yaml-cpp msdf-atlas-gen msdfgen freetype tracy MochiSharp.Native
-    UmbraShaderCompiler IgniteRmlUi meshoptimizer FastNoise
+    UmbraShaderCompiler IgniteRmlUi meshoptimizer FastNoise Effekseer
 )
 ignite_configure_native_target(Ignite.Engine)
 ignite_link_external_dependencies(Ignite.Engine)
@@ -220,13 +220,13 @@ function(ignite_add_application target project_root)
         set(_gns_root "${IGNITE_THIRDPARTY_ROOT}/Ignite-Server/ThirdParty/GameNetworkingSockets/lib/Windows")
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "$<IF:${IGNITE_CONFIG_IS_DEBUG},${_gns_root}/Debug/GameNetworkingSockets.dll,${_gns_root}/Release/GameNetworkingSockets.dll>"
+                "$<IF:${IGNITE_USE_DEBUG_CRT},${_gns_root}/Debug/GameNetworkingSockets.dll,${_gns_root}/Release/GameNetworkingSockets.dll>"
                 "$<TARGET_FILE_DIR:${target}>"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "$<IF:${IGNITE_CONFIG_IS_DEBUG},${_gns_root}/Debug/libcrypto-3-x64.dll,${_gns_root}/Release/libcrypto-3-x64.dll>"
+                "$<IF:${IGNITE_USE_DEBUG_CRT},${_gns_root}/Debug/libcrypto-3-x64.dll,${_gns_root}/Release/libcrypto-3-x64.dll>"
                 "$<TARGET_FILE_DIR:${target}>"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "$<IF:${IGNITE_CONFIG_IS_DEBUG},${_gns_root}/Debug/libprotobufd.dll,${_gns_root}/Release/libprotobuf.dll>"
+                "$<IF:${IGNITE_USE_DEBUG_CRT},${_gns_root}/Debug/libprotobufd.dll,${_gns_root}/Release/libprotobuf.dll>"
                 "$<TARGET_FILE_DIR:${target}>"
             VERBATIM
         )
@@ -282,13 +282,13 @@ if(IGNITE_BUILD_NETWORK)
         set(_network_gns_root "${IGNITE_THIRDPARTY_ROOT}/Ignite-Server/ThirdParty/GameNetworkingSockets/lib/Windows")
         add_custom_command(TARGET Ignite.Network POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "$<IF:${IGNITE_CONFIG_IS_DEBUG},${_network_gns_root}/Debug/GameNetworkingSockets.dll,${_network_gns_root}/Release/GameNetworkingSockets.dll>"
+                "$<IF:${IGNITE_USE_DEBUG_CRT},${_network_gns_root}/Debug/GameNetworkingSockets.dll,${_network_gns_root}/Release/GameNetworkingSockets.dll>"
                 "$<TARGET_FILE_DIR:Ignite.Network>"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "$<IF:${IGNITE_CONFIG_IS_DEBUG},${_network_gns_root}/Debug/libcrypto-3-x64.dll,${_network_gns_root}/Release/libcrypto-3-x64.dll>"
+                "$<IF:${IGNITE_USE_DEBUG_CRT},${_network_gns_root}/Debug/libcrypto-3-x64.dll,${_network_gns_root}/Release/libcrypto-3-x64.dll>"
                 "$<TARGET_FILE_DIR:Ignite.Network>"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "$<IF:${IGNITE_CONFIG_IS_DEBUG},${_network_gns_root}/Debug/libprotobufd.dll,${_network_gns_root}/Release/libprotobuf.dll>"
+                "$<IF:${IGNITE_USE_DEBUG_CRT},${_network_gns_root}/Debug/libprotobufd.dll,${_network_gns_root}/Release/libprotobuf.dll>"
                 "$<TARGET_FILE_DIR:Ignite.Network>"
             VERBATIM
         )
@@ -316,13 +316,13 @@ if(IGNITE_BUILD_TESTS)
         set(_test_gns_root "${IGNITE_THIRDPARTY_ROOT}/Ignite-Server/ThirdParty/GameNetworkingSockets/lib/Windows")
         add_custom_command(TARGET Ignite.Test POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "$<IF:${IGNITE_CONFIG_IS_DEBUG},${_test_gns_root}/Debug/GameNetworkingSockets.dll,${_test_gns_root}/Release/GameNetworkingSockets.dll>"
+                "$<IF:${IGNITE_USE_DEBUG_CRT},${_test_gns_root}/Debug/GameNetworkingSockets.dll,${_test_gns_root}/Release/GameNetworkingSockets.dll>"
                 "$<TARGET_FILE_DIR:Ignite.Test>"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "$<IF:${IGNITE_CONFIG_IS_DEBUG},${_test_gns_root}/Debug/libcrypto-3-x64.dll,${_test_gns_root}/Release/libcrypto-3-x64.dll>"
+                "$<IF:${IGNITE_USE_DEBUG_CRT},${_test_gns_root}/Debug/libcrypto-3-x64.dll,${_test_gns_root}/Release/libcrypto-3-x64.dll>"
                 "$<TARGET_FILE_DIR:Ignite.Test>"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "$<IF:${IGNITE_CONFIG_IS_DEBUG},${_test_gns_root}/Debug/libprotobufd.dll,${_test_gns_root}/Release/libprotobuf.dll>"
+                "$<IF:${IGNITE_USE_DEBUG_CRT},${_test_gns_root}/Debug/libprotobufd.dll,${_test_gns_root}/Release/libprotobuf.dll>"
                 "$<TARGET_FILE_DIR:Ignite.Test>"
             VERBATIM
         )

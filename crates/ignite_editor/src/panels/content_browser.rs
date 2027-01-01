@@ -40,7 +40,7 @@ use crate::ui::text_input::TextInput;
 use crate::ui::theme::{
     ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_FOLDER, ACCENT_MATERIAL, ACCENT_PREFAB,
     ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, ACCENT_SKELETAL_MESH, ACCENT_SKELETON, ACCENT_SOURCE_MESH,
-    ACCENT_STATIC_MESH, ACCENT_UNKONW_FILES, ACCENT_WIDGET, BORDER_STRONG, BORDER_SUBTLE, BTN_BG,
+    ACCENT_STATIC_MESH, ACCENT_UNKNOWN_FILES, ACCENT_WIDGET, BORDER_STRONG, BORDER_SUBTLE, BTN_BG,
     FONT_UI, PANEL_BG, PRIMARY_BG, PRIMARY_FG, RADIUS_MD, RADIUS_SM, RADIUS_XS,
     STATUS_WARNING, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
 };
@@ -58,6 +58,8 @@ pub enum AssetFilterCategory {
     LuaScripts,
     Animations,
     Prefabs,
+    Input,
+    Vfx,
     Audio,
     Widgets,
     Terrain,
@@ -66,7 +68,7 @@ pub enum AssetFilterCategory {
 
 impl AssetFilterCategory {
     /// Ordered list of all filter categories.
-    pub const ALL: [AssetFilterCategory; 12] = [
+    pub const ALL: [AssetFilterCategory; 14] = [
         AssetFilterCategory::Scenes,
         AssetFilterCategory::Materials,
         AssetFilterCategory::Meshes,
@@ -75,6 +77,8 @@ impl AssetFilterCategory {
         AssetFilterCategory::LuaScripts,
         AssetFilterCategory::Animations,
         AssetFilterCategory::Prefabs,
+        AssetFilterCategory::Input,
+        AssetFilterCategory::Vfx,
         AssetFilterCategory::Audio,
         AssetFilterCategory::Widgets,
         AssetFilterCategory::Terrain,
@@ -92,6 +96,8 @@ impl AssetFilterCategory {
             AssetFilterCategory::LuaScripts => "Lua Scripts",
             AssetFilterCategory::Animations => "Animations",
             AssetFilterCategory::Prefabs => "Prefabs",
+            AssetFilterCategory::Input => "Input",
+            AssetFilterCategory::Vfx => "VFX",
             AssetFilterCategory::Audio => "Audio",
             AssetFilterCategory::Widgets => "UI Widgets",
             AssetFilterCategory::Terrain => "Terrain",
@@ -110,6 +116,8 @@ impl AssetFilterCategory {
             AssetFilterCategory::LuaScripts => ACCENT_SCRIPT_LUA,
             AssetFilterCategory::Animations => ACCENT_ANIMATION,
             AssetFilterCategory::Prefabs => ACCENT_PREFAB,
+            AssetFilterCategory::Input => crate::ui::theme::ACCENT_CAMERA,
+            AssetFilterCategory::Vfx => STATUS_WARNING,
             AssetFilterCategory::Audio => ACCENT_AUDIO,
             AssetFilterCategory::Widgets => ACCENT_WIDGET,
             AssetFilterCategory::Terrain => crate::ui::theme::ACCENT_ENVIRONMENT,
@@ -136,21 +144,23 @@ impl AssetFilterCategory {
                 matches!(ext.as_str(), "mesh" | "skmesh")
             }
             AssetFilterCategory::Textures => {
-                matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr")
+                matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr" | "dds")
             }
             AssetFilterCategory::CSharpScripts => ext == "cs",
             AssetFilterCategory::LuaScripts => ext == "lua",
             AssetFilterCategory::Animations => matches!(
                 ext.as_str(),
-                "ixanim" | "ixanimctrl" | "ixblend" | "ixmontage" | "ixskel" | "ixloco"
+                "ixanim" | "ixanimctrl" | "ac" | "ac2d" | "anim2d" | "bsp" | "mtg" | "ixblend" | "ixmontage" | "ixskel" | "ixloco" | "ixsp"
             ),
             AssetFilterCategory::Prefabs => ext == "ixprefab",
-            AssetFilterCategory::Audio => matches!(ext.as_str(), "wav" | "ogg" | "mp3"),
+            AssetFilterCategory::Input => matches!(ext.as_str(), "ixinputaction" | "ixinputctx" | "ixinput"),
+            AssetFilterCategory::Vfx => matches!(ext.as_str(), "efk" | "efkefc" | "ixvfx"),
+            AssetFilterCategory::Audio => matches!(ext.as_str(), "wav" | "ogg" | "mp3" | "ixcue" | "ixmixer" | "ixsurface"),
             AssetFilterCategory::Widgets => matches!(
                 ext.as_str(),
                 "ixwdgt" | "wdgt" | "rml" | "rcss" | "html" | "htm" | "css"
             ),
-            AssetFilterCategory::Terrain => matches!(ext.as_str(), "ixterrain" | "terrain"),
+            AssetFilterCategory::Terrain => matches!(ext.as_str(), "ixterrain" | "terrain" | "ter"),
             AssetFilterCategory::Folders => false,
         }
     }
@@ -2768,12 +2778,25 @@ fn asset_visuals(path: &Path, is_dir: bool) -> (&'static str, Icon, u32) {
         .unwrap_or_default();
     match ext.as_str() {
         "ixscene" => ("SCN", Icon::Globe, ACCENT_PREFAB),
+        "ixworld" => ("WLD", Icon::Globe, crate::ui::theme::ACCENT_ENVIRONMENT),
         "ixmat" | "ixmat2d" => ("MAT", Icon::Sparkles, ACCENT_MATERIAL),
         "skmesh" => ("SK MSH", Icon::Box, ACCENT_SKELETAL_MESH),
         "mesh" => ("S MSH", Icon::Box, ACCENT_STATIC_MESH),
         "ixskel" => ("SKEL", Icon::LayoutGrid, ACCENT_SKELETON),
         "ixprefab" => ("PFB", Icon::Package, ACCENT_PREFAB),
-        "ixanim" | "ixanimctrl" => ("ANM", Icon::Activity, ACCENT_ANIMATION),
+        "ixanim" | "ixanimctrl" | "ac" | "ac2d" | "anim2d" => ("ANM", Icon::Activity, ACCENT_ANIMATION),
+        "bsp" | "ixblend" => ("BLS", Icon::SlidersHorizontal, ACCENT_ANIMATION),
+        "mtg" | "ixmontage" => ("MTG", Icon::Film, ACCENT_ANIMATION),
+        "ixloco" => ("LOC", Icon::Move, ACCENT_ANIMATION),
+        "ixsp" => ("SPR", Icon::Grid2x2, ACCENT_WIDGET),
+        "ixso" => ("SO", Icon::Package, ACCENT_SCRIPT_CS),
+        "ixterrain" | "terrain" | "ter" => ("TER", Icon::Map, crate::ui::theme::ACCENT_ENVIRONMENT),
+        "ixinputaction" => ("INP", Icon::SlidersHorizontal, crate::ui::theme::ACCENT_CAMERA),
+        "ixinputctx" | "ixinput" => ("IMC", Icon::SlidersHorizontal, crate::ui::theme::ACCENT_CAMERA),
+        "efk" | "efkefc" | "ixvfx" => ("VFX", Icon::Flame, STATUS_WARNING),
+        "ixcue" => ("CUE", Icon::Volume2, ACCENT_AUDIO),
+        "ixmixer" => ("MIX", Icon::SlidersHorizontal, ACCENT_AUDIO),
+        "ixsurface" => ("SRF", Icon::Volume2, ACCENT_AUDIO),
         "ixwdgt" | "wdgt" => ("WGT", Icon::LayoutGrid, ACCENT_WIDGET),
         "rml" => ("RML", Icon::FileCode, ACCENT_WIDGET),
         "html" | "htm" => ("HTML", Icon::FileCode, ACCENT_WIDGET),
@@ -2782,9 +2805,9 @@ fn asset_visuals(path: &Path, is_dir: bool) -> (&'static str, Icon, u32) {
         "lua" => ("LUA", Icon::Code, ACCENT_SCRIPT_LUA),
         "cs" => ("CS", Icon::Code, ACCENT_SCRIPT_CS),
         "fbx" | "gltf" | "glb" | "obj" => ("MDL", Icon::Box, ACCENT_SOURCE_MESH),
-        "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr" => ("TEX", Icon::Image, ACCENT_MATERIAL),
+        "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr" | "dds" => ("TEX", Icon::Image, ACCENT_MATERIAL),
         "wav" | "ogg" | "mp3" => ("AUD", Icon::Volume2, ACCENT_AUDIO),
-        _ => ("DAT", Icon::File, ACCENT_UNKONW_FILES),
+        _ => ("DAT", Icon::File, ACCENT_UNKNOWN_FILES),
     }
 }
 
@@ -2934,6 +2957,28 @@ fn build_asset_create_menu(
             ],
         )
         .with_icon(Icon::Activity, None),
+        MenuItem::submenu(
+            "Input",
+            vec![
+                make_create("Input Action", "InputAction", Icon::SlidersHorizontal),
+                make_create(
+                    "Input Mapping Context",
+                    "InputMappingContext",
+                    Icon::SlidersHorizontal,
+                ),
+            ],
+        )
+        .with_icon(Icon::SlidersHorizontal, None),
+        MenuItem::submenu(
+            "Audio",
+            vec![
+                make_create("Sound Cue", "SoundCue", Icon::Volume2),
+                make_create("Audio Mixer", "AudioMixer", Icon::SlidersHorizontal),
+                make_create("Surface Audio Table", "SurfaceAudioTable", Icon::Volume2),
+            ],
+        )
+        .with_icon(Icon::Volume2, None),
+        make_create("VFX Effect", "VfxEffect", Icon::Flame),
         make_create("Terrain Data", "Terrain", Icon::Map),
         MenuItem::Separator,
         make_create("Lua Script", "LuaScript", Icon::Code),

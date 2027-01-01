@@ -1071,6 +1071,14 @@ namespace ignite
         return s_AppInstance && s_AppInstance->m_RenderThreadRunning.load();
     }
 
+    bool Application::IsOnRenderThread()
+    {
+        if (!IsRenderThreadRunning())
+            return false;
+        const std::thread *renderThread = s_AppInstance ? s_AppInstance->GetRenderThread() : nullptr;
+        return renderThread && std::this_thread::get_id() == renderThread->get_id();
+    }
+
     std::thread::id Application::GetMainThreadId()
     {
         return s_AppInstance ? s_AppInstance->m_MainThreadId : std::thread::id{};

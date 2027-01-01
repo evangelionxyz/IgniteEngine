@@ -24,7 +24,7 @@ use crate::ui::popover::{
 use crate::ui::theme::{
     ACCENT_ANIMATION, ACCENT_AUDIO, ACCENT_ENVIRONMENT, ACCENT_MATERIAL, ACCENT_PREFAB,
     ACCENT_SCRIPT_CS, ACCENT_SCRIPT_LUA, ACCENT_SKELETAL_MESH, ACCENT_SKELETON, ACCENT_STATIC_MESH,
-    ACCENT_UNKONW_FILES, ACCENT_WIDGET, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_HOVER, PANEL_BG,
+    ACCENT_UNKNOWN_FILES, ACCENT_WIDGET, BORDER, BORDER_STRONG, BORDER_SUBTLE, BTN_HOVER, PANEL_BG,
     PRIMARY_BG, RADIUS_SM, SURFACE, TEXT, TEXT_MUTED, TEXT_SECONDARY, c, c_alpha, font_xs,
 };
 use crate::ui::tooltip::TooltipExt;
@@ -38,6 +38,12 @@ pub fn asset_type_visual(asset_type: &str) -> (Icon, u32, &'static str) {
         "Skeleton" => (Icon::LayoutGrid, ACCENT_SKELETON, "Skeleton"),
         "Texture" | "Texture2D" | "TextureCube" => (Icon::Image, ACCENT_MATERIAL, "Texture"),
         "Audio" | "Sound" => (Icon::Volume2, ACCENT_AUDIO, "Audio"),
+        "SoundCue" => (Icon::Volume2, ACCENT_AUDIO, "Sound Cue"),
+        "AudioMixer" => (Icon::SlidersHorizontal, ACCENT_AUDIO, "Audio Mixer"),
+        "SurfaceAudioTable" => (Icon::Volume2, ACCENT_AUDIO, "Surface Audio"),
+        "InputAction" => (Icon::SlidersHorizontal, crate::ui::theme::ACCENT_CAMERA, "Input Action"),
+        "InputMappingContext" => (Icon::SlidersHorizontal, crate::ui::theme::ACCENT_CAMERA, "Input Context"),
+        "VfxEffect" => (Icon::Flame, crate::ui::theme::STATUS_WARNING, "VFX Effect"),
         "Prefab" => (Icon::Package, ACCENT_PREFAB, "Prefab"),
         "Scene" => (Icon::Globe, ACCENT_PREFAB, "Scene"),
         "LuaScript" => (Icon::Code, ACCENT_SCRIPT_LUA, "Lua Script"),
@@ -49,13 +55,13 @@ pub fn asset_type_visual(asset_type: &str) -> (Icon, u32, &'static str) {
         | "Animation2D"
         | "AnimatorController2D"
         | "LocomotionController" => (Icon::Film, ACCENT_ANIMATION, "Animation"),
-        "Font" => (Icon::File, ACCENT_UNKONW_FILES, "Font"),
+        "Font" => (Icon::File, ACCENT_UNKNOWN_FILES, "Font"),
         "Terrain" => (Icon::Map, ACCENT_ENVIRONMENT, "Terrain"),
         "Widget" => (Icon::LayoutGrid, ACCENT_WIDGET, "UI Widget"),
         "ParticleSystem" => (Icon::Flame, crate::ui::theme::STATUS_WARNING, "Particle System"),
         "BehaviorTree" => (Icon::Activity, ACCENT_ENVIRONMENT, "Behavior Tree"),
         "Project" => (Icon::Box, PRIMARY_BG, "Project"),
-        _ => (Icon::File, ACCENT_UNKONW_FILES, "Asset"),
+        _ => (Icon::File, ACCENT_UNKNOWN_FILES, "Asset"),
     }
 }
 

@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 #include <cinttypes>
 #include <fstream>
@@ -171,13 +172,17 @@ namespace ignite
 
         static bool HasRemainingBytes(std::ifstream &stream, size_t neededBytes)
         {
-            std::streampos current = stream.tellg();
+            const std::streampos current = stream.tellg();
+            if (current == std::streampos(-1))
+                return false;
             stream.seekg(0, std::ios::end);
-            
-            std::streampos end = stream.tellg();
+            const std::streampos end = stream.tellg();
             stream.seekg(current);
+            if (end == std::streampos(-1) || end < current)
+                return false;
 
-            return (end - current) >= static_cast<std::streamoff>(neededBytes);
+            const uint64_t remaining = static_cast<uint64_t>(end - current);
+            return remaining >= static_cast<uint64_t>(neededBytes);
         }
 
         static bool SerializeTextureToPNG(const Ref<Texture> &texture, const std::filesystem::path &filepath)
@@ -518,13 +523,22 @@ namespace ignite
             return true;
         }
 
-        static bool DecompressBytesZlib(const void *src, size_t srcSize, size_t expectedSize, std::vector<std::byte> &outUncompressed)
+        static constexpr size_t kMaxDecompressedBytes = 256ull * 1024ull * 1024ull;
+        static constexpr size_t kMaxCompressedTileBytes = 64ull * 1024ull * 1024ull;
+
+        static bool DecompressBytesZlib(const void *src, size_t srcSize, size_t expectedSize, std::vector<std::byte> &outUncompressed, size_t maxAllowedSize = kMaxDecompressedBytes)
         {
             outUncompressed.clear();
             if (expectedSize == 0)
                 return true;
             if (!src || srcSize == 0)
                 return false;
+            if (expectedSize > maxAllowedSize
+                || expectedSize > static_cast<size_t>(std::numeric_limits<uLongf>::max())
+                || srcSize > static_cast<size_t>(std::numeric_limits<uLong>::max()))
+            {
+                return false;
+            }
 
             outUncompressed.resize(expectedSize);
             uLongf destLen = static_cast<uLongf>(expectedSize);
@@ -848,7 +862,11 @@ namespace ignite
             if (!ReadRaw(inFile, &entry))
                 return false;
 
+            if (entry.compressedBytes == 0 || entry.compressedBytes > kMaxCompressedTileBytes)
+                return false;
             inFile.seekg(static_cast<std::streamoff>(entry.fileOffset), std::ios::beg);
+            if (inFile.fail() || !HasRemainingBytes(inFile, entry.compressedBytes))
+                return false;
             std::vector<std::byte> compBuf(entry.compressedBytes);
             if (!ReadRaw(inFile, compBuf.data(), entry.compressedBytes))
                 return false;
@@ -858,9 +876,13 @@ namespace ignite
                 return false;
 
             const std::byte *ptr = rawBuf.data();
+            auto remainingMem = [&]() -> size_t
+            {
+                return rawBuf.size() - static_cast<size_t>(ptr - rawBuf.data());
+            };
             auto readMem = [&](void *dst, size_t sz) -> bool
             {
-                if (static_cast<size_t>(ptr - rawBuf.data()) + sz > rawBuf.size())
+                if (sz > remainingMem())
                     return false;
                 std::memcpy(dst, ptr, sz);
                 ptr += sz;
@@ -871,6 +893,13 @@ namespace ignite
             if (!readMem(&w, sizeof(w)) || !readMem(&h, sizeof(h)) || !readMem(&sparseCount, sizeof(sparseCount)))
                 return false;
 
+            // Each tile cell requires uint16_t height (2B) + splat0/1 (8B) + foliageMask (1B) = 11 bytes.
+            constexpr size_t kBytesPerTileCell = sizeof(uint16_t) + 8u + 1u;
+            const uint64_t cellCount64 = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+            if (cellCount64 > remainingMem() / kBytesPerTileCell)
+                return false;
+            const size_t cellCount = static_cast<size_t>(cellCount64);
+
             outTile.tileX = tileX;
             outTile.tileZ = tileZ;
             outTile.width = w;
@@ -878,7 +907,6 @@ namespace ignite
             outTile.minH = entry.minH;
             outTile.maxH = entry.maxH;
 
-            const size_t cellCount = static_cast<size_t>(w) * h;
             outTile.heightsQ16.resize(cellCount);
             if (!readMem(outTile.heightsQ16.data(), cellCount * sizeof(uint16_t)))
                 return false;
@@ -902,8 +930,10 @@ namespace ignite
 
             if (sparseCount > 0)
             {
+                if (sparseCount > remainingMem() / sizeof(FoliageSparseInstance))
+                    return false;
                 outTile.sparseInstances.resize(sparseCount);
-                if (!readMem(outTile.sparseInstances.data(), sparseCount * sizeof(FoliageSparseInstance)))
+                if (!readMem(outTile.sparseInstances.data(), static_cast<size_t>(sparseCount) * sizeof(FoliageSparseInstance)))
                     return false;
             }
 
@@ -1066,8 +1096,12 @@ namespace ignite
                 for (uint32_t tx = 0; tx < tilesX; ++tx)
                 {
                     const auto &entry = directory[static_cast<size_t>(tz) * tilesX + tx];
+                    if (entry.compressedBytes == 0 || entry.compressedBytes > kMaxCompressedTileBytes)
+                        return nullptr;
                     maxTileEndOffset = std::max(maxTileEndOffset, entry.fileOffset + static_cast<uint64_t>(entry.compressedBytes));
                     inFile.seekg(static_cast<std::streamoff>(entry.fileOffset), std::ios::beg);
+                    if (inFile.fail() || !HasRemainingBytes(inFile, entry.compressedBytes))
+                        return nullptr;
                     std::vector<std::byte> compBuf(entry.compressedBytes);
                     if (!ReadRaw(inFile, compBuf.data(), entry.compressedBytes))
                         return nullptr;
@@ -1077,9 +1111,13 @@ namespace ignite
                         return nullptr;
 
                     const std::byte *ptr = rawBuf.data();
+                    auto remainingMem = [&]() -> size_t
+                    {
+                        return rawBuf.size() - static_cast<size_t>(ptr - rawBuf.data());
+                    };
                     auto readMem = [&](void *dst, size_t sz) -> bool
                     {
-                        if (static_cast<size_t>(ptr - rawBuf.data()) + sz > rawBuf.size())
+                        if (sz > remainingMem())
                             return false;
                         std::memcpy(dst, ptr, sz);
                         ptr += sz;
@@ -1129,9 +1167,11 @@ namespace ignite
 
                     if (sparseCount > 0)
                     {
+                        if (sparseCount > remainingMem() / sizeof(FoliageSparseInstance))
+                            return nullptr;
                         const size_t oldSz = terrain->sparseFoliage.size();
                         terrain->sparseFoliage.resize(oldSz + sparseCount);
-                        if (!readMem(terrain->sparseFoliage.data() + oldSz, sparseCount * sizeof(FoliageSparseInstance)))
+                        if (!readMem(terrain->sparseFoliage.data() + oldSz, static_cast<size_t>(sparseCount) * sizeof(FoliageSparseInstance)))
                             return nullptr;
                     }
                 }

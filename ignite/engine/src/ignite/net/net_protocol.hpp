@@ -364,7 +364,8 @@ namespace ignite::netproto
                 && r.ReadRaw(movementSpeed) && r.ReadRaw(grounded)))
                 return false;
 
-            if (!std::isfinite(movementSpeed) || movementSpeed < 0.0f || grounded > 1)
+            if (!std::isfinite(scale.x) || !std::isfinite(scale.y) || !std::isfinite(scale.z)
+                || !std::isfinite(movementSpeed) || movementSpeed < 0.0f || grounded > 1)
                 return false;
 
             position = { DequantizePos(x), DequantizePos(y), DequantizePos(z) };

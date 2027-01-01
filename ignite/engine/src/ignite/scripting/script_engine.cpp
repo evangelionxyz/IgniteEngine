@@ -3,6 +3,7 @@
 #include "ignite_pch.hpp"
 
 #include "script_engine.hpp"
+#include "csharp_script.hpp"
 #include "glue/component_script_glue.hpp"
 #include "script_class.hpp"
 #include "script_host.hpp"
@@ -622,6 +623,101 @@ namespace ignite
         if (scriptEngineData)
             return scriptEngineData->entityClasses.contains(fullClassName);
         return false;
+    }
+
+    std::string ScriptEngine::ResolveClassNameFromScriptAsset(AssetHandle scriptHandle)
+    {
+        if (scriptHandle == AssetHandle(0))
+            return {};
+
+        AssetManager *am = AssetManager::GetInstance();
+        Ref<Project> proj = Project::GetActive();
+        if (!am || !proj)
+            return {};
+
+        const AssetMetaData &meta = am->GetMetaData(scriptHandle);
+        if (meta.filepath.empty())
+            return {};
+
+        const std::filesystem::path fullPath = proj->GetProjectFilepath(meta.filepath);
+        std::string source;
+        if (std::ifstream ifs(fullPath, std::ios::binary); ifs.is_open())
+        {
+            std::stringstream buf;
+            buf << ifs.rdbuf();
+            source = buf.str();
+        }
+        else if (Ref<Asset> cachedAsset = am->TryGetAsset(scriptHandle))
+        {
+            if (auto cached = cachedAsset->As<CSharpScript>())
+                source = cached->GetSource();
+        }
+
+        const std::string stem = meta.filepath.stem().string();
+        std::string parsed = CSharpScript::ExtractClassNameFromSource(source, stem);
+
+        if (scriptEngineData)
+        {
+            if (!parsed.empty() && scriptEngineData->entityClasses.contains(parsed))
+                return parsed;
+            if (!parsed.empty())
+            {
+                const std::string dotSuffix = "." + parsed;
+                for (const auto &[fn, _] : scriptEngineData->entityClasses)
+                {
+                    if (fn.size() >= dotSuffix.size() && fn.compare(fn.size() - dotSuffix.size(), dotSuffix.size(), dotSuffix) == 0)
+                        return fn;
+                }
+            }
+            const std::string stemSuffix = "." + stem;
+            for (const auto &[fn, _] : scriptEngineData->entityClasses)
+            {
+                if (fn == stem || (fn.size() >= stemSuffix.size() && fn.compare(fn.size() - stemSuffix.size(), stemSuffix.size(), stemSuffix) == 0))
+                    return fn;
+            }
+        }
+        return parsed;
+    }
+
+    AssetHandle ScriptEngine::FindScriptAssetHandleForClass(const std::string &className)
+    {
+        if (className.empty() || className == "EMPTY")
+            return AssetHandle(0);
+
+        AssetManager *am = AssetManager::GetInstance();
+        Ref<Project> proj = Project::GetActive();
+        if (!am || !proj)
+            return AssetHandle(0);
+
+        const size_t lastDot = className.rfind('.');
+        const std::string shortName = (lastDot != std::string::npos) ? className.substr(lastDot + 1) : className;
+        AssetHandle stemFallback(0);
+
+        const AssetRegistrySnapshotData snap = am->GetAssetRegistrySnapshot();
+        for (const auto &entry : snap.entries)
+        {
+            if (entry.type != AssetType::CSharpScript || entry.filepath.empty())
+                continue;
+
+            const std::filesystem::path relPath(entry.filepath);
+            const std::filesystem::path fullPath = proj->GetProjectFilepath(relPath);
+            const std::string stem = relPath.stem().string();
+            if (std::ifstream ifs(fullPath, std::ios::binary); ifs.is_open())
+            {
+                std::stringstream buf;
+                buf << ifs.rdbuf();
+                const std::string parsed = CSharpScript::ExtractClassNameFromSource(buf.str(), stem);
+                if (parsed == className)
+                    return entry.handle;
+                const size_t pd = parsed.rfind('.');
+                const std::string parsedShort = (pd != std::string::npos) ? parsed.substr(pd + 1) : parsed;
+                if (parsedShort == shortName && stemFallback == AssetHandle(0))
+                    stemFallback = entry.handle;
+            }
+            if (stem == shortName && stemFallback == AssetHandle(0))
+                stemFallback = entry.handle;
+        }
+        return stemFallback;
     }
 
     Ref<ScriptInstance> ScriptEngine::OnCreateEntityInstance(ScriptInstanceID instanceId, const std::string &className, bool invokeOnCreate)

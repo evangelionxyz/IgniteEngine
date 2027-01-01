@@ -3,6 +3,7 @@
 #include "ignite_pch.hpp"
 
 #include "scene_capture_renderer.hpp"
+#include "ignite/core/application.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/profiler/profiler.hpp"
 #include "ignite/core/logger.hpp"
@@ -836,9 +837,17 @@ namespace ignite
                         if (worldEnv->dirtyEnvironment || !currentHdr || currentHdr == Renderer::GetBlackTexture() || !currentHdr->IsReady())
                         {
                             Ref<Texture> hdrTex = assetManager->GetAsset<Texture>(worldEnv->hdrHandle);
-                            if (!hdrTex || !hdrTex->IsReady())
+                            if ((!hdrTex || !hdrTex->IsReady()))
                             {
-                                hdrTex = assetManager->GetAssetImmediate<Texture>(worldEnv->hdrHandle);
+                                if (!Application::IsOnRenderThread())
+                                {
+                                    hdrTex = assetManager->GetAssetImmediate<Texture>(worldEnv->hdrHandle);
+                                }
+                                else
+                                {
+                                    const AssetHandle h = worldEnv->hdrHandle;
+                                    Application::SubmitToMainThread([assetManager, h]() { (void)assetManager->GetAssetImmediate<Texture>(h); }, "SceneCapture::LoadHDR");
+                                }
                             }
                             if (hdrTex && hdrTex->IsReady())
                             {
@@ -893,7 +902,14 @@ namespace ignite
                 Ref<Material> mat = assetManager->GetAsset<Material>(matHandle);
                 if (!mat)
                 {
-                    mat = assetManager->GetAssetImmediate<Material>(matHandle);
+                    if (!Application::IsOnRenderThread())
+                    {
+                        mat = assetManager->GetAssetImmediate<Material>(matHandle);
+                    }
+                    else
+                    {
+                        Application::SubmitToMainThread([assetManager, matHandle]() { (void)assetManager->GetAssetImmediate<Material>(matHandle); }, "SceneCapture::LoadMaterial");
+                    }
                 }
                 if (mat)
                 {
@@ -926,7 +942,14 @@ namespace ignite
                 Ref<Texture> tex = assetManager->GetAsset<Texture>(h);
                 if (!tex || !tex->IsReady())
                 {
-                    (void)assetManager->GetAssetImmediate<Texture>(h);
+                    if (!Application::IsOnRenderThread())
+                    {
+                        (void)assetManager->GetAssetImmediate<Texture>(h);
+                    }
+                    else
+                    {
+                        Application::SubmitToMainThread([assetManager, h]() { (void)assetManager->GetAssetImmediate<Texture>(h); }, "SceneCapture::LoadTexture");
+                    }
                 }
             }
         };
@@ -957,7 +980,15 @@ namespace ignite
                 Ref<StaticMesh> mesh = assetManager->GetAsset<StaticMesh>(smc.handle);
                 if (!mesh)
                 {
-                    mesh = assetManager->GetAssetImmediate<StaticMesh>(smc.handle);
+                    if (!Application::IsOnRenderThread())
+                    {
+                        mesh = assetManager->GetAssetImmediate<StaticMesh>(smc.handle);
+                    }
+                    else
+                    {
+                        const AssetHandle h = smc.handle;
+                        Application::SubmitToMainThread([assetManager, h]() { (void)assetManager->GetAssetImmediate<StaticMesh>(h); }, "SceneCapture::LoadStaticMesh");
+                    }
                 }
                 if (!mesh)
                 {

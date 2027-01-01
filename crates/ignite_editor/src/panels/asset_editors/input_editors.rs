@@ -10,10 +10,14 @@ use serde_json::{Value, json};
 
 use crate::engine::EngineBridge;
 use crate::panels::asset_editors::helpers::{
-    ae_card, ae_kv_row, ae_pill_choice_row, apply_asset_patch, json_bool, json_str,
+    ae_card, ae_kv_row, ae_pill_choice_row, apply_asset_patch, json_bool, json_f32, json_str,
+    json_u64,
 };
 use crate::ui::controls::{ButtonSize, ButtonVariant, segmented_pill, ui_button};
+use crate::ui::drag_number::ui_drag_number;
 use crate::ui::icons::Icon;
+use crate::ui::overlay::OverlayState;
+use crate::ui::property_row::property_row;
 use crate::ui::theme::{BORDER_SUBTLE, SURFACE, TEXT_MUTED, TEXT_SECONDARY, c, font_xs};
 
 pub fn render_input_action_editor(
@@ -70,6 +74,7 @@ pub fn render_input_mapping_context_editor(
     handle: u64,
     data: &Value,
     engine: &Rc<RefCell<EngineBridge>>,
+    overlay: &Rc<RefCell<OverlayState>>,
     _scroll: &ScrollHandle,
 ) -> AnyElement {
     let name = json_str(data, "name", "Context");
@@ -84,6 +89,7 @@ pub fn render_input_mapping_context_editor(
 
     let mut list = div().flex().flex_col().gap_1p5();
     for (idx, b) in bindings.iter().enumerate() {
+        let act_handle = b.get("actionHandle").and_then(|v| v.as_u64()).unwrap_or(0);
         let act_name = b
             .get("actionName")
             .and_then(|v| v.as_str())
@@ -93,6 +99,8 @@ pub fn render_input_mapping_context_editor(
         let src_code = b.get("sourceCode").and_then(|v| v.as_u64()).unwrap_or(0);
         let eng_del = engine.clone();
         let bindings_del = bindings.clone();
+        let eng_slot = engine.clone();
+        let bindings_slot = bindings.clone();
 
         let src_opts: &[(&str, i64)] = &[
             ("Key", 0),
@@ -163,6 +171,30 @@ pub fn render_input_mapping_context_editor(
                             }),
                         ),
                 )
+                .child(crate::ui::asset_slot::ui_asset_slot(
+                    format!("imc-action-{handle}-{idx}"),
+                    "Action Asset",
+                    act_handle,
+                    &["InputAction"],
+                    true,
+                    engine,
+                    overlay,
+                    move |new_h, cx| {
+                        let mut next = bindings_slot.clone();
+                        if let Some(obj) = next.get_mut(idx).and_then(|x| x.as_object_mut()) {
+                            obj.insert("actionHandle".to_string(), json!(new_h));
+                            if new_h != 0 {
+                                let label = eng_slot
+                                    .borrow()
+                                    .asset_display_name(new_h)
+                                    .trim_end_matches(".ixinputaction")
+                                    .to_string();
+                                obj.insert("actionName".to_string(), json!(label));
+                            }
+                            apply_asset_patch(&eng_slot, handle, json!({ "bindings": next }), cx);
+                        }
+                    },
+                ))
                 .child(src_pills)
                 .child(
                     div()
@@ -213,6 +245,74 @@ pub fn render_input_mapping_context_editor(
                     }),
                 )
                 .child(list)
+                .into_any_element(),
+        ))
+        .into_any_element()
+}
+
+pub fn render_vfx_effect_editor(
+    handle: u64,
+    data: &Value,
+    engine: &Rc<RefCell<EngineBridge>>,
+    _scroll: &ScrollHandle,
+) -> AnyElement {
+    let eff_path = json_str(data, "effectPath", "");
+    let mag = json_f32(data, "magnification", 1.0);
+    let speed = json_f32(data, "defaultSpeed", 1.0);
+    let raw_bytes = json_u64(data, "rawBytes", 0);
+    let is_wrapper = json_bool(data, "isWrapper", false);
+    let eng_mag = engine.clone();
+    let eng_spd = engine.clone();
+
+    div()
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(ae_card(
+            "vfx-card",
+            "Effekseer VFX Effect",
+            Icon::Flame,
+            crate::ui::theme::STATUS_WARNING,
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(ae_kv_row("Source", if eff_path.is_empty() { "(none)".to_string() } else { eff_path }))
+                .child(ae_kv_row("Size", format!("{:.1} KB", raw_bytes as f64 / 1024.0)))
+                .child(ae_kv_row("Format", if is_wrapper { "Wrapper (.ixvfx)".to_string() } else { "Native Effekseer (.efk / .efkefc)".to_string() }))
+                .child(property_row(
+                    "Magnification",
+                    ui_drag_number(
+                        format!("vfx-mag-{handle}"),
+                        mag,
+                        0.05,
+                        0.01,
+                        100.0,
+                        "x",
+                        None,
+                        false,
+                        move |v, cx| {
+                            apply_asset_patch(&eng_mag, handle, json!({ "magnification": v }), cx);
+                        },
+                    ),
+                ))
+                .child(property_row(
+                    "Default Speed",
+                    ui_drag_number(
+                        format!("vfx-spd-{handle}"),
+                        speed,
+                        0.05,
+                        0.0,
+                        10.0,
+                        "x",
+                        None,
+                        false,
+                        move |v, cx| {
+                            apply_asset_patch(&eng_spd, handle, json!({ "defaultSpeed": v }), cx);
+                        },
+                    ),
+                ))
                 .into_any_element(),
         ))
         .into_any_element()

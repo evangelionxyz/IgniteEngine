@@ -984,6 +984,7 @@ namespace ignite
                 json c;
                 c["type"] = "Script";
                 c["displayName"] = "Script";
+                c["scriptHandle"] = static_cast<uint64_t>(comp.scriptHandle);
                 c["className"] = comp.className;
                 entry.components.push_back(c);
             }

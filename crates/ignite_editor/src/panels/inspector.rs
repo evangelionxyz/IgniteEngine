@@ -851,6 +851,7 @@ impl InspectorPanel {
         let categories = [
             "Core",
             "Camera",
+            "Gameplay",
             "UI",
             "Lighting",
             "Mesh",
@@ -4381,10 +4382,12 @@ fn component_icon_and_accent(comp_type: &str) -> (Icon, u32) {
         | "BoxCollider2D"
         | "CircleCollider2D"
         | "CharacterController" => (Icon::Shield, ACCENT_PHYSICS),
-        "AudioSource" | "AudioListener" => (Icon::Volume2, ACCENT_AUDIO),
-        "WorldEnvironment" | "Terrain" => (Icon::Globe, ACCENT_ENVIRONMENT),
+        "AudioSource" | "AudioListener" | "AudioReverbZone" => (Icon::Volume2, ACCENT_AUDIO),
+        "WorldEnvironment" | "Terrain" | "StreamingVolume" => (Icon::Globe, ACCENT_ENVIRONMENT),
         "LuaScript" | "Script" | "CSharpScript" | "BehaviorTree" => (Icon::Code, ACCENT_SCRIPT_LUA),
-        "ParticleSystem" => (Icon::Flame, STATUS_WARNING),
+        "ParticleSystem" | "VfxEffect" | "TrailRenderer" => (Icon::Flame, STATUS_WARNING),
+        "VirtualCamera" | "SpringArm" => (Icon::Camera, ACCENT_CAMERA),
+        "GameplayTag" | "TimeDilation" | "SaveableEntity" => (Icon::SlidersHorizontal, TEXT_SECONDARY),
         "NavMesh" | "NavAgent" => (Icon::Map, ACCENT_ENVIRONMENT),
         "Prefab" => (Icon::Package, ACCENT_PREFAB),
         "NetworkIdentity" => (Icon::Radio, ACCENT_CAMERA),

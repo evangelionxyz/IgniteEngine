@@ -6,6 +6,7 @@
 #include "ignite/core/input/key_event.hpp"
 #include "ignite/core/input/input_system.hpp"
 #include "ignite/core/input/enhanced_input.hpp"
+#include "ignite/graphics/vfx/vfx_effect.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/agent_controller.hpp"
 #include "ignite/core/application.hpp"
@@ -4876,6 +4877,27 @@ namespace ignite
                 if (saved) tex->SetDirtyFlag(false);
             }
         }
+        else if (ed.type == AssetType::VfxEffect)
+        {
+            std::string ext = savePath.extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (ext == ".ixvfx")
+            {
+                saved = ed.asset->Serialize(savePath);
+                if (saved)
+                {
+                    ed.asset->SetDirtyFlag(false);
+                    ed.asset->NotifyChange();
+                    (void)ed.asset->SerializeMetaFile(metaPath);
+                }
+            }
+            else
+            {
+                // Raw Effekseer binary (.efk / .efkefc) must never be overwritten with JSON metadata.
+                saved = true;
+                ed.asset->SetDirtyFlag(false);
+            }
+        }
         else
         {
             if (ed.type == AssetType::Material)
@@ -5795,6 +5817,23 @@ namespace ignite
             }
             break;
         }
+        case AssetType::VfxEffect:
+        {
+            auto vfx = ed.asset->As<VfxEffect>();
+            if (vfx)
+            {
+                std::string ext = ed.metadata.filepath.extension().string();
+                std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                out["effectPath"] = vfx->GetEffectPath().generic_string();
+                out["magnification"] = vfx->GetMagnification();
+                out["defaultSpeed"] = vfx->GetDefaultSpeed();
+                const auto &tint = vfx->GetDefaultTint();
+                out["defaultTint"] = { tint.r, tint.g, tint.b, tint.a };
+                out["rawBytes"] = static_cast<uint64_t>(vfx->GetRawBytes().size());
+                out["isWrapper"] = (ext == ".ixvfx");
+            }
+            break;
+        }
         case AssetType::BlendSpace:
         {
             auto bs = ed.asset->As<BlendSpace>();
@@ -6499,6 +6538,25 @@ namespace ignite
                             b.sourceCode = bj.value("sourceCode", 0u);
                             imc->bindings.push_back(std::move(b));
                         }
+                        mutatedAsset = true;
+                    }
+                }
+                break;
+            }
+            case AssetType::VfxEffect:
+            {
+                if (auto vfx = ed.asset->As<VfxEffect>())
+                {
+                    if (j.contains("effectPath") && j["effectPath"].is_string()) { vfx->SetEffectPath(j["effectPath"].get<std::string>()); mutatedAsset = true; }
+                    if (j.contains("magnification") && j["magnification"].is_number()) { vfx->SetMagnification(j["magnification"].get<float>()); mutatedAsset = true; }
+                    if (j.contains("defaultSpeed") && j["defaultSpeed"].is_number()) { vfx->SetDefaultSpeed(j["defaultSpeed"].get<float>()); mutatedAsset = true; }
+                    if (j.contains("defaultTint") && j["defaultTint"].is_array() && j["defaultTint"].size() >= 4)
+                    {
+                        vfx->SetDefaultTint(glm::vec4(
+                            j["defaultTint"][0].get<float>(),
+                            j["defaultTint"][1].get<float>(),
+                            j["defaultTint"][2].get<float>(),
+                            j["defaultTint"][3].get<float>()));
                         mutatedAsset = true;
                     }
                 }

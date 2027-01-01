@@ -11,7 +11,13 @@ public abstract class IgniteObject : IEquatable<IgniteObject>
     protected IgniteObject() { }
     protected IgniteObject(ulong id) { ID = id; }
 
-    internal void SetID(ulong id) { ID = id; }
+    internal void SetID(ulong id)
+    {
+        if (ID != 0 && ID != id)
+            Core.Component.ComponentInternalCalls.UnregisterScriptInstance(ID, this);
+        ID = id;
+        Core.Component.ComponentInternalCalls.RegisterScriptInstance(id, this);
+    }
 
     // Lifecycle callbacks - override in subclasses
     public virtual void OnCreate() { }

@@ -420,11 +420,11 @@ namespace ignite
         if (!pipeline || pipeline->GetHandle() == nullptr)
             return;
 
-        // Resolve optional texture
+        // Resolve optional texture without blocking the render thread
         Ref<Texture> texture = nullptr;
         if (settings.textureHandle != AssetHandle(0))
         {
-            texture = AssetManager::GetInstance()->GetAssetImmediate<Texture>(settings.textureHandle);
+            texture = AssetManager::GetInstance()->GetAsset<Texture>(settings.textureHandle);
         }
 
         FrameContext *frameContext = Renderer::GetCurrentFrameContext();

@@ -446,16 +446,9 @@ namespace ignite
 
     void AssetManager::VerifyNotRenderThread()
     {
-        if (!Application::IsRenderThreadRunning())
+        if (Application::IsOnRenderThread())
         {
-            return;
-        }
-
-        auto *app = Application::GetInstance();
-        const std::thread *renderThread = app ? app->GetRenderThread() : nullptr;
-        if (renderThread && std::this_thread::get_id() == renderThread->get_id())
-        {
-            LOG_ASSERT(false, "[Asset Manager] GetAssetImmediate called on the Render Thread! This will cause stuttering and deadlocks!");
+            LOG_ERROR("[Asset Manager] GetAssetImmediate called on the Render Thread! Wrap synchronous loads with Application::SubmitToMainThread.");
         }
     }
 
@@ -1040,11 +1033,19 @@ namespace ignite
 
     Ref<Asset> AssetManager::GetAssetImmediateInternal(AssetHandle handle)
     {
-        VerifyNotRenderThread();
-
         if (Ref<Asset> loaded = TryGetAsset(handle))
         {
             return loaded;
+        }
+
+        if (Application::IsOnRenderThread())
+        {
+            VerifyNotRenderThread();
+            Application::SubmitToMainThread([this, handle]()
+            {
+                (void)GetAssetImmediateInternal(handle);
+            }, "AssetManager::DeferredGetAssetImmediate");
+            return nullptr;
         }
 
         AssetMetaData metadata;

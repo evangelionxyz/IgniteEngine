@@ -24,10 +24,44 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+option(IGNITE_ENABLE_ASAN "Enable AddressSanitizer on Ignite native targets" OFF)
+option(IGNITE_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer on Ignite native targets (Clang/GCC only)" OFF)
+
+set(_ignite_is_clang_cl FALSE)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(_ignite_is_clang_cl TRUE)
+endif()
+
+if(IGNITE_ENABLE_ASAN AND (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" OR _ignite_is_clang_cl))
+    # MSVC and clang-cl ASan are incompatible with /RTC1 (enabled by default in Debug)
+    foreach(_flag_var CMAKE_C_FLAGS_DEBUG CMAKE_CXX_FLAGS_DEBUG)
+        string(REGEX REPLACE "/RTC[1csu]+" "" ${_flag_var} "${${_flag_var}}")
+    endforeach()
+endif()
+
+if((IGNITE_ENABLE_ASAN OR IGNITE_ENABLE_UBSAN) AND _ignite_is_clang_cl)
+    execute_process(
+        COMMAND "${CMAKE_CXX_COMPILER}" -print-resource-dir
+        OUTPUT_VARIABLE _ignite_clang_resource_dir
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+    if(_ignite_clang_resource_dir)
+        file(TO_CMAKE_PATH "${_ignite_clang_resource_dir}/lib/windows" IGNITE_CLANG_RT_DIR)
+    endif()
+endif()
+
+if(IGNITE_ENABLE_ASAN AND _ignite_is_clang_cl)
+    # clang-cl ASan on Windows does not support the debug CRT (/MDd)
+    set(IGNITE_USE_DEBUG_CRT "0")
+else()
+    set(IGNITE_USE_DEBUG_CRT "${IGNITE_CONFIG_IS_DEBUG}")
+endif()
+
 if(POLICY CMP0091)
     cmake_policy(SET CMP0091 NEW)
     set(CMAKE_MSVC_RUNTIME_LIBRARY
-        "MultiThreaded$<${IGNITE_CONFIG_IS_DEBUG}:Debug>DLL"
+        "MultiThreaded$<${IGNITE_USE_DEBUG_CRT}:Debug>DLL"
     )
 endif()
 
@@ -86,7 +120,7 @@ function(ignite_apply_native_settings target)
     target_compile_definitions(${target} PRIVATE
         "$<${IGNITE_CONFIG_IS_DEBUG}:IGN_DEBUG_BUILD>"
         "$<${IGNITE_CONFIG_IS_DEBUG}:DEBUG>"
-        "$<${IGNITE_CONFIG_IS_DEBUG}:_DEBUG>"
+        "$<${IGNITE_USE_DEBUG_CRT}:_DEBUG>"
         "$<${IGNITE_CONFIG_IS_DEBUG}:JPH_FLOATING_POINT_EXCEPTIONS_ENABLED>"
         "$<${IGNITE_CONFIG_IS_DEBUG}:JPH_DEBUG_RENDERER>"
         "$<${IGNITE_CONFIG_IS_DEBUG}:JPH_PROFILE_ENABLED>"
@@ -131,6 +165,50 @@ function(ignite_apply_native_settings target)
             "$<$<CXX_COMPILER_ID:Clang>:-mavx2>"
         )
     endif()
+
+    if(IGNITE_ENABLE_ASAN)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+            target_compile_options(${target} PRIVATE /fsanitize=address /Zi)
+            # Prevent std::vector/std::string ABI mismatch with non-ASan prebuilt .libs (OpenEXR, FBX SDK, Mono)
+            target_compile_definitions(${target} PRIVATE
+                _DISABLE_VECTOR_ANNOTATION
+                _DISABLE_STRING_ANNOTATION
+            )
+        elseif(_ignite_is_clang_cl)
+            target_compile_options(${target} PRIVATE -fsanitize=address /Oy- /Zi)
+            target_compile_definitions(${target} PRIVATE
+                _DISABLE_VECTOR_ANNOTATION
+                _DISABLE_STRING_ANNOTATION
+            )
+            if(IGNITE_CLANG_RT_DIR AND EXISTS "${IGNITE_CLANG_RT_DIR}/clang_rt.asan_dynamic-x86_64.lib")
+                target_link_libraries(${target} PRIVATE
+                    "${IGNITE_CLANG_RT_DIR}/clang_rt.asan_dynamic-x86_64.lib"
+                    "${IGNITE_CLANG_RT_DIR}/clang_rt.asan_dynamic_runtime_thunk-x86_64.lib"
+                )
+            endif()
+        else()
+            target_compile_options(${target} PRIVATE -fsanitize=address -fno-omit-frame-pointer -g)
+            target_link_options(${target} PRIVATE -fsanitize=address)
+        endif()
+    endif()
+
+    if(IGNITE_ENABLE_UBSAN)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+            message(WARNING "IGNITE_ENABLE_UBSAN is not supported by MSVC cl.exe; use Clang/clang-cl or Linux for UBSan.")
+        elseif(_ignite_is_clang_cl)
+            target_compile_options(${target} PRIVATE -fsanitize=undefined /Oy- /Zi)
+            # clang_rt.asan_dynamic already bundles UBSan; only link standalone UBSan when ASan is off
+            if(NOT IGNITE_ENABLE_ASAN AND IGNITE_CLANG_RT_DIR AND EXISTS "${IGNITE_CLANG_RT_DIR}/clang_rt.ubsan_standalone-x86_64.lib")
+                target_link_libraries(${target} PRIVATE
+                    "${IGNITE_CLANG_RT_DIR}/clang_rt.ubsan_standalone-x86_64.lib"
+                    "${IGNITE_CLANG_RT_DIR}/clang_rt.ubsan_standalone_cxx-x86_64.lib"
+                )
+            endif()
+        else()
+            target_compile_options(${target} PRIVATE -fsanitize=undefined -fno-omit-frame-pointer -g)
+            target_link_options(${target} PRIVATE -fsanitize=undefined)
+        endif()
+    endif()
 endfunction()
 
 set(IGNITE_COMMON_INCLUDE_DIRS
@@ -145,6 +223,10 @@ set(IGNITE_COMMON_INCLUDE_DIRS
     "${IGNITE_THIRDPARTY_ROOT}/D3D12MemoryAllocator/include"
     "${IGNITE_THIRDPARTY_ROOT}/D3D12MemoryAllocator/src"
     "${IGNITE_THIRDPARTY_ROOT}/DirectX-Headers/include"
+    "${IGNITE_THIRDPARTY_ROOT}/Effekseer/Dev/Cpp/Effekseer"
+    "${IGNITE_THIRDPARTY_ROOT}/Effekseer/Dev/Cpp/EffekseerRendererCommon"
+    "${IGNITE_THIRDPARTY_ROOT}/Effekseer/Dev/Cpp/EffekseerRendererLLGI"
+    "${IGNITE_THIRDPARTY_ROOT}/Effekseer/Dev/Cpp/EffekseerRendererVulkan"
     "${IGNITE_THIRDPARTY_ROOT}/entt"
     "${IGNITE_THIRDPARTY_ROOT}/Filewatcher/include"
     "${IGNITE_THIRDPARTY_ROOT}/FMOD/include"

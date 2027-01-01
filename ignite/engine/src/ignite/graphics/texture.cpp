@@ -354,8 +354,17 @@ namespace ignite
             case nri::Format::RGBA8_UNORM:
             case nri::Format::RGBA8_SRGB:
             {
-                int width, height, channelsOut;
+                int width = 0, height = 0, channelsOut = 0;
                 uint8_t *pixelData = stbi_load(filepath.generic_string().c_str(), &width, &height, &channelsOut, channels);
+                if (!pixelData || width <= 0 || height <= 0)
+                {
+                    LOG_ERROR("[Texture] Failed to load texture '{}' ({})", filepath.generic_string(), stbi_failure_reason() ? stbi_failure_reason() : "unknown error");
+                    if (pixelData)
+                    {
+                        stbi_image_free(pixelData);
+                    }
+                    return;
+                }
                 const uint64_t dataSize = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * channels;
                 m_Buffer.resize(dataSize);
                 memcpy(m_Buffer.data(), pixelData, dataSize);
@@ -368,8 +377,17 @@ namespace ignite
             }
             case nri::Format::RGBA32_SFLOAT:
             {
-                int width, height, channelsOut;
+                int width = 0, height = 0, channelsOut = 0;
                 float *pixelData = stbi_loadf(filepath.generic_string().c_str(), &width, &height, &channelsOut, channels);
+                if (!pixelData || width <= 0 || height <= 0)
+                {
+                    LOG_ERROR("[Texture] Failed to load HDR texture '{}' ({})", filepath.generic_string(), stbi_failure_reason() ? stbi_failure_reason() : "unknown error");
+                    if (pixelData)
+                    {
+                        stbi_image_free(pixelData);
+                    }
+                    return;
+                }
                 const uint64_t dataSize = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * channels * sizeof(float);
                 m_Buffer.resize(dataSize);
                 memcpy(m_Buffer.data(), pixelData, dataSize);

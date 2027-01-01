@@ -181,7 +181,7 @@ impl Default for EditorLayoutConfig {
             stage_layouts.insert(stage, WorkspaceLayout::for_stage(stage));
         }
         Self {
-            version: 4,
+            version: 5,
             window_x: None,
             window_y: None,
             window_width: 1600.0,
@@ -223,13 +223,13 @@ impl WorkspaceLayout {
             ),
             EditorStage::Material => (
                 Vec::new(),
-                vec![PanelId::AssetRegistry],
+                Vec::new(),
                 vec![PanelId::Inspector(0)],
                 vec![PanelId::ContentBrowser(0), PanelId::Console],
             ),
             EditorStage::Vfx => (
                 Vec::new(),
-                vec![PanelId::AssetRegistry],
+                Vec::new(),
                 vec![PanelId::Inspector(0)],
                 vec![PanelId::ContentBrowser(0), PanelId::Console],
             ),
@@ -276,10 +276,12 @@ impl WorkspaceLayout {
                         active: 0,
                     },
                     sidebars: SidebarDockConfig {
-                        left: SidebarEdgeState::new(
-                            vec![PanelId::AssetRegistry],
-                            SidebarEdge::Left.default_size(),
-                        ),
+                        left: {
+                            let mut left =
+                                SidebarEdgeState::new(Vec::new(), SidebarEdge::Left.default_size());
+                            left.collapsed = true;
+                            left
+                        },
                         right,
                         bottom,
                     },
@@ -289,7 +291,7 @@ impl WorkspaceLayout {
             }
             EditorStage::Animation => (
                 Vec::new(),
-                vec![PanelId::AssetRegistry],
+                Vec::new(),
                 vec![PanelId::Inspector(0)],
                 vec![
                     PanelId::AnimTimeline,
@@ -305,11 +307,15 @@ impl WorkspaceLayout {
             ),
             EditorStage::Export => (
                 vec![PanelId::Export],
-                vec![PanelId::AssetRegistry],
+                Vec::new(),
                 vec![PanelId::Inspector(0)],
                 vec![PanelId::Console, PanelId::ContentBrowser(0)],
             ),
         };
+        let mut left_state = SidebarEdgeState::new(left, SidebarEdge::Left.default_size());
+        if left_state.panels.is_empty() {
+            left_state.collapsed = true;
+        }
         let mut ws = Self {
             name: stage.label().to_string(),
             root: DockNode::Tabs {
@@ -318,7 +324,7 @@ impl WorkspaceLayout {
                 active: 0,
             },
             sidebars: SidebarDockConfig {
-                left: SidebarEdgeState::new(left, SidebarEdge::Left.default_size()),
+                left: left_state,
                 right: SidebarEdgeState::new(right, SidebarEdge::Right.default_size()),
                 bottom: SidebarEdgeState::new(bottom, SidebarEdge::Bottom.default_size()),
             },

@@ -5,7 +5,6 @@
 
 #include "ignite/core/base.hpp"
 
-#include "ignite/core/core_utils.hpp"
 #include "ignite/core/rust/core_utils.hpp"
 
 #include <vector>

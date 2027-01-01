@@ -114,7 +114,7 @@ impl EditorStage {
     pub fn stage_for_asset_type(asset_type: &str) -> Option<EditorStage> {
         match asset_type {
             "Material" | "Material2D" => Some(EditorStage::Material),
-            "ParticleSystem" => Some(EditorStage::Vfx),
+            "ParticleSystem" | "VfxEffect" => Some(EditorStage::Vfx),
             "CSharpScript" | "LuaScript" | "RmlDocument" | "RmlStyleSheet" => {
                 Some(EditorStage::Scripting)
             }
@@ -286,6 +286,10 @@ mod tests {
         );
         assert_eq!(
             EditorStage::stage_for_asset_type("ParticleSystem"),
+            Some(EditorStage::Vfx)
+        );
+        assert_eq!(
+            EditorStage::stage_for_asset_type("VfxEffect"),
             Some(EditorStage::Vfx)
         );
         assert_eq!(
