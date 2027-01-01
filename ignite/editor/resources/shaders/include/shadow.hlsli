@@ -262,6 +262,95 @@ static float SampleShadow(CascadesShadows csm, Texture2DArray shadowMap, Sampler
     return shadowVis;
 }
 
+static void CubeDirToFaceUV(float3 d, out int face, out float2 uv)
+{
+    float3 ad = abs(d);
+    float sc, tc, ma;
+    if (ad.x >= ad.y && ad.x >= ad.z)
+    {
+        ma = ad.x;
+        face = (d.x >= 0.0f) ? 0 : 1;
+        sc = (d.x >= 0.0f) ? -d.z : d.z;
+        tc = -d.y;
+    }
+    else if (ad.y >= ad.x && ad.y >= ad.z)
+    {
+        ma = ad.y;
+        face = (d.y >= 0.0f) ? 2 : 3;
+        sc = d.x;
+        tc = (d.y >= 0.0f) ? d.z : -d.z;
+    }
+    else
+    {
+        ma = ad.z;
+        face = (d.z >= 0.0f) ? 4 : 5;
+        sc = (d.z >= 0.0f) ? d.x : -d.x;
+        tc = -d.y;
+    }
+    float invMa = 1.0f / max(ma, 1e-6f);
+    uv = float2(sc * invMa, tc * invMa) * 0.5f + 0.5f;
+}
+
+static float3 CubeFaceUVToDir(int face, float2 uv)
+{
+    float sc = uv.x * 2.0f - 1.0f;
+    float tc = uv.y * 2.0f - 1.0f;
+    if (face == 0) return float3( 1.0f, -tc, -sc);
+    if (face == 1) return float3(-1.0f, -tc,  sc);
+    if (face == 2) return float3( sc,  1.0f,  tc);
+    if (face == 3) return float3( sc, -1.0f, -tc);
+    if (face == 4) return float3( sc, -tc,  1.0f);
+    return                float3(-sc, -tc, -1.0f);
+}
+
+static float4 GatherLocalShadowCubeQuad(
+    bool hasStaticCube,
+    bool hasDynamicCube,
+    TextureCubeArray<float4> staticCubes,
+    TextureCubeArray<float4> dynamicCubes,
+    SamplerState samp,
+    float3 gatherDir,
+    float sliceF)
+{
+    float4 sDepths = hasStaticCube ? staticCubes.GatherRed(samp, float4(gatherDir, sliceF)) : float4(1.0f, 1.0f, 1.0f, 1.0f);
+    float4 dDepths = hasDynamicCube ? dynamicCubes.GatherRed(samp, float4(gatherDir, sliceF)) : float4(1.0f, 1.0f, 1.0f, 1.0f);
+    return min(sDepths, dDepths);
+}
+
+static float SampleLocalCubeBilinearPCF(
+    bool hasStaticCube,
+    bool hasDynamicCube,
+    TextureCubeArray<float4> staticCubes,
+    TextureCubeArray<float4> dynamicCubes,
+    SamplerState samp,
+    float3 sampleDir,
+    float sliceF,
+    float compareDist,
+    float res)
+{
+    int face;
+    float2 uv;
+    CubeDirToFaceUV(sampleDir, face, uv);
+    float2 texelCoord = uv * res - 0.5f;
+    float2 fl = floor(texelCoord);
+    // At the 1-texel cube face border, let hardware seamless cubemap GatherRed average across faces.
+    if (fl.x < 0.0f || fl.y < 0.0f || fl.x >= (res - 1.0f) || fl.y >= (res - 1.0f))
+    {
+        float4 dBorder = GatherLocalShadowCubeQuad(hasStaticCube, hasDynamicCube, staticCubes, dynamicCubes, samp, sampleDir, sliceF);
+        return dot(step(compareDist, dBorder), 0.25f);
+    }
+
+    float2 f = texelCoord - fl;
+    float2 gatherUV = (fl + 1.0f) / res;
+    float3 gatherDir = CubeFaceUVToDir(face, gatherUV);
+    float4 depths = GatherLocalShadowCubeQuad(hasStaticCube, hasDynamicCube, staticCubes, dynamicCubes, samp, gatherDir, sliceF);
+    // HLSL GatherRed returns: w=(0,0), z=(1,0), x=(0,1), y=(1,1)
+    float4 vis = step(compareDist, depths);
+    float top = lerp(vis.w, vis.z, f.x);
+    float bot = lerp(vis.x, vis.y, f.x);
+    return lerp(top, bot, f.y);
+}
+
 static float SampleLocalCubeArrayTap(int cubeArrayIdx, SamplerState samp, float3 dir, int sliceIndex, float normDist, float bias)
 {
     if (cubeArrayIdx < 0)
@@ -270,8 +359,25 @@ static float SampleLocalCubeArrayTap(int cubeArrayIdx, SamplerState samp, float3
     }
 
     TextureCubeArray<float4> shadowCubes = ResourceDescriptorHeap[SafeBindlessIndex(cubeArrayIdx)];
-    float stored = shadowCubes.SampleLevel(samp, float4(dir, float(sliceIndex)), 0.0f).r;
-    return ((normDist - bias) <= stored) ? 1.0f : 0.0f;
+    return SampleLocalCubeBilinearPCF(true, false, shadowCubes, shadowCubes, samp, normalize(dir), float(sliceIndex), normDist - bias, 512.0f);
+}
+
+static float ComputeLocalReceiverPlaneCompareDist(
+    float3 N,
+    float3 sampleDir,
+    float ndl,
+    float normDist,
+    float bias,
+    float maxPlaneShift)
+{
+    float tapNormDist = normDist;
+    float tapNdl = dot(N, -sampleDir);
+    if (ndl > 0.05f && tapNdl > 0.03f)
+    {
+        float planeDist = normDist * (ndl / tapNdl);
+        tapNormDist = clamp(planeDist, max(normDist - maxPlaneShift, 0.0f), normDist + maxPlaneShift);
+    }
+    return tapNormDist - bias;
 }
 
 static float SampleLocalPointOrSpotShadow(
@@ -322,6 +428,7 @@ static float SampleLocalPointOrSpotShadow(
     }
 
     float3 dir = toWorld / dist;
+    float dirNdl = saturate(dot(N, -dir));
     float bias = max(baseBias * (0.25f + 0.75f * (1.0f - ndl)), 0.0005f);
     float normDist = dist / lightRange;
 
@@ -334,39 +441,67 @@ static float SampleLocalPointOrSpotShadow(
     float vis = 1.0f;
     if (pcfRadius <= 1e-4f || shadowQualityLevel <= 0)
     {
-        float sVis = hasStaticCube ? (((normDist - bias) <= staticCubes.SampleLevel(samp, float4(dir, sliceF), 0.0f).r) ? 1.0f : 0.0f) : 1.0f;
-        float dVis = (sVis > 0.5f && hasDynamicCube) ? (((normDist - bias) <= dynamicCubes.SampleLevel(samp, float4(dir, sliceF), 0.0f).r) ? 1.0f : 0.0f) : 1.0f;
-        vis = min(sVis, dVis);
+        vis = SampleLocalCubeBilinearPCF(hasStaticCube, hasDynamicCube, staticCubes, dynamicCubes, samp, dir, sliceF, normDist - bias, res);
     }
     else
     {
         float3 T, B;
         BuildOrthonormalBasis(dir, T, B);
-        float tapScale = clamp(pcfRadius, 0.0015f, 0.035f) * 0.45f;
-        float angle = InterleavedGradientNoise(screenPos) * 6.2831853f;
-        float s = sin(angle);
-        float c = cos(angle);
 
-        int tapCount = (shadowQualityLevel == 1) ? 4 : ((shadowQualityLevel == 2) ? 8 : 16);
-        int tapStep = (shadowQualityLevel == 1) ? 4 : ((shadowQualityLevel == 2) ? 2 : 1);
-        float accum = 0.0f;
-        for (int i = 0; i < tapCount; ++i)
+        float texelAngle = 2.0f / res;
+        float minAngle = texelAngle * 1.35f;
+        float maxAngle = clamp(pcfRadius * 0.85f, minAngle * 1.5f, 0.045f);
+        float searchAngle = maxAngle + texelAngle;
+        float lightRadius = clamp(pcfRadius, 0.001f, 0.15f) * 4.0f;
+
+        float angle = InterleavedGradientNoise(screenPos) * 6.2831853f;
+
+        int blockerTaps = (shadowQualityLevel == 1) ? 6 : ((shadowQualityLevel == 2) ? 10 : 14);
+        int filterTaps  = (shadowQualityLevel == 1) ? 12 : ((shadowQualityLevel == 2) ? 24 : 32);
+
+        // Step 1: Unfiltered GatherRed PCSS blocker search (4 exact texels per tap, no phantom linear depth averaging).
+        float searchPlaneShift = min(searchAngle * 2.5f * normDist + bias * 2.0f, 0.08f);
+        float blockerSum = 0.0f;
+        float blockerCount = 0.0f;
+        for (int b = 0; b < blockerTaps; ++b)
         {
-            float2 p = k_PoissonDisk[i * tapStep];
-            float2 rot = float2(p.x * c - p.y * s, p.x * s + p.y * c) * tapScale;
-            float3 sampleDir = normalize(dir + T * rot.x + B * rot.y);
-            float tapNormDist = normDist;
-            float tapNdl = dot(N, -sampleDir);
-            if (ndl > 1e-4f && tapNdl > ndl)
+            float2 offs = VogelDiskSample(b, blockerTaps, angle) * searchAngle;
+            float3 sampleDir = normalize(dir + T * offs.x + B * offs.y);
+            float tapCompare = ComputeLocalReceiverPlaneCompareDist(N, sampleDir, dirNdl, normDist, bias, searchPlaneShift);
+            float4 d4 = GatherLocalShadowCubeQuad(hasStaticCube, hasDynamicCube, staticCubes, dynamicCubes, samp, sampleDir, sliceF);
+            [unroll]
+            for (int c = 0; c < 4; ++c)
             {
-                tapNormDist = normDist * clamp(ndl / tapNdl, 0.2f, 1.0f);
+                if (d4[c] < tapCompare)
+                {
+                    blockerSum += d4[c];
+                    blockerCount += 1.0f;
+                }
             }
-            float compareDist = tapNormDist - bias;
-            float sVis = hasStaticCube ? ((compareDist <= staticCubes.SampleLevel(samp, float4(sampleDir, sliceF), 0.0f).r) ? 1.0f : 0.0f) : 1.0f;
-            float dVis = (sVis > 0.5f && hasDynamicCube) ? ((compareDist <= dynamicCubes.SampleLevel(samp, float4(sampleDir, sliceF), 0.0f).r) ? 1.0f : 0.0f) : 1.0f;
-            accum += min(sVis, dVis);
         }
-        vis = accum / float(tapCount);
+
+        if (blockerCount <= 0.0f)
+        {
+            return 1.0f;
+        }
+
+        // Step 2: Distance-proportional angular penumbra estimation.
+        float avgBlockerDist = max((blockerSum / blockerCount) * lightRange, 0.05f);
+        float penumbraRatio = max(dist - avgBlockerDist, 0.0f) / avgBlockerDist;
+        float penumbraAngle = (lightRadius * penumbraRatio) / max(dist, 0.1f);
+        float filterAngle = clamp(penumbraAngle, minAngle, maxAngle);
+
+        // Step 3: Vogel-disk sub-texel bilinear cubemap PCF filter.
+        float filterPlaneShift = min(filterAngle * 2.5f * normDist + bias * 2.0f, 0.08f);
+        float accum = 0.0f;
+        for (int i = 0; i < filterTaps; ++i)
+        {
+            float2 offs = VogelDiskSample(i, filterTaps, angle) * filterAngle;
+            float3 sampleDir = normalize(dir + T * offs.x + B * offs.y);
+            float tapCompare = ComputeLocalReceiverPlaneCompareDist(N, sampleDir, dirNdl, normDist, bias, filterPlaneShift);
+            accum += SampleLocalCubeBilinearPCF(hasStaticCube, hasDynamicCube, staticCubes, dynamicCubes, samp, sampleDir, sliceF, tapCompare, res);
+        }
+        vis = accum / float(filterTaps);
     }
 
     return saturate(lerp(1.0f, vis, strength));

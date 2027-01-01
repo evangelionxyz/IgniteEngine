@@ -592,7 +592,7 @@ namespace ignite
         Ref<Texture> m_StaticLocalShadowCubeArray;
         Ref<Texture> m_StaticLocalShadowDepthTex;
         std::array<Ref<RenderTarget>, kMaxLocalShadowLights * 6> m_StaticLocalShadowFaceRTs;
-        std::array<Ref<ConstantBuffer>, kMaxLocalShadowLights * 6> m_StaticLocalShadowFaceCameraBuffers;
+        std::unordered_map<FrameContext *, std::array<Ref<ConstantBuffer>, kMaxLocalShadowLights * 6>> m_StaticLocalShadowFaceCameraBuffers;
         uint64_t m_StaticLocalShadowHash = 0;
         bool m_StaticLocalShadowValid = false;
         bool m_StaticLocalShadowInitialized = false;
@@ -620,7 +620,7 @@ namespace ignite
         Ref<Texture> m_DynamicLocalShadowCubeArray;
         Ref<Texture> m_DynamicLocalShadowDepthTex;
         std::array<Ref<RenderTarget>, kMaxLocalShadowLights * 6> m_DynamicLocalShadowFaceRTs;
-        std::array<std::array<Ref<ConstantBuffer>, kMaxLocalShadowLights * 6>, 3> m_DynamicLocalShadowFaceCameraBuffers;
+        std::unordered_map<FrameContext *, std::array<Ref<ConstantBuffer>, kMaxLocalShadowLights * 6>> m_DynamicLocalShadowFaceCameraBuffers;
         std::array<uint8_t, kMaxLocalShadowLights * 6> m_DynamicLocalShadowDirtySlices{};
         bool m_HasDynamicLocalShadows = false;
         bool m_DynamicLocalShadowInitialized = false;
@@ -643,7 +643,7 @@ namespace ignite
         void RenderLocalShadowPassCube(nri::CommandBuffer *cmd, FrameContext *frameContext,
             const std::vector<LocalShadowLightItem> &lights, bool staticOnly, bool includeMovableOnly,
             std::array<Ref<RenderTarget>, kMaxLocalShadowLights * 6> &faceRTs,
-            std::array<Ref<ConstantBuffer>, kMaxLocalShadowLights * 6> &faceCamBuffers,
+            std::unordered_map<FrameContext *, std::array<Ref<ConstantBuffer>, kMaxLocalShadowLights * 6>> &faceCamBufferCache,
             std::unordered_map<FrameContext *, std::array<Ref<BindingSet>, kMaxLocalShadowLights * 6>> &staticBindingCache,
             std::unordered_map<FrameContext *, std::array<Ref<BindingSet>, kMaxLocalShadowLights * 6>> &animBindingCache,
             const Ref<GraphicsPipeline> &staticPSO, const Ref<GraphicsPipeline> &animPSO);

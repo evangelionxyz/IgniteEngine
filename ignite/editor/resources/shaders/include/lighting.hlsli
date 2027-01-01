@@ -391,6 +391,9 @@ static PSOutput EvaluateMeshPixelImpl(
         }
 
         const bool receiveShadow = (input.receiveShadow != 0u);
+        const int localShadowPackedMeta = (csm.padding > 0.5f) ? int(csm.padding + 0.5f) : (2 + 512 * 16);
+        const int localShadowQuality = localShadowPackedMeta & 15;
+        const float localShadowRes = float(max(localShadowPackedMeta >> 4, 64));
 
         float3 directLighting = float3(0.0f, 0.0f, 0.0f);
         float shadowTerm = 1.0f;
@@ -441,7 +444,9 @@ static PSOutput EvaluateMeshPixelImpl(
                     range,
                     input.worldPos,
                     finalNormal,
-                    input.position.xy);
+                    input.position.xy,
+                    localShadowRes,
+                    localShadowQuality);
                 if (localShadow <= 1e-4f)
                     continue;
             }
@@ -492,7 +497,9 @@ static PSOutput EvaluateMeshPixelImpl(
                     range,
                     input.worldPos,
                     finalNormal,
-                    input.position.xy);
+                    input.position.xy,
+                    localShadowRes,
+                    localShadowQuality);
                 if (localShadow <= 1e-4f)
                     continue;
             }

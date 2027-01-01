@@ -13,9 +13,12 @@ namespace ignite
         // still render local point/spot light shadows, and return.
         if (!m_FramePacket.cascadeShadow)
         {
+            const uint32_t shadowQuality = GetShadowQualityLevel();
+            const uint32_t targetLocalRes = GetTargetLocalShadowResolution();
             CSM_GPUData sceneCascadeData = {};
             sceneCascadeData.cascadeIndex = -1;
             sceneCascadeData.shadowStrength = 0.0f;
+            sceneCascadeData.padding = static_cast<float>(shadowQuality) + static_cast<float>(targetLocalRes) * 16.0f;
             frameContext->csmBuffer.SetData(&sceneCascadeData, sizeof(sceneCascadeData));
             if (m_CascadedShadowMap)
             {
@@ -427,7 +430,7 @@ namespace ignite
         m_DynamicLocalShadowAnimBindingSets.clear();
 
         for (auto &rt : m_StaticLocalShadowFaceRTs) rt.reset();
-        for (auto &cb : m_StaticLocalShadowFaceCameraBuffers) cb.reset();
+        m_StaticLocalShadowFaceCameraBuffers.clear();
         m_StaticLocalShadowCubeArray.reset();
         m_StaticLocalShadowDepthTex.reset();
         m_StaticLocalShadowHash = 0;
@@ -435,10 +438,7 @@ namespace ignite
         m_StaticLocalShadowInitialized = false;
 
         for (auto &rt : m_DynamicLocalShadowFaceRTs) rt.reset();
-        for (auto &cbArray : m_DynamicLocalShadowFaceCameraBuffers)
-        {
-            for (auto &cb : cbArray) cb.reset();
-        }
+        m_DynamicLocalShadowFaceCameraBuffers.clear();
         m_DynamicLocalShadowDirtySlices.fill(1);
         m_DynamicLocalShadowCubeArray.reset();
         m_DynamicLocalShadowDepthTex.reset();
@@ -496,8 +496,7 @@ namespace ignite
         auto createCubeResources = [localRes](const char *debugPrefix,
             Ref<Texture> &outCubeArray,
             Ref<Texture> &outDepthTex,
-            std::array<Ref<RenderTarget>, kMaxLocalShadowLights * 6> &outFaceRTs,
-            std::array<Ref<ConstantBuffer>, kMaxLocalShadowLights * 6> &outFaceCBs)
+            std::array<Ref<RenderTarget>, kMaxLocalShadowLights * 6> &outFaceRTs)
         {
             if (!outCubeArray)
             {
@@ -564,29 +563,13 @@ namespace ignite
                     outFaceRTs[slice]->SetClearColorAttachmentFloat(glm::vec4(1.0f), 0);
                     outFaceRTs[slice]->SetClearDepthAttachment(1.0f, 0);
                 }
-
-                if (!outFaceCBs[slice])
-                {
-                    outFaceCBs[slice] = ConstantBuffer::Create(sizeof(CameraBufferData), true, 1, std::string(debugPrefix) + " Cam");
-                }
             }
         };
 
         createCubeResources("[SceneRenderer StaticLocalShadow]",
-            m_StaticLocalShadowCubeArray, m_StaticLocalShadowDepthTex, m_StaticLocalShadowFaceRTs, m_StaticLocalShadowFaceCameraBuffers);
+            m_StaticLocalShadowCubeArray, m_StaticLocalShadowDepthTex, m_StaticLocalShadowFaceRTs);
         createCubeResources("[SceneRenderer DynamicLocalShadow]",
-            m_DynamicLocalShadowCubeArray, m_DynamicLocalShadowDepthTex, m_DynamicLocalShadowFaceRTs, m_DynamicLocalShadowFaceCameraBuffers[0]);
-
-        for (uint32_t f = 1; f < 3; ++f)
-        {
-            for (uint32_t slice = 0; slice < kMaxLocalShadowLights * 6; ++slice)
-            {
-                if (!m_DynamicLocalShadowFaceCameraBuffers[f][slice])
-                {
-                    m_DynamicLocalShadowFaceCameraBuffers[f][slice] = ConstantBuffer::Create(sizeof(CameraBufferData), true, 1, "[SceneRenderer DynamicLocalShadow] Cam");
-                }
-            }
-        }
+            m_DynamicLocalShadowCubeArray, m_DynamicLocalShadowDepthTex, m_DynamicLocalShadowFaceRTs);
 
         BindlessSystem::FlushPendingWrites();
     }
@@ -667,7 +650,7 @@ namespace ignite
     void SceneRenderer::RenderLocalShadowPassCube(nri::CommandBuffer *cmd, FrameContext *frameContext,
         const std::vector<LocalShadowLightItem> &lights, bool staticOnly, bool includeMovableOnly,
         std::array<Ref<RenderTarget>, kMaxLocalShadowLights * 6> &faceRTs,
-        std::array<Ref<ConstantBuffer>, kMaxLocalShadowLights * 6> &faceCamBuffers,
+        std::unordered_map<FrameContext *, std::array<Ref<ConstantBuffer>, kMaxLocalShadowLights * 6>> &faceCamBufferCache,
         std::unordered_map<FrameContext *, std::array<Ref<BindingSet>, kMaxLocalShadowLights * 6>> &staticBindingCache,
         std::unordered_map<FrameContext *, std::array<Ref<BindingSet>, kMaxLocalShadowLights * 6>> &animBindingCache,
         const Ref<GraphicsPipeline> &staticPSO, const Ref<GraphicsPipeline> &animPSO)
@@ -675,6 +658,10 @@ namespace ignite
         const auto &nri = DeviceManager::GetInstance()->GetCoreInterface();
         const size_t staticCount = m_FramePacket.staticMeshes.size();
         const size_t skelCount = m_FramePacket.skeletalMeshes.size();
+        auto &faceCamBuffers = faceCamBufferCache[frameContext];
+        const char *camBufDebugName = staticOnly
+            ? "[SceneRenderer StaticLocalShadow] Cam"
+            : "[SceneRenderer DynamicLocalShadow] Cam";
 
         for (const LocalShadowLightItem &light : lights)
         {
@@ -708,8 +695,7 @@ namespace ignite
             {
                 const uint32_t slice = light.slot * 6u + face;
                 RenderTarget *rt = faceRTs[slice].get();
-                ConstantBuffer *camBuf = faceCamBuffers[slice].get();
-                if (!rt || !camBuf)
+                if (!rt)
                 {
                     continue;
                 }
@@ -721,12 +707,27 @@ namespace ignite
 
                 if (light.isSpot && !faceFrustum.IsAABBVisible(spotConeAABB))
                 {
-                    if (!staticOnly && m_DynamicLocalShadowDirtySlices[slice])
+                    if (staticOnly)
+                    {
+                        rt->BeginRendering(cmd, true, true);
+                        rt->EndRendering(cmd);
+                    }
+                    else if (m_DynamicLocalShadowDirtySlices[slice])
                     {
                         rt->BeginRendering(cmd, true, true);
                         rt->EndRendering(cmd);
                         m_DynamicLocalShadowDirtySlices[slice] = 0;
                     }
+                    continue;
+                }
+
+                if (!faceCamBuffers[slice])
+                {
+                    faceCamBuffers[slice] = ConstantBuffer::Create(sizeof(CameraBufferData), true, 1, camBufDebugName);
+                }
+                ConstantBuffer *camBuf = faceCamBuffers[slice].get();
+                if (!camBuf)
+                {
                     continue;
                 }
 
@@ -780,7 +781,8 @@ namespace ignite
                                 }
 
                                 const uint32_t objectIndex = m_FramePacket.staticMeshObjectIndices[item.firstObjectIndexOffset + idx];
-                                const uint32_t shadowLod = std::min(item.selectedLOD, primitive->GetLODCount() - 1u);
+                                const uint32_t maxCasterLod = primitive->GetLODCount() > 0u ? (primitive->GetLODCount() - 1u) : 0u;
+                                const uint32_t shadowLod = staticOnly ? 0u : std::min(item.selectedLOD, maxCasterLod);
                                 const Ref<IndexBuffer> lodIB = primitive->GetLODIndexBuffer(shadowLod);
                                 const Ref<IndexBuffer> &activeIB = lodIB ? lodIB : primitive->indexBuffer;
                                 BatchKey key;
@@ -1092,6 +1094,11 @@ namespace ignite
             mixBytes(&l.range, sizeof(l.range));
             mixBytes(&l.isSpot, sizeof(l.isSpot));
             mixBytes(&l.bakeStaticShadow, sizeof(l.bakeStaticShadow));
+            if (l.isSpot)
+            {
+                mixBytes(&l.direction, sizeof(l.direction));
+                mixBytes(&l.cosOuterAngle, sizeof(l.cosOuterAngle));
+            }
         }
         for (const auto &item : m_FramePacket.staticMeshes)
         {
@@ -1100,7 +1107,6 @@ namespace ignite
             mixBytes(&item.worldMatrix, sizeof(item.worldMatrix));
             const void *meshPtr = item.mesh;
             mixBytes(&meshPtr, sizeof(meshPtr));
-            mixBytes(&item.selectedLOD, sizeof(item.selectedLOD));
         }
         for (const auto &item : m_FramePacket.terrains)
         {
@@ -1172,11 +1178,10 @@ namespace ignite
                 }
             }
 
-            auto &dynCamCBs = m_DynamicLocalShadowFaceCameraBuffers[frameContext->frameIndexInFlight % 3u];
             if (!unbakedDynamicLights.empty())
             {
                 RenderLocalShadowPassCube(cmd, frameContext, unbakedDynamicLights, false, false,
-                    m_DynamicLocalShadowFaceRTs, dynCamCBs,
+                    m_DynamicLocalShadowFaceRTs, m_DynamicLocalShadowFaceCameraBuffers,
                     m_DynamicLocalShadowStaticBindingSets, m_DynamicLocalShadowAnimBindingSets,
                     staticPSO, animPSO);
             }
@@ -1184,7 +1189,7 @@ namespace ignite
             if (!movableOverlayLights.empty())
             {
                 RenderLocalShadowPassCube(cmd, frameContext, movableOverlayLights, false, true,
-                    m_DynamicLocalShadowFaceRTs, dynCamCBs,
+                    m_DynamicLocalShadowFaceRTs, m_DynamicLocalShadowFaceCameraBuffers,
                     m_DynamicLocalShadowStaticBindingSets, m_DynamicLocalShadowAnimBindingSets,
                     staticPSO, animPSO);
             }
