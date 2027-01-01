@@ -35,12 +35,8 @@ namespace ignite
     public:
         static TrailRenderer &Get();
 
-        void UpdateEntityTrail(
-            UUID entityId,
-            const glm::vec3 &worldPos,
-            const glm::vec3 &worldUp,
-            const TrailRendererComponent &comp,
-            float deltaTime);
+        void UpdateEntityTrail(UUID entityId, const glm::vec3 &worldPos, const glm::vec3 &worldUp,
+            const TrailRendererComponent &comp, float deltaTime);
 
         void ClearTrail(UUID entityId);
         void ClearAll();
@@ -49,12 +45,8 @@ namespace ignite
         size_t GetActiveTrailCount() const;
 
         // Pure CPU geometry builder (usable in headless tests)
-        static void BuildRibbonGeometry(
-            const std::vector<TrailPoint> &points,
-            const glm::vec3 &cameraPos,
-            const TrailRendererComponent &comp,
-            std::vector<TrailVertex> &outVertices,
-            std::vector<uint32_t> &outIndices);
+        static void BuildRibbonGeometry(const std::vector<TrailPoint> &points, const glm::vec3 &cameraPos,
+            const TrailRendererComponent &comp, std::vector<TrailVertex> &outVertices, std::vector<uint32_t> &outIndices);
 
     private:
         TrailRenderer() = default;

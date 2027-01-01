@@ -14,12 +14,8 @@ namespace ignite
         return s_Instance;
     }
 
-    void TrailRenderer::UpdateEntityTrail(
-        UUID entityId,
-        const glm::vec3 &worldPos,
-        const glm::vec3 &worldUp,
-        const TrailRendererComponent &comp,
-        float deltaTime)
+    void TrailRenderer::UpdateEntityTrail(UUID entityId, const glm::vec3 &worldPos, const glm::vec3 &worldUp,
+        const TrailRendererComponent &comp, float deltaTime)
     {
         auto &pts = m_Trails[entityId];
 
@@ -86,12 +82,8 @@ namespace ignite
         return m_Trails.size();
     }
 
-    void TrailRenderer::BuildRibbonGeometry(
-        const std::vector<TrailPoint> &points,
-        const glm::vec3 &cameraPos,
-        const TrailRendererComponent &comp,
-        std::vector<TrailVertex> &outVertices,
-        std::vector<uint32_t> &outIndices)
+    void TrailRenderer::BuildRibbonGeometry(const std::vector<TrailPoint> &points, const glm::vec3 &cameraPos,
+        const TrailRendererComponent &comp, std::vector<TrailVertex> &outVertices, std::vector<uint32_t> &outIndices)
     {
         outVertices.clear();
         outIndices.clear();
@@ -150,7 +142,7 @@ namespace ignite
 
             if (i + 1 < n)
             {
-                const uint32_t base = static_cast<uint32_t>(i * 2);
+                const auto base = static_cast<uint32_t>(i * 2);
                 outIndices.push_back(base + 0);
                 outIndices.push_back(base + 1);
                 outIndices.push_back(base + 2);

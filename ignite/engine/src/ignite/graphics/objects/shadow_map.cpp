@@ -294,7 +294,11 @@ namespace ignite
             // so farPlaneLS - nearPlaneLS never fluctuates as the camera rotates.
             // Tight padding: scales with the cascade extent (small for C0, larger for far cascades) instead of a flat >=120 m.
             // Depth clip is disabled in the CSM pipeline, so casters beyond the range are clamped, not clipped.
-            const float zPadding = glm::clamp(safeExtent * 1.0f, 30.0f, glm::max(30.0f, m_ShadowDistance * 0.3f));
+            // Generous upstream/downstream Z padding. Casters that sit far along the light direction (tall
+            // walls/columns with a low sun) must stay inside [near, far] of the cascade: the per-cascade CPU
+            // frustum cull tests the Z planes too, so a tight range drops them and the shadow gets cut off with
+            // straight edges. D32_SFLOAT depth makes the larger range cheap in precision terms.
+            const float zPadding = glm::max(safeExtent * 2.0f, glm::max(100.0f, m_ShadowDistance * 0.75f));
             const float minZ_LS = centerLS.z - safeExtent - zPadding;
             const float maxZ_LS = centerLS.z + safeExtent + zPadding;
 
@@ -411,9 +415,9 @@ namespace ignite
 
         for (uint32_t f = 0; f < kCSMTextureCount; ++f)
         {
-            // Ortho projection => linear depth, so D16_UNORM is sufficient once Z bounds are tight.
-            // Halves shadow VRAM/bandwidth and still supports HTILE fast-clear.
-            constexpr nri::Format depthFormat = nri::Format::D16_UNORM;
+            // D32_SFLOAT: PCSS blocker search and wide-kernel receiver-plane bias need the extra
+            // precision; D16 quantization shows up as stippling in the penumbra.
+            constexpr nri::Format depthFormat = nri::Format::D32_SFLOAT;
 
             TextureCreateInfo depthCI;
             depthCI.width = m_Resolution;

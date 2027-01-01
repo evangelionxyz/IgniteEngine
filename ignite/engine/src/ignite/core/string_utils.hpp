@@ -14,6 +14,66 @@
 
 namespace ignite::stringutils
 {
+    static std::u16string Utf8ToU16(const std::string &utf8)
+    {
+        std::u16string out;
+        out.reserve(utf8.size());
+        size_t i = 0;
+        while (i < utf8.size())
+        {
+            const uint8_t c = static_cast<uint8_t>(utf8[i]);
+            if (c < 0x80u)
+            {
+                out.push_back(static_cast<char16_t>(c));
+                ++i;
+            }
+            else if ((c & 0xE0u) == 0xC0u && i + 1 < utf8.size())
+            {
+                uint32_t cp = ((c & 0x1Fu) << 6) | (static_cast<uint8_t>(utf8[i + 1]) & 0x3Fu);
+                out.push_back(static_cast<char16_t>(cp));
+                i += 2;
+            }
+            else if ((c & 0xF0u) == 0xE0u && i + 2 < utf8.size())
+            {
+                uint32_t cp = ((c & 0x0Fu) << 12) | ((static_cast<uint8_t>(utf8[i + 1]) & 0x3Fu) << 6) |
+                    (static_cast<uint8_t>(utf8[i + 2]) & 0x3Fu);
+                out.push_back(static_cast<char16_t>(cp));
+                i += 3;
+            }
+            else
+            {
+                ++i;
+            }
+        }
+        return out;
+    }
+
+    static std::string U16ToUtf8(const char16_t *u16)
+    {
+        if (!u16) return { };
+        std::string out;
+        for (const char16_t *p = u16; *p != 0; ++p)
+        {
+            const uint32_t cp = static_cast<uint32_t>(*p);
+            if (cp < 0x80u)
+            {
+                out.push_back(static_cast<char>(cp));
+            }
+            else if (cp < 0x800u)
+            {
+                out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            }
+            else
+            {
+                out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            }
+        }
+        return out;
+    }
+
     inline bool StartsWith(std::string_view const& value, std::string_view const& starting)
     {
         std::string v(value);

@@ -37,12 +37,7 @@ namespace ignite
         bool PreloadEffect(const std::filesystem::path &path, float magnification = 1.0f);
         void UnloadAllEffects();
 
-        int32_t Play(
-            const std::filesystem::path &path,
-            const glm::vec3 &pos,
-            const glm::vec3 &rotEulerRad = glm::vec3(0.0f),
-            float scale = 1.0f,
-            float speed = 1.0f);
+        int32_t Play(const std::filesystem::path &path, const glm::vec3 &pos, const glm::vec3 &rotEulerRad = glm::vec3(0.0f), float scale = 1.0f, float speed = 1.0f);
 
         void Stop(int32_t handle);
         void StopRoot(int32_t handle);

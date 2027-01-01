@@ -98,6 +98,40 @@ static float SampleCascadeBilinearPCF(Texture2DArray shadowMap, SamplerState sha
     return lerp(top, bot, f.y);
 }
 
+// Vogel (golden-angle) disk: evenly distributed for any tap count, so wide PCSS kernels
+// stay low-discrepancy instead of the fixed 16-tap Poisson set that bands/dithers when scaled up.
+static float2 VogelDiskSample(int i, int count, float rotation)
+{
+    float r = sqrt((float(i) + 0.5f) / float(count));
+    float theta = float(i) * 2.3999632f + rotation;
+    return float2(cos(theta), sin(theta)) * r;
+}
+
+// PCSS blocker search using unfiltered texel loads (a filtered fetch would average depths
+// across texels and corrupt the blocker estimate). Returns false if no blocker was found.
+static bool PCSSFindBlocker(Texture2DArray shadowMap, float2 uv, int cascadeIdx, float compareDepth,
+    float texelSize, float searchTexels, float rotation, int tapCount, float2 depthGradUV, float maxPlaneDelta, out float avgBlockerDepth)
+{
+    float mapSize = 1.0f / texelSize;
+    int maxCoord = int(mapSize) - 1;
+    float sum = 0.0f;
+    float count = 0.0f;
+    for (int i = 0; i < tapCount; ++i)
+    {
+        float2 offs = VogelDiskSample(i, tapCount, rotation) * searchTexels;
+        int2 texel = clamp(int2(floor(uv * mapSize + offs)), int2(0, 0), int2(maxCoord, maxCoord));
+        float d = shadowMap.Load(int4(texel, cascadeIdx, 0)).r;
+        float planeDelta = clamp(dot(depthGradUV, offs * texelSize), -maxPlaneDelta, maxPlaneDelta);
+        if (d < compareDepth + planeDelta)
+        {
+            sum += d;
+            count += 1.0f;
+        }
+    }
+    avgBlockerDepth = (count > 0.0f) ? (sum / count) : 1.0f;
+    return count > 0.0f;
+}
+
 static float SampleCascadePCF(CascadesShadows csm, Texture2DArray shadowMap, SamplerState shadowSampler,
     int cascadeIdx, float3 worldPos, float3 normal, float3 lightDirection, float2 screenPos, bool isBlendTap = false)
 {
@@ -135,32 +169,66 @@ static float SampleCascadePCF(CascadesShadows csm, Texture2DArray shadowMap, Sam
     float compareDepth = shadowDepth - bias;
 
     int qualityLevel = (csm.padding > 0.5f) ? (int(csm.padding + 0.5f) & 15) : 2;
-    if (csm.softShadows == 0 || cascadeIdx >= 3 || qualityLevel == 0)
+    if (csm.softShadows == 0 || qualityLevel == 0)
     {
         float visibility = SampleCascadeBilinearPCF(shadowMap, shadowSampler, shadowUV, cascadeIdx, compareDepth, ts);
         return saturate(lerp(1.0f, visibility, csm.shadowStrength));
     }
 
-    // Do not inflate filter radius on far cascades where world-space texels are already large.
+    // ---- PCSS ----
+    // pcfRadius doubles as the artistic light size: it scales the penumbra growth with
+    // blocker-receiver distance and bounds the blocker search region.
+    float lightSize = clamp(csm.pcfRadius, 0.5f, 8.0f);
     float cascadeScale = 1.0f / (1.0f + float(cascadeIdx) * 0.45f);
-    float filterRadius = clamp(csm.pcfRadius, 0.5f, 8.0f) * cascadeScale;
 
-    // 4-tap (Medium) or 8-tap (High/Ultra) IGN-rotated Poisson bilinear PCF
     float angle = InterleavedGradientNoise(screenPos) * 6.2831853f;
-    float s = sin(angle);
-    float c = cos(angle);
-    float2 radiusUV = float2(ts, ts) * filterRadius;
 
-    int tapCount = (qualityLevel <= 1) ? 4 : 8;
-    int tapStep = (qualityLevel <= 1) ? 4 : 2;
-    float visibility = 0.0f;
-    for (int i = 0; i < tapCount; ++i)
+    int blockerTaps = (qualityLevel <= 1) ? 8  : ((qualityLevel == 2) ? 12 : 16);
+    int filterTaps  = (qualityLevel <= 1) ? 12 : ((qualityLevel == 2) ? 24 : 32);
+
+    float searchTexels = clamp(lightSize * 3.0f, 2.0f, 16.0f) * cascadeScale;
+    float avgBlocker;
+    // Receiver-plane depth gradient (d depth / d uv) from the surface normal, analytic so it is
+    // safe under divergent control flow (no ddx/ddy). lightVP = S*R, so the NDC-space plane
+    // normal is S^-2 * (lightVP3x3 * N). Clamped slope avoids blow-up at grazing angles.
+    float3 nM = mul((float3x3)lightVP, normal);
+    float sx = max(length(lightVP[0].xyz), 1e-6f);
+    float sy = max(length(lightVP[1].xyz), 1e-6f);
+    float sz = max(length(lightVP[2].xyz), 1e-6f);
+    float3 nNdc = float3(nM.x / (sx * sx), nM.y / (sy * sy), nM.z / (sz * sz));
+    float nz = nNdc.z;
+    nz = (abs(nz) < 1e-4f) ? 1e-4f : nz;
+    float2 gradNdc = -float2(nNdc.x, nNdc.y) / nz;
+    // NDC -> UV: x scale 0.5, y scale -0.5 (flipped).
+    float2 depthGradUV = float2(gradNdc.x * 2.0f, -gradNdc.y * 2.0f);
+    float gradLen = length(depthGradUV);
+    float maxGrad = (bias * 8.0f) / max(ts * 2.0f, 1e-6f);
+    if (gradLen > maxGrad)
+        depthGradUV *= maxGrad / gradLen;
+    float maxPlaneDelta = bias * 8.0f;
+
+    if (!PCSSFindBlocker(shadowMap, shadowUV, cascadeIdx, compareDepth, ts, searchTexels, angle, blockerTaps, depthGradUV, maxPlaneDelta, avgBlocker))
     {
-        float2 p = k_PoissonDisk[i * tapStep];
-        float2 rot = float2(p.x * c - p.y * s, p.x * s + p.y * c) * radiusUV;
-        visibility += SampleCascadeBilinearPCF(shadowMap, shadowSampler, saturate(shadowUV + rot), cascadeIdx, compareDepth, ts);
+        // No occluder in the search region: fully lit, no filtering needed.
+        return 1.0f;
     }
-    visibility /= float(tapCount);
+
+    // Receiver-blocker distance in meters (ortho => linear depth).
+    float dzMeters = max(compareDepth - avgBlocker, 0.0f) / ndcPerMeter;
+    // Penumbra width in shadow texels; 0.02 * lightSize ~ tan(half-angle) of the light disk.
+    float penumbraTexels = dzMeters * (0.02f * lightSize) / max(worldTexelSize, 1e-6f);
+    float maxFilter = clamp(lightSize * 6.0f, 2.0f, 24.0f) * cascadeScale;
+    float filterRadius = clamp(penumbraTexels, 1.0f, maxFilter);
+
+    float2 radiusUV = float2(ts, ts) * filterRadius;
+    float visibility = 0.0f;
+    for (int i = 0; i < filterTaps; ++i)
+    {
+        float2 offs = VogelDiskSample(i, filterTaps, angle) * radiusUV;
+        float tapCompare = compareDepth + clamp(dot(depthGradUV, offs), -maxPlaneDelta, maxPlaneDelta);
+        visibility += SampleCascadeBilinearPCF(shadowMap, shadowSampler, saturate(shadowUV + offs), cascadeIdx, tapCompare, ts);
+    }
+    visibility /= float(filterTaps);
 
     return saturate(lerp(1.0f, visibility, csm.shadowStrength));
 }
